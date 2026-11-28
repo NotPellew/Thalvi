@@ -2881,6 +2881,7 @@ function lastDictation({ backend, live }: PageContext): { nodes: HTMLElement[]; 
     if (current === null) return;
     text.value = current.corrected ?? current.original;
     sync();
+    text.focus();
     saveEdit();
   }, "quiet");
   const [discard, discardButton] = confirmed("Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", () => {

@@ -4090,12 +4090,16 @@ describe("last dictation", () => {
 
   it("keeps an edit without recognizing, copying or sending anything, and can reset it", async () => {
     const stub = await openDraft();
+    goTo("history");
     expect(within(section(), "Reset to original").disabled).toBe(true);
     edit("Remind me to call the dentist tomorrow.");
     expect(stub.backend.editDraft).toHaveBeenLastCalledWith("Remind me to call the dentist tomorrow.");
     expect(within(section(), "Reset to original").disabled).toBe(false);
+    within(section(), "Reset to original").focus();
     within(section(), "Reset to original").click();
     expect(area().value).toBe(DRAFT.original);
+    // Reset disables itself, so focus moves to the restored text instead of dropping to the page.
+    expect(document.activeElement).toBe(area());
     expect(stub.backend.editDraft).toHaveBeenLastCalledWith(DRAFT.original);
     expect(stub.backend.copyText).not.toHaveBeenCalled();
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
