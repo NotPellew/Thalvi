@@ -48,14 +48,44 @@ impl Store {
     /// command line must exist, so a missing one is an error before it can be a first start.
     ///
     /// # Errors
-    /// Why the file cannot be read or is not valid, or why the defaults cannot be written.
+    /// Why the file cannot be read or is not valid, or why the defaults or the file without the
+    /// conversation head cannot be written.
     pub fn start(&self) -> Result<(DesktopConfig, bool), String> {
         let first_start = !self.path.exists();
+        if !first_start {
+            self.drop_conversation_head()?;
+        }
         let config = self.load()?;
         if first_start {
             self.write(&config)?;
         }
         Ok((config, first_start))
+    }
+
+    /// Removes the `wake.conversation` key that every 0.1.3 file holds and nothing reads.
+    /// A file that cannot be read or parsed is left for [`Store::load`] to name.
+    fn drop_conversation_head(&self) -> Result<(), String> {
+        let Some(mut file) = std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            return Ok(());
+        };
+        let dropped = file
+            .get_mut("wake")
+            .and_then(Value::as_object_mut)
+            .and_then(|wake| wake.remove("conversation"));
+        if dropped.is_none() {
+            return Ok(());
+        }
+        let json = serde_json::to_string_pretty(&file)
+            .map_err(|error| format!("The settings could not be written: {error}"))?;
+        write_atomically(&self.path, &json).map_err(|error| {
+            format!(
+                "The settings could not be saved to {}: {error}",
+                self.path.display()
+            )
+        })
     }
 
     /// The config in effect: the file if there is one, else the defaults.
@@ -543,7 +573,6 @@ mod tests {
         settings["microphone"] = json!("USB Mic");
         settings["look"] = json!("holo");
         settings["recordings"] = json!({"metrics": true, "text": false, "audio": true});
-        settings["wake"]["conversation"] = json!({"model": "hey_jarvis", "threshold": 0.65});
 
         let saved = store.save(settings, &store_defaults()).unwrap();
         let reloaded = store.load().unwrap();
@@ -556,13 +585,6 @@ mod tests {
         assert!(!saved.overlay.draft);
         assert_eq!(saved.microphone.as_deref(), Some("USB Mic"));
         assert_eq!(saved.look, Look::Holo);
-        assert_eq!(
-            saved.wake.conversation().model,
-            thalvi_desktop::wake::HeadModel::Catalog(
-                thalvi_desktop::models::CatalogHead::HeyJarvis
-            )
-        );
-        assert_eq!(saved.wake.conversation().threshold.get(), 0.65);
         assert_eq!(reloaded, saved);
         assert!(
             !serde_json::to_string(&saved).unwrap().contains("themes"),
@@ -716,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_start_without_a_file_writes_the_defaults_and_is_a_first_start() {
+    fn a_start_writes_the_first_defaults_and_drops_a_saved_conversation_head() {
         let dir = std::env::temp_dir().join(format!("thalvi-app-first-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nested").join("desktop.json");
@@ -751,6 +773,22 @@ mod tests {
         assert!(!first);
         assert_eq!(loaded.keys[0].key.to_string(), "F8");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+        let from_0_1_3 = json!({
+            "wake": {"capture": {"model": "hey_mycroft"}, "conversation": {"model": "hey_mycroft", "threshold": 0.5}},
+            "microphone": "USB Mic",
+        });
+        std::fs::write(&path, from_0_1_3.to_string()).unwrap();
+        let (loaded, first) = store.start().unwrap();
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!first);
+        assert_eq!(
+            file,
+            json!({"wake": {"capture": {"model": "hey_mycroft"}}, "microphone": "USB Mic"}),
+            "the conversation head is dropped once and the rest is kept"
+        );
+        assert_eq!(loaded, store.load().unwrap());
+        assert_eq!(loaded.microphone.as_deref(), Some("USB Mic"));
 
         let required = Store {
             path: dir.join("missing.json"),
@@ -1113,17 +1151,6 @@ mod tests {
         );
         let saved = load(&patch).unwrap();
         assert!(judged(&saved, &json!({"look": "neon"})).is_ok());
-
-        let mut saved_conversation = settings_json(&store_defaults()).unwrap();
-        saved_conversation["wake"]["conversation"]["model"] = json!("hey_jarvis");
-        saved_conversation["look"] = json!("neon");
-        let config = judge(saved_conversation, &store_defaults()).unwrap();
-        assert_eq!(
-            config.wake.conversation().model,
-            thalvi_desktop::wake::HeadModel::Catalog(
-                thalvi_desktop::models::CatalogHead::HeyJarvis
-            )
-        );
     }
 
     fn store_defaults() -> DesktopConfig {

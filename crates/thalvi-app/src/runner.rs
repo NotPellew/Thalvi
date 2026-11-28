@@ -3058,11 +3058,7 @@ mod tests {
         // A retry after a failed download starts from Paused (the tray) or Failed (Settings).
         let starts = [Mode::Starting, Mode::Idle, Mode::Paused, failed];
         for (case, files, downloads) in [
-            (
-                "cached dictation assets with saved conversation head missing",
-                cached.len(),
-                false,
-            ),
+            ("cached dictation assets", cached.len(), false),
             ("missing dictation head", cached.len() - 1, true),
         ] {
             let dir = std::env::temp_dir().join(format!(
@@ -5527,16 +5523,16 @@ mod tests {
 
         LocalSet::new()
             .run_until(async {
-                let dir = std::env::temp_dir()
-                    .join(format!("thalvi-wake-retry-{}", std::process::id()));
+                let dir =
+                    std::env::temp_dir().join(format!("thalvi-wake-retry-{}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir).unwrap();
                 let running = DesktopConfig::from_json_str(
-                    r#"{"wake":{"capture":{"model":"hey_thalvi"},"conversation":{"model":"hey_thalvi"}},"history":{"enabled":false}}"#,
+                    r#"{"wake":{"capture":{"model":"hey_thalvi"}},"history":{"enabled":false}}"#,
                 )
                 .unwrap();
                 let selected = DesktopConfig::from_json_str(
-                    r#"{"wake":{"capture":{"model":"hey_mycroft"},"conversation":{"model":"hey_thalvi"}},"history":{"enabled":false}}"#,
+                    r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
                 )
                 .unwrap();
                 let cached = Rc::new(Cell::new(false));

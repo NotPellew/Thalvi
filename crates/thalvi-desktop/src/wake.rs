@@ -167,12 +167,11 @@ fn default_head(head: CatalogHead) -> HeadConfig {
     HeadConfig::from_model(HeadModel::Catalog(head))
 }
 
-/// Dictation wake configuration and the saved conversation choice for future desktop conversations.
+/// Dictation wake configuration.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(try_from = "RawWakeConfig")]
 pub struct WakeConfig {
     capture: HeadConfig,
-    conversation: HeadConfig,
     /// Whether the wake word starts a capture; the file keeps it only when it is off.
     #[serde(skip_serializing_if = "is_on")]
     enabled: bool,
@@ -183,8 +182,6 @@ pub struct WakeConfig {
 struct RawWakeConfig {
     #[serde(default = "default_capture")]
     capture: HeadConfig,
-    #[serde(default = "default_conversation")]
-    conversation: HeadConfig,
     #[serde(default = "default_enabled")]
     enabled: bool,
 }
@@ -205,17 +202,12 @@ fn default_capture() -> HeadConfig {
     default_head(CatalogHead::HeyThalvi)
 }
 
-fn default_conversation() -> HeadConfig {
-    default_head(CatalogHead::HeyMycroft)
-}
-
 impl WakeConfig {
-    /// Builds the dictation wake and retains the saved conversation choice.
+    /// Builds the dictation wake.
     #[must_use]
-    pub fn new(capture: HeadConfig, conversation: HeadConfig) -> Self {
+    pub fn new(capture: HeadConfig) -> Self {
         Self {
             capture,
-            conversation,
             enabled: true,
         }
     }
@@ -232,7 +224,7 @@ impl TryFrom<RawWakeConfig> for WakeConfig {
     type Error = ConfigError;
 
     fn try_from(raw: RawWakeConfig) -> Result<Self, ConfigError> {
-        Ok(Self::new(raw.capture, raw.conversation).with_enabled(raw.enabled))
+        Ok(Self::new(raw.capture).with_enabled(raw.enabled))
     }
 }
 
@@ -240,7 +232,6 @@ impl Default for WakeConfig {
     fn default() -> Self {
         Self {
             capture: default_capture(),
-            conversation: default_conversation(),
             enabled: true,
         }
     }
@@ -250,11 +241,6 @@ impl WakeConfig {
     #[must_use]
     pub fn capture(&self) -> &HeadConfig {
         &self.capture
-    }
-
-    #[must_use]
-    pub fn conversation(&self) -> &HeadConfig {
-        &self.conversation
     }
 
     /// Whether the wake word starts a capture; the hold keys work either way.
@@ -899,12 +885,7 @@ mod tests {
             ),
         ];
         for (head, model, threshold) in cases {
-            let other = if model == HeadModel::Catalog(CatalogHead::HeyMycroft) {
-                "/models/other.onnx"
-            } else {
-                "hey_mycroft"
-            };
-            let json = format!(r#"{{"capture":{head},"conversation":{{"model":"{other}"}}}}"#);
+            let json = format!(r#"{{"capture":{head}}}"#);
             let config = read(&json).expect(&json);
             assert_eq!(config.capture().model, model, "{head}");
             assert_eq!(config.capture().threshold.get(), threshold, "{head}");
@@ -915,12 +896,7 @@ mod tests {
             config.capture().model,
             HeadModel::Catalog(CatalogHead::HeyThalvi)
         );
-        assert_eq!(
-            config.conversation().model,
-            HeadModel::Catalog(CatalogHead::HeyMycroft)
-        );
         assert_eq!(config.capture().threshold.get(), 0.7);
-        assert_eq!(config.conversation().threshold.get(), 0.5);
     }
 
     #[test]
@@ -947,6 +923,10 @@ mod tests {
                 r#"{"capture":{"model":"hey_thalvi","treshold":0.5}}"#,
                 "unknown field",
             ),
+            (
+                r#"{"conversation":{"model":"hey_jarvis"}}"#,
+                "unknown field `conversation`",
+            ),
         ];
         for (json, message) in cases {
             let error = read(json).expect_err(json);
@@ -961,8 +941,7 @@ mod tests {
         let embedding = models::EMBEDDING;
         let thalvi = CatalogHead::HeyThalvi.asset();
         let jarvis = CatalogHead::HeyJarvis.asset();
-        let files =
-            r#"{"capture":{"model":"/a/mine.onnx"},"conversation":{"model":"/a/yours.onnx"}}"#;
+        let files = r#"{"capture":{"model":"/a/mine.onnx"}}"#;
         // (case, config, files on disk, downloads)
         let cases = [
             ("nothing on disk", "{}", vec![], true),
@@ -971,30 +950,18 @@ mod tests {
             ("no embedding", "{}", vec![mel, thalvi], true),
             ("no capture head", "{}", vec![mel, embedding], true),
             (
-                "no conversation head",
-                "{}",
-                vec![mel, embedding, thalvi],
-                false,
-            ),
-            (
                 "a head not chosen is not needed",
                 r#"{"capture":{"model":"hey_jarvis"}}"#,
                 vec![mel, embedding, jarvis],
                 false,
             ),
             (
-                "local heads and the features",
+                "a local head and the features",
                 files,
                 vec![mel, embedding],
                 false,
             ),
-            ("local heads, no features", files, vec![], true),
-            (
-                "a local dictation head and the saved conversation head is missing",
-                r#"{"capture":{"model":"/a/mine.onnx"}}"#,
-                vec![mel, embedding],
-                false,
-            ),
+            ("a local head, no features", files, vec![], true),
         ];
         for (case, config, on_disk, downloads) in cases {
             let dir = std::env::temp_dir().join(format!(

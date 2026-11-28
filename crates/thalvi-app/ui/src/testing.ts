@@ -14,7 +14,6 @@ export const CHAT_MODEL: ChatModelInfo = {
 export const SETTINGS: Settings = {
   wake: {
     capture: { model: "hey_thalvi", threshold: 0.5 },
-    conversation: { model: "hey_mycroft", threshold: 0.5 },
     enabled: true,
   },
   cues: { wake: true, provisional: true, cancelled: true, accepted: true, error: true },
