@@ -93,6 +93,12 @@ Dropping unused code (#805) changes only reads: `settings.rs`, `runner.rs` and `
 
 Covers: crates/thalvi-app/src/settings.rs crates/thalvi-desktop/src/private.rs crates/thalvi-app/src/commands.rs crates/thalvi-app/src/app.rs crates/thalvi-app/src/agent.rs crates/thalvi-desktop/src/host/channel.rs crates/thalvi-desktop/src/host/windows/pipe.rs '.agents/skills/formal-config-save/**'
 
+Dropping the conversation wake head (#804) adds one more write to `Store::start`: a file that still
+holds `wake.conversation` is rewritten without that key, through `write_atomically`, before it is
+loaded. Like the first-start write, it runs in `AppState::start` before `setup` serves requests or
+opens Settings, so no other writer exists yet. The tests lose their conversation rows; the model
+and its bounds are unchanged.
+
 Dropping the old config formats (#804) leaves `Store::start` writing only on a first start: the
 rewrites of a file with old keys or a removed speech entry are gone. That write still happens in
 `AppState::start` before `setup` registers the state, serves requests or opens Settings, so no

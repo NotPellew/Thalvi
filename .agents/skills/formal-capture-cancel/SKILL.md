@@ -17,6 +17,9 @@ after the user cancels or pauses.
 
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
+Dropping the conversation wake head (#804) changes only `runner.rs` tests: two wake configs lose
+their `conversation` key and one case its name. No production code in the covered files changed.
+
 Removing the Discord action (#804) deletes one `Task` variant and its always-refused host call from
 `delivery.rs`. `Delivery::run_task` still decides a task and calls `tasks::execute` through the same
 `call` beneath `Delivery::finish`; no await, queue step, cancellation write or delivery admission
