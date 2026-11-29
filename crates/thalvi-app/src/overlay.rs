@@ -1357,10 +1357,13 @@ mod tests {
     fn one_renderer_reuses_its_painter_without_ever_showing_a_stale_look() {
         let view = View::sample(Sample::Live);
         let neon = Arc::new(Style::of(Look::Neon));
+        let plain = Arc::new(Style::of(Look::try_from("plain".to_owned()).unwrap()));
         let cases = [
             (Arc::new(Style::of(Look::Holo)), 1.0),
             (Arc::new(Style::of(Look::Gunmetal)), 1.0),
             (Arc::clone(&neon), 1.0),
+            (Arc::clone(&plain), 1.0),
+            (plain, 2.0),
             (neon, 2.0),
         ];
         let mut renderer = Renderer::default();

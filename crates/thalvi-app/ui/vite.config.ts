@@ -10,6 +10,6 @@ export default defineConfig({
   test: {
     include: ["src/**/*.test.ts"],
     environment: "jsdom",
-    css: { include: [/settings(?:-looks)?\.css/, /look-(?:neon|holo|gunmetal)\.css/] },
+    css: { include: [/settings(?:-looks)?\.css/, /look-(?:neon|holo|gunmetal|plain)\.css/] },
   },
 });

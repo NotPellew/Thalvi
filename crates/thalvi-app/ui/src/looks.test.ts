@@ -4,6 +4,7 @@ import type { Look } from "./contract.ts";
 import gunmetalCss from "./look-gunmetal.css?raw";
 import holoCss from "./look-holo.css?raw";
 import neonCss from "./look-neon.css?raw";
+import plainCss from "./look-plain.css?raw";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
 import { mountSettings } from "./settings.ts";
@@ -24,7 +25,7 @@ describe("the settings window's look", () => {
     root = pick(document.body, "#settings");
   });
 
-  async function open(look: Look = "neon") {
+  async function open(look: Look = "plain") {
     const stub = stubBackend({ ...SETTINGS, look });
     mountSettings(root, stub.backend);
     await settle();
@@ -33,10 +34,16 @@ describe("the settings window's look", () => {
 
   const radio = (look: Look) => pick(root, `[data-choice="${look}"] input`) as HTMLInputElement;
 
-  it("wears the saved look and offers the three looks on the Overlay & sounds page", async () => {
+  it("starts in Plain, offers the four looks in order, and wears the saved look on the Overlay & sounds page", async () => {
+    const fresh = await open();
+    expect(root.dataset["look"]).toBe("plain");
+    expect(radio("plain").checked).toBe(true);
+    expect(fresh.backend.settingsReady).toHaveBeenCalled();
+    document.body.innerHTML = '<div id="settings"></div>';
+    root = pick(document.body, "#settings");
     const stub = await open("gunmetal");
     expect(root.dataset["look"]).toBe("gunmetal");
-    expect(Array.from(root.querySelectorAll(".lk")).map((choice) => choice.textContent)).toEqual(["Gunmetal", "Holo", "Neon"]);
+    expect(Array.from(root.querySelectorAll(".lk")).map((choice) => choice.textContent)).toEqual(["Plain", "Gunmetal", "Holo", "Neon"]);
     expect(radio("gunmetal").checked).toBe(true);
     expect(stub.backend.settingsReady).toHaveBeenCalled();
     // The overlay needs the system scheme while Thalvi runs, not just at start.
@@ -98,6 +105,7 @@ describe("the settings stylesheets", () => {
     ["settings.css", settingsCss],
     ["settings-looks.css", settingsLooksCss],
     ["look-neon.css", neonCss],
+    ["look-plain.css", plainCss],
     ["look-holo.css", holoCss],
     ["look-gunmetal.css", gunmetalCss],
   ];
@@ -132,6 +140,7 @@ describe("the settings stylesheets", () => {
 
   it.each([
     ["neon", neonCss, "light-dark(#007a43, #2bff88)"],
+    ["plain", plainCss, "light-dark(#2b5d8a, #7aa2c8)"],
     ["holo", holoCss, "#6bf8ff"],
     ["gunmetal", gunmetalCss, "#6bf8ff"],
   ] as const)("the %s stylesheet defines every property the rules read", (look, css, accent) => {
@@ -141,6 +150,43 @@ describe("the settings stylesheets", () => {
       expect(defined.has(name), `${look} has no ${String(name)}`).toBe(true);
     }
     expect(css).toContain(`--neon: ${accent};`);
+  });
+
+  const plainValues = new Map(
+    Array.from(plainCss.matchAll(/^\s*(--[\w-]+):\s*([^;]+);$/gm), ([, name = "", value = ""]) => [name, value.trim()] as const),
+  );
+  const pair = (name: string): readonly [string, string] => {
+    const match = plainValues.get(name)?.match(/^light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)$/);
+    const light = match?.[1];
+    const dark = match?.[2];
+    if (!light || !dark) throw new Error(`${name} is not a light-dark colour`);
+    return [light, dark];
+  };
+  const luminance = (hex: string): number => {
+    const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((at) => {
+      const share = parseInt(hex.slice(at, at + 2), 16) / 255;
+      return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const contrast = (fg: string, bg: string): number => {
+    const a = luminance(fg);
+    const b = luminance(bg);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+
+  it.each([
+    ["body text on the window", "--fg", "--bg", 4.5],
+    ["body text on a card", "--fg", "--surf", 4.5],
+    ["secondary text on the window", "--mut", "--bg", 3],
+    ["secondary text on a card", "--mut", "--surf", 3],
+    ["accent on the window", "--neon", "--bg", 3],
+    ["accent on a card", "--neon", "--surf", 3],
+  ] as const)("Plain's %s meets the contrast minimum in light and dark", (what, foreground, background, minimum) => {
+    const [fgLight, fgDark] = pair(foreground);
+    const [bgLight, bgDark] = pair(background);
+    expect(contrast(fgLight, bgLight), `${what} light`).toBeGreaterThanOrEqual(minimum);
+    expect(contrast(fgDark, bgDark), `${what} dark`).toBeGreaterThanOrEqual(minimum);
   });
 
   it("keeps Neon's light and dark colours in the built window", async () => {

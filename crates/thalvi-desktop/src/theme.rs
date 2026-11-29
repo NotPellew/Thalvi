@@ -318,20 +318,71 @@ mod tests {
                 "dark",
                 r#"Scheme { background: Color([15, 16, 18, 255]), surface: Color([20, 21, 23, 255]), raised: Color([92, 92, 96, 255]), text: Color([223, 233, 239, 255]), muted: Color([142, 167, 181, 255]), border: Color([58, 58, 61, 255]), accent: Color([107, 248, 255, 255]), on_accent: Color([107, 248, 255, 255]), secondary: Color([107, 248, 255, 255]), pending: Color([255, 194, 75, 255]), done: Color([43, 255, 136, 255]), failed: Color([255, 107, 94, 255]), live: Color([107, 248, 255, 255]), working: Color([107, 248, 255, 255]), quiet: Color([143, 179, 196, 255]), font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 700, tracking: 0.18, spacing: 1.0, radius: 2, chamfer: 9, border_width: 5, opacity: 1.0, glow: 0.6, mesh: 0.06, scanlines: false, corners: false, shine: false, pulse: true }"#,
             ),
+            (
+                "plain",
+                true,
+                "dark",
+                r#"Scheme { background: Color([31, 31, 31, 255]), surface: Color([42, 42, 42, 255]), raised: Color([51, 51, 51, 255]), text: Color([230, 230, 230, 255]), muted: Color([160, 160, 160, 255]), border: Color([58, 58, 58, 255]), accent: Color([122, 162, 200, 255]), on_accent: Color([31, 31, 31, 255]), secondary: Color([143, 179, 212, 255]), pending: Color([208, 166, 87, 255]), done: Color([127, 184, 148, 255]), failed: Color([217, 138, 128, 255]), live: Color([58, 58, 58, 255]), working: Color([160, 160, 160, 153]), quiet: Color([160, 160, 160, 255]), font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 400, tracking: 0.0, spacing: 1.0, radius: 6, chamfer: 0, border_width: 1, opacity: 1.0, glow: 0.0, mesh: 0.0, scanlines: false, corners: false, shine: false, pulse: false }"#,
+            ),
+            (
+                "plain",
+                false,
+                "light",
+                r#"Scheme { background: Color([245, 245, 245, 255]), surface: Color([255, 255, 255, 255]), raised: Color([236, 236, 236, 255]), text: Color([31, 31, 31, 255]), muted: Color([85, 85, 85, 255]), border: Color([208, 208, 208, 255]), accent: Color([43, 93, 138, 255]), on_accent: Color([255, 255, 255, 255]), secondary: Color([58, 110, 165, 255]), pending: Color([138, 90, 0, 255]), done: Color([47, 107, 70, 255]), failed: Color([163, 53, 43, 255]), live: Color([208, 208, 208, 255]), working: Color([85, 85, 85, 153]), quiet: Color([85, 85, 85, 255]), font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 400, tracking: 0.0, spacing: 1.0, radius: 6, chamfer: 0, border_width: 1, opacity: 1.0, glow: 0.0, mesh: 0.0, scanlines: false, corners: false, shine: false, pulse: false }"#,
+            ),
         ];
         for (name, dark, scheme_name, expected) in cases {
-            let look = match *name {
-                "neon" => Look::Neon,
-                "holo" => Look::Holo,
-                _ => Look::Gunmetal,
-            };
+            let look = Look::try_from((*name).to_owned()).unwrap();
             let style = Style::of(look);
             assert_eq!(
                 format!("{:?}", style.scheme(*dark)),
                 *expected,
                 "{name} {scheme_name}"
             );
-            assert_eq!(style.light.is_some(), *name == "neon", "{name}");
+            assert_eq!(
+                style.light.is_some(),
+                matches!(*name, "neon" | "plain"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_text_and_accent_meet_the_contrast_minimums_in_both_schemes() {
+        let style = Style::of(Look::try_from("plain".to_owned()).unwrap());
+        assert!(style.light.is_some(), "plain follows the system scheme");
+        let channel = |value: u8| {
+            let share = f64::from(value) / 255.0;
+            if share <= 0.04045 {
+                share / 12.92
+            } else {
+                ((share + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = |color: Color| {
+            let [r, g, b, _] = color.channels();
+            0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+        };
+        let ratio = |foreground: Color, background: Color| {
+            let (light, dark) = (
+                luminance(foreground).max(luminance(background)),
+                luminance(foreground).min(luminance(background)),
+            );
+            (light + 0.05) / (dark + 0.05)
+        };
+        for (dark, scheme) in [(true, style.scheme(true)), (false, style.scheme(false))] {
+            for (what, foreground, background, minimum) in [
+                ("body on background", scheme.text, scheme.background, 4.5),
+                ("body on surface", scheme.text, scheme.surface, 4.5),
+                ("muted on background", scheme.muted, scheme.background, 3.0),
+                ("muted on surface", scheme.muted, scheme.surface, 3.0),
+                ("secondary on background", scheme.secondary, scheme.background, 3.0),
+                ("accent on background", scheme.accent, scheme.background, 3.0),
+                ("accent on surface", scheme.accent, scheme.surface, 3.0),
+            ] {
+                let got = ratio(foreground, background);
+                assert!(got >= minimum, "{what} dark {dark}: {got}");
+            }
         }
     }
 }
