@@ -99,6 +99,8 @@ loaded. Like the first-start write, it runs in `AppState::start` before `setup` 
 opens Settings, so no other writer exists yet. The tests lose their conversation rows; the model
 and its bounds are unchanged.
 
+The plain look (#815) changes only a test in `settings.rs`: the effective config now reports the default look `plain`. No covered function changed, so the model is unchanged and only the hash moved.
+
 Dropping the old config formats (#804) leaves `Store::start` writing only on a first start: the
 rewrites of a file with old keys or a removed speech entry are gone. That write still happens in
 `AppState::start` before `setup` registers the state, serves requests or opens Settings, so no
