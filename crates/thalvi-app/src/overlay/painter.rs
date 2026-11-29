@@ -507,29 +507,70 @@ mod tests {
     }
 
     #[test]
-    fn neons_card_grows_with_the_draft_up_to_three_lines() {
-        let bottom = |committed: &str| {
-            let mut painter = painter(1.0, Look::Neon, true);
-            let status = Status::Capturing {
-                target: None,
-                committed: committed.to_owned(),
-                partial: None,
-                notice: None,
-            };
-            let frame = painter.draw(&view(&status, false), 0.0);
-            let width = frame.width as usize;
-            (0..frame.height as usize)
-                .rfind(|y| (0..width).any(|x| frame.bgra[(y * width + x) * 4 + 3] > 30))
-                .unwrap()
-        };
+    fn a_long_draft_shows_its_last_lines_inside_its_card_in_every_look() {
         let sentence = "one more sentence that runs on ";
-        let (one, three, many) = (
-            bottom("hello"),
-            bottom(&sentence.repeat(5)),
-            bottom(&sentence.repeat(9)),
-        );
-        assert!(three > one + 30, "{one} {three}");
-        assert_eq!(three, many, "the card stops at three lines");
+        for (look, dark) in looks() {
+            let mut painter = painter(1.0, look, dark);
+            let mut frame = |committed: &str| {
+                let status = Status::Capturing {
+                    target: None,
+                    committed: committed.to_owned(),
+                    partial: None,
+                    notice: None,
+                };
+                painter.draw(&view(&status, false), 0.0).bgra.clone()
+            };
+            let [blank, one, three, many, more] = [
+                " ".to_owned(),
+                "hello".to_owned(),
+                sentence.repeat(5),
+                sentence.repeat(9),
+                sentence.repeat(30),
+            ]
+            .map(|committed| frame(&committed));
+            let width = painter.frame.width as usize;
+            let rows = |a: &[u8], b: &[u8]| {
+                let changed: Vec<usize> = a
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(b.as_chunks::<4>().0)
+                    .enumerate()
+                    .filter_map(|(at, (a, b))| (a != b).then_some(at / width))
+                    .collect();
+                (changed.iter().min().copied(), changed.iter().max().copied())
+            };
+            let bottom = |bgra: &[u8]| {
+                bgra.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .rposition(|pixel| pixel[3] > 30)
+                    .map(|at| at / width)
+            };
+            let (Some(top), Some(end)) = rows(&blank, &three) else {
+                panic!("{look:?} dark {dark}: the draft drew nothing");
+            };
+            for (name, longer) in [("nine", &many), ("thirty", &more)] {
+                let (from, to) = rows(&three, longer);
+                assert!(
+                    from.is_none_or(|from| from >= top) && to.is_none_or(|to| to <= end),
+                    "{look:?} dark {dark}: {name} sentences drew rows {from:?}..{to:?}, \
+                     outside the draft's rows {top}..{end}"
+                );
+            }
+            if matches!(painter.skin, Skin::Neon(_)) {
+                let (one, three) = (bottom(&one), bottom(&three));
+                assert!(
+                    three > one.map(|one| one + 30),
+                    "{look:?}: {one:?} {three:?}"
+                );
+                assert_eq!(
+                    three,
+                    bottom(&more),
+                    "{look:?}: the card stops at three lines"
+                );
+            }
+        }
     }
 
     #[test]
