@@ -8,7 +8,7 @@ case "$subject" in
 esac
 types='feat|fix|docs|refactor|test|chore|ci|build|perf'
 scopes='desktop|ci|deps|docs'
-if ! printf '%s' "$subject" | grep -Eq "^($types)(\(($scopes)\))?!?: [^A-Z]"; then
+if ! printf '%s' "$subject" | grep -Eq "^($types)(\(($scopes)\))?!?: [^A-Z[:space:]]"; then
   echo "commit-msg: subject must be 'type(scope): summary', the summary not starting with a capital" >&2
   echo "commit-msg: types: $types" >&2
   echo "commit-msg: scopes: $scopes" >&2
