@@ -218,6 +218,9 @@ def drive(old, current, out):
     try:
         desktop.start("release")
         for key, value in SETTINGS.items():
+            # The Windows installer owns the app-menu entry, so the app refuses this switch there.
+            if WINDOWS and key == "show_in_menu":
+                continue
             require(desktop.cli("settings", "set", "-", change={key: value}),
                     f"The published release refused {key}: {desktop.reply('settings', 'set', '-', change={key: value})}")
             got = desktop.get() or {}
