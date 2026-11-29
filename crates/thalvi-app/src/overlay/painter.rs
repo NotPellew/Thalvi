@@ -435,7 +435,7 @@ mod tests {
                 prop_assert!(
                     false,
                     "look {look:?} scheme dark={scheme} status {name} scale {scale} \
-                     slot {slot} wrote ({x}, {y}) outside its box; input {w:?}"
+                     slot {slot} cut a line or wrote ({x}, {y}) outside its box; input {w:?}"
                 );
             }
         }
@@ -443,7 +443,7 @@ mod tests {
 
     #[test]
     fn every_look_scheme_scale_and_status_keeps_its_text_inside_its_box() {
-        let w = Words {
+        let words = Words {
             target: "Target🇩🇪مرحبا语音".to_owned(),
             committed: "two short words with a verylongunbreakableword".to_owned(),
             partial: "e\u{0301}o\u{0301}u\u{0301}".to_owned(),
@@ -452,16 +452,23 @@ mod tests {
             headline: "语音识别你好世界".to_owned(),
             confirmation: "Delivered to كيت".to_owned(),
         };
-        for (look, scheme) in skins() {
-            for scale in [1.0, 2.0] {
-                for (name, status) in statuses(&w) {
-                    if let Some((slot, x, y)) =
-                        escaped_ink(look, scheme, scale, &status).into_iter().next()
-                    {
-                        panic!(
-                            "look {look:?} scheme dark={scheme} status {name} scale {scale} \
-                             slot {slot} wrote ({x}, {y}) outside its box"
-                        );
+        let long_app = Words {
+            target: "a-window-with-a-rather-long-name-".repeat(6),
+            confirmation: "Delivered, and the answer is on its way.".to_owned(),
+            ..words.clone()
+        };
+        for w in [&words, &long_app] {
+            for (look, scheme) in skins() {
+                for scale in [1.0, 2.0] {
+                    for (name, status) in statuses(w) {
+                        if let Some((slot, x, y)) =
+                            escaped_ink(look, scheme, scale, &status).into_iter().next()
+                        {
+                            panic!(
+                                "look {look:?} scheme dark={scheme} status {name} scale {scale} \
+                                 slot {slot} cut a line or wrote ({x}, {y}) outside its box; input {w:?}"
+                            );
+                        }
                     }
                 }
             }

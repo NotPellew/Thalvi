@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 64815de262b699e85c621c4cf3bfd579d580ddea51e454fa19a280201bc20408 # shrinks to w = Words { target: "", committed: "", partial: "", notice: "", ending: "", headline: "", confirmation: "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word " }, skin = 0, scale = 1.0, status_ix = 18

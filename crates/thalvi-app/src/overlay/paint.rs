@@ -81,14 +81,23 @@ type TextTarget = (&'static str, (f32, f32, f32, f32));
 #[cfg(test)]
 struct Ink {
     target: Option<TextTarget>,
+    text_scale: f32,
+    line: usize,
+    rows: Vec<(i32, i32)>,
     escaped: Vec<(&'static str, i32, i32)>,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The slot and box of the text being drawn, and the pixels that escaped it.
+    /// The slot and box of the text being drawn, its lines' ink, and the pixels that escaped it.
     static INK: RefCell<Ink> = const {
-        RefCell::new(Ink { target: None, escaped: Vec::new() })
+        RefCell::new(Ink {
+            target: None,
+            text_scale: 1.0,
+            line: 0,
+            rows: Vec::new(),
+            escaped: Vec::new(),
+        })
     };
 }
 
@@ -312,6 +321,45 @@ impl Canvas {
         INK.with(|ink| ink.borrow_mut().target = Some((slot, rect)));
     }
 
+    /// Starts collecting the ink of one text draw, at `scale` pixels per point.
+    #[cfg(test)]
+    pub(super) fn begin_text(scale: f32) {
+        INK.with(|ink| {
+            let mut ink = ink.borrow_mut();
+            ink.text_scale = scale;
+            ink.line = 0;
+            ink.rows.clear();
+        });
+    }
+
+    /// Marks which wrapped line the next glyphs belong to.
+    #[cfg(test)]
+    pub(super) fn text_line(line: usize) {
+        INK.with(|ink| ink.borrow_mut().line = line);
+    }
+
+    /// Reports lines whose ink is cut by the box they belong to, even when clipped.
+    #[cfg(test)]
+    pub(super) fn end_text() {
+        INK.with(|ink| {
+            let mut ink = ink.borrow_mut();
+            let Some((slot, (left, top, _width, height))) = ink.target else {
+                return;
+            };
+            let (top_px, bottom_px) = (top * ink.text_scale, (top + height) * ink.text_scale);
+            let mut cuts = Vec::new();
+            for (min_row, max_row) in ink.rows.iter().copied() {
+                let (first, last) = (min_row as f32 + 0.5, max_row as f32 + 0.5);
+                let cut = (first < top_px && last > top_px) || (last > bottom_px && first < bottom_px);
+                if cut {
+                    let row = if first < top_px { min_row } else { max_row };
+                    cuts.push((slot, left as i32, row));
+                }
+            }
+            ink.escaped.extend(cuts);
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn clear_escaped() {
         INK.with(|ink| ink.borrow_mut().escaped.clear());
@@ -370,6 +418,19 @@ impl Canvas {
                 if cover == 0 || px < 0 || px >= cw {
                     continue;
                 }
+                #[cfg(test)]
+                INK.with(|ink| {
+                    let mut ink = ink.borrow_mut();
+                    if ink.target.is_some() {
+                        let line = ink.line;
+                        if ink.rows.len() <= line {
+                            ink.rows.resize(line + 1, (i32::MAX, i32::MIN));
+                        }
+                        let rows = &mut ink.rows[line];
+                        rows.0 = rows.0.min(py);
+                        rows.1 = rows.1.max(py);
+                    }
+                });
                 let at = (py * cw + px) as usize;
                 let kept = clip.map_or(255, |mask| mask[at]);
                 let fade = bounds.map_or(1.0, |b| fade_at(px as f32 / scale, b));
@@ -731,7 +792,11 @@ impl Text {
         let Some(buffer) = self.shaped.remove(&key) else {
             return;
         };
-        for run in buffer.layout_runs() {
+        #[cfg(test)]
+        Canvas::begin_text(scale);
+        for (_line, run) in buffer.layout_runs().enumerate() {
+            #[cfg(test)]
+            Canvas::text_line(_line);
             let indent = match layout {
                 Layout::Line | Layout::Wrapped { .. } => 0.0,
                 Layout::Centred { width } => ((width * scale - run.line_w) / 2.0).max(0.0),
@@ -764,6 +829,8 @@ impl Text {
                 }
             }
         }
+        #[cfg(test)]
+        Canvas::end_text();
         self.shaped.insert(key, buffer);
     }
 }
