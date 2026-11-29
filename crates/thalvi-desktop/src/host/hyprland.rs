@@ -648,6 +648,16 @@ mod tests {
         active: &'static str,
         focus_lands_on: &'static str,
     ) -> Hyprland<FakeRunner> {
+        desktop_typing(windows, active, focus_lands_on, Ok(String::new()))
+    }
+
+    /// A [`desktop`] whose `wtype` answers `typing`.
+    fn desktop_typing(
+        windows: Vec<String>,
+        active: &'static str,
+        focus_lands_on: &'static str,
+        typing: Result<String, CommandError>,
+    ) -> Hyprland<FakeRunner> {
         let focused = Mutex::new(active.to_owned());
         host(move |argv, _| {
             let args: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -668,6 +678,7 @@ mod tests {
                 ["hyprctl", "-j", "getoption", "input:kb_file"] => Ok(UNSET.to_owned()),
                 ["hyprctl", "-j", "devices"] => Ok(keyboards(&[("us", "", 0, true)])),
                 ["hyprctl", "dispatch", "sendshortcut", _] => Ok("ok\n".to_owned()),
+                ["wtype", ..] => typing.clone(),
                 _ => Ok(String::new()),
             }
         })
@@ -1159,6 +1170,28 @@ mod tests {
                 .iter()
                 .all(|command| !command.starts_with("wtype"))
         );
+
+        for (name, typing, expected) in [
+            (
+                "wtype is missing",
+                CommandError::NotInstalled("wtype".to_owned()),
+                HostError::Unsupported("Desktop tool wtype is not installed.".to_owned()),
+            ),
+            (
+                "wtype fails after focus",
+                CommandError::Failed {
+                    program: "wtype".to_owned(),
+                    reason: None,
+                },
+                HostError::MaybePartial(
+                    "The app's shortcut may have been pressed only partly. Check the app."
+                        .to_owned(),
+                ),
+            ),
+        ] {
+            let host = desktop_typing(vec![row("0x1", 1, "code", 0)], "0x1", "0x1", Err(typing));
+            assert_eq!(host.focus_app(&app), Err(expected), "{name}");
+        }
     }
 
     #[test]
