@@ -105,8 +105,9 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .none { margin: var(--empty-inset) 0; font: var(--fs-12) var(--mono); color: var(--mut); }
 .row[data-label="live recognizer"] { flex-wrap: wrap; }
 .row[data-label="live recognizer"] > .what { flex: 1 1 var(--recognizer-label-basis); }
-.row[data-label="live recognizer"] > .ctl { flex: 0 0 auto; max-width: 100%; }
-.row[data-label="live recognizer"] select { max-width: 100%; }
+.row[data-label="live recognizer"] > .ctl { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.row[data-label="live recognizer"] .stack { min-width: 0; max-width: 100%; }
+.row[data-label="live recognizer"] select { max-width: 100%; min-width: 0; box-sizing: border-box; }
 .row:has(+ .table[data-kind]) > .what { max-width: none; }
 .next-dictation { margin: var(--fold-margin) 0; font-size: var(--fs-13); }
 .next-dictation:empty { display: none; }
@@ -205,7 +206,6 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   .row { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
   .what { max-width: none; }
   .row[data-label="live recognizer"] > .what { flex: none; }
-  .row[data-label="live recognizer"] .stack { min-width: 0; max-width: 100%; }
   .ctl { flex: none; justify-content: flex-start; }
   .card { grid-template-columns: minmax(0, 1fr); }
   .card button { grid-column: 1; }
