@@ -31,13 +31,13 @@ check() {
 git branch -q main
 check 'desktop app' crates/thalvi-desktop/src/config.rs
 check app crates/thalvi-app/src/update.rs
-check desktop-ui crates/thalvi-app/ui/src/main.ts
+check 'app desktop-ui' crates/thalvi-app/ui/src/main.ts
 check speech speech/asr/app.py speech/nemotron-asr.sh
 check issues .github/scripts/issue-refs.test.sh
 check 'desktop app desktop-ui' crates/thalvi-desktop/src/a.rs crates/thalvi-app/src/b.rs crates/thalvi-app/ui/src/c.ts
 check none README.md decisions/app.md .agents/skills/verify-thalvi/SKILL.md .github/pull_request_template.md
 check speech speech/README.md
-check desktop-ui README.md crates/thalvi-app/ui/src/a.ts
+check 'app desktop-ui' README.md crates/thalvi-app/ui/src/a.ts
 check all crates/thalvi-app/README.md
 for file in Cargo.toml Cargo.lock rust-toolchain.toml .cargo/mutants.toml .node-version deny.toml \
   .github/workflows/ci.yml .github/scripts/changed crates/thalvi-app/tauri.conf.json crates/thalvi-asr/src/lib.rs \
