@@ -122,9 +122,10 @@ textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .entries { display: flex; flex-direction: column; gap: var(--stack-gap); max-height: var(--entries-max); overflow-y: auto; }
 .entries > .note { padding: var(--entry-note-pad-y) var(--entry-note-pad-x); }
 .entries > .note:focus-visible { outline-offset: -2px; }
-.entry { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-entry); padding: var(--card-pad-y) var(--card-pad-x); display: grid; grid-template-columns: 1fr auto; gap: var(--entry-gap-y) var(--entry-gap-x); }
-.entry header { grid-column: 1; display: flex; flex-wrap: wrap; gap: var(--entry-head-gap-y) var(--entry-head-gap-x); font: var(--fs-12) var(--mono); color: var(--mut); }
-.entry p { grid-column: 1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-entry); padding: var(--card-pad-y) var(--card-pad-x); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--entry-gap-y) var(--entry-gap-x); }
+.entry header { grid-column: 1; display: flex; flex-wrap: wrap; gap: var(--entry-head-gap-y) var(--entry-head-gap-x); font: var(--fs-12) var(--mono); color: var(--mut); min-width: 0; }
+.entry header > span { min-width: 0; overflow-wrap: anywhere; }
+.entry p { grid-column: 1; margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .entry p.corrected { color: var(--mut); }
 .entry .trow { grid-column: 2; grid-row: 1 / span 2; align-self: start; }
 /* An open question takes the whole width, so it never squeezes the text beside it. */
