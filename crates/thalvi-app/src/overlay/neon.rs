@@ -1,5 +1,5 @@
-//! The neon look: a glass pill with a dot, nine level bars, a label and the target, and under it a
-//! card with the last lines of the draft; in the system's light or dark colours.
+//! The neon and plain looks: a pill with a dot, nine level bars, a label and the target, and under
+//! it a card with the last lines of the draft; in the system's light or dark colours.
 
 use std::f32::consts::PI;
 
@@ -207,7 +207,7 @@ impl Neon {
             }
             _ => theme.accent,
         };
-        if !matches!(tone, Tone::Quiet | Tone::Working) {
+        if theme.effects && !matches!(tone, Tone::Quiet | Tone::Working) {
             let (left, radius, opacity) = art::DOT_HALO;
             canvas.rect(
                 (x - left, middle - radius, 2.0 * radius, 2.0 * radius),
@@ -703,6 +703,9 @@ fn shadow(
     radius: f32,
     theme: &Theme,
 ) {
+    if !theme.effects {
+        return;
+    }
     for (spread, alpha) in art::SHADOW_LAYERS {
         canvas.rect(
             (

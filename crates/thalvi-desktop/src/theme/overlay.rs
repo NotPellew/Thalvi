@@ -1,4 +1,4 @@
-//! The overlay's built-in artwork and the fixed values used to draw it.
+//! The overlay's built-in artwork and the fixed values the four looks draw it with.
 
 use super::{Color, Scheme, Style};
 use crate::config::Look;
@@ -215,7 +215,7 @@ impl Module {
     }
 }
 
-/// Colours and measures for Neon in the requested system scheme.
+/// Colours and measures for Neon and Plain in the requested system scheme.
 #[derive(Debug)]
 pub struct Neon {
     pub measures: Measures,
@@ -228,6 +228,7 @@ pub struct Neon {
     pub accent: Rgba,
     pub blue: Rgba,
     pub shadow: Rgba,
+    pub effects: bool,
 }
 
 impl Neon {
@@ -235,6 +236,7 @@ impl Neon {
     pub fn resolve(style: &Style, dark: bool) -> Self {
         let scheme = style.scheme(dark);
         let line = Rgba::from(scheme.border);
+        let plain = style.look() == Look::Plain;
         Self {
             measures: Measures::of(scheme),
             state: StateColors {
@@ -256,13 +258,20 @@ impl Neon {
             } else {
                 WHITE
             })
-            .faded(if dark { 0.95 } else { 0.96 }),
+            .faded(if plain {
+                1.0
+            } else if dark {
+                0.95
+            } else {
+                0.96
+            }),
             line,
             fg: scheme.text.into(),
             muted: scheme.muted.into(),
             accent: scheme.accent.into(),
             blue: scheme.secondary.into(),
-            shadow: BLACK,
+            shadow: BLACK.alpha(if plain { 0.0 } else { 1.0 }),
+            effects: !plain,
         }
     }
 }

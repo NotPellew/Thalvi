@@ -1,4 +1,4 @@
-//! The fixed palettes the three looks draw with.
+//! The fixed palettes the four looks draw with.
 
 use crate::config::Look;
 
@@ -80,7 +80,7 @@ pub struct Scheme {
     pub pulse: bool,
 }
 
-/// A look's fixed palette, with a light scheme only for Neon.
+/// A look's fixed palette, with a light scheme for Neon and Plain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     look: Look,
@@ -109,6 +109,11 @@ impl Style {
     #[must_use]
     pub fn of(look: Look) -> Self {
         match look {
+            Look::Plain => Self {
+                look,
+                dark: plain_dark(),
+                light: Some(plain_light()),
+            },
             Look::Neon => Self {
                 look,
                 dark: neon_dark(),
@@ -134,6 +139,62 @@ const MONO: &str = "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, 
 fn with_fonts(mut scheme: Scheme) -> Scheme {
     SANS.clone_into(&mut scheme.font_family);
     MONO.clone_into(&mut scheme.mono_family);
+    scheme
+}
+
+fn plain_dark() -> Scheme {
+    with_fonts(Scheme {
+        background: must("#1f1f1f"),
+        surface: must("#2a2a2a"),
+        raised: must("#333333"),
+        text: must("#e6e6e6"),
+        muted: must("#a0a0a0"),
+        border: must("#3a3a3a"),
+        accent: must("#7aa2c8"),
+        on_accent: must("#1f1f1f"),
+        secondary: must("#8fb3d4"),
+        pending: must("#d0a657"),
+        done: must("#7fb894"),
+        failed: must("#d98a80"),
+        live: must("#3a3a3a"),
+        working: must("#a0a0a099"),
+        quiet: must("#a0a0a0"),
+        chamfer: 0,
+        border_width: 1,
+        opacity: 1.0,
+        glow: 0.0,
+        mesh: 0.0,
+        scanlines: false,
+        corners: false,
+        shine: false,
+        font_family: String::new(),
+        mono_family: String::new(),
+        font_scale: 1.0,
+        font_weight: 400,
+        tracking: 0.0,
+        spacing: 1.0,
+        radius: 6,
+        pulse: false,
+    })
+}
+
+fn plain_light() -> Scheme {
+    let mut scheme = plain_dark();
+    scheme.background = must("#f5f5f5");
+    scheme.surface = must("#ffffff");
+    scheme.raised = must("#ececec");
+    scheme.text = must("#1f1f1f");
+    scheme.muted = must("#555555");
+    scheme.border = must("#d0d0d0");
+    scheme.accent = must("#2b5d8a");
+    scheme.on_accent = must("#ffffff");
+    scheme.secondary = must("#3a6ea5");
+    scheme.pending = must("#8a5a00");
+    scheme.done = must("#2f6b46");
+    scheme.failed = must("#a3352b");
+    scheme.live = must("#d0d0d0");
+    scheme.working = must("#55555599");
+    scheme.quiet = must("#555555");
     scheme
 }
 
@@ -279,6 +340,7 @@ impl Look {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Plain => "plain",
             Self::Neon => "neon",
             Self::Holo => "holo",
             Self::Gunmetal => "gunmetal",
@@ -376,8 +438,18 @@ mod tests {
                 ("body on surface", scheme.text, scheme.surface, 4.5),
                 ("muted on background", scheme.muted, scheme.background, 3.0),
                 ("muted on surface", scheme.muted, scheme.surface, 3.0),
-                ("secondary on background", scheme.secondary, scheme.background, 3.0),
-                ("accent on background", scheme.accent, scheme.background, 3.0),
+                (
+                    "secondary on background",
+                    scheme.secondary,
+                    scheme.background,
+                    3.0,
+                ),
+                (
+                    "accent on background",
+                    scheme.accent,
+                    scheme.background,
+                    3.0,
+                ),
                 ("accent on surface", scheme.accent, scheme.surface, 3.0),
             ] {
                 let got = ratio(foreground, background);

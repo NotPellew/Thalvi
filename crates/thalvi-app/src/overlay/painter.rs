@@ -30,7 +30,7 @@ impl Skin {
                 overlay::Module::resolve(style),
                 scale,
             )?),
-            Look::Neon => Self::Neon(Neon::new(overlay::Neon::resolve(style, dark))),
+            Look::Plain | Look::Neon => Self::Neon(Neon::new(overlay::Neon::resolve(style, dark))),
         })
     }
 }
@@ -237,34 +237,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_look_shows_each_state_in_its_tone() {
-        let pending = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: "hello".to_owned(),
-            waiting_for_quiet: false,
-            pause_ms: 2500,
-            copies: false,
-            final_confirmation: None,
-        };
-        let done = Status::Done {
-            target: None,
-            route: CaptureRoute::Paste,
-            notice: "Delivered.".to_owned(),
-            wake_words: true,
-        };
-        let failed = Status::Failed {
-            kind: FailureKind::Other,
-            offer: None,
-            notice: String::new(),
-            headline: "No words heard".to_owned(),
-            causes: Vec::new(),
-        };
-        // The module looks light the middle of their bottom line, neon the top of its pill.
+    type ToneCase = (Look, bool, (f32, f32), [[u8; 3]; 4]);
+
+    /// Where each look's tones are sampled, and its four state colours.
+    fn tone_cases() -> [ToneCase; 6] {
+        // The module looks light the middle of their bottom line, pill looks the top of the pill.
         let line = (WIDTH / 2.0, 83.0);
         let pill = (WIDTH / 2.0, 26.5);
-        let cases = [
+        [
             (
                 Look::Gunmetal,
                 true,
@@ -331,8 +311,34 @@ mod tests {
                     [0xa3, 0x35, 0x2b],
                 ],
             ),
-        ];
-        for (look, dark, at, tones) in cases {
+        ]
+    }
+
+    #[test]
+    fn each_look_shows_each_state_in_its_tone() {
+        let pending = Status::Pending {
+            target: None,
+            route: CaptureRoute::Paste,
+            text: "hello".to_owned(),
+            waiting_for_quiet: false,
+            pause_ms: 2500,
+            copies: false,
+            final_confirmation: None,
+        };
+        let done = Status::Done {
+            target: None,
+            route: CaptureRoute::Paste,
+            notice: "Delivered.".to_owned(),
+            wake_words: true,
+        };
+        let failed = Status::Failed {
+            kind: FailureKind::Other,
+            offer: None,
+            notice: String::new(),
+            headline: "No words heard".to_owned(),
+            causes: Vec::new(),
+        };
+        for (look, dark, at, tones) in tone_cases() {
             let mut painter = painter(1.0, look, dark);
             for (status, want) in [capturing(), pending.clone(), done.clone(), failed.clone()]
                 .iter()

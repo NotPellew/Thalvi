@@ -133,13 +133,14 @@ impl DesktopConfig {
     }
 }
 
-/// How the overlay and the settings window look; `Gunmetal` unless the user picks another.
+/// How the overlay and the settings window look; `Plain` unless the user picks another.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", rename_all = "lowercase")]
 pub enum Look {
+    #[default]
+    Plain,
     Neon,
     Holo,
-    #[default]
     Gunmetal,
 }
 
@@ -148,10 +149,11 @@ impl TryFrom<String> for Look {
 
     fn try_from(name: String) -> Result<Self, String> {
         match name.as_str() {
+            "plain" => Ok(Self::Plain),
             "neon" => Ok(Self::Neon),
             "holo" => Ok(Self::Holo),
             "gunmetal" => Ok(Self::Gunmetal),
-            _ => Err("look must be gunmetal, holo or neon.".to_owned()),
+            _ => Err("look must be plain, gunmetal, holo or neon.".to_owned()),
         }
     }
 }
