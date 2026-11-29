@@ -1382,15 +1382,13 @@ mod tests {
         rig.host
             .log()
             .stops
-            .extend([Stop::Busy, Stop::Busy, Stop::Stopped]);
+            .extend([Stop::Busy, Stop::Busy, Stop::Busy, Stop::Stopped]);
         rig.updates.check_now();
         Rig::pass(10).await;
-        assert_eq!(
-            rig.phase(),
-            Phase::Ready {
-                version: "0.2.0".to_owned()
-            }
-        );
+        let ready = Phase::Ready {
+            version: "0.2.0".to_owned(),
+        };
+        assert_eq!(rig.phase(), ready);
         assert_eq!(
             rig.host.log().asked.len(),
             1,
@@ -1405,6 +1403,27 @@ mod tests {
         Rig::pass(1).await;
         assert_eq!(rig.host.log().asked.len(), 2);
         assert_eq!(rig.fake.script().installs.len(), 0, "still busy");
+
+        rig.updates.config_changed();
+        Rig::pass(5).await;
+        assert_eq!(
+            rig.host.log().asked.len(),
+            2,
+            "the same channel asks nothing"
+        );
+        rig.updates.check_now();
+        Rig::pass(5).await;
+        assert_eq!(rig.phase(), ready);
+        assert_eq!(
+            rig.host.log().asked.len(),
+            3,
+            "a manual check asks the engine"
+        );
+        let fetched = {
+            let script = rig.fake.script();
+            (script.checks, script.downloads)
+        };
+        assert_eq!(fetched, (1, 1), "the waiting download is not fetched again");
 
         Rig::pass(INSTALL_RETRY.as_secs()).await;
         assert_eq!(
@@ -1472,6 +1491,30 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn switching_channels_drops_a_waiting_update_of_the_other_one_and_checks_again() {
+        let quiet = Rig::start_with("0.1.0", Snapshot::start(None), UpdateChannel::Development);
+        quiet
+            .fake
+            .script()
+            .answers
+            .push_back(Answer::Offer("0.2.0-dev.3"));
+        quiet.updates.check_now();
+        Rig::pass(10).await;
+        assert!(matches!(quiet.phase(), Phase::Ready { .. }));
+        let asked = quiet.host.log().asked.len();
+        *quiet.channel.lock().unwrap() = UpdateChannel::Stable;
+        quiet.host.log().stops.push_back(Stop::Stopped);
+        quiet.updates.quiet();
+        Rig::pass(60).await;
+        assert_eq!(
+            quiet.host.log().asked.len(),
+            asked,
+            "an update of a deselected channel is not offered to the engine"
+        );
+        assert!(
+            quiet.fake.script().installs.is_empty(),
+            "nothing is installed"
+        );
+
         let rig = Rig::start_with("0.1.0", Snapshot::start(None), UpdateChannel::Development);
         rig.fake
             .script()

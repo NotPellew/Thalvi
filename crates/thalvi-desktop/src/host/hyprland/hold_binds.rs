@@ -555,6 +555,7 @@ mod tests {
 
     use super::*;
     use crate::hold::{Action, KeyMode, KeyName};
+    use crate::host::command::CommandError;
     use crate::host::command::fakes::FakeRunner;
 
     /// How long a test waits for something that must happen.
@@ -566,6 +567,8 @@ mod tests {
         binds: Mutex<Vec<serde_json::Value>>,
         /// The key whose binds Hyprland refuses.
         refuses: Mutex<Option<&'static str>>,
+        /// Replies that stand in for Hyprland's own to a command containing the text.
+        overrides: Mutex<Vec<(&'static str, Result<String, CommandError>)>>,
         runner: Arc<FakeRunner>,
     }
 
@@ -576,12 +579,25 @@ mod tests {
                 Self {
                     binds: Mutex::new(existing),
                     refuses: Mutex::new(None),
+                    overrides: Mutex::new(Vec::new()),
                     runner: Arc::new(FakeRunner::new(move |argv, _| {
                         this.upgrade()
-                            .map_or_else(|| Ok(String::new()), |hypr| Ok(hypr.answer(argv)))
+                            .map_or_else(|| Ok(String::new()), |hypr| hypr.reply(argv))
                     })),
                 }
             })
+        }
+
+        fn reply(&self, argv: &[String]) -> Result<String, CommandError> {
+            let command = argv.join(" ");
+            let overridden = self
+                .overrides
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(text, _)| command.contains(text))
+                .map(|(_, reply)| reply.clone());
+            overridden.unwrap_or_else(|| Ok(self.answer(argv)))
         }
 
         fn answer(&self, argv: &[String]) -> String {
@@ -1071,6 +1087,65 @@ mod tests {
             ))
         );
         assert_eq!(hypr.bound(), []);
+
+        let failed = |reason: &str| CommandError::Failed {
+            program: "hyprctl".to_owned(),
+            reason: Some(reason.to_owned()),
+        };
+        let cases = [
+            (
+                "an unreadable bind list",
+                "-j binds",
+                Ok("not json".to_owned()),
+                HostError::NothingTyped("The desktop returned an invalid bind list.".to_owned()),
+            ),
+            (
+                "no hyprctl",
+                "-j binds",
+                Err(CommandError::NotInstalled("hyprctl".to_owned())),
+                HostError::Unsupported("Desktop tool hyprctl is not installed.".to_owned()),
+            ),
+            (
+                "a batch that cannot run",
+                "--batch",
+                Err(failed("socket closed")),
+                HostError::NothingTyped(
+                    "Hyprland would not bind the hold keys: Desktop tool hyprctl failed: socket closed."
+                        .to_owned(),
+                ),
+            ),
+            (
+                "a batch with no answer",
+                "--batch",
+                Ok(String::new()),
+                HostError::NothingTyped(
+                    "Hyprland would not bind the hold keys: no answer.".to_owned(),
+                ),
+            ),
+        ];
+        for (name, command, reply, expected) in cases {
+            let hypr = Compositor::new(Vec::new());
+            hypr.overrides.lock().unwrap().push((command, reply));
+            let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
+            assert_eq!(watch.err(), Some(expected), "{name}");
+            assert_eq!(hypr.bound(), [], "{name}");
+        }
+
+        // The binds stay in Hyprland when they cannot be removed, and the user is told.
+        let hypr = Compositor::new(Vec::new());
+        let (watch, notices) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
+        hypr.overrides
+            .lock()
+            .unwrap()
+            .push(("keyword unbind", Err(failed("socket closed"))));
+        drop(watch);
+        assert_eq!(hypr.bound().len(), 4);
+        assert_eq!(
+            notices.try_iter().last().as_deref(),
+            Some(
+                "Thalvi could not remove its hold key binds from Hyprland: Desktop tool hyprctl failed: socket closed. They stay until Hyprland reloads its config."
+            )
+        );
     }
 
     #[test]
@@ -1100,12 +1175,14 @@ mod tests {
             "each key reports the row it is in the new list"
         );
 
-        let toggle = KeyBind::new(
-            Action::Dictate,
-            KeyMode::Toggle,
-            KeyName::parse("F8").unwrap(),
-        );
-        let moved = [write("F10"), toggle];
+        let toggle = || {
+            KeyBind::new(
+                Action::Dictate,
+                KeyMode::Toggle,
+                KeyName::parse("F8").unwrap(),
+            )
+        };
+        let moved = [write("F10"), toggle()];
         let (changed, _) = bind_keys(&hypr, &installed, EXE, &moved);
         let changed = changed.unwrap();
         assert_eq!(hypr.bound(), bound_by_thalvi(EXE, &moved));
@@ -1115,6 +1192,20 @@ mod tests {
         restored.sort();
         let mut expected = bound_by_thalvi(EXE, &[hold("F8"), write("F10")]);
         expected.sort();
+        assert_eq!(restored, expected);
+
+        // The rows change again and F9 is refused halfway: the batch had replaced F8 and F10, so their old binds come back.
+        *hypr.refuses.lock().unwrap() = Some("F9");
+        let (refused, _) = bind_keys(
+            &hypr,
+            &installed,
+            EXE,
+            &[write("F10"), toggle(), hold("F9")],
+        );
+        assert!(refused.is_err());
+        *hypr.refuses.lock().unwrap() = None;
+        let mut restored = hypr.bound();
+        restored.sort();
         assert_eq!(restored, expected);
 
         // F7 is taken by another bind: the change is refused and the keys in use stay.

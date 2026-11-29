@@ -806,6 +806,11 @@ mod tests {
                 ConnectFailure::Rejected(404),
                 "it answered HTTP 404 instead of a speech connection",
             ),
+            (
+                tungstenite::Error::Tls(tungstenite::error::TlsError::InvalidDnsName),
+                ConnectFailure::Tls,
+                "the secure connection failed",
+            ),
         ];
         for (error, reason, words) in cases {
             assert_eq!(ConnectFailure::of(&error), reason, "{error}");

@@ -976,21 +976,79 @@ mod tests {
     }
 
     #[test]
-    fn neons_pill_shows_when_a_live_capture_is_transcribing() {
-        let mut view = View::new(false);
-        view.set_status(
-            Status::Transcribing {
-                target: Some("Editor".to_owned()),
-                route: CaptureRoute::Paste,
-            },
-            0.0,
-        );
-
-        assert_eq!(
-            pill_words(&view),
-            (Tone::Working, "TRANSCRIBING…".to_owned(), Some("Editor"))
-        );
-        assert_eq!(view.label.as_deref(), Some("TRANSCRIBING…"));
+    fn neons_pill_names_what_the_dictation_is_doing_or_why_it_failed() {
+        let target = || Some("Editor".to_owned());
+        let failed = |kind| Status::Failed {
+            kind,
+            offer: None,
+            notice: String::new(),
+            headline: "Nothing was sent".to_owned(),
+            causes: Vec::new(),
+        };
+        for (status, tone, words, named) in [
+            (
+                Status::Transcribing {
+                    target: target(),
+                    route: CaptureRoute::Paste,
+                },
+                Tone::Working,
+                "TRANSCRIBING…",
+                Some("Editor"),
+            ),
+            (
+                Status::Writing {
+                    target: target(),
+                    text: String::new(),
+                },
+                Tone::Working,
+                "WRITING…",
+                Some("Editor"),
+            ),
+            (
+                Status::Thinking { target: target() },
+                Tone::Working,
+                "THINKING…",
+                Some("Editor"),
+            ),
+            (
+                Status::StartingChat {
+                    target: target(),
+                    again: false,
+                },
+                Tone::Working,
+                "STARTING MODEL…",
+                Some("Editor"),
+            ),
+            (
+                Status::StartingChat {
+                    target: target(),
+                    again: true,
+                },
+                Tone::Working,
+                "RESTARTING MODEL…",
+                Some("Editor"),
+            ),
+            (
+                failed(crate::status::FailureKind::Delivery),
+                Tone::Failed,
+                "Nothing was sent",
+                None,
+            ),
+            (
+                failed(crate::status::FailureKind::Other),
+                Tone::Failed,
+                "Nothing was sent",
+                None,
+            ),
+        ] {
+            let mut view = View::new(false);
+            view.set_status(status.clone(), 0.0);
+            assert_eq!(
+                pill_words(&view),
+                (tone, words.to_owned(), named),
+                "{status:?}"
+            );
+        }
     }
 
     #[test]

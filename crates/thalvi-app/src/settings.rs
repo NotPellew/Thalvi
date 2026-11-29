@@ -552,10 +552,20 @@ mod tests {
             "saved",
             "a server's key survives the switch"
         );
-        assert!(
-            switched_to_lighter_model(&saved, "nemotron_160ms").is_err(),
-            "only a lighter model may be offered"
-        );
+        let refusals = [
+            (&saved, "nemotron_160ms", "is not a lighter model"),
+            (&current, "no_such_model", "is not a speech model"),
+        ];
+        for (config, name, reason) in refusals {
+            let refused = switched_to_lighter_model(config, name).unwrap_err();
+            assert!(refused.contains(reason), "{name}: {refused}");
+        }
+        let on_server = DesktopConfig::from_json_str(
+            r#"{"stt":{"entries":[{"kind":"on_device","id":"dev","name":"On this computer","active":false,"model":"nemotron_160ms"},{"kind":"open_ai","id":"server","name":"Server","active":true,"address":"http://127.0.0.1:1/v1","model":"m"}]}}"#,
+        )
+        .unwrap();
+        let refused = switched_to_lighter_model(&on_server, "parakeet_tdt_v3").unwrap_err();
+        assert!(refused.contains("not on this computer"), "{refused}");
     }
 
     fn store(name: &str) -> (Store, PathBuf) {
@@ -618,28 +628,23 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "apps",
-                "capture_limits",
-                "cues",
-                "ending_pause",
-                "endings",
-                "history",
-                "keys",
-                "look",
-                "microphone",
-                "overlay",
-                "recordings",
-                "scripts",
-                "stt",
-                "update_channel",
-                "wake",
-                "writing",
-                "writing_default_prompt"
-            ]
-        );
+        let contract = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/src/contract.ts"),
+        )
+        .unwrap();
+        let mut declared: Vec<&str> = contract
+            .split("export interface Settings {\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name)
+            .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(keys, declared, "the fields contract.ts's Settings declares");
         assert_eq!(
             settings["recordings"],
             json!({"metrics": true, "text": false, "audio": true})
@@ -1046,6 +1051,11 @@ mod tests {
             .map(|entry| entry["has_key"].clone())
             .collect();
         assert_eq!(has, [json!(true), json!(true), json!(true), json!(false)]);
+        for shown in form["stt"]["entries"].as_array().unwrap() {
+            let mut sent = shown.clone();
+            sent.as_object_mut().unwrap().remove("has_key");
+            entries::check(&sent).unwrap();
+        }
 
         // An untouched form keeps both keys; a replaced key changes and a cleared one empties.
         let keys = |config: &DesktopConfig| {

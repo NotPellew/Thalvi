@@ -937,8 +937,10 @@ mod tests {
     }
 
     fn reply_of(parts: &[&[u8]]) -> Reply {
-        let parts: Vec<reqwest::Result<Vec<u8>>> =
-            parts.iter().map(|part| Ok(part.to_vec())).collect();
+        reply_from(parts.iter().map(|part| Ok(part.to_vec())).collect())
+    }
+
+    fn reply_from(parts: Vec<reqwest::Result<Vec<u8>>>) -> Reply {
         Reply {
             chunks: Box::pin(futures_util::stream::iter(parts)),
             pending: Vec::new(),
@@ -966,12 +968,27 @@ mod tests {
             b": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
             before,
             after,
-            b"data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\ndata: [DONE]\n\n",
+            b"data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\n",
+            b"data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n",
             b"data: {\"choices\":[{\"delta\":{\"content\":\"after done\"}}]}\n\n",
         ]);
         assert_eq!(
             pieces(reply).await,
             (vec![text("Héllo"), text(" there")], Ok(()))
+        );
+
+        let cut = reqwest::Client::new()
+            .get("no url")
+            .build()
+            .expect_err("a request without a URL cannot be built");
+        let broken = reply_from(vec![
+            Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n".to_vec()),
+            Err(cut),
+        ]);
+        assert_eq!(
+            pieces(broken).await,
+            (vec![text("Hi")], Err(WritingError::Unreachable)),
+            "a connection that breaks mid-answer keeps what came before it"
         );
     }
 

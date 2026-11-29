@@ -1831,6 +1831,18 @@ mod tests {
             FolderError::NotAFolder(file.clone()).to_string(),
             format!("{} is not a folder.", file.display())
         );
+        // Windows reports a path through a file as missing.
+        #[cfg(unix)]
+        {
+            let inside = file.join("model");
+            assert_eq!(
+                check_folder(&inside),
+                Err(FolderError::Unreadable(
+                    inside,
+                    std::io::ErrorKind::NotADirectory
+                ))
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2247,6 +2259,15 @@ mod tests {
             (Some(&encoder[..]), Some(&tdt[..]), 4, None),
             (Some(&[1, 0, -1][..]), Some(&tdt[..]), 8, None),
             (Some(&[1, -1, -1][..]), Some(&tdt[..]), 8, None),
+            (Some(&[1, 1024][..]), Some(&tdt[..]), 8, None),
+            (Some(&[1, 1024, -1, -1][..]), Some(&tdt[..]), 8, None),
+            (Some(&encoder[..]), Some(&[-1, -1, 8198][..]), 8, None),
+            (
+                Some(&encoder[..]),
+                Some(&[-1, -1, -1, -1, 8198][..]),
+                8,
+                None,
+            ),
             (None, Some(&tdt[..]), 8, None),
             (Some(&encoder[..]), None, 8, None),
         ] {
@@ -2386,52 +2407,64 @@ mod tests {
         "▁hills",
     ];
 
-    #[test]
-    fn a_long_final_keeps_whole_words_at_the_tail_join() {
-        const END: usize = 160;
-        const OFFSET: usize = 128;
-        type Script = &'static [(usize, &'static str)];
-        let cases: [(&str, Script, Script, &str); 8] = [
+    const END: usize = 160;
+    const OFFSET: usize = 128;
+    /// The tail's own window, then the whole stretch's when the tail could not be used.
+    const TAIL_HEARD: usize = END - OFFSET + 10;
+    const WHOLE_HEARD: usize = END + 10;
+    type Script = &'static [(usize, &'static str)];
+    /// (case, the text shown, what the tail hears, the windows heard, the final's text)
+    type JoinCase = (&'static str, Script, Script, &'static [usize], &'static str);
+
+    fn join_cases() -> [JoinCase; 11] {
+        [
             (
                 "cut word",
                 &[(131, "▁the"), (136, "▁region")],
                 &[(132, "▁the"), (135, "▁region"), (139, "▁moves")],
+                &[TAIL_HEARD],
                 "the region moves",
             ),
             (
                 "merged word",
                 &[(131, "▁for"), (133, "▁every"), (136, "▁region")],
                 &[(132, "▁for"), (135, "▁ev"), (136, "ery"), (139, "▁region")],
+                &[TAIL_HEARD],
                 "for every region",
             ),
             (
                 "exact overlap",
                 &[(132, "▁the"), (136, "▁region")],
                 &[(137, "▁the"), (139, "▁region")],
+                &[TAIL_HEARD],
                 "the region",
             ),
             (
                 "same word with different pieces",
                 &[(130, "▁for"), (133, "▁every"), (136, "▁region")],
                 &[(137, "▁ev"), (138, "ery"), (139, "▁region")],
+                &[TAIL_HEARD],
                 "for every region",
             ),
             (
                 "shifted phrase",
                 &[(130, "▁other"), (133, "▁side"), (135, "▁of"), (136, "▁the")],
                 &[(137, "▁side"), (139, "▁of"), (140, "▁the"), (141, "▁hill")],
+                &[TAIL_HEARD],
                 "other side of the hill",
             ),
             (
                 "cut word without an earlier match",
                 &[(126, "▁the"), (136, "▁region"), (140, "▁moves")],
                 &[(135, "▁region"), (140, "▁moves")],
+                &[TAIL_HEARD],
                 "the region moves",
             ),
             (
                 "tail has words only before the cut",
                 &[(126, "▁the"), (136, "▁region")],
                 &[(133, "▁moves")],
+                &[TAIL_HEARD],
                 "the",
             ),
             (
@@ -2449,9 +2482,36 @@ mod tests {
                     (139, "▁the"),
                     (142, "▁hills"),
                 ],
+                &[TAIL_HEARD],
                 "the region of the hills",
             ),
-        ];
+            (
+                "the tail reads the live word at the cut as another one",
+                &[(130, "▁the"), (136, "▁region")],
+                &[(140, "▁moves")],
+                &[TAIL_HEARD],
+                "the moves",
+            ),
+            (
+                "no word begins in the tail's reach",
+                &[(50, "▁the"), (140, "▁region")],
+                &[(135, "▁region"), (139, "▁moves")],
+                &[WHOLE_HEARD],
+                "region moves",
+            ),
+            (
+                "the tail hears nothing",
+                &[(132, "▁the"), (136, "▁region")],
+                &[],
+                &[TAIL_HEARD, WHOLE_HEARD],
+                "",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_long_final_keeps_whole_words_at_the_tail_join() {
+        let cases = join_cases();
         let pieces = Arc::new(SPLICE_PIECES.map(String::from).to_vec());
         let frames = |script: Script, offset: usize| {
             let mut frames = vec![Vec::new(); END - offset];
@@ -2461,7 +2521,7 @@ mod tests {
             frames
         };
         let mut failures = Vec::new();
-        for (case, shown, tail, expected) in cases {
+        for (case, shown, tail, heard, expected) in cases {
             let backend = SpliceFake {
                 frames: frames(tail, OFFSET),
                 windows: Vec::new(),
@@ -2469,7 +2529,7 @@ mod tests {
             let mut stream = Replayed::new(backend, Arc::clone(&pieces));
             stream.shown = frames(shown, 0);
             let final_frames = stream.finish(&sound(END * 1280, 0)).unwrap();
-            assert_eq!(stream.backend.windows, [END - OFFSET + 10], "{case}");
+            assert_eq!(stream.backend.windows, heard, "{case}");
             assert_eq!(final_frames.len(), END, "{case}");
             let actual = final_frames
                 .iter()

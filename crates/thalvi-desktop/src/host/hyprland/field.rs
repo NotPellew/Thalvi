@@ -915,4 +915,35 @@ mod tests {
         }
         ACTIVE.store(true, Ordering::Relaxed);
     }
+
+    #[test]
+    fn a_process_belongs_to_the_window_of_its_parent_and_not_the_reverse() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("120")
+            .spawn()
+            .unwrap();
+        let (parent, child_pid) = (std::process::id(), child.id());
+        let (own, below, above) = (
+            A11y::belongs(parent, parent),
+            A11y::belongs(child_pid, parent),
+            A11y::belongs(parent, child_pid),
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(own, "a window's own process");
+        assert!(below, "a child of the window");
+        assert!(!above, "not the other way round");
+        assert!(!A11y::belongs(child_pid, parent), "a process that is gone");
+    }
+
+    #[test]
+    fn a_failure_of_an_earlier_listener_does_not_mark_the_bus_unreachable() {
+        let a11y = A11y::new();
+        a11y.generation.store(2, Ordering::Release);
+        a11y.connected.store(true, Ordering::Release);
+        a11y.fail(1);
+        assert!(a11y.connected() && !a11y.unavailable());
+        a11y.fail(2);
+        assert!(!a11y.connected() && a11y.unavailable());
+    }
 }

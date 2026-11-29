@@ -915,10 +915,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_status_is_the_json_the_ui_reads() {
-        let cases = [
+    /// The statuses up to the end of a capture and the JSON the UI reads for each.
+    fn capture_statuses() -> Vec<(Status, serde_json::Value)> {
+        vec![
             (Status::Paused, json!({"state": "paused"})),
+            (Status::Listening, json!({"state": "listening"})),
             (Status::KeyboardOnly, json!({"state": "keyboardOnly"})),
             (
                 Status::Starting {
@@ -958,12 +959,54 @@ mod tests {
                 json!({"state": "pending", "target": "kitty", "route": "submit", "text": "hi",
                        "waitingForQuiet": false, "pauseMs": 2500, "copies": true}),
             ),
+        ]
+    }
+
+    /// The statuses after a capture ends and the JSON the UI reads for each.
+    fn after_capture_statuses() -> Vec<(Status, serde_json::Value)> {
+        vec![
+            (
+                Status::Writing {
+                    target: None,
+                    text: "Dear".to_owned(),
+                },
+                json!({"state": "writing", "target": null, "text": "Dear"}),
+            ),
+            (
+                Status::Thinking { target: None },
+                json!({"state": "thinking", "target": null}),
+            ),
+            (
+                Status::StartingChat {
+                    target: Some(kitty()),
+                    again: true,
+                },
+                json!({"state": "startingChat", "target": "kitty", "again": true}),
+            ),
             (
                 Status::Working {
                     target: Some(kitty()),
                     route: CaptureRoute::Task,
                 },
                 json!({"state": "working", "target": "kitty", "route": "task"}),
+            ),
+            (
+                Status::Transcribing {
+                    target: None,
+                    route: CaptureRoute::Paste,
+                },
+                json!({"state": "transcribing", "target": null, "route": "paste"}),
+            ),
+            (
+                Status::Finishing {
+                    target: None,
+                    route: CaptureRoute::Write,
+                },
+                json!({"state": "finishing", "target": null, "route": "write"}),
+            ),
+            (
+                Status::CleaningUp { target: None },
+                json!({"state": "cleaningUp", "target": null}),
             ),
             (
                 Status::Done {
@@ -991,10 +1034,84 @@ mod tests {
                 },
                 json!({"state": "loading", "notice": "Wait."}),
             ),
-        ];
-        for (status, expected) in cases {
-            assert_eq!(serde_json::to_value(&status).unwrap(), expected);
+        ]
+    }
+
+    #[test]
+    fn the_status_is_the_json_the_ui_reads() {
+        let cases = [capture_statuses(), after_capture_statuses()].concat();
+        let contract = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/src/contract.ts"),
+        )
+        .unwrap();
+        let union = contract
+            .split("export type Status =")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .unwrap();
+        // Each variant's state and the fields it declares, comments left out.
+        let declared: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> = union
+            .split("\n  | {")
+            .filter_map(|variant| {
+                let fields: std::collections::BTreeSet<&str> = variant
+                    .split("/**")
+                    .enumerate()
+                    .map(|(at, part)| {
+                        if at == 0 {
+                            part
+                        } else {
+                            part.split_once("*/").map_or("", |(_, code)| code)
+                        }
+                    })
+                    .flat_map(|code| {
+                        code.lines()
+                            .map(|line| line.split("//").next().unwrap_or(line))
+                    })
+                    .flat_map(|code| code.split(['{', ';', '}']))
+                    .filter_map(|field| field.split_once(':'))
+                    .map(|(name, _)| name.trim().trim_end_matches('?'))
+                    .filter(|name| !name.is_empty() && name.chars().all(char::is_alphanumeric))
+                    .collect();
+                let state = variant.split("state: \"").nth(1)?.split('"').next()?;
+                Some((state, fields))
+            })
+            .collect();
+        let mut sent = std::collections::BTreeMap::new();
+        for (status, expected) in &cases {
+            // Naming every variant makes a new one fail to compile here, where it needs a row.
+            match status {
+                Status::Paused
+                | Status::Listening
+                | Status::KeyboardOnly
+                | Status::Starting { .. }
+                | Status::Capturing { .. }
+                | Status::Pending { .. }
+                | Status::Writing { .. }
+                | Status::Thinking { .. }
+                | Status::StartingChat { .. }
+                | Status::Working { .. }
+                | Status::Transcribing { .. }
+                | Status::Finishing { .. }
+                | Status::CleaningUp { .. }
+                | Status::Done { .. }
+                | Status::Failed { .. }
+                | Status::Loading { .. } => {}
+            }
+            assert_eq!(&serde_json::to_value(status).unwrap(), expected);
+            sent.insert(
+                expected["state"].as_str().unwrap(),
+                expected
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect(),
+            );
         }
+        assert_eq!(
+            sent, declared,
+            "every status the app sends is a state of contract.ts's Status with the same fields, and only those"
+        );
     }
 
     #[test]

@@ -619,6 +619,18 @@ mod tests {
             refusal("That request is too long."),
             "a sender far past it still reads the refusal"
         );
+        let mut binary = UnixStream::connect(dir.socket()).unwrap();
+        binary
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        binary.write_all(b"\xff\xfe\n").unwrap();
+        let mut answer = String::new();
+        binary.read_to_string(&mut answer).unwrap();
+        assert_eq!(
+            answer.trim_end(),
+            refusal("That request is not text."),
+            "bytes that are not UTF-8"
+        );
         // Connected but silent: the app stops waiting and the next client is still answered.
         let mut silent = UnixStream::connect(dir.socket()).unwrap();
         let mut closed = Vec::new();
@@ -628,6 +640,38 @@ mod tests {
         silent.read_to_end(&mut closed).unwrap();
         assert!(closed.is_empty(), "no answer for no request");
         assert_eq!(ask(&dir, "ok").unwrap(), Some("2".to_owned()));
+        drop(server);
+    }
+
+    #[test]
+    fn a_client_past_the_connection_limit_is_told_the_app_is_busy_until_one_finishes() {
+        let dir = Dir::new("busy", 0o700);
+        let server = serve_in(&dir.0, me(), Duration::from_secs(60), echo).unwrap();
+        let mut silent: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+            .map(|_| UnixStream::connect(dir.socket()).unwrap())
+            .collect();
+        let busy = refusal("Thalvi is busy. Try again in a moment.");
+        let mut refused = UnixStream::connect(dir.socket()).unwrap();
+        refused
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut answer = String::new();
+        refused.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer.trim_end(), busy);
+        // A closed connection frees its place once the app notices.
+        drop(silent.pop());
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let answer = loop {
+            // A refused client that has already sent its request is reset, so only an answer ends this.
+            if let Ok(Some(answer)) = ask_in(&dir.0, me(), "state", Duration::from_secs(5))
+                && answer != busy
+            {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < deadline, "no place was freed");
+        };
+        assert_eq!(answer, "heard state");
+        drop(silent);
         drop(server);
     }
 

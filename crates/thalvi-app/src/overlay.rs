@@ -1079,37 +1079,49 @@ mod tests {
 
         let start = Instant::now();
         let mut painter = Painter::new(1.0, Arc::new(Style::of(Look::Gunmetal)), true).unwrap();
-        let live_submit = |text: &str| Status::Pending {
-            target: Some("foot".to_owned()),
-            route: CaptureRoute::Submit,
-            text: text.to_owned(),
-            waiting_for_quiet: false,
-            pause_ms: 5000,
-            copies: false,
-            final_confirmation: Some(SubmitPreview::default()),
+        let live_submit = |text: &str| {
+            let preview = SubmitPreview::default();
+            let status = Status::Pending {
+                target: Some("foot".to_owned()),
+                route: CaptureRoute::Submit,
+                text: text.to_owned(),
+                waiting_for_quiet: false,
+                pause_ms: 5000,
+                copies: false,
+                final_confirmation: Some(preview.clone()),
+            };
+            (status, preview)
         };
 
         // Short text fits: shown even with overlay and draft disabled.
         let mut overlay = Overlaying::new(false, start);
         overlay.take(Message::Draft(false), start);
         let mut surface = Fake::default();
-        overlay.take(Message::Status(Box::new(live_submit("Run tests"))), start);
+        let (status, preview) = live_submit("Run tests");
+        overlay.take(Message::Status(Box::new(status)), start);
         assert!(matches!(
             overlay.settle(&mut surface, &mut painter, 0.0, start),
             Draw::Shown
         ));
         assert_eq!(surface.calls, ["show"]);
+        assert_eq!(preview.outcome(), Some(Ok(())));
+
+        // A surface that vanishes after showing the text fails the preview.
+        overlay.lost();
+        assert_eq!(preview.outcome(), Some(Err(PreviewError::Unavailable)));
 
         // Text too long for the module's single-line ticker is rejected without showing.
         let mut overlay = Overlaying::new(false, start);
         let mut surface = Fake::default();
         let long = "The silver lantern burned through the winter storm and kept glowing all night";
-        overlay.take(Message::Status(Box::new(live_submit(long))), start);
+        let (status, preview) = live_submit(long);
+        overlay.take(Message::Status(Box::new(status)), start);
         assert!(matches!(
             overlay.settle(&mut surface, &mut painter, 0.0, start),
             Draw::Idle
         ));
         assert_eq!(surface.calls, [] as [&str; 0]);
+        assert_eq!(preview.outcome(), Some(Err(PreviewError::TooLong)));
 
         // A surface refusal fails the preview instead of letting Submit pass unseen.
         let mut overlay = Overlaying::new(false, start);
@@ -1117,11 +1129,13 @@ mod tests {
             refuse: true,
             ..Fake::default()
         };
-        overlay.take(Message::Status(Box::new(live_submit("Run tests"))), start);
+        let (status, preview) = live_submit("Run tests");
+        overlay.take(Message::Status(Box::new(status)), start);
         assert!(matches!(
             overlay.settle(&mut surface, &mut painter, 0.0, start),
             Draw::Failed(_)
         ));
+        assert_eq!(preview.outcome(), Some(Err(PreviewError::Unavailable)));
     }
 
     #[test]
