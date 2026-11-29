@@ -1831,6 +1831,18 @@ mod tests {
             FolderError::NotAFolder(file.clone()).to_string(),
             format!("{} is not a folder.", file.display())
         );
+        // Windows reports a path through a file as missing.
+        #[cfg(unix)]
+        {
+            let inside = file.join("model");
+            assert_eq!(
+                check_folder(&inside),
+                Err(FolderError::Unreadable(
+                    inside,
+                    std::io::ErrorKind::NotADirectory
+                ))
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2247,6 +2259,15 @@ mod tests {
             (Some(&encoder[..]), Some(&tdt[..]), 4, None),
             (Some(&[1, 0, -1][..]), Some(&tdt[..]), 8, None),
             (Some(&[1, -1, -1][..]), Some(&tdt[..]), 8, None),
+            (Some(&[1, 1024][..]), Some(&tdt[..]), 8, None),
+            (Some(&[1, 1024, -1, -1][..]), Some(&tdt[..]), 8, None),
+            (Some(&encoder[..]), Some(&[-1, -1, 8198][..]), 8, None),
+            (
+                Some(&encoder[..]),
+                Some(&[-1, -1, -1, -1, 8198][..]),
+                8,
+                None,
+            ),
             (None, Some(&tdt[..]), 8, None),
             (Some(&encoder[..]), None, 8, None),
         ] {
