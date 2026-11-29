@@ -628,28 +628,23 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "apps",
-                "capture_limits",
-                "cues",
-                "ending_pause",
-                "endings",
-                "history",
-                "keys",
-                "look",
-                "microphone",
-                "overlay",
-                "recordings",
-                "scripts",
-                "stt",
-                "update_channel",
-                "wake",
-                "writing",
-                "writing_default_prompt"
-            ]
-        );
+        let contract = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/src/contract.ts"),
+        )
+        .unwrap();
+        let mut declared: Vec<&str> = contract
+            .split("export interface Settings {\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name)
+            .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(keys, declared, "the fields contract.ts's Settings declares");
         assert_eq!(
             settings["recordings"],
             json!({"metrics": true, "text": false, "audio": true})
