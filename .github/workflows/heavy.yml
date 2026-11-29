@@ -373,9 +373,76 @@ jobs:
           path: update-ab-evidence
           retention-days: 7
 
+  upgrade-from-release:
+    name: upgrade from release (${{ matrix.bundle }})
+    needs: [start, ci]
+    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') == 'all'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            bundle: appimage
+          - os: windows-2025-vs2026
+            bundle: nsis
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.bundle == 'appimage'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-linux
+          path: package
+      - if: matrix.bundle == 'nsis'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-windows
+          path: package
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap dbus-x11 gir1.2-gtk-3.0 gnome-shell libasound2-plugins \
+            libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri libgtk-3-0t64 \
+            libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi wireplumber x11-utils xdotool xwayland
+          if ! bwrap --unshare-user --ro-bind / / true; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --unshare-user --ro-bind / / true
+          fi
+      - if: runner.os == 'Windows'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Published release writes the settings, current package reads them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          package=$(find package -name '*.AppImage' -o -name '*-setup.exe' | head -n 1)
+          test -n "$package"
+          python3 .github/scripts/e2e/upgrade-from-release.py suite upgrade-evidence "$package"
+      - name: Name the cleanup this check allows
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f upgrade-evidence/cleanup-keys.json ]]; then
+            jq -r 'to_entries[] | "- `\(.key)`: \(.value)"' upgrade-evidence/cleanup-keys.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: upgrade-from-release-${{ matrix.bundle }}
+          path: upgrade-evidence
+          retention-days: 7
+
   verified:
     name: verified
-    needs: [start, ci, mutants, explore, fuzz, gnome-appimage, update-ab]
+    needs: [start, ci, mutants, explore, fuzz, gnome-appimage, update-ab, upgrade-from-release]
     if: >-
       github.ref == 'refs/heads/main' &&
       (inputs.scope || 'all') == 'all' &&
@@ -384,7 +451,8 @@ jobs:
       needs.explore.result == 'success' &&
       needs.fuzz.result == 'success' &&
       needs.gnome-appimage.result == 'success' &&
-      needs.update-ab.result == 'success'
+      needs.update-ab.result == 'success' &&
+      needs.upgrade-from-release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -411,7 +479,7 @@ jobs:
 
   report:
     name: report
-    needs: [start, ci, mutants, explore, fuzz, gnome-appimage, update-ab]
+    needs: [start, ci, mutants, explore, fuzz, gnome-appimage, update-ab, upgrade-from-release]
     if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 5

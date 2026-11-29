@@ -205,7 +205,7 @@ def suite(out):
 
 
 class Desktop:
-    def __init__(self, package, out, origin):
+    def __init__(self, package, out, origin, seed=True):
         self.out = out
         self.origin = origin
         self.env = os.environ.copy()
@@ -230,10 +230,11 @@ class Desktop:
             subprocess.run([package, "--appimage-extract"], cwd=extracted, stdout=subprocess.DEVNULL, check=True)
             self.exe = extracted / "squashfs-root/AppRun"
         self.config.parent.mkdir(parents=True, exist_ok=True)
-        write_json(self.config, {"wake": {"enabled": False}, "recordings": {"metrics": True}, "stt": {"entries": [
-            {"kind": "realtime", "id": "fixture", "name": "Update fixture", "active": True,
-             "address": "ws://127.0.0.1:9", "model": "unused"},
-        ]}})
+        if seed:
+            write_json(self.config, {"wake": {"enabled": False}, "recordings": {"metrics": True}, "stt": {"entries": [
+                {"kind": "realtime", "id": "fixture", "name": "Update fixture", "active": True,
+                 "address": "ws://127.0.0.1:9", "model": "unused"},
+            ]}})
 
     def publish(self, case):
         with urlopen(Request(f"{self.origin}/offer/{case}", method="POST"), timeout=5) as reply:
@@ -249,7 +250,7 @@ class Desktop:
         response = self.reply(*args, change=change)
         return response if response and response.get("ok") else None
 
-    def reply(self, *args, change):
+    def reply(self, *args, change=None):
         try:
             reply = subprocess.run([self.exe, *args], input=None if change is None else json.dumps(change),
                                    capture_output=True, encoding="utf-8", timeout=15, env=self.env)
