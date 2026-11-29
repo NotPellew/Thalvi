@@ -78,7 +78,16 @@ fn reads(shared: &Arc<Mutex<Shared>>) -> usize {
 #[test]
 fn the_span_keeps_only_the_users_edit_between_the_anchors() {
     // (case, first read, later reads, expected cleaned text)
-    let cases: [(&str, &str, &[&str], Option<&str>); 9] = [
+    // Distinct three-byte characters, so 200 bytes before and after the paste cut one in two.
+    let han = |from: u32| {
+        ('\u{4e00}'..)
+            .skip(from as usize)
+            .take(100)
+            .collect::<String>()
+    };
+    let wide = |text: &str| format!("{}{text}{}", han(0), han(100));
+    let (wide_first, wide_edited) = (wide("cyber x2"), wide("Cybrex2"));
+    let cases: [(&str, &str, &[&str], Option<&str>); 11] = [
         (
             "an edit inside the paste",
             "before cyber x2 after",
@@ -136,6 +145,18 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
             &[""],
             None,
         ),
+        (
+            "anchors that cut a multibyte character in two still find the edit",
+            &wide_first,
+            &[&wide_edited],
+            Some("Cybrex2"),
+        ),
+        (
+            "an edit after the words before it were deleted keeps nothing",
+            "before cyber x2 after",
+            &["Cybrex2 after"],
+            None,
+        ),
     ];
     for (label, first, later, expected) in cases {
         let mut spans = Spans::new("cyber x2");
@@ -150,7 +171,7 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
 #[test]
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
-    let cases: [Case; 5] = [
+    let cases: [Case; 7] = [
         (
             "a corrected name",
             "send the Cyber X2 build log",
@@ -162,6 +183,26 @@ fn only_name_like_single_edits_become_suggestions() {
             }],
         ),
         ("a lowercase edit", "hello wrld", "hello world", &[], &[]),
+        (
+            "an all-caps word",
+            "run it on the gpu",
+            "run it on the GPU",
+            &[],
+            &[Suggestion {
+                word: "GPU".to_owned(),
+                heard: "gpu".to_owned(),
+            }],
+        ),
+        (
+            "a name next to words the user deleted at the start",
+            "um so send the Cyber X2 build",
+            "send the Cybrex2 build",
+            &[],
+            &[Suggestion {
+                word: "Cybrex2".to_owned(),
+                heard: "Cyber X2".to_owned(),
+            }],
+        ),
         (
             "a rewrite",
             "one two three four",
