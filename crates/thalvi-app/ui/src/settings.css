@@ -147,10 +147,10 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .empty { color: var(--mut); }
 
 .bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--feedback-gap); padding: var(--bar-pad-top) var(--bar-pad-x) var(--bar-pad-bottom); border-top: var(--bar-bezel) solid var(--bar-edge); background: var(--bar-bg); }
-.msg { flex: 1; color: var(--mut); font-size: var(--fs-12); }
+.msg { flex: 1; min-width: 0; color: var(--mut); font-size: var(--fs-12); overflow-wrap: anywhere; }
 .bar[hidden] { display: none; }
 .msg:empty { display: none; }
-.err { flex: 1; color: var(--warn); font-size: var(--fs-12); text-align: right; }
+.err { flex: 1; min-width: 0; color: var(--warn); font-size: var(--fs-12); text-align: right; overflow-wrap: anywhere; }
 .err:empty { display: none; }
 .msg:has(+ .err:not(:empty)) { flex: 1 0 100%; }
 
