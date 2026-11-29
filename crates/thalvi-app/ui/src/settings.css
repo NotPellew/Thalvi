@@ -136,7 +136,7 @@ textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .entry[data-outcome="failed"] .outcome { color: var(--warn); }
 .mini { display: flex; flex-direction: column; gap: var(--mini-gap); font-size: var(--fs-11); color: var(--mut); }
 .mini input, .mini select { font-size: var(--fs-13); color: var(--fg); }
-.note { margin: var(--note-margin-top) 0 0; color: var(--warn); font-size: var(--fs-12); }
+.note { margin: var(--note-margin-top) 0 0; color: var(--warn); font-size: var(--fs-12); overflow-wrap: anywhere; }
 .note.ok { color: var(--mut); }
 .applied { color: var(--applied); font-size: var(--fs-12); }
 .trow.kind-add { flex-wrap: wrap; }
