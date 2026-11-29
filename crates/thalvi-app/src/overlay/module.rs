@@ -191,7 +191,7 @@ fn fitting_message(
     let mut kept = 0usize;
     let mut rest = ends.len() - 1;
     while kept < rest {
-        let mid = kept + (rest - kept + 1) / 2;
+        let mid = kept + (rest - kept).div_ceil(2);
         if measured(&format!("{}…", &message[..ends[mid]])) <= height {
             kept = mid;
         } else {

@@ -343,18 +343,19 @@ impl Canvas {
     pub(super) fn end_text() {
         INK.with(|ink| {
             let mut ink = ink.borrow_mut();
-            let Some((slot, (left, top, _width, height))) = ink.target else {
+            let Some((slot, (_left, top, _width, height))) = ink.target else {
                 return;
             };
-            let (top_px, bottom_px) = (top * ink.text_scale, (top + height) * ink.text_scale);
+            let scale = f64::from(ink.text_scale);
+            let (top_px, bottom_px) = (f64::from(top) * scale, f64::from(top + height) * scale);
             let mut cuts = Vec::new();
             for (min_row, max_row) in ink.rows.iter().copied() {
-                let (first, last) = (min_row as f32 + 0.5, max_row as f32 + 0.5);
+                let (first, last) = (f64::from(min_row) + 0.5, f64::from(max_row) + 0.5);
                 let cut =
                     (first < top_px && last > top_px) || (last > bottom_px && first < bottom_px);
                 if cut {
                     let row = if first < top_px { min_row } else { max_row };
-                    cuts.push((slot, left as i32, row));
+                    cuts.push((slot, 0, row));
                 }
             }
             ink.escaped.extend(cuts);
@@ -795,9 +796,14 @@ impl Text {
         };
         #[cfg(test)]
         Canvas::begin_text(scale);
-        for (_line, run) in buffer.layout_runs().enumerate() {
+        #[cfg(test)]
+        let mut line = 0usize;
+        for run in buffer.layout_runs() {
             #[cfg(test)]
-            Canvas::text_line(_line);
+            {
+                Canvas::text_line(line);
+                line += 1;
+            }
             let indent = match layout {
                 Layout::Line | Layout::Wrapped { .. } => 0.0,
                 Layout::Centred { width } => ((width * scale - run.line_w) / 2.0).max(0.0),
