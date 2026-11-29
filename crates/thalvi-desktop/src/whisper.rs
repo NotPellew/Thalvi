@@ -1187,6 +1187,7 @@ mod tests {
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::StatusCode;
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use serde_json::Value;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1533,6 +1534,8 @@ mod tests {
         WithLanguage(&'static str, &'static str),
         Status(u16),
         Garbage,
+        /// The connection breaks before any answer.
+        Dropped,
         /// Answers once the test says so, unless its helper was killed: a dead process answers nothing.
         Held(&'static str),
     }
@@ -1562,7 +1565,7 @@ mod tests {
         }
     }
 
-    async fn inference(State(server): State<Arc<Server>>, body: Bytes) -> (StatusCode, String) {
+    async fn inference(State(server): State<Arc<Server>>, body: Bytes) -> axum::response::Response {
         let seen = Seen::parse(&body);
         let warm_up = seen.field("vad") == Some("false");
         locked(&server.seen).push(seen);
@@ -1576,19 +1579,26 @@ mod tests {
         };
         let ok = |text: &str| (StatusCode::OK, json!({"text": text}).to_string());
         match reply {
-            Reply::Text(text) => ok(text),
+            Reply::Text(text) => ok(text).into_response(),
             Reply::WithLanguage(text, language) => (
                 StatusCode::OK,
                 json!({"text": text, "language": language}).to_string(),
-            ),
-            Reply::Status(code) => (StatusCode::from_u16(code).unwrap(), String::new()),
-            Reply::Garbage => (StatusCode::OK, "not json".to_owned()),
+            )
+                .into_response(),
+            Reply::Status(code) => {
+                (StatusCode::from_u16(code).unwrap(), String::new()).into_response()
+            }
+            Reply::Garbage => (StatusCode::OK, "not json".to_owned()).into_response(),
+            Reply::Dropped => axum::body::Body::from_stream(futures_util::stream::once(async {
+                Err::<Bytes, _>(std::io::Error::other("connection reset"))
+            }))
+            .into_response(),
             Reply::Held(text) => {
                 server.release.notified().await;
                 if server.killed.load(Ordering::SeqCst) {
                     std::future::pending::<()>().await;
                 }
-                ok(text)
+                ok(text).into_response()
             }
         }
     }
@@ -2634,16 +2644,24 @@ mod tests {
     #[tokio::test]
     async fn a_failed_request_is_an_error_saying_nothing_was_delivered_and_the_helper_is_replaced()
     {
-        for (case, reply, failure) in [
+        for (case, reply, failure, said) in [
             (
                 "an error status",
                 Reply::Status(500),
                 TranscriptionFailure::HttpStatus,
+                "answered HTTP 500",
             ),
             (
                 "an unreadable answer",
                 Reply::Garbage,
                 TranscriptionFailure::BadReply,
+                "returned an unreadable transcription",
+            ),
+            (
+                "a connection that breaks mid-request",
+                Reply::Dropped,
+                TranscriptionFailure::Unreachable,
+                "could not be reached",
             ),
         ] {
             let scratch = Scratch::with_files("failed");
@@ -2661,6 +2679,7 @@ mod tests {
                 panic!("{case}: {error:?}");
             };
             assert_eq!(found, failure, "{case}");
+            assert!(message.contains(said), "{case}: {message}");
             assert!(
                 message.contains("Nothing was delivered."),
                 "{case}: {message}"
