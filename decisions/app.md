@@ -2,8 +2,8 @@
 
 The running app: looks, settings, history and recordings, controls, errors and login.
 
-- **Three fixed looks for the desktop UI.** `look` is gunmetal (default), holo or neon. Each look is static Settings CSS plus one overlay palette; nothing about it can be overridden, and a saved `themes` key is refused. The overlay hangs from the top of the usable area, one 460 × 200 size, and neon follows the system light or dark theme.
-  Why: gunmetal is the developer's choice and the others stay; the per-property overrides were mostly colour knobs, not the customization the developer wanted.
+- **Four fixed looks for the desktop UI.** `look` is plain (default), gunmetal, holo or neon. Each look is static Settings CSS plus one overlay palette; nothing about it can be overridden, and a saved `themes` key is refused. The overlay hangs from the top of the usable area, one 460 × 200 size, and plain and neon follow the system light or dark theme.
+  Why: plain gives a neutral first impression that matches the desktop; the others stay, and per-property overrides were mostly colour knobs, not the customization the developer wanted.
   Rejected: per-property overrides (#470), dropping the neon pill, y = 0 (a bar covers it), a size per look.
 - **Opt-in recordings.** Metrics, dictation text and mic audio (with ~2 s before each wake) are each
   written locally by settings switches, applied between captures. Why: to judge changes and
