@@ -31,7 +31,7 @@ PR CI runs the UI's Vitest suite (jsdom) and the Playwright Settings explorer
 the real window. Adding a journey runner is a separate change.
 
 A run still needs the affected gates before pushing (AGENTS.md, Gates: `TESTS`
-and `BUNDLE=false` narrow them). A desktop PR names each desktop it was used
+narrows them). A desktop PR names each desktop it was used
 on; CI and fixtures are not use.
 
 `speech/asr/thalvi_asr.py` implements the realtime ASR protocol for a

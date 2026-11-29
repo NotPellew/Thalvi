@@ -139,14 +139,14 @@ Locally, run checks in three stages; none replaces a required CI result.
   `--prefix crates/thalvi-app/ui`).
 - **Before pushing,** with the work committed: `.github/scripts/changed origin/main HEAD`
   prints the affected units. Run each distinct gate once:
-  - `desktop`, `app`, `desktop-ui`: one `TESTS="<packages>" BUNDLE=false .github/scripts/gates server`
+  - `desktop`, `app`, `desktop-ui`: one `TESTS="<packages>" .github/scripts/gates server`
     (on Windows, `gates desktop-windows`), where `<packages>` is `-p thalvi-desktop` and
     `-p thalvi-app` for those of `desktop` and `app` printed, or `none`. `desktop-ui` also runs
     `.github/scripts/gates desktop-ui`.
   - `speech`: `.github/scripts/gates speech`. `issues`: `.github/scripts/gates issue-sync`.
     `none`: no gate.
   - `all`: `.github/scripts/gates all`, unnarrowed. Only this case builds the AppImage or NSIS
-    package locally.
+    package locally (`package-linux`, `package-windows`).
   - A gate this OS can't run is reported as skipped, never passed.
 - **After pushing:** PR CI runs the steps the changed paths affect, and
   `.github/workflows/heavy.yml` runs every gate on `main`, with Settings
