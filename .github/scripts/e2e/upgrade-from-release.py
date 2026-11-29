@@ -217,7 +217,6 @@ def drive(old, current, out):
     desktop = UpgradeDesktop(old, out)
     try:
         desktop.start("release")
-        saved = {}
         for key, value in SETTINGS.items():
             require(desktop.cli("settings", "set", "-", change={key: value}),
                     f"The published release refused {key}: {desktop.reply('settings', 'set', '-', change={key: value})}")
@@ -248,7 +247,7 @@ def drive(old, current, out):
         write_json(out / "upgrade-receipt.json", {
             "extra_keys_in_current": sorted(set(after) - set(cleaned(before))),
             "cleanup": CLEANUP,
-            "settings_kept": len(differences(after, cleaned(before))) == 0,
+            "settings_kept": not lost,
             "file_only_changed_by_cleanup": True,
             "backup_kept": True,
         })

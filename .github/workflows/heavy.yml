@@ -425,13 +425,22 @@ jobs:
         run: |
           package=$(find package -name '*.AppImage' -o -name '*-setup.exe' | head -n 1)
           test -n "$package"
-          python3 .github/scripts/e2e/upgrade-from-release.py suite upgrade-evidence "$package"
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/e2e/upgrade-from-release.py suite upgrade-evidence "$package"
       - name: Name the cleanup this check allows
         if: always()
         shell: bash
         run: |
           if [[ -f upgrade-evidence/cleanup-keys.json ]]; then
-            jq -r 'to_entries[] | "- `\(.key)`: \(.value)"' upgrade-evidence/cleanup-keys.json >> "$GITHUB_STEP_SUMMARY"
+            ${{ runner.os == 'Windows' && 'python' || 'python3' }} - upgrade-evidence/cleanup-keys.json "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              cleanup = json.load(source)
+          with open(sys.argv[2], "a", encoding="utf-8") as summary:
+              for key, where in cleanup.items():
+                  summary.write(f"- `{key}`: {where}\n")
+          PY
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
