@@ -1,5 +1,6 @@
 //! Reads, validates and writes the desktop config file for the settings window.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -68,8 +69,8 @@ impl Store {
     /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
     /// `wake.conversation`, Discord commands and `themes`. Anything else stays for
     /// [`Store::load`] to name, as does a file that cannot be read or parsed. Before it removes
-    /// anything it keeps the file unchanged beside it as `desktop.json.0.1.3`, or under the first
-    /// free `desktop.json.0.1.3-N` when an earlier copy exists, so no copy is ever overwritten.
+    /// anything it keeps the file unchanged beside it as `desktop.json.0.1.3`, or, when an earlier
+    /// copy exists, under a name taken from its contents, so no other file's copy is overwritten.
     /// 0.1.5 deletes this step.
     fn clean_0_1_3(&self) -> Result<Option<Cleaned>, String> {
         let Ok(original) = std::fs::read_to_string(&self.path) else {
@@ -109,11 +110,10 @@ impl Store {
             )
         };
         let mut backup = self.sibling(BACKUP_0_1_3);
-        for n in 2.. {
-            if !backup.exists() {
-                break;
-            }
-            backup = self.sibling(&format!("{BACKUP_0_1_3}-{n}"));
+        if backup.exists() {
+            let mut contents = DefaultHasher::new();
+            original.hash(&mut contents);
+            backup = self.sibling(&format!("{BACKUP_0_1_3}-{:016x}", contents.finish()));
         }
         write_atomically(&backup, &original).map_err(|error| saved(&backup, error))?;
         let json = serde_json::to_string_pretty(&file)
@@ -943,13 +943,21 @@ mod tests {
         let (_, _, second) = store.start().unwrap();
         let kept = std::fs::read_to_string(&backup).unwrap();
         assert_eq!(kept, written_by_0_1_3, "an existing backup is kept");
-        let beside = store.sibling("desktop.json.0.1.3-2");
-        assert_eq!(second.map(|cleaned| cleaned.backup), Some(beside.clone()));
+        let second = second.unwrap().backup;
+        assert_ne!(second, backup);
         assert_eq!(
-            std::fs::read_to_string(&beside).unwrap(),
+            std::fs::read_to_string(&second).unwrap(),
             r#"{"themes": {}}"#,
             "and this file is kept beside it"
         );
+        std::fs::write(&path, r#"{"themes": {"version": 1}}"#).unwrap();
+        let third = store.start().unwrap().2.unwrap().backup;
+        assert_ne!(third, second, "each file 0.1.3 wrote gets its own copy");
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            r#"{"themes": {}}"#
+        );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), written_by_0_1_3);
         let (_, _, again) = store.start().unwrap();
         assert_eq!(again, None, "a cleaned file is left as it is");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
