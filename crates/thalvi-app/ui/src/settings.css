@@ -179,7 +179,7 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .suggestions .suggestion, .suggestions .suggestion > .trow { display: contents; }
 .suggestions .suggested { color: var(--hint-color); font-size: var(--fs-11); margin-bottom: var(--mini-gap); }
 .suggestions .badge { justify-self: start; align-self: center; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.suggestions .unit { margin-bottom: var(--stack-gap); }
+.suggestions .unit { margin-bottom: var(--stack-gap); overflow-wrap: anywhere; }
 #settings[data-look] main .chip > button { height: auto; padding: 0 var(--chip-right) 0 var(--chip-left); border: 0; background: none; box-shadow: none; font: var(--fs-13) var(--mono); text-transform: none; }
 #settings[data-look] main .chip > button:hover { color: var(--neon); background: none; }
 
