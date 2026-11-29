@@ -119,12 +119,14 @@ gate_package_windows() {
   bundle nsis
 }
 
-# Needs Node pinned in .node-version and, on Linux, the system libraries Chromium needs: ubuntu-latest has
-# them; elsewhere `npm exec --prefix crates/thalvi-app/ui -- playwright-core install-deps chromium` as root.
+# Needs Node pinned in .node-version and, on Linux, the system libraries Chromium and WebKit need:
+# install them with `npm exec --prefix crates/thalvi-app/ui -- playwright-core install-deps chromium webkit`, which
+# uses sudo (ubuntu-latest lacks WebKit's).
 gate_desktop_ui() {
   node_checks crates/thalvi-app/ui
-  # Fetches the headless shell playwright-core pins.
+  # Fetches the browser builds playwright-core pins.
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install --only-shell chromium
+  in_dir crates/thalvi-app/ui npm exec -- playwright-core install webkit
   in_dir crates/thalvi-app/ui npm run layout
   in_dir crates/thalvi-app/ui npm run explore
 }

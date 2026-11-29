@@ -23,7 +23,8 @@ export function measureSettingsBoxes(elements: Element[], onlyVisible = false): 
   const tolerance = 0.5;
   const visible = (element: Element): boolean => {
     const closed = element.closest("details:not([open])");
-    return element.closest("[inert]") === null && element.checkVisibility({ visibilityProperty: true }) &&
+    const { width, height } = element.getBoundingClientRect();
+    return width > 0 && height > 0 && element.closest("[inert]") === null && element.checkVisibility({ visibilityProperty: true }) &&
       (closed === null || closed.querySelector(":scope > summary")?.contains(element) === true);
   };
   const labelsOf = (element: Element) => element instanceof HTMLInputElement || element instanceof HTMLSelectElement ||
@@ -57,17 +58,17 @@ export function measureSettingsBoxes(elements: Element[], onlyVisible = false): 
     return clips;
   };
   // Keep offscreen siblings comparable, while clipping what could overlap from a different scrollport.
-  const bounds = (box: Box, clips: ReturnType<typeof clipsOf>, other?: Element) => {
+  const bounds = (box: Box, clips: ReturnType<typeof clipsOf>, other?: Element, reachableByScroll = false) => {
     let { x: left, y: top } = box;
     let right = left + box.w;
     let bottom = top + box.h;
     for (const clip of clips) {
       if (other !== undefined && clip.parent.contains(other)) continue;
-      if (clip.overflowX !== "visible") {
+      if (clip.overflowX !== "visible" && !(reachableByScroll && (clip.overflowX === "auto" || clip.overflowX === "scroll"))) {
         left = Math.max(left, clip.left);
         right = Math.min(right, clip.right);
       }
-      if (clip.overflowY !== "visible") {
+      if (clip.overflowY !== "visible" && !(reachableByScroll && (clip.overflowY === "auto" || clip.overflowY === "scroll"))) {
         top = Math.max(top, clip.top);
         bottom = Math.min(bottom, clip.bottom);
       }
@@ -86,7 +87,7 @@ export function measureSettingsBoxes(elements: Element[], onlyVisible = false): 
     const isVisible = visible(element) && box.w > 0 && box.h > 0;
     const unoccluded = hit !== null && (element.contains(hit) ||
       [...(labelsOf(element) ?? [])].some((label) => label.contains(hit)));
-    const clipped = bounds(box, clipsOf(element));
+    const clipped = bounds(box, clipsOf(element), undefined, true);
     const problems: string[] = [];
     if (!isVisible) problems.push("not visible");
     if (box.x < -tolerance || box.y < -tolerance ||

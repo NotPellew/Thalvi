@@ -311,6 +311,8 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('crates/thalvi-app/ui/package-lock.json') }}
       - if: needs.changes.outputs.desktop_ui != 'false'
+        run: npm ci --prefix crates/thalvi-app/ui && npm exec --prefix crates/thalvi-app/ui -- playwright-core install-deps webkit
+      - if: needs.changes.outputs.desktop_ui != 'false'
         run: .github/scripts/gates desktop-ui
 
   speech:
