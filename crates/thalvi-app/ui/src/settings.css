@@ -161,7 +161,7 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .stack.wide > select { width: 100%; min-width: 0; }
 .model { border: var(--hairline) solid var(--neon); border-radius: var(--radius-model); padding: var(--model-pad-y) var(--model-pad-x); display: flex; flex-direction: column; gap: var(--model-gap); }
 .model[hidden] { display: none; }
-.model small { color: var(--mut); font-size: var(--fs-11); }
+.model small { color: var(--mut); font-size: var(--fs-11); overflow-wrap: anywhere; }
 .model .trow { flex-wrap: wrap; }
 .model .trow .phrase { flex: 1 1 var(--phrase-basis); min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .model .trow:first-child .badge { margin-left: auto; }
