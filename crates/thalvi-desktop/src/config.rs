@@ -133,13 +133,14 @@ impl DesktopConfig {
     }
 }
 
-/// How the overlay and the settings window look; `Gunmetal` unless the user picks another.
+/// How the overlay and the settings window look; `Plain` unless the user picks another.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", rename_all = "lowercase")]
 pub enum Look {
+    #[default]
+    Plain,
     Neon,
     Holo,
-    #[default]
     Gunmetal,
 }
 
@@ -148,10 +149,11 @@ impl TryFrom<String> for Look {
 
     fn try_from(name: String) -> Result<Self, String> {
         match name.as_str() {
+            "plain" => Ok(Self::Plain),
             "neon" => Ok(Self::Neon),
             "holo" => Ok(Self::Holo),
             "gunmetal" => Ok(Self::Gunmetal),
-            _ => Err("look must be gunmetal, holo or neon.".to_owned()),
+            _ => Err("look must be plain, gunmetal, holo or neon.".to_owned()),
         }
     }
 }
@@ -1604,33 +1606,29 @@ mod tests {
     }
 
     #[test]
-    fn look_defaults_to_gunmetal_rejects_unknown_names_and_round_trips_byte_for_byte() {
-        assert_eq!(parse("{}").unwrap().look, Look::Gunmetal);
-        for (name, look) in [
-            ("neon", Look::Neon),
-            ("holo", Look::Holo),
-            ("gunmetal", Look::Gunmetal),
-        ] {
+    fn look_defaults_to_plain_rejects_unknown_names_and_round_trips_byte_for_byte() {
+        assert_eq!(parse("{}").unwrap().look.name(), "plain");
+        for name in ["plain", "neon", "holo", "gunmetal"] {
             let config = parse(&format!(r#"{{"look": "{name}"}}"#)).unwrap();
-            assert_eq!(config.look, look);
+            assert_eq!(config.look.name(), name);
         }
         for json in [r#"{"look": "classic"}"#, r#"{"look": "Holo"}"#] {
             let error = parse(json).unwrap_err().to_string();
             assert!(
-                error.contains("look must be gunmetal, holo or neon."),
+                error.contains("look must be plain, gunmetal, holo or neon."),
                 "{json}: {error}"
             );
         }
-        let original = "{\n  \"look\": \"holo\"\n}";
-        let config = parse(original).unwrap();
-        assert_eq!(config.look, Look::Holo);
-        let written = serde_json::to_string_pretty(&config).unwrap();
-        assert!(
-            !written.contains("\"themes\""),
-            "a save adds no themes: {written}"
-        );
-        let again = parse(&written).unwrap();
-        assert_eq!(serde_json::to_string_pretty(&again).unwrap(), written);
+        for original in ["{\n  \"look\": \"holo\"\n}", "{\n  \"look\": \"plain\"\n}"] {
+            let config = parse(original).unwrap();
+            let written = serde_json::to_string_pretty(&config).unwrap();
+            assert!(
+                !written.contains("\"themes\""),
+                "a save adds no themes: {written}"
+            );
+            let again = parse(&written).unwrap();
+            assert_eq!(serde_json::to_string_pretty(&again).unwrap(), written);
+        }
     }
 
     #[test]

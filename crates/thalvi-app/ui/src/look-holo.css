@@ -207,6 +207,10 @@
   --lk-on-edge: var(--neon);
   --lk-on-shadow: 0 0 10px color-mix(in srgb, rgb(107, 248, 255) 25%, transparent);
   --lk-pad: 6px;
+  --lk-plain-accent: light-dark(#2b5d8a, #7aa2c8);
+  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
+  --lk-plain-border: light-dark(#d0d0d0, #3a3a3a);
+  --lk-plain-radius: 6px;
   --lk-text: #9fb8c6;
   --lk-width: 104px;
   --look-gap: 10px;

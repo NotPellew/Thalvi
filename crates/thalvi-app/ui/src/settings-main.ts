@@ -1,5 +1,6 @@
 import "./theme.css";
 import "./settings.css";
+import "./look-plain.css";
 import "./look-neon.css";
 import "./look-holo.css";
 import "./look-gunmetal.css";

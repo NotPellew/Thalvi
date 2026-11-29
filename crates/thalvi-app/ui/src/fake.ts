@@ -78,7 +78,7 @@ const SETTINGS: Settings = {
   scripts: [{ phrase: "open the docs", action: "open_url", destination: "https://example.com/docs", label: "docs" }],
   overlay: { show: true, draft: true },
   microphone: null,
-  look: "gunmetal",
+  look: "plain",
   update_channel: "stable",
   recordings: { metrics: true, text: false, audio: false },
   keys: [
@@ -137,7 +137,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
   let status: Status = { state: "listening" };
   let level = 0;
   const requested = params.get("look");
-  const look = LOOKS.find(([name]) => name === requested)?.[0] ?? "gunmetal";
+  const look = LOOKS.find(([name]) => name === requested)?.[0] ?? "plain";
   const statusListeners: ((status: Status) => void)[] = [];
   const levelListeners: ((level: number) => void)[] = [];
   const audioListeners: ((audio: AudioStatus) => void)[] = [];

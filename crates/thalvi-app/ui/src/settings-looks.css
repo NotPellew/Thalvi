@@ -1,4 +1,4 @@
-/* The look picker, and the holo and gunmetal skins. Both skins share one box geometry: gunmetal's
+/* The look picker and its mini previews, and the holo and gunmetal skins. Both skins share one box geometry: gunmetal's
    thick metal edges (window, sidebar, groups, save bar) are made up in holo by 1 px lines and
    padding, and toggles, buttons, chips and headings use the same border widths, so changing look
    moves nothing. Every colour and measure here is a custom property the look model resolves. */
@@ -15,6 +15,8 @@
 .lk:is([data-choice="holo"], [data-choice="gunmetal"]) .mini::after { background: var(--lk-module-accent); box-shadow: var(--lk-module-glow); }
 .lk[data-choice="holo"] .mini { background: linear-gradient(to bottom, var(--lk-holo-1), var(--lk-holo-2)); outline: var(--hairline) solid var(--lk-holo-outline); outline-offset: var(--look-swatch-outline-inset); }
 .lk[data-choice="gunmetal"] .mini { background: linear-gradient(to bottom, var(--lk-gm-1), var(--lk-gm-2)); box-shadow: var(--lk-gm-shadow); }
+.lk[data-choice="plain"] .mini { background: var(--lk-plain-bg); border-color: var(--lk-plain-border); border-radius: var(--lk-plain-radius); }
+.lk[data-choice="plain"] .mini::after { background: var(--lk-plain-accent); }
 
 .grp:not(:has(.row:not([hidden]))) { display: none; }
 

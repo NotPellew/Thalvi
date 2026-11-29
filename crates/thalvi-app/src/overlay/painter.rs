@@ -30,7 +30,7 @@ impl Skin {
                 overlay::Module::resolve(style),
                 scale,
             )?),
-            Look::Neon => Self::Neon(Neon::new(overlay::Neon::resolve(style, dark))),
+            Look::Plain | Look::Neon => Self::Neon(Neon::new(overlay::Neon::resolve(style, dark))),
         })
     }
 }
@@ -137,6 +137,21 @@ mod tests {
 
     use super::*;
 
+    fn plain() -> Look {
+        Look::try_from("plain".to_owned()).unwrap()
+    }
+
+    fn looks() -> [(Look, bool); 6] {
+        [
+            (Look::Gunmetal, true),
+            (Look::Holo, true),
+            (Look::Neon, true),
+            (Look::Neon, false),
+            (plain(), true),
+            (plain(), false),
+        ]
+    }
+
     fn painter(scale: f32, look: Look, dark: bool) -> Painter {
         Painter::new(scale, Arc::new(Style::of(look)), dark).unwrap()
     }
@@ -201,7 +216,7 @@ mod tests {
     fn final_submit_text_is_visible_even_with_the_overlay_and_draft_disabled() {
         use crate::overlay::Visibility;
 
-        for (look, dark) in LOOKS {
+        for (look, dark) in looks() {
             let mut painter = painter(1.0, look, dark);
             let mut preview = |text: &str| {
                 let status = submit_preview(text);
@@ -222,34 +237,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_look_shows_each_state_in_its_tone() {
-        let pending = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: "hello".to_owned(),
-            waiting_for_quiet: false,
-            pause_ms: 2500,
-            copies: false,
-            final_confirmation: None,
-        };
-        let done = Status::Done {
-            target: None,
-            route: CaptureRoute::Paste,
-            notice: "Delivered.".to_owned(),
-            wake_words: true,
-        };
-        let failed = Status::Failed {
-            kind: FailureKind::Other,
-            offer: None,
-            notice: String::new(),
-            headline: "No words heard".to_owned(),
-            causes: Vec::new(),
-        };
-        // The module looks light the middle of their bottom line, neon the top of its pill.
+    type ToneCase = (Look, bool, (f32, f32), [[u8; 3]; 4]);
+
+    /// Where each look's tones are sampled, and its four state colours.
+    fn tone_cases() -> [ToneCase; 6] {
+        // The module looks light the middle of their bottom line, pill looks the top of the pill.
         let line = (WIDTH / 2.0, 83.0);
         let pill = (WIDTH / 2.0, 26.5);
-        let cases = [
+        [
             (
                 Look::Gunmetal,
                 true,
@@ -294,8 +289,56 @@ mod tests {
                     [0xb4, 0x23, 0x18],
                 ],
             ),
-        ];
-        for (look, dark, at, tones) in cases {
+            (
+                plain(),
+                true,
+                pill,
+                [
+                    [0x3a, 0x3a, 0x3a],
+                    [0xd0, 0xa6, 0x57],
+                    [0x7f, 0xb8, 0x94],
+                    [0xd9, 0x8a, 0x80],
+                ],
+            ),
+            (
+                plain(),
+                false,
+                pill,
+                [
+                    [0xd0, 0xd0, 0xd0],
+                    [0x8a, 0x5a, 0x00],
+                    [0x2f, 0x6b, 0x46],
+                    [0xa3, 0x35, 0x2b],
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn each_look_shows_each_state_in_its_tone() {
+        let pending = Status::Pending {
+            target: None,
+            route: CaptureRoute::Paste,
+            text: "hello".to_owned(),
+            waiting_for_quiet: false,
+            pause_ms: 2500,
+            copies: false,
+            final_confirmation: None,
+        };
+        let done = Status::Done {
+            target: None,
+            route: CaptureRoute::Paste,
+            notice: "Delivered.".to_owned(),
+            wake_words: true,
+        };
+        let failed = Status::Failed {
+            kind: FailureKind::Other,
+            offer: None,
+            notice: String::new(),
+            headline: "No words heard".to_owned(),
+            causes: Vec::new(),
+        };
+        for (look, dark, at, tones) in tone_cases() {
             let mut painter = painter(1.0, look, dark);
             for (status, want) in [capturing(), pending.clone(), done.clone(), failed.clone()]
                 .iter()
@@ -320,12 +363,7 @@ mod tests {
                 .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24))
                 .count()
         };
-        for (look, dark) in [
-            (Look::Gunmetal, true),
-            (Look::Holo, true),
-            (Look::Neon, true),
-            (Look::Neon, false),
-        ] {
+        for (look, dark) in looks() {
             let [without, quiet, loud] = [None, Some(0.0), Some(1.0)].map(|level| {
                 let mut painter = painter(1.0, look, dark);
                 let mut shown = view(&capturing(), false);
@@ -340,7 +378,7 @@ mod tests {
                 painter.frame.bgra.clone()
             });
             let silent = differing(&without, &quiet);
-            let flat_bars_either_way = look == Look::Neon;
+            let flat_bars_either_way = look == Look::Neon || look == plain();
             assert!(
                 flat_bars_either_way || silent > 150,
                 "{look:?}: the silent wave drew {silent} pixels"
@@ -379,17 +417,10 @@ mod tests {
             let got = wait(clock).unwrap();
             assert!((got - until).abs() < 1e-6, "at {clock} s: {got}");
         }
-        for look in [Look::Gunmetal, Look::Neon] {
+        for look in [Look::Gunmetal, Look::Neon, plain()] {
             assert_eq!(painter(1.0, look, true).motion(1.0), None, "{look:?}");
         }
     }
-
-    const LOOKS: [(Look, bool); 4] = [
-        (Look::Gunmetal, true),
-        (Look::Holo, true),
-        (Look::Neon, true),
-        (Look::Neon, false),
-    ];
 
     fn pending() -> Status {
         Status::Pending {
@@ -405,10 +436,12 @@ mod tests {
 
     #[test]
     fn the_countdown_bar_shrinks_as_its_time_runs_out_in_every_look() {
-        for ((look, dark), tone) in LOOKS.into_iter().zip([
+        for ((look, dark), tone) in looks().into_iter().zip([
             [255, 194, 75],
             [255, 194, 75],
             [0xff, 0xc2, 0x4b],
+            [0x8a, 0x5a, 0x00],
+            [0xd0, 0xa6, 0x57],
             [0x8a, 0x5a, 0x00],
         ]) {
             let mut painter = painter(1.0, look, dark);
@@ -434,7 +467,7 @@ mod tests {
 
     #[test]
     fn flipping_the_draft_switch_redraws_a_pending_countdown_in_every_look() {
-        for (look, dark) in LOOKS {
+        for (look, dark) in looks() {
             let mut painter = painter(1.0, look, dark);
             let mut shown = view(&pending(), false);
             shown.poll(1.0, 0.0);
@@ -454,7 +487,7 @@ mod tests {
     #[test]
     fn the_cancel_button_shows_only_on_a_capture_the_desktop_lets_be_clicked() {
         for status in [capturing(), Status::CleaningUp { target: None }] {
-            for (look, dark) in LOOKS {
+            for (look, dark) in looks() {
                 let mut painter = painter(1.0, look, dark);
                 let with = painter.draw(&view(&status, true), 0.0).bgra.clone();
                 let without = painter.draw(&view(&status, false), 0.0).bgra.clone();
@@ -507,7 +540,7 @@ mod tests {
             notice: String::new(),
             wake_words: true,
         };
-        for look in [Look::Gunmetal, Look::Holo, Look::Neon] {
+        for (look, _) in looks() {
             let mut painter = painter(1.0, look, true);
             let clickable = view(&capturing(), true);
             painter.draw(&clickable, 0.0);
@@ -554,7 +587,7 @@ mod tests {
     #[test]
     fn the_largest_font_and_spacing_show_the_full_draft() {
         let words = "Gypsy jumps";
-        for (look, dark) in LOOKS {
+        for (look, dark) in looks() {
             let mut style = Style::of(look);
             for scheme in std::iter::once(&mut style.dark).chain(style.light.iter_mut()) {
                 scheme.font_scale = 1.25;
@@ -589,7 +622,7 @@ mod tests {
                 .filter_map(|(at, (ink, none))| (ink != none).then_some(at))
                 .collect();
             let measured = extent(changed);
-            let style = if look == Look::Neon {
+            let style = if look == Look::Neon || look == plain() {
                 overlay::DRAFT
             } else {
                 overlay::TICKER

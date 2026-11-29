@@ -561,7 +561,7 @@ mod tests {
         );
         assert_eq!(settings["history"], json!({"enabled": true, "limit": 200}));
         assert_eq!(settings["microphone"], Value::Null);
-        assert_eq!(settings["look"], json!("gunmetal"));
+        assert_eq!(settings["look"], json!("plain"));
         assert_eq!(settings["overlay"], json!({"show": true, "draft": true}));
     }
 

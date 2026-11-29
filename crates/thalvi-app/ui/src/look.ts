@@ -5,12 +5,13 @@ import { uid } from "./controls.ts";
 import { el } from "./dom.ts";
 
 export const LOOKS: readonly (readonly [Look, string])[] = [
+  ["plain", "Plain"],
   ["gunmetal", "Gunmetal"],
   ["holo", "Holo"],
   ["neon", "Neon"],
 ];
 
-/** Tells the stylesheets which look `root` wears; gunmetal is the default. */
+/** Tells the stylesheets which look `root` wears; plain is the default. */
 export function applyLook(root: HTMLElement, look: Look): void {
   root.dataset["look"] = look;
 }

@@ -66,7 +66,7 @@ export type ScriptActionKind = "open_url" | "focus_app";
 export type SecondaryApi = "openai" | "meta";
 /** How a live OpenAI-compatible entry sends each capture. */
 export type OpenAiRequest = "transcriptions" | "chat";
-export type Look = "gunmetal" | "holo" | "neon";
+export type Look = "plain" | "gunmetal" | "holo" | "neon";
 /** An overlay state the renderer can draw a preview for. */
 export type OverlayPreviewState = "live" | "quiet" | "working" | "pending" | "done" | "failed";
 export const OVERLAY_PREVIEW_STATES: readonly OverlayPreviewState[] = ["live", "quiet", "working", "pending", "done", "failed"];
