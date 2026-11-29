@@ -120,9 +120,8 @@ impl Neon {
         let original_cancel = (cancellable && custom_geometry).then(|| {
             CancelAnchor::resolve(&mut self.built_in_cancel, text, label, target, parts, scale)
         });
-        let right = original_cancel.map_or(WIDTH - art::SIDE, |x| {
-            x + art::CANCEL_SIZE + right_inset + art::BASE_EDGE
-        });
+        let cancel_right = art::CANCEL_SIZE + right_inset + art::BASE_EDGE;
+        let right = original_cancel.map_or(WIDTH - art::SIDE, |x| x + cancel_right);
         let room = right - art::SIDE;
         let available = (room - fixed - gaps).max(art::MIN_LABEL_ROOM);
         let label_layout = if ends {
@@ -144,11 +143,7 @@ impl Neon {
             ..label
         };
         let inner = if ends { label.height } else { art::BAR_H };
-        let vertical = if cancellable {
-            art::PILL_VERTICAL
-        } else {
-            art::PILL_VERTICAL * style.spacing
-        };
+        let vertical = art::PILL_VERTICAL * if cancellable { 1.0 } else { style.spacing };
         let height = inner + 2.0 * vertical + 2.0 * art::BASE_EDGE;
         let width = (fixed + gaps + label.width + target_width).min(room);
         let left = original_cancel.map_or((WIDTH - width) / 2.0, |_| right - width);
@@ -162,12 +157,12 @@ impl Neon {
             x += art::DOT + gap + art::STRIP + gap;
         }
         #[cfg(test)]
-        canvas.text_box("pill/label", rect);
+        Canvas::text_box("pill/label", rect);
         label.draw(canvas, text, (x, middle));
         x += label.width + gap;
         if let Some(target) = target {
             #[cfg(test)]
-            canvas.text_box("pill/target", rect);
+            Canvas::text_box("pill/target", rect);
             PillText {
                 height: target.style.line_height,
                 ..target
@@ -388,7 +383,7 @@ fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle):
     let spans = [("×", theme.muted)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     #[cfg(test)]
-    canvas.text_box(
+    Canvas::text_box(
         "pill/cancel",
         (
             x,
@@ -610,10 +605,8 @@ fn card(
     let text_height = shown * style.line_height;
     let counting = words.ending.is_some();
     let (bar_gap, bar_height, ..) = art::COUNTDOWN;
-    let height = 2.0 * art::BASE_EDGE
-        + 2.0 * inset_y
-        + text_height
-        + if counting { bar_gap + bar_height } else { 0.0 };
+    let extra = if counting { bar_gap + bar_height } else { 0.0 };
+    let height = 2.0 * art::BASE_EDGE + 2.0 * inset_y + text_height + extra;
     shadow(canvas, (left, top, width, height), radius, theme);
     canvas.rect((left, top, width, height), radius, &Fill::Solid(surface));
     canvas.outline(
@@ -627,7 +620,7 @@ fn card(
     let scrolled = (count - shown) * style.line_height;
     canvas.clip(Some((text_left, text_top, inner, text_height)));
     #[cfg(test)]
-    canvas.text_box("card/draft", (text_left, text_top, inner, text_height));
+    Canvas::text_box("card/draft", (text_left, text_top, inner, text_height));
     let origin = text_top - scrolled;
     text.draw(canvas, &spans, style, layout, (text_left, origin));
     let last_top = origin + (count - 1.0) * style.line_height;
@@ -702,7 +695,7 @@ fn ending_badge(
         &Fill::Solid(color.faded(opacity)),
     );
     #[cfg(test)]
-    canvas.text_box("card/ending", (x, top, width, style.line_height));
+    Canvas::text_box("card/ending", (x, top, width, style.line_height));
     text.draw(
         canvas,
         &[(word, color)],

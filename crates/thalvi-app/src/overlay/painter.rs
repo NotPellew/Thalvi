@@ -256,7 +256,19 @@ mod tests {
 
     /// Every status the overlay can show, with generated words in every slot it draws.
     fn statuses(w: &Words) -> Vec<(&'static str, Status)> {
+        let mut all = early_statuses(w);
+        all.extend(late_statuses(w));
+        all
+    }
+
+    fn early_statuses(w: &Words) -> Vec<(&'static str, Status)> {
         let target = || Some(w.target.clone());
+        let capturing = |partial, notice| Status::Capturing {
+            target: target(),
+            committed: w.committed.clone(),
+            partial,
+            notice,
+        };
         vec![
             ("paused", Status::Paused),
             ("listening", Status::Listening),
@@ -275,59 +287,37 @@ mod tests {
                     loading: true,
                 },
             ),
-            (
-                "capturing",
-                Status::Capturing {
-                    target: target(),
-                    committed: w.committed.clone(),
-                    partial: Some(w.partial.clone()),
-                    notice: None,
-                },
-            ),
+            ("capturing", capturing(Some(w.partial.clone()), None)),
             (
                 "capturing with a notice",
-                Status::Capturing {
-                    target: target(),
-                    committed: w.committed.clone(),
-                    partial: None,
-                    notice: Some(w.notice.clone()),
-                },
+                capturing(None, Some(w.notice.clone())),
             ),
+        ]
+    }
+
+    fn late_statuses(w: &Words) -> Vec<(&'static str, Status)> {
+        use thalvi_desktop::engine::SubmitPreview;
+
+        let target = || Some(w.target.clone());
+        let pending = |route, quiet, preview: Option<SubmitPreview>| Status::Pending {
+            target: target(),
+            route,
+            text: w.ending.clone(),
+            waiting_for_quiet: quiet,
+            pause_ms: 2500,
+            copies: false,
+            final_confirmation: preview,
+        };
+        let final_preview = submit_preview(&w.confirmation).final_preview().cloned();
+        vec![
             (
                 "waiting for quiet",
-                Status::Pending {
-                    target: target(),
-                    route: CaptureRoute::Paste,
-                    text: w.ending.clone(),
-                    waiting_for_quiet: true,
-                    pause_ms: 2500,
-                    copies: false,
-                    final_confirmation: None,
-                },
+                pending(CaptureRoute::Paste, true, None),
             ),
-            (
-                "pending",
-                Status::Pending {
-                    target: target(),
-                    route: CaptureRoute::Paste,
-                    text: w.ending.clone(),
-                    waiting_for_quiet: false,
-                    pause_ms: 2500,
-                    copies: false,
-                    final_confirmation: None,
-                },
-            ),
+            ("pending", pending(CaptureRoute::Paste, false, None)),
             (
                 "pending final preview",
-                Status::Pending {
-                    target: target(),
-                    route: CaptureRoute::Submit,
-                    text: w.ending.clone(),
-                    waiting_for_quiet: false,
-                    pause_ms: 2500,
-                    copies: false,
-                    final_confirmation: submit_preview(&w.confirmation).final_preview().cloned(),
-                },
+                pending(CaptureRoute::Submit, false, final_preview),
             ),
             (
                 "writing",
@@ -418,9 +408,9 @@ mod tests {
             let painter = cache
                 .entry((look, dark, scale.to_bits()))
                 .or_insert_with(|| painter(scale, look, dark));
-            painter.canvas.clear_escaped();
+            Canvas::clear_escaped();
             painter.draw(&view(status, true), 0.75);
-            painter.canvas.escaped().to_vec()
+            Canvas::escaped()
         })
     }
 
@@ -441,7 +431,7 @@ mod tests {
             let all = statuses(&w);
             let (look, scheme) = skins()[skin];
             let (name, status) = &all[status_ix % all.len()];
-            for (slot, x, y) in escaped_ink(look, scheme, scale, status) {
+            if let Some((slot, x, y)) = escaped_ink(look, scheme, scale, status).into_iter().next() {
                 prop_assert!(
                     false,
                     "look {look:?} scheme dark={scheme} status {name} scale {scale} \
@@ -465,7 +455,9 @@ mod tests {
         for (look, scheme) in skins() {
             for scale in [1.0, 2.0] {
                 for (name, status) in statuses(&w) {
-                    for (slot, x, y) in escaped_ink(look, scheme, scale, &status) {
+                    if let Some((slot, x, y)) =
+                        escaped_ink(look, scheme, scale, &status).into_iter().next()
+                    {
                         panic!(
                             "look {look:?} scheme dark={scheme} status {name} scale {scale} \
                              slot {slot} wrote ({x}, {y}) outside its box"

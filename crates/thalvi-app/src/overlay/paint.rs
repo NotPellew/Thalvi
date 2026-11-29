@@ -73,12 +73,23 @@ pub struct Canvas {
     clip: Option<Mask>,
     /// Where text is kept, in points: clipped outside, faded over the ends' lengths.
     text_bounds: Option<TextBounds>,
-    /// The text slot being drawn and its element box, in points.
-    #[cfg(test)]
-    target: Option<(&'static str, (f32, f32, f32, f32))>,
-    /// Pixels a text span wrote outside its reported box.
-    #[cfg(test)]
+}
+
+#[cfg(test)]
+type TextTarget = (&'static str, (f32, f32, f32, f32));
+
+#[cfg(test)]
+struct Ink {
+    target: Option<TextTarget>,
     escaped: Vec<(&'static str, i32, i32)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The slot and box of the text being drawn, and the pixels that escaped it.
+    static INK: RefCell<Ink> = const {
+        RefCell::new(Ink { target: None, escaped: Vec::new() })
+    };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,10 +116,6 @@ impl Canvas {
             scale,
             clip: None,
             text_bounds: None,
-            #[cfg(test)]
-            target: None,
-            #[cfg(test)]
-            escaped: Vec::new(),
         })
     }
 
@@ -301,18 +308,18 @@ impl Canvas {
 
     /// Reports the element box the next text span belongs to, for the bounds property.
     #[cfg(test)]
-    pub(super) fn text_box(&mut self, slot: &'static str, rect: (f32, f32, f32, f32)) {
-        self.target = Some((slot, rect));
+    pub(super) fn text_box(slot: &'static str, rect: (f32, f32, f32, f32)) {
+        INK.with(|ink| ink.borrow_mut().target = Some((slot, rect)));
     }
 
     #[cfg(test)]
-    pub(super) fn clear_escaped(&mut self) {
-        self.escaped.clear();
+    pub(super) fn clear_escaped() {
+        INK.with(|ink| ink.borrow_mut().escaped.clear());
     }
 
     #[cfg(test)]
-    pub(super) fn escaped(&self) -> &[(&'static str, i32, i32)] {
-        &self.escaped
+    pub(super) fn escaped() -> Vec<(&'static str, i32, i32)> {
+        INK.with(|ink| ink.borrow().escaped.clone())
     }
 
     pub fn rgba(&self) -> (u32, u32, Vec<u8>) {
@@ -352,8 +359,6 @@ impl Canvas {
         let bounds = self.text_bounds;
         let scale = self.scale;
         let clip = self.clip.as_ref().map(Mask::data);
-        #[cfg(test)]
-        let target = self.target;
         let data = self.pixmap.data_mut();
         for (row, line) in coverage.chunks_exact(width).enumerate() {
             let py = y + row as i32;
@@ -373,15 +378,18 @@ impl Canvas {
                     continue;
                 }
                 #[cfg(test)]
-                if let Some((slot, (left, top, width, height))) = target {
-                    let at_x = (px as f32 + 0.5) / scale;
-                    let at_y = (py as f32 + 0.5) / scale;
-                    if !(left..=left + width).contains(&at_x)
-                        || !(top..=top + height).contains(&at_y)
-                    {
-                        self.escaped.push((slot, px, py));
+                INK.with(|ink| {
+                    let mut ink = ink.borrow_mut();
+                    if let Some((slot, (left, top, width, height))) = ink.target {
+                        let at_x = (px as f32 + 0.5) / scale;
+                        let at_y = (py as f32 + 0.5) / scale;
+                        if !(left..=left + width).contains(&at_x)
+                            || !(top..=top + height).contains(&at_y)
+                        {
+                            ink.escaped.push((slot, px, py));
+                        }
                     }
-                }
+                });
                 let pixel = &mut data[at * 4..at * 4 + 4];
                 for (channel, value) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
                     *channel =
