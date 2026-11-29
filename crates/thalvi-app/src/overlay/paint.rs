@@ -350,7 +350,8 @@ impl Canvas {
             let mut cuts = Vec::new();
             for (min_row, max_row) in ink.rows.iter().copied() {
                 let (first, last) = (min_row as f32 + 0.5, max_row as f32 + 0.5);
-                let cut = (first < top_px && last > top_px) || (last > bottom_px && first < bottom_px);
+                let cut =
+                    (first < top_px && last > top_px) || (last > bottom_px && first < bottom_px);
                 if cut {
                     let row = if first < top_px { min_row } else { max_row };
                     cuts.push((slot, left as i32, row));
