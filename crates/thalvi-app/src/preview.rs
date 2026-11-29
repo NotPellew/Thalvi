@@ -95,13 +95,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_preview_frame_has_a_header_and_straight_alpha_rgba_bytes() {
+    #[tokio::test]
+    async fn a_preview_frame_has_a_header_and_straight_alpha_rgba_bytes() {
         let rgba: Vec<u8> = (0..24).collect();
         let bytes = frame_bytes(2, 3, &rgba);
         assert_eq!(&bytes[..4], &2_u32.to_le_bytes());
         assert_eq!(&bytes[4..8], &3_u32.to_le_bytes());
         assert_eq!(&bytes[8..], rgba.as_slice());
         assert_eq!(bytes.len(), 8 + 2 * 3 * 4);
+
+        let style = Arc::new(Style::of(thalvi_desktop::config::Look::Gunmetal));
+        let drawn = draw(View::sample(Sample::Live), style, true, 1.0)
+            .await
+            .unwrap();
+        let (width, height) = (
+            u32::from_le_bytes(drawn[..4].try_into().unwrap()),
+            u32::from_le_bytes(drawn[4..8].try_into().unwrap()),
+        );
+        assert_eq!((width, height), (460, 200));
+        assert_eq!(drawn.len(), 8 + 460 * 200 * 4);
     }
 }
