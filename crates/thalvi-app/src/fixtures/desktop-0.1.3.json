@@ -1,0 +1,241 @@
+{
+  "wake": {
+    "capture": {
+      "model": "hey_jarvis",
+      "threshold": 0.6
+    },
+    "conversation": {
+      "model": "/models/my_head.onnx",
+      "threshold": 0.4
+    },
+    "enabled": false
+  },
+  "cues": {
+    "wake": false,
+    "provisional": false,
+    "cancelled": true,
+    "accepted": false,
+    "error": true
+  },
+  "ending_pause": {
+    "paste": 0.5,
+    "submit": 3.0,
+    "task": 1.5
+  },
+  "capture_limits": {
+    "idle": 120,
+    "max": 900
+  },
+  "endings": {
+    "finish dictation": "paste",
+    "scratch that": "scratch",
+    "write it out": "write",
+    "forget it": "cancel",
+    "paste it": "paste",
+    "send it": "submit",
+    "do it": "task"
+  },
+  "stt": {
+    "entries": [
+      {
+        "kind": "on_device",
+        "id": "dev",
+        "name": "On this computer",
+        "active": false,
+        "model": "parakeet_tdt_v3"
+      },
+      {
+        "kind": "on_device",
+        "id": "folder",
+        "name": "My model",
+        "active": false,
+        "model": "/models/mine"
+      },
+      {
+        "kind": "on_device",
+        "id": "whisper",
+        "name": "Whisper",
+        "active": false,
+        "model": "whisper_turbo_vulkan"
+      },
+      {
+        "kind": "realtime",
+        "id": "rt",
+        "name": "Realtime",
+        "active": false,
+        "address": "ws://127.0.0.1:9/v1/realtime",
+        "model": "rt-model",
+        "api_key": "rt-key"
+      },
+      {
+        "kind": "open_ai",
+        "id": "chat",
+        "name": "Chat audio",
+        "active": true,
+        "address": "http://127.0.0.1:9/v1",
+        "model": "audio-model",
+        "api_key": "oa-key",
+        "request": "chat",
+        "language": "de"
+      },
+      {
+        "kind": "open_ai",
+        "id": "tx",
+        "name": "Transcriptions",
+        "active": false,
+        "address": "http://127.0.0.1:9/v1",
+        "model": "whisper-1",
+        "api_key": "",
+        "request": "transcriptions",
+        "language": ""
+      }
+    ],
+    "phrases": [
+      "Thalvi",
+      "Kubernetes"
+    ],
+    "learn_from_corrections": true
+  },
+  "apps": {
+    "browser": {
+      "classes": [
+        "firefox"
+      ],
+      "executables": [],
+      "input_keys": []
+    },
+    "editor": {
+      "classes": [
+        "code"
+      ],
+      "executables": [
+        "code.exe"
+      ],
+      "input_keys": [
+        "ctrl",
+        "shift",
+        "p"
+      ]
+    }
+  },
+  "scripts": [
+    {
+      "phrase": "open docs",
+      "action": "open_url",
+      "destination": "https://docs.example.com/",
+      "label": "Docs"
+    },
+    {
+      "phrase": "go to editor",
+      "action": "focus_app",
+      "destination": "editor",
+      "label": "go to editor"
+    },
+    {
+      "phrase": "message team",
+      "action": "discord_message",
+      "destination": "https://discord.com/channels/123/456",
+      "label": "Team chat"
+    },
+    {
+      "phrase": "message me",
+      "action": "discord_message",
+      "destination": "https://discord.com/channels/@me/789",
+      "label": "message me"
+    }
+  ],
+  "overlay": {
+    "show": false,
+    "draft": false
+  },
+  "microphone": "USB Mic",
+  "look": "holo",
+  "themes": {
+    "gunmetal": {
+      "colors": {
+        "dark": {
+          "accent": "#ffffff"
+        }
+      }
+    },
+    "holo": {
+      "border": {
+        "width": 2
+      },
+      "colors": {
+        "dark": {
+          "accent": "#ff0000"
+        }
+      },
+      "spacing": {
+        "scale": 1.2000000476837158
+      },
+      "surface": {
+        "opacity": 0.800000011920929
+      },
+      "suspended": true
+    },
+    "version": 1
+  },
+  "update_channel": "development",
+  "recordings": {
+    "metrics": true,
+    "text": true,
+    "audio": true
+  },
+  "history": {
+    "enabled": false,
+    "limit": 50
+  },
+  "start_at_login": true,
+  "show_in_menu": true,
+  "keys": [
+    {
+      "action": "dictate",
+      "mode": "hold",
+      "key": "F8"
+    },
+    {
+      "action": "dictate",
+      "mode": "toggle",
+      "key": "F9"
+    },
+    {
+      "action": "write",
+      "mode": "start",
+      "key": "F10"
+    },
+    {
+      "action": "write",
+      "mode": "stop",
+      "key": "F11"
+    }
+  ],
+  "writing": {
+    "url": "http://127.0.0.1:9/v1",
+    "model": "writer",
+    "api_key": "w-key",
+    "local": true,
+    "chat_build": "cpu",
+    "prompt": "Write it well.",
+    "openings": [
+      {
+        "phrase": "email",
+        "prompt": "Write an email."
+      }
+    ],
+    "apps": [
+      {
+        "app": "thunderbird",
+        "title": "Compose",
+        "prompt": "Mail tone."
+      },
+      {
+        "app": "code",
+        "prompt": "Code comments."
+      }
+    ],
+    "clean_dictation": true,
+    "numbers_as_digits": false
+  }
+}
