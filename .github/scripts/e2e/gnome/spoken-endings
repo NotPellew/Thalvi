@@ -239,6 +239,7 @@ segment scratch 'Scratch that.' 1.25 1.4
 segment submit 'Hello there, submit.' 1.25 2
 
 clip paste-paused wake lead-paste paste
+clip paste-after-first-part wake lead-first paste
 clip never-mind-paused wake lead-cancel cancel
 clip scratch-paused wake lead-first scratch tail-second paste
 clip submit-no-pause wake submit
@@ -367,7 +368,8 @@ run_case() {
   timeout 90 "$rig" ctl "$run" feed "$wav" > "$case_out/committed-feed.json"
   jq -e '.ok == true' "$case_out/committed-feed.json" >/dev/null
   landed() { (( $(count_file_captures) > before )); }
-  await 40 'a new file capture' landed
+  # A capture whose ending was missed runs to the engine's idle limit before its flow is written.
+  await 75 'a new file capture' landed
 
   jq -s --arg id "$id" --arg outcome "$outcome" --arg route "$route" '
     map(select(.event == "desktop_capture_flow" and .source == "file"))[-1] |
@@ -407,6 +409,7 @@ run_case() {
 }
 
 run_case paste-paused "$probe/clips/paste-paused.wav" ok paste 'Remind me to buy milk' yes no
+run_case paste-after-first-part "$probe/clips/paste-after-first-part.wav" ok paste 'First part' yes no
 run_case submit-no-pause "$probe/clips/submit-no-pause.wav" ok submit 'Hello there,' yes yes
 run_case never-mind-paused "$probe/clips/never-mind-paused.wav" cancelled '' "$sentinel" no no
 # Scratch clears the open draft, so the following words paste on their own. The text carries no
