@@ -520,12 +520,21 @@ mod tests {
                 };
                 painter.draw(&view(&status, false), 0.0).bgra.clone()
             };
-            let [blank, one, three, many, more] = [
+            let unusual = format!(
+                "{}{}{}{}{}",
+                "e\u{0301}".repeat(120),
+                "语音识别你好世界".repeat(80),
+                "🎙️✨🧠".repeat(60),
+                "مرحبا بالعربية ".repeat(40),
+                "W".repeat(300),
+            );
+            let [blank, one, three, many, more, unusual] = [
                 " ".to_owned(),
                 "hello".to_owned(),
                 sentence.repeat(5),
                 sentence.repeat(9),
                 sentence.repeat(30),
+                unusual,
             ]
             .map(|committed| frame(&committed));
             let width = painter.frame.width as usize;
@@ -550,7 +559,11 @@ mod tests {
             let (Some(top), Some(end)) = rows(&blank, &three) else {
                 panic!("{look:?} dark {dark}: the draft drew nothing");
             };
-            for (name, longer) in [("nine", &many), ("thirty", &more)] {
+            for (name, longer) in [
+                ("nine", &many),
+                ("thirty", &more),
+                ("unusual", &unusual),
+            ] {
                 let (from, to) = rows(&three, longer);
                 assert!(
                     from.is_none_or(|from| from >= top) && to.is_none_or(|to| to <= end),
