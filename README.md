@@ -100,7 +100,7 @@ npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app
 cargo run --release -p thalvi-app
 ```
 
-Releases are built on `desktop-vX.Y.Z` tags on `main` (and `X.Y.Z-dev.N` prereleases on pushes to `main`), signed in the `release` environment for the Tauri updater (`plugins.updater.pubkey` in `crates/thalvi-app/tauri.conf.json`).
+Releases are built on `desktop-vX.Y.Z` tags on `main` (and `X.Y.Z-dev.N` prereleases when the Desktop release workflow is run by hand on `main`), signed in the `release` environment for the Tauri updater (`plugins.updater.pubkey` in `crates/thalvi-app/tauri.conf.json`).
 
 ## Provenance & License
 
