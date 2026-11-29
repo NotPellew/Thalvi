@@ -1407,7 +1407,7 @@ function speech(context: PageContext): SpeechRows {
   const cancelLighter = button("Cancel", () => {
     if (switching === null) return;
     cancelledByUser = true;
-    cancelLighter.disabled = true;
+    busy(cancelLighter, true);
     backend.cancelSpeechDownload(switching).catch((error: unknown) => {
       say(lighterProblem, errorText(error));
     });
@@ -1418,7 +1418,7 @@ function speech(context: PageContext): SpeechRows {
     const entry = activeLive();
     if (offer === null || entry?.kind !== "on_device") return;
     say(lighterProblem, "");
-    lighter.disabled = true;
+    busy(lighter, true);
     cancelledByUser = false;
     switching = offer.name;
     lighterMeter.value = 0;
@@ -1435,11 +1435,13 @@ function speech(context: PageContext): SpeechRows {
       },
     ).finally(() => {
       switching = null;
-      lighter.disabled = false;
-      cancelLighter.disabled = false;
+      busy(lighter, false);
+      busy(cancelLighter, false);
       lighterMeter.hidden = true;
       lighterStatus.textContent = "";
+      const cancelHadFocus = document.activeElement === cancelLighter;
       cancelLighter.hidden = true;
+      if (cancelHadFocus) lighter.focus();
     });
   });
   const summaryActions = el("div", { class: "trow recovery", hidden: true }, useServer, lighter, cancelLighter, lighterMeter, lighterStatus, retry, retryProblem, lighterProblem);
@@ -1561,7 +1563,7 @@ function speech(context: PageContext): SpeechRows {
     const entry = activeLive();
     if (entry?.kind !== "on_device") return;
     say(retryProblem, "");
-    retry.disabled = true;
+    busy(retry, true);
     // The model card's downloader checks every file again and fetches what is missing or corrupt; the engine loads the model once it is there.
     backend
       .downloadSpeechModel(entry.model ?? SPEECH_MODEL)
@@ -1569,7 +1571,7 @@ function speech(context: PageContext): SpeechRows {
         say(retryProblem, errorText(error));
       })
       .finally(() => {
-        retry.disabled = false;
+        busy(retry, false);
       });
   }
 

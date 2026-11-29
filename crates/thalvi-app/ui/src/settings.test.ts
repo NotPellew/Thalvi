@@ -1317,6 +1317,7 @@ describe("the Recognition page", () => {
     await settle();
     button(LIGHTER).click();
     await settle();
+    expect([button(LIGHTER).disabled, button(LIGHTER).getAttribute("aria-disabled")]).toEqual([false, "true"]);
     const meter = recovery().querySelector("progress") as HTMLProgressElement;
     expect(meter.hidden).toBe(false);
     expect(recovery().textContent).toContain("Checking files…");
@@ -1325,12 +1326,14 @@ describe("the Recognition page", () => {
     expect(recovery().textContent).toContain("Downloading… 42%");
     const cancel = within(recovery(), "Cancel");
     expect(cancel.hidden).toBe(false);
+    cancel.focus();
     cancel.click();
+    expect([cancel.disabled, cancel.getAttribute("aria-disabled")]).toEqual([false, "true"]);
     await settle();
     expect(stub.backend.cancelSpeechDownload).toHaveBeenCalledExactlyOnceWith("parakeet_tdt_v3");
     expect(recovery().textContent).toContain("Download cancelled. Nemotron Streaming is still the model.");
     expect(meter.hidden).toBe(true);
-    expect(button(LIGHTER).disabled).toBe(false);
+    expect([button(LIGHTER).disabled, button(LIGHTER).hasAttribute("aria-disabled"), document.activeElement]).toEqual([false, false, button(LIGHTER)]);
     expect(summaryText()).toContain("Nemotron Streaming");
     expect(stub.applied().length).toBe(0);
   });
@@ -2069,8 +2072,16 @@ describe("the next dictation summary and state words", () => {
       goTo("recognition");
       stub.emit(FAILED);
       await settle();
+      let finish: () => void = () => undefined;
+      stub.backend.downloadSpeechModel.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+      button("Retry").focus();
+      button("Retry").click();
       button("Retry").click();
       await settle();
+      expect([document.activeElement, button("Retry").disabled, button("Retry").getAttribute("aria-disabled")]).toEqual([button("Retry"), false, "true"]);
+      finish();
+      await settle();
+      expect(button("Retry").hasAttribute("aria-disabled")).toBe(false);
       expect(stub.backend.downloadSpeechModel).toHaveBeenCalledExactlyOnceWith("nemotron_160ms");
       expect(stub.backend.setListening).not.toHaveBeenCalled();
 
