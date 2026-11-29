@@ -1049,12 +1049,34 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("\n\n").next())
             .unwrap();
-        let declared: std::collections::BTreeSet<&str> = union
-            .split("state: \"")
-            .skip(1)
-            .filter_map(|rest| rest.split('"').next())
+        // Each variant's state and the fields it declares, comments left out.
+        let declared: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> = union
+            .split("\n  | {")
+            .filter_map(|variant| {
+                let fields: std::collections::BTreeSet<&str> = variant
+                    .split("/**")
+                    .enumerate()
+                    .map(|(at, part)| {
+                        if at == 0 {
+                            part
+                        } else {
+                            part.split_once("*/").map_or("", |(_, code)| code)
+                        }
+                    })
+                    .flat_map(|code| {
+                        code.lines()
+                            .map(|line| line.split("//").next().unwrap_or(line))
+                    })
+                    .flat_map(|code| code.split(['{', ';', '}']))
+                    .filter_map(|field| field.split_once(':'))
+                    .map(|(name, _)| name.trim().trim_end_matches('?'))
+                    .filter(|name| !name.is_empty() && name.chars().all(char::is_alphanumeric))
+                    .collect();
+                let state = variant.split("state: \"").nth(1)?.split('"').next()?;
+                Some((state, fields))
+            })
             .collect();
-        let mut sent = std::collections::BTreeSet::new();
+        let mut sent = std::collections::BTreeMap::new();
         for (status, expected) in &cases {
             // Naming every variant makes a new one fail to compile here, where it needs a row.
             match status {
@@ -1076,11 +1098,19 @@ mod tests {
                 | Status::Loading { .. } => {}
             }
             assert_eq!(&serde_json::to_value(status).unwrap(), expected);
-            sent.insert(expected["state"].as_str().unwrap());
+            sent.insert(
+                expected["state"].as_str().unwrap(),
+                expected
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect(),
+            );
         }
         assert_eq!(
             sent, declared,
-            "every status the app sends is a state of contract.ts's Status, and only those"
+            "every status the app sends is a state of contract.ts's Status with the same fields, and only those"
         );
     }
 
