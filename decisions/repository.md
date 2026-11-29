@@ -47,6 +47,9 @@ Branches, CI, checks and releases.
 - **Rust caches are saved only on `main`.** The heavy tier runs on pushes to `main` and saves the Rust caches there; PRs,
   and mutation runs on the Linux one, only read them. Why: a PR can read only its own and its base branch's caches,
   so per-PR copies left every new PR cold and filled the 10 GB limit. Rejected: saving on every PR.
+- **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
+  Why: overlay rendering and audio work in dependencies dominated the test run; the app's tests ran 4.4 times faster
+  (7.1 s to 1.6 s locally). Rejected: a list of chosen crates to keep in step with the lockfile.
 - **PRs run what changed; `main` runs everything.** A PR runs the steps its paths affect, and anything unmapped
   runs all, except Markdown outside `crates/` and `speech/`, which runs no unit; `heavy.yml` runs every gate plus mutants on `main`, nightly and on request. Why: PRs get a fast answer,
   and a slip past detection is caught on `main` with the commits since `verified`. Rejected: mutants on every PR.
