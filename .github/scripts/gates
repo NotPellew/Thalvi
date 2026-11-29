@@ -49,7 +49,8 @@ tests() {
 stage_windows_webgpu() {
   local target_dir=${CARGO_TARGET_DIR:-$PWD/target}
   local out=crates/thalvi-app/helpers/webgpu
-  step cargo build --release --locked -p thalvi-app
+  # ort-sys copies its runtime into the target folder; the package build needs it there first, and builds the app.
+  step cargo build --release --locked -p ort-sys
   mkdir -p "$out"
   for dll in webgpu_dawn.dll dxcompiler.dll; do
     local src="$target_dir/release/$dll"
