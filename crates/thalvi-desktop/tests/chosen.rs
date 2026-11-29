@@ -95,6 +95,10 @@ async fn audio_reaches_the_entry_and_closing_or_cancelling_ends_its_stream() {
             !session.buffers_audio(),
             "realtime audio streams as it arrives"
         );
+        assert!(
+            session.needs_release_silence(),
+            "a realtime server gets silence after a release to bring out the last word"
+        );
         session
             .send_frame(&[100; FRAME_SAMPLES])
             .await
