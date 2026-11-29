@@ -4368,11 +4368,13 @@ describe("local chat model", () => {
       progress?.({ name: "chat", percent: 42, status: "downloading", message: null, causes: [] });
       expect(rowOf("Local chat model").textContent).toContain("checking checksums… 42%");
       stub.backend.getChatModel.mockResolvedValue({ title: "Qwen3 4B", size: 2533261953, license: "Apache-2.0", languages: ["English", "German", "Spanish"], build: "vulkan", build_label: "Vulkan", model_installed: true, runtime_installed: true });
+      expect([button("Download chat model").disabled, button("Download chat model").getAttribute("aria-disabled")]).toEqual([false, "true"]);
       return Promise.resolve();
     });
     button("Download chat model").click();
     await settle();
     expect(stub.backend.downloadChatModel).toHaveBeenCalledWith("vulkan");
+    expect([button("Installed").disabled, button("Installed").getAttribute("aria-disabled")]).toEqual([false, "true"]);
     button("Remove chat model").click();
     expect(stub.backend.removeChatModel).not.toHaveBeenCalled();
     button("Keep model").click();
@@ -4397,7 +4399,7 @@ describe("local chat model", () => {
     const row = rowOf("Local chat model");
     expect(row.querySelector('[role="alert"]')?.textContent).toContain("Could not download the chat runtime");
     expect((row.querySelector("progress") as HTMLProgressElement).hidden).toBe(true);
-    expect(button("Download chat model").disabled).toBe(false);
+    expect([button("Download chat model").disabled, button("Download chat model").hasAttribute("aria-disabled")]).toEqual([false, false]);
     expect(row.querySelector("output")?.textContent).toBe("");
   });
 });

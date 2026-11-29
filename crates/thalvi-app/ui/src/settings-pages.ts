@@ -1977,7 +1977,7 @@ function speech(context: PageContext): SpeechRows {
     say(chatProblem, "");
     chatState.textContent = "";
     installingChat = true;
-    installChat.disabled = true;
+    busy(installChat, true);
     chatProgress.hidden = false;
     backend.downloadChatModel(chosenBuild).then(() => {
       chatState.textContent = "Installed. Starts when writing or merging first needs it.";
@@ -2000,7 +2000,7 @@ function speech(context: PageContext): SpeechRows {
       chatDetails.textContent = `${info.title} · ${formatSize(info.size)} · ${info.license} · ${info.languages.join(", ")}. Runs on ${info.build_label}.`;
       const installed = info.model_installed && info.runtime_installed;
       installChat.textContent = installed ? "Installed" : "Download chat model";
-      installChat.disabled = installed || installingChat;
+      busy(installChat, installed || installingChat);
       removeChat.hidden = !info.model_installed;
     }, (error: unknown) => { say(chatProblem, errorText(error)); });
   }
