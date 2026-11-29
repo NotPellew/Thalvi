@@ -291,7 +291,7 @@ fn phase_word(phase: &str) -> &'static str {
         "capturing" => "Capturing",
         "pending" => "Ending",
         "transcribing" => "Transcribing",
-        "finishing" => "Finishing",
+        "cleaning" => "Cleaning up",
         "delivering" => "Delivering",
         "writing" => "Writing",
         "failed" => "Failed",
@@ -634,6 +634,26 @@ Metrics: off",
             assert!(
                 drawn.contains(picture),
                 "view:\n{drawn:?}\nexpected:\n{picture:?}"
+            );
+        }
+
+        for (phase, word) in [
+            ("paused", "Paused"),
+            ("loading", "Loading"),
+            ("listening", "Listening"),
+            ("keyboard", "Listening (hold keys only)"),
+            ("capturing", "Capturing"),
+            ("pending", "Ending"),
+            ("transcribing", "Transcribing"),
+            ("cleaning", "Cleaning up"),
+            ("delivering", "Delivering"),
+            ("writing", "Writing"),
+            ("failed", "Failed"),
+        ] {
+            let (text, _) = play(true, false, vec![Some((state(phase), None))]);
+            assert!(
+                text.contains(&format!("Thalvi: {word}\n")),
+                "{phase}: {text:?}"
             );
         }
     }
