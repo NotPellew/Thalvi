@@ -110,6 +110,19 @@ CLEANUP = {
 }
 
 
+def settings_for(config):
+    """The values the release that wrote `config` can store, and what a start may clean from it."""
+    legacy = "conversation" in config.get("wake", {})
+    settings = json.loads(json.dumps(SETTINGS))
+    cleanup = dict(CLEANUP) if legacy else {}
+    if not legacy:
+        settings["wake"].pop("conversation", None)
+        settings.pop("themes", None)
+        settings["scripts"] = [script for script in settings["scripts"]
+                               if script["action"] != "discord_message"]
+    return settings, cleanup
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -164,9 +177,11 @@ def subset(actual, expected):
     return actual == expected
 
 
-def cleaned(settings):
+def cleaned(settings, cleanup):
     """What a start may take out of a file or a settings form."""
     result = json.loads(json.dumps(settings))
+    if not cleanup:
+        return result
     if "wake" in result:
         result["wake"].pop("conversation", None)
     result.pop("themes", None)
@@ -217,7 +232,8 @@ def drive(old, current, out):
     desktop = UpgradeDesktop(old, out)
     try:
         desktop.start("release")
-        for key, value in SETTINGS.items():
+        settings, cleanup = settings_for(json.loads(desktop.config.read_text(encoding="utf-8")))
+        for key, value in settings.items():
             # The Windows installer owns the app-menu entry, so the app refuses this switch there.
             if WINDOWS and key == "show_in_menu":
                 continue
@@ -230,30 +246,33 @@ def drive(old, current, out):
         write_json(out / "release-settings.json", before)
         shutil.copy2(desktop.config, out / "release-desktop.json")
         require(desktop.stop() == 0, "The published release did not quit cleanly")
-        write_json(out / "cleanup-keys.json", CLEANUP)
-        for key, source in CLEANUP.items():
+        write_json(out / "cleanup-keys.json", cleanup)
+        for key, source in cleanup.items():
             print(f"CLEANUP_KEY {key}: {source}", flush=True)
 
         desktop.swap(current)
         desktop.start("current")
         after = desktop.get()
         write_json(out / "current-settings.json", after)
-        lost = differences(after, cleaned(before))
+        lost = differences(after, cleaned(before, cleanup))
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
         file_before = json.loads((out / "release-desktop.json").read_text(encoding="utf-8"))
         file_after = json.loads(desktop.config.read_text(encoding="utf-8"))
-        require(file_after == cleaned(file_before), "The current package changed desktop.json beyond the documented cleanup")
-        backup = desktop.config.with_name(BACKUP)
-        require(backup.exists() and backup.read_text(encoding="utf-8") ==
-                (out / "release-desktop.json").read_text(encoding="utf-8"),
-                "The original settings file was not kept as " + BACKUP)
-        write_json(out / "upgrade-receipt.json", {
-            "extra_keys_in_current": sorted(set(after) - set(cleaned(before))),
-            "cleanup": CLEANUP,
+        require(file_after == cleaned(file_before, cleanup), "The current package changed desktop.json beyond the documented cleanup")
+        receipt = {
+            "extra_keys_in_current": sorted(set(after) - set(cleaned(before, cleanup))),
+            "cleanup": cleanup,
             "settings_kept": not lost,
             "file_only_changed_by_cleanup": True,
-            "backup_kept": True,
-        })
+            "backup_expected": bool(cleanup),
+        }
+        if cleanup:
+            backup = desktop.config.with_name(BACKUP)
+            require(backup.exists() and backup.read_text(encoding="utf-8") ==
+                    (out / "release-desktop.json").read_text(encoding="utf-8"),
+                    "The original settings file was not kept as " + BACKUP)
+            receipt["backup_kept"] = True
+        write_json(out / "upgrade-receipt.json", receipt)
         print("upgrade from release passed", flush=True)
     finally:
         app, desktop.app = desktop.app, None
