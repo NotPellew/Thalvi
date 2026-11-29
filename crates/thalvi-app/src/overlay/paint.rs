@@ -796,14 +796,11 @@ impl Text {
         };
         #[cfg(test)]
         Canvas::begin_text(scale);
-        #[cfg(test)]
-        let mut line = 0usize;
-        for run in buffer.layout_runs() {
+        for (line, run) in buffer.layout_runs().enumerate() {
             #[cfg(test)]
-            {
-                Canvas::text_line(line);
-                line += 1;
-            }
+            Canvas::text_line(line);
+            #[cfg(not(test))]
+            let _ = line;
             let indent = match layout {
                 Layout::Line | Layout::Wrapped { .. } => 0.0,
                 Layout::Centred { width } => ((width * scale - run.line_w) / 2.0).max(0.0),
