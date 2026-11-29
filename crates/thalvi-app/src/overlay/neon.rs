@@ -133,7 +133,7 @@ impl Neon {
         let label = PillText::measure(text, label, label_style, label_layout, scale);
         let mut target =
             target.map(|span| PillText::measure(text, span, target_style, Layout::Line, scale));
-        if custom_geometry && let Some(target) = &mut target {
+        if let Some(target) = &mut target {
             target.width = target.width.min((available - label.width).max(0.0));
         }
         let target_width = target.as_ref().map_or(0.0, |target| target.width);
@@ -163,7 +163,7 @@ impl Neon {
         }
         #[cfg(test)]
         canvas.text_box("pill/label", rect);
-        label.draw(canvas, text, (x, middle), custom_geometry && !ends);
+        label.draw(canvas, text, (x, middle));
         x += label.width + gap;
         if let Some(target) = target {
             #[cfg(test)]
@@ -172,7 +172,7 @@ impl Neon {
                 height: target.style.line_height,
                 ..target
             }
-            .draw(canvas, text, (x, middle), custom_geometry);
+            .draw(canvas, text, (x, middle));
             x += target.width + gap;
         }
         canvas.set_text_bounds(None);
@@ -312,10 +312,8 @@ impl<'a> PillText<'a> {
         }
     }
 
-    fn draw(&self, canvas: &mut Canvas, text: &mut Text, (x, middle): (f32, f32), clip: bool) {
-        if clip {
-            text_width(canvas, x, self.width);
-        }
+    fn draw(&self, canvas: &mut Canvas, text: &mut Text, (x, middle): (f32, f32)) {
+        text_width(canvas, x, self.width);
         text.draw(
             canvas,
             &[self.span],

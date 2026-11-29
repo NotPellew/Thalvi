@@ -241,26 +241,17 @@ mod tests {
     }
 
     fn words() -> impl Strategy<Value = Words> {
-        (
-            text(),
-            text(),
-            text(),
-            text(),
-            text(),
-            text(),
-            text(),
+        (text(), text(), text(), text(), text(), text(), text()).prop_map(
+            |(target, committed, partial, notice, ending, headline, confirmation)| Words {
+                target,
+                committed,
+                partial,
+                notice,
+                ending,
+                headline,
+                confirmation,
+            },
         )
-            .prop_map(
-                |(target, committed, partial, notice, ending, headline, confirmation)| Words {
-                    target,
-                    committed,
-                    partial,
-                    notice,
-                    ending,
-                    headline,
-                    confirmation,
-                },
-            )
     }
 
     /// Every status the overlay can show, with generated words in every slot it draws.
@@ -345,10 +336,7 @@ mod tests {
                     text: w.ending.clone(),
                 },
             ),
-            (
-                "thinking",
-                Status::Thinking { target: target() },
-            ),
+            ("thinking", Status::Thinking { target: target() }),
             (
                 "starting chat",
                 Status::StartingChat {
@@ -377,10 +365,7 @@ mod tests {
                     route: CaptureRoute::Task,
                 },
             ),
-            (
-                "cleaning up",
-                Status::CleaningUp { target: target() },
-            ),
+            ("cleaning up", Status::CleaningUp { target: target() }),
             (
                 "working",
                 Status::Working {
@@ -454,25 +439,38 @@ mod tests {
             status_ix in 0usize..21,
         ) {
             let all = statuses(&w);
-            let systems = skins();
+            let (look, scheme) = skins()[skin];
             let (name, status) = &all[status_ix % all.len()];
-            for &(look, scheme) in &systems {
-                for (slot, x, y) in escaped_ink(look, scheme, scale, status) {
-                    prop_assert!(
-                        false,
-                        "look {look:?} scheme dark={scheme} status {name} scale {scale} \
-                         slot {slot} wrote ({x}, {y}) outside its box; input {w:?}"
-                    );
-                }
+            for (slot, x, y) in escaped_ink(look, scheme, scale, status) {
+                prop_assert!(
+                    false,
+                    "look {look:?} scheme dark={scheme} status {name} scale {scale} \
+                     slot {slot} wrote ({x}, {y}) outside its box; input {w:?}"
+                );
             }
-            let (look, scheme) = systems[skin];
-            for (name, status) in &all {
-                for (slot, x, y) in escaped_ink(look, scheme, scale, status) {
-                    prop_assert!(
-                        false,
-                        "look {look:?} scheme dark={scheme} status {name} scale {scale} \
-                         slot {slot} wrote ({x}, {y}) outside its box; input {w:?}"
-                    );
+        }
+    }
+
+    #[test]
+    fn every_look_scheme_scale_and_status_keeps_its_text_inside_its_box() {
+        let w = Words {
+            target: "Target🇩🇪مرحبا语音".to_owned(),
+            committed: "two short words with a verylongunbreakableword".to_owned(),
+            partial: "e\u{0301}o\u{0301}u\u{0301}".to_owned(),
+            notice: "🎙️✨🧠".to_owned(),
+            ending: "النص الطويل جدا".to_owned(),
+            headline: "语音识别你好世界".to_owned(),
+            confirmation: "Delivered to كيت".to_owned(),
+        };
+        for (look, scheme) in skins() {
+            for scale in [1.0, 2.0] {
+                for (name, status) in statuses(&w) {
+                    for (slot, x, y) in escaped_ink(look, scheme, scale, &status) {
+                        panic!(
+                            "look {look:?} scheme dark={scheme} status {name} scale {scale} \
+                             slot {slot} wrote ({x}, {y}) outside its box"
+                        );
+                    }
                 }
             }
         }
@@ -825,11 +823,7 @@ mod tests {
             let (Some(top), Some(end)) = rows(&blank, &three) else {
                 panic!("{look:?} dark {dark}: the draft drew nothing");
             };
-            for (name, longer) in [
-                ("nine", &many),
-                ("thirty", &more),
-                ("unusual", &unusual),
-            ] {
+            for (name, longer) in [("nine", &many), ("thirty", &more), ("unusual", &unusual)] {
                 let (from, to) = rows(&three, longer);
                 assert!(
                     from.is_none_or(|from| from >= top) && to.is_none_or(|to| to <= end),
