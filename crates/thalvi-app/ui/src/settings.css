@@ -85,7 +85,7 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .badge[data-saved="false"] { color: var(--amber); border-color: var(--amber); }
 .editor { display: flex; flex-direction: column; }
 .editor[hidden] { display: none; }
-.editor h4 { margin: var(--editor-h4-margin-top) 0 0; }
+.editor h4 { margin: var(--editor-h4-margin-top) 0 0; overflow-wrap: anywhere; }
 .table > .editor { padding: 0 var(--editor-pad-x) var(--editor-pad-bottom); border: var(--hairline) solid var(--line); border-radius: var(--radius-editor); background: var(--editor-bg); }
 .editor .about { margin: var(--editor-about-margin-top) 0 var(--editor-about-margin-bottom); font-size: var(--fs-12); }
 .fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--fields-gap-y) var(--fields-gap-x); }
