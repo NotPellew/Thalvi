@@ -40,7 +40,7 @@ h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weig
 .num, .slider, .stack { display: inline-flex; align-items: center; gap: var(--inline-gap); }
 .stack { flex-direction: column; align-items: flex-end; }
 .stack.wide { width: 100%; align-items: stretch; }
-kbd.key { font: var(--fs-13) var(--mono); }
+kbd.key { font: var(--fs-13) var(--mono); overflow-wrap: anywhere; }
 .unit, .val { font: var(--fs-12) var(--mono); color: var(--mut); }
 .slider input { width: var(--slider-w); accent-color: var(--neon); }
 input[type="checkbox"] { appearance: none; width: var(--check-w); height: var(--check-h); margin: 0; border-radius: var(--radius-check); background: var(--check-bg); position: relative; cursor: pointer; transition: background var(--control-motion); }
