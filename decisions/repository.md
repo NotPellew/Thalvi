@@ -48,8 +48,9 @@ Branches, CI, checks and releases.
   each from the job that builds it in full; PRs, `formal` and mutation runs only read them. Why: a PR can read only its own and its base branch's caches,
   so per-PR copies left every new PR cold and filled the 10 GB limit. Rejected: saving on every PR.
 - **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
-  Why: overlay rendering and audio work in dependencies dominated the test run; the app's tests ran 4.4 times faster
-  (7.1 s to 1.6 s locally). Rejected: a list of chosen crates to keep in step with the lockfile.
+  Why: overlay rendering and audio work in dependencies dominated the test run: at 4 threads the workspace tests ran
+  34 s to 14 s, for a cold build 145 s to 167 s at 4 jobs, paid only on a cache miss. Rejected: a list of chosen
+  crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
 - **PRs run what changed; `main` runs everything.** A PR runs the steps its paths affect, and anything unmapped
   runs all, except Markdown outside `crates/` and `speech/`, which runs no unit; `heavy.yml` runs every gate plus mutants on `main`, nightly and on request. Why: PRs get a fast answer,
   and a slip past detection is caught on `main` with the commits since `verified`. Rejected: mutants on every PR.
