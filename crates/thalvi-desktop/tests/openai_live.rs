@@ -228,9 +228,11 @@ fn upload_rows() -> Vec<UploadRow> {
             None,
         ),
         (
-            "events without a space after the colon",
+            "events without a space after the colon, and an empty one",
             STREAM,
             r#"data:{"type":"transcript.text.delta","delta":"Hel"}
+
+data:
 
 data:{"type":"transcript.text.delta","delta":"lo"}
 
