@@ -435,7 +435,7 @@ async fn read_transcription(
         while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
             let line: Vec<_> = pending.drain(..=newline).collect();
             let line = String::from_utf8_lossy(&line);
-            if let Some(data) = line.trim().strip_prefix("data: ") {
+            if let Some(data) = line.trim().strip_prefix("data:").map(str::trim_start) {
                 if data == "[DONE]" {
                     return Ok(Transcript {
                         text: transcript,
