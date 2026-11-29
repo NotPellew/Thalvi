@@ -1,0 +1,416 @@
+#!/usr/bin/env bash
+# Drives generated speech through the real packaged app on GNOME and checks what a focused text
+# field receives for each spoken ending. The clips are made at test time: no audio, model or voice
+# is committed. The default on-device recognizer and the app's `ctl feed` route are used.
+#
+#   .github/scripts/e2e/gnome/spoken-endings APPIMAGE OUT_DIR
+#
+# Needs the GNOME rig packages, FUSE, ffmpeg and a Piper 1.8.0 CLI. PIPER may name a command;
+# by default `uvx --from piper-tts==1.8.0 piper` is used. THALVI_MODEL_CACHE holds the Nemotron
+# and wake models; THALVI_VOICE_CACHE holds the pinned voice files, which are downloaded if absent.
+# OUT_DIR receives clips, per-case evidence, metrics and teardown results.
+set -euo pipefail
+
+[[ $# -eq 2 && -f $1 ]] || { echo "usage: spoken-endings APPIMAGE OUT_DIR" >&2; exit 2; }
+image=$1
+out=$2
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
+rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
+check=$root/.github/scripts/e2e/gnome/check
+voice_dir=${THALVI_VOICE_CACHE:-}
+model_src=${THALVI_MODEL_CACHE:-${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models}
+voice_url=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/kristin/medium
+voice_sha=5849957f929cbf720c258f8458692d6103fff2f0e3d3b19c8259474bb06a18d4
+config_sha=5681426d4aead22195de70531eeeeddb46493cfaffc5764b2ea3db73428b651c
+sentinel=THALVI-SPOKEN-ENDINGS-SENTINEL
+probe=$(mktemp -d /var/tmp/t832.XXXXXX)
+piper_cmd=(uvx --from piper-tts==1.8.0 piper)
+[[ -z ${PIPER:-} ]] || read -r -a piper_cmd <<< "$PIPER"
+run=
+victim_pid=
+mount_pid=
+mount_dir=
+
+# Piper's en_US-kristin-medium voice is public domain: its MODEL_CARD names LibriVox as the
+# dataset and "public domain" as the licence, and says it was trained from scratch. The card is at
+# https://huggingface.co/rhasspy/piper-voices/blob/v1.0.0/en/en_US/kristin/medium/MODEL_CARD
+# The voice is fetched at test time and never committed; ryan's CC BY-NC-SA voice is not used.
+
+mkdir -p "$out"
+export THALVI_RIG_BASE=${THALVI_RIG_BASE:-$probe/rig}
+
+await() {
+  local deadline=$((SECONDS + $1)) label=$2
+  shift 2
+  until "$@"; do
+    if (( SECONDS >= deadline )); then
+      echo "Timed out waiting for $label" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+voice_ready() {
+  local dir=$1
+  [[ -s $dir/kristin.onnx && -s $dir/kristin.onnx.json ]] &&
+    [[ $(sha256sum "$dir/kristin.onnx" | cut -d' ' -f1) == "$voice_sha" ]] &&
+    [[ $(sha256sum "$dir/kristin.onnx.json" | cut -d' ' -f1) == "$config_sha" ]]
+}
+
+prepare_voice() {
+  if [[ -z $voice_dir ]]; then
+    voice_dir=$probe/voice
+  fi
+  mkdir -p "$voice_dir"
+  if voice_ready "$voice_dir"; then
+    printf 'voice=cache\n'
+  else
+    curl -fsSL -o "$voice_dir/kristin.onnx" "$voice_url/en_US-kristin-medium.onnx"
+    curl -fsSL -o "$voice_dir/kristin.onnx.json" "$voice_url/en_US-kristin-medium.onnx.json"
+    voice_ready "$voice_dir" || { echo "the downloaded voice did not match its pinned checksum" >&2; return 1; }
+    printf 'voice=download\n'
+  fi
+  printf 'voice_url=%s\nmodel_url=https://huggingface.co/rhasspy/piper-voices/blob/v1.0.0/en/en_US/kristin/medium/MODEL_CARD\n' "$voice_url" > "$out/voice.txt"
+}
+
+models_ready() {
+  local dir=$1 file
+  for file in nemotron_160ms.{tokens.txt,encoder.int8.onnx,decoder.int8.onnx,joiner.int8.onnx} \
+    melspectrogram.onnx embedding_model.onnx; do
+    [[ -s $dir/$file ]] || return 1
+  done
+  compgen -G "$dir/hey_thalvi*.onnx" > /dev/null
+}
+
+copy_models() {
+  local src=$1 dst=$2
+  mkdir -p "$dst"
+  (
+    shopt -s nullglob
+    local files=("$src"/nemotron_160ms.* "$src"/melspectrogram.onnx "$src"/embedding_model.onnx \
+      "$src"/hey_thalvi*.onnx "$src"/hey_mycroft*.onnx)
+    cp -a "${files[@]}" "$dst/"
+  )
+}
+
+count_file_captures() {
+  local metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
+  [[ -s $metrics ]] || { echo 0; return; }
+  jq -s '[.[] | select(.event == "desktop_capture_flow" and .source == "file")] | length' "$metrics"
+}
+
+copy_evidence() {
+  local name src
+  [[ -n $run && -d $run ]] || return 0
+  for name in isolation.txt sandbox-mount executable-proof app-mounted.log status.json state.json \
+    metrics.jsonl clipboard.txt target.txt victim-focus.log recognition.png delivery.png \
+    committed-feed.json session.txt renderer.txt; do
+    src=$run/out/$name
+    [[ -f $src ]] && cp -a "$src" "$out/$name"
+  done
+  local recordings=$run/home/.local/share/thalvi/recordings
+  if [[ -d $recordings ]]; then
+    mkdir -p "$out/recordings"
+    cp -a "$recordings"/. "$out/recordings/"
+  fi
+}
+
+save_models() {
+  local cache=${THALVI_MODEL_CACHE:-} models
+  [[ -n $cache && -n $run ]] || return 0
+  models=$run/home/.local/share/thalvi/models
+  [[ -d $models ]] || return 0
+  mkdir -p "$cache"
+  cp -an "$models"/. "$cache/"
+}
+
+unmount_image() {
+  local how=not-mounted gone=yes
+  if [[ -n $mount_dir ]] && mountpoint -q "$mount_dir"; then
+    if fusermount3 -u "$mount_dir" 2>"$out/unmount.err"; then
+      how=detached
+    else
+      if [[ -n $mount_pid ]]; then
+        kill "$mount_pid" 2>/dev/null || true
+        wait "$mount_pid" 2>/dev/null || true
+      fi
+      if fusermount3 -u "$mount_dir" 2>>"$out/unmount.err"; then
+        how=detached-after-wait
+      elif fusermount3 -uz "$mount_dir" 2>>"$out/unmount.err"; then
+        how=lazy
+      else
+        how=failed
+        gone=no
+      fi
+    fi
+  fi
+  if [[ -n $mount_pid ]]; then
+    kill "$mount_pid" 2>/dev/null || true
+    wait "$mount_pid" 2>/dev/null || true
+  fi
+  if [[ -n $mount_dir ]] && mountpoint -q "$mount_dir"; then
+    gone=no
+    how=still-mounted
+  fi
+  printf 'unmount=%s\nmount_gone=%s\n' "$how" "$gone" > "$out/teardown-mount.txt"
+  [[ $gone == yes ]]
+}
+
+cleanup() {
+  local rc=$? holder='' comp_holder='' app_gone=yes comp_gone=yes candidate
+  trap - EXIT
+  trap '' TERM INT
+  set +e
+  if [[ -n $run ]]; then
+    [[ -s $run/app.pid ]] && holder=$(cat "$run/app.pid")
+    [[ -s $run/compositor.pid ]] && comp_holder=$(cat "$run/compositor.pid")
+    timeout 8 "$rig" ctl "$run" quit > "$out/quit.json" 2>/dev/null || true
+    "$rig" down "$run" > "$out/down.txt" 2>/dev/null || true
+  else
+    for candidate in "$THALVI_RIG_BASE"/run-*; do
+      [[ -d $candidate ]] && run=$candidate && break
+    done
+    [[ -n $run ]] && {
+      timeout 8 "$rig" ctl "$run" quit > "$out/quit.json" 2>/dev/null || true
+      "$rig" down "$run" > "$out/down.txt" 2>/dev/null || true
+    }
+  fi
+  [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null && { app_gone=no; rc=1; }
+  [[ -n $comp_holder ]] && kill -0 "$comp_holder" 2>/dev/null && { comp_gone=no; rc=1; }
+  copy_evidence
+  save_models
+  unmount_image || rc=1
+  {
+    echo "app_holder_gone=$app_gone"
+    echo "compositor_holder_gone=$comp_gone"
+    [[ -f $out/teardown-mount.txt ]] && cat "$out/teardown-mount.txt"
+  } > "$out/teardown.txt"
+  rm -rf "$probe"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+cat /etc/os-release > "$out/os-release"
+sha256sum "$image" > "$out/package.sha256"
+cp "$image" "$probe/Thalvi.AppImage"
+chmod +x "$probe/Thalvi.AppImage"
+image=$probe/Thalvi.AppImage
+
+voice=$(prepare_voice)
+printf '%s\n' "$voice" >> "$out/voice.txt"
+voice_model=$voice_dir/kristin.onnx
+mkdir -p "$probe/clips"
+
+# Each segment is synthesized separately so the pause before an ending is silence in the capture,
+# not speech. Piper's raw WAV is resampled to the 16 kHz mono PCM16 that `ctl feed` takes.
+segment() {
+  local name=$1 text=$2 scale=$3 pad=$4
+  printf '%s' "$text" | "${piper_cmd[@]}" -m "$voice_model" --length-scale "$scale" \
+    --noise-scale 0 --noise-w-scale 0 -f "$probe/clips/$name.raw.wav" > /dev/null
+  ffmpeg -y -loglevel error -i "$probe/clips/$name.raw.wav" \
+    -af "apad=pad_dur=$pad" -ar 16000 -ac 1 -c:a pcm_s16le "$probe/clips/$name.wav"
+}
+
+clip() {
+  local name=$1
+  shift
+  local list=$probe/clips/$name.list part
+  : > "$list"
+  for part in "$@"; do printf "file '%s/%s.wav'\n" "$probe/clips" "$part" >> "$list"; done
+  ffmpeg -y -loglevel error -f concat -safe 0 -i "$list" -c copy "$probe/clips/$name.wav"
+  printf '%s  %s\n' "$(sha256sum "$probe/clips/$name.wav" | cut -d' ' -f1)" "$name.wav" >> "$out/clips.sha256"
+}
+
+# The wake phrase leaves about 0.5 s to the cue; every ending is synthesized slower so Nemotron
+# hears it whole. "Submit" alone after a pause is left out: this voice is heard as "to bed" then,
+# which is recognition of one isolated word, not the after-pause ending path. The no-pause case
+# covers submit through the same matcher and Enter route.
+segment wake 'Hey Thalvi.' 1 0.7
+segment lead-paste 'Remind me to buy milk.' 1 1.4
+segment lead-cancel 'This is a test.' 1 1.4
+segment lead-first 'First part.' 1 1.4
+segment tail-second 'Second part.' 1 1.4
+segment paste 'Paste that.' 1.25 2
+segment cancel 'Never mind.' 1.25 2
+segment scratch 'Scratch that.' 1.25 1.4
+segment submit 'Hello there, submit.' 1.25 2
+
+clip paste-paused wake lead-paste paste
+clip never-mind-paused wake lead-cancel cancel
+clip scratch-paused wake lead-first scratch tail-second paste
+clip submit-no-pause wake submit
+
+printf '%s\n' '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true,"text":true,"audio":false}}' > "$probe/desktop.json"
+
+up_args=(up --gnome --software --size 1280x720)
+models_copied=no
+if models_ready "$model_src"; then
+  models_copied=prepared
+  up_args+=(--offline)
+fi
+printf 'models_copied=%s\nmodel_src=%s\n' "$models_copied" "$model_src" > "$out/models.txt"
+up=$("$rig" "${up_args[@]}")
+printf '%s\n' "$up" > "$out/rig-up"
+run=$(printf '%s\n' "$up" | sed -n 's/^RUN_DIR=//p')
+[[ -n $run && -d $run ]]
+if [[ $models_copied == prepared ]]; then
+  copy_models "$model_src" "$run/home/.local/share/thalvi/models"
+  models_copied=yes
+  printf 'models_copied=yes\nmodel_src=%s\n' "$model_src" > "$out/models.txt"
+fi
+
+grep -F 'Created surfaceless renderer without GPU' "$run/out/gnome-shell.log" > "$out/renderer.txt"
+"$rig" proof "$run" > /dev/null
+"$rig" sh "$run" sh -ec 'test "$XDG_CURRENT_DESKTOP" = GNOME; test "$XDG_SESSION_TYPE" = wayland; test ! -e /dev/dri; test ! -e /dev/snd' > "$out/session.txt"
+if [[ $models_copied == yes ]]; then
+  ns=$(grep 'network namespace:' "$run/out/isolation.txt")
+  here=$(printf '%s\n' "$ns" | grep -oE 'net:\[[0-9]+\]' | head -1)
+  host=$(printf '%s\n' "$ns" | grep -oE 'net:\[[0-9]+\]' | tail -1)
+  [[ -n $here && -n $host && $here != "$host" ]]
+fi
+
+"$image" --appimage-mount > "$probe/mount.out" 2>"$probe/mount.err" &
+mount_pid=$!
+mounted() {
+  mount_dir=$(awk '/^\//{ print; exit }' "$probe/mount.out")
+  [[ -n $mount_dir && -x $mount_dir/AppRun ]] && mountpoint -q "$mount_dir"
+}
+await 15 'FUSE AppImage mount' mounted || { cat "$probe/mount.err" >&2; exit 1; }
+mkdir -p "$probe/mounted"
+"$rig" bind "$run" "$mount_dir" "$probe/mounted"
+"$rig" sh "$run" findmnt -rn -M "$probe/mounted" -o TARGET,SOURCE,FSTYPE,OPTIONS > "$out/sandbox-mount"
+grep -E 'fuse\.[^ ]+ ro,' "$out/sandbox-mount"
+
+{
+  printf '#!/usr/bin/env bash\nexport APPDIR=%q APPIMAGE=%q ARGV0=%q\n' "$probe/mounted" "$image" "$image"
+  printf 'exec "$APPDIR/AppRun" "$@"\n'
+} > "$probe/launch"
+chmod +x "$probe/launch"
+"$rig" app-start "$run" "$probe/launch" --config "$probe/desktop.json" --tag mounted
+
+listening() {
+  timeout 8 "$rig" ctl "$run" status > "$out/status.json" 2>/dev/null &&
+    jq -e '.class == "listening"' "$out/status.json" >/dev/null
+}
+listen_for=120
+[[ $models_copied == yes ]] || listen_for=1500
+await "$listen_for" 'the on-device recognizer to listen' listening
+timeout 12 "$rig" ctl "$run" state > "$out/state.json"
+jq -e '.ok == true' "$out/state.json" >/dev/null
+
+python3 - "$(cat "$run/app.pid")" "$mount_dir/usr/bin/thalvi-desktop" "$image" "$probe/mounted" <<'PY' > "$out/executable-proof"
+import os
+import subprocess
+import sys
+
+holder, binary, image, appdir = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+children = {}
+for line in subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True).splitlines():
+    pid, parent = map(int, line.split())
+    children.setdefault(parent, []).append(pid)
+todo = [holder]
+hits = []
+while todo:
+    pid = todo.pop()
+    todo.extend(children.get(pid, ()))
+    try:
+        if os.path.samefile(f"/proc/{pid}/exe", binary):
+            hits.append(pid)
+    except OSError:
+        pass
+if len(hits) != 1:
+    raise SystemExit(f"expected one mounted executable, found {hits}")
+pid = hits[0]
+print(os.readlink(f"/proc/{pid}/exe"))
+env = {}
+for item in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
+    if b"=" not in item:
+        continue
+    key, value = item.split(b"=", 1)
+    env[key.decode()] = value.decode()
+for key in ("APPIMAGE", "APPDIR", "ARGV0"):
+    print(f"{key}={env.get(key, '')}")
+if env.get("APPIMAGE") != image or env.get("ARGV0") != image or env.get("APPDIR") != appdir:
+    raise SystemExit("the running package is not this mounted AppImage")
+PY
+
+# A focused GTK text view writes every buffer change to target.txt, so Enter is observable as a
+# newline rather than inferred from a metric. This is the Xwayland target of the GNOME rig.
+target_field='import os,sys; os.environ["GDK_BACKEND"]="x11"; import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk
+log=sys.argv[1]; w=Gtk.Window(title="target"); w.set_default_size(600,300); v=Gtk.TextView(); b=v.get_buffer()
+def changed(*_):
+ s,e=b.get_bounds(); open(log,"w",buffering=1).write(b.get_text(s,e,True))
+b.connect("changed",changed); w.add(v); w.connect("destroy",Gtk.main_quit); w.show_all(); v.grab_focus(); changed(); Gtk.main()'
+"$rig" sh "$run" python3 -c "$target_field" /tmp/out/target.txt > "$out/target-process.log" 2>&1 &
+victim_pid=$!
+focused() { timeout 8 "$rig" gnome "$run" focus | grep -q '"target"'; }
+await 20 'the text field to take focus' focused
+timeout 8 "$rig" gnome "$run" clip-set "$sentinel"
+
+# Every case: feed one clip through wake word, recognition, ending and delivery; wait for a new
+# capture metric; read back the focused field; assert the metric and the delivered text.
+run_case() {
+  local id=$1 wav=$2 outcome=$3 route=$4 expected=$5 paste=$6 enter=$7
+  local case_out=$out/$id
+  local metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
+  local before landed flows clip_text target_text
+  mkdir -p "$case_out"
+  "$rig" sh "$run" xdotool key --clearmodifiers ctrl+a
+  "$rig" sh "$run" xdotool key --clearmodifiers Delete
+  await 8 "the text field to clear ($id)" test ! -s "$run/out/target.txt"
+  timeout 8 "$rig" gnome "$run" clip-set "$sentinel"
+  before=$(count_file_captures)
+
+  timeout 90 "$rig" ctl "$run" feed "$wav" > "$case_out/committed-feed.json"
+  jq -e '.ok == true' "$case_out/committed-feed.json" >/dev/null
+  landed() { (( $(count_file_captures) > before )); }
+  await 40 'a new file capture' landed
+
+  jq -s --arg id "$id" --arg outcome "$outcome" --arg route "$route" '
+    map(select(.event == "desktop_capture_flow" and .source == "file"))[-1] |
+    if .outcome == $outcome and (.route // "") == $route then .
+    else error("capture \($id): outcome \(.outcome), route \(.route // "none")") end' \
+    "$metrics" > "$case_out/flow.json"
+
+  timeout 8 "$rig" gnome "$run" clip > "$case_out/clipboard.txt" 2> "$case_out/clip.stderr" || true
+  clip_text=$(cat "$case_out/clipboard.txt")
+  if [[ $paste == yes ]]; then
+    "$rig" sh "$run" xdotool key --clearmodifiers ctrl+v
+    await 8 "Ctrl+V in the text field ($id)" test -s "$run/out/target.txt"
+    if [[ $enter == yes ]]; then
+      timeout 8 "$rig" gnome "$run" key Return >/dev/null
+      await 8 "Return in the text field ($id)" grep -q $'\n' "$run/out/target.txt"
+    fi
+    cp "$run/out/target.txt" "$case_out/target.txt"
+    target_text=$(head -n 1 "$case_out/target.txt")
+    "$check" transcript "$expected" "$target_text"
+    jq -se 'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok") and
+      any(.[]; .event == "desktop_host_call" and .call == "deliver" and .outcome == "ok")' \
+      "$metrics" >/dev/null
+  else
+    [[ ! -s $run/out/target.txt ]] || {
+      echo "$id: the text field received unexpected text: $(cat "$run/out/target.txt")" >&2
+      return 1
+    }
+    [[ $clip_text == "$sentinel" ]] || {
+      echo "$id: the clipboard changed to $clip_text" >&2
+      return 1
+    }
+    jq -se 'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok")' "$metrics" >/dev/null
+  fi
+  focused || { echo "$id: the text field lost focus" >&2; return 1; }
+  cp "$metrics" "$case_out/metrics.jsonl"
+  printf '%s: %s, route %s, field %q\n' "$id" "$outcome" "$route" "${target_text:-}"
+}
+
+run_case paste-paused "$probe/clips/paste-paused.wav" ok paste 'Remind me to buy milk' yes no
+run_case submit-no-pause "$probe/clips/submit-no-pause.wav" ok submit 'Hello there,' yes yes
+run_case never-mind-paused "$probe/clips/never-mind-paused.wav" cancelled '' "$sentinel" no no
+# Scratch clears the open draft, so the following words paste on their own. The text carries no
+# trace of "first part" or "scratch that".
+run_case scratch-paused "$probe/clips/scratch-paused.wav" ok paste 'second part' yes no
+
+echo "spoken endings passed on GNOME"
