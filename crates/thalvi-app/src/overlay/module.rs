@@ -128,6 +128,8 @@ impl Module {
             };
             let spans = [(message.as_str(), tone_color)];
             let (_, height) = text.measure(&spans, style, layout, canvas.scale_of());
+            #[cfg(test)]
+            canvas.text_box("module/confirmation", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
             text.draw(
                 canvas,
                 &spans,
@@ -532,6 +534,8 @@ fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32,
             },
         );
     }
+    #[cfg(test)]
+    canvas.text_box("module/label", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
     text.draw(
         canvas,
         &spans,
@@ -576,6 +580,8 @@ fn ticker(
                 fade_left: 0.0,
                 fade_right: if used > width { art::TICKER_FADE } else { 0.0 },
             }));
+            #[cfg(test)]
+            canvas.text_box("module/notice", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
             text.draw(canvas, &spans, style, Layout::Line, (left, top));
             canvas.set_text_bounds(None);
             false
@@ -607,6 +613,8 @@ fn ticker(
                 fade_left: if long { art::TICKER_FADE } else { 0.0 },
                 fade_right: 0.0,
             }));
+            #[cfg(test)]
+            canvas.text_box("module/draft", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
             text.draw(canvas, &spans, style, Layout::Line, (start, top));
             canvas.set_text_bounds(None);
             if *caret && blink_on {
@@ -649,6 +657,8 @@ fn cancel_button(canvas: &mut Canvas, text: &mut Text, finish: Finish, theme: &T
     let style = theme.measures.text(MODULE_CANCEL);
     let spans = [("×", glyph)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
+    #[cfg(test)]
+    canvas.text_box("module/cancel", CANCEL);
     text.draw(
         canvas,
         &spans,

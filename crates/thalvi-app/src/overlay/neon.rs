@@ -161,9 +161,13 @@ impl Neon {
             self.marks(canvas, view, tone, moving, (x, middle));
             x += art::DOT + gap + art::STRIP + gap;
         }
+        #[cfg(test)]
+        canvas.text_box("pill/label", rect);
         label.draw(canvas, text, (x, middle), custom_geometry && !ends);
         x += label.width + gap;
         if let Some(target) = target {
+            #[cfg(test)]
+            canvas.text_box("pill/target", rect);
             PillText {
                 height: target.style.line_height,
                 ..target
@@ -385,6 +389,16 @@ fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle):
     let style = theme.measures.text(NEON_CANCEL);
     let spans = [("×", theme.muted)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
+    #[cfg(test)]
+    canvas.text_box(
+        "pill/cancel",
+        (
+            x,
+            middle - art::CANCEL_SIZE / 2.0,
+            art::CANCEL_SIZE,
+            art::CANCEL_SIZE,
+        ),
+    );
     text.draw(
         canvas,
         &spans,
@@ -614,6 +628,8 @@ fn card(
     let text_top = top + art::BASE_EDGE + inset_y;
     let scrolled = (count - shown) * style.line_height;
     canvas.clip(Some((text_left, text_top, inner, text_height)));
+    #[cfg(test)]
+    canvas.text_box("card/draft", (text_left, text_top, inner, text_height));
     let origin = text_top - scrolled;
     text.draw(canvas, &spans, style, layout, (text_left, origin));
     let last_top = origin + (count - 1.0) * style.line_height;
@@ -687,6 +703,8 @@ fn ending_badge(
         radius,
         &Fill::Solid(color.faded(opacity)),
     );
+    #[cfg(test)]
+    canvas.text_box("card/ending", (x, top, width, style.line_height));
     text.draw(
         canvas,
         &[(word, color)],

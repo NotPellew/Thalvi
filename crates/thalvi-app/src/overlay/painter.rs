@@ -212,6 +212,272 @@ mod tests {
         .status()
     }
 
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    /// One generated string for each slot the overlay can show.
+    #[derive(Clone, Debug)]
+    struct Words {
+        target: String,
+        committed: String,
+        partial: String,
+        notice: String,
+        ending: String,
+        headline: String,
+        confirmation: String,
+    }
+
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            1 => Just(String::new()),
+            1 => Just("hello there".to_owned()),
+            2 => (1usize..4).prop_map(|n| "W".repeat(n * 160)),
+            2 => (1usize..8).prop_map(|n| "word ".repeat(n * 45)),
+            2 => (1usize..8).prop_map(|n| "语音识别你好世界".repeat(n)),
+            2 => (1usize..8).prop_map(|n| "🎙️✨🧠📝".repeat(n)),
+            2 => (1usize..8).prop_map(|n| "مرحبا بالعربية ".repeat(n)),
+            2 => (1usize..8).prop_map(|n| "e\u{0301}a\u{0301}o\u{0301}".repeat(n)),
+        ]
+    }
+
+    fn words() -> impl Strategy<Value = Words> {
+        (
+            text(),
+            text(),
+            text(),
+            text(),
+            text(),
+            text(),
+            text(),
+        )
+            .prop_map(
+                |(target, committed, partial, notice, ending, headline, confirmation)| Words {
+                    target,
+                    committed,
+                    partial,
+                    notice,
+                    ending,
+                    headline,
+                    confirmation,
+                },
+            )
+    }
+
+    /// Every status the overlay can show, with generated words in every slot it draws.
+    fn statuses(w: &Words) -> Vec<(&'static str, Status)> {
+        let target = || Some(w.target.clone());
+        vec![
+            ("paused", Status::Paused),
+            ("listening", Status::Listening),
+            ("keyboard only", Status::KeyboardOnly),
+            (
+                "starting",
+                Status::Starting {
+                    target: target(),
+                    loading: false,
+                },
+            ),
+            (
+                "starting and loading",
+                Status::Starting {
+                    target: target(),
+                    loading: true,
+                },
+            ),
+            (
+                "capturing",
+                Status::Capturing {
+                    target: target(),
+                    committed: w.committed.clone(),
+                    partial: Some(w.partial.clone()),
+                    notice: None,
+                },
+            ),
+            (
+                "capturing with a notice",
+                Status::Capturing {
+                    target: target(),
+                    committed: w.committed.clone(),
+                    partial: None,
+                    notice: Some(w.notice.clone()),
+                },
+            ),
+            (
+                "waiting for quiet",
+                Status::Pending {
+                    target: target(),
+                    route: CaptureRoute::Paste,
+                    text: w.ending.clone(),
+                    waiting_for_quiet: true,
+                    pause_ms: 2500,
+                    copies: false,
+                    final_confirmation: None,
+                },
+            ),
+            (
+                "pending",
+                Status::Pending {
+                    target: target(),
+                    route: CaptureRoute::Paste,
+                    text: w.ending.clone(),
+                    waiting_for_quiet: false,
+                    pause_ms: 2500,
+                    copies: false,
+                    final_confirmation: None,
+                },
+            ),
+            (
+                "pending final preview",
+                Status::Pending {
+                    target: target(),
+                    route: CaptureRoute::Submit,
+                    text: w.ending.clone(),
+                    waiting_for_quiet: false,
+                    pause_ms: 2500,
+                    copies: false,
+                    final_confirmation: submit_preview(&w.confirmation).final_preview().cloned(),
+                },
+            ),
+            (
+                "writing",
+                Status::Writing {
+                    target: target(),
+                    text: w.ending.clone(),
+                },
+            ),
+            (
+                "thinking",
+                Status::Thinking { target: target() },
+            ),
+            (
+                "starting chat",
+                Status::StartingChat {
+                    target: target(),
+                    again: false,
+                },
+            ),
+            (
+                "restarting chat",
+                Status::StartingChat {
+                    target: target(),
+                    again: true,
+                },
+            ),
+            (
+                "transcribing",
+                Status::Transcribing {
+                    target: target(),
+                    route: CaptureRoute::Write,
+                },
+            ),
+            (
+                "finishing",
+                Status::Finishing {
+                    target: target(),
+                    route: CaptureRoute::Task,
+                },
+            ),
+            (
+                "cleaning up",
+                Status::CleaningUp { target: target() },
+            ),
+            (
+                "working",
+                Status::Working {
+                    target: target(),
+                    route: CaptureRoute::Task,
+                },
+            ),
+            (
+                "done",
+                Status::Done {
+                    target: target(),
+                    route: CaptureRoute::Paste,
+                    notice: w.confirmation.clone(),
+                    wake_words: true,
+                },
+            ),
+            (
+                "failed",
+                Status::Failed {
+                    notice: w.notice.clone(),
+                    headline: w.headline.clone(),
+                    causes: Vec::new(),
+                    kind: FailureKind::Other,
+                    offer: None,
+                },
+            ),
+            (
+                "loading",
+                Status::Loading {
+                    notice: w.notice.clone(),
+                    downloading: true,
+                },
+            ),
+        ]
+    }
+
+    /// The ink a text span wrote outside its reported box, in pixels.
+    fn escaped_ink(
+        look: Look,
+        dark: bool,
+        scale: f32,
+        status: &Status,
+    ) -> Vec<(&'static str, i32, i32)> {
+        thread_local! {
+            static PAINTERS: std::cell::RefCell<BTreeMap<(Look, bool, u32), Painter>> =
+                const { std::cell::RefCell::new(BTreeMap::new()) };
+        }
+        PAINTERS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let painter = cache
+                .entry((look, dark, scale.to_bits()))
+                .or_insert_with(|| painter(scale, look, dark));
+            painter.canvas.clear_escaped();
+            painter.draw(&view(status, true), 0.75);
+            painter.canvas.escaped().to_vec()
+        })
+    }
+
+    fn skins() -> Vec<(Look, bool)> {
+        let mut all = looks().to_vec();
+        all.extend([(Look::Gunmetal, false), (Look::Holo, false)]);
+        all
+    }
+
+    proptest! {
+        #[test]
+        fn no_text_slot_draws_outside_its_box_in_any_look_or_status(
+            w in words(),
+            skin in 0usize..8,
+            scale in prop_oneof![Just(1.0f32), Just(2.0f32)],
+            status_ix in 0usize..21,
+        ) {
+            let all = statuses(&w);
+            let systems = skins();
+            let (name, status) = &all[status_ix % all.len()];
+            for &(look, scheme) in &systems {
+                for (slot, x, y) in escaped_ink(look, scheme, scale, status) {
+                    prop_assert!(
+                        false,
+                        "look {look:?} scheme dark={scheme} status {name} scale {scale} \
+                         slot {slot} wrote ({x}, {y}) outside its box; input {w:?}"
+                    );
+                }
+            }
+            let (look, scheme) = systems[skin];
+            for (name, status) in &all {
+                for (slot, x, y) in escaped_ink(look, scheme, scale, status) {
+                    prop_assert!(
+                        false,
+                        "look {look:?} scheme dark={scheme} status {name} scale {scale} \
+                         slot {slot} wrote ({x}, {y}) outside its box; input {w:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn final_submit_text_is_visible_even_with_the_overlay_and_draft_disabled() {
         use crate::overlay::Visibility;
