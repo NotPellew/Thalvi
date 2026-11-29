@@ -23,7 +23,8 @@ export function measureSettingsBoxes(elements: Element[], onlyVisible = false): 
   const tolerance = 0.5;
   const visible = (element: Element): boolean => {
     const closed = element.closest("details:not([open])");
-    return element.closest("[inert]") === null && element.checkVisibility({ visibilityProperty: true }) &&
+    const { width, height } = element.getBoundingClientRect();
+    return width > 0 && height > 0 && element.closest("[inert]") === null && element.checkVisibility({ visibilityProperty: true }) &&
       (closed === null || closed.querySelector(":scope > summary")?.contains(element) === true);
   };
   const labelsOf = (element: Element) => element instanceof HTMLInputElement || element instanceof HTMLSelectElement ||
