@@ -1,4 +1,5 @@
-// Dev-only backend for `?fake`. `at` pins status, `look` picks the look, and `fail` and `slow` take comma-separated Settings operations.
+// Dev-only backend for `?fake`. `at` pins status, `look` picks the look, `long` lengthens user content,
+// and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
 import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
@@ -7,6 +8,22 @@ import type { SettingsPatch } from "./patch.ts";
 
 function isObject(value: unknown): value is { [key: string]: unknown } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const LONG_UNBROKEN = "PneumonoultramicroscopicsilicovolcanoconiosisAntidisestablishmentarianismSupercalifragilisticexpialidocious";
+const LONG_WORDS = "with many separate words that must wrap onto more than one line at every window size and in every look including the narrowest one";
+const LONG_CJK = "漢字中文日本語한국어繁體字の長い文章";
+const LONG_EMOJI = "🎙️🚀✨🎧📝🌍🔥🦄";
+const LONG = `${LONG_UNBROKEN} ${LONG_WORDS} ${LONG_CJK} ${LONG_EMOJI}`;
+
+/** A user- or model-supplied string at its longest: an unbroken word, many words, CJK and emoji. */
+function lengthen(value: string): string {
+  return `${value} ${LONG}`;
+}
+
+/** An address stays a valid URL; only its path grows. */
+function lengthenUrl(value: string): string {
+  return `${value.replace(/\/+$/, "")}/${LONG_UNBROKEN}/${LONG_WORDS.replaceAll(" ", "-")}/${encodeURIComponent(LONG_CJK)}/${encodeURIComponent(LONG_EMOJI)}`;
 }
 
 /** `target` with `patch` merged in, as the desktop merges it; `target` is left alone. */
@@ -90,13 +107,59 @@ const SETTINGS: Settings = {
   history: { enabled: true, limit: 200 },
 };
 
+/** The settings as the desktop holds them, with every string a person or a model can supply made long. */
+function lengthenSettings(base: Settings): Settings {
+  const settings = structuredClone(base);
+  settings.endings = Object.fromEntries(Object.entries(settings.endings).map(([phrase, action]) => [lengthen(phrase), action]));
+  settings.stt.entries = settings.stt.entries.map((entry) => {
+    switch (entry.kind) {
+      case "realtime":
+        return { ...entry, name: lengthen(entry.name), address: lengthenUrl(entry.address), model: lengthen(entry.model) };
+      case "open_ai":
+        return { ...entry, name: lengthen(entry.name), address: lengthenUrl(entry.address), model: lengthen(entry.model), language: lengthen(entry.language) };
+      case "on_device":
+        return { ...entry, name: lengthen(entry.name), model: lengthen(entry.model ?? "") };
+    }
+  });
+  settings.apps = Object.fromEntries(Object.entries(settings.apps).map(([name, app]) => [lengthen(name), {
+    classes: app.classes.map(lengthen),
+    executables: app.executables.map(lengthen),
+    input_keys: app.input_keys.map(lengthen),
+  }]));
+  settings.scripts = settings.scripts.map((script) => ({
+    ...script,
+    phrase: lengthen(script.phrase),
+    destination: lengthenUrl(script.destination),
+    ...(script.label == null ? {} : { label: lengthen(script.label) }),
+  }));
+  settings.keys = settings.keys.map((bind) => ({ ...bind, key: lengthen(bind.key) }));
+  settings.writing_default_prompt = lengthen(settings.writing_default_prompt);
+  const writing = settings.writing;
+  if (writing !== null) {
+    settings.writing = {
+      ...writing,
+      ...(writing.url ? { url: lengthenUrl(writing.url) } : {}),
+      ...(writing.model ? { model: lengthen(writing.model) } : {}),
+      ...(writing.prompt ? { prompt: lengthen(writing.prompt) } : {}),
+      ...(writing.openings ? { openings: writing.openings.map((opening) => ({ ...opening, phrase: lengthen(opening.phrase), prompt: lengthen(opening.prompt) })) } : {}),
+      ...(writing.apps ? { apps: writing.apps.map((style) => ({
+        ...style,
+        app: lengthen(style.app),
+        ...(style.title ? { title: lengthen(style.title) } : {}),
+        prompt: lengthen(style.prompt),
+      })) } : {}),
+    };
+  }
+  return settings;
+}
+
 const SENTENCE = "Hey, I'm running a few minutes late, can we push the call to half past?";
 const SLOW_MS = 2000;
 type Operation = "wake-download" | "speech-download" | "save" | "update-check";
 
-function script(): Status[] {
+function script(text: (value: string) => string): Status[] {
   const words = SENTENCE.split(" ");
-  const slack = "Slack";
+  const slack = text("Slack");
   return [
     { state: "listening" },
     { state: "starting", target: slack },
@@ -104,34 +167,37 @@ function script(): Status[] {
     { state: "capturing", target: slack, committed: words.slice(0, 7).join(" "), partial: words.slice(7, 10).join(" "), notice: null },
     { state: "capturing", target: slack, committed: SENTENCE.repeat(3), partial: "and bring the", notice: null },
     { state: "capturing", target: slack, committed: SENTENCE, partial: null, notice: null },
-    { state: "pending", target: slack, route: "submit", text: SENTENCE, waitingForQuiet: true, pauseMs: 2500, copies: false },
-    { state: "pending", target: slack, route: "submit", text: SENTENCE, waitingForQuiet: false, pauseMs: 2500, copies: false },
+    { state: "pending", target: slack, route: "submit", text: text(SENTENCE), waitingForQuiet: true, pauseMs: 2500, copies: false },
+    { state: "pending", target: slack, route: "submit", text: text(SENTENCE), waitingForQuiet: false, pauseMs: 2500, copies: false },
     { state: "working", target: slack, route: "submit" },
-    { state: "done", target: slack, route: "submit", notice: "Sent" },
+    { state: "done", target: slack, route: "submit", notice: text("Sent") },
     { state: "paused" },
     { state: "listening" },
     { state: "starting", target: slack },
     { state: "capturing", target: slack, committed: "Remind me to call", partial: null, notice: null },
-    { state: "pending", target: slack, route: "paste", text: "Remind me to call", waitingForQuiet: false, pauseMs: 700, copies: false },
-    { state: "done", target: slack, route: "paste", notice: "Pasted" },
+    { state: "pending", target: slack, route: "paste", text: text("Remind me to call"), waitingForQuiet: false, pauseMs: 700, copies: false },
+    { state: "done", target: slack, route: "paste", notice: text("Pasted") },
     { state: "starting", target: null },
-    { state: "failed", notice: "Thalvi could not reach the speech server at ws://127.0.0.1:8080 (connection refused). Check that it is running, or fix its address under Settings → Recognition.", headline: "Can't reach speech server — Settings", causes: [], kind: "other", offer: null },
-    { state: "loading", notice: "Loading the speech model." },
-    { state: "failed", notice: "This computer can't keep up with Nemotron Streaming. Nothing was delivered.", headline: "Nemotron Streaming is too slow", causes: [], kind: "recognizer", offer: { name: "parakeet_tdt_v3", title: "Parakeet TDT v3" } },
-    { state: "starting", target: "Firefox" },
-    { state: "capturing", target: "Firefox", committed: "", partial: null, notice: null },
-    { state: "pending", target: "Firefox", route: "task", text: "open the calendar", waitingForQuiet: false, pauseMs: 2500, copies: false },
-    { state: "working", target: "Firefox", route: "task" },
-    { state: "done", target: "Firefox", route: "task", notice: "Opened the calendar" },
+    { state: "failed", notice: text("Thalvi could not reach the speech server at ws://127.0.0.1:8080 (connection refused). Check that it is running, or fix its address under Settings → Recognition."), headline: text("Can't reach speech server — Settings"), causes: [], kind: "other", offer: null },
+    { state: "loading", notice: text("Loading the speech model.") },
+    { state: "failed", notice: text("This computer can't keep up with Nemotron Streaming. Nothing was delivered."), headline: text("Nemotron Streaming is too slow"), causes: [], kind: "recognizer", offer: { name: "parakeet_tdt_v3", title: text("Parakeet TDT v3") } },
+    { state: "starting", target: text("Firefox") },
+    { state: "capturing", target: text("Firefox"), committed: "", partial: null, notice: null },
+    { state: "pending", target: text("Firefox"), route: "task", text: text("open the calendar"), waitingForQuiet: false, pauseMs: 2500, copies: false },
+    { state: "working", target: text("Firefox"), route: "task" },
+    { state: "done", target: text("Firefox"), route: "task", notice: text("Opened the calendar") },
   ];
 }
 
 export function fakeBackend(params: URLSearchParams): Backend {
   const fail = new Set(params.get("fail")?.split(","));
   const slow = new Set(params.get("slow")?.split(","));
+  const long = params.has("long");
+  const text = (value: string): string => long ? lengthen(value) : value;
+  const link = (value: string): string => long ? lengthenUrl(value) : value;
   const complete = (operation: Operation, run: () => Promise<void>): Promise<void> =>
     slow.has(operation) ? new Promise<void>((resolve) => { setTimeout(resolve, SLOW_MS); }).then(run) : run();
-  const statuses = script();
+  const statuses = script(text);
   const pinned = params.get("at");
   let index = 0;
   let status: Status = { state: "listening" };
@@ -143,49 +209,50 @@ export function fakeBackend(params: URLSearchParams): Backend {
   const audioListeners: ((audio: AudioStatus) => void)[] = [];
   const speechListeners: ((progress: SpeechModelProgress) => void)[] = [];
   const wakeModels: WakeModelInfo[] = [
-    { name: "hey_thalvi", title: "Hey Thalvi", size: 395_406, cached: true, threshold: 0.7 },
-    { name: "hey_mycroft", title: "Hey Mycroft", size: 857_691, cached: false, threshold: 0.5 },
-    { name: "hey_jarvis", title: "Hey Jarvis", size: 1_271_370, cached: false, threshold: 0.5 },
+    { name: "hey_thalvi", title: text("Hey Thalvi"), size: 395_406, cached: true, threshold: 0.7 },
+    { name: "hey_mycroft", title: text("Hey Mycroft"), size: 857_691, cached: false, threshold: 0.5 },
+    { name: "hey_jarvis", title: text("Hey Jarvis"), size: 1_271_370, cached: false, threshold: 0.5 },
   ];
   const chatModel: ChatModelInfo = {
-    title: "Qwen3 4B · Q4_K_M", size: 2533261953, license: "Apache-2.0",
-    languages: ["English", "German", "Spanish"], build: "vulkan", build_label: "Vulkan",
+    title: text("Qwen3 4B · Q4_K_M"), size: 2533261953, license: text("Apache-2.0"),
+    languages: ["English", "German", "Spanish"].map(text), build: "vulkan", build_label: "Vulkan",
     model_installed: false, runtime_installed: false,
   };
   const chatListeners: ((progress: SpeechModelProgress) => void)[] = [];
   const speechModels: SpeechModelInfo[] = [
     {
       name: "nemotron_160ms",
-      title: "Nemotron Streaming",
-      description: "From NVIDIA: the lightest on the CPU, and text appears soonest. Mostly without punctuation. The default.",
+      title: text("Nemotron Streaming"),
+      description: text("From NVIDIA: the lightest on the CPU, and text appears soonest. Mostly without punctuation. The default."),
       size: 661_919_416,
-      source: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25",
-      license: "NVIDIA Open Model License",
-      languages: ["English"],
+      source: link("https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25"),
+      license: text("NVIDIA Open Model License"),
+      languages: ["English"].map(text),
       cached: false,
     },
     {
       name: "unified_160ms",
-      title: "Nemotron Unified",
-      description: "From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU on Linux, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi.",
+      title: text("Nemotron Unified"),
+      description: text("From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU on Linux, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi."),
       size: 646_518_349,
-      source: "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b",
-      license: "OpenMDW-1.1",
-      languages: UNIFIED_LANGUAGES,
+      source: link("https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b"),
+      license: text("OpenMDW-1.1"),
+      languages: UNIFIED_LANGUAGES.map(text),
       cached: false,
     },
   ];
   const speak = (progress: SpeechModelProgress): void => {
     for (const listener of speechListeners) listener(progress);
   };
-  const microphones = ["Built-in Audio Analog Stereo", "USB Microphone"];
-  let audioState: AudioStatus = { selected: null, active: "Built-in Audio Analog Stereo", paused: false, problem: null };
+  const defaultMicrophone = text("Built-in Audio Analog Stereo");
+  const microphones = [defaultMicrophone, text("USB Microphone")];
+  let audioState: AudioStatus = { selected: null, active: defaultMicrophone, paused: false, problem: null };
   const emitAudio = (next: AudioStatus): void => {
     audioState = next;
     for (const listener of audioListeners) listener(next);
   };
   const activeFor = (selected: string | null): string | null => {
-    if (selected === null) return "Built-in Audio Analog Stereo";
+    if (selected === null) return defaultMicrophone;
     return microphones.includes(selected) ? selected : null;
   };
   const emit = (next: Status): void => {
@@ -213,26 +280,26 @@ export function fakeBackend(params: URLSearchParams): Backend {
 
   const now = Date.now();
   let history: HistoryEntry[] = [
-    { id: 3, timestamp_ms: now - 60_000, text: "Remind me to call the dentist tomorow morning.", target: "Slack", outcome: "accepted", corrected: "Remind me to call the dentist tomorrow morning." },
-    { id: 2, timestamp_ms: now - 3_600_000, text: "Thalvi could not reach the window that was open when you started.", target: null, outcome: "failed" },
-    { id: 1, timestamp_ms: now - 86_400_000, text: "Hey, I'm running a few minutes late", target: "Firefox", outcome: "cancelled" },
+    { id: 3, timestamp_ms: now - 60_000, text: text("Remind me to call the dentist tomorow morning."), target: text("Slack"), outcome: "accepted", corrected: text("Remind me to call the dentist tomorrow morning.") },
+    { id: 2, timestamp_ms: now - 3_600_000, text: text("Thalvi could not reach the window that was open when you started."), target: null, outcome: "failed" },
+    { id: 1, timestamp_ms: now - 86_400_000, text: text("Hey, I'm running a few minutes late"), target: text("Firefox"), outcome: "cancelled" },
   ];
   let draft: Draft | null = {
     id: 1,
-    original: "Remind me to call the dentist tomorow morning.",
-    text: "Remind me to call the dentist tomorow morning.",
-    target: "Slack",
+    original: text("Remind me to call the dentist tomorow morning."),
+    text: text("Remind me to call the dentist tomorow morning."),
+    target: text("Slack"),
     outcome: "failed",
     newerWaiting: false,
-    corrected: "Remind me to call the dentist tomorrow morning.",
+    corrected: text("Remind me to call the dentist tomorrow morning."),
   };
   const learningListeners: ((learning: Learning) => void)[] = [];
   let learning: Learning = {
     suggestions: params.has("suggestions")
-      ? [{ word: "Cybrex2", heard: "Cyber X2" }, { word: "HarborMark7", heard: "harbor mark seven" }, { word: "Ty", heard: "tie" }]
+      ? [{ word: text("Cybrex2"), heard: text("Cyber X2") }, { word: text("HarborMark7"), heard: text("harbor mark seven") }, { word: text("Ty"), heard: text("tie") }]
       : [],
     limit: params.has("learning-limit")
-      ? "Thalvi can't reach this desktop's accessibility service."
+      ? text("Thalvi can't reach this desktop's accessibility service.")
       : null,
   };
   const tellLearning = (): void => {
@@ -248,7 +315,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
   };
   const hyprland = params.has("hyprland");
   const installer = params.has("installer");
-  let saved = { ...structuredClone(SETTINGS), look };
+  let saved = { ...(long ? lengthenSettings(SETTINGS) : structuredClone(SETTINGS)), look };
   return {
     getStatus: () => Promise.resolve(status),
     onStatus: (listener) => statusListeners.push(listener),
@@ -280,11 +347,11 @@ export function fakeBackend(params: URLSearchParams): Backend {
     },
     settingsReady: () => Promise.resolve(),
     saveSettings: (patch) => complete("save", () => {
-      if (fail.has("save")) return Promise.reject(new Error("The settings could not be saved: permission denied."));
+      if (fail.has("save")) return Promise.reject(new Error(text("The settings could not be saved: permission denied.")));
       // A setting the patch removed is back at its default.
       const next: Settings = Object.assign({ writing: null, microphone: null }, applyPatch(saved, patch));
       if (next.stt.entries.filter((entry) => entry.active).length !== 1) {
-        return Promise.reject(new Error("The desktop config is not valid: exactly one live speech server must be active."));
+        return Promise.reject(new Error(text("The desktop config is not valid: exactly one live speech server must be active.")));
       }
       saved = structuredClone(next);
       emitAudio({ selected: next.microphone, active: audioState.paused ? null : activeFor(next.microphone), paused: audioState.paused, problem: null });
@@ -334,12 +401,12 @@ export function fakeBackend(params: URLSearchParams): Backend {
     onOpenPage: () => undefined,
     getHoldKeyUnavailable: () => Promise.resolve(null),
     getAppStylesUnavailable: () => Promise.resolve(null),
-    getCurrentApp: () => Promise.resolve({ app: "firefox", title: "Gmail" }),
+    getCurrentApp: () => Promise.resolve({ app: text("firefox"), title: text("Gmail") }),
     getKeyDefaults: () =>
       Promise.resolve({
         keys: [
-          { action: "dictate", mode: "hold", key: "Alt+KeyZ" },
-          { action: "write", mode: "hold", key: "Alt+KeyX" },
+          { action: "dictate", mode: "hold", key: text("Alt+KeyZ") },
+          { action: "write", mode: "hold", key: text("Alt+KeyX") },
         ],
       }),
     getStartAtLogin: () =>
@@ -347,8 +414,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
         hyprland
           ? {
               kind: "unavailable",
-              reason: "Hyprland does not start login entries by itself, so a switch here would do nothing. To start Thalvi at login, add this line to hyprland.conf:",
-              line: "exec-once = '/home/me/My Apps/Thalvi.AppImage' --login",
+              reason: text("Hyprland does not start login entries by itself, so a switch here would do nothing. To start Thalvi at login, add this line to hyprland.conf:"),
+              line: text("exec-once = '/home/me/My Apps/Thalvi.AppImage' --login"),
             }
           : { kind: "available", on: startAtLogin, problem: null },
       ),
@@ -359,7 +426,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
     getMenuEntry: () =>
       Promise.resolve(
         installer
-          ? { kind: "unavailable", reason: "Added by the installer; uninstalling removes it.", line: null }
+          ? { kind: "unavailable", reason: text("Added by the installer; uninstalling removes it."), line: null }
           : { kind: "available", on: menuEntry, problem: null },
       ),
     setMenuEntry: (on) => {
@@ -368,16 +435,16 @@ export function fakeBackend(params: URLSearchParams): Backend {
     },
     copyLoginLine: () => Promise.resolve(),
     validateSpeechModelFolder: (path) =>
-      path.includes("missing") ? Promise.reject(new Error("Missing required file: tokens.txt")) : Promise.resolve(),
+      path.includes("missing") ? Promise.reject(new Error(text("Missing required file: tokens.txt"))) : Promise.resolve(),
     listWakeModels: () => Promise.resolve(structuredClone(wakeModels)),
     validateWakeModels: (capture) => {
       if (!wakeModels.some((info) => info.name === capture) && (capture.includes("bad") || capture.includes("missing") || !capture.endsWith(".onnx"))) {
-        return Promise.reject(new Error(`The wake model ${capture} could not be loaded: not a wake model.`));
+        return Promise.reject(new Error(text(`The wake model ${capture} could not be loaded: not a wake model.`)));
       }
       return Promise.resolve();
     },
     downloadWakeModel: (name) => complete("wake-download", () => {
-      if (fail.has("wake-download")) return Promise.reject(new Error("Thalvi could not download the wake model: the connection timed out."));
+      if (fail.has("wake-download")) return Promise.reject(new Error(text("Thalvi could not download the wake model: the connection timed out.")));
       const model = wakeModels.find((candidate) => candidate.name === name);
       if (model) model.cached = true;
       return Promise.resolve();
@@ -399,7 +466,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
       speak({ name, percent: 0, status: "verifying", message: null, causes: [] });
       return complete("speech-download", () => {
         if (fail.has("speech-download")) {
-          const failure = new DownloadFailure("Thalvi could not download the speech model.", ["The connection timed out."]);
+          const failure = new DownloadFailure(text("Thalvi could not download the speech model."), [text("The connection timed out.")]);
           speak({ name, percent: 0, status: "failed", message: failure.message, causes: failure.causes });
           return Promise.reject(failure);
         }
@@ -421,30 +488,30 @@ export function fakeBackend(params: URLSearchParams): Backend {
       });
     },
     useLighterModel: (name) => {
-      const entry = SETTINGS.stt.entries.find((candidate) => candidate.kind === "on_device" && candidate.active);
+      const entry = saved.stt.entries.find((candidate) => candidate.kind === "on_device" && candidate.active);
       if (entry) entry.model = name;
       return Promise.resolve();
     },
     cancelSpeechDownload: () => Promise.resolve(),
     onSpeechModelProgress: (listener) => speechListeners.push(listener),
     speechDevice: (name) =>
-      Promise.resolve(name === "unified_160ms" ? "Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)" : "Will run on the CPU: this model runs on the CPU"),
+      Promise.resolve(text(name === "unified_160ms" ? "Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)" : "Will run on the CPU: this model runs on the CPU")),
     openSpeechModelSource: () => Promise.resolve(),
     checkSpeechEntry: (entry) => {
       const web = entry.kind !== "realtime";
       return "address" in entry && !(web ? /^https?:\/\// : /^wss?:\/\//).test(entry.address)
-        ? Promise.reject(new Error(`Speech server "${entry.name}": the address must start with ${web ? "http:// or https://" : "ws:// or wss://"}.`))
+        ? Promise.reject(new Error(text(`Speech server "${entry.name}": the address must start with ${web ? "http:// or https://" : "ws:// or wss://"}.`)))
         : Promise.resolve();
     },
     wordListSupport: (entry) => Promise.resolve(entry.kind !== "realtime"),
-    appVersion: () => Promise.resolve("0.1.0 (fake)"),
+    appVersion: () => Promise.resolve(text("0.1.0 (fake)")),
     getUpdateState: () => Promise.resolve(structuredClone(update)),
     onUpdate: (listener) => updateListeners.push(listener),
     checkForUpdates: () => {
       tell({ phase: { state: "checking" }, notes: null, notice: null });
       setTimeout(() => {
         const phase: UpdateState["phase"] = fail.has("update-check")
-          ? { state: "failed", message: "Thalvi could not check for updates: the connection timed out." }
+          ? { state: "failed", message: text("Thalvi could not check for updates: the connection timed out.") }
           : { state: "upToDate" };
         tell({ phase, notes: null, notice: null });
       }, slow.has("update-check") ? SLOW_MS : 800);

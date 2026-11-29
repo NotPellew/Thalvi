@@ -1840,7 +1840,7 @@ describe("the fake backend's long-content mode", () => {
   }
 
   it("lengthens the user and model strings the Settings show, the addresses and the error bar", async () => {
-    const fake = fakeBackend(new URLSearchParams("long&at=17"));
+    const fake = fakeBackend(new URLSearchParams("long&at=17&learning-limit"));
     const settings = await fake.getSettings();
     for (const entry of settings.stt.entries) {
       long(entry.name);
@@ -1855,11 +1855,12 @@ describe("the fake backend's long-content mode", () => {
     for (const name of Object.keys(settings.apps)) long(name);
     for (const bind of settings.keys) long(bind.key);
     long(settings.writing_default_prompt);
-    long((await fake.getStatus()).notice);
+    const status = await fake.getStatus();
+    long(status.state === "failed" ? status.notice : null);
     for (const entry of await fake.getHistory()) {
       long(entry.text);
-      long(entry.target);
-      long(entry.corrected);
+      if (entry.target !== null) long(entry.target);
+      if (entry.corrected !== undefined) long(entry.corrected);
     }
     const draft = await fake.getDraft();
     long(draft?.text);
@@ -1870,7 +1871,7 @@ describe("the fake backend's long-content mode", () => {
       long(suggestion.word);
       long(suggestion.heard);
     }
-    long(learning.limit);
+    if (learning.limit !== null) long(learning.limit);
     for (const model of await fake.listSpeechModels()) {
       long(model.title);
       long(model.description);
