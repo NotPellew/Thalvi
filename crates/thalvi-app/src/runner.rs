@@ -2921,6 +2921,17 @@ mod tests {
         assert!(!requests.take(Some(Control::RestartIfIdle(restart))));
         assert!(!requests.ended && !requests.quit);
         assert_eq!(answer.try_recv(), Ok(Stop::Busy));
+
+        let (reply, mut answer) = oneshot::channel();
+        assert!(!requests.take(Some(Control::RemoveChat(reply))));
+        assert!(!requests.ended && !requests.quit);
+        assert_eq!(
+            answer.try_recv(),
+            Ok(Err(
+                "Wait for the current dictation to finish before removing the chat model."
+                    .to_owned()
+            ))
+        );
     }
 
     const WAIT: Duration = Duration::from_secs(5);
