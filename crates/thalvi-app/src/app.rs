@@ -182,31 +182,33 @@ impl ActiveDownloads {
                 drained: &self.drained,
             }
         };
-        let (cancel, mut cancelled) = watch::channel(false);
-        self.cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned(), cancel);
-        let _named = NamedDownloadGuard {
+        let mut named = NamedDownloadGuard {
+            cancelled: self
+                .cancels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(name.to_owned())
+                .or_insert_with(|| watch::channel(false).0)
+                .subscribe(),
             cancels: &self.cancels,
             name,
         };
         tokio::select! {
             biased;
             _ = quitting.wait_for(|&quit| quit) => Err(Stopped::Quitting),
-            () = wait_for_cancel(&mut cancelled) => Err(Stopped::Cancelled),
+            _ = named.cancelled.wait_for(|&stop| stop) => Err(Stopped::Cancelled),
             result = download => Ok(result),
         }
     }
 
-    /// Asks the download called `name`, if one is running, to stop now.
+    /// Asks every running download called `name` to stop now.
     pub(crate) fn cancel(&self, name: &str) {
-        if let Some(cancel) = self
+        let cancel = self
             .cancels
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-        {
+            .remove(name);
+        if let Some(cancel) = cancel {
             cancel.send_replace(true);
         }
     }
@@ -252,29 +254,23 @@ impl Drop for ActiveDownloadGuard<'_> {
     }
 }
 
-/// Removes a started download's cancel signal when it ends, so a later Cancel reaches only a running one.
+/// Holds a started download's share of its name's cancel signal and, when the last download of the
+/// name ends, removes the signal so a later Cancel reaches only a running one.
 struct NamedDownloadGuard<'a> {
+    cancelled: watch::Receiver<bool>,
     cancels: &'a Mutex<HashMap<String, watch::Sender<bool>>>,
     name: &'a str,
 }
 
 impl Drop for NamedDownloadGuard<'_> {
     fn drop(&mut self) {
-        self.cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(self.name);
-    }
-}
-
-/// Resolves when the user cancels; a replaced signal never cancels, so it waits for the download instead.
-async fn wait_for_cancel(cancelled: &mut watch::Receiver<bool>) {
-    loop {
-        let stopped = cancelled.wait_for(|&stop| stop).await.is_ok();
-        if stopped {
-            return;
+        let mut cancels = self.cancels.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cancel) = cancels.get(self.name)
+            && cancel.receiver_count() == 1
+            && self.cancelled.same_channel(&cancel.subscribe())
+        {
+            cancels.remove(self.name);
         }
-        std::future::pending::<()>().await;
     }
 }
 
@@ -2041,5 +2037,38 @@ mod tests {
                 );
             }
         }
+
+        let downloads = Arc::new(ActiveDownloads::new());
+        let (entered_tx, entered) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn({
+            let downloads = Arc::clone(&downloads);
+            async move {
+                downloads
+                    .run("wake", async move {
+                        let _ = entered_tx.send(());
+                        std::future::pending::<()>().await;
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .expect("first download entered")
+            .expect("entered sender");
+        assert_eq!(downloads.run("wake", async { 1 }).await, Ok(1));
+        downloads.cancel("wake");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), first)
+                .await
+                .expect("the first download stopped")
+                .expect("first finished"),
+            Err(Stopped::Cancelled),
+            "a later download of the same name ending leaves the first cancellable"
+        );
+        assert_eq!(
+            downloads.run("wake", async { 2 }).await,
+            Ok(2),
+            "a cancelled name starts again"
+        );
     }
 }
