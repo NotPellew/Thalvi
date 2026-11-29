@@ -9,7 +9,7 @@ use thalvi_desktop::theme::overlay::{
     module as art,
 };
 
-use super::paint::{Canvas, Fill, Layout, Rgba, Text, TextBounds};
+use super::paint::{Canvas, Fill, Layout, Rgba, Style, Text, TextBounds};
 use super::view::{
     CANCEL, FRAME, HEIGHT, Line, MODULE_H, MODULE_W, MODULE_X, SLOT, SLOT_H, SLOT_W,
     SUBMIT_DRAFT_SURFACE, SUBMIT_DRAFT_TEXT, Tone, View, WIDTH, done_message, spaced,
@@ -120,14 +120,23 @@ impl Module {
             ..
         } = &view.status
         {
-            let message = done_message(*route, target.as_deref(), notice);
             let style = theme.measures.text(CONFIRMATION);
             let inset = art::CONFIRMATION_LEFT * theme.measures.spacing;
             let layout = Layout::Centred {
                 width: SLOT_W - 2.0 * inset,
             };
+            let (message, height) = fitting_message(
+                text,
+                &done_message(*route, target.as_deref(), notice),
+                style,
+                layout,
+                SLOT_H,
+                canvas.scale_of(),
+                tone_color,
+            );
             let spans = [(message.as_str(), tone_color)];
-            let (_, height) = text.measure(&spans, style, layout, canvas.scale_of());
+            #[cfg(test)]
+            Canvas::text_box("module/confirmation", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
             text.draw(
                 canvas,
                 &spans,
@@ -156,6 +165,42 @@ impl Module {
         line_strip(canvas, view, tone_color, self.finish);
         complete
     }
+}
+
+/// The longest prefix of `message` that fits whole lines in `height`, with an ellipsis when cut.
+fn fitting_message(
+    text: &mut Text,
+    message: &str,
+    style: Style,
+    layout: Layout,
+    height: f32,
+    scale: f32,
+    color: Rgba,
+) -> (String, f32) {
+    let mut measured =
+        |candidate: &str| text.measure(&[(candidate, color)], style, layout, scale).1;
+    let full = measured(message);
+    if full <= height {
+        return (message.to_owned(), full);
+    }
+    let ends: Vec<usize> = message
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(message.len()))
+        .collect();
+    let mut kept = 0usize;
+    let mut rest = ends.len() - 1;
+    while kept < rest {
+        let mid = kept + (rest - kept).div_ceil(2);
+        if measured(&format!("{}…", &message[..ends[mid]])) <= height {
+            kept = mid;
+        } else {
+            rest = mid - 1;
+        }
+    }
+    let shortened = format!("{}…", &message[..ends[kept]]);
+    let height = measured(&shortened);
+    (shortened, height)
 }
 
 /// The tone's glow behind the wave, as strong as the voice is loud.
@@ -532,6 +577,8 @@ fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32,
             },
         );
     }
+    #[cfg(test)]
+    Canvas::text_box("module/label", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
     text.draw(
         canvas,
         &spans,
@@ -576,6 +623,8 @@ fn ticker(
                 fade_left: 0.0,
                 fade_right: if used > width { art::TICKER_FADE } else { 0.0 },
             }));
+            #[cfg(test)]
+            Canvas::text_box("module/notice", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
             text.draw(canvas, &spans, style, Layout::Line, (left, top));
             canvas.set_text_bounds(None);
             false
@@ -607,6 +656,8 @@ fn ticker(
                 fade_left: if long { art::TICKER_FADE } else { 0.0 },
                 fade_right: 0.0,
             }));
+            #[cfg(test)]
+            Canvas::text_box("module/draft", (SLOT.0, SLOT.1, SLOT_W, SLOT_H));
             text.draw(canvas, &spans, style, Layout::Line, (start, top));
             canvas.set_text_bounds(None);
             if *caret && blink_on {
@@ -649,6 +700,8 @@ fn cancel_button(canvas: &mut Canvas, text: &mut Text, finish: Finish, theme: &T
     let style = theme.measures.text(MODULE_CANCEL);
     let spans = [("×", glyph)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
+    #[cfg(test)]
+    Canvas::text_box("module/cancel", CANCEL);
     text.draw(
         canvas,
         &spans,
@@ -1212,6 +1265,29 @@ mod tests {
                 && bottom - top < height + 2.0,
             "wrapped to {height} points, inked {top}..{bottom}"
         );
+    }
+
+    #[test]
+    fn a_long_confirmation_is_elided_to_the_whole_lines_that_fit_its_slot() {
+        let long = format!(
+            "✓ Pasted into {}. Delivered.",
+            "a-window-with-a-rather-long-name-".repeat(6)
+        );
+        let style = built_in(Finish::Gunmetal).measures.text(CONFIRMATION);
+        let layout = Layout::Centred {
+            width: SLOT_W - 16.0,
+        };
+        let (shown, height) =
+            with_text(|text| fitting_message(text, &long, style, layout, SLOT_H, 1.0, WHITE));
+        assert!(
+            shown.ends_with('…'),
+            "a long confirmation is elided: {shown}"
+        );
+        assert!(height <= SLOT_H, "the shown lines fit: {height}");
+        let short = "✓ Pasted into kitty. Delivered.";
+        let (kept, _) =
+            with_text(|text| fitting_message(text, short, style, layout, SLOT_H, 1.0, WHITE));
+        assert_eq!(kept, short, "a short confirmation keeps every word");
     }
 
     #[test]
