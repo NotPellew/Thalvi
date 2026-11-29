@@ -13,6 +13,7 @@ use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::device::Adapters;
@@ -322,11 +323,12 @@ pub struct AppState {
     pub(crate) settings_wanted: AtomicBool,
 }
 
-/// What starting the app made: the state, whether it is the first start, and what the update
-/// driver and the metrics are to hear about.
+/// What starting the app made: the state, whether it is the first start, what the user is told
+/// was removed from their settings, and what the update driver and the metrics are to hear about.
 struct Started {
     state: AppState,
     first_start: bool,
+    cleaned: Option<String>,
     inbox: Inbox,
     /// What the last update came to, and how long the restart took.
     arrival: Option<(Arrival, Duration)>,
@@ -341,7 +343,7 @@ impl AppState {
         whisper_helpers: std::path::PathBuf,
     ) -> Result<Started, String> {
         let store = Store::new(config)?;
-        let (config, first_start) = store.start()?;
+        let (config, first_start, cleaned) = store.start()?;
         let marker = Marker::take(&store.sibling(Marker::FILE));
         let arrival = marker.as_ref().map(|marker| marker.arrival(running));
         let (updates, inbox) = update::channel(Snapshot::start(
@@ -407,6 +409,7 @@ impl AppState {
         Ok(Started {
             state,
             first_start,
+            cleaned: cleaned.and_then(|cleaned| cleaned.notice()),
             inbox,
             arrival,
         })
@@ -831,6 +834,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     let Started {
         state,
         first_start,
+        cleaned,
         inbox,
         arrival,
     } = AppState::start(config, &app.package_info().version, whisper_helpers)?;
@@ -850,6 +854,13 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     create_windows(app).map_err(|error| error.to_string())?;
     if first_start {
         show_settings(app);
+    }
+    if let Some(notice) = cleaned {
+        app.dialog()
+            .message(notice)
+            .title("Thalvi updated your settings")
+            .kind(MessageDialogKind::Info)
+            .show(drop);
     }
     follow_engine(app).map_err(|error| error.to_string())?;
     follow_updates(app);

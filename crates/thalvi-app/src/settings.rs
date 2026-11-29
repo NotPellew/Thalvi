@@ -43,49 +43,82 @@ impl Store {
         self.path.with_file_name(name)
     }
 
-    /// The config to start with and whether this is the first start.
-    /// A first start writes the defaults as a save with nothing changed would. A path given on the
-    /// command line must exist, so a missing one is an error before it can be a first start.
+    /// The config to start with, whether this is the first start, and what was taken out of a file
+    /// 0.1.3 wrote. A first start writes the defaults as a save with nothing changed would. A path
+    /// given on the command line must exist, so a missing one is an error before it can be a first
+    /// start.
     ///
     /// # Errors
-    /// Why the file cannot be read or is not valid, or why the defaults or the file without the
-    /// conversation head cannot be written.
-    pub fn start(&self) -> Result<(DesktopConfig, bool), String> {
+    /// Why the file cannot be read or is not valid, or why the defaults, the cleaned file or its
+    /// backup cannot be written.
+    pub fn start(&self) -> Result<(DesktopConfig, bool, Option<Cleaned>), String> {
         let first_start = !self.path.exists();
-        if !first_start {
-            self.drop_conversation_head()?;
-        }
+        let cleaned = if first_start {
+            None
+        } else {
+            self.clean_0_1_3()?
+        };
         let config = self.load()?;
         if first_start {
             self.write(&config)?;
         }
-        Ok((config, first_start))
+        Ok((config, first_start, cleaned))
     }
 
-    /// Removes the `wake.conversation` key that every 0.1.3 file holds and nothing reads.
-    /// A file that cannot be read or parsed is left for [`Store::load`] to name.
-    fn drop_conversation_head(&self) -> Result<(), String> {
-        let Some(mut file) = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        else {
-            return Ok(());
+    /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
+    /// `wake.conversation`, Discord commands and `themes`. Anything else stays for
+    /// [`Store::load`] to name, as does a file that cannot be read or parsed. Before it removes
+    /// anything it keeps the file unchanged as `desktop.json.0.1.3`, unless that copy exists.
+    /// 0.1.5 deletes this step.
+    fn clean_0_1_3(&self) -> Result<Option<Cleaned>, String> {
+        let Ok(original) = std::fs::read_to_string(&self.path) else {
+            return Ok(None);
         };
-        let dropped = file
+        let Ok(mut file) = serde_json::from_str::<Value>(&original) else {
+            return Ok(None);
+        };
+        let Some(top) = file.as_object_mut() else {
+            return Ok(None);
+        };
+        let conversation = top
             .get_mut("wake")
             .and_then(Value::as_object_mut)
-            .and_then(|wake| wake.remove("conversation"));
-        if dropped.is_none() {
-            return Ok(());
+            .and_then(|wake| wake.remove("conversation"))
+            .is_some();
+        let mut discord = Vec::new();
+        if let Some(scripts) = top.get_mut("scripts").and_then(Value::as_array_mut) {
+            scripts.retain(|script| {
+                let is_discord =
+                    script.get("action").and_then(Value::as_str) == Some("discord_message");
+                if is_discord {
+                    let phrase = script.get("phrase").and_then(Value::as_str);
+                    discord.push(phrase.unwrap_or_default().to_owned());
+                }
+                !is_discord
+            });
+        }
+        let themes = top.remove("themes").is_some();
+        if !(conversation || themes) && discord.is_empty() {
+            return Ok(None);
+        }
+        let saved = |path: &Path, error: std::io::Error| {
+            format!(
+                "The settings could not be saved to {}: {error}",
+                path.display()
+            )
+        };
+        let backup = self.sibling(BACKUP_0_1_3);
+        if !backup.exists() {
+            write_atomically(&backup, &original).map_err(|error| saved(&backup, error))?;
         }
         let json = serde_json::to_string_pretty(&file)
             .map_err(|error| format!("The settings could not be written: {error}"))?;
-        write_atomically(&self.path, &json).map_err(|error| {
-            format!(
-                "The settings could not be saved to {}: {error}",
-                self.path.display()
-            )
-        })
+        write_atomically(&self.path, &json).map_err(|error| saved(&self.path, error))?;
+        Ok(Some(Cleaned {
+            discord,
+            themes,
+            backup,
+        }))
     }
 
     /// The config in effect: the file if there is one, else the defaults.
@@ -146,6 +179,53 @@ impl Store {
     pub fn save_switches(&self, config: &DesktopConfig) -> Result<(), String> {
         let settings = serde_json::to_value(config).map_err(|error| error.to_string())?;
         self.save(settings, config).map(drop)
+    }
+}
+
+/// The name the file 0.1.3 wrote is kept under, beside the config, once a start cleans it.
+const BACKUP_0_1_3: &str = "desktop.json.0.1.3";
+
+/// What a start took out of a file 0.1.3 wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cleaned {
+    /// The phrases of the Discord commands removed, in file order.
+    pub discord: Vec<String>,
+    /// Whether the custom look colours were removed.
+    pub themes: bool,
+    /// Where the file is kept as 0.1.3 left it.
+    pub backup: PathBuf,
+}
+
+impl Cleaned {
+    /// What the user is told: nothing when only what Thalvi kept for itself was removed.
+    #[must_use]
+    pub fn notice(&self) -> Option<String> {
+        let mut said = Vec::new();
+        if !self.discord.is_empty() {
+            let phrases = self
+                .discord
+                .iter()
+                .map(|phrase| format!("\u{201c}{phrase}\u{201d}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            said.push(format!(
+                "Thalvi no longer sends Discord messages, so these commands were removed: {phrases}."
+            ));
+        }
+        if self.themes {
+            said.push(
+                "Looks can no longer be customized, so your custom look colours were removed."
+                    .to_owned(),
+            );
+        }
+        if said.is_empty() {
+            return None;
+        }
+        said.push(format!(
+            "Your settings as they were are kept in {}.",
+            self.backup.display()
+        ));
+        Some(said.join("\n\n"))
     }
 }
 
@@ -738,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_writes_the_first_defaults_and_drops_a_saved_conversation_head() {
+    fn a_start_writes_the_first_defaults() {
         let dir = std::env::temp_dir().join(format!("thalvi-app-first-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nested").join("desktop.json");
@@ -747,7 +827,7 @@ mod tests {
             required: false,
         };
 
-        let (config, first) = store.start().unwrap();
+        let (config, first, _) = store.start().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let file: Value = serde_json::from_str(&text).unwrap();
         assert!(first, "no file yet");
@@ -762,33 +842,19 @@ mod tests {
         );
         assert!(!text.contains("\"prompt\""), "{text}");
 
-        let (again, first) = store.start().unwrap();
+        let (again, first, _) = store.start().unwrap();
         assert!(!first, "the written file ends the first start");
         assert_eq!(again, config);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
         let saved = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "F8"}]}"#;
         std::fs::write(&path, saved).unwrap();
-        let (loaded, first) = store.start().unwrap();
+        let (loaded, first, cleaned) = store.start().unwrap();
         assert!(!first);
         assert_eq!(loaded.keys[0].key.to_string(), "F8");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
-
-        let from_0_1_3 = json!({
-            "wake": {"capture": {"model": "hey_mycroft"}, "conversation": {"model": "hey_mycroft", "threshold": 0.5}},
-            "microphone": "USB Mic",
-        });
-        std::fs::write(&path, from_0_1_3.to_string()).unwrap();
-        let (loaded, first) = store.start().unwrap();
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(!first);
-        assert_eq!(
-            file,
-            json!({"wake": {"capture": {"model": "hey_mycroft"}}, "microphone": "USB Mic"}),
-            "the conversation head is dropped once and the rest is kept"
-        );
-        assert_eq!(loaded, store.load().unwrap());
-        assert_eq!(loaded.microphone.as_deref(), Some("USB Mic"));
+        assert_eq!(cleaned, None);
+        assert!(!dir.join("nested").join("desktop.json.0.1.3").exists());
 
         let required = Store {
             path: dir.join("missing.json"),
@@ -799,6 +865,82 @@ mod tests {
             "a path given on the command line must exist"
         );
         assert!(!dir.join("missing.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_cleans_a_file_0_1_3_wrote_once() {
+        let (store, dir) = store("from-0-1-3");
+        let path = store.path.clone();
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let backup = store.sibling("desktop.json.0.1.3");
+        let removed = |discord: &[&str], themes: bool| Cleaned {
+            discord: discord.iter().map(|phrase| (*phrase).to_owned()).collect(),
+            themes,
+            backup: backup.clone(),
+        };
+        let docs = json!({"phrase": "open docs", "action": "open_url", "destination": "https://docs.example.com/"});
+        let discord = |phrase: &str| json!({"phrase": phrase, "action": "discord_message", "destination": "https://discord.com/channels/1/2"});
+        let written_by_0_1_3 = include_str!("fixtures/desktop-0.1.3.json");
+        let mut all_cleaned: Value = serde_json::from_str(written_by_0_1_3).unwrap();
+        all_cleaned["wake"]
+            .as_object_mut()
+            .unwrap()
+            .remove("conversation");
+        all_cleaned.as_object_mut().unwrap().remove("themes");
+        let scripts = all_cleaned["scripts"].as_array_mut().unwrap();
+        scripts.retain(|script| script["action"] != "discord_message");
+        for (case, original, cleaned, expected) in [
+            (
+                "the conversation head",
+                json!({"wake": {"capture": {"model": "hey_mycroft"}, "conversation": {"model": "hey_mycroft"}}, "microphone": "USB Mic"}).to_string(),
+                json!({"wake": {"capture": {"model": "hey_mycroft"}}, "microphone": "USB Mic"}),
+                removed(&[], false),
+            ),
+            (
+                "Discord commands",
+                json!({"scripts": [discord("message team"), docs, discord("message me")]}).to_string(),
+                json!({"scripts": [docs]}),
+                removed(&["message team", "message me"], false),
+            ),
+            (
+                "custom look colours",
+                json!({"look": "holo", "themes": {"version": 1, "holo": {"colors": {"dark": {"accent": "#ff0000"}}}}}).to_string(),
+                json!({"look": "holo"}),
+                removed(&[], true),
+            ),
+            (
+                "the file 0.1.3 writes with every option set",
+                written_by_0_1_3.to_owned(),
+                all_cleaned,
+                removed(&["message team", "message me"], true),
+            ),
+        ] {
+            let _ = std::fs::remove_file(&backup);
+            std::fs::write(&path, &original).unwrap();
+            let (loaded, _, removed) = store.start().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cleaned, "{case}");
+            assert_eq!(removed, Some(expected), "{case}");
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), original, "{case}");
+            assert_eq!(loaded, store.load().unwrap(), "{case}");
+        }
+        assert_eq!(removed(&[], false).notice(), None, "nothing the user made");
+        assert_eq!(
+            removed(&["message team", "message me"], true).notice(),
+            Some(format!(
+                "Thalvi no longer sends Discord messages, so these commands were removed: \u{201c}message team\u{201d}, \u{201c}message me\u{201d}.\n\nLooks can no longer be customized, so your custom look colours were removed.\n\nYour settings as they were are kept in {}.",
+                backup.display()
+            ))
+        );
+
+        std::fs::write(&path, r#"{"themes": {}}"#).unwrap();
+        store.start().unwrap();
+        let kept = std::fs::read_to_string(&backup).unwrap();
+        assert_eq!(kept, written_by_0_1_3, "an existing backup is kept");
+        let (_, _, again) = store.start().unwrap();
+        assert_eq!(again, None, "a cleaned file is left as it is");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
