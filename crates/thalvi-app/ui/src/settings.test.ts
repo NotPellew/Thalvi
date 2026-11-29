@@ -1828,6 +1828,77 @@ describe("the fake backend's asynchronous Settings actions", () => {
   });
 });
 
+describe("the fake backend's long-content mode", () => {
+  /** The long variant carries an unbroken word, many words, CJK and emoji. */
+  function long(value: string | null | undefined): void {
+    expect(value).toBeTruthy();
+    const text = value ?? "";
+    expect(text.length, text).toBeGreaterThan(100);
+    expect(text).toMatch(/\S{60,}/);
+    expect(decodeURIComponent(text)).toMatch(/\p{Script=Han}/u);
+    expect(decodeURIComponent(text)).toMatch(/\p{Extended_Pictographic}/u);
+  }
+
+  it("lengthens the user and model strings the Settings show, the addresses and the error bar", async () => {
+    const fake = fakeBackend(new URLSearchParams("long&at=17"));
+    const settings = await fake.getSettings();
+    for (const entry of settings.stt.entries) {
+      long(entry.name);
+      if (entry.kind !== "on_device") long(entry.address);
+    }
+    long(Object.keys(settings.endings)[0]);
+    for (const script of settings.scripts) {
+      long(script.phrase);
+      long(script.destination);
+      long(script.label);
+    }
+    for (const name of Object.keys(settings.apps)) long(name);
+    for (const bind of settings.keys) long(bind.key);
+    long(settings.writing_default_prompt);
+    long((await fake.getStatus()).notice);
+    for (const entry of await fake.getHistory()) {
+      long(entry.text);
+      long(entry.target);
+      long(entry.corrected);
+    }
+    const draft = await fake.getDraft();
+    long(draft?.text);
+    long(draft?.original);
+    long(draft?.target);
+    const learning = await fake.getLearning();
+    for (const suggestion of learning.suggestions) {
+      long(suggestion.word);
+      long(suggestion.heard);
+    }
+    long(learning.limit);
+    for (const model of await fake.listSpeechModels()) {
+      long(model.title);
+      long(model.description);
+      long(model.source);
+      long(model.license);
+    }
+    for (const model of await fake.listWakeModels()) long(model.title);
+    long((await fake.getChatModel()).title);
+    long(await fake.appVersion());
+  });
+
+  it("lengthens the reasons downloads and other refused actions give", async () => {
+    vi.useFakeTimers();
+    const fake = fakeBackend(new URLSearchParams("long&fail=wake-download,speech-download,save,update-check"));
+    await expect(fake.downloadWakeModel("hey_thalvi")).rejects.toThrow(/Antidisestablishmentarianism/);
+    const progress = vi.fn();
+    fake.onSpeechModelProgress(progress);
+    await expect(fake.downloadSpeechModel("nemotron_160ms")).rejects.toBeInstanceOf(DownloadFailure);
+    const failed = progress.mock.calls.map(([event]) => event as { message: string | null }).find((event) => event.message !== null);
+    long(failed?.message);
+    await expect(fake.saveSettings({ cues: { wake: false } })).rejects.toThrow(/Antidisestablishmentarianism/);
+    void fake.checkForUpdates();
+    await vi.advanceTimersByTimeAsync(800);
+    const phase = (await fake.getUpdateState()).phase;
+    long(phase.state === "failed" ? phase.message : null);
+  });
+});
+
 describe("the Recognition page against the fake backend", () => {
   it("never calls a streaming server Meta realtime, in the form or in the saved row", async () => {
     mountSettings(root, fakeBackend(new URLSearchParams()));
