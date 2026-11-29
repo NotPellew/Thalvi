@@ -438,8 +438,11 @@ jobs:
           with open(sys.argv[1], encoding="utf-8") as source:
               cleanup = json.load(source)
           with open(sys.argv[2], "a", encoding="utf-8") as summary:
-              for key, where in cleanup.items():
-                  summary.write(f"- `{key}`: {where}\n")
+              if cleanup:
+                  for key, where in cleanup.items():
+                      summary.write(f"- `{key}`: {where}\n")
+              else:
+                  summary.write("No settings cleanup is expected for this release.\n")
           PY
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
