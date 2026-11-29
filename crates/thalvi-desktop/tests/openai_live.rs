@@ -187,14 +187,22 @@ fn delta(text: &str) -> String {
     )
 }
 
-#[tokio::test]
-async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_read() {
+/// (case, content type, what the server sends, the previews, the final text, the language)
+type UploadRow = (
+    &'static str,
+    &'static str,
+    String,
+    Vec<&'static str>,
+    &'static str,
+    Option<&'static str>,
+);
+
+fn upload_rows() -> Vec<UploadRow> {
     let done = format!(
         "data: {}\n\n",
         json!({"type": "transcript.text.done", "text": "Hello, world.", "language": "german"})
     );
-    // (what the server sends, its content type, the previews, the final text, the language)
-    let rows = [
+    vec![
         (
             "plain JSON",
             JSON,
@@ -262,8 +270,12 @@ data:[DONE]
             "Hel",
             None,
         ),
-    ];
-    for (how, content_type, body, partials, text, language) in rows {
+    ]
+}
+
+#[tokio::test]
+async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_read() {
+    for (how, content_type, body, partials, text, language) in upload_rows() {
         let (address, mut asked) = serve(Reply::Answer(200, content_type, body)).await;
         let entry = live(&address, LiveRequest::Transcriptions, "sk-secret", "de");
         let (heard, _) = dictate(entry, &["Qwen", "Cybrex2"], &scratch("upload")).await;
@@ -394,16 +406,13 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
     );
 }
 
-#[tokio::test]
-async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its_outcome() {
-    let (closed, _) = serve(Reply::Silence).await;
-    let refused = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        format!("http://{}/v1", listener.local_addr().expect("address"))
-    };
+/// (case, what the server does, how it is classified, what the user reads after the entry's name)
+type FailureRow = (&'static str, Reply, TranscriptionFailure, String);
+
+fn failure_rows() -> Vec<FailureRow> {
     let check =
         "Nothing was delivered. Check the address and API key under Settings → Recognition.";
-    let rows = [
+    vec![
         (
             "unauthorized",
             Reply::Answer(401, JSON, String::new()),
@@ -446,8 +455,17 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
             TranscriptionFailure::Timeout,
             format!("took too long to transcribe this capture. {check}"),
         ),
-    ];
-    for (how, reply, failure, message) in rows {
+    ]
+}
+
+#[tokio::test]
+async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its_outcome() {
+    let (closed, _) = serve(Reply::Silence).await;
+    let refused = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        format!("http://{}/v1", listener.local_addr().expect("address"))
+    };
+    for (how, reply, failure, message) in failure_rows() {
         let address = match how {
             "nobody listening" => refused.clone(),
             "no answer" => {
