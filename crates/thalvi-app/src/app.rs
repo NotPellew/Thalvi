@@ -182,21 +182,22 @@ impl ActiveDownloads {
                 drained: &self.drained,
             }
         };
-        let mut named = NamedDownloadGuard {
-            cancelled: self
-                .cancels
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(name.to_owned())
-                .or_insert_with(|| watch::channel(false).0)
-                .subscribe(),
+        // Declared first so it drops after `cancelled`, and sees only the receivers of other downloads.
+        let _named = NamedDownloadGuard {
             cancels: &self.cancels,
             name,
         };
+        let mut cancelled = self
+            .cancels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_insert_with(|| watch::channel(false).0)
+            .subscribe();
         tokio::select! {
             biased;
             _ = quitting.wait_for(|&quit| quit) => Err(Stopped::Quitting),
-            _ = named.cancelled.wait_for(|&stop| stop) => Err(Stopped::Cancelled),
+            _ = cancelled.wait_for(|&stop| stop) => Err(Stopped::Cancelled),
             result = download => Ok(result),
         }
     }
@@ -254,10 +255,9 @@ impl Drop for ActiveDownloadGuard<'_> {
     }
 }
 
-/// Holds a started download's share of its name's cancel signal and, when the last download of the
-/// name ends, removes the signal so a later Cancel reaches only a running one.
+/// Removes a name's cancel signal once no running download of that name listens to it, so a later
+/// Cancel reaches only a running one.
 struct NamedDownloadGuard<'a> {
-    cancelled: watch::Receiver<bool>,
     cancels: &'a Mutex<HashMap<String, watch::Sender<bool>>>,
     name: &'a str,
 }
@@ -265,9 +265,9 @@ struct NamedDownloadGuard<'a> {
 impl Drop for NamedDownloadGuard<'_> {
     fn drop(&mut self) {
         let mut cancels = self.cancels.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cancel) = cancels.get(self.name)
-            && cancel.receiver_count() == 1
-            && self.cancelled.same_channel(&cancel.subscribe())
+        if cancels
+            .get(self.name)
+            .is_some_and(|cancel| cancel.receiver_count() == 0)
         {
             cancels.remove(self.name);
         }
