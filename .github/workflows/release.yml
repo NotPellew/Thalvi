@@ -1,10 +1,9 @@
 name: Desktop release
 
-# A desktop-vX.Y.Z tag on main publishes a release; a push to main publishes a
+# A desktop-vX.Y.Z tag on main publishes a release; running this workflow by hand on main publishes a
 # development build (X.Y.Z-dev.N prerelease). Both publish only after the release environment's approval.
 on:
   push:
-    branches: [main]
     tags: ["desktop-v*", "!desktop-v*-dev.*"]
   workflow_dispatch:
     inputs:

@@ -7,9 +7,9 @@ Branches, CI, checks and releases.
   iterated, which is enough; no full audit trail. Rejected: squash merge (hides
   the iteration), a force-push block on all branches (more friction).
 - **Work lands on `main`; a tag releases it.** PRs target `main`, the only long-lived branch, and only a tag on `main`
-  publishes a release. An approved push to `main` publishes an `X.Y.Z-dev.N` prerelease, never Latest, for the Development
-  update choice. Why: GitHub closes issues natively, and testers get fixes as they land. Rejected: a second
-  integration branch (a workflow faked issue closing for it), a version commit per dev build.
+  publishes a release. Run by hand on `main` and approved, the release workflow publishes an `X.Y.Z-dev.N` prerelease, never
+  Latest, for the Development update choice. Why: GitHub closes issues natively, and few dev builds get tested. Rejected: a
+  second integration branch (a workflow faked issue closing for it), a version commit per dev build, a build per push.
 - **Code owners, no required approval.** The `main` ruleset requires no approving review, only the
   required checks and the code-owner review: a PR that changes a path in `.github/CODEOWNERS` (tooling,
   agent rules, decisions, the updater and installer, toolchain settings, dependencies) waits for the owner's review, and any other
