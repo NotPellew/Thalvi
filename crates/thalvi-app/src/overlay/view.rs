@@ -605,6 +605,60 @@ mod tests {
     }
 
     #[test]
+    fn a_status_names_its_work_or_its_failure_in_the_label_and_tone() {
+        let target = || Some("kitty".to_owned());
+        let failed = |kind| Status::Failed {
+            kind,
+            offer: None,
+            notice: String::new(),
+            headline: "The headline".to_owned(),
+            causes: Vec::new(),
+        };
+        for (status, label, tone) in [
+            (
+                Status::Writing {
+                    target: target(),
+                    text: String::new(),
+                },
+                "WRITING…",
+                Tone::Working,
+            ),
+            (
+                Status::Thinking { target: target() },
+                "THINKING…",
+                Tone::Working,
+            ),
+            (
+                Status::StartingChat {
+                    target: target(),
+                    again: false,
+                },
+                "STARTING MODEL…",
+                Tone::Working,
+            ),
+            (
+                Status::StartingChat {
+                    target: target(),
+                    again: true,
+                },
+                "RESTARTING MODEL…",
+                Tone::Working,
+            ),
+            (failed(FailureKind::Delivery), "NOT SENT", Tone::Failed),
+            (failed(FailureKind::Recognizer), "FAILED", Tone::Failed),
+            (failed(FailureKind::Other), "FAILED", Tone::Failed),
+        ] {
+            let mut view = View::new(false);
+            view.set_status(status.clone(), 0.0);
+            assert_eq!(
+                (view.label.as_deref(), view.tone),
+                (Some(label), tone),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_delivery_names_where_the_words_went() {
         assert_eq!(
             done_message(CaptureRoute::Write, Some("kitty"), "Done."),
