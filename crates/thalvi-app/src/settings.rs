@@ -68,7 +68,8 @@ impl Store {
     /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
     /// `wake.conversation`, Discord commands and `themes`. Anything else stays for
     /// [`Store::load`] to name, as does a file that cannot be read or parsed. Before it removes
-    /// anything it keeps the file unchanged as `desktop.json.0.1.3`, unless that copy exists.
+    /// anything it keeps the file unchanged beside it as `desktop.json.0.1.3`, or under the first
+    /// free `desktop.json.0.1.3-N` when an earlier copy exists, so no copy is ever overwritten.
     /// 0.1.5 deletes this step.
     fn clean_0_1_3(&self) -> Result<Option<Cleaned>, String> {
         let Ok(original) = std::fs::read_to_string(&self.path) else {
@@ -107,10 +108,14 @@ impl Store {
                 path.display()
             )
         };
-        let backup = self.sibling(BACKUP_0_1_3);
-        if !backup.exists() {
-            write_atomically(&backup, &original).map_err(|error| saved(&backup, error))?;
+        let mut backup = self.sibling(BACKUP_0_1_3);
+        for n in 2.. {
+            if !backup.exists() {
+                break;
+            }
+            backup = self.sibling(&format!("{BACKUP_0_1_3}-{n}"));
         }
+        write_atomically(&backup, &original).map_err(|error| saved(&backup, error))?;
         let json = serde_json::to_string_pretty(&file)
             .map_err(|error| format!("The settings could not be written: {error}"))?;
         write_atomically(&self.path, &json).map_err(|error| saved(&self.path, error))?;
@@ -935,9 +940,16 @@ mod tests {
         );
 
         std::fs::write(&path, r#"{"themes": {}}"#).unwrap();
-        store.start().unwrap();
+        let (_, _, second) = store.start().unwrap();
         let kept = std::fs::read_to_string(&backup).unwrap();
         assert_eq!(kept, written_by_0_1_3, "an existing backup is kept");
+        let beside = store.sibling("desktop.json.0.1.3-2");
+        assert_eq!(second.map(|cleaned| cleaned.backup), Some(beside.clone()));
+        assert_eq!(
+            std::fs::read_to_string(&beside).unwrap(),
+            r#"{"themes": {}}"#,
+            "and this file is kept beside it"
+        );
         let (_, _, again) = store.start().unwrap();
         assert_eq!(again, None, "a cleaned file is left as it is");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
