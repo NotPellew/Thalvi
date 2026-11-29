@@ -1104,11 +1104,11 @@ mod tests {
             Draw::Shown
         ));
         assert_eq!(surface.calls, ["show"]);
-        assert_eq!(preview.failure(), None);
+        assert_eq!(preview.outcome(), Some(Ok(())));
 
         // A surface that vanishes after showing the text fails the preview.
         overlay.lost();
-        assert_eq!(preview.failure(), Some(PreviewError::Unavailable));
+        assert_eq!(preview.outcome(), Some(Err(PreviewError::Unavailable)));
 
         // Text too long for the module's single-line ticker is rejected without showing.
         let mut overlay = Overlaying::new(false, start);
@@ -1121,7 +1121,7 @@ mod tests {
             Draw::Idle
         ));
         assert_eq!(surface.calls, [] as [&str; 0]);
-        assert_eq!(preview.failure(), Some(PreviewError::TooLong));
+        assert_eq!(preview.outcome(), Some(Err(PreviewError::TooLong)));
 
         // A surface refusal fails the preview instead of letting Submit pass unseen.
         let mut overlay = Overlaying::new(false, start);
@@ -1135,7 +1135,7 @@ mod tests {
             overlay.settle(&mut surface, &mut painter, 0.0, start),
             Draw::Failed(_)
         ));
-        assert_eq!(preview.failure(), Some(PreviewError::Unavailable));
+        assert_eq!(preview.outcome(), Some(Err(PreviewError::Unavailable)));
     }
 
     #[test]

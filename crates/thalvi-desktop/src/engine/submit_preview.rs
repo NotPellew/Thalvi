@@ -38,12 +38,13 @@ impl SubmitPreview {
         });
     }
 
-    /// Why the desktop reported that it cannot show the text, if it did.
+    /// What the desktop has reported: nothing yet, shown, or why it cannot show the text.
     #[must_use]
-    pub fn failure(&self) -> Option<PreviewError> {
+    pub fn outcome(&self) -> Option<Result<(), PreviewError>> {
         match *self.0.borrow() {
-            Presentation::Failed(error) => Some(error),
-            Presentation::Waiting | Presentation::Shown => None,
+            Presentation::Waiting => None,
+            Presentation::Shown => Some(Ok(())),
+            Presentation::Failed(error) => Some(Err(error)),
         }
     }
 
