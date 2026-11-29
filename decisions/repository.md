@@ -44,8 +44,8 @@ Branches, CI, checks and releases.
   history in CI and staged changes in a hook. Why: nothing else watched Rust advisories, the binaries link
   every crate, and on a public repo a pushed secret has leaked. Rejected: bans (nothing to ban), flagging
   unmaintained transitive crates (no upgrade exists), a hook that refuses when gitleaks is missing.
-- **Rust caches are saved only on `main`.** The heavy tier runs on pushes to `main` and saves the Rust caches there; PRs,
-  and mutation runs on the Linux one, only read them. Why: a PR can read only its own and its base branch's caches,
+- **Rust caches are saved only on `main`.** The heavy tier runs on pushes to `main` and saves the Rust caches there,
+  each from the job that builds it in full; PRs, `formal` and mutation runs only read them. Why: a PR can read only its own and its base branch's caches,
   so per-PR copies left every new PR cold and filled the 10 GB limit. Rejected: saving on every PR.
 - **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
   Why: overlay rendering and audio work in dependencies dominated the test run; the app's tests ran 4.4 times faster
