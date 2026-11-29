@@ -103,7 +103,8 @@ The plain look (#815) changes only a test in `settings.rs`: the effective config
 
 Cleaning a 0.1.3 file at start replaces the conversation-head rewrite in `Store::start`: a file that
 holds `wake.conversation`, Discord commands or `themes` is first copied unchanged to
-`desktop.json.0.1.3` (unless that copy exists; its own temporary name), then rewritten without
+`desktop.json.0.1.3`, or the first free `desktop.json.0.1.3-N` so no copy is overwritten (its own
+temporary name), then rewritten without
 them through `write_atomically`. Both writes run in `AppState::start` before `setup` serves
 requests or opens Settings, so no other writer exists yet. `setup` then shows a message box that
 writes nothing. The model and its three invariants are unchanged.
