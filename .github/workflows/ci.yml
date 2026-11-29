@@ -67,13 +67,9 @@ jobs:
             server=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"
             desktop_ui=true speech=true issues=true
           else
-            packages=() windows_packages=()
-            if has desktop; then packages+=(-p thalvi-desktop) windows_packages+=(-p thalvi-desktop); fi
-            if has app; then packages+=(-p thalvi-app) windows_packages+=(-p thalvi-app); fi
-            if has app || has desktop-ui; then bundle=true windows=true; fi
-            if (( ${#packages[@]} )); then server=true tests="${packages[*]}"; fi
-            if [[ $bundle == true ]]; then server=true; fi
-            if (( ${#windows_packages[@]} )); then windows_tests="${windows_packages[*]}"; fi
+            # The same packages as main's cached build: a narrower set unifies other features and rebuilds dependencies.
+            if has desktop || has app; then server=true windows=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"; fi
+            if has app || has desktop-ui; then bundle=true windows=true server=true; fi
             if has desktop-ui; then desktop_ui=true; fi
             if has speech; then speech=true; fi
             if has issues; then issues=true; fi
