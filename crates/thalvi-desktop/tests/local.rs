@@ -81,6 +81,12 @@ struct Fake {
     held_back: Option<&'static str>,
     /// Records the size of each batch when the stream opts into frame batching.
     batches: Option<Arc<Mutex<Vec<usize>>>>,
+    /// The model fails when the input ends.
+    end_fails: bool,
+    /// Holds the model on its first batch of several frames.
+    batch_gate: Mutex<Option<Gate>>,
+    /// How many times the model was asked for its final.
+    ends: Arc<AtomicUsize>,
 }
 
 /// Fails to load this many times, then provides the [`Fake`]s it was given, one for each load.
@@ -139,6 +145,9 @@ struct FakeStream {
     done: mpsc::Sender<()>,
     held_back: Option<&'static str>,
     batches: Option<Arc<Mutex<Vec<usize>>>>,
+    end_fails: bool,
+    batch_gate: Option<Gate>,
+    ends: Arc<AtomicUsize>,
 }
 
 impl SpeechModel for Fake {
@@ -172,6 +181,13 @@ impl SpeechModel for Fake {
             done: self.done.clone(),
             held_back: self.held_back,
             batches: self.batches.clone(),
+            end_fails: self.end_fails,
+            batch_gate: self
+                .batch_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+            ends: Arc::clone(&self.ends),
         }
     }
 }
@@ -201,6 +217,10 @@ impl SpeechStream for FakeStream {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(frames.len());
         }
+        if let Some(gate) = self.batch_gate.take() {
+            let _ = gate.started.send(());
+            let _ = gate.release.recv_timeout(WAIT);
+        }
         let mut events = Vec::new();
         for _ in frames {
             let n = self.seen.fetch_add(1, Ordering::SeqCst);
@@ -214,6 +234,10 @@ impl SpeechStream for FakeStream {
     }
 
     fn end_input(&mut self) -> Reply {
+        self.ends.fetch_add(1, Ordering::SeqCst);
+        if self.end_fails {
+            return Err(RecognizerError::said("The speech model stopped working."));
+        }
         Ok(self.held_back.take().map_or_else(Vec::new, |text| {
             vec![RecognizerEvent::Final(text.to_owned())]
         }))
@@ -232,6 +256,7 @@ struct Rig {
     recorder: Recorder,
     dir: PathBuf,
     seen: Arc<AtomicUsize>,
+    ends: Arc<AtomicUsize>,
     done: mpsc::Receiver<()>,
     done_tx: mpsc::Sender<()>,
 }
@@ -264,6 +289,7 @@ fn rig_on(
     let recorder = Recorder::in_dir(kinds, &dir).expect("recorder");
     let (done_tx, done) = mpsc::channel();
     let seen = Arc::new(AtomicUsize::new(0));
+    let ends = Arc::new(AtomicUsize::new(0));
     let fake = Fake {
         device,
         placement,
@@ -274,6 +300,9 @@ fn rig_on(
         release_limit: RELEASE_LIMIT,
         held_back: None,
         batches: None,
+        end_fails: false,
+        batch_gate: Mutex::new(None),
+        ends: Arc::clone(&ends),
     };
     Rig {
         recognizer: LocalRecognizer::new(
@@ -290,6 +319,7 @@ fn rig_on(
         recorder,
         dir,
         seen,
+        ends,
         done,
         done_tx,
     }
@@ -313,6 +343,9 @@ impl Rig {
                 release_limit: RELEASE_LIMIT,
                 held_back: None,
                 batches: None,
+                end_fails: false,
+                batch_gate: Mutex::new(None),
+                ends: Arc::new(AtomicUsize::new(0)),
             });
     }
 
@@ -340,6 +373,33 @@ impl Rig {
             .front_mut()
             .expect("a model to load")
             .held_back = Some(text);
+    }
+
+    /// Holds the model the next load provides on its first batch of several frames.
+    fn then_gate_batch(&self, gate: Gate) {
+        *self
+            .recognizer
+            .source()
+            .fakes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .front_mut()
+            .expect("a model to load")
+            .batch_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(gate);
+    }
+
+    /// Makes the model the next load provides fail when the input ends.
+    fn then_fail_at_end(&self) {
+        self.recognizer
+            .source()
+            .fakes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .front_mut()
+            .expect("a model to load")
+            .end_fails = true;
     }
 
     /// Sets how long the model the next load provides takes for its final after the release.
@@ -605,38 +665,102 @@ fn fails_on_the_third_frame(n: usize) -> Reply {
 
 #[tokio::test]
 async fn a_model_error_reaches_the_caller_after_the_text_before_it_and_stops_the_work() {
-    let (hold, gate) = gate();
-    let rig = rig("error", fails_on_the_third_frame, Some(gate), 0);
-    let mut session = rig.recognizer.connect().await.expect("connects");
-    // Queue every frame before the model can fail, so no send meets a stopped worker.
-    for _ in 0..6 {
-        session.send_frame(&FRAME).await.expect("sends");
+    // (name, the model batches, the model fails at the end of the input, frames it has taken)
+    for (name, batching, at_end, taken) in [
+        ("on a frame", false, false, 3),
+        ("at the end of the input", false, true, 2),
+        ("at the end after a batch", true, true, 5),
+    ] {
+        let (hold, gate) = gate();
+        let script = if at_end {
+            |n| match n {
+                0 => Ok(vec![partial("hel")]),
+                _ => Ok(vec![]),
+            }
+        } else {
+            fails_on_the_third_frame
+        };
+        let rig = rig(&format!("error-{taken}"), script, Some(gate), 0);
+        if batching {
+            rig.then_batch();
+        }
+        if at_end {
+            rig.then_fail_at_end();
+        }
+        let mut session = rig.recognizer.connect().await.expect("connects");
+        if batching {
+            session.send_frame(&FRAME).await.expect("sends");
+            hold.model_started();
+            for _ in 0..4 {
+                session.send_frame(&FRAME).await.expect("sends");
+            }
+        } else {
+            // Queue every frame before the model can fail, so no send meets a stopped worker.
+            let count = if at_end { 2 } else { 6 };
+            for _ in 0..count {
+                session.send_frame(&FRAME).await.expect("sends");
+            }
+        }
+        if at_end {
+            session.input_ended();
+        }
+        hold.release();
+        assert_eq!(session.next_event().await, Ok(partial("hel")), "{name}");
+        let error = session.next_event().await.expect_err("fails");
+        assert_eq!(
+            error.to_string(),
+            "The speech model stopped working.",
+            "{name}"
+        );
+        assert_eq!(
+            rig.recognizer.device(),
+            None,
+            "{name}: a model that failed is not kept"
+        );
+        let seen = Arc::clone(&rig.seen);
+        assert_eq!(rig.metric().await["outcome"], "error", "{name}");
+        assert_eq!(seen.load(Ordering::SeqCst), taken, "{name}");
     }
-    hold.release();
-    assert_eq!(session.next_event().await, Ok(partial("hel")));
-    let error = session.next_event().await.expect_err("fails");
-    assert_eq!(error.to_string(), "The speech model stopped working.");
-    let seen = Arc::clone(&rig.seen);
-    assert_eq!(rig.metric().await["outcome"], "error");
-    assert_eq!(seen.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
 async fn cancelling_drops_the_frames_still_waiting_for_the_model() {
-    let (hold, gate) = gate();
-    let rig = rig("cancel", |_| Ok(vec![]), Some(gate), 0);
-    let mut session = rig.recognizer.connect().await.expect("connects");
-    for _ in 0..5 {
+    // (name, the cancel comes while the model is on a batch that ends the input, frames it took)
+    for (name, in_batch, took) in [("on a frame", false, 1), ("on the last batch", true, 5)] {
+        let (hold, gate) = gate();
+        let (batch_hold, batch_gate) = self::gate();
+        let rig = rig(&format!("cancel-{took}"), |_| Ok(vec![]), Some(gate), 0);
+        rig.then_hold_back("caught up");
+        if in_batch {
+            rig.then_batch();
+            rig.then_gate_batch(batch_gate);
+        }
+        let mut session = rig.recognizer.connect().await.expect("connects");
         session.send_frame(&FRAME).await.expect("sends");
-    }
-    // Cancel while the model is busy with the first frame.
-    hold.model_started();
-    session.cancel().await;
-    hold.release();
+        hold.model_started();
+        for _ in 0..4 {
+            session.send_frame(&FRAME).await.expect("sends");
+        }
+        if in_batch {
+            session.input_ended();
+            hold.release();
+            batch_hold.model_started();
+        }
+        // Cancel while the model is busy.
+        session.cancel().await;
+        hold.release();
+        batch_hold.release();
 
-    let metric = rig.metric().await;
-    assert_eq!(metric["outcome"], "cancelled");
-    assert_eq!(metric["frames"], 1);
+        let ends = Arc::clone(&rig.ends);
+        let metric = rig.metric().await;
+        assert_eq!(metric["outcome"], "cancelled", "{name}");
+        assert_eq!(metric["frames"], took, "{name}");
+        assert_eq!(
+            ends.load(Ordering::SeqCst),
+            0,
+            "{name}: the model is not asked for a final nobody wants"
+        );
+    }
 }
 
 /// The model is still on the first frame while the microphone has moved on, as one slower than real time is.
