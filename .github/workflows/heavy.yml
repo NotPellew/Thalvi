@@ -270,9 +270,9 @@ jobs:
             timeout --kill-after=15s 420s apt-get \
             -o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 \
             install -y --no-install-recommends \
-            bubblewrap dbus-x11 fuse3 gir1.2-gtk-3.0 gnome-shell \
+            bubblewrap dbus-x11 ffmpeg fuse3 gir1.2-gtk-3.0 gnome-shell \
             jq libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri \
-            libgtk-3-0t64 libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi \
+            libgtk-3-0t64 libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi python3-venv \
             tesseract-ocr wireplumber wl-clipboard x11-utils xdotool xwayland
           gnome-shell --version | tee gnome-smoke/gnome-version
       - name: Check user namespaces and FUSE
@@ -293,6 +293,16 @@ jobs:
         with:
           path: model-cache
           key: nemotron_160ms
+      # Piper's en_US-kristin-medium is public domain (LibriVox, trained from scratch); its MODEL_CARD
+      # is at rhasspy/piper-voices v1.0.0. The voice is downloaded at run time, never committed.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: voice-cache
+          key: kristin-medium
+      - name: Install the speech synthesizer
+        run: |
+          python3 -m venv voice-venv
+          voice-venv/bin/pip install piper-tts==1.8.0
       - name: Run the mounted AppImage in software GNOME
         env:
           THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
@@ -300,6 +310,15 @@ jobs:
           image=$(find package -name '*.AppImage' -print -quit)
           test -n "$image"
           .github/scripts/e2e/gnome/appimage-smoke "$image" "$PWD/gnome-smoke"
+      - name: Check spoken endings through generated speech on GNOME
+        env:
+          THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
+          THALVI_VOICE_CACHE: ${{ github.workspace }}/voice-cache
+          PIPER: ${{ github.workspace }}/voice-venv/bin/piper
+        run: |
+          image=$(find package -name '*.AppImage' -print -quit)
+          test -n "$image"
+          .github/scripts/e2e/gnome/spoken-endings "$image" "$PWD/gnome-smoke/spoken-endings"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
