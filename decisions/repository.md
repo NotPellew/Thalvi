@@ -44,18 +44,22 @@ Branches, CI, checks and releases.
   history in CI and staged changes in a hook. Why: nothing else watched Rust advisories, the binaries link
   every crate, and on a public repo a pushed secret has leaked. Rejected: bans (nothing to ban), flagging
   unmaintained transitive crates (no upgrade exists), a hook that refuses when gitleaks is missing.
-- **Rust caches are saved only on `main`.** The heavy tier runs on pushes to `main` and saves the Rust caches there; PRs,
-  and mutation runs on the Linux one, only read them. Why: a PR can read only its own and its base branch's caches,
+- **Rust caches are saved only on `main`.** The heavy tier runs on pushes to `main` and saves the Rust caches there,
+  each from the job that builds it in full; PRs, `formal` and mutation runs only read them. Why: a PR can read only its own and its base branch's caches,
   so per-PR copies left every new PR cold and filled the 10 GB limit. Rejected: saving on every PR.
+- **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
+  Why: overlay rendering and audio work in dependencies dominated the test run: at 4 threads the workspace tests ran
+  34 s to 14 s, for a cold build 145 s to 167 s at 4 jobs, paid only on a cache miss. Rejected: a list of chosen
+  crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
 - **PRs run what changed; `main` runs everything.** A PR runs the steps its paths affect, and anything unmapped
   runs all, except Markdown outside `crates/` and `speech/`, which runs no unit; `heavy.yml` runs every gate plus mutants on `main`, nightly and on request. Why: PRs get a fast answer,
   and a slip past detection is caught on `main` with the commits since `verified`. Rejected: mutants on every PR.
-- **Local checks run in three stages.** Editing runs the closest check; before pushing, each component `changed origin/main HEAD` names runs `gates` once, with `TESTS` and `BUNDLE=false`, and only `all` (an unmapped diff) builds a package locally; PR CI and `main` are unchanged (13 Nov 2026).
+- **Local checks run in three stages.** Editing runs the closest check; before pushing, each component `changed origin/main HEAD` names runs `gates` once, with `TESTS`, and only `all` (an unmapped diff) builds a package locally; PR CI and `main` are unchanged (13 Nov 2026).
   Why: in 54 PR server jobs the AppImage took a median 135 s of a 261 s gate (53%), and a branch ran the full gate 2.3 times on average.
   Rejected: nextest, sccache or a shared target (no measurement points at them), a second path mapping, dropping the package from CI.
-- **Windows packaging stays inside the Windows check.** NSIS packaging stays a step of `desktop-windows`, and installed-app smoke stays after that job (15 Nov 2026).
-  Why: on 23 full cached runs the package step was a median 134 s (82–158), which clears #395's 2 minutes of wall time, but a second Windows job adds the setup the first job no longer pays, a median 92 s (73–106), over the 1 runner-minute cap on every run.
-  Rejected: a parallel package job. Moving the step off the checks job does not make that step free; the net added runner time is the duplicated setup.
+- **Packages build beside the checks.** `package-linux` and `package-windows` build the AppImage and the NSIS installer in parallel with lint and tests, and installed-app smoke waits for the installer (29 Nov 2026).
+  Why: the developer asked to halve PR CI, and serial packaging kept about four minutes on both critical paths.
+  Rejected: #395's cap of one added Windows runner-minute, which the duplicated setup (about 90 s) exceeds; one job per OS.
 - **Mutation testing gates six high-risk desktop modules.** Heavy CI checks changes since `verified` in the files
   under `examine_globs` and fails on survivors (20 Nov 2026, #601).
   Why: a curated scope keeps the gate focused on desktop state, capture, delivery and settings.

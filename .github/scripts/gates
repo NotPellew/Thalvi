@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 SHELLCHECK=(pipx run --spec shellcheck-py==0.11.0.1 shellcheck)
-components=(server desktop-windows desktop-ui speech issue-sync release formal)
+components=(server package-linux desktop-windows package-windows desktop-ui speech issue-sync release formal)
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -34,8 +34,8 @@ node_checks() {
   in_dir "$dir" npm run build
 }
 
-# TESTS (cargo package arguments, or `none`) and BUNDLE=false narrow a gate to what a change affects:
-# CI sets both from `changed`, and AGENTS.md says when to set them locally.
+# TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects:
+# CI sets it from `changed`, and AGENTS.md says when to set it locally.
 tests() {
   local packages=${TESTS:-$1}
   if [[ $packages == none ]]; then
@@ -49,7 +49,8 @@ tests() {
 stage_windows_webgpu() {
   local target_dir=${CARGO_TARGET_DIR:-$PWD/target}
   local out=crates/thalvi-app/helpers/webgpu
-  step cargo build --release --locked -p thalvi-app
+  # ort-sys copies its runtime into the target folder; the package build needs it there first, and builds the app.
+  step cargo build --release --locked -p ort-sys
   mkdir -p "$out"
   for dll in webgpu_dawn.dll dxcompiler.dll; do
     local src="$target_dir/release/$dll"
@@ -65,24 +66,19 @@ stage_windows_webgpu() {
 }
 
 bundle() {
-  if [[ ${BUNDLE:-true} == false ]]; then
-    echo "SKIPPED the $1 package: BUNDLE=false; it did not run and is not reported as passed"
-  else
-    local extra=()
-    if [[ $1 == nsis ]]; then
-      stage_windows_webgpu
-      extra=(--config tauri.webgpu.windows.json)
-    fi
-    step .github/scripts/whisper-helper crates/thalvi-app/helpers/whisper
-    in_dir crates/thalvi-app "${@:2}" npm exec --prefix ui -- tauri build --bundles "$1" \
-      --config tauri.whisper.json "${extra[@]}" -- --locked
+  local extra=()
+  if [[ $1 == nsis ]]; then
+    stage_windows_webgpu
+    extra=(--config tauri.webgpu.windows.json)
   fi
+  step .github/scripts/whisper-helper crates/thalvi-app/helpers/whisper
+  in_dir crates/thalvi-app "${@:2}" npm exec --prefix ui -- tauri build --bundles "$1" \
+    --config tauri.whisper.json "${extra[@]}" -- --locked
 }
 
 # Needs the Rust toolchain, Node pinned in .node-version, Python pinned in .python-version and, on Linux,
-# libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev. The package also needs what
-# whisper-helper builds with: git, cmake, a C++ compiler and libvulkan-dev glslc spirv-headers. The tests
-# need `unshare` and unprivileged user namespaces.
+# libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev. The tests need `unshare` and
+# unprivileged user namespaces.
 gate_server() {
   desktop_ui
   step cargo fmt --all -- --check
@@ -96,19 +92,30 @@ gate_server() {
   step cargo lint
   tests --workspace
   RUSTDOCFLAGS="-D warnings" step cargo docs
+}
+
+# Needs the server gate's toolchains and packages, and what whisper-helper builds with: git, cmake, a C++
+# compiler and libvulkan-dev glslc spirv-headers.
+gate_package_linux() {
+  desktop_ui
   # linuxdeploy looks for libwebgpu_dawn.so, which the build links into the target folder, on this path.
   # The Vulkan loader stays the system's, which comes with the driver; Dawn would load a bundled one.
   bundle appimage env LD_LIBRARY_PATH="${CARGO_TARGET_DIR:-$PWD/target}/release" \
     LINUXDEPLOY_EXCLUDED_LIBRARIES='libvulkan.so*'
 }
 
-# Needs the server gate's toolchains on windows-latest, with the Vulkan SDK that vulkan-sdk.ps1 installs
-# in place of the Linux packages, and runs from Git Bash.
+# Needs the server gate's toolchains on windows-2025-vs2026 and runs from Git Bash.
 gate_desktop_windows() {
   desktop_ui
   step cargo fmt --all -- --check
   step cargo lint
   PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app"
+}
+
+# Needs the desktop-windows gate's toolchains, with the Vulkan SDK that vulkan-sdk.ps1 installs, and the
+# whisper-helper build tools: git, cmake and a C++ compiler.
+gate_package_windows() {
+  desktop_ui
   bundle nsis
 }
 
@@ -134,8 +141,9 @@ gate_speech() {
 gate_issue_sync() {
   step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
     .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
-    .github/scripts/break-it .github/scripts/break-it.test.sh
+    .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg
   step .github/scripts/issue-refs.test.sh
+  step .github/scripts/commit-msg.test.sh
   step .github/scripts/break-it.test.sh
   step .github/scripts/changed.test.sh
   step python3 .github/scripts/required-checks.test.py
@@ -166,7 +174,9 @@ gate_formal() {
 run_component() {
   case $1 in
     server) gate_server ;;
+    package-linux) gate_package_linux ;;
     desktop-windows) gate_desktop_windows ;;
+    package-windows) gate_package_windows ;;
     desktop-ui) gate_desktop_ui ;;
     speech) gate_speech ;;
     issue-sync) gate_issue_sync ;;
@@ -179,13 +189,13 @@ run_all() {
   local runnable skipped reason component
   case $(uname -s) in
     Linux)
-      runnable=(server desktop-ui speech issue-sync release formal)
-      skipped=(desktop-windows)
+      runnable=(server package-linux desktop-ui speech issue-sync release formal)
+      skipped=(desktop-windows package-windows)
       reason="needs Windows"
       ;;
     MINGW* | MSYS* | CYGWIN*)
-      runnable=(desktop-windows)
-      skipped=(server desktop-ui speech issue-sync release formal)
+      runnable=(desktop-windows package-windows)
+      skipped=(server package-linux desktop-ui speech issue-sync release formal)
       reason="CI runs it on Linux"
       ;;
     *)

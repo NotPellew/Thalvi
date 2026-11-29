@@ -20,7 +20,8 @@ units=()
 while IFS= read -r file; do
   case $file in
     crates/thalvi-desktop/*) units+=(desktop app) ;;
-    crates/thalvi-app/ui/*) units+=(desktop-ui) ;;
+    # The app's tests read the Settings pages, and its package embeds them.
+    crates/thalvi-app/ui/*) units+=(app desktop-ui) ;;
     crates/thalvi-app/src/*) units+=(app) ;;
     speech/*) units+=(speech) ;;
     .github/scripts/issue-refs*) units+=(issues) ;;

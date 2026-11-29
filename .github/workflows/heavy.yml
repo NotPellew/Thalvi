@@ -104,6 +104,7 @@ jobs:
       - if: steps.diff.outputs.rust == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: linux
           save-if: false
       # The per-package build reruns ort-sys's build script; its download from cdn.pyke.io drops on parallel shards.
