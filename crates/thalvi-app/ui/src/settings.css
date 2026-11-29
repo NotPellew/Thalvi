@@ -106,9 +106,10 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .none { margin: var(--empty-inset) 0; font: var(--fs-12) var(--mono); color: var(--mut); }
 .row[data-label="live recognizer"] { flex-wrap: wrap; }
 .row[data-label="live recognizer"] > .what { flex: 1 1 var(--recognizer-label-basis); }
-.row[data-label="live recognizer"] > .ctl { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-.row[data-label="live recognizer"] .stack { min-width: 0; max-width: 100%; }
-.row[data-label="live recognizer"] select { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.row[data-label="live recognizer"] > .ctl { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; }
+.row[data-label="live recognizer"] .stack { min-width: 0; max-width: 100%; overflow: hidden; }
+.row[data-label="live recognizer"] select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+#settings[data-look] .row[data-label="live recognizer"] select:focus-visible { outline-offset: var(--holo-focus-inset); }
 .row:has(+ .table[data-kind]) > .what { max-width: none; }
 .next-dictation { margin: var(--fold-margin) 0; font-size: var(--fs-13); overflow-wrap: anywhere; }
 .next-dictation:empty { display: none; }
