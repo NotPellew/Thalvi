@@ -1322,8 +1322,12 @@ mod tests {
                 "unknown field `capture_model`",
             ),
             (
-                r#"{"wake": {"conversation": {"model": "hey_jarvis", "threshold": 0}}}"#.to_owned(),
+                r#"{"wake": {"capture": {"model": "hey_jarvis", "threshold": 0}}}"#.to_owned(),
                 "A wake threshold must be above 0",
+            ),
+            (
+                r#"{"wake": {"conversation": {"model": "hey_jarvis"}}}"#.to_owned(),
+                "unknown field `conversation`",
             ),
             (r#"{"cues": {"wake": 1}}"#.to_owned(), "invalid type"),
             (r#"{"cues": {"wake": null}}"#.to_owned(), "invalid type"),
@@ -1533,8 +1537,7 @@ mod tests {
         let full = r#"{
             "stt": {"entries": [{"kind": "on_device", "id": "d", "name": "Device",
                                  "active": true, "model": "/models/speech"}]},
-            "wake": {"capture": {"model": "/models/me.onnx", "threshold": 0.7},
-                     "conversation": {"model": "hey_jarvis"}},
+            "wake": {"capture": {"model": "/models/me.onnx", "threshold": 0.7}},
             "cues": {"wake": false, "error": false},
             "ending_pause": {"paste": 1, "submit": 3, "task": 2.5},
             "capture_limits": {"idle": 90, "max": 120},

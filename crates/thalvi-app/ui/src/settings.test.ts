@@ -927,19 +927,10 @@ describe("the wake word picker", () => {
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
   });
 
-  it("preserves the saved conversation wake choice when other settings are saved", async () => {
-    const conversation = { model: "hey_jarvis", threshold: 0.65 };
-    const stub = await openCapture({ ...SETTINGS, wake: { ...SETTINGS.wake, conversation } });
-    type(control("Quiet before paste", "input"), "1.5");
-    await settle();
-    await settle();
-    expect(sent(stub).wake.conversation).toEqual(conversation);
-  });
-
   it("shows a saved custom file by name when Settings opens", async () => {
     await openCapture({
       ...SETTINGS,
-      wake: { capture: { model: "/models/mine.onnx", threshold: 0.5 }, conversation: { model: "hey_mycroft", threshold: 0.5 }, enabled: true },
+      wake: { capture: { model: "/models/mine.onnx", threshold: 0.5 }, enabled: true },
     });
     expect(control("Wake model (dictation)", "select").value).toBe("__custom");
     expect(rowOf("Wake model (dictation)").textContent).toContain("mine.onnx");

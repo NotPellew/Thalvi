@@ -2,12 +2,11 @@
 
 Starting and ending a capture: wake words, hold keys, cues and silence.
 
-- **Two wake entries, endings select the capture route.** Trained capture and conversation heads; the
-  desktop runs only capture, and the saved conversation head stays unused now that conversations left
-  Thalvi. A capture whose whole text is an `open_url`/`focus_app` phrase or `open <host>` runs as a task
-  with no ending. Why: a ready command needs no ending; a head with no handler dropped wakes.
-  Rejected: one phrase; hiding it in Settings.
-- **Wake context.** Both trained heads use 16 embedding frames. Why: this
+- **One wake head, endings select the capture route.** One capture head; a capture whose whole text is
+  an `open_url`/`focus_app` phrase or `open <host>` runs as a task with no ending. 0.1.4 drops the
+  `wake.conversation` key 0.1.3 saved and rewrites the file at start. Why: conversations left Thalvi, and
+  a ready command needs no ending. Rejected: keeping a saved conversation head nothing reads.
+- **Wake context.** Every wake head takes 16 embedding frames. Why: this
   supports first-frame inference with upstream startup and reset history.
   Rejected: accepting longer contexts that need additional warm-up history.
 - **Quiet wake floor.** A wake whose last 1.28 s (the head's 16 frames) peaked below 1,500 as a
