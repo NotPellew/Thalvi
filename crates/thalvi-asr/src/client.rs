@@ -257,7 +257,7 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, parse_event};
+    use super::{Error, Event, parse_event};
 
     #[test]
     fn parses_events_and_ignores_progress_frames() {
@@ -294,5 +294,9 @@ mod tests {
             let parsed = parse_event(frame).map(|result| result.unwrap());
             assert_eq!(parsed, expected);
         }
+        assert!(
+            matches!(parse_event("{oops"), Some(Err(Error::Protocol(_)))),
+            "a frame that is not JSON is a protocol error, not an ignored frame"
+        );
     }
 }

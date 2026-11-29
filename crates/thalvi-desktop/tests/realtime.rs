@@ -8,7 +8,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use thalvi_desktop::entries::Realtime;
 use thalvi_desktop::frame::FRAME_SAMPLES;
-use thalvi_desktop::phrases::WordList;
+use thalvi_desktop::metrics::{RecordKinds, Recorder};
+use thalvi_desktop::phrases::{WordList, realtime_boosts};
 use thalvi_desktop::realtime::RealtimeRecognizer;
 use thalvi_desktop::recognizer::{
     ConnectFailure, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
@@ -181,12 +182,36 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
     })
     .await;
 
+    let not_json = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        socket.send(Message::text("welcome")).await.unwrap();
+    })
+    .await;
+    let binary = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        socket.send(Message::binary(vec![1, 2])).await.unwrap();
+    })
+    .await;
+    let vanishes = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+    })
+    .await;
+
     // Freed only once every fake above holds its port, so the system cannot hand it to one of them.
     let unused = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let closed_port = format!("ws://{}", unused.local_addr().expect("address"));
     drop(unused);
     let mut errors = Vec::new();
-    for address in [&closed_port, &hangs_up, &forbids, &rejects, &babbles] {
+    for address in [
+        &closed_port,
+        &hangs_up,
+        &forbids,
+        &rejects,
+        &babbles,
+        &not_json,
+        &binary,
+        &vanishes,
+    ] {
         let error = tokio::time::timeout(WAIT, recognizer(address, &[]).connect())
             .await
             .expect("finishes")
@@ -214,14 +239,198 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
     assert!(
         matches!(&errors[3].1, RecognizerError::Reported { message, .. } if message == "Bad key.")
     );
-    assert!(matches!(
-        &errors[4].1,
-        RecognizerError::NotUnderstood { .. }
-    ));
+    for (_, error) in &errors[4..7] {
+        assert!(
+            matches!(error, RecognizerError::NotUnderstood { .. }),
+            "{error:?}"
+        );
+    }
+    assert!(
+        matches!(&errors[7].1, RecognizerError::Dropped { .. }),
+        "a connection cut without a close frame is a drop: {:?}",
+        errors[7].1
+    );
     for (address, error) in &errors {
         let words = error.to_string();
         assert!(words.contains("\"Cybrex2\""), "{words}");
         assert!(words.contains(address), "{words}");
         assert!(!words.contains(KEY) && !format!("{error:?}").contains(KEY));
     }
+}
+
+#[tokio::test]
+async fn a_session_that_breaks_mid_stream_says_why_and_never_hangs() {
+    // What the fake sends after the handshake, and whether it then drops the connection.
+    let rows = [
+        (
+            "a binary frame is skipped",
+            vec![
+                Message::binary(vec![1]),
+                text(&json!({"type": "transcript", "transcript": "ok"})),
+            ],
+            false,
+        ),
+        (
+            "a policy close is the entry's own refusal",
+            vec![Message::Close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "Key revoked.".into(),
+            }))],
+            false,
+        ),
+        (
+            "another close is a drop",
+            vec![Message::Close(Some(CloseFrame {
+                code: CloseCode::Away,
+                reason: "".into(),
+            }))],
+            false,
+        ),
+        ("a connection cut without a close frame", vec![], true),
+        (
+            "an event that is not JSON",
+            vec![Message::text("{oops")],
+            false,
+        ),
+    ];
+    for (how, frames, hangs_up) in rows {
+        let address = serve(move |mut socket| async move {
+            socket.next().await.unwrap().unwrap();
+            socket.send(text(&json!({"sessionId": "s"}))).await.unwrap();
+            for frame in frames {
+                socket.send(frame).await.unwrap();
+            }
+            if !hangs_up {
+                while socket.next().await.is_some() {}
+            }
+        })
+        .await;
+        let mut session = tokio::time::timeout(WAIT, recognizer(&address, &[]).connect())
+            .await
+            .expect("connects")
+            .expect("ready");
+        let heard = tokio::time::timeout(WAIT, session.next_event())
+            .await
+            .unwrap_or_else(|_| panic!("{how}: hangs"));
+        match how {
+            "a binary frame is skipped" => {
+                assert_eq!(heard, Ok(RecognizerEvent::Partial("ok".into())), "{how}");
+            }
+            "a policy close is the entry's own refusal" => assert!(
+                matches!(&heard, Err(RecognizerError::Reported { message, .. }) if message.contains("Key revoked.")),
+                "{how}: {heard:?}"
+            ),
+            "an event that is not JSON" => assert!(
+                matches!(heard, Err(RecognizerError::NotUnderstood { .. })),
+                "{how}: {heard:?}"
+            ),
+            _ => assert!(
+                matches!(heard, Err(RecognizerError::Dropped { .. })),
+                "{how}: {heard:?}"
+            ),
+        }
+        session.close().await;
+    }
+}
+
+#[tokio::test]
+async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_the_check() {
+    let announces = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        socket
+            .send(text(&json!({"sessionId": "s", "phraseBoosting": true})))
+            .await
+            .unwrap();
+        while socket.next().await.is_some() {}
+    })
+    .await;
+    let plain = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        socket.send(text(&json!({"sessionId": "s"}))).await.unwrap();
+        while socket.next().await.is_some() {}
+    })
+    .await;
+    let refuses = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        socket
+            .send(text(&json!({"type": "error", "message": "Bad key."})))
+            .await
+            .unwrap();
+    })
+    .await;
+    let babbles = serve(|mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        socket.send(text(&json!({"hello": true}))).await.unwrap();
+    })
+    .await;
+    let unused = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let closed_port = format!("ws://{}", unused.local_addr().expect("address"));
+    drop(unused);
+
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("realtime-word-list");
+    let _ = std::fs::remove_dir_all(&dir);
+    let recorder = Recorder::in_dir(
+        RecordKinds {
+            metrics: true,
+            text: false,
+            audio: false,
+        },
+        &dir,
+    )
+    .expect("recorder");
+    let rows = [
+        (&announces, Ok(true)),
+        (&plain, Ok(false)),
+        (
+            &refuses,
+            Err(format!(
+                "The recognizer at {refuses} refused the session when Thalvi asked about a word list: Bad key."
+            )),
+        ),
+        (
+            &babbles,
+            Err(format!(
+                "The recognizer at {babbles} answered something Thalvi did not understand when asked about a word list."
+            )),
+        ),
+        (
+            &closed_port,
+            Err(format!(
+                "Thalvi could not reach the recognizer at {closed_port} to ask about a word list."
+            )),
+        ),
+    ];
+    for (address, expected) in rows {
+        let realtime = Realtime::new(address, "nemotron", KEY.to_owned()).expect("entry");
+        assert_eq!(
+            realtime_boosts(&realtime, &recorder.metrics()).await,
+            expected,
+            "{address}"
+        );
+    }
+    recorder.finish().await;
+    let written = std::fs::read_to_string(dir.join("metrics.jsonl")).expect("metrics");
+    let checks: Vec<Value> = written
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a metric line"))
+        .collect();
+    assert_eq!(
+        checks
+            .iter()
+            .map(|line| (
+                line["event"].as_str().unwrap(),
+                line["outcome"].as_str().unwrap(),
+                line["call"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("desktop_word_list", "ok", "check"),
+            ("desktop_word_list", "ok", "check"),
+            ("desktop_word_list", "error", "check"),
+            ("desktop_word_list", "error", "check"),
+            ("desktop_word_list", "error", "check"),
+        ]
+    );
+    assert!(checks.iter().all(|line| line["duration_ms"].is_number()));
+    assert!(!written.contains(KEY));
 }
