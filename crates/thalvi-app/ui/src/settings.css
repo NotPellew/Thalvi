@@ -72,7 +72,7 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .trow.check input { flex: 1; }
 .card { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-card); padding: var(--card-pad-y) var(--card-pad-x); margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap-y) var(--card-gap-x); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .card legend { font: var(--weight-label) var(--fs-12) var(--mono); color: var(--neon); padding: 0 var(--legend-inset); min-width: 0; overflow-wrap: anywhere; }
-.card summary { min-width: 0; overflow-wrap: anywhere; }
+.card summary { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card button { justify-self: end; align-self: end; grid-column: 2; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .trow[hidden] { display: none; }
 /* The offer's recovery controls: each button keeps its own width, grows for its label, and a reason takes a full line. */
