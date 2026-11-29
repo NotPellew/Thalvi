@@ -31,7 +31,6 @@ interface Pass {
 }
 
 async function check(page: Page, state: string, pass: Pass): Promise<void> {
-  const { width, height } = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   const { boxes, overflow } = await page.locator(controls).evaluateAll(measureSettingsBoxes, true);
   const failures = boxes.flatMap(({ label, x, y, w, h, problems }) =>
     problems.map((problem) => `${label} ${JSON.stringify({ x, y, w, h })}: ${problem}`));
