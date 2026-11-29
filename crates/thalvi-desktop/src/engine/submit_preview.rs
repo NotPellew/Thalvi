@@ -38,6 +38,15 @@ impl SubmitPreview {
         });
     }
 
+    /// Why the desktop reported that it cannot show the text, if it did.
+    #[must_use]
+    pub fn failure(&self) -> Option<PreviewError> {
+        match *self.0.borrow() {
+            Presentation::Failed(error) => Some(error),
+            Presentation::Waiting | Presentation::Shown => None,
+        }
+    }
+
     /// The full text cannot fit, or its surface could not be presented.
     pub fn failed(&self, error: PreviewError) {
         self.0.send_if_modified(|state| {
