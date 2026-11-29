@@ -482,24 +482,29 @@ impl CaptureSession {
         now: Instant,
         speech: bool,
     ) -> Result<FinalStep, CaptureFullError> {
-        let text = transcript.trim();
+        let (closing, text) = closing_punctuation(transcript.trim());
+        let closing = if self.pieces.is_empty() { "" } else { closing };
         if text.is_empty() || artifacts_to_end(&text.chars().collect::<Vec<_>>(), 1, 2) {
+            self.close_last_piece(closing);
             return Ok(FinalStep::Continue {
                 cancelled_pending: false,
             });
         }
-        let combined = self
-            .pieces
-            .iter()
-            .map(String::as_str)
-            .chain([text])
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut combined = self.pieces.join(" ");
+        combined.push_str(closing);
+        if !combined.is_empty() {
+            combined.push(' ');
+        }
+        combined.push_str(text);
         let cancelled_pending = self.pending.is_some();
         let ending = self
             .spoken
             .as_ref()
             .and_then(|spoken| spoken.endings.find(&combined));
+        if ending.is_none() && combined.chars().count() > MAX_CAPTURE_CHARS {
+            return Err(CaptureFullError);
+        }
+        self.close_last_piece(closing);
         match ending {
             Some((Ending::Cancel, before)) => {
                 self.pieces.clear();
@@ -531,9 +536,6 @@ impl CaptureSession {
                 self.arm(CaptureRoute::Task, before, text, now, speech, false)
             }
             None => {
-                if combined.chars().count() > MAX_CAPTURE_CHARS {
-                    return Err(CaptureFullError);
-                }
                 if self.is_whole_task(&combined) {
                     return self.arm(CaptureRoute::Task, &combined, text, now, speech, true);
                 }
@@ -541,6 +543,12 @@ impl CaptureSession {
                 self.pending = None;
                 Ok(FinalStep::Continue { cancelled_pending })
             }
+        }
+    }
+
+    fn close_last_piece(&mut self, closing: &str) {
+        if let Some(last) = self.pieces.last_mut() {
+            last.push_str(closing);
         }
     }
 
@@ -683,6 +691,20 @@ fn phrase_end(chars: &[char], start: usize, phrase: &str) -> Option<usize> {
 
 fn same_letter(heard: char, expected: char) -> bool {
     heard == expected || heard.to_lowercase().eq(expected.to_lowercase())
+}
+
+/// Splits `text` into the punctuation that opens it, as a word of its own before more words, and
+/// the rest. A model that keeps its context across a pause ends the previous sentence at the start
+/// of the next final.
+fn closing_punctuation(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !matches!(c, '.' | '!' | '?' | ',' | ';' | ':'))
+        .unwrap_or(text.len());
+    let (closing, rest) = text.split_at(end);
+    if closing.is_empty() || !rest.starts_with(char::is_whitespace) || rest.trim().is_empty() {
+        return ("", text);
+    }
+    (closing, rest.trim_start())
 }
 
 fn is_separator(c: char) -> bool {
@@ -1088,6 +1110,14 @@ mod tests {
                 Some(armed(CaptureRoute::Submit, "Keep this")),
             ),
             (["Keep this never.", "mind"], None),
+            (
+                ["Keep this", ". Paste that"],
+                Some(armed(CaptureRoute::Paste, "Keep this.")),
+            ),
+            (
+                ["Keep this", "? submit"],
+                Some(armed(CaptureRoute::Submit, "Keep this?")),
+            ),
         ] {
             let mut session = session();
             let step = feed(&mut session, &finals);
@@ -1095,6 +1125,19 @@ mod tests {
                 Some(expected) => assert_eq!(armed_parts(&step), expected, "{finals:?}"),
                 None => assert!(matches!(step, FinalStep::Cancelled { .. }), "{finals:?}"),
             }
+        }
+        for (finals, text) in [
+            (
+                vec!["First part", ". Second part"],
+                "First part. Second part",
+            ),
+            (vec!["First part", "?! next"], "First part?! next"),
+            (vec![". Alone"], "Alone"),
+            (vec!["Use", ".NET"], "Use .NET"),
+        ] {
+            let mut session = session();
+            feed(&mut session, &finals);
+            assert_eq!(session.text(), text, "{finals:?}");
         }
     }
 

@@ -695,10 +695,8 @@ impl Carried {
         }
     }
 
-    /// The text starts afresh but the encoder keeps what it heard: without that context the first
-    /// words after a pause are lost.
+    /// The predictor must keep its text context while the encoder keeps its acoustic context.
     fn next_segment(&mut self) {
-        self.predictor = None;
         self.phrases = TreeState::default();
     }
 }
@@ -1888,7 +1886,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_stretch_of_speech_starts_the_text_afresh_but_keeps_the_encoder_context() {
+    fn a_new_stretch_of_speech_keeps_the_encoder_and_predictor_context() {
         let mut carried = Carried {
             encoder: EncoderCache {
                 channel: vec![1.0, 2.0],
@@ -1902,7 +1900,9 @@ mod tests {
             phrases: TreeState::default(),
         };
         carried.next_segment();
-        assert!(carried.predictor.is_none());
+        let predictor = carried.predictor.expect("the predictor keeps its context");
+        assert_eq!(predictor.output, [0.5]);
+        assert_eq!(predictor.states, [vec![0.1], vec![0.2]]);
         assert_eq!(carried.encoder.channel, [1.0, 2.0]);
         assert_eq!(carried.encoder.time, [3.0]);
         assert_eq!(carried.encoder.length, 7);
