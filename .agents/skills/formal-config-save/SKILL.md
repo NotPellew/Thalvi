@@ -101,6 +101,13 @@ and its bounds are unchanged.
 
 The plain look (#815) changes only a test in `settings.rs`: the effective config now reports the default look `plain`. No covered function changed, so the model is unchanged and only the hash moved.
 
+Cleaning a 0.1.3 file at start replaces the conversation-head rewrite in `Store::start`: a file that
+holds `wake.conversation`, Discord commands or `themes` is first copied unchanged to
+`desktop.json.0.1.3` (unless that copy exists; its own temporary name), then rewritten without
+them through `write_atomically`. Both writes run in `AppState::start` before `setup` serves
+requests or opens Settings, so no other writer exists yet. `setup` then shows a message box that
+writes nothing. The model and its three invariants are unchanged.
+
 Dropping the old config formats (#804) leaves `Store::start` writing only on a first start: the
 rewrites of a file with old keys or a removed speech entry are gone. That write still happens in
 `AppState::start` before `setup` registers the state, serves requests or opens Settings, so no
@@ -243,7 +250,7 @@ three invariants are unchanged.
 | Same file: `write_atomically` | `Rename` (moves whatever `desktop.json.tmp` names now; fails if it names nothing). On any error it removes the shared name and returns Err. |
 | `crates/thalvi-app/src/app.rs`: `AppState::apply` | `Apply`: `SyncedConfig::set` updates `current` under its mutex while the separate save lock remains held. `Send`: `Control::Apply` to the runner, which takes them in order. |
 | `crates/thalvi-app/src/app.rs`: `SyncedConfig::wake_head_downloaded` (from `AppState::wake_head_downloaded`, which `commands::download_wake` calls after a wake download, #616) | Not a writer: under the save lock it reads `current` and, when it selects the downloaded head, sends it as `Control::Apply`. That is the `Send` of a save that changed nothing; it writes neither the file nor `current`, and what it sends is what both already hold, so it cannot reorder behind a save. |
-| `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | Not modeled: a first start writes the defaults through `Store::write`, and a file holding `wake.conversation` is rewritten without it through `write_atomically`, both before `setup` registers the state, serves requests or opens Settings, so no other writer exists yet. |
+| `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | Not modeled: a first start writes the defaults through `Store::write`, and a file 0.1.3 wrote is copied to `desktop.json.0.1.3` and rewritten without what this version refuses, through `write_atomically`, all before `setup` registers the state, serves requests or opens Settings, so no other writer exists yet. |
 | `crates/thalvi-app/src/update.rs`: `Marker::write` and update-channel reads | Not a config writer: the updater's atomic write targets the separate `update.json` marker. The channel is read from `AppState::config`; changing it is covered by the Settings form writer above. |
 | `crates/thalvi-desktop/src/host/channel.rs`: `accept`, `Serving::drop`; `windows/pipe.rs`: `accept`, `answer` | `A` and `L` run on independent request threads. On Linux, shutting down the listening socket stops acceptance and lets existing request threads finish independently. |
 
