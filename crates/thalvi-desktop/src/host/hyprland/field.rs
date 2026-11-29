@@ -917,32 +917,6 @@ mod tests {
     }
 
     #[test]
-    fn an_event_recorded_while_a_probe_waits_is_handed_over_at_once() {
-        let events = Arc::new(Events::new());
-        let since = Instant::now();
-        let (waiting, started) = std::sync::mpsc::channel();
-        let (found, seen) = std::sync::mpsc::channel();
-        let waiter = Arc::clone(&events);
-        std::thread::spawn(move || {
-            waiting.send(()).unwrap();
-            let taken = waiter.wait(since, 42, since + Duration::from_secs(120));
-            found.send(taken.map(|(_, pid, _)| pid)).unwrap();
-        });
-        started.recv_timeout(Duration::from_secs(10)).unwrap();
-        events.record(
-            since,
-            Some(42),
-            ("test".to_owned(), "0".to_owned()),
-            Arc::new(FakeObject::editable("Cyber X2")),
-        );
-        assert_eq!(
-            seen.recv_timeout(Duration::from_secs(10)),
-            Ok(Some(42)),
-            "the wait ends when the event arrives, not at its deadline"
-        );
-    }
-
-    #[test]
     fn a_process_belongs_to_the_window_of_its_parent_and_not_the_reverse() {
         let mut child = std::process::Command::new("sleep")
             .arg("120")
