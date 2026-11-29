@@ -56,6 +56,17 @@ where
     address
 }
 
+/// An address that refuses connections while the socket lives: bound but not listening, so no
+/// other listener can take its port.
+fn refusing() -> (tokio::net::TcpSocket, String) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("address"))
+        .expect("bind");
+    let address = format!("ws://{}", socket.local_addr().expect("address"));
+    (socket, address)
+}
+
 #[tokio::test]
 async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_events() {
     let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
@@ -197,10 +208,7 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
     })
     .await;
 
-    // Freed only once every fake above holds its port, so the system cannot hand it to one of them.
-    let unused = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let closed_port = format!("ws://{}", unused.local_addr().expect("address"));
-    drop(unused);
+    let (_unused, closed_port) = refusing();
     let mut errors = Vec::new();
     for address in [
         &closed_port,
@@ -363,9 +371,7 @@ async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_
         socket.send(text(&json!({"hello": true}))).await.unwrap();
     })
     .await;
-    let unused = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let closed_port = format!("ws://{}", unused.local_addr().expect("address"));
-    drop(unused);
+    let (_unused, closed_port) = refusing();
 
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("realtime-word-list");
     let _ = std::fs::remove_dir_all(&dir);

@@ -463,10 +463,12 @@ fn failure_rows() -> Vec<FailureRow> {
 #[tokio::test]
 async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its_outcome() {
     let (closed, _) = serve(Reply::Silence).await;
-    let refused = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        format!("http://{}/v1", listener.local_addr().expect("address"))
-    };
+    // Bound but not listening: connections are refused, and no other listener can take the port.
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind("127.0.0.1:0".parse().expect("address"))
+        .expect("bind");
+    let refused = format!("http://{}/v1", reserved.local_addr().expect("address"));
     for (how, reply, failure, message) in failure_rows() {
         let address = match how {
             "nobody listening" => refused.clone(),
@@ -478,6 +480,9 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
         };
         let entry = live(&address, LiveRequest::Transcriptions, "", "");
         let (heard, lines) = dictate(entry, &[], &scratch("failed")).await;
+        if how == "no answer" {
+            tokio::time::resume();
+        }
         let Err(RecognizerError::Transcription {
             failure: got,
             message: said,
