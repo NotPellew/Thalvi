@@ -22,6 +22,8 @@ VERSION_A = "91.0.0"
 VERSION_B = "91.0.1"
 LOOK = "holo"
 ACCENT = "#6bf8ff"
+# Plain, the default look, draws its accent in the system light or dark scheme.
+PLAIN_ACCENT = ["#2b5d8a", "#7aa2c8"]
 
 
 def require(condition, message):
@@ -310,9 +312,9 @@ class Desktop:
                 subprocess.run(["/tmp/thalvi-gnome-rig.py", "shot", path], stdout=subprocess.DEVNULL, check=True)
             with Image.open(path) as shot:
                 counts = dict((color, count) for count, color in shot.convert("RGB").getcolors(shot.width * shot.height))
-            return all(counts.get(color, 0) >= 12 for color in expected)
+            return any(counts.get(color, 0) >= 12 for color in expected)
 
-        wait_for(f"{name} Settings pixels {', '.join(colors)}", rendered, 30)
+        wait_for(f"{name} Settings pixels in one of {', '.join(colors)}", rendered, 30)
 
     def stored(self):
         return json.loads(self.config.read_text(encoding="utf-8"))
@@ -328,7 +330,7 @@ def drive(package, out, origin):
     receipt = {}
     try:
         desktop.start("empty")
-        desktop.screenshot("before-default", [ACCENT])
+        desktop.screenshot("before-default", PLAIN_ACCENT)
         desktop.save({"look": LOOK})
         desktop.setting_intact()
         desktop.screenshot("before-look", [ACCENT])
@@ -356,9 +358,9 @@ def drive(package, out, origin):
         wait_for("B to answer settings get", lambda: desktop.cli("settings", "get"))
         desktop.setting_intact()
         desktop.screenshot("after-update", [ACCENT])
-        desktop.save({"look": "gunmetal"})
-        require(desktop.stored().get("look") == "gunmetal", "The default look did not save")
-        desktop.screenshot("after-default", [ACCENT])
+        desktop.save({"look": "plain"})
+        require(desktop.stored().get("look") == "plain", "The default look did not save")
+        desktop.screenshot("after-default", PLAIN_ACCENT)
         desktop.save({"look": LOOK})
         desktop.save({"overlay": {"draft": False}})
         require(desktop.stored()["overlay"]["draft"] is False, "The unrelated settings save did not land")
