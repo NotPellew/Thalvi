@@ -325,6 +325,7 @@ impl Canvas {
         let (cw, ch) = (self.pixmap.width() as i32, self.pixmap.height() as i32);
         let bounds = self.text_bounds;
         let scale = self.scale;
+        let clip = self.clip.as_ref().map(Mask::data);
         let data = self.pixmap.data_mut();
         for (row, line) in coverage.chunks_exact(width).enumerate() {
             let py = y + row as i32;
@@ -336,13 +337,14 @@ impl Canvas {
                 if cover == 0 || px < 0 || px >= cw {
                     continue;
                 }
+                let at = (py * cw + px) as usize;
+                let kept = clip.map_or(255, |mask| mask[at]);
                 let fade = bounds.map_or(1.0, |b| fade_at(px as f32 / scale, b));
-                let a = color.a * f32::from(cover) / 255.0 * fade;
+                let a = color.a * f32::from(cover) / 255.0 * f32::from(kept) / 255.0 * fade;
                 if a <= 0.0 {
                     continue;
                 }
-                let at = (py * cw + px) as usize * 4;
-                let pixel = &mut data[at..at + 4];
+                let pixel = &mut data[at * 4..at * 4 + 4];
                 for (channel, value) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
                     *channel =
                         (f32::from(value) * a + f32::from(*channel) * (1.0 - a)).round() as u8;
