@@ -152,6 +152,18 @@ describe("the settings stylesheets", () => {
     expect(css).toContain(`--neon: ${accent};`);
   });
 
+  const previews = /^\s*(--(?:lk-(?:chamfer|gm-[\w-]+|holo-[\w-]+|mini-bg|mini-border|module-[\w-]+|plain-[\w-]+)|radius-pill)):\s*([^;]+);$/gm;
+  const previewValues = (css: string) =>
+    Object.fromEntries(Array.from(css.matchAll(previews), ([, name = "", value = ""]) => [name, value.trim()]));
+
+  it.each([
+    ["holo", holoCss],
+    ["neon", neonCss],
+    ["plain", plainCss],
+  ] as const)("the %s window previews every look as the gunmetal window does", (_look, css) => {
+    expect(previewValues(css)).toEqual(previewValues(gunmetalCss));
+  });
+
   const plainValues = new Map(
     Array.from(plainCss.matchAll(/^\s*(--[\w-]+):\s*([^;]+);$/gm), ([, name = "", value = ""]) => [name, value.trim()] as const),
   );
