@@ -921,6 +921,92 @@ mod tests {
         }
     }
 
+    /// Stands in for the Vulkan `llama-server`: leaves a mark when run, then prints `listing`.
+    #[cfg(unix)]
+    fn vulkan_server(dir: &Path, listing: &str, exit: u8) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let folder = dir.join(Build::Vulkan.files().folder);
+        std::fs::create_dir_all(&folder).expect("folder");
+        let server = folder.join("llama-server");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&server)
+            .expect("server");
+        writeln!(
+            file,
+            "#!/bin/sh\ntouch \"$0.ran\"\ncat <<'EOF'\n{listing}\nEOF\nexit {exit}"
+        )
+        .expect("script");
+        server
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_runtime_follows_the_vulkan_device_check_unless_the_cpu_was_asked_for() {
+        const GPU: &str = "Available devices:\n  Vulkan0: AMD Radeon 8060S (65536 MiB)";
+        const NO_GPU: &str = "Available devices:\n  CPU: llvmpipe (0 MiB)";
+        // (name, what the server prints and exits with, or none installed, requested, build, ran)
+        let cases = [
+            ("a Vulkan device", Some((GPU, 0)), None, Build::Vulkan, true),
+            (
+                "a Vulkan device as asked",
+                Some((GPU, 0)),
+                Some(Build::Vulkan),
+                Build::Vulkan,
+                true,
+            ),
+            (
+                "a Vulkan device but the CPU asked for",
+                Some((GPU, 0)),
+                Some(Build::Cpu),
+                Build::Cpu,
+                false,
+            ),
+            (
+                "no Vulkan device",
+                Some((NO_GPU, 0)),
+                None,
+                Build::Cpu,
+                true,
+            ),
+            (
+                "a device check that fails",
+                Some((GPU, 1)),
+                None,
+                Build::Cpu,
+                true,
+            ),
+            (
+                "no Vulkan runtime installed",
+                None,
+                Some(Build::Vulkan),
+                Build::Cpu,
+                false,
+            ),
+        ];
+        for (name, server, requested, expected, ran) in cases {
+            let (dir, store) = installed("device");
+            let marker = server.map(|(listing, exit)| {
+                let mut path = vulkan_server(&dir, listing, exit).into_os_string();
+                path.push(".ran");
+                PathBuf::from(path)
+            });
+            assert_eq!(Build::installed(&store, requested), expected, "{name}");
+            assert_eq!(
+                marker.is_some_and(|marker| marker.exists()),
+                ran,
+                "{name}: whether the device check ran"
+            );
+            let mut chat = Chat::on_computer(store, requested);
+            let _ = chat.ready(|_| {}).await;
+            assert_eq!(chat.build(), expected, "{name}: the first use picks it");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn each_build_has_its_own_pinned_files() {
         let (cpu, vulkan) = (Build::Cpu.files(), Build::Vulkan.files());
