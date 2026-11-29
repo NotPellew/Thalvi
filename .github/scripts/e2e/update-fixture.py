@@ -22,8 +22,10 @@ VERSION_A = "91.0.0"
 VERSION_B = "91.0.1"
 LOOK = "holo"
 ACCENT = "#6bf8ff"
-# Plain, the default look, draws its accent in the system light or dark scheme.
-PLAIN_ACCENT = ["#2b5d8a", "#7aa2c8"]
+# Plain, the default look, draws no accent on the App page; its background follows the system light or dark scheme,
+# and other looks show a few of these pixels too, so it must fill much of the window.
+PLAIN_BACKGROUND = ["#f5f5f5", "#1f1f1f"]
+PLAIN_PIXELS = 100_000
 
 
 def require(condition, message):
@@ -298,7 +300,7 @@ class Desktop:
                 return event
         return None
 
-    def screenshot(self, name, colors):
+    def screenshot(self, name, colors, least=12):
         from PIL import Image, ImageGrab
 
         require(self.cli("show", "app"), "Could not open the App page in Settings")
@@ -312,7 +314,7 @@ class Desktop:
                 subprocess.run(["/tmp/thalvi-gnome-rig.py", "shot", path], stdout=subprocess.DEVNULL, check=True)
             with Image.open(path) as shot:
                 counts = dict((color, count) for count, color in shot.convert("RGB").getcolors(shot.width * shot.height))
-            return any(counts.get(color, 0) >= 12 for color in expected)
+            return any(counts.get(color, 0) >= least for color in expected)
 
         wait_for(f"{name} Settings pixels in one of {', '.join(colors)}", rendered, 30)
 
@@ -330,7 +332,7 @@ def drive(package, out, origin):
     receipt = {}
     try:
         desktop.start("empty")
-        desktop.screenshot("before-default", PLAIN_ACCENT)
+        desktop.screenshot("before-default", PLAIN_BACKGROUND, PLAIN_PIXELS)
         desktop.save({"look": LOOK})
         desktop.setting_intact()
         desktop.screenshot("before-look", [ACCENT])
@@ -360,7 +362,7 @@ def drive(package, out, origin):
         desktop.screenshot("after-update", [ACCENT])
         desktop.save({"look": "plain"})
         require(desktop.stored().get("look") == "plain", "The default look did not save")
-        desktop.screenshot("after-default", PLAIN_ACCENT)
+        desktop.screenshot("after-default", PLAIN_BACKGROUND, PLAIN_PIXELS)
         desktop.save({"look": LOOK})
         desktop.save({"overlay": {"draft": False}})
         require(desktop.stored()["overlay"]["draft"] is False, "The unrelated settings save did not land")
