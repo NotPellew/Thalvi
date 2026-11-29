@@ -118,7 +118,7 @@ function lengthenSettings(base: Settings): Settings {
       case "open_ai":
         return { ...entry, name: lengthen(entry.name), address: lengthenUrl(entry.address), model: lengthen(entry.model), language: lengthen(entry.language) };
       case "on_device":
-        return { ...entry, name: lengthen(entry.name), model: lengthen(entry.model ?? "") };
+        return { ...entry, name: lengthen(entry.name) };
     }
   });
   settings.apps = Object.fromEntries(Object.entries(settings.apps).map(([name, app]) => [lengthen(name), {
