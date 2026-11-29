@@ -171,7 +171,7 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
 #[test]
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         (
             "a corrected name",
             "send the Cyber X2 build log",
@@ -192,6 +192,13 @@ fn only_name_like_single_edits_become_suggestions() {
                 word: "GPU".to_owned(),
                 heard: "gpu".to_owned(),
             }],
+        ),
+        (
+            "a single capital letter",
+            "so i think",
+            "so I think",
+            &[],
+            &[],
         ),
         (
             "a name next to words the user deleted at the start",

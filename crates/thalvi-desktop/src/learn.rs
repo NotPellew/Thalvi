@@ -313,7 +313,8 @@ fn name_like(word: &str, previous: Option<&&str>) -> bool {
     if letters >= 2 && core.chars().all(char::is_uppercase) {
         return true;
     }
-    if core.chars().next().is_some_and(char::is_uppercase)
+    if letters >= 2
+        && core.chars().next().is_some_and(char::is_uppercase)
         && core.chars().skip(1).all(|c| !c.is_uppercase())
     {
         return !previous.is_none_or(|word| {
