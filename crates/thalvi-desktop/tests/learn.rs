@@ -87,7 +87,7 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
     };
     let wide = |text: &str| format!("{}{text}{}", han(0), han(100));
     let (wide_first, wide_edited) = (wide("cyber x2"), wide("Cybrex2"));
-    let cases: [(&str, &str, &[&str], Option<&str>); 11] = [
+    let cases: [(&str, &str, &[&str], Option<&str>); 15] = [
         (
             "an edit inside the paste",
             "before cyber x2 after",
@@ -156,6 +156,30 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
             "before cyber x2 after",
             &["Cybrex2 after"],
             None,
+        ),
+        (
+            "text appended after a paste at the field's end keeps nothing",
+            "before cyber x2",
+            &["before cyber x2 Some other text."],
+            None,
+        ),
+        (
+            "text added before a paste at the field's start keeps nothing",
+            "cyber x2 after",
+            &["Some other text. cyber x2 after"],
+            None,
+        ),
+        (
+            "a whole-field paste followed by appended text keeps nothing",
+            "cyber x2",
+            &["cyber x2 Some other text."],
+            None,
+        ),
+        (
+            "an edit inside a paste at the field's end keeps the edit",
+            "before cyber x2",
+            &["before Cybrex2 Some other text."],
+            Some("Cybrex2 Some other text."),
         ),
     ];
     for (label, first, later, expected) in cases {
