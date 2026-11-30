@@ -33,6 +33,12 @@ Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError
 and headline of a connection that failed before a session existed; no await, queue step, cancellation
 write or delivery path changed, so the model actions and bounds are unchanged.
 
+Endings from partials: a partial that stays quiet for 240 ms arms an ending, or "never mind", through `Engine::on_quiet_frame`
+inside `Engine::on_frame`, which now returns an optional `Done` that `drive` handles like any other, including `Prepare` for a
+submit's cleanup. `Engine::on_armed` is the body `on_final`'s armed branch had. Frames reach the recognizer while a partial-armed
+ending waits. These are synchronous reads and local state: no await, control read, cancellation write or delivery path is added,
+and a cancel still wins the same biased select, so the model actions and bounds are unchanged.
+
 Dropping the conversation wake head (#804) changes only `runner.rs` tests: two wake configs lose
 their `conversation` key and one case its name. No production code in the covered files changed.
 
