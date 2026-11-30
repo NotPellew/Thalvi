@@ -148,6 +148,8 @@ public static class Windows {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
@@ -191,6 +193,16 @@ public static class Windows {
     if (targetThread != 0) AttachThreadInput(current, targetThread, false);
     if (foregroundThread != 0) AttachThreadInput(current, foregroundThread, false);
     return ok;
+  }
+  public static string ForegroundClass() {
+    var name = new StringBuilder(256);
+    GetClassName(GetForegroundWindow(), name, 256);
+    return name.ToString();
+  }
+  public static bool FocusTaskbar() {
+    var bar = FindWindow("Shell_TrayWnd", null);
+    if (bar == IntPtr.Zero) return false;
+    return SetForegroundWindow(bar) && ForegroundClass() == "Shell_TrayWnd";
   }
 }
 '@
@@ -366,33 +378,69 @@ function Invoke-FileDelivery {
     } catch {
       $script:listenError = $_.Exception.Message
     }
+    $taskbar = @{ focused = $false; output = '' }
+    try {
+      $taskbar.focused = [Windows]::FocusTaskbar()
+      $taskbar.output = "foreground class after the attempt: $([Windows]::ForegroundClass())"
+    } catch {
+      $taskbar.output = $_ | Out-String
+    }
+    $taskbarNote = if ($taskbar.focused) {
+      'Taskbar focus step: run — the taskbar was in front before delivery.'
+    } else {
+      "Taskbar focus step: not run — $($taskbar.output.Trim())"
+    }
+    Write-Output $taskbarNote
+    Set-Content -LiteralPath (Join-Path $OutDir 'shell-taskbar.txt') -Value $taskbarNote -Encoding utf8
+    if ($env:GITHUB_STEP_SUMMARY) {
+      Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $taskbarNote -Encoding utf8
+    }
+
     $fed = Read-Thalvi feed $wav
     if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
+    $script:shellNotice = ''
     try {
       Wait-Until {
         $read = Read-NotepadText $script:owned.Id
         if ($read.ok -eq $true) {
           $script:actual = [string]$read.text
           $script:readError = ''
-          return (ConvertTo-DictationComparable $script:actual) -eq (ConvertTo-DictationComparable $expected)
+          if ((ConvertTo-DictationComparable $script:actual) -eq (ConvertTo-DictationComparable $expected)) { return $true }
+        } else {
+          $script:readError = [string]$read.error
         }
-        $script:readError = [string]$read.error
+        if ($taskbar.focused) {
+          try {
+            $state = Read-Thalvi state
+            if ([string]$state.notice -match 'desktop was in front') {
+              $script:shellNotice = [string]$state.notice
+              return $true
+            }
+          } catch {}
+        }
         return $false
-      } 'Notepad to show the dictation' 180
+      } 'Notepad to show the dictation or a copied notice' 180
     } catch {
       if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-      try { Assert-DictationText -Actual $script:actual -Expected $expected } catch {
-        $detail = $_.Exception.Message
-        if ($script:readError) { $detail = "$detail Last reader error: $script:readError" }
-        throw $detail
+      if (-not $script:shellNotice) {
+        try { Assert-DictationText -Actual $script:actual -Expected $expected } catch {
+          $detail = $_.Exception.Message
+          if ($script:readError) { $detail = "$detail Last reader error: $script:readError" }
+          throw $detail
+        }
       }
       throw
     }
-    Assert-DictationText -Actual $script:actual -Expected $expected
+    if ($script:shellNotice) {
+      Write-Output "Taskbar delivery notice: $script:shellNotice"
+      Set-Content -LiteralPath (Join-Path $OutDir 'shell-notice.txt') -Value $script:shellNotice -Encoding utf8
+    } else {
+      Assert-DictationText -Actual $script:actual -Expected $expected
+    }
 
     if ($script:listening) {
       try {
-        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_.Text -like 'Sent to *' }).Count -gt 0 } 'the delivery announcement' 30
+        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_.Text -like 'Sent to *' -or ($script:shellNotice -and $_.Text -like 'Copied*') }).Count -gt 0 } 'the delivery announcement' 30
       } catch {
         if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
         throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id).Text -join ' | ')"

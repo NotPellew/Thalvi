@@ -234,14 +234,33 @@ where
         };
         match result {
             Ok(delivered) => {
-                let notice = match (delivered, enter) {
-                    (Delivered::InWindow, _) => "Delivered.",
-                    (Delivered::OnClipboard, true) => "Copied — press Ctrl+V then Enter",
-                    (Delivered::OnClipboard, false) => "Copied — press Ctrl+V to paste",
+                if let Delivered::CopiedFromShell(check) | Delivered::InWindowAfterShell(check) =
+                    &delivered
+                {
+                    recorder.metric(
+                        Event::HostCall,
+                        if matches!(delivered, Delivered::CopiedFromShell(_)) {
+                            "shell_copied"
+                        } else {
+                            "shell_recovered"
+                        },
+                        None,
+                        json!({"call": "deliver", "class": &check.class}),
+                    );
+                }
+                let notice = match &delivered {
+                    Delivered::InWindow | Delivered::InWindowAfterShell(_) => "Delivered.",
+                    Delivered::OnClipboard if enter => "Copied — press Ctrl+V then Enter",
+                    Delivered::OnClipboard => "Copied — press Ctrl+V to paste",
+                    Delivered::CopiedFromShell(_) => {
+                        "Copied — the desktop was in front. Press Ctrl+V to paste."
+                    }
                 };
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
-                    (Some(Ok(probe)), Delivered::InWindow) => Some(Ok(probe)),
+                    (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
+                        Some(Ok(probe))
+                    }
                     _ => None,
                 };
                 Finished {
@@ -773,20 +792,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_desktop_that_only_copies_says_so_and_does_not_copy_twice() {
-        for (route, enter, notice) in [
-            (CaptureRoute::Paste, false, "Copied — press Ctrl+V to paste"),
+    async fn a_desktop_that_only_copies_or_hit_the_shell_says_so_and_does_not_copy_twice() {
+        for (host, route, enter, notice) in [
             (
+                FakeHost::default().clipboard_only(),
+                CaptureRoute::Paste,
+                false,
+                "Copied — press Ctrl+V to paste",
+            ),
+            (
+                FakeHost::default().clipboard_only(),
                 CaptureRoute::Submit,
                 true,
                 "Copied — press Ctrl+V then Enter",
             ),
+            (
+                FakeHost::default().copied_from_shell(),
+                CaptureRoute::Paste,
+                false,
+                "Copied — the desktop was in front. Press Ctrl+V to paste.",
+            ),
         ] {
-            let (finished, seen) = finish(
-                FakeHost::default().clipboard_only(),
-                accepted(route, "secret words"),
-            )
-            .await;
+            let (finished, seen) = finish(host, accepted(route, "secret words")).await;
             let finished = finished.unwrap();
             assert!(finished.delivered, "{route:?}");
             assert_eq!(finished.notice, notice, "{route:?}");

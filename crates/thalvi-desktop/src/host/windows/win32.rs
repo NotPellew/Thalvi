@@ -157,6 +157,7 @@ fn is_app_window(window: HWND) -> bool {
     unsafe {
         let extended = GetWindowLongW(window, GWL_EXSTYLE).cast_unsigned();
         IsWindowVisible(window).as_bool()
+            && !IsIconic(window).as_bool()
             && extended & WS_EX_TOOLWINDOW.0 == 0
             && GetWindow(window, GW_OWNER).is_err()
     }
@@ -486,6 +487,10 @@ impl Win32 for Real {
             }
             let _ = SetForegroundWindow(window);
         }
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
     }
 
     fn own_integrity(&self) -> Option<u32> {
