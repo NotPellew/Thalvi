@@ -370,6 +370,13 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
         assert_eq!(line["event"], Event::FieldWatch.name(), "{end:?}");
         assert_eq!(line["outcome"], "corrected", "{end:?}");
         assert_eq!(line["reads"], 3, "{end:?}");
+        let ended = match end {
+            FieldEnd::FocusLeft => "focus_left",
+            FieldEnd::Closed => "closed",
+            FieldEnd::Protected => "protected",
+            FieldEnd::Unreadable => "unreadable",
+        };
+        assert_eq!(line["end"], ended, "{end:?}");
 
         // High risk: #875 - field text can include private text outside the paste.
         for text in [private, "before", "after", "cyber x2", "Cybrex2"] {
