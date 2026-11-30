@@ -234,7 +234,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Windows.Automation;
 public static class Announcements {
-  public static readonly ConcurrentQueue<Tuple<int, string>> Heard = new ConcurrentQueue<Tuple<int, string>>();
+  public static readonly ConcurrentQueue<Tuple<long, int, string>> Heard = new ConcurrentQueue<Tuple<long, int, string>>();
   static AutomationEventHandler handler;
   public static void Start() {
     handler = (sender, args) => {
@@ -242,7 +242,7 @@ public static class Announcements {
       if (note == null) return;
       int process = -1;
       try { process = ((AutomationElement)sender).Current.ProcessId; } catch (ElementNotAvailableException) {}
-      Heard.Enqueue(Tuple.Create(process, note.DisplayString));
+      Heard.Enqueue(Tuple.Create(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), process, note.DisplayString));
     };
     Automation.AddAutomationEventHandler(AutomationElement.NotificationEvent, AutomationElement.RootElement, TreeScope.Subtree, handler);
   }
@@ -252,8 +252,17 @@ public static class Announcements {
   [Announcements]::Start()
 }
 
+# What `ProcessId` announced, each with the Unix time in ms it was heard, as metrics' `ts_ms`.
 function Get-Announcement([int]$ProcessId) {
-  @([Announcements]::Heard.ToArray() | Where-Object { $_.Item1 -eq $ProcessId } | ForEach-Object { $_.Item2 })
+  @([Announcements]::Heard.ToArray() | Where-Object { $_.Item2 -eq $ProcessId } |
+    ForEach-Object { [pscustomobject]@{ At = $_.Item1; Text = $_.Item3 } })
+}
+
+# Each capture's span in metrics.jsonl: a capture_flow line is written when the capture ends.
+function Get-CaptureSpan([string]$Metrics) {
+  @(Get-Content -LiteralPath $Metrics -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.event -eq 'desktop_capture_flow' } |
+    ForEach-Object { [pscustomobject]@{ Start = $_.ts_ms - $_.duration_ms; End = $_.ts_ms } })
 }
 
 function Write-StepNote([string]$Note) {
@@ -383,27 +392,32 @@ function Invoke-FileDelivery {
 
     if ($script:listening) {
       try {
-        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_ -like 'Sent to *' }).Count -gt 0 } 'the delivery announcement' 30
+        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_.Text -like 'Sent to *' }).Count -gt 0 } 'the delivery announcement' 30
       } catch {
         if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-        throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id) -join ' | ')"
+        throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id).Text -join ' | ')"
       }
+      $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
+      Wait-Until { (Get-CaptureSpan $metrics).Count -gt 0 } 'the capture to be recorded in metrics.jsonl' 30
+      $spans = Get-CaptureSpan $metrics
       $heard = Get-Announcement $app.Id
-      # The first announcement comes once the microphone stopped taking text.
-      if ($heard[0] -ne 'Finishing') {
-        throw "Thalvi announced '$($heard[0])' before the capture finished. It announced: $($heard -join ' | ')"
+      $said = ($heard | ForEach-Object { "$($_.Text) (+$($_.At - $spans[0].Start) ms)" }) -join ' | '
+      $during = @($heard | Where-Object { $at = $_.At; @($spans | Where-Object { $at -gt $_.Start -and $at -lt $_.End }).Count -gt 0 })
+      if ($during.Count -gt 0) {
+        $spanText = ($spans | ForEach-Object { "$($_.Start)..$($_.End)" }) -join ', '
+        throw "Thalvi announced while the capture ran ($spanText ms): $(($during | ForEach-Object { "$($_.At) $($_.Text)" }) -join ' | ')"
       }
       $words = ConvertTo-DictationComparable $expected
-      if (@($heard | Where-Object { (ConvertTo-DictationComparable $_).Contains($words) }).Count -gt 0) {
-        throw "Thalvi announced the dictated text. It announced: $($heard -join ' | ')"
+      if (@($heard | Where-Object { (ConvertTo-DictationComparable $_.Text).Contains($words) }).Count -gt 0) {
+        throw "Thalvi announced the dictated text. It announced: $said"
       }
-      Write-StepNote "Screen-reader announcements: $($heard -join ' | ')"
+      Write-StepNote "Screen-reader announcements, ms from the capture's start ($([math]::Round($spans[0].End - $spans[0].Start)) ms long): $said"
     } else {
       Write-StepNote "Screen-reader announcement check: not run. The session could not listen for UI Automation events: $script:listenError"
     }
   } finally {
     if ($script:listening) {
-      [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)" } |
+      [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)`t$($_.Item3)" } |
         Set-Content -LiteralPath (Join-Path $OutDir 'announcements.txt') -Encoding utf8
       [Announcements]::Stop()
     }
