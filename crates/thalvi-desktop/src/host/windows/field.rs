@@ -16,7 +16,7 @@ use ::windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use ::windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindow};
@@ -238,9 +238,10 @@ fn serve(requests: Receiver<Request>) {
     let Some(_apartment) = Apartment::enter() else {
         return;
     };
-    // SAFETY: CUIAutomation is the documented local client, and no outer object is aggregated.
+    // SAFETY: CUIAutomation8 is the documented local client that implements IUIAutomation2; no outer
+    // object is aggregated.
     let made: Result<IUIAutomation, _> =
-        unsafe { CoCreateInstance(&CUIAutomation, None::<&IUnknown>, CLSCTX_ALL) };
+        unsafe { CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_ALL) };
     let Ok(automation) = made else {
         return;
     };
