@@ -471,6 +471,22 @@ mod tests {
         format!("-test-{name}-{}", std::process::id())
     }
 
+    /// Opens the pipe as `ask_at` does, waiting while the server has not yet made the next instance.
+    fn open_waiting(name: &[u16]) -> File {
+        let deadline = Instant::now() + SHORT;
+        loop {
+            match open(name) {
+                Ok(pipe) => return pipe,
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_PIPE_BUSY.0) => {
+                    assert!(Instant::now() < deadline, "no pipe instance was free");
+                    // SAFETY: `name` is NUL-terminated.
+                    let _ = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), 100) };
+                }
+                Err(error) => panic!("opening the pipe failed: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn the_pipe_admits_the_current_user_alone() {
         let sid = own_sid().unwrap();
@@ -567,9 +583,9 @@ mod tests {
         )
         .unwrap();
         let name = wide(&pipe_name(&own_sid().unwrap(), &instance));
-        let mut held: Vec<File> = (0..MAX_CONNECTIONS).map(|_| open(&name).unwrap()).collect();
+        let mut held: Vec<File> = (0..MAX_CONNECTIONS).map(|_| open_waiting(&name)).collect();
         let busy = refusal("Thalvi is busy. Try again in a moment.");
-        let ninth = open(&name).unwrap();
+        let ninth = open_waiting(&name);
         let mut writer = &ninth;
         writeln!(writer, "must-not-run").unwrap();
         assert_eq!(
