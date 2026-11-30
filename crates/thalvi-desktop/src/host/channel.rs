@@ -646,32 +646,46 @@ mod tests {
     #[test]
     fn a_client_past_the_connection_limit_is_told_the_app_is_busy_until_one_finishes() {
         let dir = Dir::new("busy", 0o700);
-        let server = serve_in(&dir.0, me(), Duration::from_secs(60), echo).unwrap();
-        let mut silent: Vec<UnixStream> = (0..MAX_CONNECTIONS)
-            .map(|_| UnixStream::connect(dir.socket()).unwrap())
-            .collect();
+        let (requests, received) = std::sync::mpsc::channel();
+        let server = serve_in(&dir.0, me(), Duration::from_secs(60), move |request| {
+            let _ = requests.send(request.to_owned());
+            echo(request)
+        })
+        .unwrap();
         let busy = refusal("Thalvi is busy. Try again in a moment.");
-        let mut refused = UnixStream::connect(dir.socket()).unwrap();
-        refused
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut answer = String::new();
-        refused.read_to_string(&mut answer).unwrap();
-        assert_eq!(answer.trim_end(), busy);
-        // A closed connection frees its place once the app notices.
-        drop(silent.pop());
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let answer = loop {
-            // A refused client that has already sent its request is reset, so only an answer ends this.
-            if let Ok(Some(answer)) = ask_in(&dir.0, me(), "state", Duration::from_secs(5))
-                && answer != busy
-            {
-                break answer;
+        for writes_request in [false, true] {
+            let mut silent: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+                .map(|_| UnixStream::connect(dir.socket()).unwrap())
+                .collect();
+            let mut refused = UnixStream::connect(dir.socket()).unwrap();
+            refused
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            if writes_request {
+                refused.write_all(b"must-not-run\n").unwrap();
             }
-            assert!(std::time::Instant::now() < deadline, "no place was freed");
-        };
-        assert_eq!(answer, "heard state");
-        drop(silent);
+            let mut answer = String::new();
+            refused.read_to_string(&mut answer).unwrap();
+            assert_eq!(answer.trim_end(), busy, "writes_request={writes_request}");
+            // A closed connection frees its place once the app notices.
+            drop(silent.pop());
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let answer = loop {
+                // A refused client that has already sent its request is reset, so only an answer ends this.
+                if let Ok(Some(answer)) = ask_in(&dir.0, me(), "state", Duration::from_secs(5))
+                    && answer != busy
+                {
+                    break answer;
+                }
+                assert!(std::time::Instant::now() < deadline, "no place was freed");
+            };
+            assert_eq!(answer, "heard state");
+            drop(silent);
+        }
+        assert!(
+            !received.try_iter().any(|request| request == "must-not-run"),
+            "a refused request never runs"
+        );
         drop(server);
     }
 
