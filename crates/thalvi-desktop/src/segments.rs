@@ -210,12 +210,15 @@ impl<D: SnapshotDecoder> Revising<D> {
         }
     }
 
+    /// Takes `samples`; a due preview is decoded only when `preview` allows, so frames queued
+    /// behind a slow decode share one, while an end of speech is decoded where it falls.
     fn push(
         &mut self,
         samples: &[f32],
         speech: bool,
+        preview: bool,
     ) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        const UPDATE: usize = 10_240;
+        const UPDATE: usize = 2_560;
         const ENDPOINT: usize = 10_240;
         if speech {
             self.quiet = 0;
@@ -238,7 +241,7 @@ impl<D: SnapshotDecoder> Revising<D> {
         self.waiting += samples.len();
         let finish = flush || self.quiet >= ENDPOINT;
         let just_quiet = flush || finish && self.quiet - samples.len() < ENDPOINT;
-        if self.waiting < UPDATE && !just_quiet {
+        if !just_quiet && (self.waiting < UPDATE || !preview) {
             return Ok(Vec::new());
         }
         self.waiting = 0;
@@ -280,9 +283,21 @@ impl<D: SnapshotDecoder> Revising<D> {
 
 impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
     fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        let speech = self.vad.speech(frame, false);
-        let samples: Vec<f32> = frame.iter().map(|s| f32::from(*s) / PCM_SCALE).collect();
-        self.push(&samples, speech)
+        self.accept_batch(std::slice::from_ref(frame))
+    }
+
+    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+        let mut events = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            let speech = self.vad.speech(frame, false);
+            let samples: Vec<f32> = frame.iter().map(|s| f32::from(*s) / PCM_SCALE).collect();
+            events.extend(self.push(&samples, speech, index + 1 == frames.len())?);
+        }
+        Ok(events)
+    }
+
+    fn batches_frames(&self) -> bool {
+        true
     }
 
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
@@ -427,10 +442,11 @@ mod tests {
             pieces,
         );
         let mut events = Vec::new();
+        // Each mark's eight frames arrive together, so they share one preview.
         for mark in script.chars() {
-            for _ in 0..8 {
+            for frame in 0..8 {
                 let samples = [if mark == '.' { 0.0 } else { 0.01 }; FRAME_SAMPLES];
-                events.extend(stream.push(&samples, mark == 'S').unwrap());
+                events.extend(stream.push(&samples, mark == 'S', frame == 7).unwrap());
             }
         }
         (events, stream)
@@ -533,6 +549,40 @@ mod tests {
                 "a new stretch starts only after a final: {name}"
             );
         }
+    }
+
+    #[test]
+    fn a_preview_comes_every_two_frames_and_once_for_frames_that_arrive_together() {
+        let pieces = Arc::new(["▁wrong", "▁one", "▁two"].map(str::to_owned).to_vec());
+        let mut stream = Revising::new(
+            Snapshots {
+                script: [
+                    (false, 2, vec![(0, 1)]),
+                    (false, 4, vec![(0, 1), (3, 2)]),
+                    (false, 8, vec![(0, 1), (7, 2)]),
+                ]
+                .into(),
+                resets: 0,
+            },
+            pieces,
+        );
+        let mut events = Vec::new();
+        for frame in 0..8 {
+            events.extend(
+                stream
+                    .push(&[0.01; FRAME_SAMPLES], true, frame < 4 || frame == 7)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            events,
+            [
+                RecognizerEvent::Partial("one".into()),
+                RecognizerEvent::Partial("one two".into()),
+            ],
+            "the last four frames arrived together and shared one preview"
+        );
+        assert!(stream.decoder.script.is_empty());
     }
 
     #[test]
@@ -693,7 +743,7 @@ mod tests {
                     .iter()
                     .map(|sample| f32::from(*sample) / PCM_SCALE)
                     .collect();
-                replay_finals.extend(finals(replay.push(&samples, replay_speech).unwrap()));
+                replay_finals.extend(finals(replay.push(&samples, replay_speech, true).unwrap()));
 
                 current_flags.push(if current_speech { 'S' } else { '.' });
                 replay_flags.push(if replay_speech { 'S' } else { '.' });
