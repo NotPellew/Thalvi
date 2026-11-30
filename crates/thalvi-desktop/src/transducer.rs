@@ -1146,9 +1146,9 @@ pub struct Replayed<B> {
 
 impl<B: Backend> Replayed<B> {
     const FRAME: usize = 1280;
-    /// Silence heard after the audio, so the encoder brings out the newest words instead of
-    /// treating the cut as speech that goes on.
-    const PAD: usize = 12_800;
+    /// Mel frames of silence heard after the audio, so the encoder brings out the newest words
+    /// instead of treating the cut as speech that goes on.
+    const PAD: usize = 80;
     /// Frames re-heard before the committed text, so the new window has a word's onset.
     const LEFT: usize = 8;
     /// Frames a window holds before all but the newest are committed.
@@ -1188,10 +1188,11 @@ impl<B: Backend> Replayed<B> {
         audio.len().div_ceil(Self::FRAME)
     }
 
-    fn hear(&mut self, audio: &[f32]) -> Result<Encoding, RecognizerError> {
+    /// Hears `audio` with [`Self::PAD`] after it; the count covers only the audio's own frames.
+    fn hear_padded(&mut self, audio: &[f32]) -> Result<Encoding, RecognizerError> {
         // Quiet speech otherwise falls below NeMo's additive log-energy guard.
-        let audio: Vec<f32> = audio.iter().map(|sample| sample * 16.0).collect();
-        let mel = self.mel.features(&audio);
+        let loud: Vec<f32> = audio.iter().map(|sample| sample * 16.0).collect();
+        let mel = self.mel.features(&loud, Self::PAD);
         let window = mel.len();
         let mut features = vec![0.0; MEL_BINS * window];
         for (t, frame) in mel.iter().enumerate() {
@@ -1199,14 +1200,7 @@ impl<B: Backend> Replayed<B> {
                 features[m * window + t] = *value;
             }
         }
-        self.backend.encode(features, window)
-    }
-
-    /// Hears `audio` with [`Self::PAD`] after it; the count covers only the audio's own frames.
-    fn hear_padded(&mut self, audio: &[f32]) -> Result<Encoding, RecognizerError> {
-        let mut padded = audio.to_vec();
-        padded.resize(padded.len() + Self::PAD, 0.0);
-        let mut heard = self.hear(&padded)?;
+        let mut heard = self.backend.encode(features, window)?;
         heard.count = Self::heard(audio).min(heard.count);
         Ok(heard)
     }
@@ -1510,7 +1504,7 @@ impl<B: Backend> Buffered<B> {
         let encoded_owned = if silent_only {
             None
         } else {
-            let mel = shape.mel.features(&self.audio);
+            let mel = shape.mel.features(&self.audio, 0);
             let valid = mel.len().min(shape.window);
             let mut features = vec![0.0; MEL_BINS * shape.window];
             for (t, frame) in mel.iter().take(valid).enumerate() {
@@ -2223,7 +2217,7 @@ mod tests {
         assert_eq!(*valid, 616);
         let window = &audio[41 * STEP - 98_560..41 * STEP];
         let expected: Vec<f32> = WindowMel::new()
-            .features(window)
+            .features(window, 0)
             .iter()
             .map(|frame| frame[0])
             .collect();
@@ -2859,7 +2853,7 @@ mod tests {
         ) -> Result<Encoding, RecognizerError> {
             let count = valid / 8;
             let mut values = vec![0.0; count];
-            if count >= 32 + Replayed::<Self>::PAD / Replayed::<Self>::FRAME {
+            if count >= 32 + Replayed::<Self>::PAD / 8 {
                 values[0] = SPEECH;
             }
             Ok(Encoding {
