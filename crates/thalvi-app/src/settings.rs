@@ -970,6 +970,80 @@ mod tests {
     }
 
     #[test]
+    fn a_lenient_start_keeps_the_file_and_copies_the_original_before_anything_is_saved() {
+        // High risk: #761
+        let (store, dir) = store("lenient-backup");
+        let path = store.path.clone();
+        let backup = store.sibling("desktop.json.ignored");
+        let original = r#"{"ending_pause": {"paste": 9}, "microphone": "USB Mic"}"#;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, original).unwrap();
+
+        let (config, _, _) = store
+            .start()
+            .unwrap_or_else(|error| panic!("a bad pause should start: {error}"));
+        assert_eq!(config.microphone.as_deref(), Some("USB Mic"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original,
+            "a lenient start never rewrites the file"
+        );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+
+        let someone_elses = "someone else's copy";
+        std::fs::write(&backup, someone_elses).unwrap();
+        store
+            .start()
+            .unwrap_or_else(|error| panic!("a bad pause should still start: {error}"));
+        let mut contents = DefaultHasher::new();
+        original.hash(&mut contents);
+        let named = store.sibling(&format!(
+            "desktop.json.ignored-{:016x}",
+            contents.finish()
+        ));
+        assert_eq!(std::fs::read_to_string(&named).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), someone_elses);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (refusing, refused_dir) = self::store("lenient-backup-refused");
+        std::fs::create_dir_all(refusing.path.parent().unwrap()).unwrap();
+        std::fs::write(&refusing.path, original).unwrap();
+        std::fs::create_dir_all(refusing.sibling("desktop.json.ignored")).unwrap();
+        let refused = refusing.start().unwrap_err();
+        assert!(
+            refused.contains("desktop.json.ignored") && refused.contains("could not be saved"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read_to_string(&refusing.path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&refused_dir);
+    }
+
+    #[test]
+    fn a_lenient_start_lets_the_next_save_drop_the_bad_key_from_the_file() {
+        let (store, dir) = store("lenient-save");
+        let original = r#"{"ending_pause": {"paste": 9}, "microphone": "USB Mic"}"#;
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(&store.path, original).unwrap();
+
+        let (config, _, _) = store
+            .start()
+            .unwrap_or_else(|error| panic!("a bad pause should start: {error}"));
+        let mut settings = settings_json(&config).unwrap();
+        settings["microphone"] = json!("Another Mic");
+        store.save(settings, &config).unwrap();
+
+        let saved = std::fs::read_to_string(&store.path).unwrap();
+        assert!(!saved.contains("ending_pause"), "{saved}");
+        assert!(saved.contains("Another Mic"), "{saved}");
+        assert_eq!(
+            std::fs::read_to_string(store.sibling("desktop.json.ignored")).unwrap(),
+            original
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_switch_preferences_are_kept_by_their_switches_and_never_by_the_form() {
         let (store, dir) = store("switches");
         let off = store_defaults();

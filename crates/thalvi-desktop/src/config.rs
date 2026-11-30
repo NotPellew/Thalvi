@@ -1667,7 +1667,6 @@ mod tests {
         let broken_path = dir.join("broken.json");
         std::fs::write(&broken_path, "{1: 2}").unwrap();
         let broken = DesktopConfig::load(&broken_path).unwrap_err();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             loaded.ending_pause.get(CaptureRoute::Task),
@@ -1683,5 +1682,35 @@ mod tests {
                 broken_path.display()
             )
         );
+
+        let defaults = DesktopConfig::from_json_str(
+            r#"{"microphone": "USB Mic", "look": "neon", "start_at_login": true}"#,
+        )
+        .unwrap();
+        for (case, bad, key) in [
+            ("a wrong type", r#""ending_pause": "later""#, "ending_pause"),
+            ("an out-of-range number", r#""history": {"limit": 0}"#, "history"),
+            ("an unknown choice", r#""look": "chartreuse""#, "look"),
+            ("an unknown top-level key", r#""colour": "blue""#, "colour"),
+            (
+                "a script naming a defaulted app",
+                r#""apps": {"t3": {}}, "scripts": [{"phrase": "open docs", "action": "focus_app", "destination": "t3"}]"#,
+                "apps",
+            ),
+        ] {
+            let json = format!(
+                "{{\"microphone\": \"USB Mic\", \"look\": \"neon\", \"start_at_login\": true, {bad}}}"
+            );
+            std::fs::write(&path, &json).unwrap();
+            let config = DesktopConfig::load(&path)
+                .unwrap_or_else(|error| panic!("{case} should start: {error}"));
+            assert_eq!(config, defaults, "{case}: only {key} should be defaulted");
+        }
+        std::fs::write(&path, "[]").unwrap();
+        assert!(
+            DesktopConfig::load(&path).is_err(),
+            "a file that is not an object stays an error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
