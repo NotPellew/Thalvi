@@ -284,13 +284,13 @@ function Get-DeliveryMs([string]$Metrics) {
     ForEach-Object { $_.duration_ms })
 }
 
-# The newest History entry, when the file exists and is readable.
+# History stores the oldest entry first.
 function Get-NewestHistoryEntry([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return $null }
   try {
     $entries = @(Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json)
   } catch { return $null }
-  return $entries | Select-Object -First 1
+  return $entries | Select-Object -Last 1
 }
 
 # The last field watch outcome in the metrics log.
@@ -328,6 +328,44 @@ function Invoke-FileDelivery {
     $line = @($output -split '\r?\n' | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
     if (-not $line) { return [pscustomobject]@{ ok = $false; text = ''; error = $output } }
     return $line | ConvertFrom-Json
+  }
+
+  function Focus-NotepadEditor {
+    if (-not [Windows]::Focus([uint32]$script:owned.Id)) {
+      throw "Notepad could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
+    }
+    $read = Read-NotepadText $script:owned.Id -PrepareFocus
+    if ($read.ok -ne $true) { throw "The Notepad editor could not get focus: $($read.error)" }
+    return $read.text
+  }
+
+  function Invoke-NotepadPaste {
+    try {
+      $null = Focus-NotepadEditor
+      Add-Type -AssemblyName System.Windows.Forms
+      [System.Windows.Forms.SendKeys]::SendWait('^a{DELETE}')
+      $read = Read-NotepadText $script:owned.Id
+      if ($read.ok -ne $true) { throw "The cleared editor could not be read: $($read.error)" }
+      if (-not [string]::IsNullOrWhiteSpace($read.text)) { throw 'The injected keys did not clear the Notepad editor' }
+    } catch {
+      return @{ error = $_.Exception.Message }
+    }
+    $before = @(Get-DeliveryMs $metrics).Count
+    $fed = Read-Thalvi feed $wav
+    if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
+    Wait-Until {
+      $read = Read-NotepadText $script:owned.Id
+      $read.ok -eq $true -and
+        (ConvertTo-DictationComparable $read.text) -eq (ConvertTo-DictationComparable $expected)
+    } 'Notepad to show the timing fixture' 180
+    Wait-Until { @(Get-DeliveryMs $metrics).Count -gt $before } 'the Notepad delivery timing' 30
+    return @{ ms = (Get-DeliveryMs $metrics | Select-Object -Last 1) }
+  }
+
+  function Set-CorrectionLearning([bool]$Enabled) {
+    $change = @{ stt = @{ learn_from_corrections = $Enabled } } | ConvertTo-Json -Compress
+    $reply = Read-Thalvi settings set $change
+    if ($reply.ok -ne $true) { throw "Could not set Learn from my corrections: $($reply | ConvertTo-Json -Compress)" }
   }
 
   function Invoke-Clipboard([string]$Mode) {
@@ -391,14 +429,14 @@ function Invoke-FileDelivery {
     } 'an owned Notepad window' 30
     try {
       Wait-Until {
-        [void][Windows]::Focus([uint32]$script:owned.Id)
-        $read = Read-NotepadText $script:owned.Id -PrepareFocus
-        if ($read.ok -eq $true) {
-          if (-not [string]::IsNullOrWhiteSpace($read.text)) { throw "Notepad was not empty before dictation: '$($read.text)'" }
-          return $true
+        try {
+          $text = Focus-NotepadEditor
+        } catch {
+          $script:readError = $_.Exception.Message
+          return $false
         }
-        $script:readError = [string]$read.error
-        return $false
+        if (-not [string]::IsNullOrWhiteSpace($text)) { throw "Notepad was not empty before dictation: '$text'" }
+        return $true
       } "Notepad's focused editor to be readable" 30
     } catch {
       if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
@@ -432,6 +470,8 @@ function Invoke-FileDelivery {
       Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $taskbarNote -Encoding utf8
     }
 
+    $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
+    $before = @(Get-DeliveryMs $metrics).Count
     $fed = Read-Thalvi feed $wav
     if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
     $script:shellNotice = ''
@@ -496,7 +536,6 @@ function Invoke-FileDelivery {
         if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
         throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id).Text -join ' | ')"
       }
-      $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
       Wait-Until { (Get-CaptureSpan $metrics).Count -gt 0 } 'the capture to be recorded in metrics.jsonl' 30
       $spans = Get-CaptureSpan $metrics
       $heard = Get-Announcement $app.Id
@@ -516,51 +555,70 @@ function Invoke-FileDelivery {
     }
 
     $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
-    $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
     if ($script:shellNotice) {
-      Write-StepNote 'Correction check: not run — the desktop was in front, so the dictation was only copied and there was no pasted field to edit.'
+      $learningOn = Invoke-NotepadPaste
+    } else {
+      Wait-Until { @(Get-DeliveryMs $metrics).Count -gt $before } 'the Notepad delivery timing' 30
+      $learningOn = @{ ms = (Get-DeliveryMs $metrics | Select-Object -Last 1) }
+    }
+    if ($learningOn.error) {
+      Write-StepNote "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
+      Write-StepNote "Delivery timing comparison: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
     } else {
       $injectError = ''
       $edited = ''
       try {
+        $original = Focus-NotepadEditor
         Add-Type -AssemblyName System.Windows.Forms
-        [void][Windows]::Focus([uint32]$script:owned.Id)
         [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
         [System.Windows.Forms.SendKeys]::SendWait('^+{RIGHT}')
         [System.Windows.Forms.SendKeys]::SendWait('Zed ')
-        $edited = [string](Read-NotepadText $script:owned.Id).text
-      } catch {
-        $injectError = $_ | Out-String
-      }
-      if (-not $injectError) {
-        try {
-          if (-not [Windows]::FocusTaskbar()) { throw 'the taskbar could not be brought to the front' }
-        } catch {
-          $injectError = $_ | Out-String
+        $read = Read-NotepadText $script:owned.Id
+        if ($read.ok -ne $true) { throw "The edited Notepad text could not be read: $($read.error)" }
+        $edited = [string]$read.text
+        $expectedEdit = (ConvertTo-DictationComparable $expected) -replace '^\S+', 'zed'
+        if ((ConvertTo-DictationComparable $edited) -ne $expectedEdit) {
+          throw 'The injected keys did not replace the first word of the pasted text in Notepad'
         }
+        if (-not [Windows]::FocusTaskbar()) {
+          throw "The taskbar could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
+        }
+      } catch {
+        $injectError = $_.Exception.Message
       }
       if ($injectError) {
-        Write-StepNote "Correction check: not run — the session could not edit the field and move focus: $($injectError.Trim())"
+        Write-StepNote "Correction check: not run. The session could not edit the field and move focus. $injectError"
       } else {
-        $learnError = ''
-        try {
-          Wait-Until {
-            $entry = Get-NewestHistoryEntry $history
-            $null -ne $entry -and
-              (ConvertTo-DictationComparable ([string]$entry.corrected)) -eq (ConvertTo-DictationComparable $edited)
-          } 'the corrected text in history.json' 30
-          Wait-Until { (Get-LearnOutcome $metrics) -eq 'corrected' } 'the learn outcome in metrics.jsonl' 30
-        } catch {
-          $learnError = $_ | Out-String
+        Wait-Until {
+          $entry = Get-NewestHistoryEntry $history
+          $null -ne $entry -and $entry.corrected -and
+            (ConvertTo-DictationComparable ([string]$entry.text)) -eq (ConvertTo-DictationComparable $original) -and
+            (ConvertTo-DictationComparable ([string]$entry.corrected)) -eq (ConvertTo-DictationComparable $edited)
+        } 'the corrected text in the newest History entry' 30
+        Wait-Until { (Get-LearnOutcome $metrics) -eq 'corrected' } 'the learn outcome in metrics.jsonl' 30
+        # High risk: #875 - the watched field must never reach the app's logs.
+        foreach ($name in 'app.log', 'app.err') {
+          $log = [string](Get-Content -LiteralPath (Join-Path $OutDir $name) -Raw)
+          if ($log.Contains($original.Trim()) -or $log.Contains($edited.Trim())) {
+            throw "A watched field reached $name"
+          }
         }
-        if ($learnError) {
-          throw "the correction was not learned: $($learnError.Trim())"
-        }
-        Write-StepNote "Correction check: run — History's newest entry has the edited text as corrected and the watch recorded $(Get-LearnOutcome $metrics)."
+        Write-StepNote "Correction check: passed. History's newest entry has the edited text and the watch recorded corrected."
+      }
+
+      Set-CorrectionLearning $false
+      try {
+        $learningOff = Invoke-NotepadPaste
+      } finally {
+        Set-CorrectionLearning $true
+      }
+      if ($learningOff.error) {
+        Write-StepNote "Delivery timing with learning on: $($learningOn.ms) ms. Delivery timing without learning: not run. $($learningOff.error)"
+      } else {
+        $delta = $learningOn.ms - $learningOff.ms
+        Write-StepNote "Notepad deliver host call with learning on: $($learningOn.ms) ms. With learning off: $($learningOff.ms) ms. On minus off: $delta ms."
       }
     }
-    $deliveries = @(Get-DeliveryMs $metrics)
-    Write-StepNote "Delivery timing with learning on: $($deliveries -join ', ') ms for the deliver host call. Delivery timing without learning: not run — this smoke has no baseline run, so the two cannot be compared."
   } finally {
     if ($script:listening) {
       [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)`t$($_.Item3)" } |
@@ -591,8 +649,14 @@ function Invoke-FileDelivery {
   }
 }
 
-$app = Start-Process $exe -PassThru `
-  -RedirectStandardOutput (Join-Path $OutDir 'app.log') -RedirectStandardError (Join-Path $OutDir 'app.err')
+$previousRustLog = $env:RUST_LOG
+$env:RUST_LOG = 'warn,thalvi_desktop::learn=trace,thalvi_desktop::host::windows::field=trace'
+try {
+  $app = Start-Process $exe -PassThru `
+    -RedirectStandardOutput (Join-Path $OutDir 'app.log') -RedirectStandardError (Join-Path $OutDir 'app.err')
+} finally {
+  $env:RUST_LOG = $previousRustLog
+}
 try {
   $log = Join-Path $OutDir 'app.log'
   Wait-Until { (Get-Content $log -Raw -ErrorAction SilentlyContinue) -match 'Transcribing through' } 'the app to finish starting'
