@@ -1449,8 +1449,7 @@ where
     ) -> CaptureOutcome {
         self.writing_window = window;
         self.cancel.borrow_and_update();
-        // An adapted detector hears quiet noise as speech; each capture starts with a fresh one.
-        self.vad = VadDetector::new();
+        // An adapted detector hears quiet noise as speech; each capture's voice gate starts fresh.
         self.gate_vad = VadDetector::new();
         self.set_state(&EngineState::StartingCapture);
         let source = if frames.fed() { "file" } else { "microphone" };

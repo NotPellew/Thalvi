@@ -12,7 +12,7 @@
       ]
     },
     "crates/thalvi-desktop/src/engine.rs": {
-      "sha256": "dca453da020a03f9dcf75e2a08caef7346407164290fe1a232b44a675bf31f77",
+      "sha256": "7e67d10b3c57b644224af1bc66ee06eb288c680ab905e58611246b2763a87ba3",
       "functions": [
         "EngineHandle::cancel",
         "Engine::capture",
