@@ -5210,8 +5210,23 @@ mod tests {
         let mut frames = Vec::new();
         for n in 0..8 {
             let mut frame = [0_i16; FRAME_SAMPLES];
-            if n == 0 {
-                frame.fill(2_000);
+            if n < 8 {
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    let t = f64::from(u32::try_from(n * FRAME_SAMPLES + i).unwrap()) / 16_000.0;
+                    let swell = 0.6 + 0.4 * (2.0 * std::f64::consts::PI * 4.0 * t).sin();
+                    let buzz: f64 = (1..=12)
+                        .map(|h| {
+                            (2.0 * std::f64::consts::PI * 140.0 * f64::from(h) * t).sin()
+                                / f64::from(h)
+                        })
+                        .sum();
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "amplitude stays below 16 bits"
+                    )]
+                    let value = (buzz * 4000.0 * swell) as i16;
+                    *sample = value;
+                }
             }
             frames.push(frame);
         }
@@ -5765,7 +5780,11 @@ mod tests {
                         spoken.said()
                     );
                     // The words are recognized the moment the key comes up: delivery follows at once.
-                    tokio::time::advance(Duration::from_millis(500)).await;
+                    // Step the paused clock so the fed clip's three voice frames all arrive.
+                    for _ in 0..8 {
+                        tokio::time::advance(Duration::from_millis(80)).await;
+                        tokio::task::yield_now().await;
+                    }
                     key.set(false);
                     script
                         .server
