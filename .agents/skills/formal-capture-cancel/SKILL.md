@@ -17,6 +17,11 @@ after the user cancels or pauses.
 
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
+Restoring the clipboard after a Windows paste (#763) makes `Delivery::paste_in` spawn one task after the host's
+`deliver` returns `InWindow`: it waits 500 ms and calls the host's `restore_clipboard` through `call_host`, which
+`Delivery::call` now delegates to unchanged. The task runs after delivery was admitted and finished, writes no
+cancellation state and delivers no text; `runner.rs` changes only its test host. Model actions and bounds are unchanged.
+
 Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError::TimedOut` and maps
 `thalvi_asr::Error::Timeout` to it in `realtime.rs`'s failure classifier. That changes only the words
 and headline of a connection that failed before a session existed; no await, queue step, cancellation
