@@ -287,6 +287,12 @@ export interface WakeModelInfo {
   threshold: number;
 }
 
+/** A model a switch is fetching for an on-device entry; the entry keeps its saved model until it is saved. */
+export interface PendingModel {
+  id: string;
+  name: string;
+}
+
 /** One step of a speech model download; `message` is the plain reason and `causes` what lay behind it, only with `failed`. */
 export interface SpeechModelProgress {
   name: string;
@@ -412,6 +418,10 @@ export interface Backend {
   downloadSpeechModel(name: string): Promise<void>;
   /** Downloads the lighter model a failure offers and makes it the model in use; resolves the same way. */
   useLighterModel(name: string): Promise<void>;
+  /** Fetches `name`, a catalog model or a model folder, then makes it the model of the on-device entry `id` unless a later choice replaced it; the saved model stops the switch in flight. Rejects with a `DownloadFailure`. */
+  switchSpeechModel(id: string, name: string): Promise<void>;
+  /** The model a switch is fetching, or null. */
+  pendingSpeechModel(): Promise<PendingModel | null>;
   /** Stops a speech model download that is running; files already downloaded stay. */
   cancelSpeechDownload(name: string): Promise<void>;
   onSpeechModelProgress(listener: (progress: SpeechModelProgress) => void): void;

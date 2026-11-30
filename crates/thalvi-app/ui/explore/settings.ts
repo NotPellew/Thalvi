@@ -364,9 +364,9 @@ const WAKE_START: readonly Step[] = [
 const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[] }[] = [
   {
     issue: 454,
-    title: "status refresh while Edit on On this computer is focused",
+    title: "status refresh while the On this computer model picker is focused",
     query: "fake",
-    steps: [{ kind: "click", name: "Edit On this computer" }, { kind: "wait", ms: 5000 }],
+    steps: [{ kind: "focus", name: "Model for On this computer" }, { kind: "wait", ms: 5000 }],
   },
   {
     issue: 531,
@@ -417,9 +417,8 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 536,
     title: "speech-model Download, then the refresh when it finishes",
     steps: [
-      { kind: "click", name: "Add a streaming server" },
-      { kind: "click", name: "Edit On this computer" },
-      { kind: "click", name: "Download" },
+      { kind: "click", name: "Add a recognizer" },
+      { kind: "click", name: "Download Nemotron Streaming" },
       { kind: "key", key: "Tab" },
       { kind: "wait", ms: 5000 },
     ],

@@ -6,22 +6,21 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
+// The two sizes #728 recorded the Recognition page at check only that page.
 const viewports = [
-  { width: 400, height: 680 },
-  { width: 640, height: 850 },
-  { width: 780, height: 680 },
-  { width: 1280, height: 900 },
+  { width: 400, height: 680, pages: null },
+  { width: 613, height: 858, pages: ["Recognition"] },
+  { width: 640, height: 850, pages: null },
+  { width: 780, height: 680, pages: null },
+  { width: 1000, height: 760, pages: ["Recognition"] },
+  { width: 1280, height: 900, pages: null },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
 const modes = [
   { name: "normal", query: "at=0" },
   { name: "long", query: "at=17&long" },
 ] as const;
-const editors = [
-  ["Add a streaming server", "Edit Realtime transcription (WebSocket)", "realtime"],
-  ["Add an after-you-stop server", "Edit LLM Gateway", "open_ai"],
-  ["Add an on-device model", "Edit On this computer", "on_device"],
-] as const;
+const kinds = ["Streaming server", "After-you-stop server"] as const;
 const controls = "button, input:not([type=hidden]), select, textarea, summary, a[href], label, legend, small, code.line, .what > span, .trow > .phrase, .trow > .unit, .badge, .note, .err, .msg, .applied, .next-dictation, .entry p, .entry header, [role=button], [role=switch], [role=tab], [tabindex]:not([tabindex='-1'])";
 
 interface Pass {
@@ -29,6 +28,8 @@ interface Pass {
   size: string;
   look: string;
   mode: string;
+  /** The pages this size checks; null checks every page. */
+  pages: readonly string[] | null;
 }
 
 async function check(page: Page, state: string, pass: Pass): Promise<void> {
@@ -44,35 +45,46 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
   }
 }
 
-// WebKitGTK sizes a picker from its unbroken option text where Playwright's WebKit shrinks it, so give
-// the picker the same intrinsic width to check that its row and the Settings scrollport stay bounded.
-async function checkLivePickerContainment(page: Page, pass: Pass): Promise<void> {
-  const failures = await page.locator('.row[data-label="live recognizer"] .stack').evaluate((stack) => {
-    const wide = document.createElement("span");
-    wide.style.cssText = "display:block;width:600px;height:12px;align-self:flex-start;";
-    stack.append(wide);
-    const row = stack.closest(".row");
-    const ctl = stack.parentElement;
-    const pages = document.querySelector("main .pages");
+// One list of recognizers: its rows line up on one grid and stay inside the card and the window. WebKitGTK sizes
+// a picker from its unbroken option text where Playwright's WebKit shrinks it, so the model picker gets that width.
+async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
+  const failures = await page.locator(".choices").evaluate((list) => {
     const problems: string[] = [];
-    for (const [label, element] of [
-      ["Live recognizer row", row],
-      ["Live recognizer controls", ctl],
-      ["Settings scroll container", pages],
-    ] as const) {
-      if (element !== null && element.scrollWidth > element.clientWidth + 1) {
-        problems.push(`${label} has horizontal overflow (scrollWidth=${String(element.scrollWidth)}, clientWidth=${String(element.clientWidth)})`);
+    const card = list.closest(".grp");
+    const pages = document.querySelector("main .pages");
+    const picker = list.querySelector<HTMLSelectElement>(".choice > .detail > select");
+    picker?.style.setProperty("width", "600px");
+    const aligned = (selector: string, what: string): void => {
+      const lefts = Array.from(list.querySelectorAll(selector), (node) => Math.round(node.getBoundingClientRect().left));
+      if (new Set(lefts).size > 1) problems.push(`${what} are not aligned: x=${lefts.join(", ")}`);
+    };
+    aligned(".choice > input[type=radio]", "radios");
+    aligned(".choice > .detail", "row details");
+    aligned(".choice > .tail button", "Edit buttons");
+    if (card !== null) {
+      const bounds = card.getBoundingClientRect();
+      for (const node of card.querySelectorAll("*")) {
+        const box = node.getBoundingClientRect();
+        if (box.width === 0) continue;
+        if (box.left < bounds.left - 0.5 || box.right > bounds.right + 0.5) {
+          problems.push(`${node.tagName.toLowerCase()}.${node.className} leaves the card (${String(Math.round(box.left))}–${String(Math.round(box.right))} of ${String(Math.round(bounds.left))}–${String(Math.round(bounds.right))})`);
+        }
       }
     }
-    wide.remove();
+    for (const [label, element] of [["Recognizer card", card], ["Settings scroll container", pages], ["window", document.documentElement]] as const) {
+      if (element !== null && element.scrollWidth > element.clientWidth + 1) {
+        problems.push(`${label} scrolls sideways (scrollWidth=${String(element.scrollWidth)}, clientWidth=${String(element.clientWidth)})`);
+      }
+    }
+    picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} long Recognition > Live recognizer picker`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Recognition > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
   } else {
-    console.log(`${heading}: no horizontal overflow`);
+    console.log(`${heading}: aligned and contained`);
   }
 }
 
@@ -86,35 +98,30 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
   for (const button of await buttons.all()) {
     const name = (await button.innerText()).trim();
+    if (pass.pages !== null && !pass.pages.includes(name)) continue;
     await button.click();
     await page.getByRole("region", { name, exact: true }).waitFor();
     if (name === "Chat model" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Recognition" && pass.mode === "long" && pass.size === "400×680") {
-      await checkLivePickerContainment(page, pass);
-    }
     if (name === "Recognition") {
-      for (const [add, edit, kind] of editors) {
-        const group = page.locator(`.grp:has(> [data-kind="${kind}"])`);
-        const addButton = group.locator(".row > .ctl button");
-        const editButtons = group.locator(`[data-kind="${kind}"] .trow.server button[aria-label^="Edit "]`);
-        const editor = page.locator(`[data-kind="${kind}"] .editor`);
-        for (const opener of [add, edit]) {
-          if (opener === add) await addButton.click();
-          else await editButtons.first().click();
-          await editor.getByRole("heading").waitFor();
-          if (kind === "on_device") await editor.locator(".model:not([hidden])").waitFor();
-          await check(page, `${name} > ${opener}`, pass);
-          if (kind === "on_device" && opener === edit) {
-            await editor.getByText("Details · your own model folder", { exact: true }).click();
-            await editor.getByRole("textbox", { name: "Your own model folder" }).waitFor();
-            await check(page, `${name} > ${opener} > Your own model folder`, pass);
-          }
-          await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-        }
+      await checkRecognizerList(page, pass);
+      const editor = page.locator(".choices > .editor");
+      for (const kind of kinds) {
+        await page.getByRole("button", { name: "Add a recognizer", exact: true }).click();
+        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
+        await editor.getByRole("heading").waitFor();
+        await check(page, `${name} > Add a recognizer > ${kind}`, pass);
+        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
       }
+      await page.locator(".choices .tail button").first().click();
+      await editor.getByRole("heading").waitFor();
+      await check(page, `${name} > Edit`, pass);
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      await page.locator(".choices select").first().selectOption({ label: "Your own model folder…" });
+      await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
+      await check(page, `${name} > Your own model folder`, pass);
     }
     if (name === "Chat model") {
       await details.locator("summary").click();
@@ -139,13 +146,13 @@ try {
     try {
       for (const viewport of viewports) {
         const size = `${String(viewport.width)}×${String(viewport.height)}`;
-        const page = await browser.newPage({ viewport, locale: "en-US", timezoneId: "UTC" });
+        const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC" });
         page.setDefaultTimeout(5000);
         try {
           for (const look of looks) {
             const sweeps = engine.name === "webkit" ? modes.filter((mode) => mode.name === "long") : modes;
             for (const mode of sweeps) {
-              const pass: Pass = { engine: engine.name, size, look, mode: mode.name };
+              const pass: Pass = { engine: engine.name, size, look, mode: mode.name, pages: viewport.pages };
               try {
                 await sweep(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`, pass);
               } catch (error) {
