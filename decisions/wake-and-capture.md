@@ -21,7 +21,7 @@ Starting and ending a capture: wake words, hold keys, cues and silence.
   only later speech, buffered while the recognizer connects; confirmations wait for ready,
   then the cue. Why: wake audio leaked the phrase into 1 in 5 live transcripts even with
   stripping. Rejected: pre-wake audio, cutting it at the wake, and stripping the phrase.
-- **Silence commits capture.** Paste waits 0.7 s of speech silence, submit and tasks 2.5 s by default (0 to 5 s each); a final, or a partial after 240 ms quiet, arms an ending and keeps audio flowing, and "never mind" acts alike; "scratch that" only from finals.
+- **Silence commits capture.** Paste waits 0.7 s of speech silence, submit and tasks 2.5 s by default (0 to 5 s each); a final arms an ending and holds audio back; a partial arms it after 240 ms quiet and keeps audio flowing so a final can settle it; "never mind" acts alike, "scratch that" only from finals.
   Recognized speech cancels it, local speech pauses the countdown, submit confirms its target, a whole-text command waits the task pause.
   Why: paste is undoable, submit and tasks reach others; realtime servers sent no final during the pause. Rejected: one fixed pause, a second spoken yes,
   a local ending spotter (#806: 55-78% recall), server-side endpointing only.
