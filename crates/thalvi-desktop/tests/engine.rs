@@ -1098,6 +1098,47 @@ async fn an_ending_is_delivered_once_the_quiet_pause_has_passed() {
             // Noise without words delays the commit: the pause restarts at the first quiet frame.
             commit: 1840 + 700,
         },
+    ];
+    LocalSet::new()
+        .run_until(async {
+            for case in cases {
+                check_ending_case(case).await;
+            }
+        })
+        .await;
+}
+
+async fn check_ending_case(case: Case) {
+    let (mut rig, engine, frames) = Rig::new("{}");
+    let _previews = rig.show_live_submit_previews();
+    let task = capture_task(engine, frames);
+    rig.open().await;
+    rig.play(&case.script).await;
+    rig.feed_until(case.commit - 1, Kind::Quiet).await;
+    assert!(!task.is_finished(), "{}: delivered early", case.name);
+    assert_eq!(rig.started(Cue::Accepted).len(), 0, "{}", case.name);
+    rig.at(case.commit).await;
+    assert_eq!(rig.started(Cue::Accepted), [case.commit], "{}", case.name);
+    assert_eq!(
+        finished(task).await,
+        accepted(case.route, case.text),
+        "{}",
+        case.name
+    );
+    assert_eq!(
+        rig.started(Cue::Provisional),
+        case.provisional_at,
+        "{}",
+        case.name
+    );
+    assert_eq!(rig.started(Cue::Cancelled).len(), 0, "{}", case.name);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ending_heard_only_in_partials_is_delivered_once_the_quiet_pause_has_passed() {
+    use Act::{Audio, Final, Partial};
+    use Kind::Quiet;
+    let cases = [
         Case {
             // The ending arms at the third quiet frame, but counts from the first (1040).
             name: "an ending heard only in partials arms after 240 ms of quiet and repeats change nothing",
@@ -1156,29 +1197,7 @@ async fn an_ending_is_delivered_once_the_quiet_pause_has_passed() {
     LocalSet::new()
         .run_until(async {
             for case in cases {
-                let (mut rig, engine, frames) = Rig::new("{}");
-                let _previews = rig.show_live_submit_previews();
-                let task = capture_task(engine, frames);
-                rig.open().await;
-                rig.play(&case.script).await;
-                rig.feed_until(case.commit - 1, Quiet).await;
-                assert!(!task.is_finished(), "{}: delivered early", case.name);
-                assert_eq!(rig.started(Cue::Accepted).len(), 0, "{}", case.name);
-                rig.at(case.commit).await;
-                assert_eq!(rig.started(Cue::Accepted), [case.commit], "{}", case.name);
-                assert_eq!(
-                    finished(task).await,
-                    accepted(case.route, case.text),
-                    "{}",
-                    case.name
-                );
-                assert_eq!(
-                    rig.started(Cue::Provisional),
-                    case.provisional_at,
-                    "{}",
-                    case.name
-                );
-                assert_eq!(rig.started(Cue::Cancelled).len(), 0, "{}", case.name);
+                check_ending_case(case).await;
             }
         })
         .await;

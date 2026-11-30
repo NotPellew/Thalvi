@@ -662,8 +662,8 @@ impl CaptureSession {
                 }
                 if matches!(route, CaptureRoute::Paste | CaptureRoute::Write) {
                     pending.source = EndingSource::Final;
-                    pending.heard = before.to_owned();
-                    pending.text = before.to_owned();
+                    before.clone_into(&mut pending.heard);
+                    before.clone_into(&mut pending.text);
                     return Ok(FinalStep::Continue {
                         cancelled_pending: false,
                     });
@@ -724,15 +724,14 @@ impl CaptureSession {
             Some((Ending::Submit, before)) => (deliver(CaptureRoute::Submit, false), before),
             Some((Ending::Task, before)) => (deliver(CaptureRoute::Task, false), before),
             Some((Ending::Cancel, before)) => (Heard::NeverMind, before),
-            Some((Ending::Scratch, _)) => return None,
             None if self.is_whole_task(combined) => (deliver(CaptureRoute::Task, true), combined),
-            None => return None,
+            Some((Ending::Scratch, _)) | None => return None,
         };
         (before.chars().count() <= MAX_CAPTURE_CHARS).then(|| (heard, before.to_owned()))
     }
 
     /// Applies a partial transcript to a wake capture. An ending the capture so far ends in
-    /// is only a candidate: [`Self::on_quiet_frame`] arms it after [`PROMOTION_FRAMES`] quiet
+    /// is only a candidate: [`Self::on_quiet_frame`] arms it after three quiet
     /// frames, so a phrase inside a sentence never acts. A partial restating the armed ending
     /// changes nothing, and one that changes a pasted or written text updates it in place; any
     /// other partial with words cancels the armed ending. Empty and artifact-only partials
@@ -1015,6 +1014,8 @@ mod tests {
     fn partial(session: &mut CaptureSession, text: &str) -> PartialStep {
         session.on_partial(text)
     }
+
+    type Armed = Option<(CaptureRoute, &'static str, bool)>;
 
     /// `frames` quiet frames 80 ms apart from `base`; the last step.
     fn quiet(session: &mut CaptureSession, base: Instant, frames: u64) -> QuietStep {
@@ -1303,7 +1304,6 @@ mod tests {
     fn an_ending_in_a_partial_acts_only_after_quiet_and_only_when_a_final_would_deliver() {
         let base = Instant::now();
         // (said, what it became after three quiet frames)
-        type Armed = Option<(CaptureRoute, &'static str, bool)>;
         let cases: [(&str, Armed); 5] = [
             ("hello submit", Some((CaptureRoute::Submit, "hello", false))),
             (

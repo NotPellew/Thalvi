@@ -1918,7 +1918,7 @@ where
                 Step::Frame(Err(error)) => Some(Done::Failed(error.into())),
                 Step::Frame(Ok(queued)) => match self.on_frame(live, &queued).await {
                     Ok(done) => done,
-                    Err(stop) => Some(stop.into()),
+                    Err(failed) => Some(failed.into()),
                 },
                 Step::Cue(end) => {
                     live.last_audio = Instant::now();
@@ -2447,6 +2447,16 @@ where
             }
             return Ok(None);
         }
+        self.hold_frame(live, frame, now).await
+    }
+
+    /// Holds a frame while a final-armed ending waits for the user to be heard continuing.
+    async fn hold_frame(
+        &mut self,
+        live: &mut Live<R::Session>,
+        frame: &Frame,
+        now: Instant,
+    ) -> Result<Option<Done>, Stop> {
         if live.held.len() == usize::from(CONTINUATION_FRAMES) {
             live.held.pop_front();
         }
