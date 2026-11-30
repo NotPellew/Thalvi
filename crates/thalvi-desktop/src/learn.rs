@@ -26,11 +26,8 @@ pub enum FieldEnd {
 pub enum FieldLimit {
     Desktop(&'static str),
     NoAccessibility,
-    NotShared {
-        app: String,
-    },
     /// An app shares no text, with advice that fits the desktop it runs on.
-    NotSharedWithHint {
+    NotShared {
         app: String,
         hint: &'static str,
     },
@@ -45,12 +42,7 @@ impl FieldLimit {
             Self::NoAccessibility => {
                 "Thalvi can't reach this desktop's accessibility service.".to_owned()
             }
-            Self::NotShared { app } => format!(
-                "{app} shares no text with Thalvi. For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility."
-            ),
-            Self::NotSharedWithHint { app, hint } => {
-                format!("{app} shares no text with Thalvi. {hint}")
-            }
+            Self::NotShared { app, hint } => format!("{app} shares no text with Thalvi. {hint}"),
         }
     }
 }
@@ -459,7 +451,7 @@ fn limit_kind(limit: &FieldLimit) -> &'static str {
     match limit {
         FieldLimit::Desktop(_) => "desktop",
         FieldLimit::NoAccessibility => "no_accessibility",
-        FieldLimit::NotShared { .. } | FieldLimit::NotSharedWithHint { .. } => "not_shared",
+        FieldLimit::NotShared { .. } => "not_shared",
     }
 }
 
@@ -555,91 +547,5 @@ impl Learning {
             .suggestions
             .iter()
             .any(|suggestion| suggestion.word == word)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use crate::metrics::{RecordKinds, Recorder};
-
-    use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("thalvi-learn-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-
-        fn root(&self) -> PathBuf {
-            self.0.join("recordings")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    struct FakeField(Vec<Result<String, FieldEnd>>);
-
-    impl Field for FakeField {
-        fn text(&mut self) -> Result<String, FieldEnd> {
-            self.0.remove(0)
-        }
-    }
-
-    #[tokio::test]
-    async fn a_watched_paste_records_only_its_outcome_and_counts_never_field_text() {
-        // High risk: #875 - a leak here would silently expose the user's whole field.
-        let private = "CYBER-X2-PRIVATE-FIELD-TEXT-7f3a";
-        let dir = TempDir::new();
-        let recorder = Recorder::in_dir(
-            RecordKinds {
-                metrics: true,
-                text: false,
-                audio: false,
-            },
-            dir.root(),
-        )
-        .expect("the recorder starts");
-        let field = FakeField(vec![
-            Ok(format!("before {private} after")),
-            Ok("before Cybrex2 after".to_owned()),
-            Err(FieldEnd::FocusLeft),
-        ]);
-        let (_enabled, enabled_rx) = watch::channel(true);
-        let (_cancel, cancel_rx) = oneshot::channel();
-        let learned = watch(
-            Ok(Box::new(field) as Box<dyn Field>),
-            private,
-            &[],
-            enabled_rx,
-            cancel_rx,
-            &recorder.metrics(),
-        )
-        .await;
-        recorder.finish().await;
-        let log = std::fs::read_to_string(dir.root().join("metrics.jsonl"))
-            .expect("the watch wrote one metric");
-        assert!(
-            !log.contains(private),
-            "High risk: #875 field text reached the metrics log: {log}"
-        );
-        assert!(
-            !log.contains("before") && !log.contains("after"),
-            "High risk: #875 anchors reached the metrics log: {log}"
-        );
-        let line: serde_json::Value =
-            serde_json::from_str(log.lines().next().expect("a metric line")).expect("a JSON line");
-        assert_eq!(line["event"], Event::FieldWatch.name());
-        assert_eq!(line["outcome"], "corrected");
-        assert_eq!(line["reads"], 3);
-        assert_eq!(learned.corrected.as_deref(), Some("Cybrex2"));
     }
 }

@@ -1,13 +1,20 @@
 //! How Thalvi keeps a cleanup of one pasted dictation and suggests corrected names.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use thalvi_desktop::learn::{
     Field, FieldEnd, FieldLimit, FieldProbe, Learned, Spans, Suggestion, suggestions, watch,
 };
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Event, RecordKinds, Recorder};
 use tokio::sync::{oneshot, watch as tokio_watch};
+
+fn dir(test: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("learn-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Read {
@@ -320,15 +327,26 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
         }));
         let (_enabled, enabled_rx) = tokio_watch::channel(true);
         let (_cancel, cancel_rx) = oneshot::channel();
+        let root = dir(&format!("{end:?}"));
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .expect("the recorder starts");
         let learned = watch(
             resolved(Arc::clone(&shared), None),
             "cyber x2",
             &[],
             enabled_rx,
             cancel_rx,
-            &Recorder::disabled().metrics(),
+            &recorder.metrics(),
         )
         .await;
+        recorder.finish().await;
         assert_eq!(reads(&shared), 3, "{end:?}");
         assert_eq!(
             learned,
@@ -340,6 +358,59 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
                 }],
             },
             "{end:?}"
+        );
+        let log = std::fs::read_to_string(root.join("metrics.jsonl"))
+            .expect("the watch wrote one metric");
+        let line: serde_json::Value =
+            serde_json::from_str(log.lines().next().expect("a metric line")).expect("a JSON line");
+        assert_eq!(line["event"], Event::FieldWatch.name(), "{end:?}");
+        assert_eq!(line["outcome"], "corrected", "{end:?}");
+        assert_eq!(line["reads"], 3, "{end:?}");
+
+        // High risk: #875 - a leak here would silently expose the user's whole field.
+        let private = "CYBER-X2-PRIVATE-FIELD-TEXT-7f3a";
+        let left = "z".repeat(210);
+        let right = format!(" after{}", "q".repeat(210));
+        let shared = Arc::new(Mutex::new(Shared {
+            reads: vec![
+                Read::Text(format!("{private}{left} before cyber x2{right}")),
+                Read::Text(format!("{left} before Cybrex2{right}")),
+                Read::End(end),
+            ],
+            taken: 0,
+        }));
+        let (_enabled, enabled_rx) = tokio_watch::channel(true);
+        let (_cancel, cancel_rx) = oneshot::channel();
+        let root = dir(&format!("{end:?}-private"));
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .expect("the recorder starts");
+        let learned = watch(
+            resolved(shared, None),
+            "cyber x2",
+            &[],
+            enabled_rx,
+            cancel_rx,
+            &recorder.metrics(),
+        )
+        .await;
+        recorder.finish().await;
+        assert_eq!(learned.corrected.as_deref(), Some("Cybrex2"), "{end:?}");
+        let log = std::fs::read_to_string(root.join("metrics.jsonl"))
+            .expect("the watch wrote one metric");
+        assert!(
+            !log.contains(private),
+            "High risk: #875 field text reached the metrics log: {log}"
+        );
+        assert!(
+            !log.contains(&left[..200]) && !log.contains(&right[..200]),
+            "High risk: #875 anchors reached the metrics log: {log}"
         );
     }
 }
@@ -421,7 +492,8 @@ async fn a_field_limit_ends_the_watch_without_reading() {
     assert_eq!(reads(&shared), 0);
     assert_eq!(
         FieldLimit::NotShared {
-            app: "T3 Code".to_owned()
+            app: "T3 Code".to_owned(),
+            hint: "For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility.",
         }
         .reason(),
         "T3 Code shares no text with Thalvi. For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility."

@@ -50,6 +50,8 @@ fn reannounce(registrar: &dyn Subscribe) {
 
 const WAIT: Duration = Duration::from_secs(1);
 const MAX_CHARS: usize = 20_000;
+/// Chromium and Electron apps need their renderer accessibility switched on.
+const HINT: &str = "For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility.";
 const PASSWORD_TEXT: u32 = 40;
 const MAX_RECENT: usize = 64;
 
@@ -485,12 +487,14 @@ impl FieldProbe for Armed {
             if Instant::now() >= until {
                 return Err(FieldLimit::NotShared {
                     app: self.window.class.clone(),
+                    hint: HINT,
                 });
             }
             let Some((at, pid, object)) = self.source.wait(self.since, self.window.pid, until)
             else {
                 return Err(FieldLimit::NotShared {
                     app: self.window.class.clone(),
+                    hint: HINT,
                 });
             };
             if at < self.since
@@ -738,15 +742,12 @@ mod tests {
                 (Ok(mut field), Some(want)) => {
                     assert_eq!(field.text().unwrap(), want, "{name}");
                 }
-                (Err(FieldLimit::NotShared { app }), None) => assert_eq!(app, "t3code", "{name}"),
-                (
-                    Err(
-                        FieldLimit::Desktop(_)
-                        | FieldLimit::NoAccessibility
-                        | FieldLimit::NotSharedWithHint { .. },
-                    ),
-                    None,
-                ) => panic!("{name}: the stub answered instead of selecting"),
+                (Err(FieldLimit::NotShared { app, .. }), None) => {
+                    assert_eq!(app, "t3code", "{name}")
+                }
+                (Err(FieldLimit::Desktop(_) | FieldLimit::NoAccessibility), None) => {
+                    panic!("{name}: the stub answered instead of selecting")
+                }
                 (Ok(_), None) => panic!("{name}: a field was found but none should be"),
                 (Err(FieldLimit::NoAccessibility), Some(_)) => {
                     panic!("{name}: the bus was reported unreachable")
@@ -754,10 +755,9 @@ mod tests {
                 (Err(FieldLimit::Desktop(_)), Some(_)) => {
                     panic!("{name}: the desktop was reported unsupported")
                 }
-                (
-                    Err(FieldLimit::NotShared { .. } | FieldLimit::NotSharedWithHint { .. }),
-                    Some(_),
-                ) => panic!("{name}: no field was shared"),
+                (Err(FieldLimit::NotShared { .. }), Some(_)) => {
+                    panic!("{name}: no field was shared")
+                }
             }
         }
     }
