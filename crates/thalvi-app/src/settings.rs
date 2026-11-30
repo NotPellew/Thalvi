@@ -154,11 +154,12 @@ impl Store {
         }))
     }
 
-    /// The config in effect: the file if there is one, else the defaults.
+    /// The config in effect, as tests read it back from the file.
     ///
     /// # Errors
     /// Fails when the file cannot be read or is not valid.
-    pub fn load(&self) -> Result<DesktopConfig, String> {
+    #[cfg(test)]
+    pub(crate) fn load(&self) -> Result<DesktopConfig, String> {
         self.load_lenient().map(|(config, _)| config)
     }
 
