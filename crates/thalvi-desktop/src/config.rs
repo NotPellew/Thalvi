@@ -1,6 +1,7 @@
 //! Desktop configuration, validated once at load.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -42,6 +43,19 @@ pub enum ConfigError {
         #[source]
         source: HostError,
     },
+}
+
+/// A top-level setting the file could not use, with the reason shown to the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IgnoredSetting {
+    pub key: String,
+    pub reason: String,
+}
+
+impl fmt::Display for IgnoredSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.key, self.reason)
+    }
 }
 
 /// What the desktop app is configured to do. Every setting is optional in the file and has
@@ -633,27 +647,17 @@ impl DesktopConfig {
 }
 
 impl DesktopConfig {
-    /// Reads and validates the config at `path`.
+    /// Reads the config at `path` and the top-level settings it could not use, with their reasons.
     ///
     /// # Errors
-    /// Fails when the file cannot be read or a setting is unknown or out of range.
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+    /// Fails when the file cannot be read, is not a JSON object, or the desktop's default keys
+    /// cannot be bound.
+    pub fn load(path: &Path) -> Result<(Self, Vec<IgnoredSetting>), ConfigError> {
         let json = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_owned(),
             source,
         })?;
-        let invalid = |source| ConfigError::InvalidFile {
-            path: path.to_owned(),
-            source,
-        };
-        let raw: RawDesktopConfig = serde_json::from_str(&json).map_err(invalid)?;
-        let config =
-            Self::try_from(raw).map_err(|message| invalid(serde::de::Error::custom(message)))?;
-        Desktop::check_hold_keys(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
-            path: path.to_owned(),
-            source,
-        })?;
-        Ok(config)
+        load_with(path, &json, &Desktop::default_hold_keys(), Desktop::check_hold_keys)
     }
 
     /// Validates config `json`.
@@ -663,6 +667,26 @@ impl DesktopConfig {
     pub fn from_json_str(json: &str) -> Result<Self, ConfigError> {
         Ok(serde_json::from_str(json)?)
     }
+}
+
+/// Reads `json` as the config at `path`, with the desktop's `defaults` and key `check`.
+fn load_with(
+    path: &Path,
+    json: &str,
+    defaults: &KeyDefaults,
+    check: impl Fn(&[KeyBind]) -> Result<(), HostError>,
+) -> Result<(DesktopConfig, Vec<IgnoredSetting>), ConfigError> {
+    let invalid = |source| ConfigError::InvalidFile {
+        path: path.to_owned(),
+        source,
+    };
+    let raw: RawDesktopConfig = serde_json::from_str(json).map_err(invalid)?;
+    let config = build(raw, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))?;
+    check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok((config, Vec::new()))
 }
 
 #[derive(Deserialize)]
@@ -1662,7 +1686,7 @@ mod tests {
         let path = dir.join("config.json");
         std::fs::write(&path, r#"{"ending_pause": {"task": 2}}"#).unwrap();
 
-        let loaded = DesktopConfig::load(&path).unwrap();
+        let (loaded, _) = DesktopConfig::load(&path).unwrap();
         let missing = DesktopConfig::load(&dir.join("missing.json")).unwrap_err();
         let broken_path = dir.join("broken.json");
         std::fs::write(&broken_path, "{1: 2}").unwrap();
@@ -1687,24 +1711,49 @@ mod tests {
             r#"{"microphone": "USB Mic", "look": "neon", "start_at_login": true}"#,
         )
         .unwrap();
-        for (case, bad, key) in [
-            ("a wrong type", r#""ending_pause": "later""#, "ending_pause"),
-            ("an out-of-range number", r#""history": {"limit": 0}"#, "history"),
-            ("an unknown choice", r#""look": "chartreuse""#, "look"),
-            ("an unknown top-level key", r#""colour": "blue""#, "colour"),
+        for (case, bad, key, reasons) in [
+            (
+                "a wrong type",
+                r#""ending_pause": "later""#,
+                "ending_pause",
+                &["ending_pause: invalid type"][..],
+            ),
+            (
+                "an out-of-range number",
+                r#""history": {"limit": 0}"#,
+                "history",
+                &["history: history limit"][..],
+            ),
+            (
+                "an unknown choice",
+                r#""look": "chartreuse""#,
+                "look",
+                &["look: look must be"][..],
+            ),
+            (
+                "an unknown top-level key",
+                r#""colour": "blue""#,
+                "colour",
+                &["colour: Thalvi has no such setting."][..],
+            ),
             (
                 "a script naming a defaulted app",
                 r#""apps": {"t3": {}}, "scripts": [{"phrase": "open docs", "action": "focus_app", "destination": "t3"}]"#,
                 "apps",
+                &["apps: apps.t3", "scripts: No app named"][..],
             ),
         ] {
             let json = format!(
                 "{{\"microphone\": \"USB Mic\", \"look\": \"neon\", \"start_at_login\": true, {bad}}}"
             );
             std::fs::write(&path, &json).unwrap();
-            let config = DesktopConfig::load(&path)
+            let (config, ignored) = DesktopConfig::load(&path)
                 .unwrap_or_else(|error| panic!("{case} should start: {error}"));
             assert_eq!(config, defaults, "{case}: only {key} should be defaulted");
+            assert_eq!(ignored.len(), reasons.len(), "{case}: {ignored:?}");
+            for (reason, expected) in ignored.iter().zip(reasons) {
+                assert!(reason.to_string().contains(expected), "{case}: {reason}");
+            }
         }
         std::fs::write(&path, "[]").unwrap();
         assert!(
@@ -1712,5 +1761,37 @@ mod tests {
             "a file that is not an object stays an error"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_this_desktop_cannot_bind_falls_back_to_the_default_rows() {
+        let path = Path::new("desktop.json");
+        let refuses_other = |keys: &[KeyBind]| {
+            (keys == default_keys(&HYPRLAND()))
+                .then_some(())
+                .ok_or_else(|| {
+                    HostError::Unsupported("Hyprland binds only F1 to F12 alone.".to_owned())
+                })
+        };
+        let json = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "Ctrl+A"}], "microphone": "USB Mic"}"#;
+        let (config, ignored) = load_with(path, json, &HYPRLAND(), refuses_other)
+            .unwrap_or_else(|error| panic!("unbindable keys should start: {error}"));
+        assert_eq!(config.keys, default_keys(&HYPRLAND()));
+        assert_eq!(config.microphone.as_deref(), Some("USB Mic"));
+        assert_eq!(ignored.len(), 1, "{ignored:?}");
+        assert_eq!(ignored[0].key, "keys");
+        assert!(
+            ignored[0].reason.contains("F1 to F12"),
+            "{}",
+            ignored[0].reason
+        );
+
+        let refuses_all = |_: &[KeyBind]| {
+            Err(HostError::Unsupported("no keys can be bound.".to_owned()))
+        };
+        assert!(matches!(
+            load_with(path, "{}", &HYPRLAND(), refuses_all),
+            Err(ConfigError::UnbindableKeys { .. })
+        ));
     }
 }

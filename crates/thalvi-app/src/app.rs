@@ -339,7 +339,7 @@ impl AppState {
         whisper_helpers: std::path::PathBuf,
     ) -> Result<Started, String> {
         let store = Store::new(config)?;
-        let (config, first_start, cleaned) = store.start()?;
+        let (config, first_start, cleaned, _ignored) = store.start()?;
         let marker = Marker::take(&store.sibling(Marker::FILE));
         let arrival = marker.as_ref().map(|marker| marker.arrival(running));
         let (updates, inbox) = update::channel(Snapshot::start(
@@ -1715,7 +1715,7 @@ mod tests {
             .unwrap();
             save_over(&saves, crate::commands::settings_patch(&patch)).unwrap();
 
-            let file = DesktopConfig::load(&path).unwrap();
+            let (file, _) = DesktopConfig::load(&path).unwrap();
             let _ = std::fs::remove_dir_all(&dir);
             assert!(
                 holds(&saves.config()),
