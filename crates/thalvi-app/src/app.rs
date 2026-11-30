@@ -36,6 +36,7 @@ use crate::client;
 use crate::commands;
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
+use crate::model_switch::ModelSwitch;
 use crate::overlay::{FailureSink, Overlay};
 use crate::runner::{AudioStatus, Control, EngineLink, Restart};
 use serde_json::Value;
@@ -281,6 +282,8 @@ pub struct AppState {
     pub overlay: Overlay,
     pub speech_downloads: SpeechDownloads,
     pub(crate) downloads: ActiveDownloads,
+    /// The on-device model a Settings choice is fetching before it is saved.
+    pub(crate) model_switch: ModelSwitch,
     pub chat_install: tokio::sync::Mutex<()>,
     /// Where the speech model runs, shared with the engine thread that loads it.
     pub speech_devices: Arc<SpeechDevices>,
@@ -382,6 +385,7 @@ impl AppState {
             saves: SyncedConfig::new(store, config.clone()),
             overlay: Overlay::default(),
             speech_downloads: SpeechDownloads::default(),
+            model_switch: ModelSwitch::default(),
             downloads: ActiveDownloads::new(),
             chat_install: tokio::sync::Mutex::new(()),
             speech_devices,
@@ -782,6 +786,8 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::download_speech_model,
             commands::cancel_speech_download,
             commands::use_lighter_model,
+            commands::switch_speech_model,
+            commands::pending_speech_model,
             commands::open_speech_model_source,
             commands::check_speech_entry,
             commands::word_list_support,
