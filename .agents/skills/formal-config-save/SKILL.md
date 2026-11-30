@@ -112,6 +112,14 @@ or opens Settings, so no other writer exists yet. The notice, dialog, shared bac
 lenient loader add no writer, lock, temporary name or apply path, so the model and its three
 invariants are unchanged.
 
+Keeping the only copy of the original (#761 repair) makes `Store::backup` skip a name that is the
+config or whose temporary name is the config, and a name that already holds different content,
+finding a further content-derived name instead. The lenient loader ignores a top-level setting whose
+value repeats a key at any depth, and repeats of the top-level key itself, with the original copied
+as above. All of this is still one read and one copy before `setup` serves requests or opens
+Settings: no save writer, lock, temporary name or apply path changes, so the model and its three
+invariants are unchanged.
+
 Cleaning a 0.1.3 file at start replaces the conversation-head rewrite in `Store::start`: a file that
 holds `wake.conversation`, Discord commands or `themes` is first copied unchanged to
 `desktop.json.0.1.3`, or, when that exists, a name taken from its contents (its own temporary
