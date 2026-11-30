@@ -46,6 +46,8 @@ const SLOW_PASTE: &str = r#"{"ending_pause": {"paste": 2.5}}"#;
 #[derive(Clone, Copy)]
 enum Kind {
     Quiet,
+    /// Untagged silence, for the tail after quiet speech has been heard.
+    Silence,
     Voice,
     /// Low noise the detector calls speech normally but not while an ending is pending.
     Hiss,
@@ -128,6 +130,7 @@ impl Kind {
     fn frame(self, id: usize) -> Frame {
         match self {
             Self::Quiet => quiet(id),
+            Self::Silence => [0; FRAME_SAMPLES],
             Self::Voice => voiced(id),
             Self::Hiss => hiss(id),
             Self::QuietWord | Self::QuietPassage => {
@@ -479,7 +482,7 @@ async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
 
                 if uploads {
                     rig.feed_until(voice_ms, kind).await;
-                    rig.feed_until(1_600, Kind::Quiet).await;
+                    rig.feed_until(voice_ms + 1_200, Kind::Silence).await;
                 } else {
                     rig.feed_until(1_600, kind).await;
                     assert!(
@@ -550,8 +553,8 @@ async fn a_long_silent_hold_keeps_only_the_last_two_seconds_before_voice() {
             let sent = tags(&rig.sent());
             assert_eq!(
                 sent.len(),
-                26,
-                "the last 25 silent frames and the third voice frame"
+                28,
+                "the last 25 silent frames and all three voice frames"
             );
             assert_eq!(sent[0], 18, "only the last 2 s of the silent lead is kept");
             rig.release(3_680).await;
@@ -604,7 +607,7 @@ async fn a_second_capture_does_not_inherit_the_voice_gate_state() {
             rig.server.ready();
             settle().await;
             rig.at(rig.now() + 230).await;
-            let before = rig.server.calls().len();
+            let before = rig.sent().len();
             let mut state = 12_345;
             for _ in 0..20 {
                 rig.at(rig.now() + FRAME_MS).await;
@@ -613,9 +616,18 @@ async fn a_second_capture_does_not_inherit_the_voice_gate_state() {
             }
             rig.release(rig.now() + FRAME_MS).await;
             assert_eq!(
-                rig.server.calls().len(),
+                rig.sent().len(),
                 before,
-                "the noise-only hold sends nothing after a spoken one"
+                "the noise-only hold sends no frames after a spoken one"
+            );
+            assert_eq!(
+                rig.server
+                    .calls()
+                    .iter()
+                    .filter(|call| matches!(call, FakeCall::FinishAudio))
+                    .count(),
+                1,
+                "the noise-only hold makes no second upload"
             );
             assert_eq!(
                 finished(task).await,

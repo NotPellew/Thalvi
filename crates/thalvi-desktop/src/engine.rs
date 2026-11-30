@@ -62,6 +62,9 @@ const CONTINUATION_FRAMES: u8 = 3;
 /// Voice frames, 240 ms, that make a buffered capture worth a whole-clip recognizer call.
 const VOICE_FRAMES: u8 = 3;
 
+/// Leading silence kept before voice, 25 frames or 2 s: a silent hold cannot grow without bound.
+const LEADING_SILENCE_FRAMES: usize = 25;
+
 /// The shortest hold of the dictation key that dictates; a shorter one is a slip of the finger.
 pub const MIN_HOLD: Duration = Duration::from_millis(300);
 
@@ -520,7 +523,7 @@ pub struct Engine<R, W, C> {
     cues_on: Cues,
     gate: InputGate,
     vad: VadDetector,
-    /// The stricter detector decides whether a buffered capture has enough voice to be sent.
+    /// The non-strict detector decides whether a buffered capture has enough voice to be sent.
     gate_vad: VadDetector,
     endings: Endings,
     pauses: EndingPauses,
@@ -656,7 +659,7 @@ struct Live<S> {
     relayed: bool,
     /// Whether the latest frame was speech.
     speech: bool,
-    /// Voice frames the strict detector heard, and the last one's time, for the whole-clip gate.
+    /// Voice frames the non-strict detector heard, and the last one's time, for the whole-clip gate.
     voiced: u8,
     voice_at: Option<Instant>,
     /// Frames held until the whole-clip gate passes, including the silence before the first voice.
@@ -1446,6 +1449,9 @@ where
     ) -> CaptureOutcome {
         self.writing_window = window;
         self.cancel.borrow_and_update();
+        // An adapted detector hears quiet noise as speech; each capture starts with a fresh one.
+        self.vad = VadDetector::new();
+        self.gate_vad = VadDetector::new();
         self.set_state(&EngineState::StartingCapture);
         let source = if frames.fed() { "file" } else { "microphone" };
         let started = Instant::now();
@@ -2358,10 +2364,12 @@ where
             }
         }
         if live.session.buffers_audio() && live.voiced < VOICE_FRAMES {
-            let voice = self.gate_vad.speech(frame, true);
+            let voice = self.gate_vad.speech(frame, false);
             if voice {
                 live.voiced += 1;
                 live.voice_at = Some(now);
+            } else if live.voiced == 0 && live.unsent.len() == LEADING_SILENCE_FRAMES {
+                live.unsent.remove(0);
             }
             if live.voiced < VOICE_FRAMES {
                 live.unsent.push(*frame);
