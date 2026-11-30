@@ -71,22 +71,35 @@ pub fn clean(text: &str, words: &WordList) -> Cleaned {
     }
 }
 
-/// Whether the whole result is the word list or some of its entries, once case, punctuation and
-/// accents are folded. One entry is not enough: it could be a word the user said.
+/// Whether the whole result is some of the word list's entries, once case, punctuation, accents
+/// and separators are folded. One entry is not enough: it could be a word the user said.
 fn is_echo(text: &str, words: &WordList) -> bool {
     if words.phrases().len() < 2 {
         return false;
     }
-    if fold(text) == fold(&words.hint()) {
-        return true;
+    let folded = fold(text);
+    if folded.is_empty() {
+        return false;
     }
-    let entries: Vec<String> = words.phrases().iter().map(|word| fold(word)).collect();
-    let spoken: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .map(fold)
+    let entries: Vec<String> = words
+        .phrases()
+        .iter()
+        .map(|word| fold(word))
         .filter(|word| !word.is_empty())
         .collect();
-    !spoken.is_empty() && spoken.iter().all(|word| entries.contains(word))
+    let mut reached = vec![false; folded.len() + 1];
+    reached[0] = true;
+    for at in 0..folded.len() {
+        if !reached[at] {
+            continue;
+        }
+        for entry in &entries {
+            if folded[at..].starts_with(entry) {
+                reached[at + entry.len()] = true;
+            }
+        }
+    }
+    reached[folded.len()]
 }
 
 /// Where a known credit starts at the end of `text`, or `None` when it does not end one.
