@@ -84,7 +84,7 @@ sends two settings requests at once reaches it without the user, because
 
 ## Covers
 
-Sync commit: `eb833fad859caffc8faca25c25ca3a123f99c46e`. [source.json](source.json)
+Sync commit: `c1a64e2a48ca0adda16456ae68fb3223c22a3bf1`. [source.json](source.json)
 records whole-file hashes, so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
@@ -127,6 +127,10 @@ name), then rewritten without
 them through `write_atomically`. Both writes run in `AppState::start` before `setup` serves
 requests or opens Settings, so no other writer exists yet. `setup` then shows a message box that
 writes nothing. The model and its three invariants are unchanged.
+
+Cleaning also takes the older `stt` fields 0.1.3 ignored (`merge`, `secondary`, entry `extra` and
+`final_pass` flags, `extra` and `second_pass` entries) out of that same rewrite (#869). It adds no
+write, copy or writer, so the model and its three invariants are unchanged.
 
 Dropping the old config formats (#804) leaves `Store::start` writing only on a first start: the
 rewrites of a file with old keys or a removed speech entry are gone. That write still happens in
