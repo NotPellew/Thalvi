@@ -1,8 +1,8 @@
 {
-  "sync_commit": "f176f0f515432fcab85b8dfb12b53d01c72b61c0",
+  "sync_commit": "8dcab41e83b06f6aabacbf11fb2ec4e6cc43d801",
   "files": {
     "crates/thalvi-app/src/settings.rs": {
-      "sha256": "c28bace299511c3278c9a05f28a00cc2a430df13941ec241def9ee91bb0bfecc",
+      "sha256": "0d62e9856fc951f9c4fb4ee538cfe7d75b8206940d5a8d90ca666801aff40a45",
       "functions": [
         "Store::start",
         "Store::save",
@@ -30,7 +30,7 @@
       ]
     },
     "crates/thalvi-app/src/app.rs": {
-      "sha256": "69b191e09726db71f0fdd425e15310950880b6242aa226748e6b190924dff839",
+      "sha256": "ea52c4b5ab330c2f7622fa9aeb328d3460f54eb0e903e13000a795fcc4d29575",
       "functions": [
         "setup",
         "AppState::config",
@@ -57,14 +57,14 @@
       ]
     },
     "crates/thalvi-desktop/src/host/channel.rs": {
-      "sha256": "3551f515b6fa50b357447892a1e7487b7ead5f306249f067fdedea12cb2fa5df",
+      "sha256": "5958f2f8edd3f3094371f4768b2bf1f178a206695613f437c3da503c43de6b80",
       "functions": [
         "accept",
         "Serving::drop"
       ]
     },
     "crates/thalvi-desktop/src/host/windows/pipe.rs": {
-      "sha256": "6985515f3e687185868d1b5d4898551c5c43c21316ef063a91d560eca33e8968",
+      "sha256": "fda1a3bd87cfbd681ce1fae052e20a09a1f853245f8862d19f0e7373582c064c",
       "functions": [
         "accept",
         "answer"
