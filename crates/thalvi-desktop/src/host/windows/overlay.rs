@@ -212,7 +212,7 @@ impl Dib {
         let dc = unsafe { CreateCompatibleDC(None) };
         let mut bits: *mut c_void = std::ptr::null_mut();
         // SAFETY: `info` describes the DIB and outlives the call; `bits` receives its pixels.
-        let bitmap = unsafe {
+        let bitmap = match unsafe {
             CreateDIBSection(
                 Some(dc),
                 &raw const info,
@@ -221,8 +221,14 @@ impl Dib {
                 None,
                 0,
             )
-        }
-        .map_err(failed)?;
+        } {
+            Ok(bitmap) => bitmap,
+            Err(error) => {
+                // SAFETY: the DC made above, which nothing else holds.
+                let _ = unsafe { DeleteDC(dc) };
+                return Err(failed(error));
+            }
+        };
         // SAFETY: both handles were just made; the bitmap stays selected until the DC is deleted.
         unsafe { SelectObject(dc, bitmap.into()) };
         let dib = Self {
