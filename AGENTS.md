@@ -184,6 +184,9 @@ only `--in-diff` against the base with no desktop session and a throwaway
 - Use `.github/pull_request_template.md` for every PR body, including PRs
   created through CLI tools; preserve its headings and remove instructional
   comments.
+- A PR that edits or deletes an existing test names each one under Changed
+  tests, with why it changed; `.github/scripts/changed-tests origin/main HEAD`
+  lists them, and the `tests-explained` check fails on one left out.
 - Label every issue `area:desktop`, plus `windows`
   when Windows behaviour is involved. `ready` marks an issue the dispatcher
   can take; `ci-regression` marks the one the heavy tier files.
