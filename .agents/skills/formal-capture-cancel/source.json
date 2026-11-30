@@ -1,8 +1,8 @@
 {
-  "sync_commit": "697b197cf8e9bf688c76fa779c5ef2dabdc2d577",
+  "sync_commit": "3a780cb5966efd31217d79d7db8a61cf1b7a52d9",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
-      "sha256": "867bd9409f3b9b6373128c2393c0072c72fe8e3e0e7ce568690d3c5b7c93173c",
+      "sha256": "51582d626df8a3b3e97b9e3948c163dac92eb40a5d3f43010cccef211a080fe4",
       "functions": [
         "Requests::take",
         "Requests::read_queued",
