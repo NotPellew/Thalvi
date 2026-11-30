@@ -64,7 +64,9 @@ fn quiet_speech() -> &'static [Frame] {
     FRAMES.get_or_init(|| {
         let wav = include_bytes!("../../../.github/scripts/e2e/fixtures/dictation-feed.wav");
         wav[44..]
-            .chunks_exact(2 * FRAME_SAMPLES)
+            .as_chunks::<{ 2 * FRAME_SAMPLES }>()
+            .0
+            .iter()
             .map(|chunk| {
                 std::array::from_fn(|i| i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]) / 100)
             })
@@ -76,7 +78,7 @@ fn quiet_speech() -> &'static [Frame] {
 fn low_noise(state: &mut u32) -> Frame {
     std::array::from_fn(|_| {
         *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        i16::try_from((((*state >> 16) % 2001) as i32 - 1000) * 60 / 100).unwrap()
+        i16::try_from((i32::try_from((*state >> 16) % 2001).unwrap() - 1000) * 60 / 100).unwrap()
     })
 }
 
