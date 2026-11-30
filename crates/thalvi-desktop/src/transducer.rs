@@ -1488,7 +1488,9 @@ impl<B: Backend> Buffered<B> {
             }
             Some(Arc::new(full))
         };
-        let encoded: &[f32] = encoded_owned.as_deref().map_or(&shape.silence, Vec::as_slice);
+        let encoded: &[f32] = encoded_owned
+            .as_deref()
+            .map_or(&shape.silence, Vec::as_slice);
         let emitted = self.backend.decode(
             encoded,
             shape.frames,

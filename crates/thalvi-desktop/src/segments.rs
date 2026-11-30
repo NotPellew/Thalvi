@@ -128,7 +128,9 @@ impl<D: FrameDecoder> Segments<D> {
             return Ok(self.trailing_blanks >= self.endpoint_blanks + HOLD_FRAMES);
         }
         self.looked_ahead = true;
-        Ok(!self.decoder.has_pending(&vec![0.0; self.lookahead_samples])?)
+        Ok(!self
+            .decoder
+            .has_pending(&vec![0.0; self.lookahead_samples])?)
     }
 
     fn flush_final(&mut self) -> Vec<RecognizerEvent> {

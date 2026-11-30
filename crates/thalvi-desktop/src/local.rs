@@ -575,18 +575,18 @@ impl<M: SpeechModel> Work<M> {
                 }
             }
             let started = Instant::now();
-            let (result, ended_here) =
-                match saw_end.then(|| stream.finish_batch(&batch)).flatten() {
-                    Some(result) => (result, true),
-                    None => (
-                        if let [only] = batch.as_slice() {
-                            stream.accept(only)
-                        } else {
-                            stream.accept_batch(&batch)
-                        },
-                        false,
-                    ),
-                };
+            let (result, ended_here) = match saw_end.then(|| stream.finish_batch(&batch)).flatten()
+            {
+                Some(result) => (result, true),
+                None => (
+                    if let [only] = batch.as_slice() {
+                        stream.accept(only)
+                    } else {
+                        stream.accept_batch(&batch)
+                    },
+                    false,
+                ),
+            };
             let took = started.elapsed();
             let count = batch.len();
             self.backlog.took_many(count);
