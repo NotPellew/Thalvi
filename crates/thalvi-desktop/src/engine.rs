@@ -1783,7 +1783,7 @@ where
     }
 
     /// Whether a buffered capture has too little voice to justify a whole-clip call.
-    fn gate_failed<S: RecognizerSession>(&self, live: &Live<S>) -> bool {
+    fn gate_failed<S: RecognizerSession>(live: &Live<S>) -> bool {
         live.session.buffers_audio() && live.voiced < VOICE_FRAMES
     }
 
@@ -1811,7 +1811,7 @@ where
         if let (Some(at), Some(held)) = (released, held) {
             self.held_for = Some(at.duration_since(held.at));
             live.session.hold_released();
-            if self.gate_failed(live) {
+            if Self::gate_failed(live) {
                 return Some(self.no_voice());
             }
             if live.session.buffers_audio() {
@@ -1958,7 +1958,7 @@ where
                 self.publish(live);
                 None
             }
-            _ if live.session.buffers_audio() => Some(if self.gate_failed(live) {
+            _ if live.session.buffers_audio() => Some(if Self::gate_failed(live) {
                 self.no_voice()
             } else {
                 Done::Failed(CaptureError::Recognizer(RecognizerError::said(
@@ -1981,7 +1981,7 @@ where
         held: Option<&Started>,
         event: Result<RecognizerEvent, RecognizerError>,
     ) -> Option<Done> {
-        if self.gate_failed(live) && !matches!(event, Err(_)) {
+        if Self::gate_failed(live) && event.is_ok() {
             return None;
         }
         match event {
@@ -2033,7 +2033,7 @@ where
 
     /// Ends a released hold with the text the recognizer has.
     fn hold_done(&mut self, live: &mut Live<R::Session>, held: Option<&Started>) -> Done {
-        if self.gate_failed(live) {
+        if Self::gate_failed(live) {
             return self.no_voice();
         }
         if held.is_none()
@@ -2123,7 +2123,7 @@ where
             live.cutoff = Some(cutoff);
         }
         live.session.hold_released();
-        if self.gate_failed(live) {
+        if Self::gate_failed(live) {
             return Some(self.no_voice());
         }
         if live.session.buffers_audio() {
@@ -2155,7 +2155,7 @@ where
 
     /// Ends a released hold: what was said, with the words still being recognized, is pasted.
     fn finish_hold(&mut self, live: &mut Live<R::Session>, held: Option<&Started>) -> Done {
-        if self.gate_failed(live) {
+        if Self::gate_failed(live) {
             return self.no_voice();
         }
         if let Some(partial) = live.partial.take().filter(|text| has_words(text))
