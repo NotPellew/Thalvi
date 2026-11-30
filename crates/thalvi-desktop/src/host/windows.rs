@@ -845,7 +845,7 @@ mod tests {
         });
         let target = desktop.capture_target().unwrap();
         assert_eq!(target.window(), Some(NOTEPAD));
-        assert_eq!(target.identity, identity(1, "notepad.exe"));
+        assert_eq!(target.identity(), Some(&identity(1, "notepad.exe")));
         assert_eq!(target.to_string(), "notepad.exe");
         assert_eq!(
             desktop.writing_target(&target).unwrap(),
@@ -1303,7 +1303,7 @@ mod tests {
 
         assert_eq!(desktop.api.read(|state| state.focused.clone()), [OTHER]);
         assert_eq!(target.window(), Some(OTHER));
-        assert_eq!(target.identity, identity(3, "T3 Code.exe"));
+        assert_eq!(target.identity(), Some(&identity(3, "T3 Code.exe")));
         let expected: Vec<KeyEvent> = [
             tap(0x11)[0],
             tap(0x10)[0],
