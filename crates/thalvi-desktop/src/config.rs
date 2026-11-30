@@ -878,9 +878,7 @@ fn load_with(
         }
     }
     for (position, key) in top.keys().enumerate() {
-        if !TOP_LEVEL_KEYS.contains(&key.as_str())
-            && !tainted.iter().any(|(name, _)| name == key)
-        {
+        if !TOP_LEVEL_KEYS.contains(&key.as_str()) && !tainted.iter().any(|(name, _)| name == key) {
             ignored.push((
                 position,
                 IgnoredSetting {
