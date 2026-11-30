@@ -103,6 +103,8 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .choice { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: var(--stack-gap); padding: var(--row-pad-y) var(--field-pad-x); border-bottom: var(--hairline) solid var(--line); }
 .choice[data-on="true"] { background: var(--nav-current-bg); }
 .choice > input[type="radio"] { margin: 0; accent-color: var(--neon); }
+/* WebKitGTK does not match :focus-visible on a radio that arrow keys moved focus to. */
+.choice:has(> input[type="radio"]:focus) { outline: var(--focus-width) solid var(--neon); outline-offset: calc(-1 * var(--focus-width)); }
 .choice > .phrase { font: var(--fs-13) var(--mono); overflow-wrap: anywhere; cursor: pointer; }
 .choice > .detail { min-width: 0; overflow-wrap: anywhere; }
 .choice > .detail > select { max-width: 100%; }
