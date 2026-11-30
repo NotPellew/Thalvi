@@ -4,15 +4,17 @@
 import argparse
 from contextlib import contextmanager
 import csv
+import faulthandler
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Thread, Timer
 import time
 from urllib.request import Request, urlopen
 
@@ -50,6 +52,47 @@ def wait_for(description, read, seconds=60):
             return value
         time.sleep(0.25)
     raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def stage(what, command, seconds, **kwargs):
+    """Runs one stage and kills its whole process tree when it overruns: an installer or app left
+    running keeps the CI step's output open, and the runner then loses the step's log."""
+    print(f"STAGE {what}", flush=True)
+    started = time.monotonic()
+    process = subprocess.Popen(command, start_new_session=not WINDOWS, **kwargs)
+    try:
+        code = process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], check=False)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise RuntimeError(f"{what} did not finish within {seconds} s, so its processes were killed") from None
+    require(code == 0, f"{what} failed with exit code {code}")
+    print(f"STAGE {what} took {time.monotonic() - started:.0f} s", flush=True)
+
+
+# Programs the Windows suite starts that can outlive it; one left running keeps the step's output open.
+WINDOWS_LEFTOVERS = ("thalvi-desktop.exe", "whisper-server.exe", "Thalvi*")
+
+
+def end_windows_leftovers():
+    for image in WINDOWS_LEFTOVERS:
+        subprocess.run(["taskkill", "/F", "/T", "/IM", image], check=False)
+
+
+def watchdog(seconds):
+    """Ends the suite when it overruns: prints where every thread is, then ends what it started."""
+    def overrun():
+        print(f"The suite did not finish within {seconds} s. Threads:", flush=True)
+        faulthandler.dump_traceback(all_threads=True)
+        end_windows_leftovers()
+        os._exit(1)
+    timer = Timer(seconds, overrun)
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def tauri(app, *args, **kwargs):
@@ -90,8 +133,9 @@ def build(app, work, feed, public_key, version):
     else:
         env["LD_LIBRARY_PATH"] = str(target / "release")
         env["LINUXDEPLOY_EXCLUDED_LIBRARIES"] = "libvulkan.so*"
-    tauri(app, "build", "--ci", "--bundles", bundle, "--features", "update-fixture",
-          "--config", config, *extra, "--", "--locked", env=env, check=True)
+    stage(f"build package {version}", ["node", app / "ui/node_modules/@tauri-apps/cli/tauri.js", "build", "--ci",
+          "--bundles", bundle, "--features", "update-fixture", "--config", config, *extra, "--", "--locked"],
+          900, cwd=app, env=env)
     suffix = "x64-setup.exe" if WINDOWS else "amd64.AppImage"
     name = f"Thalvi_{version}_{suffix}"
     return Path(shutil.copy2(target / "release/bundle" / bundle / name, work / name))
@@ -169,6 +213,18 @@ def run_linux(root, work, package, out, origin):
 
 
 def suite(out):
+    if WINDOWS:
+        timer = watchdog(30 * 60)
+        try:
+            run_suite(out)
+        finally:
+            timer.cancel()
+            end_windows_leftovers()
+    else:
+        run_suite(out)
+
+
+def run_suite(out):
     root = Path(__file__).resolve().parents[3]
     app = root / "crates/thalvi-app"
     out.mkdir(parents=True, exist_ok=True)
@@ -194,9 +250,9 @@ def suite(out):
         }
         write_json(out / "packages.json", packages)
         if WINDOWS:
-            subprocess.run(["pwsh", "-NoProfile", "-File", root / ".github/scripts/windows-smoke.ps1",
-                            "-Installer", a, "-OutDir", out, "-UpdateFeed", server.origin,
-                            "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], check=True)
+            stage("the Windows smoke and update check", ["pwsh", "-NoProfile", "-File",
+                  root / ".github/scripts/windows-smoke.ps1", "-Installer", a, "-OutDir", out,
+                  "-UpdateFeed", server.origin, "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], 1200)
         else:
             run_linux(root, work, a, out, server.origin)
             receipt = json.loads((out / "update-receipt.json").read_text(encoding="utf-8"))

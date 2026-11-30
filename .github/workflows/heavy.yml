@@ -371,10 +371,17 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - if: runner.os == 'Windows'
+      - name: install Pillow
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: bash
         run: |
-          python -m pip install Pillow==12.1.1
+          python -m pip install --only-binary=:all: --timeout 30 --retries 2 --progress-bar off Pillow==12.1.1
+      - name: build the release app
+        if: runner.os == 'Windows'
+        timeout-minutes: 30
+        shell: bash
+        run: |
           cargo build --release --locked -p thalvi-app
           mkdir -p crates/thalvi-app/helpers/webgpu
           for dll in webgpu_dawn.dll dxcompiler.dll; do
@@ -384,7 +391,11 @@ jobs:
             fi
             cp "$src" "crates/thalvi-app/helpers/webgpu/$dll"
           done
-          python .github/scripts/e2e/update-fixture.py suite update-ab-evidence
+      - name: run the signed update fixture
+        if: runner.os == 'Windows'
+        timeout-minutes: 40
+        shell: bash
+        run: python .github/scripts/e2e/update-fixture.py suite update-ab-evidence
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
