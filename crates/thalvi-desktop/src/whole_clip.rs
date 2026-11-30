@@ -2,8 +2,21 @@
 
 use serde_json::json;
 
+use crate::capture::has_words;
 use crate::metrics::{Event, Metrics};
 use crate::phrases::WordList;
+
+/// Subtitle credits whole-clip models say at the end of silence.
+const CREDITS: [&str; 8] = [
+    "Thank you for watching",
+    "Thanks for watching",
+    "Subtitles by the Amara.org community",
+    "Please subscribe",
+    "Untertitel im Auftrag des ZDF",
+    "Untertitelung des ZDF",
+    "Vielen Dank fürs Zuschauen",
+    "Untertitel der Amara.org-Community",
+];
 
 /// A rule that changed or dropped a whole-clip result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,13 +44,102 @@ pub struct Cleaned {
     pub dropped: Option<Drop>,
 }
 
+/// Drops a prompt echo or a trailing credit from a whole-clip result.
 #[must_use]
 pub fn clean(text: &str, words: &WordList) -> Cleaned {
-    let _ = words;
+    if is_echo(text, words) {
+        return Cleaned {
+            text: String::new(),
+            dropped: Some(Drop::PromptEcho),
+        };
+    }
+    if let Some(start) = trailing_credit(text) {
+        let kept = text[..start].trim();
+        let dropped = Some(Drop::Credit);
+        return Cleaned {
+            text: if has_words(kept) {
+                kept.to_owned()
+            } else {
+                String::new()
+            },
+            dropped,
+        };
+    }
     Cleaned {
         text: text.to_owned(),
         dropped: None,
     }
+}
+
+/// Whether the whole result is the word list or some of its entries, once case, punctuation and
+/// accents are folded. One entry is not enough: it could be a word the user said.
+fn is_echo(text: &str, words: &WordList) -> bool {
+    if words.phrases().len() < 2 {
+        return false;
+    }
+    if fold(text) == fold(&words.hint()) {
+        return true;
+    }
+    let entries: Vec<String> = words.phrases().iter().map(|word| fold(word)).collect();
+    let spoken: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .map(fold)
+        .filter(|word| !word.is_empty())
+        .collect();
+    !spoken.is_empty() && spoken.iter().all(|word| entries.contains(word))
+}
+
+/// Where a known credit starts at the end of `text`, or `None` when it does not end one.
+fn trailing_credit(text: &str) -> Option<usize> {
+    for credit in CREDITS {
+        let target = fold(credit);
+        let mut folded = String::new();
+        for (byte, ch) in text.char_indices().rev() {
+            if let Some(folded_ch) = fold_char(ch) {
+                folded.insert(0, folded_ch);
+            }
+            if folded.len() >= target.len() {
+                if folded.len() == target.len()
+                    && folded == target
+                    && text[..byte]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|before| !before.is_alphanumeric())
+                {
+                    return Some(byte);
+                }
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn fold(text: &str) -> String {
+    text.chars().filter_map(fold_char).collect()
+}
+
+/// One lowercase letter or digit for comparisons, without accents or separators.
+fn fold_char(c: char) -> Option<char> {
+    let lower = c.to_lowercase().next()?;
+    Some(match lower {
+        '\u{0300}'..='\u{036f}' => return None,
+        'à'..='å' | 'ą' | 'ă' | 'ā' => 'a',
+        'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ę' | 'ė' | 'ĕ' | 'ē' => 'e',
+        'ì'..='ï' | 'į' | 'ĩ' | 'ī' => 'i',
+        'ñ' | 'ń' | 'ň' | 'ņ' => 'n',
+        'ò'..='ö' | 'ø' | 'ő' | 'ō' | 'ŏ' => 'o',
+        'ŕ' | 'ř' => 'r',
+        'ś' | 'š' | 'ş' | 'ș' => 's',
+        'ť' | 'ț' | 'ţ' => 't',
+        'ù'..='ü' | 'ű' | 'ů' | 'ū' | 'ŭ' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        lower if lower.is_alphanumeric() => lower,
+        _ => return None,
+    })
 }
 
 /// Records a rule that dropped or changed a result, without the text.
