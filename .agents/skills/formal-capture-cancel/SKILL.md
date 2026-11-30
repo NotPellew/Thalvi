@@ -21,6 +21,8 @@ The fed-hold runner test (#771) now makes its clip voice the first three frames 
 
 The whole-clip silence gate (#771) counts voice frames with a fresh non-strict detector in `engine.rs` and withholds frames from a buffering recognizer until three are heard, keeping only the last 2 s of leading silence before voice. `on_frame`, `start_drive`, `on_release`, `hold_done`, `finish_hold` and `on_tail` can end a capture as `NothingHeard` before any upload, through the same non-accepted failure paths; `hold_done` still accepts only words that reached the capture. A skipped call and a filtered result add a metrics line with the rule, never text. `OpenAiSession::next_event` filters a transcript before emitting `Final`; the session's `cancel` and `close` are unchanged. These are synchronous pre-accept reads and local frame storage: no await, control read, cancellation write or delivery path is added, so the model actions and bounds are unchanged.
 
+The shell-paste fix (#765) adds two `Delivered` variants that carry a shell class name, maps the copied one to its notice and records one `desktop_host_call` metric for either outcome in `Delivery::paste_in`. All three happen after the host call returns, inside the already-modeled `delivered` action: no new await, queue step, cancellation write or delivery admission, so the model actions and bounds are unchanged.
+
 Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError::TimedOut` and maps
 `thalvi_asr::Error::Timeout` to it in `realtime.rs`'s failure classifier. That changes only the words
 and headline of a connection that failed before a session existed; no await, queue step, cancellation

@@ -303,6 +303,11 @@ impl Drop for Slot {
 fn answer(connection: &File, slot: Slot, handler: &Handler) {
     let mut too_long = false;
     let reply = if slot.0.is_none() {
+        // The pending request must be read before disconnecting, or the refusal is discarded.
+        let read = within(connection, READ_TIMEOUT, || {
+            read_line(connection, MAX_REQUEST)
+        });
+        too_long = matches!(read, Err(LineError::TooLong));
         refusal("Thalvi is busy. Try again in a moment.")
     } else {
         match within(connection, READ_TIMEOUT, || {
@@ -466,6 +471,22 @@ mod tests {
         format!("-test-{name}-{}", std::process::id())
     }
 
+    /// Opens the pipe as `ask_at` does, waiting while the server has not yet made the next instance.
+    fn open_waiting(name: &[u16]) -> File {
+        let deadline = Instant::now() + SHORT;
+        loop {
+            match open(name) {
+                Ok(pipe) => return pipe,
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_PIPE_BUSY.0) => {
+                    assert!(Instant::now() < deadline, "no pipe instance was free");
+                    // SAFETY: `name` is NUL-terminated.
+                    let _ = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), 100) };
+                }
+                Err(error) => panic!("opening the pipe failed: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn the_pipe_admits_the_current_user_alone() {
         let sid = own_sid().unwrap();
@@ -547,5 +568,48 @@ mod tests {
             Some(refusal("That request is too long.")),
             "just past it"
         );
+    }
+
+    #[test]
+    fn a_client_past_the_connection_limit_is_told_the_app_is_busy_when_it_sends_a_request() {
+        let instance = instance("busy");
+        let (requests, received) = mpsc::channel();
+        let server = serve_at(
+            &instance,
+            Arc::new(move |request| {
+                let _ = requests.send(request.to_owned());
+                format!("heard {request}")
+            }),
+        )
+        .unwrap();
+        let name = wide(&pipe_name(&own_sid().unwrap(), &instance));
+        let mut held: Vec<File> = (0..MAX_CONNECTIONS).map(|_| open_waiting(&name)).collect();
+        let busy = refusal("Thalvi is busy. Try again in a moment.");
+        let ninth = open_waiting(&name);
+        let mut writer = &ninth;
+        writeln!(writer, "must-not-run").unwrap();
+        assert_eq!(
+            within(&ninth, SHORT, || read_line(&ninth, MAX_REPLY))
+                .unwrap()
+                .unwrap(),
+            busy
+        );
+        assert!(
+            !received.try_iter().any(|request| request == "must-not-run"),
+            "the refused request never ran"
+        );
+        // A closed connection frees its place once the app notices.
+        drop(held.pop());
+        let deadline = Instant::now() + SHORT;
+        let answer = loop {
+            if let Ok(Some(answer)) = ask_at(&instance, "state", SHORT)
+                && answer != busy
+            {
+                break answer;
+            }
+            assert!(Instant::now() < deadline, "no place was freed");
+        };
+        assert_eq!(answer, "heard state");
+        drop(server);
     }
 }
