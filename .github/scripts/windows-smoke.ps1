@@ -240,6 +240,9 @@ function Invoke-FileDelivery {
   $script:actual = ''
   $script:readyState = ''
   $script:readError = ''
+  $script:held = $null
+  $mine = 'Thalvi smoke clipboard'
+  $mineHtml = "<b>$mine</b>"
 
   function Read-NotepadText([int]$ProcessId, [switch]$PrepareFocus) {
     $reader = Join-Path $PSScriptRoot 'e2e/windows/read-notepad.ps1'
@@ -249,6 +252,21 @@ function Invoke-FileDelivery {
     $line = @($output -split '\r?\n' | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
     if (-not $line) { return [pscustomobject]@{ ok = $false; text = ''; error = $output } }
     return $line | ConvertFrom-Json
+  }
+
+  function Invoke-Clipboard([string]$Mode) {
+    $helper = Join-Path $PSScriptRoot 'e2e/windows/clipboard.ps1'
+    $output = & powershell.exe -NoProfile -NonInteractive -STA -File $helper -Mode $Mode -Text $mine -Html $mineHtml 2>&1 | Out-String
+    $line = @($output -split '\r?\n' | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
+    if (-not $line) { return [pscustomobject]@{ ok = $false; text = ''; html = ''; error = $output } }
+    return $line | ConvertFrom-Json
+  }
+
+  function Write-Summary([string]$Line) {
+    Write-Output $Line
+    if ($env:GITHUB_STEP_SUMMARY) {
+      Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Line -Encoding utf8
+    }
   }
 
   try {
@@ -319,6 +337,8 @@ function Invoke-FileDelivery {
     }
     Save-Screen 'notepad'
 
+    $set = Invoke-Clipboard Set
+    $clipboardSet = $set.ok -eq $true -and $set.text -eq $mine -and $set.html -like "*$mineHtml*"
     $taskbar = @{ focused = $false; output = '' }
     try {
       $taskbar.focused = [Windows]::FocusTaskbar()
@@ -375,8 +395,23 @@ function Invoke-FileDelivery {
     if ($script:shellNotice) {
       Write-Output "Taskbar delivery notice: $script:shellNotice"
       Set-Content -LiteralPath (Join-Path $OutDir 'shell-notice.txt') -Value $script:shellNotice -Encoding utf8
+      Write-Summary 'Clipboard restore after the paste: not run, the desktop was in front, so the dictation was only copied.'
     } else {
       Assert-DictationText -Actual $script:actual -Expected $expected
+      if ($clipboardSet) {
+        try {
+          Wait-Until {
+            $script:held = Invoke-Clipboard Read
+            $script:held.ok -eq $true -and $script:held.text -eq $mine -and $script:held.html -like "*$mineHtml*"
+          } 'the clipboard to hold its HTML and text again after the paste' 10
+        } catch {
+          if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
+          throw "The clipboard was not put back after the paste. Last read: $($script:held | ConvertTo-Json -Compress)"
+        }
+        Write-Summary 'Clipboard restore after the paste: HTML and text are back.'
+      } else {
+        Write-Summary "Clipboard restore after the paste: not run, this session's clipboard could not be set: $($set | ConvertTo-Json -Compress)"
+      }
     }
   } finally {
     try {

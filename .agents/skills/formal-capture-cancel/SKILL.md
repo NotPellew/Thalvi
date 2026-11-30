@@ -17,6 +17,11 @@ after the user cancels or pauses.
 
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
+Restoring the clipboard after a Windows paste (#763) makes `Delivery::paste_in` spawn one task after the host's
+`deliver` reports a paste that reached the window: it waits 500 ms and calls the host's `restore_clipboard` through `call_host`, which
+`Delivery::call` now delegates to unchanged. The task runs after delivery was admitted and finished, writes no
+cancellation state and delivers no text; `runner.rs` changes only its test host. Model actions and bounds are unchanged.
+
 The fed-hold runner test (#771) now makes its clip voice the first three frames and steps the paused clock so they all reach the engine before release. Only the test fixture changed: `Requests`, `drive`, `Runner::capture` and `Settling::settle` are untouched.
 
 The whole-clip silence gate (#771) counts voice frames with a fresh non-strict detector in `engine.rs` and withholds frames from a buffering recognizer until three are heard, keeping only the last 2 s of leading silence before voice. `on_frame`, `start_drive`, `on_release`, `hold_done`, `finish_hold` and `on_tail` can end a capture as `NothingHeard` before any upload, through the same non-accepted failure paths; `hold_done` still accepts only words that reached the capture. A skipped call and a filtered result add a metrics line with the rule, never text. `OpenAiSession::next_event` filters a transcript before emitting `Final`; the session's `cancel` and `close` are unchanged. These are synchronous pre-accept reads and local frame storage: no await, control read, cancellation write or delivery path is added, so the model actions and bounds are unchanged.

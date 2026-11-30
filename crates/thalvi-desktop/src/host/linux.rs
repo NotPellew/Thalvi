@@ -14,7 +14,7 @@ use super::gnome::{Clipboard, Gnome};
 use super::hyprland::{Hyprland, Window};
 use super::{
     App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, OverlayEvent,
-    OverlayFrame, PasteText, RequestServer, WebUrl, WindowApp, channel,
+    OverlayFrame, PasteText, RequestServer, Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -370,6 +370,13 @@ impl Host for Desktop {
         match self {
             Self::Hyprland(host) => host.copy(text),
             Self::Gnome(host) => host.copy(text),
+        }
+    }
+
+    fn restore_clipboard(&self) -> Result<Restored, HostError> {
+        match self {
+            Self::Hyprland(host) => host.restore_clipboard(),
+            Self::Gnome(host) => host.restore_clipboard(),
         }
     }
 

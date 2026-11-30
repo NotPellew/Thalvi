@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::VecDeque;
 
-use crate::host::{App, AppMatchLimit, Delivered, Host, HostError, PasteText, WebUrl, WindowApp};
+use crate::host::{
+    App, AppMatchLimit, Delivered, Host, HostError, PasteText, Restored, WebUrl, WindowApp,
+};
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
 /// The window the fake host binds.
@@ -284,6 +286,11 @@ impl Host for FakeHost {
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
         self.record("copy", format!("copy:{text:?}"))
+    }
+
+    fn restore_clipboard(&self) -> Result<Restored, HostError> {
+        self.record("restore_clipboard", "restore_clipboard".to_owned())
+            .map(|()| Restored::Nothing)
     }
 
     fn focus_app(&self, app: &App) -> Result<FakeWindow, HostError> {
