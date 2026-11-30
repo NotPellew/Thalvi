@@ -40,3 +40,6 @@ The running app: looks, settings, history and recordings, controls, errors and l
   overlay for 5 s, and again when it refuses a hold key press. Copy (settings, tray, `copy-error`) puts a report (causes, version, system, no secrets)
   on the clipboard through the host. Why: on Hyprland the overlay takes no clicks, so a headline that stayed covered the screen with no way
   to close it. Rejected: keeping errors on the overlay, a focusable overlay, a duration per error, the WebView clipboard.
+- **Windows announces through UI Automation notifications.** A zero-size, shown, non-activating window that answers `WM_GETOBJECT` raises each announcement (Other, ImportantMostRecent), only while `UiaClientsAreListening`.
+  Why: UI Automation drops notifications from a hidden window, and .NET's client hears them only from a window that hands out its provider.
+  Rejected: AccessKit on Windows (a tree adapter and window hook for what one UIA call does), the overlay's window (hidden between captures and with `overlay.show` off).

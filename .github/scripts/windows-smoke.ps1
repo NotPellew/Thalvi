@@ -221,6 +221,48 @@ function Test-FileFeedReady($State) {
     ($State.state -eq 'failed' -and $State.failure.headline -match '^(No microphone found|Microphone not connected)')
 }
 
+# Records UI Automation notifications, as a screen reader hears them, with the process that raised each.
+function Start-AnnouncementLog {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $references = @(
+    [System.Windows.Automation.AutomationElement].Assembly.Location,
+    [System.Windows.Automation.AutomationElementIdentifiers].Assembly.Location,
+    'System.Collections.Concurrent', 'System.Runtime', 'System.Collections', 'System.Linq'
+  )
+  Add-Type -ReferencedAssemblies $references -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Windows.Automation;
+public static class Announcements {
+  public static readonly ConcurrentQueue<Tuple<int, string>> Heard = new ConcurrentQueue<Tuple<int, string>>();
+  static AutomationEventHandler handler;
+  public static void Start() {
+    handler = (sender, args) => {
+      var note = args as NotificationEventArgs;
+      if (note == null) return;
+      int process = -1;
+      try { process = ((AutomationElement)sender).Current.ProcessId; } catch (ElementNotAvailableException) {}
+      Heard.Enqueue(Tuple.Create(process, note.DisplayString));
+    };
+    Automation.AddAutomationEventHandler(AutomationElement.NotificationEvent, AutomationElement.RootElement, TreeScope.Subtree, handler);
+  }
+  public static void Stop() { Automation.RemoveAllEventHandlers(); }
+}
+'@
+  [Announcements]::Start()
+}
+
+function Get-Announcement([int]$ProcessId) {
+  @([Announcements]::Heard.ToArray() | Where-Object { $_.Item1 -eq $ProcessId } | ForEach-Object { $_.Item2 })
+}
+
+function Write-StepNote([string]$Note) {
+  Write-Output $Note
+  if ($env:GITHUB_STEP_SUMMARY) {
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Note -Encoding utf8
+  }
+}
+
 function Invoke-FileDelivery {
   . (Join-Path $PSScriptRoot 'e2e/windows/transcript.ps1')
   $PSNativeCommandUseErrorActionPreference = $false
@@ -228,6 +270,8 @@ function Invoke-FileDelivery {
   $script:actual = ''
   $script:readyState = ''
   $script:readError = ''
+  $script:listening = $false
+  $script:listenError = ''
 
   function Read-NotepadText([int]$ProcessId, [switch]$PrepareFocus) {
     $reader = Join-Path $PSScriptRoot 'e2e/windows/read-notepad.ps1'
@@ -307,6 +351,12 @@ function Invoke-FileDelivery {
     }
     Save-Screen 'notepad'
 
+    try {
+      Start-AnnouncementLog
+      $script:listening = $true
+    } catch {
+      $script:listenError = $_.Exception.Message
+    }
     $fed = Read-Thalvi feed $wav
     if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
     try {
@@ -330,7 +380,33 @@ function Invoke-FileDelivery {
       throw
     }
     Assert-DictationText -Actual $script:actual -Expected $expected
+
+    if ($script:listening) {
+      try {
+        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_ -like 'Sent to *' }).Count -gt 0 } 'the delivery announcement' 30
+      } catch {
+        if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
+        throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id) -join ' | ')"
+      }
+      $heard = Get-Announcement $app.Id
+      # The first announcement comes once the microphone stopped taking text.
+      if ($heard[0] -ne 'Finishing') {
+        throw "Thalvi announced '$($heard[0])' before the capture finished. It announced: $($heard -join ' | ')"
+      }
+      $words = ConvertTo-DictationComparable $expected
+      if (@($heard | Where-Object { (ConvertTo-DictationComparable $_).Contains($words) }).Count -gt 0) {
+        throw "Thalvi announced the dictated text. It announced: $($heard -join ' | ')"
+      }
+      Write-StepNote "Screen-reader announcements: $($heard -join ' | ')"
+    } else {
+      Write-StepNote "Screen-reader announcement check: not run. The session could not listen for UI Automation events: $script:listenError"
+    }
   } finally {
+    if ($script:listening) {
+      [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)" } |
+        Set-Content -LiteralPath (Join-Path $OutDir 'announcements.txt') -Encoding utf8
+      [Announcements]::Stop()
+    }
     try {
       $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
       $kept = Join-Path $OutDir 'metrics.jsonl'
