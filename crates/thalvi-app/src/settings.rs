@@ -45,21 +45,39 @@ impl Store {
     }
 
     /// Keeps `original` under `name` beside the config, or under a name derived from its contents
-    /// when that name is taken by another copy.
+    /// when that name is taken by another copy. A name that is the config, or whose temporary file
+    /// is, is never used, nor is a name already holding different content.
     fn backup(&self, name: &str, original: &str) -> Result<PathBuf, String> {
-        let mut backup = self.sibling(name);
-        if backup.exists() {
-            let mut contents = DefaultHasher::new();
-            original.hash(&mut contents);
-            backup = self.sibling(&format!("{name}-{:016x}", contents.finish()));
+        let mut contents = DefaultHasher::new();
+        original.hash(&mut contents);
+        let derived = format!("{name}-{:016x}", contents.finish());
+        let candidates = std::iter::once(name.to_owned())
+            .chain(std::iter::once(derived.clone()))
+            .chain((1..=64).map(|number| format!("{derived}-{number}")));
+        for candidate in candidates {
+            let backup = self.sibling(&candidate);
+            let mut temporary = backup.as_os_str().to_owned();
+            temporary.push(".tmp");
+            if backup == self.path || PathBuf::from(temporary) == self.path {
+                continue;
+            }
+            match std::fs::read(&backup) {
+                Ok(bytes) if bytes == original.as_bytes() => return Ok(backup),
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            write_atomically(&backup, original).map_err(|error| {
+                format!(
+                    "The settings could not be saved to {}: {error}",
+                    backup.display()
+                )
+            })?;
+            return Ok(backup);
         }
-        write_atomically(&backup, original).map_err(|error| {
-            format!(
-                "The settings could not be saved to {}: {error}",
-                backup.display()
-            )
-        })?;
-        Ok(backup)
+        Err(format!(
+            "No free name to keep the original settings beside {}.",
+            self.path.display()
+        ))
     }
 
     /// The config to start with, whether this is the first start, what was taken out of a file
