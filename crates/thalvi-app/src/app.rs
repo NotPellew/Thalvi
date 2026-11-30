@@ -845,14 +845,11 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     let handle = app.clone();
     app.manage(state);
     if let Some(notice) = ignored {
-        let failure = note_failure(
+        note_failure(
             &app.state::<AppState>().last_error,
             "⚠ Some settings were ignored",
             notice,
         );
-        app.state::<AppState>()
-            .link
-            .send(Control::Overlay(Some(failure)));
     }
     tauri::async_runtime::spawn(async move {
         let mut changed = learning.changed();
@@ -1160,15 +1157,13 @@ fn follow_engine(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Records a non-fatal failure for the tray and Settings. It does not open a dialog.
-fn note_failure(errors: &LastError, headline: impl Into<String>, notice: String) -> Failure {
-    let failure = Failure {
+fn note_failure(errors: &LastError, headline: impl Into<String>, notice: String) {
+    errors.note(Failure {
         notice,
         headline: headline.into(),
         causes: Vec::new(),
         kind: FailureKind::Other,
-    };
-    errors.note(failure.clone());
-    failure
+    });
 }
 
 fn show(app: &AppHandle, status: &Status) {
