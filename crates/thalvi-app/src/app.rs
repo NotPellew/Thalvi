@@ -844,11 +844,11 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     let learning = Arc::clone(&state.learning);
     let handle = app.clone();
     app.manage(state);
-    if let Some(notice) = ignored {
+    if let Some(notice) = &ignored {
         note_failure(
             &app.state::<AppState>().last_error,
             "⚠ Some settings were ignored",
-            notice,
+            notice.clone(),
         );
     }
     tauri::async_runtime::spawn(async move {
@@ -866,6 +866,13 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
         app.dialog()
             .message(notice)
             .title("Thalvi updated your settings")
+            .kind(MessageDialogKind::Info)
+            .show(drop);
+    }
+    if let Some(notice) = ignored {
+        app.dialog()
+            .message(notice)
+            .title("Thalvi ignored some settings")
             .kind(MessageDialogKind::Info)
             .show(drop);
     }
