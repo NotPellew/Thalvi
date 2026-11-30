@@ -1124,3 +1124,187 @@ async fn everyone_waiting_for_a_load_gets_its_outcome_instead_of_starting_anothe
     );
     assert_eq!(rig.recognizer.source().started.load(Ordering::SeqCst), 1);
 }
+
+struct FusedSource {
+    gate: Mutex<Option<Gate>>,
+    fused_sizes: Arc<Mutex<Vec<usize>>>,
+    ends: Arc<AtomicUsize>,
+    done: mpsc::Sender<()>,
+}
+
+struct FusedModel {
+    gate: Mutex<Option<Gate>>,
+    fused_sizes: Arc<Mutex<Vec<usize>>>,
+    ends: Arc<AtomicUsize>,
+    done: mpsc::Sender<()>,
+}
+
+struct FusedStream {
+    gate: Option<Gate>,
+    fused_sizes: Arc<Mutex<Vec<usize>>>,
+    ends: Arc<AtomicUsize>,
+    done: mpsc::Sender<()>,
+}
+
+impl Drop for FusedStream {
+    fn drop(&mut self) {
+        let _ = self.done.send(());
+    }
+}
+
+impl ModelSource for FusedSource {
+    type Model = FusedModel;
+
+    fn load(
+        &self,
+        _step: impl Fn(Step) + Send + Sync,
+    ) -> impl Future<Output = Result<Self::Model, RecognizerError>> + Send {
+        let model = FusedModel {
+            gate: Mutex::new(
+                self.gate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take(),
+            ),
+            fused_sizes: Arc::clone(&self.fused_sizes),
+            ends: Arc::clone(&self.ends),
+            done: self.done.clone(),
+        };
+        std::future::ready(Ok(model))
+    }
+}
+
+impl SpeechModel for FusedModel {
+    type Stream = FusedStream;
+
+    fn device(&self) -> Device {
+        Device::Cpu(Fallback::CpuModel)
+    }
+
+    fn holds_text_for_end(&self) -> bool {
+        true
+    }
+
+    fn stream(&self) -> Self::Stream {
+        FusedStream {
+            gate: self
+                .gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+            fused_sizes: Arc::clone(&self.fused_sizes),
+            ends: Arc::clone(&self.ends),
+            done: self.done.clone(),
+        }
+    }
+}
+
+impl SpeechStream for FusedStream {
+    fn accept(&mut self, _frame: &Frame) -> Reply {
+        if let Some(gate) = self.gate.take() {
+            let _ = gate.started.send(());
+            let _ = gate.release.recv_timeout(WAIT);
+        }
+        Ok(vec![partial("hel")])
+    }
+
+    fn batches_frames(&self) -> bool {
+        true
+    }
+
+    fn finish_batch(&mut self, frames: &[Frame]) -> Option<Reply> {
+        self.fused_sizes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(frames.len());
+        Some(Ok(vec![RecognizerEvent::Final("hello world".to_owned())]))
+    }
+
+    fn end_input(&mut self) -> Reply {
+        self.ends.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![])
+    }
+}
+
+#[tokio::test]
+async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
+    let (hold, gate) = gate();
+    let fused_sizes = Arc::new(Mutex::new(Vec::new()));
+    let ends = Arc::new(AtomicUsize::new(0));
+    let (done_tx, done) = mpsc::channel();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-fused-end");
+    let _ = std::fs::remove_dir_all(&dir);
+    let recorder = Recorder::in_dir(
+        RecordKinds {
+            metrics: true,
+            ..RecordKinds::default()
+        },
+        &dir,
+    )
+    .expect("recorder");
+    let recognizer = LocalRecognizer::new(
+        FusedSource {
+            gate: Mutex::new(Some(gate)),
+            fused_sizes: Arc::clone(&fused_sizes),
+            ends: Arc::clone(&ends),
+            done: done_tx,
+        },
+        "fused-model",
+        "fused-model",
+        recorder.metrics(),
+    );
+
+    let mut session = recognizer.connect().await.expect("connects");
+    session.send_frame(&FRAME).await.expect("sends");
+    hold.model_started();
+    for _ in 0..4 {
+        session.send_frame(&FRAME).await.expect("sends");
+    }
+    session.hold_released();
+    session.input_ended();
+    hold.release();
+
+    assert_eq!(
+        tokio::time::timeout(WAIT, session.next_event())
+            .await
+            .expect("in time"),
+        Ok(partial("hel"))
+    );
+    assert_eq!(
+        tokio::time::timeout(WAIT, session.next_event())
+            .await
+            .expect("in time"),
+        Ok(RecognizerEvent::Final("hello world".to_owned()))
+    );
+    assert_eq!(
+        tokio::time::timeout(WAIT, session.next_event())
+            .await
+            .expect("in time"),
+        Ok(RecognizerEvent::Ended)
+    );
+    assert!(!session.behind());
+    assert_eq!(
+        *fused_sizes.lock().unwrap_or_else(PoisonError::into_inner),
+        [4],
+        "queued frames and end-of-input fuse into one finish_batch call"
+    );
+    assert_eq!(
+        ends.load(Ordering::SeqCst),
+        0,
+        "end_input is not called separately after finish_batch"
+    );
+    session.close().await;
+    tokio::task::spawn_blocking(move || done.recv_timeout(WAIT))
+        .await
+        .expect("join")
+        .expect("worker finishes");
+    recorder.finish().await;
+    let text = std::fs::read_to_string(dir.join("metrics.jsonl")).expect("metrics");
+    let metric = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json"))
+        .find(|line| line["event"] == "desktop_local_stt")
+        .expect("stt metric");
+    assert_eq!(metric["outcome"], "ok");
+    assert_eq!(metric["frames"], 5);
+}

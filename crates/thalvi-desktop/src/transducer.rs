@@ -613,6 +613,16 @@ impl SpeechStream for Recognition {
         }
     }
 
+    fn finish_batch(
+        &mut self,
+        frames: &[Frame],
+    ) -> Option<Result<Vec<RecognizerEvent>, RecognizerError>> {
+        match self {
+            Self::Frames(stream) => stream.finish_batch(frames),
+            Self::Revising(stream) => stream.finish_batch(frames),
+        }
+    }
+
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         match self {
             Self::Frames(stream) => stream.end_input(),
@@ -640,6 +650,24 @@ impl FrameDecoder for ModelStream {
         match self {
             Self::CacheAware(stream) => stream.lookahead(silence),
             Self::Buffered(stream) => stream.lookahead(silence),
+        }
+    }
+
+    fn has_pending(&self, silence: &[f32]) -> Result<bool, RecognizerError> {
+        match self {
+            Self::CacheAware(stream) => stream.has_pending(silence),
+            Self::Buffered(stream) => stream.has_pending(silence),
+        }
+    }
+
+    fn push_and_lookahead(
+        &mut self,
+        samples: &[f32],
+        silence: &[f32],
+    ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
+        match self {
+            Self::CacheAware(stream) => stream.push_and_lookahead(samples, silence),
+            Self::Buffered(stream) => stream.push_and_lookahead(samples, silence),
         }
     }
 
@@ -1405,6 +1433,8 @@ pub struct Buffered<B> {
     silent_steps: usize,
     /// A stretch of speech ended since the predictor was last made fresh.
     stretch_ended: bool,
+    /// Last encoded window and the first undecoded right-context frame, reused for pause checks.
+    tail: Option<(Arc<Vec<f32>>, usize)>,
 }
 
 impl<B: Backend> Buffered<B> {
@@ -1418,6 +1448,7 @@ impl<B: Backend> Buffered<B> {
             tree: TreeState::default(),
             silent_steps: 0,
             stretch_ended: false,
+            tail: None,
         }
     }
 
@@ -1434,10 +1465,9 @@ impl<B: Backend> Buffered<B> {
         self.audio.drain(..excess);
         let valid = (self.audio.len() / HOP).min(shape.window);
         let silent_only = valid.div_ceil(shape.subsampling) <= shape.frames.saturating_sub(to);
-        let owned;
         // Before audio reaches the decoded slice, every frame in `from..to` is precomputed silence.
-        let encoded: &[f32] = if silent_only {
-            &shape.silence
+        let encoded_owned = if silent_only {
+            None
         } else {
             let mel = shape.mel.features(&self.audio);
             let valid = mel.len().min(shape.window);
@@ -1456,10 +1486,10 @@ impl<B: Backend> Buffered<B> {
                 let source = c * heard.stride;
                 full[target..target + count].copy_from_slice(&heard.values[source..source + count]);
             }
-            owned = full;
-            &owned
+            Some(Arc::new(full))
         };
-        self.backend.decode(
+        let encoded: &[f32] = encoded_owned.as_deref().map_or(&shape.silence, Vec::as_slice);
+        let emitted = self.backend.decode(
             encoded,
             shape.frames,
             from..to,
@@ -1468,7 +1498,11 @@ impl<B: Backend> Buffered<B> {
                 phrases: &mut self.tree,
                 skip: &mut 0,
             },
-        )
+        )?;
+        self.tail = encoded_owned
+            .filter(|_| to < shape.frames)
+            .map(|values| (values, to));
+        Ok(emitted)
     }
 }
 
@@ -1515,6 +1549,50 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
         let shifted = (tail.len() / HOP).div_ceil(shape.subsampling);
         let from = (shape.begin + shape.decoded).saturating_sub(shifted);
         ahead.step(&tail, from, shape.frames)
+    }
+
+    fn has_pending(&self, silence: &[f32]) -> Result<bool, RecognizerError> {
+        let Some((encoded, from)) = &self.tail else {
+            return Ok(self
+                .lookahead(silence)?
+                .iter()
+                .any(|tokens| !tokens.is_empty()));
+        };
+        let mut backend = self.backend.clone();
+        let mut predictor = self.predictor.clone();
+        let mut tree = self.tree.clone();
+        let emitted = backend.decode(
+            encoded,
+            self.shape.frames,
+            *from..self.shape.frames,
+            &mut Decoding {
+                predictor: &mut predictor,
+                phrases: &mut tree,
+                skip: &mut 0,
+            },
+        )?;
+        Ok(emitted.iter().any(|tokens| !tokens.is_empty()))
+    }
+
+    fn push_and_lookahead(
+        &mut self,
+        samples: &[f32],
+        silence: &[f32],
+    ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
+        if self.audio.is_empty() && self.waiting.is_empty() && samples.is_empty() {
+            return Some(Ok(Vec::new()));
+        }
+        let shape = Arc::clone(&self.shape);
+        let added = self.waiting.len() + samples.len() + silence.len();
+        let shifted = (added / HOP).div_ceil(shape.subsampling);
+        let decoded_end = shape.begin + shape.decoded;
+        if shifted > decoded_end {
+            return None;
+        }
+        let mut tail = std::mem::take(&mut self.waiting);
+        tail.extend_from_slice(samples);
+        tail.extend_from_slice(silence);
+        Some(self.step(&tail, decoded_end - shifted, shape.frames))
     }
 
     fn next_segment(&mut self) {
@@ -2163,6 +2241,46 @@ mod tests {
         assert_eq!(seen.encodes[1].0, 112);
         assert_eq!(seen.decodes[0].range, 63..71);
         assert_eq!(seen.decodes[1].range, 65..71);
+    }
+
+    #[test]
+    fn endpoint_check_reuses_the_last_encoded_right_context_without_re_encoding() {
+        let (mut stream, seen) = buffered();
+        stream.push(&sound(4 * STEP, 0)).unwrap();
+        assert!(stream.has_pending(&vec![0.0; BUFFERED_LOOKAHEAD]).unwrap());
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(
+                seen.encodes.len(),
+                1,
+                "mid-pause endpoint check reuses the encoded tail without a second GPU pass"
+            );
+            assert_eq!(seen.decodes.last().unwrap().range, 71..77);
+        }
+        // The stream's own audio and predictor state stay unchanged for the next step.
+        stream.push(&sound(STEP, 4 * STEP)).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.encodes.len(), 2);
+        assert_eq!(seen.encodes[1].0, 80);
+    }
+
+    #[test]
+    fn push_and_lookahead_fuses_queued_samples_and_release_silence_into_one_pass() {
+        let (mut stream, seen) = buffered();
+        stream.push(&sound(4 * STEP, 0)).unwrap();
+        let fused = stream
+            .push_and_lookahead(&sound(STEP + 1_280, 9), &vec![0.0; BUFFERED_LOOKAHEAD])
+            .expect("fits in one window pass")
+            .unwrap();
+        // 3840 queued samples + 6400 release silence shifts 8 encoder frames: decode 63..77.
+        assert_eq!(fused, (63..77).map(|f| vec![f]).collect::<Vec<_>>());
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.encodes.len(),
+            2,
+            "queued tail samples and release silence share one encoder pass"
+        );
+        assert_eq!(seen.decodes.last().unwrap().range, 63..77);
     }
 
     #[test]
