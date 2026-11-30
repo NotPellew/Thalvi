@@ -420,49 +420,73 @@ async fn the_microphone_level_follows_the_capture_frames_and_is_zero_outside_it(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_buffered_wake_capture_uploads_after_the_voice_pause() {
+async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
+    // (case, frame kind, whether the whole capture is uploaded)
+    let cases: [(&str, Kind, bool); 3] = [
+        ("silence", Kind::Quiet, false),
+        ("room hiss", Kind::Hiss, false),
+        ("three voiced frames", Kind::Voice, true),
+    ];
     LocalSet::new()
         .run_until(async {
-            let config = r#"{"ending_pause":{"paste":1.0}}"#;
-            let (mut rig, engine, frames) = Rig::new(config);
-            rig.server.buffer_audio();
-            let task = capture_task(engine, frames);
-            rig.open().await;
+            for (case, kind, uploads) in cases {
+                let config = r#"{"ending_pause":{"paste":1.0}}"#;
+                let (mut rig, engine, frames) = Rig::new(config);
+                rig.server.buffer_audio();
+                let task = capture_task(engine, frames);
+                rig.open().await;
 
-            rig.feed_until(1200, Kind::Voice).await;
-            rig.feed_until(2120, Kind::Quiet).await;
-            assert!(matches!(rig.state(), EngineState::Capturing { .. }));
-            assert!(!rig.server.calls().contains(&FakeCall::FinishAudio));
-
-            rig.feed_until(3500, Kind::Quiet).await;
-            assert_eq!(
-                rig.state(),
-                EngineState::TranscribingLive {
-                    route: CaptureRoute::Paste
+                if uploads {
+                    // Three 80 ms frames of voice, the 240 ms a whole-clip call needs.
+                    rig.feed_until(400, kind).await;
+                    rig.feed_until(1_600, Kind::Quiet).await;
+                } else {
+                    rig.feed_until(1_600, kind).await;
+                    assert!(rig.sent().is_empty(), "{case}: no frames reach the recognizer");
+                    assert!(
+                        !rig.server.calls().contains(&FakeCall::FinishAudio),
+                        "{case}: no upload"
+                    );
+                    assert_eq!(
+                        finished(task).await,
+                        failed(CaptureError::NothingHeard),
+                        "{case}"
+                    );
+                    continue;
                 }
-            );
-            assert_eq!(
-                rig.server
-                    .calls()
-                    .iter()
-                    .filter(|call| matches!(call, FakeCall::FinishAudio))
-                    .count(),
-                1
-            );
-            rig.at(8_000).await;
-            assert_eq!(
-                rig.state(),
-                EngineState::TranscribingLive {
-                    route: CaptureRoute::Paste
-                },
-                "a buffered upload does not use the microphone watchdog"
-            );
-            assert!(!task.is_finished(), "the pending upload can still answer");
-            rig.finals("voice after a pause").await;
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Paste, "voice after a pause")
-            );
+
+                assert_eq!(
+                    rig.state(),
+                    EngineState::TranscribingLive {
+                        route: CaptureRoute::Paste
+                    },
+                    "{case}"
+                );
+                assert_eq!(
+                    rig.server
+                        .calls()
+                        .iter()
+                        .filter(|call| matches!(call, FakeCall::FinishAudio))
+                        .count(),
+                    1,
+                    "{case}"
+                );
+                rig.at(8_000).await;
+                assert_eq!(
+                    rig.state(),
+                    EngineState::TranscribingLive {
+                        route: CaptureRoute::Paste
+                    },
+                    "{case}: a buffered upload does not use the microphone watchdog"
+                );
+                assert!(!task.is_finished(), "{case}: the pending upload can still answer");
+                rig.finals("voice after a pause").await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, "voice after a pause"),
+                    "{case}"
+                );
+            }
         })
         .await;
 }
@@ -2160,6 +2184,29 @@ async fn every_model_call_records_its_latency_and_outcome_apart_from_what_the_us
                 "only audio sent after the cue is recorded"
             );
             assert!(folder.join("wake.wav").exists());
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skipped_buffered_upload_records_why_no_call_was_made() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = record_dir("silence-skip");
+            let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+            let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+            rig.server.buffer_audio();
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1_600, Kind::Quiet).await;
+            assert_eq!(finished(task).await, failed(CaptureError::NothingHeard));
+            let lines = read_lines(&dir.join("metrics.jsonl"));
+            let skipped: Vec<_> = lines
+                .iter()
+                .filter(|line| line["event"] == "desktop_recognition_skipped")
+                .collect();
+            assert_eq!(skipped.len(), 1, "{skipped:?}");
+            assert_eq!(skipped[0]["outcome"], "silence");
         })
         .await;
 }
