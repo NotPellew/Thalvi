@@ -648,7 +648,9 @@ function Invoke-FileDelivery {
               (ConvertTo-DictationComparable ([string]$entry.corrected)) -eq (ConvertTo-DictationComparable $edited)
           } 'the corrected text in the newest History entry' 30
         } catch {
-          throw "$($_.Exception.Message). Last field watch (outcome/end): $(Get-LearnOutcome $metrics). Foreground after the paste: $afterPaste."
+          $entry = Get-NewestHistoryEntry $history
+          $shown = { param($Text) ([string]$Text | ConvertTo-Json -Compress) }
+          throw "$($_.Exception.Message). Last field watch (outcome/end): $(Get-LearnOutcome $metrics). Foreground after the paste: $afterPaste. Fixture text only: History text $(& $shown $entry.text), History corrected $(& $shown $entry.corrected), Notepad before the edit $(& $shown $original), after $(& $shown $edited)."
         }
         Wait-Until { (Get-LearnOutcome $metrics) -like 'corrected/*' } 'the learn outcome in metrics.jsonl' 30
         # High risk: #875 - the watched field must never reach the app's logs.
