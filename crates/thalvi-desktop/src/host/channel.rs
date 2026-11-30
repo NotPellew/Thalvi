@@ -185,18 +185,21 @@ fn accept(
         if peer_uid(&connection) != Some(owner) {
             continue;
         }
-        let Some(slot) = Slot::take(busy) else {
-            let _ = reply(
-                &connection,
-                &refusal("Thalvi is busy. Try again in a moment."),
-            );
-            continue;
-        };
+        let slot = Slot::take(busy);
+        let refused = slot.is_none();
         let handler = Arc::clone(handler);
         let spawned = std::thread::Builder::new()
             .name("thalvi-request".to_owned())
             .spawn(move || {
                 let _slot = slot;
+                if refused {
+                    let _ = reply(
+                        &connection,
+                        &refusal("Thalvi is busy. Try again in a moment."),
+                    );
+                    drain_busy(&connection);
+                    return;
+                }
                 let _ = connection.set_read_timeout(Some(read_timeout));
                 let read = read_line(&connection, MAX_REQUEST);
                 let answer = match &read {
@@ -209,13 +212,26 @@ fn accept(
                 let _ = reply(&connection, &answer);
                 if read == Err(LineError::TooLong) {
                     // A client still sending would otherwise be reset and never see the reply.
-                    let _ = std::io::copy(&mut (&connection).take(MAX_DRAIN), &mut std::io::sink());
+                    drain(&connection);
                 }
             });
         if spawned.is_err() {
             tracing::warn!("A request could not be answered: no thread to run it");
         }
     }
+}
+
+/// Consumes a refused client's pending request before closing, so the refusal is not reset.
+fn drain_busy(connection: &UnixStream) {
+    let _ = connection.set_read_timeout(Some(READ_TIMEOUT));
+    if read_line(connection, MAX_REQUEST) == Err(LineError::TooLong) {
+        drain(connection);
+    }
+}
+
+/// Drops the rest of a request that is too long.
+fn drain(connection: &UnixStream) {
+    let _ = std::io::copy(&mut connection.take(MAX_DRAIN), &mut std::io::sink());
 }
 
 /// One of the requests answered at once, given back when dropped.
@@ -671,7 +687,7 @@ mod tests {
             drop(silent.pop());
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
             let answer = loop {
-                // A refused client that has already sent its request is reset, so only an answer ends this.
+                // Busy replies are expected until a place is freed; only an answer ends this.
                 if let Ok(Some(answer)) = ask_in(&dir.0, me(), "state", Duration::from_secs(5))
                     && answer != busy
                 {
