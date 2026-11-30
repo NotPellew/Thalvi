@@ -506,7 +506,10 @@ fn virtual_key(name: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DesktopConfig;
     use crate::host::Shortcut;
+    use crate::metrics::Recorder;
+    use crate::delivery::Delivery;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -515,6 +518,7 @@ mod tests {
     const NOTEPAD: Hwnd = 10;
     const EDITOR: Hwnd = 20;
     const OTHER: Hwnd = 30;
+    const SHELL: Hwnd = 40;
 
     fn identity(pid: u32, executable: &str) -> Identity {
         Identity {
@@ -534,6 +538,9 @@ mod tests {
     #[derive(Default)]
     struct State {
         foreground: Option<Hwnd>,
+        /// When set, `foreground` reports `window` from this many reads on, so a poll can win focus.
+        foreground_after: Option<(usize, Hwnd)>,
+        foreground_reads: usize,
         processes: HashMap<Hwnd, Process>,
         stack: Vec<Hwnd>,
         /// Window that `focus` brings to the front; `None` when Windows refuses.
@@ -580,7 +587,12 @@ mod tests {
 
     impl Win32 for Fake {
         fn foreground(&self) -> Option<Hwnd> {
-            self.read(|state| state.foreground)
+            let mut state = self.0.lock().unwrap();
+            state.foreground_reads += 1;
+            match state.foreground_after {
+                Some((count, window)) if state.foreground_reads >= count => Some(window),
+                _ => state.foreground,
+            }
         }
         fn title(&self, window: Hwnd) -> String {
             self.read(|state| state.titles.get(&window).cloned().unwrap_or_default())
@@ -855,6 +867,112 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn shell_in_front(state: &mut State, class: &str) {
+        state.foreground = Some(SHELL);
+        state.processes.insert(
+            SHELL,
+            process(4, "explorer.exe", Some(MEDIUM)),
+        );
+        state.classes.insert(SHELL, class.to_owned());
+    }
+
+    #[test]
+    fn only_explorer_owned_shell_classes_are_skipped_at_wake() {
+        for (class, owner, expected) in [
+            ("Progman", "explorer.exe", "notepad.exe"),
+            ("WorkerW", "explorer.exe", "notepad.exe"),
+            ("Shell_TrayWnd", "explorer.exe", "notepad.exe"),
+            ("Shell_SecondaryTrayWnd", "explorer.exe", "notepad.exe"),
+            (
+                "TopLevelWindowForOverflowXamlIsland",
+                "explorer.exe",
+                "notepad.exe",
+            ),
+            ("Shell_TrayWnd", "calc.exe", "calc.exe"),
+            ("CabinetWClass", "explorer.exe", "explorer.exe"),
+        ] {
+            let desktop = windows(Fake::desktop());
+            desktop.api.with(|state| {
+                state.foreground = Some(OTHER);
+                state.processes.insert(OTHER, process(5, owner, Some(MEDIUM)));
+                state.classes.insert(OTHER, class.to_owned());
+            });
+
+            let bound = desktop.capture_target().unwrap();
+            assert_eq!(
+                desktop.writing_target(&bound).unwrap().app(),
+                expected,
+                "{class} owned by {owner}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_in_front_with_no_other_window_leaves_nothing_to_write_to() {
+        let desktop = windows(Fake::desktop());
+        desktop.api.with(|state| {
+            shell_in_front(state, "Shell_TrayWnd");
+            state.stack = vec![SHELL];
+        });
+
+        let bound = desktop.capture_target().unwrap();
+
+        assert!(
+            desktop.writing_target(&bound).is_err(),
+            "no real window should be bound when only the shell is there"
+        );
+    }
+
+    #[test]
+    fn a_shell_in_front_at_delivery_pastes_only_when_the_bound_window_comes_back() {
+        for (grants_after, pasted) in [(Some(3), true), (None, false)] {
+            let desktop = windows(Fake::desktop());
+            let target = desktop.capture_target().unwrap();
+            desktop.api.with(|state| {
+                shell_in_front(state, "Shell_TrayWnd");
+                state.foreground_after = grants_after.map(|count| (count, NOTEPAD));
+            });
+
+            let result = desktop.deliver(&target, &text("hi"), false);
+
+            assert!(result.is_ok(), "{result:?}");
+            let sent = desktop.api.read(|state| state.sent.clone());
+            assert_eq!(!sent.is_empty(), pasted, "{grants_after:?}");
+            assert_eq!(desktop.api.read(|state| state.clipboard.clone()), ["hi"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shell_in_front_says_the_text_was_copied_instead_of_delivered() {
+        let desktop = windows(Fake::desktop());
+        desktop
+            .api
+            .with(|state| shell_in_front(state, "Shell_TrayWnd"));
+        let delivery = Delivery::new(desktop);
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+
+        let bound = delivery.bind(&recorder).await;
+        let finished = delivery
+            .finish(
+                &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
+                    route: crate::capture::CaptureRoute::Paste,
+                    text: "hi".to_owned(),
+                }),
+                &bound,
+                &config,
+                &recorder,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            finished.notice,
+            "Copied — the desktop was in front. Press Ctrl+V to paste."
+        );
+        assert!(finished.delivered, "the copy is still a delivery");
     }
 
     #[test]
