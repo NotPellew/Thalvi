@@ -2,7 +2,7 @@
 // and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -208,6 +208,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
   const levelListeners: ((level: number) => void)[] = [];
   const audioListeners: ((audio: AudioStatus) => void)[] = [];
   const speechListeners: ((progress: SpeechModelProgress) => void)[] = [];
+  const elsewhereListeners: (() => void)[] = [];
+  let pendingModel: PendingModel | null = null;
   const wakeModels: WakeModelInfo[] = [
     { name: "hey_thalvi", title: text("Hey Thalvi"), size: 395_406, cached: true, threshold: 0.7 },
     { name: "hey_mycroft", title: text("Hey Mycroft"), size: 857_691, cached: false, threshold: 0.5 },
@@ -324,7 +326,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
     onAudio: (listener) => audioListeners.push(listener),
     getRebuilding: () => Promise.resolve(false),
     onRebuilding: () => undefined,
-    onSettingsChangedElsewhere: () => undefined,
+    onSettingsChangedElsewhere: (listener) => elsewhereListeners.push(listener),
     getSettings: () => Promise.resolve(structuredClone(saved)),
     setDark: () => Promise.resolve(),
     onThemeChanged: () => undefined,
@@ -487,6 +489,31 @@ export function fakeBackend(params: URLSearchParams): Backend {
         });
       });
     },
+    switchSpeechModel(id, name) {
+      const entry = saved.stt.entries.find((candidate) => candidate.id === id);
+      if (entry?.kind !== "on_device") return Promise.reject(new Error(text("That recognizer no longer runs on this computer.")));
+      if ((entry.model ?? "nemotron_160ms") === name) {
+        pendingModel = null;
+        return Promise.resolve();
+      }
+      const choice = { id, name };
+      pendingModel = choice;
+      const fetched = /[\\/]/.test(name) ? Promise.resolve() : this.downloadSpeechModel(name);
+      return fetched.then(
+        () => {
+          if (pendingModel !== choice) return;
+          pendingModel = null;
+          entry.model = name;
+          for (const listener of elsewhereListeners) listener();
+        },
+        (error: unknown) => {
+          if (pendingModel !== choice) return;
+          pendingModel = null;
+          throw error;
+        },
+      );
+    },
+    pendingSpeechModel: () => Promise.resolve(pendingModel === null ? null : { ...pendingModel }),
     useLighterModel: (name) => {
       const entry = saved.stt.entries.find((candidate) => candidate.kind === "on_device" && candidate.active);
       if (entry) entry.model = name;
@@ -495,7 +522,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
     cancelSpeechDownload: () => Promise.resolve(),
     onSpeechModelProgress: (listener) => speechListeners.push(listener),
     speechDevice: (name) =>
-      Promise.resolve(text(name === "unified_160ms" ? "Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)" : "Will run on the CPU: this model runs on the CPU")),
+      Promise.resolve(text(name === "unified_160ms" ? "Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)" : "Will run on the CPU")),
     openSpeechModelSource: () => Promise.resolve(),
     checkSpeechEntry: (entry) => {
       const web = entry.kind !== "realtime";

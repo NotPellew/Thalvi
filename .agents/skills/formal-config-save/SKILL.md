@@ -84,7 +84,7 @@ sends two settings requests at once reaches it without the user, because
 
 ## Covers
 
-Sync commit: `c1a64e2a48ca0adda16456ae68fb3223c22a3bf1`. [source.json](source.json)
+Sync commit: `826a6969dc9d5e118e3e3de4afadd5e05798de49`. [source.json](source.json)
 records whole-file hashes, so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
@@ -263,6 +263,15 @@ reports the offer, and `app.rs`'s tray arm calls that same save path. A successf
 sends the open window the settings-elsewhere event so its page shows the model it saved; that is a
 notification, not a writer. No new writer, lock or temporary file is added, so the model and its
 three invariants are unchanged.
+
+The on-device model switch from the Recognition row (#728) is one more caller of the Settings form
+writer, like the lighter-model switch: `commands::switch_speech_model` first downloads the model (or
+checks a model folder), then, if `ModelSwitch::settle` says no later choice replaced it, builds a
+whole form with `settings::settings_json` plus the new `with_speech_model` and hands it to
+`commands::save`, under the same lock and temporary name. `ModelSwitch` in `AppState` holds only the
+pending choice in memory and `pending_speech_model` only reads it; neither writes `desktop.json` or
+`AppState::config`. No new writer, lock or temporary file is added, so the model and its three
+invariants are unchanged.
 
 | Code | Model action and boundary |
 | --- | --- |

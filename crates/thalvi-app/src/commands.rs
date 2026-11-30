@@ -32,6 +32,7 @@ use thalvi_desktop::wake::validate_wake_model;
 
 use crate::app::{AppState, Stopped};
 use crate::menu_entry;
+use crate::model_switch::PendingModel;
 use crate::overlay::{self, Sample, View};
 use crate::runner::{AudioStatus, Control};
 use crate::settings::{merged, settings_json};
@@ -594,6 +595,70 @@ pub async fn download_speech_model(
     state: State<'_, AppState>,
 ) -> Result<(), DownloadFailed> {
     download_speech(&app, &state, &name).await
+}
+
+/// Fetches `name`, a catalog model to download or a model folder to check, then saves it as the
+/// model of the on-device entry `id`, unless a later choice replaced it meanwhile. Captures keep the
+/// saved model until then; choosing the saved model only stops the switch in flight.
+///
+/// # Errors
+/// Why the download or the folder check failed, or why the settings refused the model.
+#[tauri::command]
+pub async fn switch_speech_model(
+    id: String,
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), DownloadFailed> {
+    let saved = state
+        .config()
+        .stt
+        .entries
+        .live()
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| match &entry.kind {
+            entries::LiveKind::OnDevice(choice) => Some(choice.label()),
+            entries::LiveKind::Realtime(_) | entries::LiveKind::OpenAi(_) => None,
+        })
+        .ok_or_else(|| "That recognizer no longer runs on this computer.".to_owned())?;
+    let choice = (name != saved).then(|| PendingModel {
+        id: id.clone(),
+        name: name.clone(),
+    });
+    if let Some(replaced) = state.model_switch.choose(choice.clone())
+        && replaced.name != name
+    {
+        state.downloads.cancel(&replaced.name);
+    }
+    let Some(choice) = choice else {
+        return Ok(());
+    };
+    let fetched = if name.contains(['/', '\\']) {
+        validate_speech_model_folder(name.clone())
+            .await
+            .map_err(DownloadFailed::from)
+    } else {
+        download_speech(&app, &state, &name).await
+    };
+    if !state.model_switch.settle(&choice) {
+        return Ok(());
+    }
+    fetched?;
+    save(&state, |current| {
+        Ok((
+            (),
+            Some(crate::settings::with_speech_model(current, &id, &name)?),
+        ))
+    })?;
+    let _ = app.emit(crate::app::CHANGED_ELSEWHERE_EVENT, ());
+    Ok(())
+}
+
+/// The model a switch is fetching, for a Settings window opened while it runs.
+#[tauri::command]
+pub fn pending_speech_model(state: State<'_, AppState>) -> Option<PendingModel> {
+    state.model_switch.pending()
 }
 
 /// Stops the running download of a speech model; the files it already fetched stay.

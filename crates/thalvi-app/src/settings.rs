@@ -573,11 +573,32 @@ pub fn switched_to_lighter_model(current: &DesktopConfig, name: &str) -> Result<
             choice.title()
         ));
     }
-    let id = current.stt.entries.active_live().id.clone();
+    with_speech_model(
+        current,
+        &current.stt.entries.active_live().id,
+        lighter.name(),
+    )
+}
+
+/// The settings form of `current` with `model`, a catalog name or a model folder, as the model of
+/// the on-device entry `id`; saving it checks the model.
+///
+/// # Errors
+/// When no on-device entry has that id.
+pub fn with_speech_model(current: &DesktopConfig, id: &str, model: &str) -> Result<Value, String> {
+    let on_device = current
+        .stt
+        .entries
+        .live()
+        .iter()
+        .any(|entry| entry.id == id && matches!(entry.kind, LiveKind::OnDevice(_)));
+    if !on_device {
+        return Err("That recognizer no longer runs on this computer.".to_owned());
+    }
     let mut settings = settings_json(current)?;
     for entry in entries_of(&mut settings) {
-        if entry.get("id").and_then(Value::as_str) == Some(id.as_str()) {
-            entry.insert("model".to_owned(), Value::String(lighter.name().to_owned()));
+        if entry.get("id").and_then(Value::as_str) == Some(id) {
+            entry.insert("model".to_owned(), Value::String(model.to_owned()));
         }
     }
     Ok(settings)
@@ -672,6 +693,19 @@ mod tests {
         .unwrap();
         let refused = switched_to_lighter_model(&on_server, "parakeet_tdt_v3").unwrap_err();
         assert!(refused.contains("not on this computer"), "{refused}");
+
+        let folder = with_speech_model(&on_server, "dev", "/models/mine").unwrap();
+        let saved = Store::check(folder, &on_server).unwrap();
+        assert_eq!(
+            saved.stt.entries.live()[0].kind,
+            LiveKind::OnDevice(SpeechChoice::Folder(PathBuf::from("/models/mine"))),
+            "an inactive on-device entry takes a folder too"
+        );
+        let refused = with_speech_model(&on_server, "server", "parakeet_tdt_v3").unwrap_err();
+        assert!(
+            refused.contains("no longer runs on this computer"),
+            "{refused}"
+        );
     }
 
     fn store(name: &str) -> (Store, PathBuf) {

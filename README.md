@@ -77,7 +77,7 @@ speech/nemotron-asr.sh
 systemctl --user enable --now thalvi-asr
 ```
 
-Add it under **Settings → Recognition → Streaming servers (+)** with address `ws://127.0.0.1:8012` (or your machine's tailnet IP; keep `HOST` private as it has no auth) and any model name.
+Add it under **Settings → Recognition → Add a recognizer**, kind **Streaming server**, with address `ws://127.0.0.1:8012` (or your machine's tailnet IP; keep `HOST` private as it has no auth) and any model name.
 
 ## CLI, Hyprland & agent control
 

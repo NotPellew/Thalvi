@@ -108,53 +108,59 @@ function local(model?: string): Settings {
   return { ...SETTINGS, stt: stt([device(model), { ...SERVER, active: false }]) };
 }
 
-function deviceOf(settings: Settings): OnDeviceEntry {
-  const found = settings.stt.entries.find((entry): entry is OnDeviceEntry => entry.kind === "on_device");
-  if (!found) throw new Error("no on-device entry");
-  return found;
-}
-
 function edit(name: string): void {
   (root.querySelector(`button[aria-label="Edit ${name}"]`) as HTMLButtonElement).click();
 }
 
-/** Opens the editor of the on-device entry; its model list loads meanwhile. */
-async function editLocal(): Promise<void> {
-  edit("On this computer");
-  await settle();
-}
+const recognition = (): HTMLElement => root.querySelector("section[data-page=recognition]") as HTMLElement;
+/** The radio group that lists the recognizers. */
+const choices = (): HTMLElement => recognition().querySelector(".choices") as HTMLElement;
 
-function liveSelect(): HTMLSelectElement {
-  return control("Live recognizer", "select");
-}
-
-/** Picks a live recognizer in the drop-down by the entry's name. */
-function use(name: string): void {
-  const option = Array.from(liveSelect().options).find((candidate) => candidate.textContent === name || candidate.textContent.startsWith(`${name} (`));
-  if (!option) throw new Error(`no live choice ${name}`);
-  choose(liveSelect(), option.value);
-}
-
-const ADD: Record<SpeechEntry["kind"], string> = {
-  realtime: "Add a streaming server",
-  open_ai: "Add an after-you-stop server",
-  on_device: "Add an on-device model",
-};
-
-function plus(kind: SpeechEntry["kind"]): HTMLButtonElement {
-  const found = root.querySelector<HTMLButtonElement>(`button[aria-label="${ADD[kind]}"]`);
-  if (!found) throw new Error(`no + for ${kind}`);
+/** The row of the recognizer called `name`. */
+function choiceNamed(name: string): HTMLElement {
+  const found = Array.from(root.querySelectorAll<HTMLElement>(".choice")).find((choice) => choice.querySelector(".phrase")?.textContent === name);
+  if (!found) throw new Error(`no recognizer ${name}`);
   return found;
 }
 
-async function addServer(kind: SpeechEntry["kind"]): Promise<void> {
-  plus(kind).click();
+const radioOf = (name: string): HTMLInputElement => choiceNamed(name).querySelector('input[type="radio"]') as HTMLInputElement;
+
+/** Chooses the recognizer called `name` with its radio. */
+function use(name: string): void {
+  radioOf(name).click();
+}
+
+const shownNames = (): string[] => Array.from(choices().querySelectorAll(".choice > .phrase"), (phrase) => phrase.textContent);
+const checkedNames = (): string[] =>
+  Array.from(choices().querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+    .filter((radio) => radio.checked)
+    .map((radio) => radio.closest(".choice")?.querySelector(".phrase")?.textContent ?? "");
+/** What the row of `name` says went wrong, or "". */
+const problemOf = (name: string): string => choiceNamed(name).querySelector<HTMLElement>(".notes > .note:not([hidden])")?.textContent ?? "";
+const modelPicker = (name = "On this computer"): HTMLSelectElement => root.querySelector(`select[aria-label="Model for ${name}"]`) as HTMLSelectElement;
+
+/** Opens Add a recognizer and picks `kind` as its Kind. */
+async function addKind(kind: SpeechEntry["kind"]): Promise<void> {
+  button("Add a recognizer").click();
+  await settle();
+  if (kind !== "realtime") choose(control("Kind", "select"), kind);
   await settle();
 }
 
 async function saveServer(): Promise<void> {
   within(root.querySelector(".editor") as HTMLElement, "Save").click();
   await settle();
+}
+
+/** A promise the test settles. */
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void } {
+  let resolve: () => void = () => undefined;
+  let reject: (error: unknown) => void = () => undefined;
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 
 const editorNote = (): string => root.querySelector(".editor > .note:not([hidden])")?.textContent ?? "";
@@ -192,10 +198,7 @@ describe("pages", () => {
         id: "recognition",
         title: "Recognition",
         groups: {
-          "Live recognizer": ["live recognizer"],
-          "Streaming servers": ["streaming servers · speech servers"],
-          "After-you-stop servers": ["after-you-stop servers · speech servers"],
-          "On this computer": ["on this computer"],
+          Recognizer: ["recognizer · speech model · speech servers · on this computer"],
           "Word list": ["word list", "learn from my corrections"],
         },
       },
@@ -502,12 +505,10 @@ describe("applying a change", () => {
       changed.stt.entries = changed.stt.entries.map((entry) => ({ ...entry, active: entry.id === "cybrex2" }));
       stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
       goTo("recognition");
-      const activeNames = (): (string | null)[] =>
-        Array.from(root.querySelectorAll(".trow.server")).filter((row) => row.querySelector('.badge[data-on="true"]') !== null).map((row) => row.querySelector(".phrase")?.textContent ?? null);
-      expect(activeNames()).toEqual(["Realtime speech server"]);
+      expect(checkedNames()).toEqual(["Realtime speech server"]);
       stub.changedElsewhere();
       await settle();
-      expect(activeNames()).toEqual(["Cybrex2"]);
+      expect(checkedNames()).toEqual(["Cybrex2"]);
       expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("data-page")).toBe("recognition");
     });
   });
@@ -938,92 +939,6 @@ describe("the wake word picker", () => {
   });
 });
 
-describe("a custom speech model folder", () => {
-  async function openLocal() {
-    const stub = await open(local());
-    goTo("recognition");
-    await editLocal();
-    return stub;
-  }
-  const result = (): HTMLElement | null => rowOf("Speech model").querySelector<HTMLElement>(".note:not([hidden])");
-
-  it("checks the typed folder and shows the plain answer inline", async () => {
-    const stub = await openLocal();
-    const input = control("Speech model", "input");
-    type(input, "  /models/mine ");
-    button("Check folder").click();
-    await settle();
-    expect(stub.backend.validateSpeechModelFolder).toHaveBeenLastCalledWith("/models/mine");
-    expect(result()?.textContent).toBe("This folder holds a speech model.");
-
-    stub.backend.validateSpeechModelFolder.mockRejectedValueOnce("Missing required files: encoder.int8.onnx, tokens.txt");
-    button("Check folder").click();
-    await settle();
-    expect(result()?.textContent).toBe("Missing required files: encoder.int8.onnx, tokens.txt");
-
-    type(input, "/models/other");
-    expect(result()).toBeNull();
-  });
-
-  it("drops the answer of a check whose path was edited while it ran", async () => {
-    const stub = await openLocal();
-    const input = control("Speech model", "input");
-    let answer: () => void = () => undefined;
-    stub.backend.validateSpeechModelFolder.mockReturnValueOnce(new Promise<void>((resolve) => (answer = resolve)));
-    type(input, "/models/mine");
-    button("Check folder").click();
-    type(input, "/models/unchecked");
-    answer();
-    await settle();
-    expect(result()).toBeNull();
-  });
-
-  it("asks for a path instead of checking nothing or the built-in model", async () => {
-    const stub = await openLocal();
-    button("Check folder").click();
-    expect(result()?.textContent).toBe("Type the folder path first.");
-    type(control("Speech model", "input"), "nemotron_160ms");
-    button("Check folder").click();
-    expect(result()?.textContent).toBe("nemotron_160ms is downloaded on first use; there is no folder to check.");
-    expect(stub.backend.validateSpeechModelFolder).not.toHaveBeenCalled();
-  });
-
-  it("keeps a valid folder as the entry's model once the folder is checked", async () => {
-    const stub = await openLocal();
-    type(control("Speech model", "input"), "/models/mine");
-    await saveServer();
-    expect(stub.backend.validateSpeechModelFolder).toHaveBeenCalledWith("/models/mine");
-    expect(root.querySelector(".editor")?.hasAttribute("hidden")).toBe(true);
-    await settle();
-    await settle();
-    expect(deviceOf(sent(stub)).model).toBe("/models/mine");
-  });
-
-  it("does not keep a folder that fails the check, and says why", async () => {
-    const stub = await openLocal();
-    stub.backend.validateSpeechModelFolder.mockRejectedValueOnce("There is no folder at /models/gone.");
-    type(control("Speech model", "input"), "/models/gone");
-    await saveServer();
-    expect(stub.backend.checkSpeechEntry).not.toHaveBeenCalled();
-    expect(root.querySelector(".editor")?.hasAttribute("hidden")).toBe(false);
-    expect(result()?.textContent).toBe("There is no folder at /models/gone.");
-    expect(editorNote()).toBe("There is no folder at /models/gone.");
-    expect(root.querySelector(".msg")?.textContent).toBe("");
-  });
-
-  it.each([
-    ["the built-in model", local("nemotron_160ms")],
-    ["no model", local()],
-  ])("keeps %s without checking a folder", async (_name, settings) => {
-    const stub = await open(settings);
-    goTo("recognition");
-    await editLocal();
-    await saveServer();
-    expect(stub.backend.validateSpeechModelFolder).not.toHaveBeenCalled();
-    expect(stub.backend.checkSpeechEntry).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe("the word list", () => {
   const FAVOURED = "Names and terms, added one at a time.";
   const VULKAN_TITLE = "Whisper Turbo · Vulkan GPU (experimental)";
@@ -1236,23 +1151,18 @@ function several(): Settings {
   return { ...SETTINGS, writing: WRITING, stt: stt([{ ...SERVER }, { ...CYBREX }, device(undefined, false), { ...GATEWAY }]) };
 }
 
-function entryNamed(name: string): HTMLElement {
-  const found = Array.from(root.querySelectorAll<HTMLElement>(".trow.server")).find((entry) => entry.querySelector(".phrase")?.textContent === name);
-  if (!found) throw new Error(`no entry ${name}`);
-  return found;
+/** Servers only, so Add a recognizer offers On this computer too. */
+function serversOnly(): Settings {
+  return { ...several(), stt: stt([{ ...SERVER }, { ...GATEWAY }]) };
 }
 
-const names = (list: HTMLElement): (string | null)[] => Array.from(list.querySelectorAll(".trow.server .phrase")).map((phrase) => phrase.textContent);
-const recognition = (): HTMLElement => root.querySelector("section[data-page=recognition]") as HTMLElement;
-const listOf = (kind: SpeechEntry["kind"]): HTMLElement => recognition().querySelector(`.table[data-kind="${kind}"]`) as HTMLElement;
 const editorEl = (): HTMLElement => root.querySelector(".editor") as HTMLElement;
 const editButton = (name: string): HTMLButtonElement => root.querySelector(`button[aria-label="Edit ${name}"]`) as HTMLButtonElement;
 const summaryText = (): string => recognition().querySelector(".next-dictation")?.textContent ?? "";
 const recovery = (): HTMLElement => recognition().querySelector(".next-dictation + div") as HTMLElement;
-/** What a row shows at its right edge: Live, or nothing. */
-function roleOf(name: string): string {
-  return entryNamed(name).querySelector(".badge")?.textContent ?? "";
-}
+/** The "Applied." under the list, which a removal leaves. */
+const listApplied = (): HTMLElement => recognition().querySelector(".trow.add-recognizer + .applied") as HTMLElement;
+const REFUSED = "The settings could not be saved.";
 
 describe("the Recognition page", () => {
   async function openSeveral() {
@@ -1353,81 +1263,51 @@ describe("the Recognition page", () => {
     expect(root.querySelector("footer.bar")?.textContent).not.toContain(CANT_KEEP_UP.notice);
   });
 
-  it("shows the Live recognizer with the next dictation, then the three groups by kind, then the word list", async () => {
+  it("shows the recognizers in one labelled radio group under the next dictation, then the word list", async () => {
     await openSeveral();
-    const boxes = Array.from(recognition().querySelectorAll<HTMLElement>(".grp")).map((box) => {
+    const heads = Array.from(recognition().querySelectorAll<HTMLElement>(".grp")).map((box) => {
       const head = box.querySelector<HTMLElement>(".row") as HTMLElement;
-      return [
-        head.querySelector(".what > :first-child")?.textContent,
-        head.querySelector(".what small")?.textContent,
-        head.querySelector(".ctl button[aria-label^='Add a']")?.getAttribute("aria-label") ?? null,
-        box.querySelector(".none")?.textContent ?? null,
-      ];
+      return [head.querySelector(".what > :first-child")?.textContent, head.querySelector(".what small")?.textContent];
     });
-    expect(boxes).toEqual([
-      ["Live recognizer", "Shows your words and hears ending phrases.", null, null],
-      ["Streaming servers", "Words appear while you speak.", "Add a streaming server", null],
-      ["After-you-stop servers", "Sends each capture once you stop.", "Add an after-you-stop server", null],
-      ["On this computer", "A downloaded model; audio stays here.", "Add an on-device model", null],
-      ["Word list", "Names and terms, added one at a time.", null, null],
+    expect(heads).toEqual([
+      ["Recognizer", "The one that turns your speech into text."],
+      ["Word list", "Names and terms, added one at a time."],
     ]);
-    const live = recognition().querySelector(".grp") as HTMLElement;
-    expect(Array.from(live.children).filter((node) => !(node as HTMLElement).hidden).map((node) => node.className)).toEqual(["row", "next-dictation"]);
+    const first = recognition().querySelector(".grp") as HTMLElement;
+    expect(Array.from(first.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer"]);
     expect(summaryText()).toBe("Next dictation: Realtime speech server · text arrives as you speak · Ready");
-    for (const box of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(box.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
-    expect(recognition().querySelectorAll("select")).toHaveLength(1);
+    expect(choices().getAttribute("role")).toBe("radiogroup");
+    expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
+    for (const hint of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(hint.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
+    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer"]);
     expect(recognition().textContent).not.toContain("Live streams.");
   });
 
-  it.each([
-    ["On this computer", "On this computer"],
-    ["ON THIS Computer", "ON THIS Computer"],
-    [" on this computer ", " on this computer "],
-    ["Laptop model", "Laptop model (on this computer)"],
-  ])("lists every live-kind entry in the Live recognizer drop-down by name and group, unless the name says the group (%j), with the one in use chosen", async (name, label) => {
-    await open({ ...several(), stt: stt([{ ...SERVER }, { ...GATEWAY }, { ...device(undefined, false), name }]) });
+  it("lists On this computer first, then the servers in saved order, each named by its radio, with only the one in use checked", async () => {
+    await open({ ...several(), stt: stt([{ ...SERVER }, { ...GATEWAY }, device(undefined, false), { ...CYBREX }]) });
     goTo("recognition");
-    expect(Array.from(liveSelect().options).map((option) => [option.value, option.textContent])).toEqual([
-      ["direct", "Realtime speech server (streaming)"],
-      ["gateway", "LLM Gateway (after you stop)"],
-      ["on-device", label],
-    ]);
-    expect(liveSelect().value).toBe("direct");
+    expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "LLM Gateway", "Cybrex2"]);
+    expect(checkedNames()).toEqual(["Realtime speech server"]);
+    expect(Array.from(choices().querySelectorAll<HTMLElement>(".choice"), (choice) => choice.dataset["on"])).toEqual(["false", "true", "false", "false"]);
+    for (const name of shownNames()) expect(radioOf(name).labels?.[0]?.textContent).toBe(name);
   });
 
   it.each([
-    ["Realtime speech server", "127.0.0.1:8012", "Live"],
-    ["Cybrex2", "100.64.0.2:8012 · key saved", ""],
-    ["On this computer", "Nemotron Streaming", ""],
-    ["LLM Gateway", "gw.example", ""],
-  ])("shows %s as one flat row: name, where it runs, its role and Edit", async (name, where, role) => {
+    ["Realtime speech server", "127.0.0.1:8012 · nemotron"],
+    ["Cybrex2", "100.64.0.2:8012 · nemotron · key saved"],
+    ["LLM Gateway", "gw.example · whisper-1 · after you stop"],
+  ])("shows %s with where it runs, its model, when text arrives and a saved key, and only an Edit", async (name, detail) => {
     await openSeveral();
-    const row = entryNamed(name);
-    expect(row.querySelector(".unit")?.textContent).toBe(where);
-    expect(roleOf(name)).toBe(role);
-    expect(Array.from(row.querySelectorAll("button")).map((node) => [node.textContent, node.getAttribute("aria-label")])).toEqual([["Edit", `Edit ${name}`]]);
-    expect(row.querySelectorAll(".badge").length).toBe(role === "Live" ? 1 : 0);
-    expect(row.querySelector("details")).toBeNull();
+    const row = choiceNamed(name);
+    expect(row.querySelector(".detail .unit")?.textContent).toBe(detail);
+    expect(Array.from(row.querySelectorAll("button")).filter((node) => !node.hidden).map((node) => [node.textContent, node.getAttribute("aria-label"), node.getAttribute("aria-expanded")])).toEqual([["Edit", `Edit ${name}`, "false"]]);
     expect(row.querySelector("input[type=checkbox]")).toBeNull();
   });
 
-  it("keeps every row in config order, in its kind's group, when the Live recognizer changes", async () => {
-    await openSeveral();
-    const order = (): (string | null)[][] => (["realtime", "open_ai", "on_device"] as const).map((kind) => names(listOf(kind)));
-    const before = order();
-    expect(before).toEqual([["Realtime speech server", "Cybrex2"], ["LLM Gateway"], ["On this computer"]]);
-    use("Cybrex2");
-    await settle();
-    expect(order()).toEqual(before);
-    expect([roleOf("Cybrex2"), roleOf("Realtime speech server")]).toEqual(["Live", ""]);
-    use("On this computer");
-    await settle();
-    expect(order()).toEqual(before);
-  });
-
-  it("switches the Live recognizer from the drop-down, applying only that, and keeps focus on it", async () => {
+  it("switches the recognizer with its radio at once, saving only that, keeping focus and the order, or keeps the old one when refused", async () => {
     const stub = await openSeveral();
-    liveSelect().focus();
+    const order = shownNames();
+    radioOf("Cybrex2").focus();
     use("Cybrex2");
     await settle();
     expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
@@ -1437,7 +1317,16 @@ describe("the Recognition page", () => {
       ["On this computer", false],
       ["LLM Gateway", false],
     ]);
-    expect(document.activeElement).toBe(liveSelect());
+    expect(checkedNames()).toEqual(["Cybrex2"]);
+    expect(document.activeElement).toBe(radioOf("Cybrex2"));
+    expect(shownNames()).toEqual(order);
+    expect(summaryText()).toBe("Next dictation: Cybrex2 · text arrives as you speak · Ready");
+
+    stub.backend.saveSettings.mockRejectedValueOnce(REFUSED);
+    use("On this computer");
+    await settle();
+    expect(checkedNames()).toEqual(["Cybrex2"]);
+    expect(problemOf("On this computer")).toBe(REFUSED);
     expect(summaryText()).toBe("Next dictation: Cybrex2 · text arrives as you speak · Ready");
   });
 
@@ -1445,27 +1334,31 @@ describe("the Recognition page", () => {
     const found = Array.from(recognition().querySelectorAll<HTMLElement>(".applied, .note")).find((node) => !node.hidden && node.textContent === text);
     if (!found) return "nowhere";
     if (found.closest(".editor")) return "form";
-    if (found.closest(".trow.server")) return `row ${found.closest(".trow.server")?.querySelector(".phrase")?.textContent ?? ""}`;
+    const choice = found.closest(".choice");
+    if (choice) return `row ${choice.querySelector(".phrase")?.textContent ?? ""}`;
+    if (found === listApplied()) return "under the list";
     return found.closest(".row")?.getAttribute("data-label") ?? "elsewhere";
   };
-  const REFUSED = "The settings could not be saved.";
+  const choice = async (): Promise<void> => { use("Cybrex2"); await settle(); };
+  const savedEdit = (name: string) => async (): Promise<void> => { edit(name); type(control("Model", "input"), "other"); await saveServer(); };
+  const removal = async (): Promise<void> => { edit("LLM Gateway"); within(editorEl(), "Remove").click(); await settle(); };
   it.each([
-    ["choosing a Live recognizer", false, async () => { use("Cybrex2"); await settle(); }, APPLIED_TEXT, "live recognizer"],
-    ["a refused Live recognizer", true, async () => { use("Cybrex2"); await settle(); }, REFUSED, "live recognizer"],
-    ["a saved edit", false, async () => { edit("Cybrex2"); type(control("Model", "input"), "other"); await saveServer(); }, APPLIED_TEXT, "row Cybrex2"],
-    ["a refused edit", true, async () => { edit("Cybrex2"); type(control("Model", "input"), "other"); await saveServer(); }, REFUSED, "form"],
-    ["a refused removal", true, async () => { edit("LLM Gateway"); within(editorEl(), "Remove").click(); await settle(); }, REFUSED, "form"],
-  ] as const)("shows how %s went in the form or on its row", async (_case, refuse, act, text, expected) => {
+    ["choosing a recognizer", false, choice, APPLIED_TEXT, "row Cybrex2"],
+    ["a refused choice", true, choice, REFUSED, "row Cybrex2"],
+    ["a saved edit", false, savedEdit("Cybrex2"), APPLIED_TEXT, "row Cybrex2"],
+    ["a refused edit", true, savedEdit("Cybrex2"), REFUSED, "form"],
+    ["a removal", false, removal, APPLIED_TEXT, "under the list"],
+    ["a refused removal", true, removal, REFUSED, "form"],
+  ] as const)("shows how %s went in the form, on its row or under the list", async (_case, refuse, act, text, expected) => {
     const stub = await openSeveral();
     if (refuse) stub.backend.saveSettings.mockRejectedValueOnce(REFUSED);
     await act();
     expect(where(text)).toBe(expected);
   });
 
-  const liveChoice = async () => { use("Cybrex2"); await settle(); };
   it.each([
-    ["a Live choice", liveChoice, "live recognizer"],
-    ["a saved edit", async () => { edit("Cybrex2"); type(control("Model", "input"), "other"); await saveServer(); }, "row Cybrex2"],
+    ["a choice", choice, "row Cybrex2"],
+    ["a saved edit", savedEdit("Cybrex2"), "row Cybrex2"],
   ] as const)("keeps the Applied. of %s through status changes until the next change", async (_case, act, expected) => {
     const stub = await openSeveral();
     const capturing: Status = { state: "capturing", target: null, committed: "", partial: null, notice: null };
@@ -1475,101 +1368,98 @@ describe("the Recognition page", () => {
     for (const status of [{ state: "working", target: null, route: "paste" }, { state: "listening" }, capturing] as const) stub.emit(status);
     await settle();
     expect(where(APPLIED_TEXT)).toBe(expected);
-    edit("LLM Gateway");
-    type(control("Model", "input"), "other");
-    await saveServer();
+    await savedEdit("LLM Gateway")();
     expect(Array.from(recognition().querySelectorAll(".applied")).filter((node) => node.textContent !== "").map((node) => where(node.textContent))).toEqual(["row LLM Gateway"]);
   });
 
   it.each([
-    ["a Live choice", "a removal", liveChoice, async () => { edit("LLM Gateway"); within(editorEl(), "Remove").click(); await settle(); }, () => listOf("open_ai").parentElement],
-    ["a Live choice", "a saved edit", liveChoice, async () => { edit("Cybrex2"); type(control("Model", "input"), "other"); await saveServer(); }, () => entryNamed("Cybrex2")],
-    ["a saved edit", "another saved edit", async () => { edit("Cybrex2"); type(control("Model", "input"), "other"); await saveServer(); }, async () => { edit("LLM Gateway"); type(control("Model", "input"), "other"); await saveServer(); }, () => entryNamed("LLM Gateway")],
+    ["a choice", "a removal", choice, removal, listApplied],
+    ["a choice", "a saved edit", choice, savedEdit("Cybrex2"), () => choiceNamed("Cybrex2")],
+    ["a saved edit", "another saved edit", savedEdit("Cybrex2"), savedEdit("LLM Gateway"), () => choiceNamed("LLM Gateway")],
   ] as const)("after %s, shows only the Applied. of %s", async (_first, _then, before, act, owner) => {
     await openSeveral();
     await before();
     await act();
     const shown = Array.from(recognition().querySelectorAll<HTMLElement>(".applied")).filter((node) => node.textContent === APPLIED_TEXT);
     expect(shown).toHaveLength(1);
-    expect(owner()?.contains(shown[0] ?? null)).toBe(true);
+    expect(owner().contains(shown[0] ?? null)).toBe(true);
   });
 
+  const KIND = ["Kind", "Where your speech is turned into text."];
+  const NAME = ["Name", "How it is listed here and when something fails."];
   it.each([
-    ["realtime", "Realtime transcription (WebSocket)", ["Name", "Address", "API key", "Model"]],
-    ["open_ai", "OpenAI transcriptions", ["Name", "Address", "API key", "Model", "Request", "Language"]],
-    ["on_device", "On this computer 2", ["Name", "Show models for", "Speech model"]],
-  ] as const)("opens the %s form at the top of its group with a short default name, its explanation and fields, then Cancel and Save", async (kind, name, fields) => {
-    await openSeveral();
-    await addServer(kind);
+    ["realtime", "Realtime transcription (WebSocket)", "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.", [KIND, NAME, ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Saved, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
+    ["open_ai", "OpenAI transcriptions", "Sends each capture once you stop to an OpenAI-compatible endpoint.", [KIND, NAME, ["Address", "Where each capture is sent for transcription."], ["API key", "Saved in the config. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
+    ["on_device", "On this computer", "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.", [KIND, NAME]],
+  ] as const)("opens Add a recognizer as the %s form at the end of the list, with its default name, explanation and explained fields, then Cancel and Save", async (kind, name, about, fields) => {
+    await open(serversOnly());
+    goTo("recognition");
+    await addKind(kind);
     expect(root.querySelectorAll(".editor:not([hidden])")).toHaveLength(1);
-    expect(editorEl().parentElement).toBe(listOf(kind));
-    expect(listOf(kind).firstElementChild).toBe(editorEl());
-    expect(editorEl().querySelector("h4")?.textContent).toBe(ADD[kind]);
-    expect(editorEl().querySelector("h4 + p")?.textContent).toMatch(/^[A-Z].{20,}\.$/);
-    expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".row")).map((row) => row.querySelector(".what > :first-child")?.textContent)).toEqual(fields);
+    expect(choices().lastElementChild).toBe(editorEl());
+    expect(editorEl().querySelector("h4")?.textContent).toBe("Add a recognizer");
+    expect(editorEl().querySelector("h4 + p")?.textContent).toBe(about);
+    expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".row")).map((row) => [row.querySelector(".what > :first-child")?.textContent, row.querySelector(".what > small")?.textContent ?? null])).toEqual(fields);
+    expect(control("Kind", "select").value).toBe(kind);
+    expect(document.activeElement).toBe(control("Kind", "select"));
     expect(control("Name", "input").value).toBe(name);
     expect(Array.from(editorEl().querySelectorAll(".actions button")).map((node) => node.textContent)).toEqual(["Cancel", "Save"]);
-    expect(editorEl().querySelector("details.fold[data-fold^='recognition/server/']")).toBeNull();
   });
 
-  it.each([
-    ["realtime", [["Name", "How this server is listed when something fails."], ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Saved, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
-    ["open_ai", [["Name", "How this server is listed when something fails."], ["Address", "Where each capture is sent for transcription."], ["API key", "Saved in the config. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
-    ["on_device", [["Name", "How this server is listed when something fails."], ["Show models for", "Filters this list by each card's languages."], ["Speech model", "Downloads on first use. A pick applies next."]]],
-  ] as const)("explains each field of the %s form under its label", async (kind, hints) => {
-    await openSeveral();
-    await addServer(kind);
-    expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".row")).map((row) => [row.querySelector(".what > :first-child")?.textContent, row.querySelector(".what > small")?.textContent ?? null])).toEqual(hints);
-  });
-
-  it.each([
-    ["explanation", () => editorEl().querySelector("h4 + p")?.textContent, "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription."],
-    ["default name", () => control("Name", "input").value, "Realtime transcription (WebSocket)"],
-    ["Address hint", () => rowOf("Address").querySelector(".what > small")?.textContent, "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."],
-    ["API key hint", () => rowOf("API key").querySelector(".what > small")?.textContent, "Only if the server needs one. Saved, never shown."],
-    ["Model hint", () => rowOf("Model").querySelector(".what > small")?.textContent, "The model the server should use. Thalvi's own recognizer accepts any name."],
-  ] as const)("says what a streaming server can be and how to fill it in: the %s", async (_what, shown, text) => {
-    await openSeveral();
-    await addServer("realtime");
-    expect(shown()).toBe(text);
+  it("offers On this computer as a kind only while there is none, and adds it unselected at the top of the list", async () => {
+    const stub = await open(serversOnly());
+    goTo("recognition");
+    const kinds = (): string[][] => Array.from(control("Kind", "select").options, (option) => [option.value, option.textContent]);
+    await addKind("on_device");
+    expect(kinds()).toEqual([["realtime", "Streaming server"], ["open_ai", "After-you-stop server"], ["on_device", "On this computer"]]);
+    await saveServer();
+    expect(stub.backend.checkSpeechEntry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "on_device", name: "On this computer", active: false }));
+    expect(sent(stub).stt.entries.map((entry) => [entry.kind, entry.active])).toEqual([["realtime", true], ["open_ai", false], ["on_device", false]]);
+    expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "LLM Gateway"]);
+    expect(checkedNames()).toEqual(["Realtime speech server"]);
+    button("Add a recognizer").click();
+    await settle();
+    expect(kinds()).toEqual([["realtime", "Streaming server"], ["open_ai", "After-you-stop server"]]);
   });
 
   it("numbers a default name that is taken", async () => {
     await open({ ...several(), stt: stt([{ ...SERVER, name: "Realtime transcription (WebSocket)" }, { ...GATEWAY, name: "LLM Gateway" }]) });
     goTo("recognition");
-    await addServer("realtime");
+    await addKind("realtime");
     expect(control("Name", "input").value).toBe("Realtime transcription (WebSocket) 2");
-    await addServer("open_ai");
+    await addKind("open_ai");
     expect(control("Name", "input").value).toBe("OpenAI transcriptions");
   });
 
-  it("opens Edit in place of its row, one form at a time, with Remove before Cancel and Save", async () => {
+  it("opens Edit right under its row, one form at a time, with Remove before Cancel and Save", async () => {
     await openSeveral();
     edit("Cybrex2");
     await settle();
-    expect(names(listOf("realtime"))).toEqual(["Realtime speech server"]);
-    expect(listOf("realtime").children[1]).toBe(editorEl());
+    expect(choiceNamed("Cybrex2").nextElementSibling).toBe(editorEl());
+    expect(editButton("Cybrex2").getAttribute("aria-expanded")).toBe("true");
     expect(editorEl().querySelector("h4")?.textContent).toBe("Editing “Cybrex2”");
+    expect(editorEl().querySelector(".row")?.getAttribute("data-label")).toBe("name");
+    expect(document.activeElement).toBe(control("Name", "input"));
     expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".actions button")).filter((node) => node.closest("[hidden]") === null).map((node) => node.textContent)).toEqual(["Remove", "Cancel", "Save"]);
-    await addServer("open_ai");
+    await addKind("open_ai");
     expect(root.querySelectorAll(".editor")).toHaveLength(1);
-    expect(names(listOf("realtime"))).toEqual(["Realtime speech server", "Cybrex2"]);
+    expect(choices().lastElementChild).toBe(editorEl());
+    expect(choiceNamed("Cybrex2").nextElementSibling).toBe(choiceNamed("LLM Gateway"));
     expect(editButton("Cybrex2").getAttribute("aria-expanded")).toBe("false");
   });
 
   it.each([
-    ["realtime", "Cancel", "the +"],
+    ["realtime", "Cancel", "Add a recognizer"],
     ["realtime", "Save", "the new entry's Edit"],
-    ["open_ai", "Cancel", "the +"],
+    ["open_ai", "Cancel", "Add a recognizer"],
     ["open_ai", "Save", "the new entry's Edit"],
     ["edit", "Cancel", "its Edit"],
     ["edit", "Save", "its Edit"],
   ] as const)("returns focus from a %s form closed with %s to %s", async (opener, close, expected) => {
     const stub = await openSeveral();
     if (opener === "edit") editButton("Cybrex2").click();
-    else plus(opener).click();
+    else await addKind(opener);
     await settle();
-    expect(document.activeElement).toBe(control("Name", "input"));
     const name = control("Name", "input").value;
     if (opener === "realtime") type(control("Address", "input"), "ws://127.0.0.1:8013");
     if (opener === "open_ai") type(control("Address", "input"), "http://127.0.0.1:9000/v1");
@@ -1577,13 +1467,17 @@ describe("the Recognition page", () => {
     within(editorEl(), close).click();
     await settle();
     expect(editorEl().hidden).toBe(true);
-    expect(document.activeElement).toBe(expected === "the +" ? plus(opener) : editButton(name));
+    expect(document.activeElement).toBe(expected === "Add a recognizer" ? button("Add a recognizer") : editButton(name));
     expect(stub.backend.saveSettings).toHaveBeenCalledTimes(close === "Save" ? 1 : 0);
   });
 
-  it("saves a new entry once the app accepts it, and changes nothing on Cancel", async () => {
+  it("saves a new entry unselected at the end once the app accepts it, refuses a name already taken, and changes nothing on Cancel", async () => {
     const stub = await openSeveral();
-    await addServer("open_ai");
+    await addKind("open_ai");
+    type(control("Name", "input"), " cybrex2 ");
+    await saveServer();
+    expect(editorNote()).toBe('Two recognizers are called "cybrex2". Give each its own name.');
+    expect(stub.backend.checkSpeechEntry).not.toHaveBeenCalled();
     type(control("Name", "input"), "Local Whisper");
     type(control("Address", "input"), "http://127.0.0.1:9000/v1");
     type(control("Model", "input"), "whisper-large");
@@ -1591,14 +1485,16 @@ describe("the Recognition page", () => {
     choose(control("Request", "select"), "chat");
     type(control("Language", "input"), "de");
     await saveServer();
+    expect(stub.backend.checkSpeechEntry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "open_ai", name: "Local Whisper", api_key: "local-secret" }));
     expect(sent(stub).stt.entries.at(-1)).toMatchObject({ kind: "open_ai", name: "Local Whisper", active: false, api_key: "local-secret", request: "chat", language: "de" });
-    expect(names(listOf("open_ai"))).toEqual(["LLM Gateway", "Local Whisper"]);
-    expect(entryNamed("Local Whisper").querySelector(".unit")?.textContent).toBe("127.0.0.1:9000 · key saved");
+    expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "Cybrex2", "LLM Gateway", "Local Whisper"]);
+    expect(checkedNames()).toEqual(["Realtime speech server"]);
+    expect(choiceNamed("Local Whisper").querySelector(".detail .unit")?.textContent).toBe("127.0.0.1:9000 · whisper-large · after you stop · key saved");
     edit("Local Whisper");
     type(control("Name", "input"), "Dropped");
     within(editorEl(), "Cancel").click();
     await settle();
-    expect(names(listOf("open_ai"))).toEqual(["LLM Gateway", "Local Whisper"]);
+    expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "Cybrex2", "LLM Gateway", "Local Whisper"]);
     expect(stub.applied()).toHaveLength(1);
   });
 
@@ -1636,30 +1532,30 @@ describe("the Recognition page", () => {
     expect(editorEl().hidden).toBe(true);
   });
 
-  it("disables Remove on the live entry and says why on screen", async () => {
+  it("disables Remove on the entry in use and says why on screen", async () => {
     await openSeveral();
     edit("Realtime speech server");
     await settle();
     const remove = within(editorEl(), "Remove");
     expect(remove.disabled).toBe(true);
     const reason = document.getElementById(remove.getAttribute("aria-describedby") ?? "");
-    expect(reason?.textContent).toBe("Choose another Live recognizer first.");
+    expect(reason?.textContent).toBe("Choose another recognizer first.");
     expect(reason?.closest(".editor")).toBe(editorEl());
     expect(reason?.hidden).toBe(false);
   });
 
   it.each([
-    ["the next row's Edit", "Cybrex2", [{ ...SERVER }, { ...CYBREX, has_key: false }, { ...CYBREX, id: "third", name: "Third", has_key: false }], "Edit Third"],
-    ["the group's + when it is now empty", "LLM Gateway", [{ ...SERVER }, { ...GATEWAY }], "Add an after-you-stop server"],
-  ] as const)("moves focus after Remove to %s", async (_case, name, entries, expected) => {
-    await open({ ...several(), stt: stt([...entries]) });
+    ["the radio now at its place", "Cybrex2", "LLM Gateway"],
+    ["the last radio", "LLM Gateway", "Cybrex2"],
+  ] as const)("moves focus after Remove to %s", async (_case, name, expected) => {
+    await open({ ...several(), stt: stt([{ ...SERVER }, { ...CYBREX, has_key: false }, device(undefined, false), { ...GATEWAY }]) });
     goTo("recognition");
     edit(name);
     await settle();
     within(editorEl(), "Remove").focus();
     within(editorEl(), "Remove").click();
     await settle();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe(expected);
+    expect(document.activeElement).toBe(radioOf(expected));
   });
 });
 
@@ -1693,22 +1589,29 @@ describe("roles on the Recognition page against the fake backend", () => {
     fc.record({ kind: fc.constant("remove" as const), at: fc.nat(9) }),
   );
   const byId = (settings: Settings): Map<string, SpeechEntry> => new Map(settings.stt.entries.map((entry) => [entry.id, entry]));
-  const START: Settings = { ...SETTINGS, writing: WRITING, stt: stt([{ ...SERVER }, { ...CYBREX, has_key: false }, device(undefined, false), { ...GATEWAY }]) };
+  const START: Settings = { ...SETTINGS, writing: WRITING, stt: stt([{ ...SERVER }, { ...CYBREX, has_key: false }, { ...GATEWAY }]) };
 
   async function act(backend: ReturnType<typeof fakeBackend>, next: Step): Promise<string | null> {
-    const rows = Array.from(recognition().querySelectorAll<HTMLElement>(".trow.server"));
+    const rows = Array.from(choices().querySelectorAll<HTMLElement>(".choice"));
     const picked = rows[("at" in next ? next.at : 0) % Math.max(rows.length, 1)];
     const id = picked?.dataset["id"] ?? null;
     switch (next.kind) {
       case "live": {
-        const live = Array.from(liveSelect().options);
-        const option = live[next.at % live.length] as HTMLOptionElement;
-        choose(liveSelect(), option.value);
+        if (picked === undefined) return null;
+        (picked.querySelector('input[type="radio"]') as HTMLInputElement).click();
         await settle();
-        return option.value;
+        return id;
       }
       case "add": {
-        await addServer(next.entry);
+        button("Add a recognizer").click();
+        await settle();
+        if (!Array.from(control("Kind", "select").options).some((option) => option.value === next.entry)) {
+          within(editorEl(), "Cancel").click();
+          await settle();
+          return null;
+        }
+        if (next.entry !== "realtime") choose(control("Kind", "select"), next.entry);
+        await settle();
         if (next.entry === "realtime") type(control("Address", "input"), "ws://127.0.0.1:8013");
         if (next.entry !== "on_device") type(control("Model", "input"), "m");
         await saveServer();
@@ -1717,8 +1620,9 @@ describe("roles on the Recognition page against the fake backend", () => {
         return ids.at(-1) ?? null;
       }
       case "remove": {
-        if (id === null) return null;
-        edit(picked?.querySelector(".phrase")?.textContent ?? "");
+        const editIt = picked?.querySelector<HTMLButtonElement>('button[aria-label^="Edit "]');
+        if (!editIt) return null;
+        editIt.click();
         await settle();
         const remove = within(editorEl(), "Remove");
         if (remove.disabled) {
@@ -1735,7 +1639,7 @@ describe("roles on the Recognition page against the fake backend", () => {
     }
   }
 
-  it("changes only the chosen entry, turns nothing else on, and keeps exactly one live entry", async () => {
+  it("changes only the chosen entry, turns nothing else on, and keeps exactly one entry in use", async () => {
     vi.useFakeTimers();
     await fc.assert(
       fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 8 }), async (steps) => {
@@ -1751,6 +1655,7 @@ describe("roles on the Recognition page against the fake backend", () => {
           const target = await act(backend, next);
           const after = await backend.getSettings();
           expect(after.stt.entries.filter((entry) => entry.active), JSON.stringify(steps)).toHaveLength(1);
+          expect(checkedNames(), JSON.stringify(steps)).toEqual(after.stt.entries.filter((entry) => entry.active).map((entry) => entry.name));
           for (const entry of after.stt.entries) {
             const was = before.get(entry.id);
             if (was === undefined) {
@@ -1910,12 +1815,12 @@ describe("the Recognition page against the fake backend", () => {
     await settle();
     goTo("recognition");
     const shown = (): string => [recognition().textContent, ...Array.from(recognition().querySelectorAll("input"), (input) => input.value)].join("\n");
-    await addServer("realtime");
+    await addKind("realtime");
     expect(shown()).not.toContain("Meta realtime");
     type(control("Address", "input"), "ws://127.0.0.1:8012");
     type(control("Model", "input"), "nemotron");
     await saveServer();
-    expect(names(listOf("realtime"))).toContain("Realtime transcription (WebSocket) 2");
+    expect(shownNames()).toContain("Realtime transcription (WebSocket) 2");
     expect(shown()).not.toContain("Meta realtime");
   });
 });
@@ -1929,7 +1834,7 @@ describe("the attached speech editor", () => {
 
   it("keeps the focused editor field, caret and draft untouched by status and download refreshes", async () => {
     const stub = await openSeveral();
-    edit("On this computer");
+    edit("Cybrex2");
     await settle();
     const name = editorEl().querySelector("input") as HTMLInputElement;
     name.focus();
@@ -1953,16 +1858,18 @@ describe("the attached speech editor", () => {
     }
   });
 
-  it.each(["row button", "search box", "body"] as const)("keeps focus on the %s after a status refresh", async (where) => {
+  it.each(["Edit button", "radio", "model drop-down", "search box", "body"] as const)("keeps focus on the %s after a status refresh", async (where) => {
     const stub = await openSeveral();
-    const focused = where === "row button" ? editButton("On this computer")
+    const focused = where === "Edit button" ? editButton("Cybrex2")
+      : where === "radio" ? radioOf("Cybrex2")
+      : where === "model drop-down" ? modelPicker()
       : where === "search box" ? root.querySelector<HTMLInputElement>('input[aria-label="Search settings"]') as HTMLInputElement
       : document.body;
     focused.focus();
     expect(document.activeElement).toBe(focused);
     stub.emit({ state: "paused" });
     await settle();
-    expect(document.activeElement).toBe(where === "row button" ? editButton("On this computer") : focused);
+    expect(document.activeElement).toBe(focused);
   });
 });
 
@@ -1992,19 +1899,6 @@ describe("the next dictation summary and state words", () => {
     stub.emit(status as never);
     await settle();
     expect(summaryText()).toBe(`Next dictation: Realtime speech server · text arrives as you speak · ${state}`);
-  });
-
-  it("shows the on-device model title and follows the entry once its edit is applied", async () => {
-    const stub = await open(local());
-    goTo("recognition");
-    await settle();
-    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Ready");
-    await editLocal();
-    choose(control("Speech model", "select"), "unified_160ms");
-    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Ready");
-    await saveServer();
-    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Unified · Ready");
-    expect(stub.backend.saveSettings).toHaveBeenCalled();
   });
 
   it("says a queued rebuild loads after the running dictation, then shows the load itself", async () => {
@@ -2038,8 +1932,7 @@ describe("the next dictation summary and state words", () => {
 
     it.each([
       ["on this computer, loading", local, LOADING, ["Use a speech server instead"]],
-      ["on this computer, failed", local, FAILED, ["Use a speech server instead", "Retry"]],
-      ["your own model folder, failed", () => local("/models/mine"), FAILED, ["Use a speech server instead"]],
+      ["on this computer, failed", local, FAILED, ["Use a speech server instead"]],
       ["on this computer, listening", local, { state: "listening" }, []],
       ["on this computer, paused", local, { state: "paused" }, []],
       ["a server, loading", several, LOADING, []],
@@ -2054,196 +1947,65 @@ describe("the next dictation summary and state words", () => {
       expect(actions()).toEqual(expected);
     });
 
-    it("opens the add editor for Use a speech server instead and switches nothing", async () => {
+    it("opens Add a recognizer as a streaming server for Use a speech server instead and switches nothing", async () => {
       const stub = await open(local());
       goTo("recognition");
       stub.emit(LOADING);
       await settle();
       button("Use a speech server instead").click();
       expect(editorEl().hidden).toBe(false);
-      expect(editorEl().parentElement).toBe(listOf("realtime"));
-      expect(editorEl().querySelector("h4")?.textContent).toBe("Add a streaming server");
+      expect(choices().lastElementChild).toBe(editorEl());
+      expect(editorEl().querySelector("h4")?.textContent).toBe("Add a recognizer");
+      expect(control("Kind", "select").value).toBe("realtime");
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       expect(stub.backend.downloadSpeechModel).not.toHaveBeenCalled();
+      expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
     });
-
-    it("retries through the model download alone, or says why it failed again", async () => {
-      const stub = await open(local());
-      goTo("recognition");
-      stub.emit(FAILED);
-      await settle();
-      let finish: () => void = () => undefined;
-      stub.backend.downloadSpeechModel.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-      button("Retry").focus();
-      button("Retry").click();
-      button("Retry").click();
-      await settle();
-      expect([document.activeElement, button("Retry").disabled, button("Retry").getAttribute("aria-disabled")]).toEqual([button("Retry"), false, "true"]);
-      finish();
-      await settle();
-      expect(button("Retry").hasAttribute("aria-disabled")).toBe(false);
-      expect(stub.backend.downloadSpeechModel).toHaveBeenCalledExactlyOnceWith("nemotron_160ms");
-      expect(stub.backend.setListening).not.toHaveBeenCalled();
-
-      stub.backend.downloadSpeechModel.mockRejectedValueOnce(new Error("The download of Nemotron Streaming failed: offline."));
-      button("Retry").click();
-      await settle();
-      expect(root.querySelector(".next-dictation + div .note")?.textContent).toBe("The download of Nemotron Streaming failed: offline.");
-      expect(stub.backend.setListening).not.toHaveBeenCalled();
-      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-    });
-  });
-
-  it("follows Use to a server entry", async () => {
-    const stub = await open(several());
-    goTo("recognition");
-    use("Cybrex2");
-    await settle();
-    expect(summaryText()).toBe("Next dictation: Cybrex2 · text arrives as you speak · Ready");
-    expect(stub.backend.saveSettings).toHaveBeenCalled();
-  });
-
-  it("labels the model filter and collapses model details", async () => {
-    await open(local());
-    goTo("recognition");
-    await editLocal();
-    expect(rowOf("Show models for").textContent).toContain("Filters this list by each card's languages.");
-    expect(control("Show models for", "select").getAttribute("aria-label")).toBe("Show models for");
-    const cardEl = rowOf("Speech model").querySelector<HTMLElement>(".model:not([hidden])") as HTMLElement;
-    const cardBadges = Array.from(cardEl.querySelectorAll(".badge")).map((badge) => badge.textContent);
-    expect(cardBadges).toContain("Selected");
-    expect(cardBadges).toContain("Not downloaded");
-    expect(cardEl.textContent).toContain("Nemotron Streaming");
-    const details = cardEl.querySelector("details") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-    expect(details.querySelector("summary")?.textContent).toBe("Details");
-    expect(details.textContent).toContain("nemotron_160ms");
-    expect(details.textContent).toContain("NVIDIA Open Model License");
-    expect(details.textContent).toContain(NEMOTRON.source);
   });
 });
 
-describe("the speech model catalog", () => {
-  async function openCatalog(settings: Settings = local()) {
-    const stub = await open(settings);
+describe("the on-device row", () => {
+  const DEVICE = "On this computer";
+  async function openRow(settings: Settings = local(), prepare: (stub: ReturnType<typeof stubBackend>) => void = () => undefined) {
+    const stub = stubBackend(settings);
+    prepare(stub);
+    mountSettings(root, stub.backend);
+    await settle();
     goTo("recognition");
-    await editLocal();
     return stub;
   }
-  const card = (): HTMLElement => {
-    const found = rowOf("Speech model").querySelector<HTMLElement>(".model:not([hidden])");
-    if (!found) throw new Error("no model card");
-    return found;
-  };
-  const text = (selector: string): string | undefined => card().querySelector(selector)?.textContent ?? undefined;
-  const alert = (): string | undefined => card().querySelector(".note:not([hidden])")?.textContent ?? undefined;
-  const download = (): HTMLButtonElement => within(card(), "Download");
-  const meter = (): HTMLProgressElement => card().querySelector("progress") as HTMLProgressElement;
-  const picker = (): HTMLSelectElement => control("Speech model", "select");
-  const languages = (): HTMLSelectElement => control("Show models for", "select");
-  const listed = (select: HTMLSelectElement): (string | null)[][] =>
-    Array.from(select.options).map((option) => [option.value, option.textContent]);
-  const OWN = ["__folder", "Your own model folder"];
-  const STREAMING = [NEMOTRON.name, "Nemotron Streaming (English, 662 MB)"];
-  const UNIFIED_OPTION = [UNIFIED.name, "Nemotron Unified (25 languages, 647 MB)"];
+  const row = (): HTMLElement => choiceNamed(DEVICE);
+  const listed = (): string[][] => Array.from(modelPicker().options, (option) => [option.value, option.textContent]);
+  const progress = (): HTMLElement => row().querySelector(".trow.progress") as HTMLElement;
+  const status = (): string => (progress().hidden ? "" : (progress().querySelector("[role=status]")?.textContent ?? ""));
+  const meter = (): HTMLProgressElement => progress().querySelector("progress") as HTMLProgressElement;
+  const cancel = (): HTMLButtonElement => within(progress(), "Cancel");
+  const deviceLine = (): string => row().querySelector(".device")?.textContent ?? "";
+  const download = (): HTMLButtonElement | undefined => Array.from(row().querySelectorAll("button")).find((node) => node.textContent.startsWith("Download"));
+  const copy = (): HTMLButtonElement | undefined => Array.from(row().querySelectorAll("button")).find((node) => node.textContent.startsWith("Cop"));
+  const problem = (): string => problemOf(DEVICE);
+  const folderForm = (): HTMLElement => row().querySelector(".trow.check") as HTMLElement;
+  const folderPath = (): HTMLInputElement => row().querySelector('input[aria-label="Your own model folder"]') as HTMLInputElement;
+  const MESSAGE = "Could not download Nemotron Unified: could not connect to huggingface.co. Check the internet connection and try again.";
+  const CAUSES = ["error sending request", "connection refused"];
 
-  it("offers each model and an own folder in labelled drop-downs, with the default picked", async () => {
-    await openCatalog();
-    expect(languages().getAttribute("aria-label")).toBe("Show models for");
-    expect(rowOf("Show models for").querySelector("label")?.getAttribute("for")).toBe(languages().id);
-    expect(picker().getAttribute("aria-label")).toBe("Speech model");
-    expect(rowOf("Speech model").querySelector("label")?.getAttribute("for")).toBe(picker().id);
-    expect(listed(picker())).toEqual([STREAMING, UNIFIED_OPTION, OWN]);
-    expect(picker().value).toBe("nemotron_160ms");
-    expect(languages().value).toBe("");
-  });
-
-  it("lists All languages first, then every language of the catalog sorted", async () => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockResolvedValueOnce([
-      { ...UNIFIED, languages: ["Spanish", "Dutch", "English"] },
-      { ...NEMOTRON, languages: ["English", "Czech"] },
+  it("lists every catalog model with its languages, size and download state, then a folder of the user's own, with the saved model chosen", async () => {
+    const stub = await openRow(local(), (s) => {
+      s.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, cached: true }, { ...UNIFIED, cached: true }, { ...WHISPER }]);
+    });
+    expect(listed()).toEqual([
+      ["nemotron_160ms", "Nemotron Streaming · English · 662 MB"],
+      ["unified_160ms", "Nemotron Unified · 25 languages · 647 MB · downloaded"],
+      ["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB"],
+      ["__folder", "Your own model folder…"],
     ]);
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(listed(languages())).toEqual([
-      ["", "All languages"],
-      ["Czech", "Czech"],
-      ["Dutch", "Dutch"],
-      ["English", "English"],
-      ["Spanish", "Spanish"],
-    ]);
-  });
-
-  it("shows only the models of the chosen language, and always the own folder", async () => {
-    await openCatalog();
-    choose(languages(), "Dutch");
-    expect(listed(picker())).toEqual([UNIFIED_OPTION, OWN]);
-    choose(languages(), "English");
-    expect(listed(picker())).toEqual([STREAMING, UNIFIED_OPTION, OWN]);
-    choose(languages(), "");
-    expect(listed(picker())).toEqual([STREAMING, UNIFIED_OPTION, OWN]);
-  });
-
-  it("moves the selection to the first model of a language the selected one lacks, applied with the editor", async () => {
-    const stub = await openCatalog();
-    choose(languages(), "Dutch");
-    expect(picker().value).toBe("unified_160ms");
-    expect(card().querySelector("details")?.textContent).toContain("OpenMDW-1.1");
-    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-    await saveServer();
-    expect(deviceOf(sent(stub)).model).toBe("unified_160ms");
-    expect(JSON.stringify(sent(stub))).not.toContain("Dutch");
-  });
-
-  it("keeps the selection when All languages or a language it supports is picked", async () => {
-    const stub = await openCatalog(local("unified_160ms"));
-    choose(languages(), "");
-    expect(picker().value).toBe("unified_160ms");
-    choose(languages(), "English");
-    expect(picker().value).toBe("unified_160ms");
-    choose(languages(), "Dutch");
-    choose(languages(), "");
-    expect(picker().value).toBe("unified_160ms");
-    await saveServer();
-    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-  });
-
-  it("leaves the own folder selected when the language changes", async () => {
-    await openCatalog(local("/models/mine"));
-    choose(languages(), "Dutch");
-    expect(picker().value).toBe("__folder");
-    expect(control("Speech model", "input").value).toBe("/models/mine");
-  });
-
-  it("keeps the own folder usable with only All languages when the list fails to load", async () => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockRejectedValueOnce("Thalvi could not find a folder to keep its models in.");
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(listed(languages())).toEqual([["", "All languages"]]);
-    expect(listed(picker())).toEqual([OWN]);
-    choose(picker(), "__folder");
-    type(control("Speech model", "input"), "/models/mine");
-    await saveServer();
-    await settle();
-    await settle();
-    expect(deviceOf(sent(stub)).model).toBe("/models/mine");
-  });
-
-  it("shows the picked model's description, size, license, languages, state and source", async () => {
-    await openCatalog();
-    expect(rowOf("Speech model").querySelectorAll(".model:not([hidden])")).toHaveLength(1);
-    expect(card().textContent).toContain(NEMOTRON.description);
-    expect(text(".facts")).toBe("Languages: English.");
-    expect(text(".unit")).toBe("662 MB");
-    expect(text(".badge")).toBe("Not downloaded");
-    expect(card().querySelector("a")?.getAttribute("href")).toBe(NEMOTRON.source);
-    expect(download().hidden).toBe(false);
+    expect(modelPicker().value).toBe("nemotron_160ms");
+    expect(row().querySelector('button[aria-label^="Edit"]')).toBeNull();
+    stub.speechProgress({ name: "whisper_turbo_cpu", percent: 0, status: "verifying", message: null, causes: [] });
+    expect(listed()[2]).toEqual(["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · checking files"]);
+    stub.speechProgress({ name: "whisper_turbo_cpu", percent: 40, status: "downloading", message: null, causes: [] });
+    expect(listed()[2]).toEqual(["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · downloading 40%"]);
+    expect([modelPicker().value, status()]).toEqual(["nemotron_160ms", ""]);
   });
 
   it.each([
@@ -2251,278 +2013,294 @@ describe("the speech model catalog", () => {
     [1_540_000_000, "1.5 GB"],
     [8_952, "9 kB"],
   ])("shows %i bytes as %s", async (size, shown) => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockResolvedValueOnce([{ ...NEMOTRON, size }]);
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(text(".unit")).toBe(shown);
+    await openRow(local(), (s) => {
+      s.backend.listSpeechModels.mockResolvedValueOnce([{ ...NEMOTRON, size }]);
+    });
+    expect(listed()[0]).toEqual(["nemotron_160ms", `Nemotron Streaming · English · ${shown}`]);
   });
 
-  it("marks a downloaded model and offers no download", async () => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockResolvedValueOnce([{ ...NEMOTRON, cached: true }]);
-    mountSettings(root, stub.backend);
+  it("tells about the saved model in a closed Details fold and opens its source through the app", async () => {
+    const stub = await openRow(local("unified_160ms"));
+    const fold = row().querySelector("details") as HTMLDetailsElement;
+    expect([fold.open, fold.hidden, fold.querySelector("summary")?.textContent]).toEqual([false, false, "Details"]);
+    expect(fold.textContent).toContain(UNIFIED.description);
+    expect(fold.textContent).toContain(`Languages: ${UNIFIED.languages.join(", ")}.`);
+    expect(fold.textContent).toContain("License: OpenMDW-1.1.");
+    const link = fold.querySelector("a") as HTMLAnchorElement;
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    link.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(stub.backend.openSpeechModelSource).toHaveBeenCalledWith("unified_160ms");
+
+    stub.backend.openSpeechModelSource.mockRejectedValueOnce("No browser could be opened.");
+    link.click();
     await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(text(".badge")).toBe("Downloaded");
-    expect(download().hidden).toBe(true);
+    expect(problem()).toBe("No browser could be opened.");
   });
 
-  it("names the hardware an on-device entry runs on in its row, and for a folder of the user's own says nothing", async () => {
-    const stub = stubBackend(local());
-    stub.backend.speechDevice.mockResolvedValue("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    const row = (): HTMLElement | null => root.querySelector('.table[data-kind="on_device"] .trow.server');
+  it("says where the saved model runs and that audio stays here, asks again after a status change and a finished download, and not for a folder", async () => {
+    const stub = await openRow(local(), (s) => {
+      s.backend.speechDevice.mockResolvedValue("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
+    });
     expect(stub.backend.speechDevice).toHaveBeenCalledWith("nemotron_160ms");
-    expect(row()?.querySelector(".unit")?.textContent).toBe("Nemotron Streaming");
-    expect(row()?.querySelector(".device")?.textContent).toBe("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
+    expect(deviceLine()).toBe("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan) · audio stays here");
 
     // The model loads behind the window: when the app's state changes, the row asks again.
     stub.backend.speechDevice.mockResolvedValue("Runs on the CPU: no usable GPU");
     stub.emit({ state: "loading", notice: "Loading the speech model." });
     stub.emit({ state: "listening" });
     await settle();
-    expect(row()?.querySelector(".device")?.textContent).toBe("Runs on the CPU: no usable GPU");
+    expect(deviceLine()).toBe("Runs on the CPU: no usable GPU · audio stays here");
 
     // A download finishes without a state change, so its end makes the row ask again too.
     stub.backend.speechDevice.mockResolvedValue("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads.");
     stub.speechProgress({ name: "nemotron_160ms", percent: 100, status: "done", message: null, causes: [] });
     await settle();
-    expect(row()?.querySelector(".device")?.textContent).toBe("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads.");
+    expect(deviceLine()).toBe("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads. · audio stays here");
 
     root.replaceChildren();
-    const folder = stubBackend(local("/models/mine"));
-    mountSettings(root, folder.backend);
-    await settle();
-    goTo("recognition");
+    const folder = await openRow(local("/models/mine"));
     expect(folder.backend.speechDevice).not.toHaveBeenCalled();
-    expect(row()?.querySelector(".device")).toBeNull();
+    expect(deviceLine()).toBe("Your own model folder: /models/mine · audio stays here");
+    expect(modelPicker().value).toBe("/models/mine");
+    expect(listed().slice(-2)).toEqual([["/models/mine", "Your own folder · mine"], ["__folder", "Your own model folder…"]]);
+    expect((row().querySelector("details") as HTMLElement).hidden).toBe(true);
+    expect(download()?.hidden).toBe(true);
   });
 
-  it("names the hardware each picked model runs on and asks again once its download is done", async () => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockResolvedValueOnce([{ ...NEMOTRON }]);
-    stub.backend.speechDevice.mockResolvedValue("Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(stub.backend.speechDevice).toHaveBeenCalledWith("nemotron_160ms");
-    expect(text(".device")).toBe("Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
-
-    stub.backend.speechDevice.mockResolvedValue("Runs on the CPU: no usable GPU");
-    download().click();
-    await settle();
-    expect(text(".device")).toBe("Runs on the CPU: no usable GPU");
-  });
-
-  it("offers the GPU model's download, with its size, to a model that runs on the CPU because it is missing, and says what the next load does after", async () => {
-    const stub = stubBackend(local("unified_160ms"));
-    stub.backend.listSpeechModels.mockResolvedValueOnce([{ ...UNIFIED, size: 1_287_000_000 }]);
-    stub.backend.speechDevice.mockResolvedValue("Runs on the CPU: the GPU model isn't downloaded");
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(text(".unit")).toBe("1.3 GB");
-    expect(text(".badge")).toBe("Not downloaded");
-    expect(text(".device")).toBe("Runs on the CPU: the GPU model isn't downloaded");
-    expect(download().hidden).toBe(false);
+  it("offers the saved model's download with its size while it is missing, keeps it busy while it runs, and hides it once done", async () => {
+    const stub = await openRow(local("unified_160ms"), (s) => {
+      s.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON }, { ...UNIFIED, size: 1_287_000_000 }]);
+      s.backend.speechDevice.mockResolvedValue("Runs on the CPU: the GPU model isn't downloaded");
+    });
+    expect(deviceLine()).toBe("Runs on the CPU: the GPU model isn't downloaded · audio stays here");
+    const start = download() as HTMLButtonElement;
+    expect([start.textContent, start.hidden]).toEqual(["Download Nemotron Unified (1.3 GB)", false]);
+    const run = deferred();
+    stub.backend.downloadSpeechModel.mockReturnValueOnce(run.promise);
+    start.click();
+    start.click();
+    expect(stub.backend.downloadSpeechModel).toHaveBeenCalledExactlyOnceWith("unified_160ms");
+    expect([start.hidden, start.getAttribute("aria-disabled")]).toEqual([false, "true"]);
+    expect(status()).toBe("Nemotron Unified: checking files.");
+    stub.speechProgress({ name: "unified_160ms", percent: 40, status: "downloading", message: null, causes: [] });
+    expect(status()).toBe("Nemotron Unified: downloading 40%.");
+    expect([meter().hidden, meter().value]).toEqual([false, 40]);
 
     stub.backend.speechDevice.mockResolvedValue("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads.");
-    download().click();
+    stub.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON }, { ...UNIFIED, size: 1_287_000_000, cached: true }]);
+    stub.speechProgress({ name: "unified_160ms", percent: 100, status: "done", message: null, causes: [] });
+    run.resolve();
     await settle();
-    expect(stub.backend.downloadSpeechModel).toHaveBeenCalledWith("unified_160ms");
-    expect(text(".badge")).toBe("Downloaded");
-    expect(download().hidden).toBe(true);
-    expect(text(".device")).toBe("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads.");
-  });
-
-  it("shows the download's progress and flips the badge when it is done", async () => {
-    const stub = await openCatalog();
-    let finish: () => void = () => undefined;
-    stub.backend.downloadSpeechModel.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
-    download().click();
-    expect(stub.backend.downloadSpeechModel).toHaveBeenCalledWith("nemotron_160ms");
-    expect(download().getAttribute("aria-disabled")).toBe("true");
-    expect(text("[role=status]")).toBe("Checking files…");
-
-    stub.speechProgress({ name: "nemotron_160ms", percent: 40, status: "downloading", message: null, causes: [] });
-    expect(text("[role=status]")).toBe("Downloading… 40%");
-    expect(meter().value).toBe(40);
-    expect(meter().hidden).toBe(false);
-    expect(text(".badge")).toBe("Not downloaded");
-
-    stub.speechProgress({ name: "nemotron_160ms", percent: 100, status: "done", message: null, causes: [] });
-    finish();
-    await settle();
-    expect(text(".badge")).toBe("Downloaded");
-    expect(meter().hidden).toBe(true);
-    expect(text("[role=status]")).toBe("");
-    expect(download().hidden).toBe(true);
-
-    // Closing the editor without saving and reopening it still shows the downloaded model as Downloaded.
-    within(editorEl(), "Cancel").click();
-    await settle();
-    await editLocal();
-    await settle();
-    expect(text(".badge")).toBe("Downloaded");
-    expect(download().hidden).toBe(true);
+    expect(start.hidden).toBe(true);
+    expect(status()).toBe("");
+    expect(listed()[1]).toEqual(["unified_160ms", "Nemotron Unified · 25 languages · 1.3 GB"]);
+    expect(deviceLine()).toBe("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads. · audio stays here");
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    expect(stub.backend.setListening).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["stays on Download", "done", "the model picker"],
+    ["stays on Download", "done", "the model drop-down"],
     ["moves to Details", "done", "Details"],
     ["stays on Download", "failed", "Download"],
   ] as const)("keeps focus on the busy Download; when the user %s and the download ends %s, focus is on %s", async (move, end, expected) => {
-    const stub = await openCatalog();
-    let finish: (failed: boolean) => void = () => undefined;
-    stub.backend.downloadSpeechModel.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
-      finish = (failed) => { if (failed) reject(new Error("offline")); else resolve(); };
-    }));
-    const start = download();
-    const folder = Array.from(rowOf("Speech model").querySelectorAll("summary")).find((summary) => summary.textContent === "Details · your own model folder");
+    const stub = await openRow();
+    const run = deferred();
+    stub.backend.downloadSpeechModel.mockReturnValueOnce(run.promise);
+    const start = download() as HTMLButtonElement;
+    const details = row().querySelector("summary") as HTMLElement;
     start.focus();
     start.click();
     stub.speechProgress({ name: "nemotron_160ms", percent: 40, status: "downloading", message: null, causes: [] });
     expect(document.activeElement).toBe(start);
-    expect(start.getAttribute("aria-disabled")).toBe("true");
-    start.click();
-    expect(stub.backend.downloadSpeechModel).toHaveBeenCalledTimes(1);
-
-    if (move === "moves to Details") folder?.focus();
-    if (end === "done") stub.speechProgress({ name: "nemotron_160ms", percent: 100, status: "done", message: null, causes: [] });
-    finish(end === "failed");
+    if (move === "moves to Details") details.focus();
+    if (end === "done") {
+      stub.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, cached: true }, { ...UNIFIED }]);
+      stub.speechProgress({ name: "nemotron_160ms", percent: 100, status: "done", message: null, causes: [] });
+      run.resolve();
+    } else {
+      run.reject(new Error("offline"));
+    }
     await settle();
-    expect(document.activeElement).toBe(expected === "the model picker" ? picker() : expected === "Details" ? folder : start);
-    expect(start.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(expected === "the model drop-down" ? modelPicker() : expected === "Details" ? details : start);
   });
 
-  it("says plainly why a download failed and lets the user try again", async () => {
-    const stub = await openCatalog();
-    stub.backend.downloadSpeechModel.mockRejectedValueOnce("Could not download the speech model encoder. Check the internet connection and try again.");
-    download().click();
+  it("cancels a running download through the app, says how it ended, and hides Download once the app has fetched the model by itself", async () => {
+    const stub = await openRow();
+    const run = deferred();
+    stub.backend.downloadSpeechModel.mockReturnValueOnce(run.promise);
+    stub.backend.cancelSpeechDownload.mockImplementationOnce(() => {
+      run.reject(new DownloadFailure("The download was cancelled.", []));
+      return Promise.resolve();
+    });
+    download()?.click();
+    cancel().click();
     await settle();
-    expect(alert()).toBe("Could not download the speech model encoder. Check the internet connection and try again.");
-    expect(text(".badge")).toBe("Not downloaded");
-    expect(meter().hidden).toBe(true);
-    expect(download().hasAttribute("aria-disabled")).toBe(false);
+    expect(stub.backend.cancelSpeechDownload).toHaveBeenCalledExactlyOnceWith("nemotron_160ms");
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    expect(problem()).toBe("The download was cancelled.");
+    expect(status()).toBe("");
+    expect([download()?.hidden, download()?.hasAttribute("aria-disabled")]).toEqual([false, false]);
 
-    download().click();
-    expect(alert()).toBeUndefined();
+    // The app downloads the model in use by itself, without progress events.
+    stub.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, cached: true }, { ...UNIFIED }]);
+    stub.emit({ state: "loading", notice: "Downloading the speech model." });
     await settle();
-    expect(text(".badge")).toBe("Downloaded");
+    expect(download()?.hidden).toBe(true);
   });
 
-  it("copies the report of a failed download with its causes, and only after a failure", async () => {
-    const stub = await openCatalog();
-    const copy = (): HTMLButtonElement | undefined => [...card().querySelectorAll("button")].find((candidate) => candidate.textContent.startsWith("Cop"));
+  it("says plainly why a download failed, copies its report with the causes, and clears it when the user tries again", async () => {
+    const stub = await openRow();
     expect(copy()?.hidden).toBe(true);
-
-    const message = "Could not download the speech model encoder: could not connect to huggingface.co. Check the internet connection and try again.";
-    stub.backend.downloadSpeechModel.mockRejectedValueOnce(new DownloadFailure(message, ["error sending request", "connection refused"]));
-    download().click();
+    stub.backend.downloadSpeechModel.mockRejectedValueOnce(new DownloadFailure(MESSAGE, CAUSES));
+    download()?.click();
     await settle();
-    expect(alert()).toBe(message);
+    expect(problem()).toBe(MESSAGE);
+    expect(status()).toBe("");
+    expect([download()?.hidden, download()?.hasAttribute("aria-disabled")]).toEqual([false, false]);
     expect(copy()?.hidden).toBe(false);
 
     stub.backend.copyReport.mockRejectedValueOnce("No clipboard tool is installed.");
     copy()?.click();
     await settle();
-    expect(card().textContent).toContain("Could not copy: No clipboard tool is installed.");
+    expect(row().textContent).toContain("Could not copy: No clipboard tool is installed.");
     expect(copy()?.textContent).toBe("Copy report");
-
     copy()?.click();
     await settle();
-    expect(stub.backend.copyReport).toHaveBeenLastCalledWith(message, ["error sending request", "connection refused"]);
+    expect(stub.backend.copyReport).toHaveBeenLastCalledWith(MESSAGE, CAUSES);
     expect(copy()?.textContent).toBe("Copied");
 
-    download().click();
+    download()?.click();
+    expect(problem()).toBe("");
     expect(copy()?.hidden).toBe(true);
-  });
-
-  it("shows the reason from a failed event too", async () => {
-    const stub = await openCatalog();
-    stub.speechProgress({ name: "nemotron_160ms", percent: 0, status: "failed", message: "The download did not match its checksum.", causes: [] });
-    expect(alert()).toBe("The download did not match its checksum.");
-  });
-
-  it("opens the source page through the app, not the web view", async () => {
-    const stub = await openCatalog();
-    const link = card().querySelector("a") as HTMLAnchorElement;
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
-    link.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(stub.backend.openSpeechModelSource).toHaveBeenCalledWith("nemotron_160ms");
-
-    stub.backend.openSpeechModelSource.mockRejectedValueOnce("No browser could be opened.");
-    link.click();
     await settle();
-    expect(alert()).toBe("No browser could be opened.");
+    expect(download()?.hidden).toBe(true);
   });
 
-  it("says why the catalog could not be listed", async () => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockRejectedValueOnce("Thalvi could not find a folder to keep its models in.");
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("recognition");
-    await editLocal();
-    expect(rowOf("Speech model").querySelector(".note:not([hidden])")?.textContent).toBe(
-      "Thalvi could not find a folder to keep its models in.",
-    );
-  });
-
-  it("switches the card and saves the model picked in the drop-down as stt.model", async () => {
-    const stub = await openCatalog();
-    type(control("Speech model", "input"), "/models/mine");
-    expect(picker().value).toBe("__folder");
-
-    choose(picker(), "unified_160ms");
-    expect(control("Speech model", "input").value).toBe("");
-    expect(text(".facts")).toBe(
-      `Languages: ${UNIFIED.languages.join(", ")}. The language is detected automatically.`,
-    );
-    expect(text(".unit")).toBe("647 MB");
-    await saveServer();
-    await settle();
-    await settle();
-    expect(stub.backend.validateSpeechModelFolder).not.toHaveBeenCalled();
-    expect(deviceOf(sent(stub)).model).toBe("unified_160ms");
-  });
-
-  it("keeps showing the download of a model while another one is picked", async () => {
-    const stub = await openCatalog();
+  it("gets a chosen model ready through the app, showing its progress while the saved one stays in use, until the app saves it", async () => {
+    const stub = await openRow();
     stub.speechProgress({ name: "unified_160ms", percent: 40, status: "downloading", message: null, causes: [] });
-    expect(rowOf("Speech model").querySelector(".badge")?.textContent).toBe("Not downloaded");
-    choose(picker(), "unified_160ms");
-    expect(text("[role=status]")).toBe("Downloading… 40%");
-    expect(meter().value).toBe(40);
+    choose(modelPicker(), "unified_160ms");
+    await settle();
+    expect(stub.backend.switchSpeechModel).toHaveBeenCalledExactlyOnceWith("on-device", "unified_160ms");
+    expect(modelPicker().value).toBe("unified_160ms");
+    expect(status()).toBe("Getting Nemotron Unified ready: downloading 40%. Nemotron Streaming stays in use until then.");
+    expect([meter().hidden, meter().value, cancel().hidden, download()?.hidden]).toEqual([false, 40, false, true]);
+    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Ready");
+    stub.speechProgress({ name: "unified_160ms", percent: 100, status: "verifying", message: null, causes: [] });
+    expect(status()).toBe("Getting Nemotron Unified ready: checking files. Nemotron Streaming stays in use until then.");
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+
+    stub.backend.getSettings.mockResolvedValue(local("unified_160ms"));
+    stub.changedElsewhere();
+    await settle();
+    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Unified · Ready");
+    expect([modelPicker().value, status()]).toEqual(["unified_160ms", ""]);
   });
 
-  it("shows a saved model, and a saved folder as the own-folder entry", async () => {
-    await openCatalog(local("unified_160ms"));
-    expect(picker().value).toBe("unified_160ms");
-    expect(card().querySelector("details")?.textContent).toContain("OpenMDW-1.1");
-    root.innerHTML = "";
-    await openCatalog(local("/models/mine"));
-    expect(picker().value).toBe("__folder");
-    expect(control("Speech model", "input").value).toBe("/models/mine");
-    expect(rowOf("Speech model").querySelector(".model:not([hidden])")).toBeNull();
+  it("shows a switch already in flight when the page opens", async () => {
+    await openRow(local(), (s) => {
+      s.backend.pendingSpeechModel.mockResolvedValue({ id: "on-device", name: "unified_160ms" });
+    });
+    expect(modelPicker().value).toBe("unified_160ms");
+    expect(status()).toBe("Getting Nemotron Unified ready. Nemotron Streaming stays in use until then.");
+    expect(cancel().hidden).toBe(false);
   });
 
-  it("does not save the own-folder entry without a path", async () => {
-    const stub = await openCatalog();
-    choose(picker(), "__folder");
-    await saveServer();
-    expect(stub.backend.checkSpeechEntry).not.toHaveBeenCalled();
-    expect(rowOf("Speech model").querySelector(".own .note:not([hidden])")?.textContent).toBe("Type the folder path first.");
-    expect(editorNote()).toBe("Type the folder path of your own speech model first.");
+  it("follows the latest of two choices and ignores the failure of the one it replaced", async () => {
+    const stub = await openRow(local(), (s) => {
+      s.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON }, { ...UNIFIED }, { ...WHISPER }]);
+    });
+    const first = deferred();
+    stub.backend.switchSpeechModel.mockReturnValueOnce(first.promise);
+    choose(modelPicker(), "unified_160ms");
+    choose(modelPicker(), "whisper_turbo_cpu");
+    first.reject(new DownloadFailure("The download was replaced.", ["replaced"]));
+    await settle();
+    expect(stub.backend.switchSpeechModel.mock.calls).toEqual([["on-device", "unified_160ms"], ["on-device", "whisper_turbo_cpu"]]);
+    expect(modelPicker().value).toBe("whisper_turbo_cpu");
+    expect(status()).toBe("Getting Whisper Turbo · CPU (experimental) ready. Nemotron Streaming stays in use until then.");
+    expect(problem()).toBe("");
+  });
+
+  it.each([
+    ["Cancel", () => { cancel().focus(); cancel().click(); }],
+    ["choosing the saved model again", () => { modelPicker().focus(); choose(modelPicker(), "nemotron_160ms"); }],
+  ] as const)("stops a switch in flight with %s, back to the saved model, with focus on the model picker", async (_case, stop) => {
+    const stub = await openRow();
+    const first = deferred();
+    stub.backend.switchSpeechModel.mockReturnValueOnce(first.promise);
+    choose(modelPicker(), "unified_160ms");
+    stop();
+    first.reject(new DownloadFailure("The download was cancelled.", []));
+    await settle();
+    expect(stub.backend.switchSpeechModel.mock.calls).toEqual([["on-device", "unified_160ms"], ["on-device", "nemotron_160ms"]]);
+    expect(stub.backend.cancelSpeechDownload).not.toHaveBeenCalled();
+    expect([modelPicker().value, status(), problem()]).toEqual(["nemotron_160ms", "", ""]);
+    expect(document.activeElement).toBe(modelPicker());
+  });
+
+  it.each([
+    ["the app refuses it", (stub: ReturnType<typeof stubBackend>) => {
+      stub.backend.switchSpeechModel.mockRejectedValueOnce(new DownloadFailure(MESSAGE, CAUSES));
+      return () => undefined;
+    }],
+    ["its download fails", (stub: ReturnType<typeof stubBackend>) => {
+      const run = deferred();
+      stub.backend.switchSpeechModel.mockReturnValueOnce(run.promise);
+      return () => {
+        stub.speechProgress({ name: "unified_160ms", percent: 0, status: "failed", message: MESSAGE, causes: CAUSES });
+        run.reject(new DownloadFailure(MESSAGE, CAUSES));
+      };
+    }],
+  ] as const)("says plainly why a chosen model could not be got ready when %s, and keeps the saved one", async (_case, prepare) => {
+    const stub = await openRow();
+    const fail = prepare(stub);
+    choose(modelPicker(), "unified_160ms");
+    fail();
+    await settle();
+    expect(problem()).toBe(MESSAGE);
+    expect(copy()?.hidden).toBe(false);
+    expect([modelPicker().value, status()]).toEqual(["nemotron_160ms", ""]);
+    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Ready");
+  });
+
+  it("gets a model folder of the user's own ready through the app, asking for its path first", async () => {
+    const stub = await openRow();
+    expect(folderForm().hidden).toBe(true);
+    choose(modelPicker(), "__folder");
+    expect(folderForm().hidden).toBe(false);
+    expect(document.activeElement).toBe(folderPath());
+    within(row(), "Use folder").click();
+    await settle();
+    expect(problem()).toBe("Type the folder path first.");
+    expect(copy()?.hidden).toBe(true);
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+
+    stub.backend.switchSpeechModel.mockRejectedValueOnce(new DownloadFailure("There is no folder at /models/gone.", []));
+    typeIn(folderPath(), " /models/gone ");
+    within(row(), "Use folder").click();
+    expect(stub.backend.switchSpeechModel).toHaveBeenCalledExactlyOnceWith("on-device", "/models/gone");
+    expect(problem()).toBe("");
+    expect(status()).toBe("Getting gone ready: checking the folder. Nemotron Streaming stays in use until then.");
+    await settle();
+    expect(problem()).toBe("There is no folder at /models/gone.");
+    expect([modelPicker().value, status(), folderForm().hidden, folderPath().value]).toEqual(["__folder", "", false, " /models/gone "]);
+    expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Ready");
+  });
+
+  it("says why the catalog could not be listed and still offers a model folder of the user's own", async () => {
+    const stub = await openRow(local(), (s) => {
+      s.backend.listSpeechModels.mockRejectedValueOnce("Thalvi could not find a folder to keep its models in.");
+    });
+    expect(row().textContent).toContain("Thalvi could not find a folder to keep its models in.");
+    expect(listed().at(-1)).toEqual(["__folder", "Your own model folder…"]);
+    choose(modelPicker(), "__folder");
+    typeIn(folderPath(), "/models/mine");
+    within(row(), "Use folder").click();
+    expect(stub.backend.switchSpeechModel).toHaveBeenCalledExactlyOnceWith("on-device", "/models/mine");
   });
 });
 
@@ -3012,18 +2790,11 @@ describe("folded settings", () => {
   });
 
   it("keeps every hint inside one line at the narrow width", async () => {
-    const stub = stubBackend(local());
-    stub.backend.listSpeechModels.mockResolvedValue([
-      { ...WHISPER, title: "Whisper Turbo · Vulkan GPU (experimental)" },
-    ]);
-    mountSettings(root, stub.backend);
-    await settle();
+    await open({ ...SETTINGS, stt: stt([{ ...SERVER }]) });
     goTo("recognition");
-    edit("On this computer");
-    await settle();
-    const hints = Array.from(root.querySelectorAll<HTMLElement>(".what small, .kind-help")).map((node) => node.textContent || "");
-    const over = hints.filter((hint) => hint.length > HINT_BUDGET);
-    expect(over).toEqual([]);
+    await addKind("on_device");
+    const hints = Array.from(root.querySelectorAll<HTMLElement>(".what small, .kind-help"), (node) => node.textContent);
+    expect(hints.filter((hint) => hint.length > HINT_BUDGET)).toEqual([]);
   });
 
   it("remembers a disclosure the user opened across a settings reload", async () => {
@@ -3058,12 +2829,11 @@ describe("search", () => {
   });
 
   it.each([
-    ["speech server", ["Streaming servers", "After-you-stop servers"]],
+    ["recognizer", ["Recognizer"]],
+    ["speech model", ["Recognizer"]],
+    ["speech servers", ["Recognizer"]],
+    ["on this computer", ["Recognizer"]],
     ["word list", ["Word list"]],
-    ["live recognizer", ["Live recognizer"]],
-    ["streaming servers", ["Streaming servers"]],
-    ["after-you-stop servers", ["After-you-stop servers"]],
-    ["on this computer", ["On this computer"]],
   ])("finds the Recognition page by %s", async (term, titles) => {
     await open();
     type(root.querySelector<HTMLInputElement>(".search") as HTMLInputElement, term);
@@ -3154,20 +2924,16 @@ describe("search", () => {
     if (search && search.value !== "") type(search, "");
     goTo("recognition");
     await settle();
-    edit("On this computer");
-    await settle();
-    const card = root.querySelector<HTMLDetailsElement>("details.model-details");
-    if (!card) throw new Error("no model details");
-    card.querySelector("summary")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const fold = (): HTMLDetailsElement | null => choiceNamed("On this computer").querySelector<HTMLDetailsElement>("details.fold");
+    fold()?.querySelector("summary")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await Promise.resolve();
-    const id = card.dataset["fold"];
+    expect(fold()?.open).toBe(true);
     stub.emit({ state: "loading", notice: "Loading." });
     await settle();
-    within(editorEl(), "Cancel").click();
-    edit("On this computer");
+    expect(fold()?.open).toBe(true);
+    stub.changedElsewhere();
     await settle();
-    const again = root.querySelector<HTMLDetailsElement>(`details[data-fold="${id ?? ""}"]`);
-    expect(again?.open).toBe(true);
+    expect(fold()?.open).toBe(true);
   });
 });
 
@@ -4369,13 +4135,13 @@ describe("attached editor contrast", () => {
       await open();
       root.dataset["look"] = look;
       goTo("recognition");
-      (root.querySelector('.trow.server button[aria-label^="Edit "]') as HTMLButtonElement).click();
-      const editor = root.querySelector<HTMLElement>(".table > .editor");
+      (root.querySelector('.choice button[aria-label^="Edit "]') as HTMLButtonElement).click();
+      const editor = root.querySelector<HTMLElement>(".choices > .editor");
       if (!editor) throw new Error("no attached editor");
       // jsdom does not resolve custom properties, so the rule names the token and the Rust test
       // holds the value the look model resolves for it.
       const rules = Array.from(style.sheet?.cssRules ?? []).filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule);
-      const rule = rules.find((candidate) => candidate.selectorText === ".table > .editor");
+      const rule = rules.find((candidate) => candidate.selectorText === ".choices > .editor");
       expect(rule?.style.getPropertyValue("background")).toBe("var(--editor-bg)");
     } finally {
       style.remove();

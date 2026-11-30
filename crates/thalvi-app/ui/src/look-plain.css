@@ -106,7 +106,6 @@
   --editor-h4-margin-top: 12px;
   --editor-pad-bottom: 10px;
   --editor-pad-x: 10px;
-  --empty-inset: 2px;
   --entries-max: 24em;
   --entry-add-max: 16em;
   --entry-gap-x: 10px;
@@ -230,9 +229,6 @@
   --meter-shadow: none;
   --meter-w: 150px;
   --mini-gap: 2px;
-  --model-gap: 4px;
-  --model-pad-x: 10px;
-  --model-pad-y: 8px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --mut: light-dark(#555555, #a0a0a0);
@@ -261,9 +257,6 @@
   --note-margin-top: 6px;
   --ok-solid: light-dark(#2f6b46, #7fb894);
   --on-accent: light-dark(#ffffff, #1f1f1f);
-  --own-gap: 6px;
-  --own-pad-x: 10px;
-  --own-pad-y: 8px;
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
   --pages-pad-x: 22px;
@@ -284,9 +277,7 @@
   --radius-input: 6px;
   --radius-lk: 6px;
   --radius-meter: 6px;
-  --radius-model: 6px;
   --radius-nav-button: 6px;
-  --radius-own: 6px;
   --radius-pill: 99px;
   --radius-thumb: 6px;
   --range-base: transparent;
@@ -304,7 +295,6 @@
   --range-thumb-w: 0px;
   --range-track-height: 4px;
   --range-w: 160px;
-  --recognizer-label-basis: 16em;
   --round: 50%;
   --row-gap: 16px;
   --row-pad-y: 8px;
@@ -320,7 +310,6 @@
   --select-narrow-pad: 6px;
   --selection: light-dark(Highlight, Highlight);
   --server-kind-basis: 26em;
-  --server-unit-basis: 12em;
   --slider-w: 150px;
   --stack-gap: 6px;
   --surf: light-dark(#ffffff, #2a2a2a);

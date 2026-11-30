@@ -10,6 +10,7 @@ mod commands;
 mod control;
 mod launch;
 mod menu_entry;
+mod model_switch;
 mod overlay;
 mod preview;
 mod runner;

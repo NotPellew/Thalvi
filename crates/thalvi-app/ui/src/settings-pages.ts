@@ -19,6 +19,9 @@ import type {
   LiveEntry,
   Look,
   OnDeviceEntry,
+  OpenAiEntry,
+  PendingModel,
+  RealtimeEntry,
   OpenAiRequest,
   Settings,
   SpeechModelInfo,
@@ -997,145 +1000,13 @@ function formatSize(bytes: number): string {
   return `${String(Math.round(bytes / 1e3))} kB`;
 }
 
-interface ModelCard {
-  node: HTMLElement;
-  /** Shows a download step, from this card's button or any other start. */
-  progress: (event: SpeechModelProgress) => void;
-  setSelected: (on: boolean) => void;
-}
-
-/** One catalog speech model: what it is, whether it is downloaded, and how to get it; focus moves to `picker` when Download goes away under it. */
-function modelCard(info: SpeechModelInfo, backend: Backend, picker: HTMLElement): ModelCard {
-  const badge = el("span", { class: "badge" });
-  const selected = el("span", { class: "badge", "data-on": "true", hidden: true }, "Selected");
-  const source = el("a", { href: info.source, target: "_blank", rel: "noreferrer" }, "Source");
-  const meter = el("progress", { max: "100", value: "0", "aria-label": `Download of ${info.title}`, hidden: true });
-  const status = el("span", { class: "unit", role: "status" });
-  const device = el("small", { class: "device" });
-  const problem = note();
-  const copyProblem = note();
-  let failure: Pick<SpeechModelProgress, "message" | "causes"> = { message: null, causes: [] };
-  const copyReport = button("Copy report", () => {
-    backend.copyReport(failure.message ?? "", failure.causes).then(
-      () => {
-        say(copyProblem, "");
-        copyReport.textContent = "Copied";
-      },
-      (error: unknown) => {
-        say(copyProblem, `Could not copy: ${errorText(error)}`);
-      },
-    );
-  });
-  copyReport.hidden = true;
-  const download = button("Download", () => {
-    say(problem, "");
-    show({ name: info.name, percent: 0, status: "verifying", message: null, causes: [] });
-    backend.downloadSpeechModel(info.name).then(
-      () => {
-        show({ name: info.name, percent: 100, status: "done", message: null, causes: [] });
-      },
-      (error: unknown) => {
-        show({ name: info.name, percent: 0, status: "failed", message: errorText(error), causes: error instanceof DownloadFailure ? error.causes : [] });
-      },
-    );
-  });
-  source.addEventListener("click", (event) => {
-    event.preventDefault();
-    backend.openSpeechModelSource(info.name).catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
-  });
-
-  function cached(on: boolean): void {
-    badge.textContent = on ? "Downloaded" : "Not downloaded";
-    badge.dataset["on"] = String(on);
-    download.hidden = on;
-  }
-
-  function show(event: SpeechModelProgress): void {
-    const running = event.status === "verifying" || event.status === "downloading";
-    meter.hidden = !running;
-    meter.value = event.percent;
-    status.textContent = !running
-      ? ""
-      : event.status === "verifying"
-        ? "Checking files…"
-        : `Downloading… ${String(event.percent)}%`;
-    busy(download, running);
-    if (event.status === "done") {
-      info.cached = true;
-      if (document.activeElement === download) picker.focus();
-      cached(true);
-      showDevice();
-    }
-    if (event.status === "failed") {
-      failure = event;
-      say(problem, event.message ?? "The download failed.");
-    }
-    copyReport.hidden = event.status !== "failed";
-    copyReport.textContent = "Copy report";
-    say(copyProblem, "");
-  }
-
-  function showDevice(): void {
-    backend.speechDevice(info.name).then(
-      (line) => {
-        device.textContent = line;
-      },
-      (error: unknown) => {
-        device.textContent = errorText(error);
-      },
-    );
-  }
-  showDevice();
-
-  cached(info.cached);
-  const detailsNode = details(
-    `recognition/model/${info.name}/details`,
-    "Details",
-    [el("small", {}, `ID: ${info.name}. License: ${info.license}. Source: ${info.source}. `), source],
-  );
-  detailsNode.classList.add("model-details");
-  return {
-    node: el(
-      "div",
-      { class: "model" },
-      el("div", { class: "trow" }, el("span", { class: "phrase" }, info.title), el("span", { class: "unit" }, formatSize(info.size)), badge, selected),
-      el("small", {}, info.description),
-      el(
-        "small",
-        { class: "facts" },
-        `Languages: ${info.languages.join(", ")}.${info.languages.length > 1 ? " The language is detected automatically." : ""}`,
-      ),
-      device,
-      detailsNode,
-      el("div", { class: "trow" }, download, copyReport, meter, status),
-      problem,
-      copyProblem,
-    ),
-    progress: show,
-    setSelected: (on) => {
-      selected.hidden = !on;
-    },
-  };
-}
-
-/** The picker's entry for a folder the user points to. */
+/** The model drop-down's entry for a folder the user points to. */
 const OWN_FOLDER = "__folder";
-/** The language filter's entry that lists every model. */
-const ALL_LANGUAGES = "";
 
-function modelOption(info: SpeechModelInfo): HTMLOptionElement {
-  const languages = info.languages.length === 1 ? info.languages.join("") : `${String(info.languages.length)} languages`;
-  return el("option", { value: info.name }, `${info.title} (${languages}, ${formatSize(info.size)})`);
-}
-
-/** How each kind is grouped, explained and added on the Recognition page. */
+/** How each kind is named, explained and added on the Recognition page. */
 interface Kind {
+  /** Its name in the Add form's Kind drop-down. */
   title: string;
-  hint: string;
-  /** What search finds the group by. */
-  terms: string;
   add: string;
   about: string;
   /** The default name of a new entry. */
@@ -1144,44 +1015,56 @@ interface Kind {
 
 const KINDS: Record<SpeechEntry["kind"], Kind> = {
   realtime: {
-    title: "Streaming servers",
-    hint: "Words appear while you speak.",
-    terms: "streaming servers · speech servers",
+    title: "Streaming server",
     add: "Add a streaming server",
     about: "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.",
     name: "Realtime transcription (WebSocket)",
   },
   open_ai: {
-    title: "After-you-stop servers",
-    hint: "Sends each capture once you stop.",
-    terms: "after-you-stop servers · speech servers",
+    title: "After-you-stop server",
     add: "Add an after-you-stop server",
     about: "Sends each capture once you stop to an OpenAI-compatible endpoint.",
     name: "OpenAI transcriptions",
   },
   on_device: {
     title: "On this computer",
-    hint: "A downloaded model; audio stays here.",
-    terms: "on this computer",
     add: "Add an on-device model",
-    about: "Runs a downloaded speech model on this computer, so your audio stays here.",
+    about: "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.",
     name: "On this computer",
   },
 };
 const KIND_ORDER: readonly SpeechEntry["kind"][] = ["realtime", "open_ai", "on_device"];
-/** A live entry's group, as the Live recognizer drop-down names it. */
-const LIVE_GROUP: Record<LiveEntry["kind"], string> = { realtime: "streaming", open_ai: "after you stop", on_device: "on this computer" };
 const ARRIVES: Record<Exclude<LiveEntry["kind"], "on_device">, string> = { realtime: "text arrives as you speak", open_ai: "text arrives after you stop" };
-
-/** An entry's label in the Live recognizer drop-down: its name, then its group unless the name already says it. */
-function liveChoice(entry: LiveEntry): string {
-  const group = LIVE_GROUP[entry.kind];
-  return entry.name.trim().toLowerCase() === group ? entry.name : `${entry.name} (${group})`;
-}
 
 function hasKey(entry: SpeechEntry): boolean {
   if (entry.kind !== "realtime" && entry.kind !== "open_ai") return false;
   return entry.api_key === undefined ? entry.has_key === true : entry.api_key !== "";
+}
+
+/** A server row's detail: where it is, its model, when text arrives, and whether a key is saved. */
+function serverWhere(entry: RealtimeEntry | OpenAiEntry): string {
+  const parts = [new URL(entry.address).host, entry.model, entry.kind === "open_ai" ? "after you stop" : "", hasKey(entry) ? "key saved" : ""];
+  return parts.filter((part) => part !== "").join(" · ");
+}
+
+/** A catalog model as the model drop-down lists it: what it is, its size, and `state`. */
+function modelLabel(info: SpeechModelInfo, state: string): string {
+  const languages = info.languages.length === 1 ? info.languages.join("") : `${String(info.languages.length)} languages`;
+  return [info.title, languages, formatSize(info.size), state].filter((part) => part !== "").join(" · ");
+}
+
+/** Whether a download step is still running. */
+function running(step: SpeechModelProgress | undefined): step is SpeechModelProgress & { status: "verifying" | "downloading" } {
+  return step?.status === "verifying" || step?.status === "downloading";
+}
+
+function stepText(step: SpeechModelProgress & { status: "verifying" | "downloading" }): string {
+  return step.status === "verifying" ? "checking files" : `downloading ${String(step.percent)}%`;
+}
+
+/** On this computer entries first, then the servers, each in saved order. */
+function shownOrder(entries: readonly SpeechEntry[]): SpeechEntry[] {
+  return [...entries.filter((entry) => entry.kind === "on_device"), ...entries.filter((entry) => entry.kind !== "on_device")];
 }
 
 function blankEntry(kind: SpeechEntry["kind"], name: string): LiveEntry {
@@ -1196,181 +1079,6 @@ function blankEntry(kind: SpeechEntry["kind"], name: string): LiveEntry {
   }
 }
 
-/** The model and folder rows of an On this computer entry; they write into `working`. */
-function onDeviceRows(working: OnDeviceEntry, { controls, backend }: PageContext, sharedModels?: Promise<SpeechModelInfo[]>): { rows: HTMLElement[]; validate: () => Promise<void>; progress: (event: SpeechModelProgress) => void } {
-  const catalog = new Map<string, ModelCard>();
-  const listed: SpeechModelInfo[] = [];
-  // Only narrows the model list; it is not applied and does not reach recognition.
-  let language = ALL_LANGUAGES;
-  let chosen = working.model ?? "";
-  const isCatalog = (name: string): boolean => name === SPEECH_MODEL || listed.some((info) => info.name === name);
-  // The entry stays picked while its path is still empty.
-  let ownFolderPicked = isModelFolder(chosen);
-  const speechModel = controls.draftText(
-    ownFolderPicked ? chosen : "",
-    (value) => {
-      chosen = value.trim();
-      ownFolderPicked = chosen !== "";
-      syncModel();
-    },
-    { placeholder: "/path/to/model-folder", label: "Your own model folder" },
-  );
-  const modelInput = speechModel.field as HTMLInputElement;
-  const folderResult = el("p", { class: "note", role: "status", hidden: true });
-  const languagePicker = el("select", { id: uid("f"), "aria-label": "Show models for" });
-  languagePicker.append(el("option", { value: ALL_LANGUAGES }, "All languages"));
-  const modelPicker = el("select", { id: uid("f"), "aria-label": "Speech model" });
-  modelPicker.append(el("option", { value: "", disabled: true }, "Loading models…"));
-  const modelList = el("div", { class: "models" });
-  const listProblem = note();
-  const ownFolder = el("div", { class: "own" }, el("span", { class: "unit" }, "Your own model folder"));
-
-  const progress = (event: SpeechModelProgress): void => {
-    catalog.get(event.name)?.progress(event);
-  };
-
-  const inLanguage = (info: SpeechModelInfo): boolean => language === ALL_LANGUAGES || info.languages.includes(language);
-
-  function listModels(): void {
-    modelPicker.replaceChildren(
-      ...listed.filter(inLanguage).map(modelOption),
-      el("option", { value: OWN_FOLDER }, "Your own model folder"),
-    );
-    showSelection();
-  }
-
-  function showSelection(): void {
-    const active = chosen === "" ? SPEECH_MODEL : chosen;
-    const own = ownFolderPicked;
-    modelPicker.value = own ? OWN_FOLDER : active;
-    for (const [name, card] of catalog) {
-      card.node.hidden = own || name !== active;
-      card.setSelected(!own && name === active);
-    }
-    ownFolder.dataset["active"] = String(own);
-  }
-
-  languagePicker.addEventListener("change", () => {
-    language = languagePicker.value;
-    const active = chosen === "" ? SPEECH_MODEL : chosen;
-    const current = listed.find((info) => info.name === active);
-    const first = listed.find(inLanguage);
-    if (!ownFolderPicked && first && !(current && inLanguage(current))) {
-      chosen = first.name;
-      syncModel();
-    }
-    listModels();
-  });
-
-  (sharedModels ?? backend.listSpeechModels()).then(
-    (models) => {
-      for (const info of models) {
-        listed.push(info);
-        const card = modelCard(info, backend, modelPicker);
-        catalog.set(info.name, card);
-        modelList.append(card.node);
-      }
-      const spoken = new Set(models.flatMap((info) => info.languages));
-      languagePicker.append(...Array.from(spoken).sort((a, b) => a.localeCompare(b)).map((name) => el("option", { value: name }, name)));
-      listModels();
-    },
-    (error: unknown) => {
-      listModels();
-      say(listProblem, errorText(error));
-    },
-  );
-
-  function showFolder(message: string, valid: boolean): void {
-    folderResult.classList.toggle("ok", valid);
-    say(folderResult, message);
-  }
-
-  // Bumped by every check and edit, so a slow answer never describes a path that is no longer typed.
-  let latestCheck = 0;
-
-  function checkFolder(path: string): Promise<void> {
-    const check = ++latestCheck;
-    return backend.validateSpeechModelFolder(path).then(
-      () => {
-        if (check === latestCheck) showFolder("This folder holds a speech model.", true);
-      },
-      (error: unknown) => {
-        if (check === latestCheck) showFolder(errorText(error), false);
-        throw error;
-      },
-    );
-  }
-
-  const checkButton = button("Check folder", () => {
-    const path = modelInput.value.trim();
-    if (path === "") showFolder("Type the folder path first.", false);
-    else if (isCatalog(path)) showFolder(`${path} is downloaded on first use; there is no folder to check.`, false);
-    else checkFolder(path).catch(() => undefined);
-  });
-  ownFolder.append(el("div", { class: "trow check" }, speechModel.node, checkButton), folderResult);
-
-  function syncModel(): void {
-    latestCheck += 1;
-    say(folderResult, "");
-    if (chosen !== "") {
-      working.model = chosen;
-    } else {
-      delete working.model;
-    }
-    showSelection();
-  }
-
-  const folderEmpty = ownFolderPicked && chosen === "";
-  const folderDetails = details(
-    `recognition/on-device/${working.id}/folder`,
-    "Details · your own model folder",
-    [
-      ownFolder,
-      el("p", { class: "kind-help" }, "encoder, decoder, joiner .int8.onnx, tokens.txt."),
-    ],
-    { open: folderEmpty || ownFolderPicked, invalid: folderEmpty },
-  );
-  modelPicker.addEventListener("change", () => {
-    if (modelPicker.value === OWN_FOLDER) {
-      ownFolderPicked = true;
-      chosen = modelInput.value.trim();
-      folderDetails.open = true;
-      disclosed.add(folderDetails.dataset["fold"] ?? "");
-      modelInput.focus();
-    } else {
-      ownFolderPicked = false;
-      chosen = modelPicker.value;
-      modelInput.value = "";
-    }
-    syncModel();
-  });
-  const speechModelField: Field = {
-    node: el("div", { class: "stack wide" }, modelPicker, modelList, listProblem, folderDetails),
-    field: modelPicker,
-  };
-  return {
-    rows: [
-      row("Show models for", "Filters this list by each card's languages.", { node: languagePicker, field: languagePicker }),
-      row("Speech model", "Downloads on first use. A pick applies next.", speechModelField),
-    ],
-    validate: () => {
-      if (ownFolderPicked && chosen === "") {
-        showFolder("Type the folder path first.", false);
-        folderDetails.open = true;
-        disclosed.add(folderDetails.dataset["fold"] ?? "");
-        return Promise.reject(new Error("Type the folder path of your own speech model first."));
-      }
-      if (!(ownFolderPicked && !isCatalog(chosen))) return Promise.resolve();
-      return checkFolder(chosen).catch((error: unknown) => {
-        folderDetails.open = true;
-        disclosed.add(folderDetails.dataset["fold"] ?? "");
-        throw error;
-      });
-    },
-    progress,
-  };
-}
-
 /** The rows of the Recognition and Chat model pages, built together because the chat model rows follow the recognition ones. */
 interface SpeechRows {
   recognition: HTMLElement[];
@@ -1383,21 +1091,24 @@ function speech(context: PageContext): SpeechRows {
   const activeLive = (): LiveEntry | undefined => entries().find((entry) => entry.active);
 
   const editor = el("div", { class: "editor", hidden: true });
-  const problem = note();
   let editingId: string | null = null;
   let editingKind: SpeechEntry["kind"] = "realtime";
   let editingAdd = false;
   let focusOnClose: () => HTMLElement | null = () => null;
-  /** Keeps the open form in step with the entries, such as Remove on the entry that just became Live. */
+  /** Keeps the open form in step with the entries, such as Remove on the entry that just became the one in use. */
   let syncEditor: () => void = () => undefined;
-  /** The "Applied." of the last saved form, on its row until the next change. */
+  /** The "Applied." of the last change, on its row until the next change. */
   let rowNote: { id: string; text: string } | null = null;
+  /** Why the last change on a row failed, there until the next change; `causes` go into a copied report. */
+  let rowProblem: { id: string; text: string; causes: string[] } | null = null;
+  /** The model a switch is fetching for an on-device entry, until it is saved, replaced or fails. */
+  let pending: PendingModel | null = null;
+  /** The latest step of each speech model download. */
+  const steps = new Map<string, SpeechModelProgress>();
   const nextDictation = el("p", { class: "next-dictation", role: "status" }, "");
-  const retryProblem = note();
   const useServer = button("Use a speech server instead", () => {
     openEditor(useServer, null, "realtime");
   });
-  const retry = button("Retry", retryDownload);
   const lighterProblem = note();
   const lighterMeter = el("progress", { max: "100", value: "0", "aria-label": "Download of the lighter model", hidden: true });
   const lighterStatus = el("span", { class: "unit", role: "status" });
@@ -1427,8 +1138,9 @@ function speech(context: PageContext): SpeechRows {
     cancelLighter.hidden = false;
     backend.useLighterModel(offer.name).then(
       () => {
-        liveApplied.textContent = controls.confirmation();
-        updateSummary();
+        forgetNotes();
+        rowNote = { id: entry.id, text: controls.confirmation() };
+        render();
       },
       (error: unknown) => {
         say(lighterProblem, cancelledByUser ? `Download cancelled. ${modelTitleFor(entry)} is still the model.` : errorText(error));
@@ -1444,36 +1156,52 @@ function speech(context: PageContext): SpeechRows {
       if (cancelHadFocus) lighter.focus();
     });
   });
-  const summaryActions = el("div", { class: "trow recovery", hidden: true }, useServer, lighter, cancelLighter, lighterMeter, lighterStatus, retry, retryProblem, lighterProblem);
+  const summaryActions = el("div", { class: "trow recovery", hidden: true }, useServer, lighter, cancelLighter, lighterMeter, lighterStatus, lighterProblem);
   let currentStatus: Status = { state: "listening" };
   let rebuilding = false;
   const modelTitles = new Map<string, string>();
   let speechModelList: SpeechModelInfo[] = [];
-  let editorSpeechProgress: (event: SpeechModelProgress) => void = () => undefined;
+  /** Why the catalog could not be listed, shown on each On this computer row. */
+  let modelsProblem = "";
   context.live.speechModel = (event) => {
+    steps.set(event.name, event);
     if (event.status === "done") {
       const info = speechModelList.find((item) => item.name === event.name);
       if (info) info.cached = true;
     }
-    if (switching !== null && event.name === switching) {
-      const running = event.status === "verifying" || event.status === "downloading";
-      lighterMeter.hidden = !running;
-      lighterMeter.value = event.percent;
-      lighterStatus.textContent = !running
-        ? ""
-        : event.status === "verifying"
-          ? "Checking files…"
-          : `Downloading… ${String(event.percent)}%`;
-    }
-    editorSpeechProgress(event);
-  };
-  const speechModels: Promise<SpeechModelInfo[]> = backend.listSpeechModels();
-  speechModels.then(
-    (models) => {
-      speechModelList = models;
-      for (const info of models) modelTitles.set(info.name, info.title);
+    if (event.status === "failed" && pending?.name === event.name) {
+      rowProblem = { id: pending.id, text: event.message ?? "The download failed.", causes: event.causes };
+      pending = null;
       render();
-      checkWordList();
+    }
+    if (switching !== null && event.name === switching) {
+      lighterMeter.hidden = !running(event);
+      lighterMeter.value = event.percent;
+      lighterStatus.textContent = running(event) ? (event.status === "verifying" ? "Checking files…" : `Downloading… ${String(event.percent)}%`) : "";
+    }
+    for (const choice of devices.values()) choice.refresh();
+  };
+  /** Asks which models are on disk again: the app downloads the model in use by itself, without progress events. */
+  function loadModels(): void {
+    backend.listSpeechModels().then(
+      (models) => {
+        speechModelList = models;
+        modelsProblem = "";
+        for (const info of models) modelTitles.set(info.name, info.title);
+        render();
+        checkWordList();
+      },
+      (error: unknown) => {
+        modelsProblem = errorText(error);
+        render();
+      },
+    );
+  }
+  loadModels();
+  backend.pendingSpeechModel().then(
+    (known) => {
+      pending = known;
+      render();
     },
     () => undefined,
   );
@@ -1501,10 +1229,8 @@ function speech(context: PageContext): SpeechRows {
     () => undefined,
   );
 
-  function modelTitleFor(entry: OnDeviceEntry): string {
-    const model = entry.model ?? SPEECH_MODEL;
-    return modelTitles.get(model) ?? (isModelFolder(model) ? fileName(model) : model);
-  }
+  const titleOf = (model: string): string => modelTitles.get(model) ?? (isModelFolder(model) ? fileName(model) : model);
+  const modelTitleFor = (entry: OnDeviceEntry): string => titleOf(entry.model ?? SPEECH_MODEL);
 
   function statusState(status: Status): string {
     switch (status.state) {
@@ -1547,8 +1273,6 @@ function speech(context: PageContext): SpeechRows {
     const offer = currentStatus.state === "failed" ? (currentStatus.offer ?? null) : null;
     const preparing = entry.kind === "on_device" && (currentStatus.state === "loading" || recognizerFailed);
     summaryActions.hidden = !(preparing || offer !== null);
-    // Only a catalog model can be downloaded again; a folder of the user's own is fixed on disk.
-    retry.hidden = !recognizerFailed || (entry.kind === "on_device" && isModelFolder(entry.model ?? SPEECH_MODEL));
     lighter.hidden = offer === null;
     if (offer !== null) {
       const wanted = `Use ${offer.title} (lighter on this computer)`;
@@ -1556,45 +1280,6 @@ function speech(context: PageContext): SpeechRows {
     } else {
       say(lighterProblem, "");
     }
-    if (!preparing) say(retryProblem, "");
-  }
-
-  function retryDownload(): void {
-    const entry = activeLive();
-    if (entry?.kind !== "on_device") return;
-    say(retryProblem, "");
-    busy(retry, true);
-    // The model card's downloader checks every file again and fetches what is missing or corrupt; the engine loads the model once it is there.
-    backend
-      .downloadSpeechModel(entry.model ?? SPEECH_MODEL)
-      .catch((error: unknown) => {
-        say(retryProblem, errorText(error));
-      })
-      .finally(() => {
-        busy(retry, false);
-      });
-  }
-
-  /** Where the entry runs: a server's host and whether a key is saved, or an on-device model's title. */
-  function whereLine(entry: SpeechEntry): HTMLElement {
-    if (entry.kind === "on_device") return el("small", { class: "unit" }, modelTitleFor(entry));
-    return el("small", { class: "unit" }, `${new URL(entry.address).host}${hasKey(entry) ? " · key saved" : ""}`);
-  }
-
-  /** Where an on-device catalog model runs, in the desktop's words; a model folder of the user's own has no line. */
-  function deviceLine(entry: SpeechEntry): HTMLElement[] {
-    const model = entry.kind === "on_device" ? (entry.model ?? SPEECH_MODEL) : "";
-    if (model === "" || isModelFolder(model)) return [];
-    const line = el("small", { class: "device" });
-    backend.speechDevice(model).then(
-      (text) => {
-        line.textContent = text;
-      },
-      (error: unknown) => {
-        line.textContent = errorText(error);
-      },
-    );
-    return [line];
   }
 
   function uniqueName(base: string): string {
@@ -1605,35 +1290,24 @@ function speech(context: PageContext): SpeechRows {
     }
   }
 
-  const liveApplied = el("small", { class: "applied", role: "status" });
-
-  /** Applies a change to the entries and shows it; `where` says how it went. */
-  function change(edit: (list: SpeechEntry[]) => void, where: HTMLElement, redraw: () => void): Promise<void> {
-    forgetNotes();
-    say(problem, "");
-    return apply((next) => {
-      edit(next.stt.entries);
-    }).then(
-      () => {
-        redraw();
-        where.textContent = controls.confirmation();
-      },
-      (error: unknown) => {
-        say(problem, errorText(error));
-        redraw();
-      },
-    );
-  }
-
+  /** Makes `id` the entry in use; a refusal leaves the old one in use and says why on the row. */
   function useLive(id: string): void {
-    void change((list) => {
-      for (const entry of list) {
+    forgetNotes();
+    apply((next) => {
+      for (const entry of next.stt.entries) {
         entry.active = entry.id === id;
       }
-    }, liveApplied, () => {
-      render();
-      checkWordList();
-    });
+    }).then(
+      () => {
+        rowNote = { id, text: controls.confirmation() };
+        render();
+        checkWordList();
+      },
+      (error: unknown) => {
+        rowProblem = { id, text: errorText(error), causes: [] };
+        render();
+      },
+    );
   }
 
   function remove(entry: SpeechEntry): Promise<void> {
@@ -1643,75 +1317,286 @@ function speech(context: PageContext): SpeechRows {
     });
   }
 
-  const liveSelect = el("select", { id: uid("f") });
-  liveSelect.addEventListener("change", () => {
-    useLive(liveSelect.value);
+  const radioName = uid("recognizer");
+  const headId = uid("l");
+  const choiceList = el("div", { class: "choices", role: "radiogroup", "aria-labelledby": headId });
+  const listApplied = el("small", { class: "applied", role: "status" });
+  const addRecognizer = button("Add a recognizer", () => {
+    openEditor(addRecognizer, null);
   });
-  const liveRow = row("Live recognizer", "Shows your words and hears ending phrases.", {
-    node: el("span", { class: "stack" }, liveSelect, liveApplied, problem),
-    field: liveSelect,
-  });
+  const head = el("div", { class: "row" }, el("div", { class: "what" }, el("span", { id: headId }, "Recognizer"), el("small", {}, "The one that turns your speech into text.")));
+  head.dataset["label"] = "recognizer · speech model · speech servers · on this computer";
 
-  function syncLiveChoice(): void {
-    liveSelect.replaceChildren(...entries().map((entry) => el("option", { value: entry.id }, liveChoice(entry))));
-    liveSelect.value = activeLive()?.id ?? "";
-  }
-
-  function kindGroup(kind: SpeechEntry["kind"]) {
-    const list = el("div", { class: "table", "data-kind": kind });
-    const add = button("+", () => {
-      openEditor(add, null, kind);
-    });
-    add.setAttribute("aria-label", KINDS[kind].add);
-    const head = el(
-      "div",
-      { class: "row" },
-      el("div", { class: "what" }, el("span", {}, KINDS[kind].title), el("small", {}, KINDS[kind].hint)),
-      el("div", { class: "ctl" }, add),
-    );
-    head.dataset["label"] = KINDS[kind].terms;
-    const applied = el("small", { class: "applied", role: "status" });
-    return { kind, list, add, applied, node: el("div", { class: "grp" }, head, list, applied) };
-  }
-  const byKind: Record<SpeechEntry["kind"], ReturnType<typeof kindGroup>> = {
-    realtime: kindGroup("realtime"),
-    open_ai: kindGroup("open_ai"),
-    on_device: kindGroup("on_device"),
-  };
-  const groups = KIND_ORDER.map((kind) => byKind[kind]);
-
-  /** Clears what the last change said, so "Applied." only ever describes the latest one. */
+  /** Clears what the last change said, so "Applied." and a problem only ever describe the latest one. */
   function forgetNotes(): void {
     rowNote = null;
-    liveApplied.textContent = "";
-    for (const { node } of groups) for (const note of node.querySelectorAll(".applied")) note.textContent = "";
+    rowProblem = null;
+    listApplied.textContent = "";
   }
 
-  function entryRow(entry: SpeechEntry): HTMLElement {
-    const edit = button("Edit", () => {
-      openEditor(edit, entry);
+  /** The radio, name and notes every row has; `sync` shows the entry's state and its row's notes. */
+  function choiceBase(id: string) {
+    const radio = el("input", { type: "radio", name: radioName, value: id, id: uid("r") });
+    radio.addEventListener("change", () => {
+      if (radio.checked) useLive(id);
+    });
+    const name = el("label", { class: "phrase", for: radio.id });
+    const applied = el("small", { class: "applied", role: "status" });
+    const problem = note();
+    const copyProblem = note();
+    const copyReport = button("Copy report", () => {
+      const failure = rowProblem;
+      if (failure === null) return;
+      backend.copyReport(failure.text, failure.causes).then(
+        () => {
+          say(copyProblem, "");
+          copyReport.textContent = "Copied";
+        },
+        (error: unknown) => {
+          say(copyProblem, `Could not copy: ${errorText(error)}`);
+        },
+      );
     }, "quiet");
-    edit.setAttribute("aria-label", `Edit ${entry.name}`);
-    edit.setAttribute("aria-expanded", "false");
-    const role = entry.active ? [el("span", { class: "badge", "data-on": "true" }, "Live")] : [];
-    return el(
-      "div",
-      { class: "trow server", "data-id": entry.id },
-      el("span", { class: "phrase" }, entry.name),
-      whereLine(entry),
-      el("span", { class: "tail" }, ...role, edit),
-      ...deviceLine(entry),
-      ...(rowNote?.id === entry.id ? [el("small", { class: "applied", role: "status" }, rowNote.text)] : []),
-    );
+    const notes = el("div", { class: "notes" }, applied, problem, copyReport, copyProblem);
+    const node = el("div", { class: "choice", "data-id": id });
+    const sync = (entry: SpeechEntry): void => {
+      radio.checked = entry.active;
+      node.dataset["on"] = String(entry.active);
+      name.textContent = entry.name;
+      applied.textContent = rowNote?.id === id ? rowNote.text : "";
+      const failure = rowProblem?.id === id ? rowProblem : null;
+      say(problem, failure?.text ?? "");
+      if (copyReport.hidden !== (failure === null || failure.causes.length === 0)) {
+        copyReport.hidden = !copyReport.hidden;
+        copyReport.textContent = "Copy report";
+        say(copyProblem, "");
+      }
+    };
+    copyReport.hidden = true;
+    return { radio, name, notes, node, sync };
   }
 
-  function editButtonFor(id: string): HTMLButtonElement | null {
-    for (const { list } of groups) {
-      const found = list.querySelector<HTMLButtonElement>(`.trow.server[data-id="${id}"] button[aria-label^="Edit "]`);
-      if (found) return found;
-    }
-    return null;
+  interface ServerChoice {
+    node: HTMLElement;
+    edit: HTMLButtonElement;
+    update: (entry: RealtimeEntry | OpenAiEntry) => void;
   }
+
+  function serverChoice(id: string): ServerChoice {
+    const base = choiceBase(id);
+    const where = el("small", { class: "unit" });
+    const edit = button("Edit", () => {
+      const entry = entries().find((known) => known.id === id);
+      if (entry) openEditor(edit, entry);
+    }, "quiet");
+    base.node.append(base.radio, base.name, el("span", { class: "detail" }, where), el("span", { class: "tail" }, edit), base.notes);
+    return {
+      node: base.node,
+      edit,
+      update: (entry) => {
+        base.sync(entry);
+        where.textContent = serverWhere(entry);
+        edit.setAttribute("aria-label", `Edit ${entry.name}`);
+        edit.setAttribute("aria-expanded", String(editingId === id));
+      },
+    };
+  }
+
+  interface DeviceChoice {
+    node: HTMLElement;
+    update: (entry: OnDeviceEntry) => void;
+    /** Shows the latest download steps and the switch in flight. */
+    refresh: () => void;
+  }
+
+  /** An On this computer row: its model drop-down, where the model runs, and any switch in flight. */
+  function deviceChoice(id: string): DeviceChoice {
+    const base = choiceBase(id);
+    let shown: OnDeviceEntry = { id, kind: "on_device", name: "", active: false };
+    const saved = (): string => shown.model ?? SPEECH_MODEL;
+    const picker = el("select", { id: uid("f") });
+    const line = el("small", { class: "device" });
+    const meter = el("progress", { max: "100", value: "0", hidden: true });
+    const status = el("span", { class: "unit", role: "status" });
+    const cancel = button("Cancel", () => {
+      if (pending?.id === id) {
+        choose(saved());
+        return;
+      }
+      backend.cancelSpeechDownload(saved()).catch((error: unknown) => {
+        forgetNotes();
+        rowProblem = { id, text: errorText(error), causes: [] };
+        render();
+      });
+    }, "quiet");
+    const download = button("Download", () => {
+      forgetNotes();
+      const model = saved();
+      steps.set(model, { name: model, percent: 0, status: "verifying", message: null, causes: [] });
+      render();
+      backend.downloadSpeechModel(model).then(
+        () => {
+          steps.set(model, { name: model, percent: 100, status: "done", message: null, causes: [] });
+          const info = speechModelList.find((item) => item.name === model);
+          if (info) info.cached = true;
+          render();
+        },
+        (error: unknown) => {
+          steps.delete(model);
+          rowProblem = { id, text: errorText(error), causes: error instanceof DownloadFailure ? error.causes : [] };
+          render();
+        },
+      );
+    });
+    const progress = el("div", { class: "trow progress", hidden: true }, meter, status, cancel);
+    const folderPath = controls.draftText("", () => undefined, { placeholder: "/path/to/model-folder", label: "Your own model folder" });
+    const folderInput = folderPath.field as HTMLInputElement;
+    const useFolder = button("Use folder", () => {
+      const path = folderInput.value.trim();
+      if (path === "") {
+        forgetNotes();
+        rowProblem = { id, text: "Type the folder path first.", causes: [] };
+        render();
+        return;
+      }
+      choose(path);
+    });
+    const folder = el("div", { class: "trow check", hidden: true }, folderPath.node, useFolder);
+    const about = el("small", { class: "facts" });
+    const listProblem = note();
+    const source = el("a", { href: "#" }, "Source");
+    source.addEventListener("click", (event) => {
+      event.preventDefault();
+      backend.openSpeechModelSource(saved()).catch((error: unknown) => {
+        forgetNotes();
+        rowProblem = { id, text: errorText(error), causes: [] };
+        render();
+      });
+    });
+    const facts = details(`recognition/on-device/${id}/details`, "Details", [about, source]);
+    base.node.append(base.radio, base.name, el("span", { class: "detail" }, picker), el("div", { class: "under" }, line, listProblem, progress, download, folder, facts), base.notes);
+
+    picker.addEventListener("change", () => {
+      if (picker.value === OWN_FOLDER) {
+        folder.hidden = false;
+        folderInput.focus();
+        return;
+      }
+      folder.hidden = true;
+      choose(picker.value);
+    });
+
+    /** Fetches `model` and makes it this entry's model, or stops the switch in flight when it is the saved one. */
+    function choose(model: string): void {
+      forgetNotes();
+      const choice = model === saved() ? null : { id, name: model };
+      pending = choice;
+      if (choice === null) folder.hidden = true;
+      render();
+      backend.switchSpeechModel(id, model).catch((error: unknown) => {
+        if (pending !== choice) return;
+        pending = null;
+        rowProblem = { id, text: errorText(error), causes: error instanceof DownloadFailure ? error.causes : [] };
+        render();
+      });
+    }
+
+    function modelState(info: SpeechModelInfo): string {
+      const step = steps.get(info.name);
+      if (running(step)) return stepText(step);
+      return info.cached && info.name !== saved() ? "downloaded" : "";
+    }
+
+    function refresh(): void {
+      const mine = pending?.id === id ? pending : null;
+      const wanted = mine?.name ?? saved();
+      const options: [string, string][] = speechModelList.map((info) => [info.name, modelLabel(info, modelState(info))]);
+      if (!speechModelList.some((info) => info.name === saved()) && !isModelFolder(saved())) options.push([saved(), titleOf(saved())]);
+      for (const own of new Set([saved(), wanted].filter(isModelFolder))) options.push([own, `Your own folder · ${fileName(own)}`]);
+      options.push([OWN_FOLDER, "Your own model folder…"]);
+      const known = Array.from(picker.options);
+      if (known.length === options.length && known.every((option, index) => option.value === options[index]?.[0])) {
+        known.forEach((option, index) => {
+          const label = options[index]?.[1] ?? "";
+          if (option.textContent !== label) option.textContent = label;
+        });
+      } else {
+        picker.replaceChildren(...options.map(([value, label]) => el("option", { value }, label)));
+      }
+      picker.value = folder.hidden ? wanted : OWN_FOLDER;
+
+      const step = steps.get(mine?.name ?? saved());
+      const info = speechModelList.find((item) => item.name === saved());
+      if (mine !== null) {
+        const where = running(step) ? `: ${stepText(step)}` : isModelFolder(mine.name) ? ": checking the folder" : "";
+        status.textContent = `Getting ${titleOf(mine.name)} ready${where}. ${modelTitleFor(shown)} stays in use until then.`;
+      } else {
+        status.textContent = running(step) ? `${titleOf(saved())}: ${stepText(step)}.` : "";
+      }
+      meter.hidden = !running(step);
+      meter.value = step?.percent ?? 0;
+      meter.setAttribute("aria-label", `Download of ${titleOf(mine?.name ?? saved())}`);
+      progress.hidden = status.textContent === "";
+      const idle = mine === null && !running(step);
+      if (idle && document.activeElement === cancel) picker.focus();
+      cancel.hidden = idle;
+      const fetched = mine !== null || info === undefined || info.cached;
+      if (fetched && document.activeElement === download) picker.focus();
+      download.hidden = fetched;
+      busy(download, running(step));
+      if (info !== undefined) download.textContent = `Download ${info.title} (${formatSize(info.size)})`;
+      say(listProblem, modelsProblem);
+      facts.hidden = info === undefined;
+      if (info !== undefined) about.textContent = `${info.description} Languages: ${info.languages.join(", ")}. License: ${info.license}. `;
+    }
+
+    return {
+      node: base.node,
+      update: (entry) => {
+        shown = entry;
+        base.sync(entry);
+        picker.setAttribute("aria-label", `Model for ${entry.name}`);
+        const model = saved();
+        if (isModelFolder(model)) {
+          line.textContent = `Your own model folder: ${model} · audio stays here`;
+        } else {
+          backend.speechDevice(model).then(
+            (text) => {
+              if (saved() === model) line.textContent = `${text} · audio stays here`;
+            },
+            (error: unknown) => {
+              line.textContent = errorText(error);
+            },
+          );
+        }
+        refresh();
+      },
+      refresh,
+    };
+  }
+
+  const servers = new Map<string, ServerChoice>();
+  const devices = new Map<string, DeviceChoice>();
+
+  function choiceFor(entry: SpeechEntry): HTMLElement {
+    switch (entry.kind) {
+      case "on_device": {
+        const choice = devices.get(entry.id) ?? deviceChoice(entry.id);
+        devices.set(entry.id, choice);
+        choice.update(entry);
+        return choice.node;
+      }
+      case "realtime":
+      case "open_ai": {
+        const choice = servers.get(entry.id) ?? serverChoice(entry.id);
+        servers.set(entry.id, choice);
+        choice.update(entry);
+        return choice.node;
+      }
+    }
+  }
+
+  const editButtonFor = (id: string): HTMLButtonElement | null => servers.get(id)?.edit ?? null;
 
   const hasWritingEndpoint = (candidate: { readonly url?: string; readonly model?: string; readonly local?: boolean } | null): boolean =>
     candidate !== null && (candidate.local === true || ((candidate.url ?? "").trim() !== "" && (candidate.model ?? "").trim() !== ""));
@@ -1750,16 +1635,17 @@ function speech(context: PageContext): SpeechRows {
       editor.replaceChildren();
     }
     const open = !editor.hidden;
-    for (const { kind, list } of groups) {
-      const kept = entries().filter((entry) => entry.kind === kind);
-      const children: HTMLElement[] = [];
-      if (open && editingAdd && editingKind === kind) children.push(editor);
-      for (const entry of kept) children.push(open && editingId === entry.id ? editor : entryRow(entry));
-      if (children.length === 0) children.push(el("p", { class: "none" }, "None yet."));
-      setChildren(list, ...children);
+    const shown = shownOrder(entries());
+    const children: HTMLElement[] = [];
+    for (const entry of shown) {
+      children.push(choiceFor(entry));
+      if (open && editingId === entry.id) children.push(editor);
     }
-    if (!open) byKind.realtime.list.append(editor);
-    syncLiveChoice();
+    if (!open || editingAdd) children.push(editor);
+    for (const map of [servers, devices]) {
+      for (const id of map.keys()) if (!shown.some((entry) => entry.id === id)) map.delete(id);
+    }
+    setChildren(choiceList, ...children);
     updateSummary();
     syncCleanup();
     syncEditor();
@@ -1769,6 +1655,7 @@ function speech(context: PageContext): SpeechRows {
   context.live.refresh = () => {
     before();
     render();
+    loadModels();
   };
 
   function closeEditor(returnFocus = true): void {
@@ -1778,7 +1665,6 @@ function speech(context: PageContext): SpeechRows {
     editor.replaceChildren();
     editor.hidden = true;
     syncEditor = () => undefined;
-    editorSpeechProgress = () => undefined;
     render();
     if (returnFocus) {
       back()?.focus();
@@ -1788,7 +1674,7 @@ function speech(context: PageContext): SpeechRows {
     }
   }
 
-  /** Closing gives focus to the entry's Edit, or to `opener` while the entry is not in the list. */
+  /** Closing gives focus to the entry's Edit, or to `opener` while the entry is not in the list. A new entry's form starts with its kind. */
   function openEditor(opener: HTMLElement, existing: SpeechEntry | null, kind?: SpeechEntry["kind"]): void {
     editingAdd = existing === null;
     editingId = existing?.id ?? null;
@@ -1797,16 +1683,22 @@ function speech(context: PageContext): SpeechRows {
     const working: SpeechEntry = existing ? structuredClone(existing) : blankEntry(editingKind, uniqueName(KINDS[editingKind].name));
     focusOnClose = () => editButtonFor(working.id) ?? opener;
     const message = note();
-    let validate: () => Promise<void> = () => Promise.resolve();
     const sized = (node: HTMLElement, size: "half" | "third"): HTMLElement => {
       node.classList.add(size);
       return node;
     };
-    const rows: HTMLElement[] = [
-      row("Name", "How this server is listed when something fails.", controls.draftText(working.name, (value) => {
+    const rows: HTMLElement[] = [];
+    if (existing === null) {
+      const offered = KIND_ORDER.filter((option) => option !== "on_device" || !entries().some((known) => known.kind === "on_device"));
+      rows.push(row("Kind", "Where your speech is turned into text.", controls.draftSelect(offered.map((option) => [option, KINDS[option].title] as const), editingKind, (value) => {
+        openEditor(opener, null, value);
+      })));
+    }
+    rows.push(
+      row("Name", "How it is listed here and when something fails.", controls.draftText(working.name, (value) => {
         working.name = value;
       })),
-    ];
+    );
     const address = (hint: string, placeholder: string): HTMLElement =>
       sized(row("Address", hint, controls.draftText("address" in working ? working.address : "", (value) => {
         if ("address" in working) working.address = value;
@@ -1859,13 +1751,8 @@ function speech(context: PageContext): SpeechRows {
           }, { placeholder: "Detect automatically" })), "third"),
         );
         break;
-      case "on_device": {
-        const built = onDeviceRows(working, context, speechModels);
-        rows.push(...built.rows);
-        validate = built.validate;
-        editorSpeechProgress = built.progress;
+      case "on_device":
         break;
-      }
     }
     const save = button("Save", () => {
       say(message, "");
@@ -1878,13 +1765,12 @@ function speech(context: PageContext): SpeechRows {
       entry.name = entry.name.trim();
       const others = entries().filter((known) => known.id !== entry.id);
       if (others.some((known) => known.name.toLowerCase() === entry.name.toLowerCase())) {
-        say(message, `Two speech servers are called "${entry.name}". Give each its own name.`);
+        say(message, `Two recognizers are called "${entry.name}". Give each its own name.`);
         return;
       }
       const sent: SpeechEntry & { has_key?: boolean } = structuredClone(entry);
       delete sent.has_key;
-      validate()
-        .then(() => backend.checkSpeechEntry(sent))
+      backend.checkSpeechEntry(sent)
         .then(() =>
           apply((next) => {
             const index = next.stt.entries.findIndex((known) => known.id === entry.id);
@@ -1910,7 +1796,7 @@ function speech(context: PageContext): SpeechRows {
     const headingId = uid("editor");
     editor.setAttribute("aria-labelledby", headingId);
     editor.replaceChildren(
-      el("h4", { id: headingId }, existing ? `Editing “${existing.name}”` : KINDS[editingKind].add),
+      el("h4", { id: headingId }, existing ? `Editing “${existing.name}”` : "Add a recognizer"),
       el("p", { class: "about" }, KINDS[editingKind].about),
       el("div", { class: "fields" }, ...rows),
       actions,
@@ -1921,18 +1807,17 @@ function speech(context: PageContext): SpeechRows {
     editor.querySelector<HTMLElement>("input, select, textarea")?.focus();
   }
 
-  /** Remove in an entry's form: it asks first when a saved key would be lost, and is locked while the entry is Live. */
+  /** Remove in an entry's form: it asks first when a saved key would be lost, and is locked while the entry is in use. */
   function removal(entry: SpeechEntry, message: HTMLElement): HTMLElement {
-    const group = byKind[entry.kind];
     const act = (): void => {
       say(message, "");
-      const position = entries().filter((known) => known.kind === entry.kind).findIndex((known) => known.id === entry.id);
+      const position = shownOrder(entries()).findIndex((known) => known.id === entry.id);
       remove(entry).then(
         () => {
           closeEditor(false);
           checkWordList();
-          group.applied.textContent = controls.confirmation();
-          focusAfterRemoval(Array.from(group.list.querySelectorAll<HTMLElement>('.trow.server button[aria-label^="Edit "]')), position, group.add);
+          listApplied.textContent = controls.confirmation();
+          focusAfterRemoval(Array.from(choiceList.querySelectorAll<HTMLElement>('input[type="radio"]')), position, addRecognizer);
         },
         (error: unknown) => {
           say(message, errorText(error));
@@ -1945,7 +1830,7 @@ function speech(context: PageContext): SpeechRows {
       ? confirmed("Remove", `Remove ${entry.name} and its saved key?`, "Yes, remove", "Keep", act, label)
       : [plain, plain];
     node.setAttribute("aria-label", label);
-    const reason = el("small", { class: "unit", id: uid("r") }, "Choose another Live recognizer first.");
+    const reason = el("small", { class: "unit", id: uid("r") }, "Choose another recognizer first.");
     syncEditor = () => {
       const locked = entries().some((known) => known.id === entry.id && known.active);
       ask.disabled = locked;
@@ -2304,8 +2189,7 @@ function speech(context: PageContext): SpeechRows {
   syncChatSource();
   return {
     recognition: [
-      el("div", { class: "grp" }, liveRow, nextDictation, summaryActions),
-      ...groups.map(({ node }) => node),
+      el("div", { class: "grp" }, head, nextDictation, summaryActions, choiceList, el("div", { class: "trow add-recognizer" }, addRecognizer), listApplied),
       el("div", { class: "grp" }, wordRow, learned.switchRow),
     ],
     chat: [

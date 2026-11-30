@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(line(unified).await, will_gpu, "the GPU files too");
         assert_eq!(
             line(CatalogSpeech::Nemotron160ms).await,
-            "Will run on the CPU: this model runs on the CPU"
+            "Will run on the CPU"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
