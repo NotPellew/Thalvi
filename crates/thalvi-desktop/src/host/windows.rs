@@ -599,14 +599,14 @@ impl<A: Win32> Host for Windows<A> {
         let process = self.api.process(window).ok_or_else(|| {
             nothing_typed("Thalvi could not tell which program the window in front belongs to.")
         })?;
-        if let Some(shell) = shell_check(&*self.api, window) {
+        if let Some(shell) = shell_check(self.api.as_ref(), window) {
             let previous = self.api.top_level_windows().into_iter().find_map(|window| {
                 let process = self.api.process(window)?;
                 (!process
                     .identity
                     .executable
                     .eq_ignore_ascii_case("explorer.exe")
-                    && shell_check(&*self.api, window).is_none())
+                    && shell_check(self.api.as_ref(), window).is_none())
                 .then(|| self.bind(window, process.identity))
             });
             return Ok(previous.unwrap_or(Target::Clipboard { shell }));
@@ -660,7 +660,7 @@ impl<A: Win32> Host for Windows<A> {
         let shell = self
             .api
             .foreground()
-            .and_then(|front| shell_check(&self.api, front));
+            .and_then(|front| shell_check(self.api.as_ref(), front));
         let delivered = if let Some(shell) = shell {
             self.api.focus(window);
             if self.wait_for_front(window) {
