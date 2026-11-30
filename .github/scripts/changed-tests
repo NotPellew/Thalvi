@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Lists every existing test that the commits from BASE to HEAD edit or delete.
+
+Rust test code is every test target in crates/*/tests/, every item marked #[test] or
+with a cfg that mentions test, and every module file those declare. Items are
+compared by content, so new tests, moved files and reordered items don't count.
+Every other test file (*.test.ts, *.test.py, *.test.sh, *.test.ps1, test_*.py) counts
+as one test, named by its file name, listed when its content changes or it is deleted.
+With --body FILE, fails when the Changed tests section of the PR description in
+FILE doesn't name each listed test.
+
+Usage: .github/scripts/changed-tests [--body FILE] BASE HEAD
+"""
+
+import posixpath
+import re
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+
+HEADER = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+\"[^\"]*\")\s+)*"
+    r"(fn|struct|enum|trait|impl|mod|macro_rules!)(?![A-Za-z0-9_])(.*)"
+)
+TEST_FILE = re.compile(r"(\.test\.(sh|py|ps1|ts)|(^|/)test_[^/]*\.py)$")
+TEST_TARGET = re.compile(r"crates/[^/]+/tests/(?:[^/]+\.rs|[^/]+/main\.rs)")
+OWNS_ITS_FOLDER = re.compile(r"(?:.*/)?(?:lib|main|mod)\.rs|crates/[^/]+/(?:tests|src/bin)/[^/]+\.rs")
+TEST_ATTRIBUTE = re.compile(r"#\[(?:\w+::)*(?:test|test_case|rstest)\b")
+CFG = re.compile(r"#(!?)\[cfg\(")
+USE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?use\s")
+EXTERN_BLOCK = re.compile(r"(?:unsafe\s+)?extern(?:\s+\"[^\"]*\")?\s*\{")
+PATH_ATTRIBUTE = re.compile(r"#\[path\s*=\s*\"([^\"]+)\"\]")
+RAW_STRING = re.compile(r"b?r(#*)\"")
+CLOSERS = ("}", "};", ");", ")", "];", "]", "});", "})")
+
+
+class Unreadable(Exception):
+    pass
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def code_lines(text: str) -> list[bool]:
+    """For each line, whether it starts in code rather than inside a string or comment."""
+    starts_in_code = [True]
+    i, depth, n = 0, 0, len(text)
+    state = "code"
+    hashes = ""
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            if state == "line_comment":
+                state = "code"
+            starts_in_code.append(state == "code")
+            i += 1
+            continue
+        if state == "code":
+            if text.startswith("//", i):
+                state = "line_comment"
+                i += 2
+                continue
+            if text.startswith("/*", i):
+                state, depth = "block_comment", 1
+                i += 2
+                continue
+            raw = RAW_STRING.match(text, i)
+            if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                state, hashes = "raw_string", raw.group(1)
+                i = raw.end()
+                continue
+            if c == '"':
+                state = "string"
+            elif c == "'":
+                if text.startswith("\\", i + 1):
+                    end = text.find("'", i + 2)
+                    i = end if end != -1 else i
+                elif i + 2 < n and text[i + 2] == "'":
+                    i += 2
+            i += 1
+        elif state == "block_comment":
+            if text.startswith("/*", i):
+                depth += 1
+                i += 2
+            elif text.startswith("*/", i):
+                depth -= 1
+                i += 2
+                if depth == 0:
+                    state = "code"
+            else:
+                i += 1
+        elif state == "string":
+            if c == "\\":
+                i += 1 if text.startswith("\n", i + 1) else 2
+                continue
+            if c == '"':
+                state = "code"
+            i += 1
+        elif state == "raw_string":
+            if text.startswith('"' + hashes, i):
+                state = "code"
+                i += 1 + len(hashes)
+            else:
+                i += 1
+        else:
+            i += 1
+    return starts_in_code
+
+
+@dataclass
+class Item:
+    name: str
+    kind: str
+    start: int
+    end: int
+    is_test: bool
+    attributes: str = ""
+    external: bool = False
+    children: list["Item"] = field(default_factory=list)
+
+
+def indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def item_name(kind: str, rest: str, line: str) -> str:
+    if kind == "impl":
+        return re.sub(r"\s*\{\s*\}?\s*$", "", line.strip())
+    match = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", rest)
+    return match.group(1) if match else line.strip()
+
+
+def item_end(lines: list[str], in_code: list[bool], header: int, width: int) -> int:
+    first = lines[header].strip()
+    if first.endswith(";") or (first.endswith("}") and first.count("{") == first.count("}")):
+        return header
+    after_where = False
+    for number in range(header + 1, len(lines)):
+        line = lines[number]
+        code = re.sub(r"\s*//.*$", "", line.strip()) if in_code[number] else ""
+        if indent(line) == width and code:
+            if code in CLOSERS or code.endswith(";"):
+                return number
+            after_where = code == "where"
+            if code.endswith("{"):
+                after_where = False
+        elif after_where and code.endswith(";"):
+            return number
+    raise Unreadable(f"'{first}' on line {header + 1} never closes")
+
+
+def cfg_needs_test(text: str, inner: bool) -> bool:
+    """Whether a cfg attribute in the text mentions test outside every not(...)."""
+    for match in CFG.finditer(text):
+        if bool(match.group(1)) != inner:
+            continue
+        depth, kept, i = 1, [], match.end()
+        while i < len(text) and depth:
+            if text.startswith("not(", i):
+                level, i = 1, i + 4
+                while i < len(text) and level:
+                    level += {"(": 1, ")": -1}.get(text[i], 0)
+                    i += 1
+                continue
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            kept.append(text[i])
+            i += 1
+        if re.search(r"\btest\b", "".join(kept)):
+            return True
+    return False
+
+
+def attribute_end(lines: list[str], start: int) -> int:
+    depth = 0
+    for number in range(start, len(lines)):
+        depth += lines[number].count("[") - lines[number].count("]")
+        if depth <= 0:
+            return number
+    raise Unreadable(f"the attribute on line {start + 1} never closes")
+
+
+def statement_end(lines: list[str], in_code: list[bool], start: int, end: int) -> int:
+    first = lines[start].strip()
+    if first.endswith(("{", "(", "[")):
+        return item_end(lines, in_code, start, indent(lines[start]))
+    last = start
+    while not lines[last].rstrip().endswith((";", "}", ",")) and last + 1 < end:
+        last += 1
+    return last
+
+
+def statement_name(stripped: str) -> str:
+    named = re.match(r"(?:pub(?:\([^)]*\))?\s+)?(?:const|static|type)\s+(?:mut\s+)?(\w+)", stripped)
+    if named:
+        return named.group(1)
+    macro = re.match(r"([\w:]+!)", stripped)
+    return macro.group(1) if macro else stripped
+
+
+def parse(lines: list[str], in_code: list[bool], start: int, end: int, test: bool) -> list[Item]:
+    """The items between lines start and end, each with its attributes and comments."""
+    items, number, first = [], start, None
+    while number < end:
+        stripped = lines[number].strip()
+        if not in_code[number] or not stripped or stripped.startswith("#!["):
+            first, number = None, number + 1
+            continue
+        if stripped.startswith(("//", "#[")):
+            first = number if first is None else first
+            number = attribute_end(lines, number) + 1 if stripped.startswith("#[") else number + 1
+            continue
+        first = number if first is None else first
+        attributes = " ".join(line.strip() for line in lines[first:number])
+        marked = test or bool(TEST_ATTRIBUTE.search(attributes)) or cfg_needs_test(attributes, False)
+        header = HEADER.match(stripped)
+        if EXTERN_BLOCK.fullmatch(stripped):
+            last = item_end(lines, in_code, number, indent(lines[number]))
+            item = Item("extern", "extern", first, last, marked, attributes)
+            item.children = parse(lines, in_code, number + 1, last, marked)
+            items.append(item)
+            number = last + 1
+        elif header:
+            kind = header.group(1).rstrip("!")
+            last = item_end(lines, in_code, number, indent(lines[number]))
+            item = Item(item_name(kind, header.group(2), lines[number]), kind, first, last, marked, attributes)
+            item.external = kind == "mod" and last == number and stripped.endswith(";")
+            if kind in ("mod", "impl", "trait") and last > number:
+                item.children = parse(lines, in_code, number + 1, last, marked)
+            items.append(item)
+            number = last + 1
+        elif marked:
+            last = statement_end(lines, in_code, number, end)
+            item = Item(statement_name(stripped), "item", first, last, True, attributes)
+            if item.name.endswith("!") and last > number:
+                item.children = parse(lines, in_code, number + 1, last, True)
+            items.append(item)
+            number = last + 1
+        else:
+            number += 1
+        first = None
+    return items
+
+
+def own_text(lines: list[str], in_code: list[bool], item: Item) -> str:
+    """The item's lines, without its children's lines or blank lines between code."""
+    inside = {n for child in item.children for n in range(child.start, child.end + 1)}
+    return "\n".join(
+        lines[n] for n in range(item.start, item.end + 1) if n not in inside and (lines[n].strip() or not in_code[n])
+    )
+
+
+def shown_name(item: Item) -> str:
+    return f"mod {item.name}" if item.kind == "mod" else item.name
+
+
+@dataclass
+class FileTests:
+    items: dict[tuple[str, ...], tuple[str, str]]
+    test_modules: list[tuple[tuple[str, ...], str, str | None]]
+
+
+def file_tests(path: str, text: str, whole: bool) -> FileTests:
+    """The file's test items, keyed by their path, as (shown name, own text), and the
+    module files its test code declares."""
+    lines = text.split("\n")
+    in_code = code_lines(text)
+    whole = whole or any(
+        in_code[n] and line.startswith("#![") and cfg_needs_test(line, True) for n, line in enumerate(lines)
+    )
+    try:
+        roots = parse(lines, in_code, 0, len(lines), whole)
+    except Unreadable as error:
+        raise Unreadable(f"{path}: {error}") from None
+    found = FileTests({}, [])
+    if whole:
+        top = Item(posixpath.basename(path), "file", 0, len(lines) - 1, True, children=roots)
+        found.items[()] = (top.name, own_text(lines, in_code, top))
+
+    def walk(items: list[Item], prefix: tuple[str, ...], inline: tuple[str, ...]) -> None:
+        seen = Counter()
+        for item in items:
+            part = f"{item.kind} {item.name}"
+            seen[part] += 1
+            key = (*prefix, part if seen[part] == 1 else f"{part} #{seen[part]}")
+            if item.is_test and not USE.match(item.name):
+                found.items[key] = (shown_name(item), own_text(lines, in_code, item))
+                if item.external:
+                    attribute = PATH_ATTRIBUTE.search(item.attributes)
+                    found.test_modules.append((inline, item.name, attribute and attribute.group(1)))
+            child_inline = (*inline, item.name) if item.kind == "mod" else inline
+            walk(item.children, key, child_inline)
+
+    walk(roots, (), ())
+    return found
+
+
+def module_file(path: str, inline: tuple[str, ...], name: str, attribute: str | None, files: dict) -> str | None:
+    folder = posixpath.dirname(path)
+    if attribute:
+        candidates = [posixpath.normpath(posixpath.join(folder, *inline, attribute))]
+    else:
+        owner = folder if OWNS_ITS_FOLDER.fullmatch(path) else path.removesuffix(".rs")
+        base = posixpath.join(owner, *inline, name)
+        candidates = [f"{base}.rs", f"{base}/mod.rs"]
+    return next((candidate for candidate in candidates if candidate in files), None)
+
+
+def snapshot(revision: str) -> dict[str, str]:
+    paths = [p for p in git("ls-tree", "-r", "-z", "--name-only", revision).split("\0") if p.endswith(".rs")]
+    request = "".join(f"{revision}:{p}\n" for p in paths).encode()
+    out = subprocess.run(["git", "cat-file", "--batch"], input=request, check=True, capture_output=True).stdout
+    files, offset = {}, 0
+    for path in paths:
+        header_end = out.index(b"\n", offset)
+        size = int(out[offset:header_end].split()[2])
+        files[path] = out[header_end + 1 : header_end + 1 + size].decode("utf-8", "replace")
+        offset = header_end + 1 + size + 1
+    return files
+
+
+def tests_at(revision: str) -> tuple[dict[str, str], dict[str, FileTests], dict[str, str]]:
+    """Every file's tests at the revision, and the files that couldn't be read."""
+    files = snapshot(revision)
+    whole = {path for path in files if TEST_TARGET.fullmatch(path)}
+    tests, unreadable = {}, {}
+    pending = sorted(files)
+    while pending:
+        path = pending.pop()
+        try:
+            tests[path] = file_tests(path, files[path], path in whole)
+        except Unreadable as error:
+            unreadable[path] = str(error)
+            continue
+        for inline, name, attribute in tests[path].test_modules:
+            target = module_file(path, inline, name, attribute, files)
+            if target and target not in whole:
+                whole.add(target)
+                pending.append(target)
+    return files, tests, unreadable
+
+
+def other_tests(merge_base: str, head: str, renamed: dict[str, str]) -> list[tuple[str, str]]:
+    """The non-Rust test files that existed at the merge base and whose content differs at HEAD."""
+    listed = []
+    for path in git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=MD", merge_base, head).split("\0"):
+        if TEST_FILE.search(path) and path not in renamed:
+            listed.append((path, posixpath.basename(path)))
+    for old, new in renamed.items():
+        moved_out = not TEST_FILE.search(new)
+        if TEST_FILE.search(old) and (moved_out or git("rev-parse", f"{merge_base}:{old}") != git("rev-parse", f"{head}:{new}")):
+            listed.append((new, posixpath.basename(new)))
+    return sorted(listed)
+
+
+def changed_tests(base: str, head: str) -> list[tuple[str, str]]:
+    merge_base = git("merge-base", base, head).strip()
+    renamed = {}
+    fields = git("diff", "--name-status", "-z", "-M", merge_base, head).split("\0")
+    while len(fields) > 1:
+        status = fields.pop(0)
+        if status.startswith(("R", "C")):
+            old, new = fields.pop(0), fields.pop(0)
+            if status.startswith("R"):
+                renamed[old] = new
+        else:
+            fields.pop(0)
+    listed = other_tests(merge_base, head, renamed)
+    old_files, old_tests, old_unreadable = tests_at(merge_base)
+    new_files, new_tests, new_unreadable = tests_at(head)
+    for path, error in {**old_unreadable, **new_unreadable}.items():
+        if old_files.get(path) != new_files.get(renamed.get(path, path)):
+            raise Unreadable(error)
+        print(f"changed-tests: skipping {error}, as the PR doesn't change it", file=sys.stderr)
+    for old_path, found in sorted(old_tests.items()):
+        new_path = renamed.get(old_path, old_path)
+        new = new_tests[new_path].items if new_path in new_tests else {}
+        for key, (name, text) in found.items.items():
+            if key not in new or new[key][1] != text:
+                listed.append((new_path if new_path in new_files else old_path, name))
+    return listed
+
+
+def changed_tests_section(body: str) -> str:
+    """The text under the Changed tests heading, without HTML comments."""
+    section, inside, fence = [], False, None
+    for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).splitlines():
+        marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if marker and (fence is None or marker.group(1).startswith(fence)):
+            fence = marker.group(1) if fence is None else None
+        elif fence is None and re.match(r" {0,3}#+\s", line):
+            if inside:
+                break
+            inside = bool(re.fullmatch(r"#+\s*Changed tests\s*", line.strip(), re.I))
+            continue
+        if inside:
+            section.append(line)
+    return "\n".join(section)
+
+
+def unexplained(listed: list[tuple[str, str]], body: str) -> list[tuple[str, str]]:
+    section = changed_tests_section(body)
+    return [
+        (path, name)
+        for path, name in listed
+        if not re.search(r"(?<![\w.])" + r"\s+".join(map(re.escape, name.split())) + r"(?![\w])", section)
+    ]
+
+
+def main(args: list[str]) -> int:
+    body_file = None
+    if args[:1] == ["--body"] and len(args) > 1:
+        body_file, args = args[1], args[2:]
+    if len(args) != 2:
+        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+        return 2
+    try:
+        listed = changed_tests(*args)
+    except Unreadable as error:
+        print(f"changed-tests: can't read {error}", file=sys.stderr)
+        return 2
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.decode() if isinstance(error.stderr, bytes) else error.stderr
+        print(f"changed-tests: {' '.join(error.cmd)} failed: {detail.strip()}", file=sys.stderr)
+        return 2
+    for path, name in listed:
+        print(f"{path}: {name}")
+    if body_file is None:
+        return 0
+    with open(body_file, encoding="utf-8") as file:
+        missing = unexplained(listed, file.read())
+    if missing:
+        print(
+            "changed-tests: say under Changed tests in the PR description why each of these changed:",
+            file=sys.stderr,
+        )
+        for path, name in missing:
+            print(f"  {path}: {name}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

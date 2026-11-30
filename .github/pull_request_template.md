@@ -11,6 +11,12 @@
 <!-- Desktop app changes: which of Hyprland, GNOME and Windows was this used on,
 and how (a real session, CI only)? What stayed unverified? Write n/a otherwise. -->
 
+## Changed tests
+
+<!-- Each existing test this PR edits or deletes, by name, and why it changed.
+`.github/scripts/changed-tests origin/main HEAD` lists them; CI fails when one is not named.
+Write n/a when there are none. -->
+
 ## Verification
 
 <!-- Tests and manual checks run, with observed results.
