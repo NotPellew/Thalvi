@@ -625,8 +625,10 @@ impl Win32 for Real {
     }
 
     fn set_clipboard(&self, clips: &[Clip]) -> Result<u32, ClipboardRefusal> {
-        let _clipboard = Clipboard::open().ok_or(ClipboardRefusal::Busy)?;
+        let clipboard = Clipboard::open().ok_or(ClipboardRefusal::Busy)?;
         write(clips)?;
+        // Windows raises the sequence number again when the clipboard closes.
+        drop(clipboard);
         Ok(self.clipboard_sequence())
     }
 
