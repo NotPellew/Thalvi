@@ -19,6 +19,7 @@ use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{App, AppMatchLimit, Delivered, Host, HostError, PasteText, WebUrl, WindowApp};
+use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
@@ -45,6 +46,14 @@ impl Host for RecordingHost {
     }
     fn is_terminal(&self, _target: &String) -> bool {
         false
+    }
+    fn watch_field(&self, _target: &String) -> Result<Box<dyn FieldProbe>, FieldLimit> {
+        self.called("watch_field");
+        Err(FieldLimit::NoAccessibility)
+    }
+    fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
+        self.called(if on { "learn_fields:true" } else { "learn_fields:false" });
+        Ok(())
     }
     fn writing_target(&self, target: &String) -> Result<WindowApp, AppMatchLimit> {
         Ok(WindowApp::new(target.clone(), ""))
@@ -124,6 +133,9 @@ struct ReloadRunner {
     config: DesktopConfig,
     session: Option<ReloadSession>,
     paused: bool,
+    stopping: bool,
+    learning: Option<bool>,
+    learn_fields: RefCell<Vec<bool>>,
     key_state: watch::Receiver<KeyState>,
     refused: RefCell<Vec<(Refusal, u64)>>,
     entered: Option<oneshot::Sender<()>>,
@@ -132,6 +144,13 @@ struct ReloadRunner {
 }
 impl ReloadRunner {
     // INSERT_RELOAD_SOURCE
+
+    fn set_learning(&mut self, on: bool) {
+        if self.learning != Some(on) {
+            self.learning = Some(on);
+            self.learn_fields.borrow_mut().push(on);
+        }
+    }
 
     fn take_history(&self, _: &DesktopConfig) {}
     fn refuse_press(&self, refusal: Refusal, count: u64) {
@@ -166,6 +185,9 @@ async fn settings_apply_reports_presses_during_successful_and_failed_rebuilds() 
                     frames: Some(()),
                 }),
                 paused: false,
+                stopping: false,
+                learning: None,
+                learn_fields: RefCell::default(),
                 key_state: key,
                 refused: RefCell::default(),
                 entered: Some(entered),
@@ -311,7 +333,7 @@ async fn closing_capture_local(cancel: bool) {
             chat: None,
             hold,
             notice: Box::new(|_| {}),
-            extras: Vec::new(),
+            status: Box::new(|_| {}),
         },
         &config,
         Recorder::disabled(),
@@ -367,8 +389,11 @@ async fn closing_capture_local(cancel: bool) {
     let history = Arc::new(History::at(
         std::env::temp_dir().join(format!("formal-cancel-history-{cancel}.json")),
     ));
-    let drafts = Drafts::default();
+    let drafts = Arc::new(Drafts::default());
     let mut key = Presses::new(runner_key);
+    let learning = Arc::new(Learning::default());
+    let (watch_enabled, _) = watch::channel(false);
+    let mut watch_cancel = None;
     let finished = if let Some(outcome) = &outcome {
         Settling {
             delivery: &delivery,
@@ -376,6 +401,9 @@ async fn closing_capture_local(cancel: bool) {
             drafts: &drafts,
             config: &config,
             recorder: &recorder,
+            learning: &learning,
+            watch_enabled: &watch_enabled,
+            watch_cancel: &mut watch_cancel,
         }
         .settle(outcome, None, requests.ended, &bound, &mut key, |_, _| {})
         .await
@@ -441,6 +469,9 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
                 config: config.clone(),
                 session: None,
                 paused: false,
+                stopping: false,
+                learning: None,
+                learn_fields: RefCell::default(),
                 key_state: hold.clone(),
                 refused: RefCell::default(),
                 entered: None,
@@ -457,7 +488,7 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
                     chat: None,
                     hold,
                     notice: Box::new(|_| {}),
-                    extras: Vec::new(),
+                    status: Box::new(|_| {}),
                 },
                 &config,
                 Recorder::disabled(),
@@ -500,7 +531,7 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
             } else {
                 assert_eq!(
                     result.unwrap().unwrap(),
-                    thalvi_desktop::engine::WakeTrigger::Hold,
+                    thalvi_desktop::engine::WakeTrigger::Key,
                     "HANDOFF_PRESS_SILENTLY_DROPPED"
                 );
                 assert!(engine.take_ignored().is_empty());
