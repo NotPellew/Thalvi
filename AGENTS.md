@@ -122,6 +122,9 @@ other job of its workflow and fails when one failed, so a new job goes in its
 workflow's `-ok` `needs`, never in the ruleset;
 `.github/scripts/required-checks.test.py` fails when one is missing.
 
+The `desktop-windows` gate's tests use the real clipboard of the session they run in, and put
+back what it held; they need a desktop session, which `windows-2025-vs2026` runners have.
+
 Two CI checks are not in the script:
 
 - Dependencies (`deny.toml`, cargo-deny 0.20.2): `cargo deny --workspace --locked

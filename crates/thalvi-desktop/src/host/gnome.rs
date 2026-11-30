@@ -9,8 +9,8 @@ use std::path::Path;
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, PasteText, WebUrl,
-    WindowApp,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, PasteText, Restored,
+    WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -140,6 +140,12 @@ impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
             return Ok(());
         }
         self.toolkit.set_clipboard(text)
+    }
+
+    fn restore_clipboard(&self) -> Result<Restored, HostError> {
+        Err(HostError::Unsupported(
+            "GNOME only copies, so no paste replaced the clipboard.".to_owned(),
+        ))
     }
 
     fn focus_app(&self, _app: &App) -> Result<Clipboard, HostError> {

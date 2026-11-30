@@ -82,6 +82,8 @@ pub enum Event {
     WordList,
     /// One local recognition: its engine, device, model latency and outcome.
     LocalStt,
+    /// A whole-clip recognizer call skipped or a result dropped, and the rule that did it. Never text.
+    RecognitionSkipped,
     ReadyCue,
     Cue,
     EndingState,
@@ -99,6 +101,10 @@ pub enum Event {
     ReleaseWait,
     /// One call to the desktop host; fields hold only the call's name.
     HostCall,
+    /// What a paste's clipboard restore did: `restored` with its formats and bytes, `newer` when
+    /// something was copied since, `kept` with why the old clipboard could not be copied, or
+    /// `nothing`; the duration is how long reading the old clipboard took.
+    ClipboardRestore,
     /// Microphone audio was lost: `xrun` for a discontinuity the system reported, `queue_full`
     /// when the engine stopped reading for ten seconds.
     AudioGap,
@@ -137,6 +143,7 @@ impl Event {
             Self::ChatLoad => "desktop_chat_load",
             Self::WordList => "desktop_word_list",
             Self::LocalStt => "desktop_local_stt",
+            Self::RecognitionSkipped => "desktop_recognition_skipped",
             Self::ReadyCue => "desktop_ready_cue",
             Self::Cue => "desktop_cue",
             Self::EndingState => "desktop_ending_state",
@@ -147,6 +154,7 @@ impl Event {
             Self::HoldEnd => "desktop_hold_end",
             Self::ReleaseWait => "desktop_release_wait",
             Self::HostCall => "desktop_host_call",
+            Self::ClipboardRestore => "desktop_clipboard_restore",
             Self::AudioGap => "desktop_audio_gap",
             Self::Update => "desktop_update",
             Self::OverlayShown => "desktop_overlay_shown",
@@ -845,6 +853,7 @@ mod tests {
             (Event::HoldStart, "desktop_hold_start"),
             (Event::HoldEnd, "desktop_hold_end"),
             (Event::HostCall, "desktop_host_call"),
+            (Event::ClipboardRestore, "desktop_clipboard_restore"),
             (Event::Update, "desktop_update"),
             (Event::OverlayShown, "desktop_overlay_shown"),
         ] {

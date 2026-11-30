@@ -13,7 +13,7 @@ use xkbcommon::xkb::{self, Keycode, Keysym};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
     App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
-    PasteText, Shortcut, WebUrl, WindowApp,
+    PasteText, Restored, Shortcut, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -475,6 +475,12 @@ impl<R: CommandRunner> Host for Hyprland<R> {
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
         wl_copy(&self.run, text)
+    }
+
+    fn restore_clipboard(&self) -> Result<Restored, HostError> {
+        Err(HostError::Unsupported(
+            "Hyprland keeps the dictation on the clipboard after a paste.".to_owned(),
+        ))
     }
 
     fn focus_app(&self, app: &App) -> Result<Window, HostError> {

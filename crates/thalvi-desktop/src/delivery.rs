@@ -1,17 +1,18 @@
 //! Carries an accepted capture to the desktop: pastes it into the window bound at wake, runs the task, or keeps the text on the clipboard.
 
 use std::fmt::Display;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
+use tokio::task::JoinHandle;
 
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
 use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, Host, HostError, PasteText, WindowApp};
+use crate::host::{Delivered, Host, HostError, PasteText, Restored, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
-use crate::metrics::{Event, Recorder};
+use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
@@ -105,9 +106,14 @@ impl Finished {
     }
 }
 
+/// How long after the last key of a paste the clipboard gets back what it held.
+const RESTORE_AFTER: Duration = Duration::from_millis(500);
+
 /// Delivers accepted captures through one desktop host.
 pub struct Delivery<H> {
     host: Arc<H>,
+    /// The clipboard restore waiting on the last paste that reached a window.
+    restore: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl<H> Delivery<H>
@@ -118,12 +124,27 @@ where
     pub fn new(host: H) -> Self {
         Self {
             host: Arc::new(host),
+            restore: Mutex::new(None),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn host(&self) -> &H {
         &self.host
+    }
+
+    /// Waits for the clipboard restore of the last paste; `false` when none was waiting.
+    #[cfg(test)]
+    pub(crate) async fn restored(&self) -> bool {
+        let restore = self
+            .restore
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match restore {
+            Some(restore) => restore.await.is_ok(),
+            None => false,
+        }
     }
 
     /// Whether the desktop can only put dictation on the clipboard, never paste it.
@@ -149,9 +170,10 @@ where
     /// Acts on how a capture ended and says what came of it; `None` when the user cancelled and
     /// there is nothing to report.
     ///
-    /// The host leaves pasted text on the clipboard, so it can be pasted elsewhere if the window
-    /// was the wrong one. Text that cannot be delivered is put on the clipboard, and the notice
-    /// says whether anything may have been pasted.
+    /// A paste that reached the window gives the clipboard back what it held 500 ms after its
+    /// last key, unless something newer was copied; a later paste moves that to after its own.
+    /// Text that cannot be delivered is put on the clipboard and stays there, and the notice says
+    /// whether anything may have been pasted.
     pub async fn finish(
         &self,
         outcome: &CaptureOutcome,
@@ -234,6 +256,9 @@ where
         };
         match result {
             Ok(delivered) => {
+                if delivered.in_window() {
+                    self.restore_later(recorder.metrics());
+                }
                 if let Delivered::CopiedFromShell(check) | Delivered::InWindowAfterShell(check) =
                     &delivered
                 {
@@ -272,6 +297,31 @@ where
                 maybe_partial: matches!(error, HostError::MaybePartial(_)),
                 ..self.keep(recorder, text, &error).await
             },
+        }
+    }
+
+    /// Asks the host to put the clipboard back [`RESTORE_AFTER`] from now, instead of after an
+    /// earlier paste.
+    fn restore_later(&self, metrics: Metrics) {
+        let host = Arc::clone(&self.host);
+        let due = tokio::time::Instant::now() + RESTORE_AFTER;
+        let restore = tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            match call_host(host, &metrics, "restore_clipboard", H::restore_clipboard).await {
+                Ok(restored) => record_restore(&metrics, restored),
+                Err(HostError::Unsupported(_)) => {}
+                Err(error) => {
+                    tracing::warn!("The clipboard was not put back after a paste: {error}");
+                }
+            }
+        });
+        let earlier = self
+            .restore
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(restore);
+        if let Some(earlier) = earlier {
+            earlier.abort();
         }
     }
 
@@ -357,29 +407,57 @@ where
         name: &'static str,
         call: impl FnOnce(&H) -> Result<T, HostError> + Send + 'static,
     ) -> Result<T, HostError> {
-        let host = Arc::clone(&self.host);
-        let started = Instant::now();
-        let result = tokio::task::spawn_blocking(move || call(&host))
-            .await
-            .unwrap_or_else(|_| {
-                Err(HostError::MaybePartial(
-                    "The desktop action stopped unexpectedly. Check the target before retrying."
-                        .to_owned(),
-                ))
-            });
-        recorder.metric(
-            Event::HostCall,
-            match &result {
-                Ok(_) => "ok",
-                Err(HostError::Unsupported(_)) => "unsupported",
-                Err(HostError::NothingTyped(_)) => "nothing_typed",
-                Err(HostError::MaybePartial(_)) => "maybe_partial",
-            },
-            Some(started.elapsed()),
-            json!({"call": name}),
-        );
-        result
+        call_host(Arc::clone(&self.host), &recorder.metrics(), name, call).await
     }
+}
+
+/// Runs `call` on the host off the async threads and records its name, outcome and latency.
+async fn call_host<H: Host + 'static, T: Send + 'static>(
+    host: Arc<H>,
+    metrics: &Metrics,
+    name: &'static str,
+    call: impl FnOnce(&H) -> Result<T, HostError> + Send + 'static,
+) -> Result<T, HostError> {
+    let started = Instant::now();
+    let result = tokio::task::spawn_blocking(move || call(&host))
+        .await
+        .unwrap_or_else(|_| {
+            Err(HostError::MaybePartial(
+                "The desktop action stopped unexpectedly. Check the target before retrying."
+                    .to_owned(),
+            ))
+        });
+    metrics.metric(
+        Event::HostCall,
+        match &result {
+            Ok(_) => "ok",
+            Err(HostError::Unsupported(_)) => "unsupported",
+            Err(HostError::NothingTyped(_)) => "nothing_typed",
+            Err(HostError::MaybePartial(_)) => "maybe_partial",
+        },
+        Some(started.elapsed()),
+        json!({"call": name}),
+    );
+    result
+}
+
+/// Records what a clipboard restore did, as counts and the snapshot's latency, never contents.
+fn record_restore(metrics: &Metrics, restored: Restored) {
+    let (outcome, snapshot, fields) = match restored {
+        Restored::Back {
+            formats,
+            bytes,
+            snapshot,
+        } => (
+            "restored",
+            Some(snapshot),
+            json!({"formats": formats, "bytes": bytes}),
+        ),
+        Restored::Newer => ("newer", None, json!({})),
+        Restored::Kept { why, snapshot } => ("kept", Some(snapshot), json!({"why": why})),
+        Restored::Nothing => ("nothing", None, json!({})),
+    };
+    metrics.metric(Event::ClipboardRestore, outcome, snapshot, fields);
 }
 
 #[cfg(test)]
@@ -953,6 +1031,92 @@ mod tests {
         assert_eq!(
             notice.as_deref(),
             Some("Nope. Clipboard recovery failed: No clipboard. Your text follows:\nkeep me")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_paste_that_reached_the_window_restores_the_clipboard_once_after_the_last() {
+        let failed = CaptureOutcome::Failed {
+            error: CaptureError::NotReady {
+                waited: Duration::from_secs(8),
+                speech: SpeechSource::direct("Office", "ws://127.0.0.1:8080".to_owned()),
+            },
+            recoverable_text: Some("so far".to_owned()),
+        };
+        let refused = HostError::NothingTyped("The window changed.".to_owned());
+        for (case, host, outcome, restores) in [
+            (
+                "paste",
+                FakeHost::default(),
+                accepted(CaptureRoute::Paste, "hi"),
+                true,
+            ),
+            (
+                "enter only",
+                FakeHost::default(),
+                accepted(CaptureRoute::Submit, ""),
+                true,
+            ),
+            (
+                "terminal hold-back",
+                FakeHost::default().terminal(),
+                accepted(CaptureRoute::Paste, "a\nb"),
+                false,
+            ),
+            (
+                "copies only",
+                FakeHost::default().clipboard_only(),
+                accepted(CaptureRoute::Paste, "hi"),
+                false,
+            ),
+            (
+                "refused paste",
+                FakeHost::default().failing("deliver", refused),
+                accepted(CaptureRoute::Paste, "hi"),
+                false,
+            ),
+            ("failed capture", FakeHost::default(), failed.clone(), false),
+        ] {
+            let delivery = Delivery::new(host);
+            let recorder = Recorder::disabled();
+            let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+            let bound = delivery.bind(&recorder).await;
+            delivery.finish(&outcome, &bound, &config, &recorder).await;
+            delivery.copy_text(&recorder, "draft").await.unwrap();
+            let pasted = tokio::time::Instant::now();
+            assert_eq!(delivery.restored().await, restores, "{case}");
+            let restore_calls = delivery
+                .host()
+                .calls()
+                .iter()
+                .filter(|call| *call == "restore_clipboard")
+                .count();
+            assert_eq!(restore_calls, usize::from(restores), "{case}");
+            if restores {
+                assert_eq!(pasted.elapsed(), RESTORE_AFTER, "{case}");
+            }
+        }
+
+        let delivery = Delivery::new(FakeHost::default());
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+        let bound = delivery.bind(&recorder).await;
+        let paste = accepted(CaptureRoute::Paste, "hi");
+        delivery.finish(&paste, &bound, &config, &recorder).await;
+        tokio::time::advance(Duration::from_millis(300)).await;
+        delivery.finish(&paste, &bound, &config, &recorder).await;
+        let second = tokio::time::Instant::now();
+        assert!(delivery.restored().await);
+        assert_eq!(second.elapsed(), RESTORE_AFTER);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let calls = delivery.host().calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| *call == "restore_clipboard")
+                .count(),
+            1,
+            "the first paste's restore gave way to the second's: {calls:?}"
         );
     }
 
