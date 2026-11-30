@@ -119,7 +119,8 @@ impl Store {
     }
 
     /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
-    /// `wake.conversation`, Discord commands and `themes`. Anything else stays for
+    /// `wake.conversation`, Discord commands, `themes`, and the older `stt` fields 0.1.3 read and
+    /// ignored without writing the file again. Anything else stays for
     /// [`Store::load`] to name, as does a file that cannot be read or parsed. Before it removes
     /// anything it keeps the file unchanged beside it as `desktop.json.0.1.3`, or, when an earlier
     /// copy exists, under a name taken from its contents, so no other file's copy is overwritten.
@@ -152,7 +153,11 @@ impl Store {
             });
         }
         let themes = top.remove("themes").is_some();
-        if !(conversation || themes) && discord.is_empty() {
+        let stt = top
+            .get_mut("stt")
+            .and_then(Value::as_object_mut)
+            .is_some_and(clean_pre_0_1_3_stt);
+        if !(conversation || themes || stt) && discord.is_empty() {
             return Ok(None);
         }
         let saved = |path: &Path, error: std::io::Error| {
@@ -237,6 +242,26 @@ impl Store {
         let settings = serde_json::to_value(config).map_err(|error| error.to_string())?;
         self.save(settings, config).map(drop)
     }
+}
+
+/// Removes from `stt` what 0.1.3 read and ignored: `merge`, `secondary`, the `extra` and
+/// `final_pass` flags of entries, and entries of kind `extra` or `second_pass`. Whether any was there.
+fn clean_pre_0_1_3_stt(stt: &mut serde_json::Map<String, Value>) -> bool {
+    let mut removed = stt.remove("merge").is_some() | stt.remove("secondary").is_some();
+    if let Some(entries) = stt.get_mut("entries").and_then(Value::as_array_mut) {
+        let before = entries.len();
+        entries.retain(|entry| {
+            !matches!(
+                entry.get("kind").and_then(Value::as_str),
+                Some("extra" | "second_pass")
+            )
+        });
+        removed |= entries.len() != before;
+        for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+            removed |= entry.remove("extra").is_some() | entry.remove("final_pass").is_some();
+        }
+    }
+    removed
 }
 
 /// The name the file 0.1.3 wrote is kept under, beside the config, once a start cleans it.
@@ -981,6 +1006,8 @@ mod tests {
         all_cleaned.as_object_mut().unwrap().remove("themes");
         let scripts = all_cleaned["scripts"].as_array_mut().unwrap();
         scripts.retain(|script| script["action"] != "discord_message");
+        let device = json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
+        let server = json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
         for (case, original, cleaned, expected) in [
             (
                 "the conversation head",
@@ -1001,6 +1028,18 @@ mod tests {
                 removed(&[], true),
             ),
             (
+                "the merge switch before 0.1.3",
+                json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"], "merge": false}}).to_string(),
+                json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"]}}),
+                removed(&[], false),
+            ),
+            (
+                "the second pass before 0.1.3",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, {"kind": "extra", "id": "x", "name": "X", "active": true, "address": "http://127.0.0.1:9/v1", "model": "m", "api_key": "old-extra-key"}, {"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de", "final_pass": true, "extra": false}, {"kind": "second_pass", "id": "y", "name": "Why", "active": false, "address": "http://127.0.0.1:9/v1", "model": "m"}], "phrases": ["Thalvi", "Kubernetes"], "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}).to_string(),
+                json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"]}}),
+                removed(&[], false),
+            ),
+            (
                 "the file 0.1.3 writes with every option set",
                 written_by_0_1_3.to_owned(),
                 all_cleaned,
@@ -1009,10 +1048,10 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(&backup);
             std::fs::write(&path, &original).unwrap();
-            let (loaded, _, removed, _) = store.start().unwrap();
+            let (loaded, _, removed, ignored) = store.start().unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cleaned, "{case}");
-            assert_eq!(removed, Some(expected), "{case}");
+            assert_eq!((removed, ignored), (Some(expected), None), "{case}");
             assert_eq!(std::fs::read_to_string(&backup).unwrap(), original, "{case}");
             assert_eq!(loaded, store.load().unwrap(), "{case}");
         }

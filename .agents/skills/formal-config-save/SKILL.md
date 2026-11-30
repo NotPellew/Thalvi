@@ -128,6 +128,10 @@ them through `write_atomically`. Both writes run in `AppState::start` before `se
 requests or opens Settings, so no other writer exists yet. `setup` then shows a message box that
 writes nothing. The model and its three invariants are unchanged.
 
+Cleaning also takes the older `stt` fields 0.1.3 ignored (`merge`, `secondary`, entry `extra` and
+`final_pass` flags, `extra` and `second_pass` entries) out of that same rewrite (#869). It adds no
+write, copy or writer, so the model and its three invariants are unchanged.
+
 Dropping the old config formats (#804) leaves `Store::start` writing only on a first start: the
 rewrites of a file with old keys or a removed speech entry are gone. That write still happens in
 `AppState::start` before `setup` registers the state, serves requests or opens Settings, so no
