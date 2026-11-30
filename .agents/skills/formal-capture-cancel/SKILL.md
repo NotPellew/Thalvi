@@ -17,6 +17,11 @@ after the user cancels or pauses.
 
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
+Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError::TimedOut` and maps
+`thalvi_asr::Error::Timeout` to it in `realtime.rs`'s failure classifier. That changes only the words
+and headline of a connection that failed before a session existed; no await, queue step, cancellation
+write or delivery path changed, so the model actions and bounds are unchanged.
+
 Dropping the conversation wake head (#804) changes only `runner.rs` tests: two wake configs lose
 their `conversation` key and one case its name. No production code in the covered files changed.
 

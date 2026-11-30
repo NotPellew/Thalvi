@@ -45,6 +45,8 @@ pub enum Error {
     Retryable(String),
     /// The recognizer answered the handshake with an error of its own, in its words.
     Refused(String),
+    /// The recognizer did not answer the handshake before the deadline.
+    Timeout,
     /// The recognizer sent something that is not the protocol.
     Protocol(String),
 }
@@ -57,6 +59,7 @@ impl std::fmt::Display for Error {
             | Self::Retryable(message)
             | Self::Refused(message)
             | Self::Protocol(message) => f.write_str(message),
+            Self::Timeout => f.write_str("recognizer handshake timed out"),
         }
     }
 }
@@ -110,7 +113,7 @@ impl Connection {
             .map_err(|error| Error::retryable(format!("recognizer handshake failed: {error}")))?;
         let ack = tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.next())
             .await
-            .map_err(|_| Error::retryable("recognizer handshake timed out"))?;
+            .map_err(|_| Error::Timeout)?;
         match ack {
             Some(Ok(Message::Text(text))) => {
                 let value: Value = serde_json::from_str(&text).map_err(|error| {

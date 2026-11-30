@@ -57,6 +57,7 @@ fn failure(speech: &SpeechSource, error: Error) -> RecognizerError {
         Error::Fatal(message) | Error::Refused(message) => {
             RecognizerError::Reported { speech, message }
         }
+        Error::Timeout => RecognizerError::TimedOut { speech },
         Error::Protocol(_) => RecognizerError::NotUnderstood { speech },
         Error::Retryable(_) => RecognizerError::Dropped { speech },
     }

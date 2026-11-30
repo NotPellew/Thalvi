@@ -1,5 +1,5 @@
 {
-  "sync_commit": "30bdb22ec9da60f858e81e07a671c97573718d8d",
+  "sync_commit": "16bd604301e8634d1fc2d07c8b729c2630c5bd1f",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
       "sha256": "b4f014dcb69a38ddfaedc3770ff8e6280db58cb41a3e90ad80a7ed1f79bd7fcb",
@@ -33,7 +33,7 @@
       ]
     },
     "crates/thalvi-desktop/src/recognizer.rs": {
-      "sha256": "9faa7f1c7511576bd395154310f2672e4cc4017dc8b66b84c39d892e61fefd8d",
+      "sha256": "3dde1ed97059e13f12a09b48a7c4f1c46ab3df60a5f2e43ac48e1c297294661b",
       "functions": [
         "RecognizerSession"
       ]
@@ -47,7 +47,7 @@
       ]
     },
     "crates/thalvi-desktop/src/realtime.rs": {
-      "sha256": "9cfcc6ace5154f4f3f7719feaf96948666d7b79a52cc17377cdccc48faf9c86c",
+      "sha256": "c5e4c97b6ed950156f05e2cf31034014d9ae163cb54175fd591513dc74f7d04d",
       "functions": [
         "RealtimeSession::close"
       ]

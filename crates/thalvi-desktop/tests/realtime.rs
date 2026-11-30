@@ -56,6 +56,18 @@ where
     address
 }
 
+/// Serves one connection that reads the request, sends `frames`, then holds the socket open.
+async fn answers(frames: Vec<Message>) -> String {
+    serve(move |mut socket| async move {
+        socket.next().await.unwrap().unwrap();
+        for frame in frames {
+            socket.send(frame).await.unwrap();
+        }
+        while socket.next().await.is_some() {}
+    })
+    .await
+}
+
 /// An address that refuses connections while the socket lives: bound but not listening, so no
 /// other listener can take its port.
 fn refusing() -> (tokio::net::TcpSocket, String) {
@@ -165,44 +177,17 @@ async fn a_recognizer_that_does_not_announce_boosting_never_sees_the_word_list()
 
 #[tokio::test]
 async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
-    let hangs_up = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket.send(Message::Close(None)).await.unwrap();
-    })
+    let hangs_up = answers(vec![Message::Close(None)]).await;
+    let forbids = answers(vec![Message::Close(Some(CloseFrame {
+        code: CloseCode::Policy,
+        reason: "Not allowed.".into(),
+    }))])
     .await;
-    let forbids = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        let frame = CloseFrame {
-            code: CloseCode::Policy,
-            reason: "Not allowed.".into(),
-        };
-        socket.send(Message::Close(Some(frame))).await.unwrap();
-    })
-    .await;
-    let rejects = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(text(&json!({"type": "error", "message": "Bad key."})))
-            .await
-            .unwrap();
-    })
-    .await;
-    let babbles = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket.send(text(&json!({"hello": true}))).await.unwrap();
-    })
-    .await;
-
-    let not_json = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket.send(Message::text("welcome")).await.unwrap();
-    })
-    .await;
-    let binary = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket.send(Message::binary(vec![1, 2])).await.unwrap();
-    })
-    .await;
+    let rejects = answers(vec![text(&json!({"type": "error", "message": "Bad key."}))]).await;
+    let babbles = answers(vec![text(&json!({"hello": true}))]).await;
+    let not_json = answers(vec![Message::text("welcome")]).await;
+    let binary = answers(vec![Message::binary(vec![1, 2])]).await;
+    let silent = answers(vec![]).await;
     let vanishes = serve(|mut socket| async move {
         socket.next().await.unwrap().unwrap();
     })
@@ -219,12 +204,23 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
         &not_json,
         &binary,
         &vanishes,
+        &silent,
     ] {
-        let error = tokio::time::timeout(WAIT, recognizer(address, &[]).connect())
-            .await
-            .expect("finishes")
-            .err()
-            .expect("connect fails");
+        let direct = recognizer(address, &[]);
+        let connecting = direct.connect();
+        let error = if address == &silent {
+            // Paused only here: Windows refuses a closed port after about two seconds of real time.
+            tokio::time::pause();
+            let (error, ()) =
+                tokio::join!(connecting, tokio::time::advance(Duration::from_secs(11)));
+            error.err().expect("connect fails")
+        } else {
+            tokio::time::timeout(WAIT, connecting)
+                .await
+                .expect("finishes")
+                .err()
+                .expect("connect fails")
+        };
         errors.push((address.clone(), error));
     }
     assert!(matches!(
@@ -257,6 +253,11 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
         matches!(&errors[7].1, RecognizerError::Dropped { .. }),
         "a connection cut without a close frame is a drop: {:?}",
         errors[7].1
+    );
+    let silent_words = errors[8].1.to_string();
+    assert!(
+        silent_words.contains("did not answer in time"),
+        "a server that stays silent is a timeout: {silent_words}"
     );
     for (address, error) in &errors {
         let words = error.to_string();
@@ -341,36 +342,16 @@ async fn a_session_that_breaks_mid_stream_says_why_and_never_hangs() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_the_check() {
-    let announces = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(text(&json!({"sessionId": "s", "phraseBoosting": true})))
-            .await
-            .unwrap();
-        while socket.next().await.is_some() {}
-    })
+    let announces = answers(vec![text(
+        &json!({"sessionId": "s", "phraseBoosting": true}),
+    )])
     .await;
-    let plain = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket.send(text(&json!({"sessionId": "s"}))).await.unwrap();
-        while socket.next().await.is_some() {}
-    })
-    .await;
-    let refuses = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(text(&json!({"type": "error", "message": "Bad key."})))
-            .await
-            .unwrap();
-    })
-    .await;
-    let babbles = serve(|mut socket| async move {
-        socket.next().await.unwrap().unwrap();
-        socket.send(text(&json!({"hello": true}))).await.unwrap();
-    })
-    .await;
+    let plain = answers(vec![text(&json!({"sessionId": "s"}))]).await;
+    let refuses = answers(vec![text(&json!({"type": "error", "message": "Bad key."}))]).await;
+    let babbles = answers(vec![text(&json!({"hello": true}))]).await;
+    let silent = answers(vec![]).await;
     let (_unused, closed_port) = refusing();
 
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("realtime-word-list");
@@ -385,34 +366,51 @@ async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_
     )
     .expect("recorder");
     let rows = [
-        (&announces, Ok(true)),
-        (&plain, Ok(false)),
+        (&announces, Ok(true), None),
+        (&plain, Ok(false), None),
         (
             &refuses,
             Err(format!(
                 "The recognizer at {refuses} refused the session when Thalvi asked about a word list: Bad key."
             )),
+            None,
         ),
         (
             &babbles,
             Err(format!(
                 "The recognizer at {babbles} answered something Thalvi did not understand when asked about a word list."
             )),
+            None,
+        ),
+        (
+            &silent,
+            Err(format!(
+                "The recognizer at {silent} did not answer in time when Thalvi asked about a word list."
+            )),
+            Some(Duration::from_secs(11)),
         ),
         (
             &closed_port,
             Err(format!(
                 "Thalvi could not reach the recognizer at {closed_port} to ask about a word list."
             )),
+            None,
         ),
     ];
-    for (address, expected) in rows {
+    for (address, expected, advance) in rows {
         let realtime = Realtime::new(address, "nemotron", KEY.to_owned()).expect("entry");
-        assert_eq!(
-            realtime_boosts(&realtime, &recorder.metrics()).await,
-            expected,
-            "{address}"
-        );
+        let metrics = recorder.metrics();
+        let got = match advance {
+            Some(time) => {
+                let (got, ()) = tokio::join!(
+                    realtime_boosts(&realtime, &metrics),
+                    tokio::time::advance(time)
+                );
+                got
+            }
+            None => realtime_boosts(&realtime, &metrics).await,
+        };
+        assert_eq!(got, expected, "{address}");
     }
     recorder.finish().await;
     let written = std::fs::read_to_string(dir.join("metrics.jsonl")).expect("metrics");
@@ -434,6 +432,7 @@ async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_
             ("desktop_word_list", "ok", "check"),
             ("desktop_word_list", "error", "check"),
             ("desktop_word_list", "error", "check"),
+            ("desktop_word_list", "timeout", "check"),
             ("desktop_word_list", "error", "check"),
         ]
     );
