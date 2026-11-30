@@ -1839,6 +1839,24 @@ mod tests {
                 &["colour: Thalvi has no such setting."][..],
             ),
             (
+                "a duplicated key in a setting",
+                r#""ending_pause": {"paste": 9, "paste": 2}"#,
+                "ending_pause",
+                &["ending_pause: duplicate field"][..],
+            ),
+            (
+                "a duplicated key deeper in a setting",
+                r#""apps": {"editor": {"classes": ["Code"], "classes": ["Other"]}}"#,
+                "apps",
+                &["apps: duplicate field"][..],
+            ),
+            (
+                "a duplicated top-level key",
+                r#""ending_pause": {"paste": 9}, "ending_pause": {"paste": 2}"#,
+                "ending_pause",
+                &["ending_pause: duplicate field"][..],
+            ),
+            (
                 "a script naming a defaulted app",
                 r#""apps": {"t3": {}}, "scripts": [{"phrase": "open docs", "action": "focus_app", "destination": "t3"}]"#,
                 "apps",
