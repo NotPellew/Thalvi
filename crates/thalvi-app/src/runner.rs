@@ -5212,20 +5212,17 @@ mod tests {
             let mut frame = [0_i16; FRAME_SAMPLES];
             if n < 8 {
                 for (i, sample) in frame.iter_mut().enumerate() {
-                    let t = f64::from(u32::try_from(n * FRAME_SAMPLES + i).unwrap()) / 16_000.0;
-                    let swell = 0.6 + 0.4 * (2.0 * std::f64::consts::PI * 4.0 * t).sin();
-                    let buzz: f64 = (1..=12)
-                        .map(|h| {
-                            (2.0 * std::f64::consts::PI * 140.0 * f64::from(h) * t).sin()
-                                / f64::from(h)
-                        })
-                        .sum();
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "amplitude stays below 16 bits"
-                    )]
-                    let value = (buzz * 4000.0 * swell) as i16;
-                    *sample = value;
+                    let phase = (n * FRAME_SAMPLES + i) % 114;
+                    let slope = if phase < 28 {
+                        i32::try_from(phase).unwrap() * 80
+                    } else if phase < 57 {
+                        i32::try_from(57 - phase).unwrap() * 80
+                    } else if phase < 85 {
+                        -i32::try_from(phase - 57).unwrap() * 80
+                    } else {
+                        -i32::try_from(114 - phase).unwrap() * 80
+                    };
+                    *sample = i16::try_from(slope).unwrap();
                 }
             }
             frames.push(frame);
