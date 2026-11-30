@@ -75,38 +75,41 @@ fn reads(shared: &Arc<Mutex<Shared>>) -> usize {
         .taken
 }
 
-#[test]
-fn the_span_keeps_only_the_users_edit_between_the_anchors() {
-    // (case, first read, later reads, expected cleaned text)
-    // Distinct three-byte characters, so 200 bytes before and after the paste cut one in two.
-    let han = |from: u32| {
-        ('\u{4e00}'..)
-            .skip(from as usize)
-            .take(100)
-            .collect::<String>()
-    };
-    let wide = |text: &str| format!("{}{text}{}", han(0), han(100));
-    let (wide_first, wide_edited) = (wide("cyber x2"), wide("Cybrex2"));
-    let cases: [(&str, &str, &[&str], Option<&str>); 15] = [
-        (
+struct SpanCase {
+    label: &'static str,
+    first: String,
+    later: Vec<String>,
+    expected: Option<String>,
+}
+
+fn span_cases() -> Vec<SpanCase> {
+    let case =
+        |label: &'static str, first: &str, later: &[&str], expected: Option<&str>| SpanCase {
+            label,
+            first: first.to_owned(),
+            later: later.iter().map(|text| (*text).to_owned()).collect(),
+            expected: expected.map(str::to_owned),
+        };
+    vec![
+        case(
             "an edit inside the paste",
             "before cyber x2 after",
             &["before Cybrex2 after"],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "text typed outside the paste is excluded",
             "before cyber x2 after",
             &["typed before Cybrex2 after typed later"],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "a missing anchor keeps the last good version",
             "before cyber x2 after",
             &["before Cybrex2 after", "everything changed"],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "a twice-found anchor keeps the last good version",
             "before cyber x2 after",
             &[
@@ -115,80 +118,95 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
             ],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "an unchanged paste keeps nothing",
             "before cyber x2 after",
             &["before cyber x2 after"],
             None,
         ),
-        (
+        case(
             "a field emptied after edits keeps the version before it emptied",
             "before cyber x2 after",
             &["before Cybrex2 after", ""],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "empty anchors at the field's start and end",
             "cyber x2",
             &["Cybrex2"],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "a whole-field paste edited then sent keeps the edit",
             "cyber x2",
             &["Cybrex2", ""],
             Some("Cybrex2"),
         ),
-        (
+        case(
             "a whole-field paste emptied without edits keeps nothing",
             "cyber x2",
             &[""],
             None,
         ),
-        (
-            "anchors that cut a multibyte character in two still find the edit",
-            &wide_first,
-            &[&wide_edited],
-            Some("Cybrex2"),
-        ),
-        (
+        case(
             "an edit after the words before it were deleted keeps nothing",
             "before cyber x2 after",
             &["Cybrex2 after"],
             None,
         ),
-        (
+        case(
             "text appended after a paste at the field's end keeps nothing",
             "before cyber x2",
             &["before cyber x2 Some other text."],
             None,
         ),
-        (
+        case(
             "text added before a paste at the field's start keeps nothing",
             "cyber x2 after",
             &["Some other text. cyber x2 after"],
             None,
         ),
-        (
+        case(
             "a whole-field paste followed by appended text keeps nothing",
             "cyber x2",
             &["cyber x2 Some other text."],
             None,
         ),
-        (
+        case(
             "an edit inside a paste at the field's end keeps the edit",
             "before cyber x2",
             &["before Cybrex2 Some other text."],
             Some("Cybrex2 Some other text."),
         ),
-    ];
-    for (label, first, later, expected) in cases {
+    ]
+}
+
+fn wide_span_case() -> SpanCase {
+    // Distinct three-byte characters, so 200 bytes before and after the paste cut one in two.
+    let han = |from: u32| {
+        ('\u{4e00}'..)
+            .skip(from as usize)
+            .take(100)
+            .collect::<String>()
+    };
+    let wide = |text: &str| format!("{}{text}{}", han(0), han(100));
+    SpanCase {
+        label: "anchors that cut a multibyte character in two still find the edit",
+        first: wide("cyber x2"),
+        later: vec![wide("Cybrex2")],
+        expected: Some("Cybrex2".to_owned()),
+    }
+}
+
+#[test]
+fn the_span_keeps_only_the_users_edit_between_the_anchors() {
+    for case in span_cases().into_iter().chain([wide_span_case()]) {
         let mut spans = Spans::new("cyber x2");
-        spans.observe(first);
-        for text in later {
-            spans.observe(text);
+        spans.observe(&case.first);
+        for text in case.later {
+            spans.observe(&text);
         }
-        assert_eq!(spans.kept(), expected, "{label}");
+        assert_eq!(spans.kept(), case.expected.as_deref(), "{}", case.label);
     }
 }
 
