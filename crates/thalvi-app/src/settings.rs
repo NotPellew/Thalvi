@@ -44,6 +44,24 @@ impl Store {
         self.path.with_file_name(name)
     }
 
+    /// Keeps `original` under `name` beside the config, or under a name derived from its contents
+    /// when that name is taken by another copy.
+    fn backup(&self, name: &str, original: &str) -> Result<PathBuf, String> {
+        let mut backup = self.sibling(name);
+        if backup.exists() {
+            let mut contents = DefaultHasher::new();
+            original.hash(&mut contents);
+            backup = self.sibling(&format!("{name}-{:016x}", contents.finish()));
+        }
+        write_atomically(&backup, original).map_err(|error| {
+            format!(
+                "The settings could not be saved to {}: {error}",
+                backup.display()
+            )
+        })?;
+        Ok(backup)
+    }
+
     /// The config to start with, whether this is the first start, what was taken out of a file
     /// 0.1.3 wrote, and what the file could not use. A first start writes the defaults as a save
     /// with nothing changed would. A path given on the command line must exist, so a missing one is
@@ -54,16 +72,32 @@ impl Store {
     /// backup cannot be written.
     pub fn start(&self) -> Result<(DesktopConfig, bool, Option<Cleaned>, Option<Ignored>), String> {
         let first_start = !self.path.exists();
+        let original = if first_start {
+            None
+        } else {
+            std::fs::read_to_string(&self.path).ok()
+        };
         let cleaned = if first_start {
             None
         } else {
             self.clean_0_1_3()?
         };
-        let config = self.load()?;
+        let (config, reasons) = self.load_lenient()?;
+        let ignored = if reasons.is_empty() {
+            None
+        } else {
+            let original = original.ok_or_else(|| {
+                format!("The settings at {} could not be read.", self.path.display())
+            })?;
+            Some(Ignored {
+                backup: self.backup(BACKUP_IGNORED, &original)?,
+                reasons,
+            })
+        };
         if first_start {
             self.write(&config)?;
         }
-        Ok((config, first_start, cleaned, None))
+        Ok((config, first_start, cleaned, ignored))
     }
 
     /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
@@ -109,13 +143,7 @@ impl Store {
                 path.display()
             )
         };
-        let mut backup = self.sibling(BACKUP_0_1_3);
-        if backup.exists() {
-            let mut contents = DefaultHasher::new();
-            original.hash(&mut contents);
-            backup = self.sibling(&format!("{BACKUP_0_1_3}-{:016x}", contents.finish()));
-        }
-        write_atomically(&backup, &original).map_err(|error| saved(&backup, error))?;
+        let backup = self.backup(BACKUP_0_1_3, &original)?;
         let json = serde_json::to_string_pretty(&file)
             .map_err(|error| format!("The settings could not be written: {error}"))?;
         write_atomically(&self.path, &json).map_err(|error| saved(&self.path, error))?;
@@ -131,10 +159,15 @@ impl Store {
     /// # Errors
     /// Fails when the file cannot be read or is not valid.
     pub fn load(&self) -> Result<DesktopConfig, String> {
+        self.load_lenient().map(|(config, _)| config)
+    }
+
+    /// The config in effect and the top-level settings the file could not use.
+    fn load_lenient(&self) -> Result<(DesktopConfig, Vec<IgnoredSetting>), String> {
         if self.required || self.path.exists() {
-            DesktopConfig::load(&self.path).map(|(config, _)| config)
+            DesktopConfig::load(&self.path)
         } else {
-            DesktopConfig::from_json_str("{}")
+            DesktopConfig::from_json_str("{}").map(|config| (config, Vec::new()))
         }
         .map_err(|error| error.to_string())
     }
@@ -189,6 +222,9 @@ impl Store {
 
 /// The name the file 0.1.3 wrote is kept under, beside the config, once a start cleans it.
 const BACKUP_0_1_3: &str = "desktop.json.0.1.3";
+
+/// The name the original file is kept under when a start ignores one of its settings.
+const BACKUP_IGNORED: &str = "desktop.json.ignored";
 
 /// What a start ignored in the file, and where the original is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1028,10 +1064,7 @@ mod tests {
         let ignored = ignored.expect("the bad key is still there");
         let mut contents = DefaultHasher::new();
         original.hash(&mut contents);
-        let named = store.sibling(&format!(
-            "desktop.json.ignored-{:016x}",
-            contents.finish()
-        ));
+        let named = store.sibling(&format!("desktop.json.ignored-{:016x}", contents.finish()));
         assert_eq!(ignored.backup, named);
         assert_eq!(std::fs::read_to_string(&named).unwrap(), original);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), someone_elses);
@@ -1042,6 +1075,13 @@ mod tests {
         std::fs::create_dir_all(refusing.path.parent().unwrap()).unwrap();
         std::fs::write(&refusing.path, original).unwrap();
         std::fs::create_dir_all(refusing.sibling("desktop.json.ignored")).unwrap();
+        let mut refused_contents = DefaultHasher::new();
+        original.hash(&mut refused_contents);
+        let derived = refusing.sibling(&format!(
+            "desktop.json.ignored-{:016x}",
+            refused_contents.finish()
+        ));
+        std::fs::create_dir_all(derived).unwrap();
         let refused = refusing.start().unwrap_err();
         assert!(
             refused.contains("desktop.json.ignored") && refused.contains("could not be saved"),
@@ -1071,8 +1111,9 @@ mod tests {
         store.save(settings, &config).unwrap();
 
         let saved = std::fs::read_to_string(&store.path).unwrap();
-        assert!(!saved.contains("ending_pause"), "{saved}");
-        assert!(saved.contains("Another Mic"), "{saved}");
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["ending_pause"]["paste"], json!(0.7), "{saved}");
+        assert_eq!(saved["microphone"], json!("Another Mic"), "{saved}");
         assert_eq!(
             std::fs::read_to_string(store.sibling("desktop.json.ignored")).unwrap(),
             original

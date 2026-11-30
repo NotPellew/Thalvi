@@ -320,11 +320,13 @@ pub struct AppState {
 }
 
 /// What starting the app made: the state, whether it is the first start, what the user is told
-/// was removed from their settings, and what the update driver and the metrics are to hear about.
+/// was removed or ignored in their settings, and what the update driver and the metrics are to
+/// hear about.
 struct Started {
     state: AppState,
     first_start: bool,
     cleaned: Option<String>,
+    ignored: Option<String>,
     inbox: Inbox,
     /// What the last update came to, and how long the restart took.
     arrival: Option<(Arrival, Duration)>,
@@ -339,7 +341,7 @@ impl AppState {
         whisper_helpers: std::path::PathBuf,
     ) -> Result<Started, String> {
         let store = Store::new(config)?;
-        let (config, first_start, cleaned, _ignored) = store.start()?;
+        let (config, first_start, cleaned, ignored) = store.start()?;
         let marker = Marker::take(&store.sibling(Marker::FILE));
         let arrival = marker.as_ref().map(|marker| marker.arrival(running));
         let (updates, inbox) = update::channel(Snapshot::start(
@@ -406,6 +408,7 @@ impl AppState {
             state,
             first_start,
             cleaned: cleaned.and_then(|cleaned| cleaned.notice()),
+            ignored: ignored.map(|ignored| ignored.notice()),
             inbox,
             arrival,
         })
@@ -831,6 +834,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
         state,
         first_start,
         cleaned,
+        ignored,
         inbox,
         arrival,
     } = AppState::start(config, &app.package_info().version, whisper_helpers)?;
@@ -840,6 +844,13 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     let learning = Arc::clone(&state.learning);
     let handle = app.clone();
     app.manage(state);
+    if let Some(notice) = ignored {
+        note_failure(
+            &app.state::<AppState>().last_error,
+            "⚠ Some settings were ignored",
+            notice,
+        );
+    }
     tauri::async_runtime::spawn(async move {
         let mut changed = learning.changed();
         while changed.changed().await.is_ok() {
