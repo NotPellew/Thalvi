@@ -442,7 +442,10 @@ async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
                     rig.feed_until(1_600, Kind::Quiet).await;
                 } else {
                     rig.feed_until(1_600, kind).await;
-                    assert!(rig.sent().is_empty(), "{case}: no frames reach the recognizer");
+                    assert!(
+                        rig.sent().is_empty(),
+                        "{case}: no frames reach the recognizer"
+                    );
                     assert!(
                         !rig.server.calls().contains(&FakeCall::FinishAudio),
                         "{case}: no upload"
@@ -479,7 +482,10 @@ async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
                     },
                     "{case}: a buffered upload does not use the microphone watchdog"
                 );
-                assert!(!task.is_finished(), "{case}: the pending upload can still answer");
+                assert!(
+                    !task.is_finished(),
+                    "{case}: the pending upload can still answer"
+                );
                 rig.finals("voice after a pause").await;
                 assert_eq!(
                     finished(task).await,

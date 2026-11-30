@@ -166,7 +166,13 @@ mod tests {
     #[test]
     fn whole_clip_inventions_are_dropped_without_touching_real_dictation() {
         // (case, word list, recognized text, kept text, rule)
-        type Case = (&'static str, Vec<&'static str>, String, String, Option<Drop>);
+        type Case = (
+            &'static str,
+            Vec<&'static str>,
+            String,
+            String,
+            Option<Drop>,
+        );
         let credits = [
             "Thank you for watching",
             "Thanks for watching",
