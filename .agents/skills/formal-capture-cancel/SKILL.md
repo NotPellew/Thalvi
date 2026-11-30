@@ -17,6 +17,8 @@ after the user cancels or pauses.
 
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
+The whole-clip silence gate (#771) counts voice frames in `engine.rs` and withholds frames from a buffering recognizer until three are heard. `on_frame`, `start_drive`, `on_release`, `hold_done`, `finish_hold` and `on_tail` can end a capture as `NothingHeard` before any upload, through the same non-accepted failure paths; `hold_done` still accepts only words that reached the capture. A skipped call and a filtered result add a metrics line with the rule, never text. `OpenAiSession::next_event` filters a transcript before emitting `Final`; the session's `cancel` and `close` are unchanged. No await, control read, cancellation write or delivery path is added, so the model actions and bounds are unchanged.
+
 Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError::TimedOut` and maps
 `thalvi_asr::Error::Timeout` to it in `realtime.rs`'s failure classifier. That changes only the words
 and headline of a connection that failed before a session existed; no await, queue step, cancellation
