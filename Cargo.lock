@@ -5270,6 +5270,7 @@ dependencies = [
  "wayland-client",
  "webrtc-vad",
  "windows",
+ "windows-core",
  "x11rb",
  "xkbcommon",
  "zbus",

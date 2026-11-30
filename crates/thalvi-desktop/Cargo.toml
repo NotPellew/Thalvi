@@ -43,6 +43,7 @@ zbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+windows-core.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

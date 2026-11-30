@@ -233,6 +233,57 @@ function Test-FileFeedReady($State) {
     ($State.state -eq 'failed' -and $State.failure.headline -match '^(No microphone found|Microphone not connected)')
 }
 
+# Records UI Automation notifications, as a screen reader hears them, with the process that raised each.
+function Start-AnnouncementLog {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $references = @(
+    [System.Windows.Automation.AutomationElement].Assembly.Location,
+    [System.Windows.Automation.AutomationElementIdentifiers].Assembly.Location,
+    'System.Collections.Concurrent', 'System.Runtime', 'System.Collections', 'System.Linq'
+  )
+  Add-Type -ReferencedAssemblies $references -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Windows.Automation;
+public static class Announcements {
+  public static readonly ConcurrentQueue<Tuple<long, int, string>> Heard = new ConcurrentQueue<Tuple<long, int, string>>();
+  static AutomationEventHandler handler;
+  public static void Start() {
+    handler = (sender, args) => {
+      var note = args as NotificationEventArgs;
+      if (note == null) return;
+      int process = -1;
+      try { process = ((AutomationElement)sender).Current.ProcessId; } catch (ElementNotAvailableException) {}
+      Heard.Enqueue(Tuple.Create(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), process, note.DisplayString));
+    };
+    Automation.AddAutomationEventHandler(AutomationElement.NotificationEvent, AutomationElement.RootElement, TreeScope.Subtree, handler);
+  }
+  public static void Stop() { Automation.RemoveAllEventHandlers(); }
+}
+'@
+  [Announcements]::Start()
+}
+
+# What `ProcessId` announced, each with the Unix time in ms it was heard, as metrics' `ts_ms`.
+function Get-Announcement([int]$ProcessId) {
+  @([Announcements]::Heard.ToArray() | Where-Object { $_.Item2 -eq $ProcessId } |
+    ForEach-Object { [pscustomobject]@{ At = $_.Item1; Text = $_.Item3 } })
+}
+
+# Each capture's span in metrics.jsonl: a capture_flow line is written when the capture ends.
+function Get-CaptureSpan([string]$Metrics) {
+  @(Get-Content -LiteralPath $Metrics -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.event -eq 'desktop_capture_flow' } |
+    ForEach-Object { [pscustomobject]@{ Start = $_.ts_ms - $_.duration_ms; End = $_.ts_ms } })
+}
+
+function Write-StepNote([string]$Note) {
+  Write-Output $Note
+  if ($env:GITHUB_STEP_SUMMARY) {
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Note -Encoding utf8
+  }
+}
+
 function Invoke-FileDelivery {
   . (Join-Path $PSScriptRoot 'e2e/windows/transcript.ps1')
   $PSNativeCommandUseErrorActionPreference = $false
@@ -240,6 +291,8 @@ function Invoke-FileDelivery {
   $script:actual = ''
   $script:readyState = ''
   $script:readError = ''
+  $script:listening = $false
+  $script:listenError = ''
   $script:held = $null
   $mine = 'Thalvi smoke clipboard'
   $mineHtml = "<b>$mine</b>"
@@ -260,13 +313,6 @@ function Invoke-FileDelivery {
     $line = @($output -split '\r?\n' | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
     if (-not $line) { return [pscustomobject]@{ ok = $false; text = ''; html = ''; error = $output } }
     return $line | ConvertFrom-Json
-  }
-
-  function Write-Summary([string]$Line) {
-    Write-Output $Line
-    if ($env:GITHUB_STEP_SUMMARY) {
-      Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Line -Encoding utf8
-    }
   }
 
   try {
@@ -337,6 +383,12 @@ function Invoke-FileDelivery {
     }
     Save-Screen 'notepad'
 
+    try {
+      Start-AnnouncementLog
+      $script:listening = $true
+    } catch {
+      $script:listenError = $_.Exception.Message
+    }
     $set = Invoke-Clipboard Set
     $clipboardSet = $set.ok -eq $true -and $set.text -eq $mine -and $set.html -like "*$mineHtml*"
     $taskbar = @{ focused = $false; output = '' }
@@ -395,7 +447,7 @@ function Invoke-FileDelivery {
     if ($script:shellNotice) {
       Write-Output "Taskbar delivery notice: $script:shellNotice"
       Set-Content -LiteralPath (Join-Path $OutDir 'shell-notice.txt') -Value $script:shellNotice -Encoding utf8
-      Write-Summary 'Clipboard restore after the paste: not run, the desktop was in front, so the dictation was only copied.'
+      Write-StepNote 'Clipboard restore after the paste: not run, the desktop was in front, so the dictation was only copied.'
     } else {
       Assert-DictationText -Actual $script:actual -Expected $expected
       if ($clipboardSet) {
@@ -408,12 +460,43 @@ function Invoke-FileDelivery {
           if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
           throw "The clipboard was not put back after the paste. Last read: $($script:held | ConvertTo-Json -Compress)"
         }
-        Write-Summary 'Clipboard restore after the paste: HTML and text are back.'
+        Write-StepNote 'Clipboard restore after the paste: HTML and text are back.'
       } else {
-        Write-Summary "Clipboard restore after the paste: not run, this session's clipboard could not be set: $($set | ConvertTo-Json -Compress)"
+        Write-StepNote "Clipboard restore after the paste: not run, this session's clipboard could not be set: $($set | ConvertTo-Json -Compress)"
       }
     }
+
+    if ($script:listening) {
+      try {
+        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_.Text -like 'Sent to *' -or ($script:shellNotice -and $_.Text -like 'Copied*') }).Count -gt 0 } 'the delivery announcement' 30
+      } catch {
+        if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
+        throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id).Text -join ' | ')"
+      }
+      $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
+      Wait-Until { (Get-CaptureSpan $metrics).Count -gt 0 } 'the capture to be recorded in metrics.jsonl' 30
+      $spans = Get-CaptureSpan $metrics
+      $heard = Get-Announcement $app.Id
+      $said = ($heard | ForEach-Object { "$($_.Text) (+$($_.At - $spans[0].Start) ms)" }) -join ' | '
+      $during = @($heard | Where-Object { $at = $_.At; @($spans | Where-Object { $at -gt $_.Start -and $at -lt $_.End }).Count -gt 0 })
+      if ($during.Count -gt 0) {
+        $spanText = ($spans | ForEach-Object { "$($_.Start)..$($_.End)" }) -join ', '
+        throw "Thalvi announced while the capture ran ($spanText ms): $(($during | ForEach-Object { "$($_.At) $($_.Text)" }) -join ' | ')"
+      }
+      $words = ConvertTo-DictationComparable $expected
+      if (@($heard | Where-Object { (ConvertTo-DictationComparable $_.Text).Contains($words) }).Count -gt 0) {
+        throw "Thalvi announced the dictated text. It announced: $said"
+      }
+      Write-StepNote "Screen-reader announcements, ms from the capture's start ($([math]::Round($spans[0].End - $spans[0].Start)) ms long): $said"
+    } else {
+      Write-StepNote "Screen-reader announcement check: not run. The session could not listen for UI Automation events: $script:listenError"
+    }
   } finally {
+    if ($script:listening) {
+      [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)`t$($_.Item3)" } |
+        Set-Content -LiteralPath (Join-Path $OutDir 'announcements.txt') -Encoding utf8
+      [Announcements]::Stop()
+    }
     try {
       $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
       $kept = Join-Path $OutDir 'metrics.jsonl'

@@ -1,5 +1,6 @@
 //! Windows host: window identity, the clipboard and `SendInput` key presses, over a small Win32 seam.
 
+mod announce;
 mod overlay;
 mod pipe;
 mod win32;
@@ -11,17 +12,13 @@ use std::time::{Duration, Instant};
 
 use super::{
     App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
-    PasteText, RequestServer, Restored, ShellCheck, StatusAnnouncer, WebUrl, WindowApp,
+    PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
+pub use announce::status_announcer;
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
 pub use win32::Real;
-
-/// Thalvi does not announce its status to Windows screen readers yet (#775).
-pub fn status_announcer() -> Option<Arc<dyn StatusAnnouncer>> {
-    None
-}
 
 /// A window handle as a plain number, so targets stay `Send`.
 pub type Hwnd = isize;
