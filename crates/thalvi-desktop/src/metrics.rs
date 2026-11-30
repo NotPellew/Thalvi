@@ -99,6 +99,10 @@ pub enum Event {
     ReleaseWait,
     /// One call to the desktop host; fields hold only the call's name.
     HostCall,
+    /// What a paste's clipboard restore did: `restored` with its formats and bytes, `newer` when
+    /// something was copied since, `kept` with why the old clipboard could not be copied, or
+    /// `nothing`; the duration is how long reading the old clipboard took.
+    ClipboardRestore,
     /// Microphone audio was lost: `xrun` for a discontinuity the system reported, `queue_full`
     /// when the engine stopped reading for ten seconds.
     AudioGap,
@@ -147,6 +151,7 @@ impl Event {
             Self::HoldEnd => "desktop_hold_end",
             Self::ReleaseWait => "desktop_release_wait",
             Self::HostCall => "desktop_host_call",
+            Self::ClipboardRestore => "desktop_clipboard_restore",
             Self::AudioGap => "desktop_audio_gap",
             Self::Update => "desktop_update",
             Self::OverlayShown => "desktop_overlay_shown",
@@ -845,6 +850,7 @@ mod tests {
             (Event::HoldStart, "desktop_hold_start"),
             (Event::HoldEnd, "desktop_hold_end"),
             (Event::HostCall, "desktop_host_call"),
+            (Event::ClipboardRestore, "desktop_clipboard_restore"),
             (Event::Update, "desktop_update"),
             (Event::OverlayShown, "desktop_overlay_shown"),
         ] {

@@ -3851,6 +3851,13 @@ mod tests {
             Ok(())
         }
 
+        fn restore_clipboard(
+            &self,
+        ) -> Result<thalvi_desktop::host::Restored, thalvi_desktop::host::HostError> {
+            self.called("restore_clipboard");
+            Ok(thalvi_desktop::host::Restored::Nothing)
+        }
+
         fn focus_app(
             &self,
             _: &thalvi_desktop::host::App,

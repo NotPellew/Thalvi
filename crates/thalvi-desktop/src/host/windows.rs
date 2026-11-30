@@ -6,12 +6,12 @@ mod win32;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::{
     App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
-    PasteText, RequestServer, StatusAnnouncer, WebUrl, WindowApp,
+    PasteText, RequestServer, Restored, StatusAnnouncer, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -67,8 +67,165 @@ pub trait Win32: Send + Sync {
     fn own_integrity(&self) -> Option<u32>;
     /// How many events Windows accepted.
     fn send_input(&self, events: &[KeyEvent]) -> usize;
-    fn set_clipboard(&self, text: &str) -> bool;
+    /// The clipboard's sequence number, which Windows raises on every change.
+    fn clipboard_sequence(&self) -> u32;
+    /// Every format the clipboard holds, sorted by [`copied_as`], or why one can't be copied.
+    fn snapshot_clipboard(&self) -> Result<Vec<Clip>, Unsnapshottable>;
+    /// Replaces the clipboard with `clips`, in order; the sequence number after the last one.
+    fn set_clipboard(&self, clips: &[Clip]) -> Result<u32, ClipboardRefusal>;
+    /// Replaces the clipboard with `clips` only while its sequence number is still `written`,
+    /// checked with the clipboard held; `false` when something newer was copied.
+    fn restore_clipboard(&self, clips: &[Clip], written: u32) -> Result<bool, ClipboardRefusal>;
     fn open_url(&self, url: &str) -> bool;
+}
+
+/// A clipboard format: a standard or registered format's ID, or a marker registered by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Format {
+    Id(u32),
+    Mark(&'static str),
+}
+
+/// One format's contents, copied out of the clipboard or to be put on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Data {
+    /// The bytes of a global memory block.
+    Bytes(Vec<u8>),
+    /// An enhanced metafile's bits, which Windows hands over as a GDI handle.
+    EnhancedMetafile(Vec<u8>),
+}
+
+impl Data {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) | Self::EnhancedMetafile(bytes) => bytes.len(),
+        }
+    }
+}
+
+/// One clipboard format and its contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clip {
+    format: Format,
+    data: Data,
+}
+
+/// Why the clipboard a paste replaces can't be put back; the dictation stays on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unsnapshottable {
+    #[error("another program was holding the clipboard")]
+    Busy,
+    #[error("format {0:#06x} is a handle only its program can copy")]
+    Handle(u32),
+    #[error("format {0:#06x} could not be read")]
+    Unreadable(u32),
+    #[error("the clipboard held more than {} MiB", SNAPSHOT_LIMIT >> 20)]
+    TooLarge,
+}
+
+impl Unsnapshottable {
+    /// The reason as a metrics tag.
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Handle(_) => "handle",
+            Self::Unreadable(_) => "unreadable",
+            Self::TooLarge => "too_large",
+        }
+    }
+}
+
+/// Why Windows did not take a copy, in words that finish "Windows would not let Thalvi use the
+/// clipboard: …".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ClipboardRefusal {
+    #[error("another program is holding it")]
+    Busy,
+    #[error("it could not be emptied")]
+    NotEmptied,
+    #[error("it would not keep the text out of clipboard history and cloud sync")]
+    Unmarked,
+    #[error("it would not take the text")]
+    Refused,
+}
+
+/// The most a snapshot copies; a larger clipboard is not put back.
+const SNAPSHOT_LIMIT: usize = 32 << 20;
+
+/// Markers that keep a copy out of clipboard history, cloud sync and clipboard monitors.
+const MARKS: [&str; 3] = [
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+];
+
+const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_OEMTEXT: u32 = 7;
+const CF_DIB: u32 = 8;
+const CF_PALETTE: u32 = 9;
+const CF_UNICODETEXT: u32 = 13;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_DIBV5: u32 = 17;
+
+/// How a snapshot copies a clipboard format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopiedAs {
+    Bytes,
+    EnhancedMetafile,
+    /// Windows makes it from another listed format, so putting that one back brings it too.
+    Synthesized,
+    /// A handle whose contents only its program knows how to copy.
+    Handle,
+}
+
+/// How `format` is copied when the clipboard lists `listed`.
+fn copied_as(format: u32, listed: &[u32]) -> CopiedAs {
+    let has = |other| listed.contains(&other);
+    match format {
+        CF_TEXT | CF_OEMTEXT if has(CF_UNICODETEXT) => CopiedAs::Synthesized,
+        CF_BITMAP | CF_PALETTE if has(CF_DIB) || has(CF_DIBV5) => CopiedAs::Synthesized,
+        CF_METAFILEPICT if has(CF_ENHMETAFILE) => CopiedAs::Synthesized,
+        CF_ENHMETAFILE => CopiedAs::EnhancedMetafile,
+        // Bitmaps, palettes, metafile pictures, owner-display, the display formats that hold GDI
+        // handles, and the private and GDI-object ranges.
+        CF_BITMAP | CF_PALETTE | CF_METAFILEPICT | 0x80 | 0x82 | 0x83 | 0x8E | 0x200..=0x3FF => {
+            CopiedAs::Handle
+        }
+        _ => CopiedAs::Bytes,
+    }
+}
+
+/// The clipboard as a dictation goes on it: the history markers first, then the text.
+fn dictation(text: &str) -> Vec<Clip> {
+    // Windows text uses CRLF line breaks, and some programs show a lone LF as one line.
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let utf16 = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    MARKS
+        .map(|name| Clip {
+            format: Format::Mark(name),
+            data: Data::Bytes(0u32.to_le_bytes().to_vec()),
+        })
+        .into_iter()
+        .chain([Clip {
+            format: Format::Id(CF_UNICODETEXT),
+            data: Data::Bytes(utf16),
+        }])
+        .collect()
+}
+
+/// What a paste replaced on the clipboard, waiting to be put back.
+struct Pending {
+    before: Result<Vec<Clip>, Unsnapshottable>,
+    /// How long reading `before` took.
+    snapshot: Duration,
+    /// The sequence number right after the dictation went on the clipboard.
+    written: u32,
 }
 
 /// A window as bound at wake.
@@ -100,6 +257,8 @@ impl fmt::Display for Target {
 pub struct Windows<A = Real> {
     api: A,
     own_integrity: u32,
+    /// Held while the clipboard is replaced or put back, so a paste and a restore never interleave.
+    pending: Mutex<Option<Pending>>,
 }
 
 /// The host for the desktop Thalvi runs on.
@@ -202,7 +361,51 @@ impl<A: Win32> Windows<A> {
                 "Thalvi could not read its own permission level from Windows.".to_owned(),
             )
         })?;
-        Ok(Self { api, own_integrity })
+        Ok(Self {
+            api,
+            own_integrity,
+            pending: Mutex::new(None),
+        })
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Puts `text` on the clipboard, marked out of history.
+    fn set_dictation(&self, text: &str) -> Result<u32, HostError> {
+        self.api.set_clipboard(&dictation(text)).map_err(|refusal| {
+            nothing_typed(&format!(
+                "Windows would not let Thalvi use the clipboard: {refusal}."
+            ))
+        })
+    }
+
+    /// Reads what the clipboard holds, unless it still holds the dictation of an `earlier` paste
+    /// whose restore is pending, which then carries over; then puts `text` on it.
+    fn replace_clipboard(
+        &self,
+        earlier: Option<Pending>,
+        text: &str,
+    ) -> Result<Pending, HostError> {
+        let (before, snapshot) = match earlier {
+            Some(earlier) if earlier.written == self.api.clipboard_sequence() => {
+                (earlier.before, earlier.snapshot)
+            }
+            _ => {
+                let started = Instant::now();
+                let before = self.api.snapshot_clipboard();
+                (before, started.elapsed())
+            }
+        };
+        if let Err(why) = &before {
+            tracing::info!("The clipboard will keep this dictation after the paste: {why}");
+        }
+        Ok(Pending {
+            before,
+            snapshot,
+            written: self.set_dictation(text)?,
+        })
     }
 
     fn bind(&self, window: Hwnd, identity: Identity) -> Target {
@@ -325,29 +528,59 @@ impl<A: Win32> Host for Windows<A> {
         text: &PasteText,
         enter: bool,
     ) -> Result<Delivered, HostError> {
+        let mut pending = self.pending();
         // Copied first, so the text is on the clipboard whatever happens to the window.
         let paste = !text.as_str().is_empty();
-        if paste {
-            self.copy(text.as_str())?;
-        }
+        let replaced = if paste {
+            Some(self.replace_clipboard(pending.take(), text.as_str())?)
+        } else {
+            None
+        };
         let process = self.live_process(target)?;
         self.check_input_reaches(&process)?;
         if !self.in_front(target.window) {
             return Err(nothing_typed("The window changed. Nothing was pasted."));
         }
-        self.send(&paste_events(paste, enter), MAYBE_PASTED)
-            .map(|()| Delivered::InWindow)
+        self.send(&paste_events(paste, enter), MAYBE_PASTED)?;
+        if replaced.is_some() {
+            *pending = replaced;
+        }
+        Ok(Delivered::InWindow)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
-        // Windows text uses CRLF line breaks, and some programs show a lone LF as one line.
-        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        if self.api.set_clipboard(&text) {
-            Ok(())
-        } else {
-            Err(nothing_typed(
-                "Windows would not let Thalvi use the clipboard.",
-            ))
+        self.set_dictation(text).map(drop)
+    }
+
+    fn restore_clipboard(&self) -> Result<Restored, HostError> {
+        let mut pending = self.pending();
+        let Some(Pending {
+            before,
+            snapshot,
+            written,
+        }) = pending.take()
+        else {
+            return Ok(Restored::Nothing);
+        };
+        let clips = match before {
+            Ok(clips) => clips,
+            Err(why) => {
+                return Ok(Restored::Kept {
+                    why: why.tag(),
+                    snapshot,
+                });
+            }
+        };
+        match self.api.restore_clipboard(&clips, written) {
+            Ok(true) => Ok(Restored::Back {
+                formats: clips.len(),
+                bytes: clips.iter().map(|clip| clip.data.len()).sum(),
+                snapshot,
+            }),
+            Ok(false) => Ok(Restored::Newer),
+            Err(refusal) => Err(nothing_typed(&format!(
+                "Windows would not let Thalvi put the clipboard back: {refusal}."
+            ))),
         }
     }
 
@@ -543,8 +776,13 @@ mod tests {
         later_accepts: Option<usize>,
         focused: Vec<Hwnd>,
         sent: Vec<Vec<KeyEvent>>,
-        clipboard: Vec<String>,
-        clipboard_open: bool,
+        /// What the clipboard holds now, and its sequence number.
+        clipboard: Vec<Clip>,
+        sequence: u32,
+        /// Every time Thalvi replaced the clipboard, dictations and restores alike.
+        writes: Vec<Vec<Clip>>,
+        clipboard_refuses: Option<ClipboardRefusal>,
+        snapshot_refuses: Option<Unsnapshottable>,
         opened: Vec<String>,
         browser_open: bool,
         titles: HashMap<Hwnd, String>,
@@ -563,7 +801,6 @@ mod tests {
                     (OTHER, process(3, "T3 Code.exe", Some(MEDIUM))),
                 ]),
                 stack: vec![NOTEPAD, OTHER, EDITOR],
-                clipboard_open: true,
                 browser_open: true,
                 ..State::default()
             }))
@@ -576,6 +813,48 @@ mod tests {
         fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
             read(&self.0.lock().unwrap())
         }
+
+        /// Another program puts `clips` on the clipboard.
+        fn copied(&self, clips: Vec<Clip>) {
+            self.with(|state| {
+                state.clipboard = clips;
+                state.sequence += 1;
+            });
+        }
+
+        fn write(state: &mut State, clips: &[Clip]) -> Result<u32, ClipboardRefusal> {
+            if let Some(refusal) = state.clipboard_refuses {
+                return Err(refusal);
+            }
+            state.clipboard = clips.to_vec();
+            state.writes.push(clips.to_vec());
+            state.sequence += 1;
+            Ok(state.sequence)
+        }
+    }
+
+    /// The text of each clipboard write.
+    fn texts(state: &State) -> Vec<String> {
+        state
+            .writes
+            .iter()
+            .filter_map(|clips| text_of(clips))
+            .collect()
+    }
+
+    fn text_of(clips: &[Clip]) -> Option<String> {
+        clips
+            .iter()
+            .find_map(|clip| match (&clip.format, &clip.data) {
+                (Format::Id(CF_UNICODETEXT), Data::Bytes(bytes)) => {
+                    let units: Vec<u16> = bytes
+                        .chunks(2)
+                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                        .collect();
+                    Some(String::from_utf16(units.strip_suffix(&[0]).unwrap()).unwrap())
+                }
+                _ => None,
+            })
     }
 
     impl Win32 for Fake {
@@ -615,12 +894,28 @@ mod tests {
             state.sent.push(events.to_vec());
             limit.map_or(events.len(), |n| n.min(events.len()))
         }
-        fn set_clipboard(&self, text: &str) -> bool {
+        fn clipboard_sequence(&self) -> u32 {
+            self.read(|state| state.sequence)
+        }
+        fn snapshot_clipboard(&self) -> Result<Vec<Clip>, Unsnapshottable> {
+            self.read(|state| match state.snapshot_refuses {
+                Some(why) => Err(why),
+                None => Ok(state.clipboard.clone()),
+            })
+        }
+        fn set_clipboard(&self, clips: &[Clip]) -> Result<u32, ClipboardRefusal> {
+            Self::write(&mut self.0.lock().unwrap(), clips)
+        }
+        fn restore_clipboard(
+            &self,
+            clips: &[Clip],
+            written: u32,
+        ) -> Result<bool, ClipboardRefusal> {
             let mut state = self.0.lock().unwrap();
-            if state.clipboard_open {
-                state.clipboard.push(text.to_owned());
+            if state.sequence != written {
+                return Ok(false);
             }
-            state.clipboard_open
+            Self::write(&mut state, clips).map(|_| true)
         }
         fn open_url(&self, url: &str) -> bool {
             let mut state = self.0.lock().unwrap();
@@ -780,8 +1075,21 @@ mod tests {
             fn send_input(&self, events: &[KeyEvent]) -> usize {
                 self.0.send_input(events)
             }
-            fn set_clipboard(&self, text: &str) -> bool {
-                self.0.set_clipboard(text)
+            fn clipboard_sequence(&self) -> u32 {
+                self.0.clipboard_sequence()
+            }
+            fn snapshot_clipboard(&self) -> Result<Vec<Clip>, Unsnapshottable> {
+                self.0.snapshot_clipboard()
+            }
+            fn set_clipboard(&self, clips: &[Clip]) -> Result<u32, ClipboardRefusal> {
+                self.0.set_clipboard(clips)
+            }
+            fn restore_clipboard(
+                &self,
+                clips: &[Clip],
+                written: u32,
+            ) -> Result<bool, ClipboardRefusal> {
+                self.0.restore_clipboard(clips, written)
             }
             fn open_url(&self, url: &str) -> bool {
                 self.0.open_url(url)
@@ -820,7 +1128,7 @@ mod tests {
             };
             assert_eq!(sent, expected, "{words:?} enter={enter}");
             assert_eq!(
-                desktop.api.read(|state| state.clipboard.clone()),
+                desktop.api.read(texts),
                 copied.map(str::to_owned).into_iter().collect::<Vec<_>>(),
                 "{words:?}"
             );
@@ -845,7 +1153,7 @@ mod tests {
                 desktop.api.read(|state| state.sent.len()),
                 usize::from(pasted)
             );
-            assert_eq!(desktop.api.read(|state| state.clipboard.clone()), ["hi"]);
+            assert_eq!(desktop.api.read(texts), ["hi"]);
             if pasted {
                 result.unwrap();
             } else {
@@ -890,7 +1198,7 @@ mod tests {
                 nothing_typed_text(desktop.deliver(&target, &text("hi"), true).unwrap_err());
 
             assert_eq!(notice, "The window closed. Nothing was pasted.", "{case}");
-            assert_eq!(desktop.api.read(|state| state.clipboard.clone()), ["hi"]);
+            assert_eq!(desktop.api.read(texts), ["hi"]);
             assert!(
                 desktop
                     .api
@@ -1166,26 +1474,37 @@ mod tests {
         desktop
             .open_folder(Path::new(r"C:\Users\me\thalvi"))
             .unwrap();
-        assert_eq!(desktop.api.read(|state| state.clipboard.clone()), ["kept"]);
+        assert_eq!(desktop.api.read(texts), ["kept"]);
         assert_eq!(
             desktop.api.read(|state| state.opened.clone()),
             ["https://github.com/NotPellew/Thalvi", r"C:\Users\me\thalvi"]
         );
 
-        desktop.api.with(|state| {
-            state.clipboard_open = false;
-            state.browser_open = false;
-        });
-        assert_eq!(
-            nothing_typed_text(desktop.copy("lost").unwrap_err()),
-            "Windows would not let Thalvi use the clipboard."
-        );
-        let target = desktop.capture_target().unwrap();
-        assert_eq!(
-            nothing_typed_text(desktop.deliver(&target, &text("lost"), true).unwrap_err()),
-            "Windows would not let Thalvi use the clipboard."
-        );
-        assert!(desktop.api.read(|state| state.sent.is_empty()));
+        for (refusal, reason) in [
+            (ClipboardRefusal::Busy, "another program is holding it"),
+            (ClipboardRefusal::NotEmptied, "it could not be emptied"),
+            (
+                ClipboardRefusal::Unmarked,
+                "it would not keep the text out of clipboard history and cloud sync",
+            ),
+            (ClipboardRefusal::Refused, "it would not take the text"),
+        ] {
+            desktop
+                .api
+                .with(|state| state.clipboard_refuses = Some(refusal));
+            let notice = format!("Windows would not let Thalvi use the clipboard: {reason}.");
+            assert_eq!(
+                nothing_typed_text(desktop.copy("lost").unwrap_err()),
+                notice
+            );
+            let target = desktop.capture_target().unwrap();
+            assert_eq!(
+                nothing_typed_text(desktop.deliver(&target, &text("lost"), true).unwrap_err()),
+                notice
+            );
+            assert!(desktop.api.read(|state| state.sent.is_empty()));
+        }
+        desktop.api.with(|state| state.browser_open = false);
         assert_eq!(
             nothing_typed_text(desktop.open_url(&url).unwrap_err()),
             "Windows could not open the web address."
@@ -1194,6 +1513,219 @@ mod tests {
             nothing_typed_text(desktop.open_folder(Path::new("x")).unwrap_err()),
             "Windows could not open the folder."
         );
+    }
+
+    fn html() -> Clip {
+        Clip {
+            format: Format::Id(0xC0F0),
+            data: Data::Bytes(b"<b>mine</b>".to_vec()),
+        }
+    }
+
+    fn plain(text: &str) -> Clip {
+        dictation(text).pop().unwrap()
+    }
+
+    fn marked(clips: &[Clip]) -> Vec<&'static str> {
+        clips
+            .iter()
+            .filter_map(|clip| match clip.format {
+                Format::Mark(name) => Some(name),
+                Format::Id(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn formats_windows_makes_from_another_are_skipped_and_handles_refuse_the_snapshot() {
+        const HTML: u32 = 0xC0F0;
+        for (format, listed, copied) in [
+            (
+                CF_UNICODETEXT,
+                &[CF_UNICODETEXT, CF_TEXT][..],
+                CopiedAs::Bytes,
+            ),
+            (CF_TEXT, &[CF_UNICODETEXT, CF_TEXT], CopiedAs::Synthesized),
+            (
+                CF_OEMTEXT,
+                &[CF_UNICODETEXT, CF_OEMTEXT],
+                CopiedAs::Synthesized,
+            ),
+            (CF_TEXT, &[CF_TEXT], CopiedAs::Bytes),
+            (HTML, &[HTML], CopiedAs::Bytes),
+            (15, &[15], CopiedAs::Bytes),
+            (CF_DIB, &[CF_DIB, CF_BITMAP], CopiedAs::Bytes),
+            (CF_DIBV5, &[CF_DIBV5, CF_BITMAP], CopiedAs::Bytes),
+            (CF_BITMAP, &[CF_DIB, CF_BITMAP], CopiedAs::Synthesized),
+            (CF_BITMAP, &[CF_DIBV5, CF_BITMAP], CopiedAs::Synthesized),
+            (CF_PALETTE, &[CF_DIB, CF_PALETTE], CopiedAs::Synthesized),
+            (CF_BITMAP, &[CF_BITMAP], CopiedAs::Handle),
+            (
+                CF_ENHMETAFILE,
+                &[CF_ENHMETAFILE],
+                CopiedAs::EnhancedMetafile,
+            ),
+            (
+                CF_METAFILEPICT,
+                &[CF_ENHMETAFILE, CF_METAFILEPICT],
+                CopiedAs::Synthesized,
+            ),
+            (CF_METAFILEPICT, &[CF_METAFILEPICT], CopiedAs::Handle),
+            (0x80, &[0x80], CopiedAs::Handle),
+            (0x8E, &[0x8E], CopiedAs::Handle),
+            (0x200, &[0x200], CopiedAs::Handle),
+            (0x3FF, &[0x3FF], CopiedAs::Handle),
+        ] {
+            assert_eq!(
+                copied_as(format, listed),
+                copied,
+                "{format:#x} in {listed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paste_gives_the_clipboard_back_unmarked_unless_something_newer_was_copied() {
+        #[derive(Debug)]
+        enum Case {
+            Mine,
+            Empty,
+            CantCopy,
+            CopiedOver,
+            PastedAgain,
+            FailedPaste,
+        }
+        let mine = vec![html(), plain("mine")];
+        let back = |clips: &[Clip]| Restored::Back {
+            formats: clips.len(),
+            bytes: clips.iter().map(|clip| clip.data.len()).sum(),
+            snapshot: Duration::ZERO,
+        };
+        let kept = Restored::Kept {
+            why: "handle",
+            snapshot: Duration::ZERO,
+        };
+        for (case, expected, after) in [
+            (Case::Mine, back(&mine), mine.clone()),
+            (Case::Empty, back(&[]), Vec::new()),
+            (Case::CantCopy, kept, dictation("hi")),
+            (Case::CopiedOver, Restored::Newer, vec![plain("newer")]),
+            (Case::PastedAgain, back(&mine), mine.clone()),
+            (Case::FailedPaste, Restored::Nothing, dictation("again")),
+        ] {
+            let desktop = windows(Fake::desktop());
+            desktop.api.with(|state| {
+                state.clipboard = mine.clone();
+                match case {
+                    Case::Empty => state.clipboard.clear(),
+                    Case::CantCopy => {
+                        state.snapshot_refuses = Some(Unsnapshottable::Handle(CF_BITMAP));
+                    }
+                    _ => {}
+                }
+            });
+            let target = desktop.capture_target().unwrap();
+            assert_eq!(
+                desktop.deliver(&target, &text("hi"), false),
+                Ok(Delivered::InWindow)
+            );
+            match case {
+                Case::CopiedOver => desktop.api.copied(vec![plain("newer")]),
+                Case::PastedAgain => {
+                    desktop.deliver(&target, &text("again"), true).unwrap();
+                }
+                Case::FailedPaste => {
+                    desktop.api.with(|state| state.foreground = Some(EDITOR));
+                    desktop.deliver(&target, &text("again"), false).unwrap_err();
+                }
+                Case::Mine | Case::Empty | Case::CantCopy => {}
+            }
+
+            let untimed = match desktop.restore_clipboard().unwrap() {
+                Restored::Back { formats, bytes, .. } => Restored::Back {
+                    formats,
+                    bytes,
+                    snapshot: Duration::ZERO,
+                },
+                Restored::Kept { why, .. } => Restored::Kept {
+                    why,
+                    snapshot: Duration::ZERO,
+                },
+                other => other,
+            };
+
+            assert_eq!(untimed, expected, "{case:?}");
+            assert_eq!(
+                desktop.api.read(|state| state.clipboard.clone()),
+                after,
+                "{case:?}"
+            );
+            let writes = desktop.api.read(|state| state.writes.clone());
+            assert_eq!(
+                marked(&writes[0]),
+                MARKS,
+                "{case:?}: the dictation is marked"
+            );
+            if matches!(expected, Restored::Back { .. }) {
+                assert!(
+                    marked(writes.last().unwrap()).is_empty(),
+                    "{case:?}: the restore is not"
+                );
+            }
+            assert_eq!(
+                desktop.restore_clipboard(),
+                Ok(Restored::Nothing),
+                "{case:?}: a paste is put back once"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_paste_restores_the_clipboard_after_500_ms_but_never_over_a_newer_copy() {
+        use crate::capture::{CaptureRequest, CaptureRoute};
+        use crate::config::DesktopConfig;
+        use crate::delivery::Delivery;
+        use crate::engine::CaptureOutcome;
+        use crate::metrics::Recorder;
+
+        let mine = vec![html(), plain("mine")];
+        for (copied_meanwhile, after) in [(false, mine.clone()), (true, vec![plain("newer")])] {
+            let delivery = Delivery::new(windows(Fake::desktop()));
+            let fake = &delivery.host().api;
+            fake.with(|state| state.clipboard = mine.clone());
+            let recorder = Recorder::disabled();
+            let config = DesktopConfig::from_json_str("{}").unwrap();
+            let bound = delivery.bind(&recorder).await;
+            let paste = CaptureOutcome::Accepted(CaptureRequest {
+                route: CaptureRoute::Paste,
+                text: "hi".to_owned(),
+            });
+            assert!(
+                delivery
+                    .finish(&paste, &bound, &config, &recorder)
+                    .await
+                    .unwrap()
+                    .delivered
+            );
+
+            tokio::time::advance(Duration::from_millis(200)).await;
+            if copied_meanwhile {
+                fake.copied(vec![plain("newer")]);
+            }
+            tokio::time::advance(Duration::from_millis(299)).await;
+            assert_eq!(
+                fake.read(|state| state.writes.len()),
+                1,
+                "not before 500 ms"
+            );
+            assert!(delivery.restored().await);
+
+            assert_eq!(fake.read(|state| state.clipboard.clone()), after);
+            assert_eq!(
+                fake.read(|state| state.writes.len()),
+                1 + usize::from(!copied_meanwhile)
+            );
+        }
     }
 
     #[test]

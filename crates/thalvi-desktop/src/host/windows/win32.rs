@@ -14,15 +14,20 @@ use std::time::Duration;
 use ::windows::Win32::Foundation::{
     CloseHandle, FILETIME, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM,
 };
+use ::windows::Win32::Graphics::Gdi::{
+    DeleteEnhMetaFile, GetEnhMetaFileBits, HENHMETAFILE, SetEnhMetaFileBits,
+};
 use ::windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
 use ::windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use ::windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use ::windows::Win32::System::Ole::CF_UNICODETEXT;
+use ::windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use ::windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -43,7 +48,10 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
-use super::{Hwnd, Identity, KeyEvent, Process, Win32};
+use super::{
+    Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
+    SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
+};
 use crate::hold::{self, HoldChange, HoldHooks, KeyBind, Verdict};
 use crate::host::{HoldWatch, HostError};
 
@@ -398,9 +406,6 @@ impl Drop for Clipboard {
 
 /// Hands the open clipboard a copy of `bytes` as data in `format`.
 fn set_data(format: u32, bytes: &[u8]) -> bool {
-    if format == 0 {
-        return false;
-    }
     // SAFETY: the block is allocated for `bytes.len()` bytes, locked while copied into, and either
     // owned by the clipboard after SetClipboardData succeeds or freed here when it fails.
     unsafe {
@@ -419,6 +424,93 @@ fn set_data(format: u32, bytes: &[u8]) -> bool {
             let _ = GlobalFree(Some(HGLOBAL(memory.0)));
         }
         accepted
+    }
+}
+
+/// Hands the open clipboard an enhanced metafile made from `bits`.
+fn set_metafile(format: u32, bits: &[u8]) -> bool {
+    // SAFETY: `bits` outlives the call; the metafile is owned by the clipboard once
+    // SetClipboardData succeeds, and deleted here when it fails.
+    unsafe {
+        let metafile = SetEnhMetaFileBits(bits);
+        if metafile.is_invalid() {
+            return false;
+        }
+        let accepted = SetClipboardData(format, Some(HANDLE(metafile.0))).is_ok();
+        if !accepted {
+            let _ = DeleteEnhMetaFile(Some(metafile));
+        }
+        accepted
+    }
+}
+
+/// Empties the open clipboard and puts `clips` on it, in order.
+fn write(clips: &[Clip]) -> Result<(), ClipboardRefusal> {
+    // SAFETY: the clipboard is open, as EmptyClipboard requires.
+    if unsafe { EmptyClipboard() }.is_err() {
+        return Err(ClipboardRefusal::NotEmptied);
+    }
+    for clip in clips {
+        let (format, failed) = match clip.format {
+            Format::Id(id) => (id, ClipboardRefusal::Refused),
+            // SAFETY: the name is a valid NUL-terminated wide string that outlives the call.
+            Format::Mark(name) => (
+                unsafe { RegisterClipboardFormatW(&HSTRING::from(name)) },
+                ClipboardRefusal::Unmarked,
+            ),
+        };
+        let accepted = format != 0
+            && match &clip.data {
+                Data::Bytes(bytes) => set_data(format, bytes),
+                Data::EnhancedMetafile(bits) => set_metafile(format, bits),
+            };
+        if !accepted {
+            return Err(failed);
+        }
+    }
+    Ok(())
+}
+
+/// The bytes of the open clipboard's global memory block in `format`.
+fn global_bytes(format: u32) -> Option<Vec<u8>> {
+    // SAFETY: the clipboard is open; the handle stays owned by the clipboard and is only read
+    // while locked, for the size Windows reports.
+    unsafe {
+        let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
+        let size = GlobalSize(memory);
+        let source = GlobalLock(memory);
+        if source.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(source.cast::<u8>(), size).to_vec();
+        let _ = GlobalUnlock(memory);
+        Some(bytes)
+    }
+}
+
+/// The bits of the open clipboard's enhanced metafile.
+fn metafile_bits(format: u32) -> Option<Vec<u8>> {
+    // SAFETY: the clipboard is open and owns the metafile; GetEnhMetaFileBits writes at most
+    // the buffer's length.
+    unsafe {
+        let metafile = HENHMETAFILE(GetClipboardData(format).ok()?.0);
+        let size = GetEnhMetaFileBits(metafile, None);
+        let mut bits = vec![0u8; usize::try_from(size).ok()?];
+        (size != 0 && GetEnhMetaFileBits(metafile, Some(&mut bits)) == size).then_some(bits)
+    }
+}
+
+/// Every format the open clipboard lists, in its order.
+fn listed_formats() -> Vec<u32> {
+    let mut formats = Vec::new();
+    let mut format = 0;
+    loop {
+        // SAFETY: the clipboard is open; 0 starts the enumeration and ends it.
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            return formats;
+        }
+        formats.push(format);
     }
 }
 
@@ -502,30 +594,48 @@ impl Win32 for Real {
         unsafe { SendInput(&inputs, size) as usize }
     }
 
-    fn set_clipboard(&self, text: &str) -> bool {
-        let Some(_clipboard) = Clipboard::open() else {
-            return false;
-        };
-        // SAFETY: the clipboard is open, as EmptyClipboard requires.
-        if unsafe { EmptyClipboard() }.is_err() {
-            return false;
+    fn clipboard_sequence(&self) -> u32 {
+        // SAFETY: no arguments.
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn snapshot_clipboard(&self) -> Result<Vec<Clip>, Unsnapshottable> {
+        let _clipboard = Clipboard::open().ok_or(Unsnapshottable::Busy)?;
+        let listed = listed_formats();
+        let mut clips = Vec::new();
+        let mut total = 0usize;
+        for &format in &listed {
+            let data = match copied_as(format, &listed) {
+                CopiedAs::Synthesized => continue,
+                CopiedAs::Handle => return Err(Unsnapshottable::Handle(format)),
+                CopiedAs::Bytes => global_bytes(format).map(Data::Bytes),
+                CopiedAs::EnhancedMetafile => metafile_bits(format).map(Data::EnhancedMetafile),
+            }
+            .ok_or(Unsnapshottable::Unreadable(format))?;
+            total = total.saturating_add(data.len());
+            if total > SNAPSHOT_LIMIT {
+                return Err(Unsnapshottable::TooLarge);
+            }
+            clips.push(Clip {
+                format: Format::Id(format),
+                data,
+            });
         }
-        let unit = 0u32.to_le_bytes();
-        let utf16: Vec<u8> = text
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        // SAFETY: each name is a valid NUL-terminated wide string.
-        let marks = unsafe {
-            [
-                RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
-                RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
-                RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
-            ]
-        };
-        marks.into_iter().all(|mark| set_data(mark, &unit))
-            && set_data(u32::from(CF_UNICODETEXT.0), &utf16)
+        Ok(clips)
+    }
+
+    fn set_clipboard(&self, clips: &[Clip]) -> Result<u32, ClipboardRefusal> {
+        let _clipboard = Clipboard::open().ok_or(ClipboardRefusal::Busy)?;
+        write(clips)?;
+        Ok(self.clipboard_sequence())
+    }
+
+    fn restore_clipboard(&self, clips: &[Clip], written: u32) -> Result<bool, ClipboardRefusal> {
+        let _clipboard = Clipboard::open().ok_or(ClipboardRefusal::Busy)?;
+        if self.clipboard_sequence() != written {
+            return Ok(false);
+        }
+        write(clips).map(|()| true)
     }
 
     fn open_url(&self, url: &str) -> bool {

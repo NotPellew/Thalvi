@@ -16,6 +16,7 @@ mod windows;
 
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::report::UserError;
@@ -62,6 +63,27 @@ pub enum Delivered {
     InWindow,
     /// Put on the clipboard for the user to paste; the desktop lets nothing paste for them.
     OnClipboard,
+}
+
+/// What became of the clipboard after a paste reached the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// It holds again the `formats` formats and `bytes` bytes it held before the paste; reading
+    /// them took `snapshot`.
+    Back {
+        formats: usize,
+        bytes: usize,
+        snapshot: Duration,
+    },
+    /// Something was copied after the paste, so it was left alone.
+    Newer,
+    /// The dictation stays on it because what it held before could not be copied, for `why`.
+    Kept {
+        why: &'static str,
+        snapshot: Duration,
+    },
+    /// No paste is waiting to be undone: none reached a window since the last restore.
+    Nothing,
 }
 
 /// What a failed paste says when it is not known whether the text reached the window.
@@ -349,7 +371,8 @@ pub trait Host: Send + Sync {
 
     /// Puts `text` on the clipboard and pastes it into `target`, then presses Enter when `enter`,
     /// only if `target` is still the window that will receive the input; a desktop that cannot
-    /// paste leaves `text` on the clipboard and presses nothing. The text stays on the clipboard.
+    /// paste leaves `text` on the clipboard and presses nothing. A paste that reached the window
+    /// is undone on the clipboard by [`Host::restore_clipboard`].
     ///
     /// # Errors
     /// [`HostError::NothingTyped`] when the target closed, lost focus or refuses input;
@@ -366,6 +389,14 @@ pub trait Host: Send + Sync {
     /// # Errors
     /// Why the clipboard could not be set.
     fn copy(&self, text: &str) -> Result<(), HostError>;
+
+    /// Puts back what the clipboard held before the last paste that reached a window, unless
+    /// something newer was copied since; call once the window has taken the paste.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] when this desktop keeps the dictation on the clipboard;
+    /// [`HostError::NothingTyped`] when the clipboard could not be written.
+    fn restore_clipboard(&self) -> Result<Restored, HostError>;
 
     /// Focuses the most recently used window of `app`, then presses its shortcut.
     ///
