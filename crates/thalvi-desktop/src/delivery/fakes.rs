@@ -123,6 +123,7 @@ pub struct FakeHost {
     calls: Arc<Mutex<Vec<String>>>,
     behavior: BTreeMap<&'static str, Behavior>,
     clipboard_only: bool,
+    shell_copied: bool,
     terminal: bool,
     probe: Arc<Mutex<Option<FakeProbe>>>,
     boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
@@ -139,6 +140,13 @@ impl FakeHost {
     #[must_use]
     pub fn clipboard_only(mut self) -> Self {
         self.clipboard_only = true;
+        self
+    }
+
+    /// Sends no keys and reports that the shell was in front when delivery began.
+    #[must_use]
+    pub fn copied_from_shell(mut self) -> Self {
+        self.shell_copied = true;
         self
     }
 
@@ -264,7 +272,11 @@ impl Host for FakeHost {
             format!("deliver:{}:{:?}:enter={enter}", target.0, text.as_str()),
         )
         .map(|()| {
-            if self.clipboard_only {
+            if self.shell_copied {
+                Delivered::CopiedFromShell(crate::host::ShellCheck {
+                    class: "Shell_TrayWnd".to_owned(),
+                })
+            } else if self.clipboard_only {
                 Delivered::OnClipboard
             } else {
                 Delivered::InWindow

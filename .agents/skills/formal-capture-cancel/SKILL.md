@@ -18,9 +18,11 @@ after the user cancels or pauses.
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
 Restoring the clipboard after a Windows paste (#763) makes `Delivery::paste_in` spawn one task after the host's
-`deliver` returns `InWindow`: it waits 500 ms and calls the host's `restore_clipboard` through `call_host`, which
+`deliver` reports a paste that reached the window: it waits 500 ms and calls the host's `restore_clipboard` through `call_host`, which
 `Delivery::call` now delegates to unchanged. The task runs after delivery was admitted and finished, writes no
 cancellation state and delivers no text; `runner.rs` changes only its test host. Model actions and bounds are unchanged.
+
+The shell-paste fix (#765) adds two `Delivered` variants that carry a shell class name, maps the copied one to its notice and records one `desktop_host_call` metric for either outcome in `Delivery::paste_in`. All three happen after the host call returns, inside the already-modeled `delivered` action: no new await, queue step, cancellation write or delivery admission, so the model actions and bounds are unchanged.
 
 Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError::TimedOut` and maps
 `thalvi_asr::Error::Timeout` to it in `realtime.rs`'s failure classifier. That changes only the words

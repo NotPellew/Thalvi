@@ -89,6 +89,8 @@ records whole-file hashes, so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
 
+The busy-socket fix (#840) reads a refused client's pending request on its own request thread before the socket or pipe is closed, on both Linux and Windows. `accept` still spawns a thread per connection and a refused request still reaches no handler, so no writer of `desktop.json` or `AppState::config`, lock or temporary name changes; `A` and `L` keep their own threads. The model and its three invariants are unchanged.
+
 Dropping unused code (#805) changes only reads: `settings.rs`, `runner.rs` and `delivery.rs` use the public `learn_from_corrections` field instead of the removed getter, and `agent.rs` drops a dead `Working { cancellable: true }` arm from the state labels. `Store::save`, `AppState::remember`, `apply`, `serve_requests`, `commands::save` and `agent::settings_set` keep their locks, writes and apply steps, so the model actions are unchanged.
 
 Covers: crates/thalvi-app/src/settings.rs crates/thalvi-desktop/src/private.rs crates/thalvi-app/src/commands.rs crates/thalvi-app/src/app.rs crates/thalvi-app/src/agent.rs crates/thalvi-desktop/src/host/channel.rs crates/thalvi-desktop/src/host/windows/pipe.rs '.agents/skills/formal-config-save/**'
