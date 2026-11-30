@@ -181,6 +181,16 @@ pub trait SpeechStream: 'static {
         false
     }
 
+    /// Processes the final queued frames together with end-of-input flush in one pass when the
+    /// stream supports it; `None` falls back to [`accept_batch`](Self::accept_batch) followed by
+    /// [`end_input`](Self::end_input).
+    fn finish_batch(
+        &mut self,
+        _frames: &[Frame],
+    ) -> Option<Result<Vec<RecognizerEvent>, RecognizerError>> {
+        None
+    }
+
     /// The input is complete: no more frames will come. Answers with the text the model held back
     /// for the end of the audio, if any.
     ///
@@ -565,10 +575,17 @@ impl<M: SpeechModel> Work<M> {
                 }
             }
             let started = Instant::now();
-            let result = if let [only] = batch.as_slice() {
-                stream.accept(only)
-            } else {
-                stream.accept_batch(&batch)
+            let (result, ended_here) = match saw_end.then(|| stream.finish_batch(&batch)).flatten()
+            {
+                Some(result) => (result, true),
+                None => (
+                    if let [only] = batch.as_slice() {
+                        stream.accept(only)
+                    } else {
+                        stream.accept_batch(&batch)
+                    },
+                    false,
+                ),
             };
             let took = started.elapsed();
             let count = batch.len();
@@ -584,6 +601,9 @@ impl<M: SpeechModel> Work<M> {
                     for text in texts {
                         let _ = self.events.send(Ok(text));
                     }
+                    if ended_here {
+                        let _ = self.events.send(Ok(RecognizerEvent::Ended));
+                    }
                 }
                 Err(error) => {
                     (self.forget)();
@@ -592,7 +612,7 @@ impl<M: SpeechModel> Work<M> {
                     break;
                 }
             }
-            if saw_end {
+            if saw_end && !ended_here {
                 if self.cancelled.load(Ordering::Relaxed) {
                     outcome = "cancelled";
                     break;

@@ -43,6 +43,29 @@ pub trait FrameDecoder: Send + 'static {
     /// Fails when the model cannot continue.
     fn lookahead(&self, silence: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError>;
 
+    /// Whether audio already in the decoder's look-ahead still holds tokens, without changing what
+    /// the decoder holds. Defaults to running [`lookahead`](Self::lookahead).
+    ///
+    /// # Errors
+    /// Fails when the model cannot continue.
+    fn has_pending(&self, silence: &[f32]) -> Result<bool, RecognizerError> {
+        Ok(self
+            .lookahead(silence)?
+            .iter()
+            .any(|tokens| !tokens.is_empty()))
+    }
+
+    /// Consumes the final `samples` together with trailing `silence` in one encoder pass when
+    /// supported; `None` falls back to [`push`](Self::push) followed by
+    /// [`lookahead`](Self::lookahead).
+    fn push_and_lookahead(
+        &mut self,
+        _samples: &[f32],
+        _silence: &[f32],
+    ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
+        None
+    }
+
     /// A new stretch of text begins; what the model heard stays its acoustic context.
     fn next_segment(&mut self);
 
@@ -105,8 +128,22 @@ impl<D: FrameDecoder> Segments<D> {
             return Ok(self.trailing_blanks >= self.endpoint_blanks + HOLD_FRAMES);
         }
         self.looked_ahead = true;
-        let pending = self.decoder.lookahead(&vec![0.0; self.lookahead_samples])?;
-        Ok(pending.iter().all(Vec::is_empty))
+        Ok(!self
+            .decoder
+            .has_pending(&vec![0.0; self.lookahead_samples])?)
+    }
+
+    fn flush_final(&mut self) -> Vec<RecognizerEvent> {
+        if self.spoken.is_empty() {
+            return Vec::new();
+        }
+        let text = self.text();
+        self.spoken.clear();
+        self.trailing_blanks = 0;
+        self.looked_ahead = false;
+        self.shown.clear();
+        self.decoder.next_segment();
+        vec![RecognizerEvent::Final(text)]
     }
 
     fn take(&mut self, frames: Vec<Vec<usize>>) {
@@ -304,19 +341,28 @@ impl<D: FrameDecoder> SpeechStream for Segments<D> {
         self.decoder.batches_frames()
     }
 
+    fn finish_batch(
+        &mut self,
+        frames: &[Frame],
+    ) -> Option<Result<Vec<RecognizerEvent>, RecognizerError>> {
+        let samples: Vec<f32> = frames
+            .iter()
+            .flatten()
+            .map(|s| f32::from(*s) / PCM_SCALE)
+            .collect();
+        let pending = self
+            .decoder
+            .push_and_lookahead(&samples, &vec![0.0; self.lookahead_samples])?;
+        Some(pending.map(|tokens| {
+            self.take(tokens);
+            self.flush_final()
+        }))
+    }
+
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         let pending = self.decoder.lookahead(&vec![0.0; self.lookahead_samples])?;
         self.take(pending);
-        if self.spoken.is_empty() {
-            return Ok(Vec::new());
-        }
-        let text = self.text();
-        self.spoken.clear();
-        self.trailing_blanks = 0;
-        self.looked_ahead = false;
-        self.shown.clear();
-        self.decoder.next_segment();
-        Ok(vec![RecognizerEvent::Final(text)])
+        Ok(self.flush_final())
     }
 }
 
