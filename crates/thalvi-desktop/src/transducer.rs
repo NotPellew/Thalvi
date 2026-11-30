@@ -1562,7 +1562,7 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
         };
         let mut backend = self.backend.clone();
         let mut predictor = self.predictor.clone();
-        let mut tree = self.tree.clone();
+        let mut tree = self.tree;
         let emitted = backend.decode(
             encoded,
             self.shape.frames,
