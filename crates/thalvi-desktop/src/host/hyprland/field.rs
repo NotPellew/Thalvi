@@ -743,7 +743,7 @@ mod tests {
                     assert_eq!(field.text().unwrap(), want, "{name}");
                 }
                 (Err(FieldLimit::NotShared { app, .. }), None) => {
-                    assert_eq!(app, "t3code", "{name}")
+                    assert_eq!(app, "t3code", "{name}");
                 }
                 (Err(FieldLimit::Desktop(_) | FieldLimit::NoAccessibility), None) => {
                     panic!("{name}: the stub answered instead of selecting")

@@ -587,7 +587,8 @@ impl<A: Win32> Host for Windows<A> {
         }
     }
 
-    fn learn_fields(&self, _on: bool) -> Result<(), FieldLimit> {
+    fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
+        field::listen(on);
         Ok(())
     }
 
