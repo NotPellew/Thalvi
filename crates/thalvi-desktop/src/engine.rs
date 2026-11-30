@@ -23,7 +23,8 @@ use tokio::time::Instant;
 use crate::audio::{AudioError, Frames, InputGate};
 use crate::capture::{
     CaptureFullError, CaptureLimits, CaptureRequest, CaptureRoute, CaptureSession, EndingPauses,
-    Endings, FinalStep, PendingEnding, QuietWindow, has_words,
+    EndingSource, Endings, FinalStep, PartialStep, PendingEnding, Promotion, QuietStep,
+    QuietWindow, has_words,
 };
 use crate::config::{DesktopConfig, Script};
 use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
@@ -653,7 +654,7 @@ struct Live<S> {
     /// Frames the recognizer received, kept only when something will use them.
     sent: Vec<Frame>,
     keep_sent: bool,
-    /// Frames withheld while an ending is pending, until the user is heard continuing.
+    /// Frames withheld while a final-armed ending is pending, until the user is heard continuing.
     held: VecDeque<Frame>,
     speech_run: u8,
     relayed: bool,
@@ -1915,7 +1916,10 @@ where
                 Step::PreviewTimeout => Some(Done::Failed(PreviewError::Unavailable.into())),
                 Step::Event(event) => self.on_event(live, held, event),
                 Step::Frame(Err(error)) => Some(Done::Failed(error.into())),
-                Step::Frame(Ok(queued)) => self.on_frame(live, &queued).await.err().map(Done::from),
+                Step::Frame(Ok(queued)) => match self.on_frame(live, &queued).await {
+                    Ok(done) => done,
+                    Err(stop) => Some(stop.into()),
+                },
                 Step::Cue(end) => {
                     live.last_audio = Instant::now();
                     self.cue_metric(Event::Cue, &end);
@@ -2246,16 +2250,23 @@ where
         live.cues.push(self.cue(cue, Mic::Muted, Instant::now()));
     }
 
+    /// A buffering recognizer's previews are shown only: its capture ends at the pause and the
+    /// final is checked for endings.
     fn on_partial(&self, live: &mut Live<R::Session>, text: String) {
         if has_words(&text) {
             live.notice = None;
         }
-        if live.text.on_partial(&text) {
+        let step = if live.session.buffers_audio() {
+            PartialStep::Unchanged
+        } else {
+            live.text.on_partial(&text)
+        };
+        live.partial = Some(text).filter(|text| !text.trim().is_empty());
+        if step == PartialStep::Cancelled {
             live.submit_preview = None;
             self.ending_state("partial_cancelled");
             self.queue_cue(live, Cue::Cancelled);
         }
-        live.partial = Some(text).filter(|text| !text.trim().is_empty());
         self.publish(live);
     }
 
@@ -2278,32 +2289,41 @@ where
                     self.queue_cue(live, Cue::Cancelled);
                 }
             }
-            Ok(FinalStep::Armed(mut pending)) => {
-                live.submit_preview = None;
-                // A submit's confirmation shows its formatted text, which is sent as shown.
-                if pending.route == CaptureRoute::Submit && self.number_rules.as_digits {
-                    pending.text = self.text_with_numbers(&pending.text);
-                    if let Some(stored) = live.text.pending_mut() {
-                        stored.text.clone_from(&pending.text);
-                    }
+            Ok(FinalStep::Armed(pending)) => {
+                if let Some(done) = self.on_armed(live, pending) {
+                    return Some(done);
                 }
-                if live.relayed {
-                    live.relayed = false;
-                    live.held.clear();
-                    live.speech_run = 0;
-                }
-                live.last_audio = now;
-                // A submit is cleaned before its confirmation is shown.
-                if self.cleans_before_confirm(&pending) {
-                    return Some(Done::Prepare(CaptureRequest {
-                        route: pending.route,
-                        text: pending.text,
-                    }));
-                }
-                self.arm_pending(live);
             }
         }
         self.publish(live);
+        None
+    }
+
+    /// Takes an ending a final or a partial armed: a submit's text is formatted, held frames are
+    /// dropped, and the ending is cleaned or announced.
+    fn on_armed(&self, live: &mut Live<R::Session>, mut pending: PendingEnding) -> Option<Done> {
+        live.submit_preview = None;
+        // A submit's confirmation shows its formatted text, which is sent as shown.
+        if pending.route == CaptureRoute::Submit && self.number_rules.as_digits {
+            pending.text = self.text_with_numbers(&pending.text);
+            if let Some(stored) = live.text.pending_mut() {
+                stored.text.clone_from(&pending.text);
+            }
+        }
+        if live.relayed {
+            live.relayed = false;
+            live.held.clear();
+            live.speech_run = 0;
+        }
+        live.last_audio = Instant::now();
+        // A submit is cleaned before its confirmation is shown.
+        if self.cleans_before_confirm(&pending) {
+            return Some(Done::Prepare(CaptureRequest {
+                route: pending.route,
+                text: pending.text,
+            }));
+        }
+        self.arm_pending(live);
         None
     }
 
@@ -2342,7 +2362,11 @@ where
 
     /// Judges one frame and sends it, or holds it while an ending is pending and the user has
     /// not been heard continuing.
-    async fn on_frame(&mut self, live: &mut Live<R::Session>, queued: &Queued) -> Result<(), Stop> {
+    async fn on_frame(
+        &mut self,
+        live: &mut Live<R::Session>,
+        queued: &Queued,
+    ) -> Result<Option<Done>, Stop> {
         let now = Instant::now();
         live.last_audio = now;
         let frame = &queued.frame;
@@ -2351,9 +2375,14 @@ where
         // the key is up nothing queued after it is said to the recognizer: what is still being
         // recognized finishes, and an aside spoken after the release stays out of the text.
         if live.after_release(queued.order) {
-            return Ok(());
+            return Ok(None);
         }
         let pending = live.text.pending().is_some();
+        // A partial-armed ending keeps audio flowing so the recognizer can still send its final.
+        let holding = live
+            .text
+            .pending()
+            .is_some_and(|ending| ending.source == EndingSource::Final);
         live.speech = self.vad.speech(frame, pending);
         if live.speech {
             live.heard.last = Some(now);
@@ -2382,19 +2411,24 @@ where
                     self.hold_end = Some("empty");
                     return Err(Stop::Failed(CaptureError::NothingHeard));
                 }
-                return Ok(());
+                return Ok(None);
             }
             let mut out = std::mem::take(&mut live.unsent);
             out.push(*frame);
             self.send(live, &out).await?;
-            return Ok(());
+            return Ok(None);
         }
-        if !pending {
+        if !holding {
             live.speech_run = 0;
             live.relayed = false;
             let mut out: Vec<Frame> = live.held.drain(..).collect();
             out.push(*frame);
             self.send(live, &out).await?;
+            if live.speech {
+                self.pause_for_speech(live);
+            } else if let Some(done) = self.on_quiet_frame(live, now) {
+                return Ok(Some(done));
+            }
             if live.session.buffers_audio()
                 && matches!(live.release, Release::Over)
                 && !live.speech
@@ -2411,7 +2445,7 @@ where
                     route: CaptureRoute::Paste,
                 });
             }
-            return Ok(());
+            return Ok(None);
         }
         if live.held.len() == usize::from(CONTINUATION_FRAMES) {
             live.held.pop_front();
@@ -2422,23 +2456,52 @@ where
         } else {
             0
         };
-        if !live.speech && live.text.on_quiet_frame(now) {
-            self.ending_state("quiet_started");
-            self.publish(live);
+        if !live.speech
+            && let Some(done) = self.on_quiet_frame(live, now)
+        {
+            return Ok(Some(done));
         }
         if live.relayed {
             live.held.clear();
             self.pause_for_speech(live);
-            return self.send(live, std::slice::from_ref(frame)).await;
+            return self
+                .send(live, std::slice::from_ref(frame))
+                .await
+                .map(|()| None);
         }
         if live.speech_run >= CONTINUATION_FRAMES {
             live.relayed = true;
             self.ending_state("local_speech_relayed");
             self.pause_for_speech(live);
             let out: Vec<Frame> = live.held.drain(..).collect();
-            return self.send(live, &out).await;
+            return self.send(live, &out).await.map(|()| None);
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// Counts one quiet frame: it starts a countdown, or arms the ending a partial heard.
+    fn on_quiet_frame(&mut self, live: &mut Live<R::Session>, now: Instant) -> Option<Done> {
+        let promotion = match live.text.on_quiet_frame(now) {
+            QuietStep::Nothing => return None,
+            QuietStep::CountdownStarted => {
+                self.ending_state("quiet_started");
+                self.publish(live);
+                return None;
+            }
+            QuietStep::Promoted(promotion) => promotion,
+        };
+        if let Some(partial) = &live.partial {
+            self.recorder
+                .text(&live.dictation, format!("heard: {partial}"));
+        }
+        match promotion {
+            Promotion::NeverMind { dictated } => Some(Done::NeverMind(dictated)),
+            Promotion::Armed(pending) => {
+                let done = self.on_armed(live, pending);
+                self.publish(live);
+                done
+            }
+        }
     }
 
     /// Stops a running countdown while the user is heard speaking, before any words come back.
@@ -2700,14 +2763,24 @@ where
         let route = pending.route;
         let window = pending.window;
         let without_ending = pending.without_ending;
+        let source = pending.source;
         live.submit_preview =
             (route == CaptureRoute::Submit).then(|| LivePreview::new(Instant::now()));
-        self.ending_state(match (window, without_ending) {
+        let outcome = match (window, without_ending) {
             (QuietWindow::WaitingForQuiet, false) => "waiting_for_quiet",
             (QuietWindow::WaitingForQuiet, true) => "waiting_for_quiet_without_ending",
             (QuietWindow::CountingDown { .. }, false) => "pending",
             (QuietWindow::CountingDown { .. }, true) => "pending_without_ending",
-        });
+        };
+        self.recorder.metric(
+            Event::EndingState,
+            outcome,
+            None,
+            json!({"source": match source {
+                EndingSource::Partial => "partial",
+                EndingSource::Final => "final",
+            }}),
+        );
         self.queue_cue(live, Cue::Provisional);
     }
 

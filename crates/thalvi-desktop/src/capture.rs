@@ -352,11 +352,21 @@ pub enum QuietWindow {
     CountingDown { since: Instant },
 }
 
+/// What armed an ending: a recognizer's final, or a partial that a final may still settle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndingSource {
+    Partial,
+    Final,
+}
+
 /// An ending heard but not yet delivered: continued speech cancels it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingEnding {
     pub route: CaptureRoute,
-    /// What will be delivered: the capture without the ending phrase.
+    pub source: EndingSource,
+    /// The capture without the ending phrase, as the recognizer wrote it.
+    pub heard: String,
+    /// What will be delivered: `heard`, rewritten by number formatting or cleanup.
     pub text: String,
     pub window: QuietWindow,
     /// The whole capture is a task and no ending was spoken.
@@ -385,6 +395,55 @@ pub enum FinalStep {
     },
 }
 
+/// What one partial transcript did to the capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartialStep {
+    /// Nothing visible changed.
+    Unchanged,
+    /// The partial cancelled the armed ending.
+    Cancelled,
+}
+
+/// What a partial's ending became after the speaker stayed quiet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Promotion {
+    /// The ending is armed and its quiet window counts from the first quiet frame.
+    Armed(PendingEnding),
+    /// The user said "never mind": the capture is discarded.
+    NeverMind { dictated: Option<String> },
+}
+
+/// What one quiet frame did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuietStep {
+    Nothing,
+    /// The armed ending's countdown started.
+    CountdownStarted,
+    Promoted(Promotion),
+}
+
+/// Quiet frames, 240 ms, an ending heard in a partial must survive before it counts.
+const PROMOTION_FRAMES: u8 = 3;
+
+/// What an ending phrase in the capture so far asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Heard {
+    Deliver {
+        route: CaptureRoute,
+        without_ending: bool,
+    },
+    NeverMind,
+}
+
+/// An ending the latest partial ends in, waiting for quiet to count as armed.
+#[derive(Debug)]
+struct Candidate {
+    heard: Heard,
+    before: String,
+    quiet_frames: u8,
+    quiet_since: Option<Instant>,
+}
+
 /// The capture cannot take more text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("This capture is full. Finish or cancel it before continuing.")]
@@ -407,6 +466,7 @@ pub struct CaptureSession {
     pieces: Vec<String>,
     scratched: bool,
     pending: Option<PendingEnding>,
+    candidate: Option<Candidate>,
 }
 
 impl CaptureSession {
@@ -418,6 +478,7 @@ impl CaptureSession {
             pieces: Vec::new(),
             scratched: false,
             pending: None,
+            candidate: None,
         }
     }
 
@@ -431,6 +492,7 @@ impl CaptureSession {
             pieces: Vec::new(),
             scratched: false,
             pending: None,
+            candidate: None,
         }
     }
 
@@ -482,20 +544,14 @@ impl CaptureSession {
         now: Instant,
         speech: bool,
     ) -> Result<FinalStep, CaptureFullError> {
-        let (closing, text) = closing_punctuation(transcript.trim());
-        let closing = if self.pieces.is_empty() { "" } else { closing };
+        let (closing, text, combined) = self.combined(transcript);
         if text.is_empty() || artifacts_to_end(&text.chars().collect::<Vec<_>>(), 1, 2) {
             self.close_last_piece(closing);
             return Ok(FinalStep::Continue {
                 cancelled_pending: false,
             });
         }
-        let mut combined = self.pieces.join(" ");
-        combined.push_str(closing);
-        if !combined.is_empty() {
-            combined.push(' ');
-        }
-        combined.push_str(text);
+        self.candidate = None;
         let cancelled_pending = self.pending.is_some();
         let ending = self
             .spoken
@@ -546,6 +602,20 @@ impl CaptureSession {
         }
     }
 
+    /// `transcript` split into the punctuation closing the last piece and its own words, and the
+    /// capture so far with it.
+    fn combined<'a>(&self, transcript: &'a str) -> (&'a str, &'a str, String) {
+        let (closing, text) = closing_punctuation(transcript.trim());
+        let closing = if self.pieces.is_empty() { "" } else { closing };
+        let mut combined = self.pieces.join(" ");
+        combined.push_str(closing);
+        if !combined.is_empty() {
+            combined.push(' ');
+        }
+        combined.push_str(text);
+        (closing, text, combined)
+    }
+
     fn close_last_piece(&mut self, closing: &str) {
         if let Some(last) = self.pieces.last_mut() {
             last.push_str(closing);
@@ -576,48 +646,202 @@ impl CaptureSession {
             return Err(CaptureFullError);
         }
         self.pieces.push(text.to_owned());
-        let window = match &self.pending {
-            Some(pending) if pending.route == route && pending.text == before => pending.window,
+        let mut keeps_window = false;
+        if let Some(pending) = self.pending.as_mut()
+            && pending.route == route
+            && pending.without_ending == without_ending
+        {
+            if pending.source == EndingSource::Partial {
+                // The final settles the ending a partial armed; a submit or task restarts its
+                // pause because the pause confirms the text shown.
+                if pending.heard == before {
+                    pending.source = EndingSource::Final;
+                    return Ok(FinalStep::Continue {
+                        cancelled_pending: false,
+                    });
+                }
+                if matches!(route, CaptureRoute::Paste | CaptureRoute::Write) {
+                    pending.source = EndingSource::Final;
+                    pending.heard = before.to_owned();
+                    pending.text = before.to_owned();
+                    return Ok(FinalStep::Continue {
+                        cancelled_pending: false,
+                    });
+                }
+            } else {
+                keeps_window = pending.heard == before;
+            }
+        }
+        let window = self.window(keeps_window, now, speech);
+        Ok(FinalStep::Armed(self.set_pending(
+            route,
+            before,
+            EndingSource::Final,
+            window,
+            without_ending,
+        )))
+    }
+
+    fn window(&self, keeps_window: bool, now: Instant, speech: bool) -> QuietWindow {
+        match &self.pending {
+            Some(pending) if keeps_window => pending.window,
             _ if speech => QuietWindow::WaitingForQuiet,
             _ => QuietWindow::CountingDown { since: now },
-        };
+        }
+    }
+
+    fn set_pending(
+        &mut self,
+        route: CaptureRoute,
+        before: &str,
+        source: EndingSource,
+        window: QuietWindow,
+        without_ending: bool,
+    ) -> PendingEnding {
         let pending = PendingEnding {
             route,
+            source,
+            heard: before.to_owned(),
             text: before.to_owned(),
             window,
             without_ending,
         };
         self.pending = Some(pending.clone());
-        Ok(FinalStep::Armed(pending))
+        pending
     }
 
-    /// Applies a partial transcript; returns whether it cancelled the armed ending.
-    /// Empty and artifact-only partials (`[noise]`, `uh`) never do.
-    pub fn on_partial(&mut self, transcript: &str) -> bool {
-        if self.pending.is_none() || !has_words(transcript) {
-            return false;
+    /// What the capture so far asks for in its ending, if anything a partial may act on:
+    /// scratch is left to finals, since a partial can still change.
+    fn heard_ending(&self, combined: &str) -> Option<(Heard, String)> {
+        let spoken = self.spoken.as_ref()?;
+        let deliver = |route, without_ending| Heard::Deliver {
+            route,
+            without_ending,
+        };
+        let (heard, before) = match spoken.endings.find(combined) {
+            Some((Ending::Paste, before)) => (deliver(CaptureRoute::Paste, false), before),
+            Some((Ending::Write, before)) => (deliver(CaptureRoute::Write, false), before),
+            Some((Ending::Submit, before)) => (deliver(CaptureRoute::Submit, false), before),
+            Some((Ending::Task, before)) => (deliver(CaptureRoute::Task, false), before),
+            Some((Ending::Cancel, before)) => (Heard::NeverMind, before),
+            Some((Ending::Scratch, _)) => return None,
+            None if self.is_whole_task(combined) => (deliver(CaptureRoute::Task, true), combined),
+            None => return None,
+        };
+        (before.chars().count() <= MAX_CAPTURE_CHARS).then(|| (heard, before.to_owned()))
+    }
+
+    /// Applies a partial transcript to a wake capture. An ending the capture so far ends in
+    /// is only a candidate: [`Self::on_quiet_frame`] arms it after [`PROMOTION_FRAMES`] quiet
+    /// frames, so a phrase inside a sentence never acts. A partial restating the armed ending
+    /// changes nothing, and one that changes a pasted or written text updates it in place; any
+    /// other partial with words cancels the armed ending. Empty and artifact-only partials
+    /// (`[noise]`, `uh`) never do.
+    pub fn on_partial(&mut self, transcript: &str) -> PartialStep {
+        if !has_words(transcript) {
+            return PartialStep::Unchanged;
         }
-        self.pending = None;
-        true
-    }
-
-    /// Reports one quiet audio frame; returns whether it started the armed ending's countdown.
-    pub fn on_quiet_frame(&mut self, now: Instant) -> bool {
-        match self.pending.as_mut() {
-            Some(PendingEnding {
-                window: window @ QuietWindow::WaitingForQuiet,
-                ..
-            }) => {
-                *window = QuietWindow::CountingDown { since: now };
-                true
+        let (_, _, combined) = self.combined(transcript);
+        let Some((heard, before)) = self.heard_ending(&combined) else {
+            self.candidate = None;
+            return self.cancel_pending();
+        };
+        if let (
+            Some(pending),
+            Heard::Deliver {
+                route,
+                without_ending,
+            },
+        ) = (self.pending.as_mut(), &heard)
+            && pending.route == *route
+            && pending.without_ending == *without_ending
+        {
+            if pending.heard == before {
+                return PartialStep::Unchanged;
             }
-            _ => false,
+            if pending.source == EndingSource::Partial
+                && matches!(route, CaptureRoute::Paste | CaptureRoute::Write)
+            {
+                pending.heard.clone_from(&before);
+                pending.text = before;
+                return PartialStep::Unchanged;
+            }
+        }
+        if self
+            .candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.heard == heard && candidate.before == before)
+        {
+            return PartialStep::Unchanged;
+        }
+        self.candidate = Some(Candidate {
+            heard,
+            before,
+            quiet_frames: 0,
+            quiet_since: None,
+        });
+        self.cancel_pending()
+    }
+
+    fn cancel_pending(&mut self) -> PartialStep {
+        if self.pending.take().is_some() {
+            PartialStep::Cancelled
+        } else {
+            PartialStep::Unchanged
         }
     }
 
-    /// Reports local speech while an ending is pending; returns whether it stopped a running
-    /// countdown, which restarts at the next quiet frame. A recognized partial still cancels.
+    /// Reports one quiet audio frame: it starts the armed ending's countdown, or counts toward
+    /// arming the ending a partial heard.
+    pub fn on_quiet_frame(&mut self, now: Instant) -> QuietStep {
+        if let Some(PendingEnding {
+            window: window @ QuietWindow::WaitingForQuiet,
+            ..
+        }) = self.pending.as_mut()
+        {
+            *window = QuietWindow::CountingDown { since: now };
+            return QuietStep::CountdownStarted;
+        }
+        let Some(candidate) = self.candidate.as_mut() else {
+            return QuietStep::Nothing;
+        };
+        let since = *candidate.quiet_since.get_or_insert(now);
+        candidate.quiet_frames += 1;
+        if candidate.quiet_frames < PROMOTION_FRAMES {
+            return QuietStep::Nothing;
+        }
+        let Some(Candidate { heard, before, .. }) = self.candidate.take() else {
+            return QuietStep::Nothing;
+        };
+        match heard {
+            Heard::NeverMind => {
+                self.pieces.clear();
+                self.pending = None;
+                QuietStep::Promoted(Promotion::NeverMind {
+                    dictated: (!before.trim().is_empty()).then_some(before),
+                })
+            }
+            Heard::Deliver {
+                route,
+                without_ending,
+            } => QuietStep::Promoted(Promotion::Armed(self.set_pending(
+                route,
+                &before,
+                EndingSource::Partial,
+                QuietWindow::CountingDown { since },
+                without_ending,
+            ))),
+        }
+    }
+
+    /// Reports local speech; returns whether it stopped a running countdown, which restarts at
+    /// the next quiet frame. It also restarts the quiet an unarmed partial ending needs. A
+    /// recognized partial still cancels.
     pub fn on_local_speech(&mut self) -> bool {
+        if let Some(candidate) = self.candidate.as_mut() {
+            candidate.quiet_frames = 0;
+            candidate.quiet_since = None;
+        }
         match self.pending.as_mut() {
             Some(PendingEnding {
                 window: window @ QuietWindow::CountingDown { .. },
@@ -788,6 +1012,25 @@ mod tests {
         CaptureSession::new(Endings::default(), EndingPauses::default(), Vec::new())
     }
 
+    fn partial(session: &mut CaptureSession, text: &str) -> PartialStep {
+        session.on_partial(text)
+    }
+
+    /// `frames` quiet frames 80 ms apart from `base`; the last step.
+    fn quiet(session: &mut CaptureSession, base: Instant, frames: u64) -> QuietStep {
+        (0..frames)
+            .map(|frame| session.on_quiet_frame(ms(base, frame * 80)))
+            .last()
+            .unwrap()
+    }
+
+    fn promoted(step: QuietStep) -> PendingEnding {
+        match step {
+            QuietStep::Promoted(Promotion::Armed(pending)) => pending,
+            other => panic!("not armed: {other:?}"),
+        }
+    }
+
     fn ms(base: Instant, millis: u64) -> Instant {
         base + Duration::from_millis(millis)
     }
@@ -879,7 +1122,9 @@ mod tests {
         assert_eq!(
             step,
             FinalStep::Armed(PendingEnding {
+                source: EndingSource::Final,
                 route: CaptureRoute::Paste,
+                heard: "hello".to_owned(),
                 text: "hello".to_owned(),
                 window: QuietWindow::WaitingForQuiet,
                 without_ending: false,
@@ -888,8 +1133,11 @@ mod tests {
         assert_eq!(session.ready_at(), None);
         assert_eq!(session.poll_ready(ms(base, 100_000)), None);
 
-        assert!(session.on_quiet_frame(ms(base, 10_000)));
-        assert!(!session.on_quiet_frame(ms(base, 10_080)));
+        assert_eq!(
+            session.on_quiet_frame(ms(base, 10_000)),
+            QuietStep::CountdownStarted
+        );
+        assert_eq!(session.on_quiet_frame(ms(base, 10_080)), QuietStep::Nothing);
         assert_eq!(
             session.pending().map(|pending| pending.window),
             Some(QuietWindow::CountingDown {
@@ -919,7 +1167,10 @@ mod tests {
         assert_eq!(session.ready_at(), None);
         assert_eq!(session.poll_ready(ms(base, 100_000)), None);
 
-        assert!(session.on_quiet_frame(ms(base, 3_000)));
+        assert_eq!(
+            session.on_quiet_frame(ms(base, 3_000)),
+            QuietStep::CountdownStarted
+        );
         assert_eq!(session.poll_ready(ms(base, 3_699)), None);
         assert!(session.poll_ready(ms(base, 3_700)).is_some());
     }
@@ -931,13 +1182,13 @@ mod tests {
         session
             .on_final("hello submit", ms(base, 10_000), false)
             .unwrap();
-        assert!(!session.on_partial(""));
-        assert!(!session.on_partial("[noise]"));
+        assert_eq!(partial(&mut session, ""), PartialStep::Unchanged);
+        assert_eq!(partial(&mut session, "[noise]"), PartialStep::Unchanged);
         assert!(session.pending().is_some());
-        assert!(session.on_partial("more"));
+        assert_eq!(partial(&mut session, "more"), PartialStep::Cancelled);
         assert_eq!(session.pending(), None);
         assert_eq!(session.poll_ready(ms(base, 12_500)), None);
-        assert!(!session.on_partial("more again"));
+        assert_eq!(partial(&mut session, "more again"), PartialStep::Unchanged);
 
         assert_eq!(
             session.on_final("  ", ms(base, 11_000), false),
@@ -957,6 +1208,175 @@ mod tests {
                 text: "hello submit more words".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn a_partial_ending_arms_after_quiet_and_a_final_settles_it() {
+        let base = Instant::now();
+        let mut session = session();
+        feed(&mut session, &["first piece"]);
+        assert_eq!(
+            partial(&mut session, "second paste that"),
+            PartialStep::Unchanged
+        );
+        assert_eq!(session.pending(), None, "a candidate is silent until quiet");
+        assert_eq!(quiet(&mut session, base, 2), QuietStep::Nothing);
+        let pending = promoted(session.on_quiet_frame(ms(base, 160)));
+        assert_eq!(
+            (pending.route, pending.source, pending.heard.as_str()),
+            (
+                CaptureRoute::Paste,
+                EndingSource::Partial,
+                "first piece second"
+            )
+        );
+        assert_eq!(
+            pending.window,
+            QuietWindow::CountingDown { since: base },
+            "the window counts from the first quiet frame"
+        );
+        assert_eq!(
+            session.text(),
+            "first piece",
+            "a partial is never kept as text"
+        );
+
+        // A restated partial changes nothing, whatever the engine made of the text.
+        session.pending_mut().unwrap().text = "rewritten".to_owned();
+        assert_eq!(
+            partial(&mut session, "second paste that."),
+            PartialStep::Unchanged
+        );
+        assert_eq!(session.pending().unwrap().text, "rewritten");
+        // A changed text for the same pasted route is taken in place, keeping the window.
+        assert_eq!(
+            partial(&mut session, "third paste that"),
+            PartialStep::Unchanged
+        );
+        let pending = session.pending().unwrap();
+        assert_eq!(pending.text, "first piece third");
+        assert_eq!(pending.window, QuietWindow::CountingDown { since: base });
+
+        // A final with the same heard text settles it without re-arming.
+        assert_eq!(
+            session.on_final("third paste that", ms(base, 400), true),
+            Ok(FinalStep::Continue {
+                cancelled_pending: false
+            })
+        );
+        let pending = session.pending().unwrap();
+        assert_eq!(
+            (pending.source, pending.window),
+            (
+                EndingSource::Final,
+                QuietWindow::CountingDown { since: base }
+            )
+        );
+        assert_eq!(session.text(), "first piece third paste that");
+    }
+
+    #[test]
+    fn a_final_differing_from_a_partial_submit_restarts_its_window() {
+        let base = Instant::now();
+        let mut session = session();
+        partial(&mut session, "hello submit");
+        quiet(&mut session, base, 3);
+        let step = session
+            .on_final("hello there submit", ms(base, 1_000), false)
+            .unwrap();
+        let FinalStep::Armed(pending) = step else {
+            panic!("not armed: {step:?}");
+        };
+        assert_eq!(
+            (pending.heard.as_str(), pending.source, pending.window),
+            (
+                "hello there",
+                EndingSource::Final,
+                QuietWindow::CountingDown {
+                    since: ms(base, 1_000)
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn an_ending_in_a_partial_acts_only_after_quiet_and_only_when_a_final_would_deliver() {
+        let base = Instant::now();
+        // (said, what it became after three quiet frames)
+        type Armed = Option<(CaptureRoute, &'static str, bool)>;
+        let cases: [(&str, Armed); 5] = [
+            ("hello submit", Some((CaptureRoute::Submit, "hello", false))),
+            (
+                "hello write that out",
+                Some((CaptureRoute::Write, "hello", false)),
+            ),
+            (
+                "open google.com",
+                Some((CaptureRoute::Task, "open google.com", true)),
+            ),
+            ("hello scratch that", None),
+            ("hello", None),
+        ];
+        for (said, armed) in cases {
+            let mut session = session();
+            partial(&mut session, said);
+            let step = quiet(&mut session, base, 3);
+            match armed {
+                Some((route, heard, without_ending)) => {
+                    let pending = promoted(step);
+                    assert_eq!(
+                        (
+                            pending.route,
+                            pending.heard.as_str(),
+                            pending.without_ending
+                        ),
+                        (route, heard, without_ending),
+                        "{said:?}"
+                    );
+                }
+                None => assert_eq!(step, QuietStep::Nothing, "{said:?}"),
+            }
+            assert_eq!(session.text(), "", "{said:?}");
+        }
+
+        // Speech restarts the quiet; a changed partial drops the candidate.
+        let mut session = session();
+        partial(&mut session, "hello paste that");
+        quiet(&mut session, base, 2);
+        assert!(!session.on_local_speech());
+        assert_eq!(quiet(&mut session, base, 2), QuietStep::Nothing);
+        assert_eq!(session.pending(), None);
+        promoted(session.on_quiet_frame(ms(base, 160)));
+        let mut session = self::session();
+        partial(&mut session, "hello paste that");
+        quiet(&mut session, base, 2);
+        partial(&mut session, "hello paste that into the doc");
+        assert_eq!(quiet(&mut session, base, 3), QuietStep::Nothing);
+        assert_eq!(session.pending(), None);
+
+        // Never mind acts at promotion and keeps what was dictated.
+        let mut session = self::session();
+        feed(&mut session, &["first"]);
+        partial(&mut session, "second never mind");
+        assert_eq!(
+            quiet(&mut session, base, 3),
+            QuietStep::Promoted(Promotion::NeverMind {
+                dictated: Some("first second".to_owned())
+            })
+        );
+        assert_eq!(session.text(), "");
+
+        // Another ending cancels the armed one; a hold has no endings.
+        let mut session = self::session();
+        partial(&mut session, "hello submit");
+        quiet(&mut session, base, 3);
+        assert_eq!(
+            partial(&mut session, "hello paste that"),
+            PartialStep::Cancelled
+        );
+        let mut hold = CaptureSession::without_endings();
+        partial(&mut hold, "hello submit");
+        assert_eq!(quiet(&mut hold, base, 3), QuietStep::Nothing);
     }
 
     #[test]
@@ -1045,7 +1465,11 @@ mod tests {
             session
                 .on_final("hello submit", ms(base, 10_000), false)
                 .unwrap();
-            assert!(!session.on_partial(noise), "{noise:?}");
+            assert_eq!(
+                partial(&mut session, noise),
+                PartialStep::Unchanged,
+                "{noise:?}"
+            );
             assert_eq!(
                 session
                     .poll_ready(ms(base, 12_500))
@@ -1064,7 +1488,7 @@ mod tests {
         session
             .on_final("hello submit", ms(base, 10_000), false)
             .unwrap();
-        assert!(session.on_partial("more"));
+        assert_eq!(partial(&mut session, "more"), PartialStep::Cancelled);
         session
             .on_final("[noise]", ms(base, 11_000), false)
             .unwrap();
@@ -1084,7 +1508,10 @@ mod tests {
             matches!(&armed_task, FinalStep::Armed(pending) if pending.without_ending),
             "{armed_task:?}"
         );
-        assert!(task_session.on_partial("and also"));
+        assert_eq!(
+            partial(&mut task_session, "and also"),
+            PartialStep::Cancelled
+        );
         assert_eq!(task_session.pending(), None);
         task_session.on_final("[noise]", now, false).unwrap();
         assert_eq!(task_session.pending(), None);
@@ -1264,7 +1691,7 @@ mod tests {
         let mut session = session();
         feed(&mut session, &["first piece"]);
         feed(&mut session, &["second submit"]);
-        assert!(session.on_partial("more"));
+        assert_eq!(partial(&mut session, "more"), PartialStep::Cancelled);
         feed(&mut session, &["scratch that"]);
         assert_eq!(session.text(), "first piece");
 

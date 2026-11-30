@@ -1098,6 +1098,60 @@ async fn an_ending_is_delivered_once_the_quiet_pause_has_passed() {
             // Noise without words delays the commit: the pause restarts at the first quiet frame.
             commit: 1840 + 700,
         },
+        Case {
+            // The ending arms at the third quiet frame, but counts from the first (1040).
+            name: "an ending heard only in partials arms after 240 ms of quiet and repeats change nothing",
+            script: vec![
+                Audio(1000, Quiet),
+                Partial(1000, "Hello paste that"),
+                Audio(1500, Quiet),
+                Partial(1500, "Hello paste that."),
+            ],
+            route: CaptureRoute::Paste,
+            text: "Hello",
+            provisional_at: &[1200],
+            commit: 1040 + 700,
+        },
+        Case {
+            name: "a final settling a partial-armed ending keeps its window and cue",
+            script: vec![
+                Audio(1000, Quiet),
+                Partial(1000, "Hello paste that"),
+                Audio(1500, Quiet),
+                Final(1500, "Hello paste that."),
+            ],
+            route: CaptureRoute::Paste,
+            text: "Hello",
+            provisional_at: &[1200],
+            commit: 1040 + 700,
+        },
+        Case {
+            name: "a partial-armed submit settled by the same final is not shown again",
+            script: vec![
+                Audio(1000, Quiet),
+                Partial(1000, "Run tests submit"),
+                Audio(1500, Quiet),
+                Final(1500, "Run tests submit."),
+            ],
+            route: CaptureRoute::Submit,
+            text: "Run tests",
+            provisional_at: &[1200],
+            // A submit's pause restarts when its confirmation is shown.
+            commit: 1200 + 2500,
+        },
+        Case {
+            name: "a final that changes a partial-armed submit's text arms it again with a new pause",
+            script: vec![
+                Audio(1000, Quiet),
+                Partial(1000, "Run tests submit"),
+                Audio(1500, Quiet),
+                Final(1500, "Run test submit."),
+            ],
+            route: CaptureRoute::Submit,
+            text: "Run test",
+            provisional_at: &[1200, 1500],
+            commit: 1500 + 2500,
+        },
     ];
     LocalSet::new()
         .run_until(async {
@@ -1342,22 +1396,45 @@ async fn audio_held_back_by_a_cancelled_ending_is_sent_with_the_next_frame() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_ending_heard_only_in_a_partial_never_arms() {
+async fn partial_endings_wait_for_quiet_keep_audio_flowing_and_yield_to_more_words() {
     LocalSet::new()
         .run_until(async {
             let (mut rig, engine, frames) = Rig::new("{}");
             let task = capture_task(engine, frames);
             rig.open().await;
             rig.feed_until(1000, Kind::Quiet).await;
+            // "paste that" inside a sentence: speech returns before 240 ms of quiet.
             rig.partial("Hello paste that").await;
-            rig.feed_until(6000, Kind::Quiet).await;
-            assert!(!task.is_finished());
+            rig.feed_until(1100, Kind::Quiet).await;
+            rig.feed_until(1400, Kind::Voice).await;
+            rig.partial("Hello paste that into the doc").await;
+            rig.feed_until(2400, Kind::Quiet).await;
             assert_eq!(rig.started(Cue::Provisional).len(), 0);
-            assert!(matches!(rig.state(), EngineState::Capturing { .. }));
-            rig.finals("never mind").await;
+            assert_eq!(rig.started(Cue::Cancelled).len(), 0);
+            assert!(!task.is_finished());
+
+            // An armed ending leaves every frame going to the recognizer, and more words cancel it.
+            rig.partial("Hello paste that into the doc paste that")
+                .await;
+            rig.feed_until(2800, Kind::Quiet).await;
+            assert_eq!(rig.started(Cue::Provisional).len(), 1);
+            let sent = rig.sent().len();
+            rig.feed_until(3000, Kind::Quiet).await;
+            assert_eq!(rig.sent().len(), sent + 2);
+            rig.partial("Hello paste that into the doc paste that please")
+                .await;
+            assert_eq!(rig.started(Cue::Cancelled), [3000]);
+            rig.feed_until(5000, Kind::Quiet).await;
+            assert!(!task.is_finished());
+
+            // "never mind" acts from a partial once it has been quiet, with no further pause.
+            rig.partial("Hello never mind").await;
+            rig.feed_until(5400, Kind::Quiet).await;
             assert_eq!(
                 finished(task).await,
-                CaptureOutcome::Cancelled { dictated: None }
+                CaptureOutcome::Cancelled {
+                    dictated: Some("Hello".to_owned())
+                }
             );
         })
         .await;
