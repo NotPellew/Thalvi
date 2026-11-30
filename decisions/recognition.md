@@ -55,6 +55,9 @@ Turning speech into text: on-device models, speech servers and the word list.
   downloads; servers keep the 8 s limit. Why: a read takes seconds and ends, a 1.3 GB download takes minutes.
   Rejected: one longer fixed limit for both.
 - **One recognizer per capture.** Exactly one live entry is active and its text goes straight to number formatting, the optional cleanup and delivery. Why: rarely used; the final pass was not noticeably better; one role keeps Settings to a single pick. Rejected: extras merged by the chat model and a final pass (both removed by #727).
+- **Parakeet hears silence as NeMo pads it, and words only where there was voice.** Each mel bin is normalized over the audio's own frames, and the 0.8 s after it is zero features; a stretch without three 80 ms frames of voice in a row yields no words.
+  Why: zero samples in the statistics made clear speech decode empty at some lengths (4 of 1209 cuts; sherpa-onnx and the fp32 export too) and cut the last word when a hold ended on it (21 → 10 errors in 425 words); the new statistics made steady hum read as "Yeah" (31 words on 12 fan sounds, none with the gate), while speech down to −40 dB and single words stay unchanged.
+  Rejected: beam search (12–17 empty), the fp32 encoder (more empty), a retry with a longer pad (treats the symptom), any one voiced frame (hum passes it: 8 words).
 - **Long dictation repair.** A decoding that commits 24 frames without a token while the voice detector still hears speech
   replays the whole stretch, and the final hears the last eight seconds again from a word boundary, with the silence after it;
   only a stretch up to 9.6 s is heard whole. Why: a windowed encode's frames differ from the stretch's, so the greedy search can
