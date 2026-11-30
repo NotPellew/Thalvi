@@ -44,7 +44,7 @@ if ($UpdateFeed) {
 
 $config = Join-Path $env:APPDATA 'thalvi\desktop.json'
 New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
-Set-Content $config '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true}}'
+Set-Content $config '{"stt":{"learn_from_corrections":true,"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"history":{"enabled":true},"recordings":{"metrics":true}}'
 
 Start-Process $Installer -ArgumentList '/S' -Wait
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\Thalvi\thalvi-desktop.exe'
@@ -277,6 +277,29 @@ function Get-CaptureSpan([string]$Metrics) {
     ForEach-Object { [pscustomobject]@{ Start = $_.ts_ms - $_.duration_ms; End = $_.ts_ms } })
 }
 
+# The deliver host call's own latency in ms; never the text it pasted.
+function Get-DeliveryMs([string]$Metrics) {
+  @(Get-Content -LiteralPath $Metrics -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.event -eq 'desktop_host_call' -and $_.call -eq 'deliver' } |
+    ForEach-Object { $_.duration_ms })
+}
+
+# The newest History entry, when the file exists and is readable.
+function Get-NewestHistoryEntry([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  try {
+    $entries = @(Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json)
+  } catch { return $null }
+  return $entries | Select-Object -First 1
+}
+
+# The last field watch outcome in the metrics log.
+function Get-LearnOutcome([string]$Metrics) {
+  @(Get-Content -LiteralPath $Metrics -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.event -eq 'desktop_field_watch' } |
+    Select-Object -Last 1 | ForEach-Object { $_.outcome }) -join ''
+}
+
 function Write-StepNote([string]$Note) {
   Write-Output $Note
   if ($env:GITHUB_STEP_SUMMARY) {
@@ -491,6 +514,53 @@ function Invoke-FileDelivery {
     } else {
       Write-StepNote "Screen-reader announcement check: not run. The session could not listen for UI Automation events: $script:listenError"
     }
+
+    $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
+    $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
+    if ($script:shellNotice) {
+      Write-StepNote 'Correction check: not run — the desktop was in front, so the dictation was only copied and there was no pasted field to edit.'
+    } else {
+      $injectError = ''
+      $edited = ''
+      try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows]::Focus([uint32]$script:owned.Id)
+        [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
+        [System.Windows.Forms.SendKeys]::SendWait('^+{RIGHT}')
+        [System.Windows.Forms.SendKeys]::SendWait('Zed ')
+        $edited = [string](Read-NotepadText $script:owned.Id).text
+      } catch {
+        $injectError = $_ | Out-String
+      }
+      if (-not $injectError) {
+        try {
+          if (-not [Windows]::FocusTaskbar()) { throw 'the taskbar could not be brought to the front' }
+        } catch {
+          $injectError = $_ | Out-String
+        }
+      }
+      if ($injectError) {
+        Write-StepNote "Correction check: not run — the session could not edit the field and move focus: $($injectError.Trim())"
+      } else {
+        $learnError = ''
+        try {
+          Wait-Until {
+            $entry = Get-NewestHistoryEntry $history
+            $null -ne $entry -and
+              (ConvertTo-DictationComparable ([string]$entry.corrected)) -eq (ConvertTo-DictationComparable $edited)
+          } 'the corrected text in history.json' 30
+          Wait-Until { (Get-LearnOutcome $metrics) -eq 'corrected' } 'the learn outcome in metrics.jsonl' 30
+        } catch {
+          $learnError = $_ | Out-String
+        }
+        if ($learnError) {
+          throw "the correction was not learned: $($learnError.Trim())"
+        }
+        Write-StepNote "Correction check: run — History's newest entry has the edited text as corrected and the watch recorded $(Get-LearnOutcome $metrics)."
+      }
+    }
+    $deliveries = @(Get-DeliveryMs $metrics)
+    Write-StepNote "Delivery timing with learning on: $($deliveries -join ', ') ms for the deliver host call. Delivery timing without learning: not run — this smoke has no baseline run, so the two cannot be compared."
   } finally {
     if ($script:listening) {
       [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)`t$($_.Item3)" } |
