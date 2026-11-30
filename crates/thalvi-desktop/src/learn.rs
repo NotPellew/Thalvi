@@ -26,7 +26,9 @@ pub enum FieldEnd {
 pub enum FieldLimit {
     Desktop(&'static str),
     NoAccessibility,
-    NotShared { app: String },
+    NotShared {
+        app: String,
+    },
     /// An app shares no text, with advice that fits the desktop it runs on.
     NotSharedWithHint {
         app: String,

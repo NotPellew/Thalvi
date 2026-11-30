@@ -9,7 +9,6 @@ use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ::windows::core::{IUnknown, Interface};
 use ::windows::Win32::Foundation::HWND;
 use ::windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -19,6 +18,7 @@ use ::windows::Win32::UI::Accessibility::{
     IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindow};
+use ::windows::core::{IUnknown, Interface};
 
 use super::{Hwnd, Win32};
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
@@ -82,10 +82,9 @@ fn session<T>(work: impl FnOnce(&IUIAutomation) -> Result<T, FieldEnd>) -> Resul
 
     let _apartment = Apartment::enter().ok_or(FieldEnd::Unreadable)?;
     // SAFETY: CUIAutomation is the documented local client, and no outer object is aggregated.
-    let automation: IUIAutomation = unsafe {
-        CoCreateInstance(&CUIAutomation, None::<&IUnknown>, CLSCTX_ALL)
-    }
-    .map_err(|_| FieldEnd::Unreadable)?;
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None::<&IUnknown>, CLSCTX_ALL) }
+            .map_err(|_| FieldEnd::Unreadable)?;
     let bounded: IUIAutomation2 = automation.cast().map_err(|_| FieldEnd::Unreadable)?;
     // SAFETY: plain timeouts on the client made above; they stop a hung app blocking a read.
     unsafe {
@@ -141,8 +140,8 @@ impl Automation for Uia {
         loop {
             if let Ok(found) = session(|automation| {
                 // SAFETY: the client is live on this thread for the whole call.
-                let element = unsafe { automation.GetFocusedElement() }
-                    .map_err(|_| FieldEnd::Unreadable)?;
+                let element =
+                    unsafe { automation.GetFocusedElement() }.map_err(|_| FieldEnd::Unreadable)?;
                 Ok(Focused {
                     root: root_of(automation, &element),
                     protected: protected(&element),
@@ -172,10 +171,11 @@ impl Automation for Uia {
                 return Err(FieldEnd::Unreadable);
             }
             // SAFETY: the element is live; a missing pattern is an error, never a text request.
-            if let Ok(text) =
-                unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
-                    .and_then(|pattern| unsafe { pattern.DocumentRange() })
-                    .and_then(|range| unsafe { range.GetText(limit) })
+            if let Ok(text) = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            }
+            .and_then(|pattern| unsafe { pattern.DocumentRange() })
+            .and_then(|range| unsafe { range.GetText(limit) })
             {
                 return Ok(text.to_string());
             }
@@ -315,8 +315,8 @@ pub(super) fn probe<A: Win32 + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -563,8 +563,9 @@ mod live {
     use ::windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_PASSWORD, GetMessageW,
-        MSG, PostThreadMessageW, RegisterClassW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-        SW_SHOW, WINDOW_STYLE, WM_APP, WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        MSG, PostThreadMessageW, RegisterClassW, SW_SHOW, SetForegroundWindow, SetWindowTextW,
+        ShowWindow, WINDOW_STYLE, WM_APP, WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW,
+        WS_VISIBLE,
     };
     use ::windows::core::{HSTRING, w};
 
@@ -625,9 +626,7 @@ mod live {
     impl Drop for Window {
         fn drop(&mut self) {
             // SAFETY: plain values; the window thread's loop ends on WM_QUIT.
-            let _ = unsafe {
-                PostThreadMessageW(self.parts.thread, WM_QUIT, WPARAM(0), LPARAM(0))
-            };
+            let _ = unsafe { PostThreadMessageW(self.parts.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
             if let Some(handle) = self.handle.take() {
                 let _ = handle.join();
             }
@@ -695,7 +694,10 @@ mod live {
                 )
             }
         };
-        let (plain, password) = match (edit(WINDOW_STYLE(0), top), edit(WINDOW_STYLE(ES_PASSWORD as u32), top)) {
+        let (plain, password) = match (
+            edit(WINDOW_STYLE(0), top),
+            edit(WINDOW_STYLE(ES_PASSWORD as u32), top),
+        ) {
             (Ok(plain), Ok(password)) => (plain, password),
             (Err(error), _) | (_, Err(error)) => {
                 let _ = ready.send(Err(error.to_string()));

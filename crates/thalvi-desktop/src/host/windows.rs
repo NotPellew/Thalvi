@@ -575,9 +575,7 @@ impl<A: Win32> Host for Windows<A> {
     fn watch_field(&self, target: &Target) -> Result<Box<dyn FieldProbe>, FieldLimit> {
         match target {
             Target::Window {
-                window,
-                identity,
-                ..
+                window, identity, ..
             } => Ok(field::probe(
                 Arc::clone(&self.api),
                 *window,
