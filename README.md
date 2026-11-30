@@ -29,7 +29,7 @@ Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste im
 
 ### Terminal safety & platform support
 
-Thalvi pastes via the clipboard (**Ctrl+V**, or **Ctrl+Shift+V** in known Linux terminals), keeping line breaks intact. In terminals, unconfirmed multi-line text stays on the clipboard so nothing executes unread; `"submit"` pastes after its confirmation pause (with a 250 ms delay before Enter on Hyprland).
+Thalvi pastes via the clipboard (**Ctrl+V**, or **Ctrl+Shift+V** in known Linux terminals), keeping line breaks intact. On Windows your own clipboard comes back half a second after the paste, and dictations stay out of clipboard history. In terminals, unconfirmed multi-line text stays on the clipboard so nothing executes unread; `"submit"` pastes after its confirmation pause (with a 250 ms delay before Enter on Hyprland).
 
 | Desktop | Support |
 | --- | --- |
