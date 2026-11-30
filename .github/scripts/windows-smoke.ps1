@@ -293,11 +293,11 @@ function Get-NewestHistoryEntry([string]$Path) {
   return $entries | Select-Object -Last 1
 }
 
-# The last field watch outcome in the metrics log.
+# The last field watch's outcome and why it ended, from the metrics log.
 function Get-LearnOutcome([string]$Metrics) {
   @(Get-Content -LiteralPath $Metrics -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.event -eq 'desktop_field_watch' } |
-    Select-Object -Last 1 | ForEach-Object { $_.outcome }) -join ''
+    Select-Object -Last 1 | ForEach-Object { "$($_.outcome)/$($_.end)" }) -join ''
 }
 
 function Write-StepNote([string]$Note) {
@@ -555,20 +555,22 @@ function Invoke-FileDelivery {
     }
 
     $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
-    if ($script:shellNotice) {
-      $learningOn = Invoke-NotepadPaste
-    } else {
-      Wait-Until { @(Get-DeliveryMs $metrics).Count -gt $before } 'the Notepad delivery timing' 30
-      $learningOn = @{ ms = (Get-DeliveryMs $metrics | Select-Object -Last 1) }
-    }
+    # A fresh paste, edited at once, so no earlier check can move focus and end its watch first.
+    $learningOn = Invoke-NotepadPaste
+    $afterPaste = [Windows]::ForegroundClass()
     if ($learningOn.error) {
       Write-StepNote "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
       Write-StepNote "Delivery timing comparison: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
     } else {
       $injectError = ''
+      $focusLost = ''
       $edited = ''
       try {
-        $original = Focus-NotepadEditor
+        $read = Read-NotepadText $script:owned.Id
+        if ($read.ok -ne $true) { throw "The pasted Notepad text could not be read: $($read.error)" }
+        $original = [string]$read.text
+        $beforeEdit = [Windows]::ForegroundClass()
+        if ($beforeEdit -ne 'Notepad') { $focusLost = $beforeEdit; throw 'focus left Notepad' }
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
         [System.Windows.Forms.SendKeys]::SendWait('^+{RIGHT}')
@@ -586,16 +588,23 @@ function Invoke-FileDelivery {
       } catch {
         $injectError = $_.Exception.Message
       }
+      if ($focusLost) {
+        throw "Focus left Notepad between the paste and the edit, which ends the field watch. Foreground after the paste: $afterPaste; before the edit: $focusLost. Last field watch (outcome/end): $(Get-LearnOutcome $metrics)."
+      }
       if ($injectError) {
         Write-StepNote "Correction check: not run. The session could not edit the field and move focus. $injectError"
       } else {
-        Wait-Until {
-          $entry = Get-NewestHistoryEntry $history
-          $null -ne $entry -and $entry.corrected -and
-            (ConvertTo-DictationComparable ([string]$entry.text)) -eq (ConvertTo-DictationComparable $original) -and
-            (ConvertTo-DictationComparable ([string]$entry.corrected)) -eq (ConvertTo-DictationComparable $edited)
-        } 'the corrected text in the newest History entry' 30
-        Wait-Until { (Get-LearnOutcome $metrics) -eq 'corrected' } 'the learn outcome in metrics.jsonl' 30
+        try {
+          Wait-Until {
+            $entry = Get-NewestHistoryEntry $history
+            $null -ne $entry -and $entry.corrected -and
+              (ConvertTo-DictationComparable ([string]$entry.text)) -eq (ConvertTo-DictationComparable $original) -and
+              (ConvertTo-DictationComparable ([string]$entry.corrected)) -eq (ConvertTo-DictationComparable $edited)
+          } 'the corrected text in the newest History entry' 30
+        } catch {
+          throw "$($_.Exception.Message). Last field watch (outcome/end): $(Get-LearnOutcome $metrics). Foreground after the paste: $afterPaste."
+        }
+        Wait-Until { (Get-LearnOutcome $metrics) -like 'corrected/*' } 'the learn outcome in metrics.jsonl' 30
         # High risk: #875 - the watched field must never reach the app's logs.
         foreach ($name in 'app.log', 'app.err') {
           $log = [string](Get-Content -LiteralPath (Join-Path $OutDir $name) -Raw)
