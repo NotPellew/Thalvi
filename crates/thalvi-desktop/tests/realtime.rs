@@ -175,7 +175,7 @@ async fn a_recognizer_that_does_not_announce_boosting_never_sees_the_word_list()
     session.close().await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
     let hangs_up = answers(vec![Message::Close(None)]).await;
     let forbids = answers(vec![Message::Close(Some(CloseFrame {
@@ -209,6 +209,8 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
         let direct = recognizer(address, &[]);
         let connecting = direct.connect();
         let error = if address == &silent {
+            // Paused only here: Windows refuses a closed port after about two seconds of real time.
+            tokio::time::pause();
             let (error, ()) =
                 tokio::join!(connecting, tokio::time::advance(Duration::from_secs(11)));
             error.err().expect("connect fails")
