@@ -655,3 +655,95 @@ impl Win32 for Real {
         result.0 as usize > 32
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{MARKS, Windows, dictation};
+    use super::*;
+    use crate::host::{Host, Restored};
+
+    fn registered(name: &str) -> u32 {
+        // SAFETY: the name is a NUL-terminated wide string that outlives the call.
+        unsafe { RegisterClipboardFormatW(&HSTRING::from(name)) }
+    }
+
+    /// Whether `clips` hold `format` starting with `bytes`; Windows may round a block's size up.
+    fn holds(clips: &[Clip], format: u32, bytes: &[u8]) -> bool {
+        clips.iter().any(|clip| {
+            clip.format == Format::Id(format)
+                && matches!(&clip.data, Data::Bytes(held) if held.starts_with(bytes))
+        })
+    }
+
+    fn text(text: &str) -> Clip {
+        dictation(text).pop().unwrap()
+    }
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    #[test]
+    fn the_real_clipboard_takes_a_marked_copy_and_gets_back_what_it_held() {
+        let users = Real.snapshot_clipboard().expect(
+            "this test puts the clipboard back afterwards, so it needs one it can copy; \
+             copy some text and run it again",
+        );
+        let checked = std::panic::catch_unwind(clipboard_round_trips);
+        let now = Real.clipboard_sequence();
+        assert_eq!(Real.restore_clipboard(&users, now), Ok(true));
+        if let Err(panic) = checked {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn clipboard_round_trips() {
+        let html = Clip {
+            format: Format::Id(registered("HTML Format")),
+            data: Data::Bytes(b"<b>mine</b>\0".to_vec()),
+        };
+        let mine = [html, text("mine")];
+        let unicode = 13;
+        let desktop = Windows::new(Real).unwrap();
+
+        desktop.copy("dictated").unwrap();
+        let copied = Real.snapshot_clipboard().unwrap();
+        for mark in MARKS {
+            assert!(holds(&copied, registered(mark), &[0; 4]), "{mark}");
+        }
+        assert!(holds(&copied, unicode, &utf16("dictated")));
+
+        for newer in [false, true] {
+            assert_eq!(
+                Real.restore_clipboard(&mine, Real.clipboard_sequence()),
+                Ok(true)
+            );
+            let pending = desktop.replace_clipboard(None, "dictated").unwrap();
+            *desktop.pending() = Some(pending);
+            if newer {
+                assert_eq!(
+                    Real.restore_clipboard(&[text("newer")], Real.clipboard_sequence()),
+                    Ok(true)
+                );
+            }
+
+            let restored = desktop.restore_clipboard().unwrap();
+
+            let now = Real.snapshot_clipboard().unwrap();
+            if newer {
+                assert_eq!(restored, Restored::Newer);
+                assert!(holds(&now, unicode, &utf16("newer")));
+            } else {
+                assert!(matches!(restored, Restored::Back { .. }), "{restored:?}");
+                assert!(holds(&now, registered("HTML Format"), b"<b>mine</b>\0"));
+                assert!(holds(&now, unicode, &utf16("mine")));
+                for mark in MARKS {
+                    assert!(!holds(&now, registered(mark), &[]), "{mark}");
+                }
+            }
+        }
+    }
+}
