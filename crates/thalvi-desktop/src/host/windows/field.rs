@@ -232,6 +232,35 @@ fn read_text(element: &IUIAutomationElement, until: Instant) -> Result<String, F
     Ok(text.to_string())
 }
 
+/// The field a watch reads. A control with its own window is found again from that window on each
+/// read, because an element held across edits can keep returning the text it had when found.
+enum Held {
+    Window(HWND),
+    Element(IUIAutomationElement),
+}
+
+impl Held {
+    fn of(element: IUIAutomationElement) -> Self {
+        // SAFETY: a live element from this client; the property only reads its state.
+        match unsafe { element.CurrentNativeWindowHandle() } {
+            Ok(window) if !window.is_invalid() => Self::Window(window),
+            _ => Self::Element(element),
+        }
+    }
+
+    fn text(&self, automation: &IUIAutomation, until: Instant) -> Result<String, FieldEnd> {
+        match self {
+            Self::Window(window) => {
+                // SAFETY: a plain handle; a window that is gone fails the call instead of reading.
+                let element = unsafe { automation.ElementFromHandle(*window) }
+                    .map_err(|_| FieldEnd::Unreadable)?;
+                read_text(&element, until)
+            }
+            Self::Element(element) => read_text(element, until),
+        }
+    }
+}
+
 /// Owns the one COM apartment, client and held elements. It ends when the switch turns off or the
 /// request channel closes, and never answers a request from another thread's apartment.
 fn serve(requests: Receiver<Request>) {
@@ -258,7 +287,7 @@ fn serve(requests: Receiver<Request>) {
     {
         return;
     }
-    let mut held: HashMap<usize, IUIAutomationElement> = HashMap::new();
+    let mut held: HashMap<usize, Held> = HashMap::new();
     let mut next = 0;
     for request in requests {
         match request {
@@ -275,7 +304,7 @@ fn serve(requests: Receiver<Request>) {
                         };
                         let id = next;
                         next += 1;
-                        held.insert(id, element);
+                        held.insert(id, Held::of(element));
                         break Some(Found {
                             root,
                             protected,
@@ -292,7 +321,7 @@ fn serve(requests: Receiver<Request>) {
                 let text = held
                     .get(&id)
                     .ok_or(FieldEnd::Unreadable)
-                    .and_then(|element| read_text(element, until));
+                    .and_then(|field| field.text(&automation, until));
                 let _ = reply.send(text);
             }
             Request::Release(id) => {
