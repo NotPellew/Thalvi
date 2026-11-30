@@ -124,7 +124,7 @@ impl Store {
     /// [`Store::load`] to name, as does a file that cannot be read or parsed. Before it removes
     /// anything it keeps the file unchanged beside it as `desktop.json.0.1.3`, or, when an earlier
     /// copy exists, under a name taken from its contents, so no other file's copy is overwritten.
-    /// 0.1.5 deletes this step.
+    /// 0.1.6 deletes this step (#849).
     fn clean_0_1_3(&self) -> Result<Option<Cleaned>, String> {
         let Ok(original) = std::fs::read_to_string(&self.path) else {
             return Ok(None);
