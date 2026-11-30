@@ -45,16 +45,16 @@ pub enum Fallback {
 }
 
 impl Fallback {
-    /// The plain reason, completing "Runs on the CPU: …".
+    /// The plain reason, completing "Runs on the CPU: …"; none for a model that only runs there.
     #[must_use]
-    pub fn reason(self) -> &'static str {
+    pub fn reason(self) -> Option<&'static str> {
         match self {
-            Self::NoUsableGpu => "no usable GPU",
-            Self::DriverFailed => "the GPU driver failed to start",
-            Self::CannotRunFully => "the model can't run fully on the GPU",
-            Self::GpuFilesMissing => "the GPU model isn't downloaded",
-            Self::CpuModel => "this model runs on the CPU",
-            Self::CpuChoice => "you chose the CPU entry",
+            Self::NoUsableGpu => Some("no usable GPU"),
+            Self::DriverFailed => Some("the GPU driver failed to start"),
+            Self::CannotRunFully => Some("the model can't run fully on the GPU"),
+            Self::GpuFilesMissing => Some("the GPU model isn't downloaded"),
+            Self::CpuModel => None,
+            Self::CpuChoice => Some("you chose the CPU entry"),
         }
     }
 
@@ -106,7 +106,10 @@ impl Device {
         let verb = if loaded { "Runs" } else { "Will run" };
         match self {
             Self::Gpu(gpu) => format!("{verb} on the GPU ({}, {})", gpu.name, gpu.api),
-            Self::Cpu(reason) => format!("{verb} on the CPU: {}", reason.reason()),
+            Self::Cpu(reason) => match reason.reason() {
+                Some(why) => format!("{verb} on the CPU: {why}"),
+                None => format!("{verb} on the CPU"),
+            },
         }
     }
 
@@ -556,7 +559,7 @@ mod tests {
             files: Export,
         ) -> impl Future<Output = Result<String, &'static str>> + Send {
             self.log("open cpu");
-            std::future::ready(Ok(format!("cpu of {files:?}: {}", reason.reason())))
+            std::future::ready(Ok(format!("cpu of {files:?}: {reason:?}")))
         }
     }
 
@@ -634,8 +637,8 @@ mod tests {
         );
     }
 
-    const MISSING: &str = "cpu of Cpu: the GPU model isn't downloaded";
-    const DRIVER: &str = "cpu of Cpu: the GPU driver failed to start";
+    const MISSING: &str = "cpu of Cpu: GpuFilesMissing";
+    const DRIVER: &str = "cpu of Cpu: DriverFailed";
 
     fn download(export: Export) -> Download {
         Download {
@@ -730,7 +733,7 @@ mod tests {
             fake()
                 .disk(true, true)
                 .gpu_open_fails(Attempt::Fallback(Fallback::CannotRunFully)),
-            Ok("cpu of Cpu: the model can't run fully on the GPU"),
+            Ok("cpu of Cpu: CannotRunFully"),
             &[Reading, Reading],
             &["fetch gpu", "open gpu", "fetch cpu", "open cpu"],
         )
@@ -753,7 +756,7 @@ mod tests {
         use Export::Cpu;
         use Step::{Fetching, Reading};
         for fallback in [Fallback::NoUsableGpu, Fallback::CpuModel] {
-            let expected = format!("cpu of Cpu: {}", fallback.reason());
+            let expected = format!("cpu of Cpu: {fallback:?}");
             check(
                 "files on disk",
                 Device::Cpu(fallback),
@@ -803,7 +806,7 @@ mod tests {
             "the CPU files",
             Device::Cpu(Fallback::CpuModel),
             fake().reports(&reports),
-            Ok("cpu of Cpu: this model runs on the CPU"),
+            Ok("cpu of Cpu: CpuModel"),
             &[
                 Step::Fetching(download(Cpu)),
                 Step::Downloading(download(Cpu), 0),
@@ -889,20 +892,23 @@ mod tests {
             )
         );
         for (fallback, reason) in [
-            (Fallback::NoUsableGpu, "no usable GPU"),
-            (Fallback::DriverFailed, "the GPU driver failed to start"),
+            (Fallback::NoUsableGpu, ": no usable GPU"),
+            (Fallback::DriverFailed, ": the GPU driver failed to start"),
             (
                 Fallback::CannotRunFully,
-                "the model can't run fully on the GPU",
+                ": the model can't run fully on the GPU",
             ),
-            (Fallback::GpuFilesMissing, "the GPU model isn't downloaded"),
-            (Fallback::CpuModel, "this model runs on the CPU"),
+            (
+                Fallback::GpuFilesMissing,
+                ": the GPU model isn't downloaded",
+            ),
+            (Fallback::CpuModel, ""),
         ] {
             assert_eq!(
                 lines(Device::Cpu(fallback)),
                 (
-                    format!("Runs on the CPU: {reason}"),
-                    format!("Will run on the CPU: {reason}")
+                    format!("Runs on the CPU{reason}"),
+                    format!("Will run on the CPU{reason}")
                 )
             );
         }
