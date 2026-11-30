@@ -55,13 +55,25 @@ pub enum OverlayEvent {
     Pending,
 }
 
+/// What was seen when the Windows shell was in front, for opt-in metrics.
+/// Holds a class name only, never a window title or dictated text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCheck {
+    /// The shell window's class name.
+    pub class: String,
+}
+
 /// Where `deliver` left the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivered {
     /// Pasted into the target window.
     InWindow,
     /// Put on the clipboard for the user to paste; the desktop lets nothing paste for them.
     OnClipboard,
+    /// The shell was in front; the text is on the clipboard and no keys were sent.
+    CopiedFromShell(ShellCheck),
+    /// The shell was in front, but the bound window came back and got the paste.
+    InWindowAfterShell(ShellCheck),
 }
 
 /// What a failed paste says when it is not known whether the text reached the window.
@@ -271,6 +283,8 @@ impl fmt::Display for WindowApp {
 pub enum AppMatchLimit {
     /// Mutter tells no app which window is focused, so an app style has nothing to match.
     Gnome,
+    /// No window was bound, so an app style has nothing to match.
+    NoWindow,
 }
 
 impl AppMatchLimit {
@@ -279,6 +293,7 @@ impl AppMatchLimit {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::Gnome => "GNOME doesn't say which app you're in, so app styles don't apply here.",
+            Self::NoWindow => "There is no window to match an app style to.",
         }
     }
 }
