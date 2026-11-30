@@ -1,6 +1,7 @@
 //! Windows host: window identity, the clipboard and `SendInput` key presses, over a small Win32 seam.
 
 mod announce;
+mod field;
 mod overlay;
 mod pipe;
 mod win32;

@@ -739,9 +739,14 @@ mod tests {
                     assert_eq!(field.text().unwrap(), want, "{name}");
                 }
                 (Err(FieldLimit::NotShared { app }), None) => assert_eq!(app, "t3code", "{name}"),
-                (Err(FieldLimit::Desktop(_) | FieldLimit::NoAccessibility), None) => {
-                    panic!("{name}: the stub answered instead of selecting")
-                }
+                (
+                    Err(
+                        FieldLimit::Desktop(_)
+                        | FieldLimit::NoAccessibility
+                        | FieldLimit::NotSharedWithHint { .. },
+                    ),
+                    None,
+                ) => panic!("{name}: the stub answered instead of selecting"),
                 (Ok(_), None) => panic!("{name}: a field was found but none should be"),
                 (Err(FieldLimit::NoAccessibility), Some(_)) => {
                     panic!("{name}: the bus was reported unreachable")
@@ -749,9 +754,10 @@ mod tests {
                 (Err(FieldLimit::Desktop(_)), Some(_)) => {
                     panic!("{name}: the desktop was reported unsupported")
                 }
-                (Err(FieldLimit::NotShared { .. }), Some(_)) => {
-                    panic!("{name}: no field was shared")
-                }
+                (
+                    Err(FieldLimit::NotShared { .. } | FieldLimit::NotSharedWithHint { .. }),
+                    Some(_),
+                ) => panic!("{name}: no field was shared"),
             }
         }
     }
