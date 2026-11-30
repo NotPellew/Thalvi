@@ -206,6 +206,13 @@ mod tests {
                 Some(Drop::PromptEcho),
             ),
             (
+                "a multiword entry echoed with case and punctuation",
+                vec!["New York Stock Exchange", "Thalvi"],
+                "NEW YORK STOCK EXCHANGE!".into(),
+                String::new(),
+                Some(Drop::PromptEcho),
+            ),
+            (
                 "a credit followed by speech",
                 vec![],
                 "Thanks for watching and goodbye".into(),
