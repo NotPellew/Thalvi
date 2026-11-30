@@ -159,7 +159,7 @@ fn end_input_flushes_words_held_in_the_look_ahead_without_trailing_silence() {
 struct Fused {
     lookaheads: Arc<std::sync::atomic::AtomicUsize>,
     pending_checks: Arc<std::sync::atomic::AtomicUsize>,
-    fused_calls: Arc<std::sync::atomic::AtomicUsize>,
+    combined: Arc<std::sync::atomic::AtomicUsize>,
     step: usize,
 }
 
@@ -189,7 +189,7 @@ impl FrameDecoder for Fused {
     ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
         assert_eq!(samples.len(), 2 * FRAME_SAMPLES);
         assert_eq!(silence.len(), LOOKAHEAD);
-        self.fused_calls
+        self.combined
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(Ok(vec![vec![1]]))
     }
@@ -203,13 +203,13 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
 
     let lookaheads = Arc::new(AtomicUsize::new(0));
     let pending_checks = Arc::new(AtomicUsize::new(0));
-    let fused_calls = Arc::new(AtomicUsize::new(0));
+    let combined = Arc::new(AtomicUsize::new(0));
     let pieces = Arc::new(vec!["\u{2581}one".to_owned(), "\u{2581}two".to_owned()]);
     let mut segments = Segments::new(
         Fused {
             lookaheads: Arc::clone(&lookaheads),
             pending_checks: Arc::clone(&pending_checks),
-            fused_calls: Arc::clone(&fused_calls),
+            combined: Arc::clone(&combined),
             step: 0,
         },
         pieces,
@@ -234,6 +234,6 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
         .expect("fused supported")
         .expect("fused succeeds");
     assert_eq!(finished, [RecognizerEvent::Final("two".to_owned())]);
-    assert_eq!(fused_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(combined.load(Ordering::SeqCst), 1);
     assert_eq!(lookaheads.load(Ordering::SeqCst), 0);
 }

@@ -1127,21 +1127,21 @@ async fn everyone_waiting_for_a_load_gets_its_outcome_instead_of_starting_anothe
 
 struct FusedSource {
     gate: Mutex<Option<Gate>>,
-    fused_sizes: Arc<Mutex<Vec<usize>>>,
+    sizes: Arc<Mutex<Vec<usize>>>,
     ends: Arc<AtomicUsize>,
     done: mpsc::Sender<()>,
 }
 
 struct FusedModel {
     gate: Mutex<Option<Gate>>,
-    fused_sizes: Arc<Mutex<Vec<usize>>>,
+    sizes: Arc<Mutex<Vec<usize>>>,
     ends: Arc<AtomicUsize>,
     done: mpsc::Sender<()>,
 }
 
 struct FusedStream {
     gate: Option<Gate>,
-    fused_sizes: Arc<Mutex<Vec<usize>>>,
+    sizes: Arc<Mutex<Vec<usize>>>,
     ends: Arc<AtomicUsize>,
     done: mpsc::Sender<()>,
 }
@@ -1166,7 +1166,7 @@ impl ModelSource for FusedSource {
                     .unwrap_or_else(PoisonError::into_inner)
                     .take(),
             ),
-            fused_sizes: Arc::clone(&self.fused_sizes),
+            sizes: Arc::clone(&self.sizes),
             ends: Arc::clone(&self.ends),
             done: self.done.clone(),
         };
@@ -1192,7 +1192,7 @@ impl SpeechModel for FusedModel {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
-            fused_sizes: Arc::clone(&self.fused_sizes),
+            sizes: Arc::clone(&self.sizes),
             ends: Arc::clone(&self.ends),
             done: self.done.clone(),
         }
@@ -1213,7 +1213,7 @@ impl SpeechStream for FusedStream {
     }
 
     fn finish_batch(&mut self, frames: &[Frame]) -> Option<Reply> {
-        self.fused_sizes
+        self.sizes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(frames.len());
@@ -1229,7 +1229,7 @@ impl SpeechStream for FusedStream {
 #[tokio::test]
 async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
     let (hold, gate) = gate();
-    let fused_sizes = Arc::new(Mutex::new(Vec::new()));
+    let sizes = Arc::new(Mutex::new(Vec::new()));
     let ends = Arc::new(AtomicUsize::new(0));
     let (done_tx, done) = mpsc::channel();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-fused-end");
@@ -1245,7 +1245,7 @@ async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
     let recognizer = LocalRecognizer::new(
         FusedSource {
             gate: Mutex::new(Some(gate)),
-            fused_sizes: Arc::clone(&fused_sizes),
+            sizes: Arc::clone(&sizes),
             ends: Arc::clone(&ends),
             done: done_tx,
         },
@@ -1284,7 +1284,7 @@ async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
     );
     assert!(!session.behind());
     assert_eq!(
-        *fused_sizes.lock().unwrap_or_else(PoisonError::into_inner),
+        *sizes.lock().unwrap_or_else(PoisonError::into_inner),
         [4],
         "queued frames and end-of-input fuse into one finish_batch call"
     );
