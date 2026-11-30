@@ -1,9 +1,12 @@
 //! Desktop configuration, validated once at load.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use crate::capture::{CaptureLimits, EndingPauses, Endings};
 use crate::cues::Cues;
@@ -42,6 +45,19 @@ pub enum ConfigError {
         #[source]
         source: HostError,
     },
+}
+
+/// A top-level setting the file could not use, with the reason shown to the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IgnoredSetting {
+    pub key: String,
+    pub reason: String,
+}
+
+impl fmt::Display for IgnoredSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.key, self.reason)
+    }
 }
 
 /// What the desktop app is configured to do. Every setting is optional in the file and has
@@ -633,27 +649,22 @@ impl DesktopConfig {
 }
 
 impl DesktopConfig {
-    /// Reads and validates the config at `path`.
+    /// Reads the config at `path` and the top-level settings it could not use, with their reasons.
     ///
     /// # Errors
-    /// Fails when the file cannot be read or a setting is unknown or out of range.
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+    /// Fails when the file cannot be read, is not a JSON object, or the desktop's default keys
+    /// cannot be bound.
+    pub fn load(path: &Path) -> Result<(Self, Vec<IgnoredSetting>), ConfigError> {
         let json = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_owned(),
             source,
         })?;
-        let invalid = |source| ConfigError::InvalidFile {
-            path: path.to_owned(),
-            source,
-        };
-        let raw: RawDesktopConfig = serde_json::from_str(&json).map_err(invalid)?;
-        let config =
-            Self::try_from(raw).map_err(|message| invalid(serde::de::Error::custom(message)))?;
-        Desktop::check_hold_keys(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
-            path: path.to_owned(),
-            source,
-        })?;
-        Ok(config)
+        load_with(
+            path,
+            &json,
+            &Desktop::default_hold_keys(),
+            Desktop::check_hold_keys,
+        )
     }
 
     /// Validates config `json`.
@@ -663,6 +674,276 @@ impl DesktopConfig {
     pub fn from_json_str(json: &str) -> Result<Self, ConfigError> {
         Ok(serde_json::from_str(json)?)
     }
+}
+
+/// The top-level keys in dependency order: a later key is checked with the earlier ones in force.
+const TOP_LEVEL_KEYS: &[&str] = &[
+    "wake",
+    "cues",
+    "ending_pause",
+    "capture_limits",
+    "endings",
+    "stt",
+    "apps",
+    "scripts",
+    "overlay",
+    "microphone",
+    "look",
+    "update_channel",
+    "recordings",
+    "history",
+    "start_at_login",
+    "show_in_menu",
+    "keys",
+    "writing",
+];
+
+/// The top level as written, so a repeated key can be named instead of taking its last value.
+struct TopEntries {
+    entries: Vec<(String, Box<RawValue>)>,
+    repeated: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for TopEntries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> Visitor<'de> for Entries {
+            type Value = TopEntries;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut entries: Vec<(String, Box<RawValue>)> = Vec::new();
+                let mut repeated = Vec::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    if entries.iter().any(|(name, _)| name == &key) {
+                        if !repeated.contains(&key) {
+                            repeated.push(key);
+                        }
+                    } else {
+                        entries.push((key, value));
+                    }
+                }
+                Ok(TopEntries { entries, repeated })
+            }
+        }
+        deserializer.deserialize_map(Entries)
+    }
+}
+
+/// The top-level settings whose value repeats a key, with the reason to show.
+fn repeated_settings(raw: &TopEntries) -> Vec<(String, String)> {
+    let mut tainted: Vec<(String, String)> = raw
+        .repeated
+        .iter()
+        .map(|key| (key.clone(), format!("duplicate field `{key}`")))
+        .collect();
+    for (key, value) in &raw.entries {
+        if let Some(field) = duplicate_field(value.get())
+            && !tainted.iter().any(|(name, _)| name == key)
+        {
+            tainted.push((key.clone(), format!("duplicate field `{field}`")));
+        }
+    }
+    tainted
+}
+
+/// Where and why a repeated top-level setting was ignored.
+fn repeated_ignored(
+    raw: &TopEntries,
+    tainted: &[(String, String)],
+) -> Vec<(usize, IgnoredSetting)> {
+    tainted
+        .iter()
+        .map(|(key, reason)| {
+            (
+                raw.entries
+                    .iter()
+                    .position(|(name, _)| name == key)
+                    .unwrap_or_default(),
+                IgnoredSetting {
+                    key: key.clone(),
+                    reason: reason.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// The first repeated field found in a value, at any depth.
+fn duplicate_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_start();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+        return None;
+    }
+    serde_json::from_str::<Duplicates>(trimmed)
+        .ok()
+        .and_then(|found| found.0)
+}
+
+struct Duplicates(Option<String>);
+
+impl<'de> Deserialize<'de> for Duplicates {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Nested;
+
+        impl<'de> Visitor<'de> for Nested {
+            type Value = Duplicates;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut found = None;
+                let mut seen: Vec<String> = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
+                    if seen.contains(&key) {
+                        found = found.or_else(|| Some(key.clone()));
+                    } else {
+                        seen.push(key);
+                    }
+                    found = found.or_else(|| duplicate_field(value.get()));
+                }
+                Ok(Duplicates(found))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut found = None;
+                while let Some(value) = seq.next_element::<Box<RawValue>>()? {
+                    found = found.or_else(|| duplicate_field(value.get()));
+                }
+                Ok(Duplicates(found))
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+        }
+        deserializer.deserialize_any(Nested)
+    }
+}
+
+/// Reads `json` as the config at `path`, with the desktop's `defaults` and key `check`.
+fn load_with(
+    path: &Path,
+    json: &str,
+    defaults: &KeyDefaults,
+    check: impl Fn(&[KeyBind]) -> Result<(), HostError>,
+) -> Result<(DesktopConfig, Vec<IgnoredSetting>), ConfigError> {
+    let invalid = |source| ConfigError::InvalidFile {
+        path: path.to_owned(),
+        source,
+    };
+    let value: serde_json::Value = serde_json::from_str(json).map_err(invalid)?;
+    let Some(top) = value.as_object() else {
+        return Err(invalid(serde::de::Error::custom(
+            "The desktop config must be a JSON object.",
+        )));
+    };
+    let raw = serde_json::from_str::<TopEntries>(json).map_err(invalid)?;
+    let tainted = repeated_settings(&raw);
+    let mut kept = serde_json::Map::new();
+    let mut ignored = repeated_ignored(&raw, &tainted);
+    for key in TOP_LEVEL_KEYS {
+        if tainted.iter().any(|(name, _)| name == key) {
+            continue;
+        }
+        let Some(position) = top.keys().position(|name| name == key) else {
+            continue;
+        };
+        let mut candidate = kept.clone();
+        candidate.insert((*key).to_owned(), top[*key].clone());
+        let validated = serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(
+            candidate.clone(),
+        ))
+        .map_err(|error| error.to_string())
+        .and_then(|raw| build(raw, defaults).map(drop));
+        match validated {
+            Ok(()) => kept = candidate,
+            Err(reason) => ignored.push((
+                position,
+                IgnoredSetting {
+                    key: (*key).to_owned(),
+                    reason,
+                },
+            )),
+        }
+    }
+    for (position, key) in top.keys().enumerate() {
+        if !TOP_LEVEL_KEYS.contains(&key.as_str()) && !tainted.iter().any(|(name, _)| name == key) {
+            ignored.push((
+                position,
+                IgnoredSetting {
+                    key: key.clone(),
+                    reason: "Thalvi has no such setting.".to_owned(),
+                },
+            ));
+        }
+    }
+    ignored.sort_by_key(|(position, _)| *position);
+
+    let built = |kept: &serde_json::Map<String, serde_json::Value>| {
+        serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(kept.clone()))
+            .map_err(invalid)
+            .and_then(|raw| {
+                build(raw, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
+            })
+    };
+    let mut config = built(&kept)?;
+    if let Err(source) = check(&config.keys) {
+        if kept.contains_key("keys") && config.keys != default_keys(defaults) {
+            let position = top
+                .keys()
+                .position(|name| name == "keys")
+                .unwrap_or_default();
+            ignored.push((
+                position,
+                IgnoredSetting {
+                    key: "keys".to_owned(),
+                    reason: source.to_string(),
+                },
+            ));
+            ignored.sort_by_key(|(position, _)| *position);
+            kept.remove("keys");
+            config = built(&kept)?;
+            check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
+                path: path.to_owned(),
+                source,
+            })?;
+        } else {
+            return Err(ConfigError::UnbindableKeys {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    }
+    Ok((
+        config,
+        ignored.into_iter().map(|(_, setting)| setting).collect(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1662,12 +1943,11 @@ mod tests {
         let path = dir.join("config.json");
         std::fs::write(&path, r#"{"ending_pause": {"task": 2}}"#).unwrap();
 
-        let loaded = DesktopConfig::load(&path).unwrap();
+        let (loaded, _) = DesktopConfig::load(&path).unwrap();
         let missing = DesktopConfig::load(&dir.join("missing.json")).unwrap_err();
         let broken_path = dir.join("broken.json");
         std::fs::write(&broken_path, "{1: 2}").unwrap();
         let broken = DesktopConfig::load(&broken_path).unwrap_err();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             loaded.ending_pause.get(CaptureRoute::Task),
@@ -1683,5 +1963,109 @@ mod tests {
                 broken_path.display()
             )
         );
+
+        let defaults = DesktopConfig::from_json_str(
+            r#"{"microphone": "USB Mic", "look": "neon", "start_at_login": true}"#,
+        )
+        .unwrap();
+        for (case, bad, key, reasons) in [
+            (
+                "a wrong type",
+                r#""ending_pause": "later""#,
+                "ending_pause",
+                &["ending_pause: invalid type"][..],
+            ),
+            (
+                "an out-of-range number",
+                r#""history": {"limit": 0}"#,
+                "history",
+                &["history: The history limit"][..],
+            ),
+            (
+                "an unknown choice",
+                r#""update_channel": "nightly""#,
+                "update_channel",
+                &["update_channel: update_channel must be"][..],
+            ),
+            (
+                "an unknown top-level key",
+                r#""colour": "blue""#,
+                "colour",
+                &["colour: Thalvi has no such setting."][..],
+            ),
+            (
+                "a duplicated key in a setting",
+                r#""ending_pause": {"paste": 9, "paste": 2}"#,
+                "ending_pause",
+                &["ending_pause: duplicate field"][..],
+            ),
+            (
+                "a duplicated key deeper in a setting",
+                r#""apps": {"editor": {"classes": ["Code"], "classes": ["Other"]}}"#,
+                "apps",
+                &["apps: duplicate field"][..],
+            ),
+            (
+                "a duplicated top-level key",
+                r#""ending_pause": {"paste": 9}, "ending_pause": {"paste": 2}"#,
+                "ending_pause",
+                &["ending_pause: duplicate field"][..],
+            ),
+            (
+                "a script naming a defaulted app",
+                r#""apps": {"t3": {}}, "scripts": [{"phrase": "open docs", "action": "focus_app", "destination": "t3"}]"#,
+                "apps",
+                &["apps: apps.t3", "scripts: No app named"][..],
+            ),
+        ] {
+            let json = format!(
+                "{{\"microphone\": \"USB Mic\", \"look\": \"neon\", \"start_at_login\": true, {bad}}}"
+            );
+            std::fs::write(&path, &json).unwrap();
+            let (config, ignored) = DesktopConfig::load(&path)
+                .unwrap_or_else(|error| panic!("{case} should start: {error}"));
+            assert_eq!(config, defaults, "{case}: only {key} should be defaulted");
+            assert_eq!(ignored.len(), reasons.len(), "{case}: {ignored:?}");
+            for (reason, expected) in ignored.iter().zip(reasons) {
+                assert!(reason.to_string().contains(expected), "{case}: {reason}");
+            }
+        }
+        std::fs::write(&path, "[]").unwrap();
+        assert!(
+            DesktopConfig::load(&path).is_err(),
+            "a file that is not an object stays an error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_this_desktop_cannot_bind_falls_back_to_the_default_rows() {
+        let path = Path::new("desktop.json");
+        let refuses_other = |keys: &[KeyBind]| {
+            (keys == default_keys(&HYPRLAND()))
+                .then_some(())
+                .ok_or_else(|| {
+                    HostError::Unsupported("Hyprland binds only F1 to F12 alone.".to_owned())
+                })
+        };
+        let json = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "Alt+KeyA"}], "microphone": "USB Mic"}"#;
+        let (config, ignored) = load_with(path, json, &HYPRLAND(), refuses_other)
+            .unwrap_or_else(|error| panic!("unbindable keys should start: {error}"));
+        assert_eq!(config.keys, default_keys(&HYPRLAND()));
+        assert_eq!(config.microphone.as_deref(), Some("USB Mic"));
+        assert_eq!(ignored.len(), 1, "{ignored:?}");
+        assert_eq!(ignored[0].key, "keys");
+        assert!(
+            ignored[0].reason.contains("F1 to F12"),
+            "{}",
+            ignored[0].reason
+        );
+
+        let refuses_all =
+            |_: &[KeyBind]| Err(HostError::Unsupported("no keys can be bound.".to_owned()));
+        assert!(matches!(
+            load_with(path, "{}", &HYPRLAND(), refuses_all),
+            Err(ConfigError::UnbindableKeys { .. })
+        ));
     }
 }

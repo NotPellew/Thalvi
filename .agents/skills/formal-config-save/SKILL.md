@@ -103,6 +103,23 @@ and its bounds are unchanged.
 
 The plain look (#815) changes only a test in `settings.rs`: the effective config now reports the default look `plain`. No covered function changed, so the model is unchanged and only the hash moved.
 
+A bad top-level key at start (#761) makes `Store::start` copy the original to
+`desktop.json.ignored`, or a name derived from its contents when that name is taken, and load the
+config with that key defaulted, without rewriting `desktop.json`. `setup` records one notice for
+the tray's Copy details and shows the same text in an information dialog at start; neither writes
+config nor takes a save lock. The copy happens before `setup` registers the state, serves requests
+or opens Settings, so no other writer exists yet. The notice, dialog, shared backup helper and
+lenient loader add no writer, lock, temporary name or apply path, so the model and its three
+invariants are unchanged.
+
+Keeping the only copy of the original (#761 repair) makes `Store::backup` skip a name that is the
+config or whose temporary name is the config, and a name that already holds different content,
+finding a further content-derived name instead. The lenient loader ignores a top-level setting whose
+value repeats a key at any depth, and repeats of the top-level key itself, with the original copied
+as above. All of this is still one read and one copy before `setup` serves requests or opens
+Settings: no save writer, lock, temporary name or apply path changes, so the model and its three
+invariants are unchanged.
+
 Cleaning a 0.1.3 file at start replaces the conversation-head rewrite in `Store::start`: a file that
 holds `wake.conversation`, Discord commands or `themes` is first copied unchanged to
 `desktop.json.0.1.3`, or, when that exists, a name taken from its contents (its own temporary
@@ -253,7 +270,7 @@ three invariants are unchanged.
 | Same file: `write_atomically` | `Rename` (moves whatever `desktop.json.tmp` names now; fails if it names nothing). On any error it removes the shared name and returns Err. |
 | `crates/thalvi-app/src/app.rs`: `AppState::apply` | `Apply`: `SyncedConfig::set` updates `current` under its mutex while the separate save lock remains held. `Send`: `Control::Apply` to the runner, which takes them in order. |
 | `crates/thalvi-app/src/app.rs`: `SyncedConfig::wake_head_downloaded` (from `AppState::wake_head_downloaded`, which `commands::download_wake` calls after a wake download, #616) | Not a writer: under the save lock it reads `current` and, when it selects the downloaded head, sends it as `Control::Apply`. That is the `Send` of a save that changed nothing; it writes neither the file nor `current`, and what it sends is what both already hold, so it cannot reorder behind a save. |
-| `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | Not modeled: a first start writes the defaults through `Store::write`, and a file 0.1.3 wrote is copied to `desktop.json.0.1.3` and rewritten without what this version refuses, through `write_atomically`, all before `setup` registers the state, serves requests or opens Settings, so no other writer exists yet. |
+| `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | Not modeled: a first start writes the defaults through `Store::write`; a file 0.1.3 wrote is copied to `desktop.json.0.1.3` and rewritten without what this version refuses through `write_atomically`; and a file with a bad top-level key is copied to `desktop.json.ignored` without rewriting the config. All three happen before `setup` registers the state, serves requests or opens Settings, so no other writer exists yet. |
 | `crates/thalvi-app/src/update.rs`: `Marker::write` and update-channel reads | Not a config writer: the updater's atomic write targets the separate `update.json` marker. The channel is read from `AppState::config`; changing it is covered by the Settings form writer above. |
 | `crates/thalvi-desktop/src/host/channel.rs`: `accept`, `Serving::drop`; `windows/pipe.rs`: `accept`, `answer` | `A` and `L` run on independent request threads. On Linux, shutting down the listening socket stops acceptance and lets existing request threads finish independently. |
 
