@@ -315,13 +315,6 @@ function Invoke-FileDelivery {
     return $line | ConvertFrom-Json
   }
 
-  function Write-Summary([string]$Line) {
-    Write-Output $Line
-    if ($env:GITHUB_STEP_SUMMARY) {
-      Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Line -Encoding utf8
-    }
-  }
-
   try {
     $wav = Join-Path $PSScriptRoot 'e2e/fixtures/dictation-feed.wav'
     $expectedFile = Join-Path $PSScriptRoot 'e2e/fixtures/dictation.txt'
@@ -454,7 +447,7 @@ function Invoke-FileDelivery {
     if ($script:shellNotice) {
       Write-Output "Taskbar delivery notice: $script:shellNotice"
       Set-Content -LiteralPath (Join-Path $OutDir 'shell-notice.txt') -Value $script:shellNotice -Encoding utf8
-      Write-Summary 'Clipboard restore after the paste: not run, the desktop was in front, so the dictation was only copied.'
+      Write-StepNote 'Clipboard restore after the paste: not run, the desktop was in front, so the dictation was only copied.'
     } else {
       Assert-DictationText -Actual $script:actual -Expected $expected
       if ($clipboardSet) {
@@ -467,9 +460,9 @@ function Invoke-FileDelivery {
           if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
           throw "The clipboard was not put back after the paste. Last read: $($script:held | ConvertTo-Json -Compress)"
         }
-        Write-Summary 'Clipboard restore after the paste: HTML and text are back.'
+        Write-StepNote 'Clipboard restore after the paste: HTML and text are back.'
       } else {
-        Write-Summary "Clipboard restore after the paste: not run, this session's clipboard could not be set: $($set | ConvertTo-Json -Compress)"
+        Write-StepNote "Clipboard restore after the paste: not run, this session's clipboard could not be set: $($set | ConvertTo-Json -Compress)"
       }
     }
 
