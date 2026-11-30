@@ -206,7 +206,6 @@ public static class Windows {
   public static void StartForegroundLog() {
     lock (changes) changes.Clear();
     watching = true;
-    var started = System.Diagnostics.Stopwatch.StartNew();
     watcher = new System.Threading.Thread(() => {
       IntPtr last = IntPtr.Zero;
       while (watching) {
@@ -219,9 +218,9 @@ public static class Windows {
           GetWindowThreadProcessId(now, out process);
           string image = "";
           try { image = System.Diagnostics.Process.GetProcessById((int)process).ProcessName; } catch {}
-          lock (changes) changes.Add(started.ElapsedMilliseconds + " ms " + name + " (" + image + ")");
+          lock (changes) changes.Add(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + " " + name + " (" + image + ")");
         }
-        System.Threading.Thread.Sleep(5);
+        System.Threading.Thread.Sleep(1);
       }
     });
     watcher.IsBackground = true;
@@ -590,7 +589,10 @@ function Invoke-FileDelivery {
     $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
     # A fresh paste, edited at once, so no earlier check can move focus and end its watch first.
     [Windows]::StartForegroundLog()
+    $steps = [System.Collections.Generic.List[string]]::new()
+    function Add-Step([string]$Name) { $steps.Add("$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $Name") }
     $learningOn = Invoke-NotepadPaste
+    Add-Step 'paste seen'
     $afterPaste = [Windows]::ForegroundClass()
     if ($learningOn.error) {
       $null = [Windows]::StopForegroundLog()
@@ -610,9 +612,11 @@ function Invoke-FileDelivery {
         [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
         [System.Windows.Forms.SendKeys]::SendWait('^+{RIGHT}')
         [System.Windows.Forms.SendKeys]::SendWait('Zed ')
+        Add-Step 'keys sent'
         $read = Read-NotepadText $script:owned.Id
         if ($read.ok -ne $true) { throw "The edited Notepad text could not be read: $($read.error)" }
         $edited = [string]$read.text
+        Add-Step 'edit read back'
         $expectedEdit = (ConvertTo-DictationComparable $expected) -replace '^\S+', 'zed'
         if ((ConvertTo-DictationComparable $edited) -ne $expectedEdit) {
           throw 'The injected keys did not replace the first word of the pasted text in Notepad'
@@ -620,11 +624,16 @@ function Invoke-FileDelivery {
         if (-not [Windows]::FocusTaskbar()) {
           throw "The taskbar could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
         }
+        Add-Step 'taskbar in front'
       } catch {
         $injectError = $_.Exception.Message
       }
+      Start-Sleep -Milliseconds 600
       $foregrounds = [Windows]::StopForegroundLog()
-      Write-StepNote "Foreground windows during the correction check: $foregrounds"
+      $watches = @(Get-Content -LiteralPath $metrics -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { $_.event -in 'desktop_field_watch', 'desktop_host_call' } |
+        ForEach-Object { "$($_.ts_ms) $($_.event) $($_.call)$($_.outcome)/$($_.end) reads=$($_.reads)" } | Select-Object -Last 6)
+      Write-StepNote "Correction check timeline (unix ms). Steps: $($steps -join '; '). Foreground: $foregrounds. Metrics: $($watches -join '; ')"
       if ($focusLost) {
         throw "Focus left Notepad between the paste and the edit, which ends the field watch. Foreground after the paste: $afterPaste; before the edit: $focusLost. Last field watch (outcome/end): $(Get-LearnOutcome $metrics)."
       }
