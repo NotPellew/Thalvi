@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 import csv
+import faulthandler
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -13,7 +14,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Thread, Timer
 import time
 from urllib.request import Request, urlopen
 
@@ -70,6 +71,28 @@ def stage(what, command, seconds, **kwargs):
         raise RuntimeError(f"{what} did not finish within {seconds} s, so its processes were killed") from None
     require(code == 0, f"{what} failed with exit code {code}")
     print(f"STAGE {what} took {time.monotonic() - started:.0f} s", flush=True)
+
+
+# Programs the Windows suite starts that can outlive it; one left running keeps the step's output open.
+WINDOWS_LEFTOVERS = ("thalvi-desktop.exe", "whisper-server.exe", "Thalvi*")
+
+
+def end_windows_leftovers():
+    for image in WINDOWS_LEFTOVERS:
+        subprocess.run(["taskkill", "/F", "/T", "/IM", image], check=False)
+
+
+def watchdog(seconds):
+    """Ends the suite when it overruns: prints where every thread is, then ends what it started."""
+    def overrun():
+        print(f"The suite did not finish within {seconds} s. Threads:", flush=True)
+        faulthandler.dump_traceback(all_threads=True)
+        end_windows_leftovers()
+        os._exit(1)
+    timer = Timer(seconds, overrun)
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def tauri(app, *args, **kwargs):
@@ -190,6 +213,18 @@ def run_linux(root, work, package, out, origin):
 
 
 def suite(out):
+    if WINDOWS:
+        timer = watchdog(30 * 60)
+        try:
+            run_suite(out)
+        finally:
+            timer.cancel()
+            end_windows_leftovers()
+    else:
+        run_suite(out)
+
+
+def run_suite(out):
     root = Path(__file__).resolve().parents[3]
     app = root / "crates/thalvi-app"
     out.mkdir(parents=True, exist_ok=True)
