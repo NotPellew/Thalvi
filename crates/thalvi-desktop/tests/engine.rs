@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::json;
@@ -46,9 +46,40 @@ const SLOW_PASTE: &str = r#"{"ending_pause": {"paste": 2.5}}"#;
 #[derive(Clone, Copy)]
 enum Kind {
     Quiet,
+    /// Untagged silence, for the tail after quiet speech has been heard.
+    Silence,
     Voice,
     /// Low noise the detector calls speech normally but not while an ending is pending.
     Hiss,
+    /// A short word from the committed dictation fixture, attenuated to about -40 dBFS.
+    QuietWord,
+    /// A longer passage from that fixture, attenuated the same way.
+    QuietPassage,
+}
+
+/// Speech from the committed dictation fixture, its peak at about -40 dBFS; the normal detector
+/// hears it where the strict one does not.
+fn quiet_speech() -> &'static [Frame] {
+    static FRAMES: OnceLock<Vec<Frame>> = OnceLock::new();
+    FRAMES.get_or_init(|| {
+        let wav = include_bytes!("../../../.github/scripts/e2e/fixtures/dictation-feed.wav");
+        wav[44..]
+            .as_chunks::<{ 2 * FRAME_SAMPLES }>()
+            .0
+            .iter()
+            .map(|chunk| {
+                std::array::from_fn(|i| i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]) / 100)
+            })
+            .collect()
+    })
+}
+
+/// Low-level room noise that fools a voice detector already hearing a spoken capture.
+fn low_noise(state: &mut u32) -> Frame {
+    std::array::from_fn(|_| {
+        *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        i16::try_from((i32::try_from((*state >> 16) % 2001).unwrap() - 1000) * 60 / 100).unwrap()
+    })
 }
 
 /// Silence, numbered by its `id` so a test can tell which frame reached the recognizer.
@@ -99,8 +130,21 @@ impl Kind {
     fn frame(self, id: usize) -> Frame {
         match self {
             Self::Quiet => quiet(id),
+            Self::Silence => [0; FRAME_SAMPLES],
             Self::Voice => voiced(id),
             Self::Hiss => hiss(id),
+            Self::QuietWord | Self::QuietPassage => {
+                let limit = if matches!(self, Self::QuietWord) {
+                    5
+                } else {
+                    20
+                };
+                quiet_speech()
+                    .get(id.saturating_sub(3))
+                    .filter(|_| id.saturating_sub(3) < limit)
+                    .copied()
+                    .unwrap_or_else(|| quiet(id))
+            }
         }
     }
 }
@@ -420,26 +464,173 @@ async fn the_microphone_level_follows_the_capture_frames_and_is_zero_outside_it(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_buffered_wake_capture_uploads_after_the_voice_pause() {
+async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
+    // Three 80 ms voiced frames are the 240 ms a whole-clip call needs; quiet speech needs
+    // longer for the normal detector to count three frames.
+    // (case, frame kind, milliseconds of that kind, whether the whole capture is uploaded)
+    let cases: [(&str, Kind, u64, bool); 5] = [
+        ("silence", Kind::Quiet, 400, false),
+        ("room hiss", Kind::Hiss, 400, false),
+        ("three voiced frames", Kind::Voice, 400, true),
+        ("a quiet word at -40 dBFS", Kind::QuietWord, 560, true),
+        (
+            "a quiet passage at -40 dBFS",
+            Kind::QuietPassage,
+            1_200,
+            true,
+        ),
+    ];
     LocalSet::new()
         .run_until(async {
-            let config = r#"{"ending_pause":{"paste":1.0}}"#;
-            let (mut rig, engine, frames) = Rig::new(config);
-            rig.server.buffer_audio();
-            let task = capture_task(engine, frames);
-            rig.open().await;
+            for (case, kind, voice_ms, uploads) in cases {
+                let config = r#"{"ending_pause":{"paste":1.0}}"#;
+                let (mut rig, engine, frames) = Rig::new(config);
+                rig.server.buffer_audio();
+                let task = capture_task(engine, frames);
+                rig.open().await;
 
-            rig.feed_until(1200, Kind::Voice).await;
-            rig.feed_until(2120, Kind::Quiet).await;
-            assert!(matches!(rig.state(), EngineState::Capturing { .. }));
-            assert!(!rig.server.calls().contains(&FakeCall::FinishAudio));
-
-            rig.feed_until(3500, Kind::Quiet).await;
-            assert_eq!(
-                rig.state(),
-                EngineState::TranscribingLive {
-                    route: CaptureRoute::Paste
+                if uploads {
+                    rig.feed_until(voice_ms, kind).await;
+                    rig.feed_until(voice_ms + 1_200, Kind::Silence).await;
+                } else {
+                    rig.feed_until(1_600, kind).await;
+                    assert!(
+                        rig.sent().is_empty(),
+                        "{case}: no frames reach the recognizer"
+                    );
+                    assert!(
+                        !rig.server.calls().contains(&FakeCall::FinishAudio),
+                        "{case}: no upload"
+                    );
+                    assert_eq!(
+                        finished(task).await,
+                        failed(CaptureError::NothingHeard),
+                        "{case}"
+                    );
+                    continue;
                 }
+
+                assert_eq!(
+                    rig.state(),
+                    EngineState::TranscribingLive {
+                        route: CaptureRoute::Paste
+                    },
+                    "{case}"
+                );
+                assert_eq!(
+                    rig.server
+                        .calls()
+                        .iter()
+                        .filter(|call| matches!(call, FakeCall::FinishAudio))
+                        .count(),
+                    1,
+                    "{case}"
+                );
+                rig.at(8_000).await;
+                assert_eq!(
+                    rig.state(),
+                    EngineState::TranscribingLive {
+                        route: CaptureRoute::Paste
+                    },
+                    "{case}: a buffered upload does not use the microphone watchdog"
+                );
+                assert!(
+                    !task.is_finished(),
+                    "{case}: the pending upload can still answer"
+                );
+                rig.finals("voice after a pause").await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, "voice after a pause"),
+                    "{case}"
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_silent_hold_keeps_only_the_last_two_seconds_before_voice() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            rig.server.buffer_audio();
+            let task = hold_task(engine, frames);
+            rig.hold().await;
+            rig.feed_until(3_360, Kind::Quiet).await;
+            rig.feed_until(3_600, Kind::Voice).await;
+            let sent = tags(&rig.sent());
+            assert_eq!(
+                sent.len(),
+                28,
+                "the last 25 silent frames and all three voice frames"
+            );
+            assert_eq!(sent[0], 18, "only the last 2 s of the silent lead is kept");
+            rig.release(3_680).await;
+            rig.finals("words after a long silence").await;
+            assert_eq!(
+                finished(task).await,
+                accepted(CaptureRoute::Paste, "words after a long silence")
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_capture_does_not_inherit_the_voice_gate_state() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, mut engine, mut frames) = Rig::new("{}");
+            rig.server.buffer_audio();
+            let (first_tx, first_rx) = oneshot::channel();
+            let task = tokio::task::spawn_local(async move {
+                assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
+                let first = engine.capture(&mut frames, None).await;
+                first_tx.send(first).unwrap();
+                assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
+                let second = engine.capture(&mut frames, None).await;
+                engine.finish().await;
+                second
+            });
+
+            rig.hold().await;
+            rig.feed_until(560, Kind::Voice).await;
+            rig.release(640).await;
+            let uploads = rig
+                .server
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, FakeCall::FinishAudio))
+                .count();
+            assert_eq!(uploads, 1, "the spoken hold uploads");
+            rig.finals("Thank you.").await;
+            assert_eq!(
+                tokio::time::timeout(ms(5_000), first_rx)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                accepted(CaptureRoute::Paste, "Thank you."),
+                "the spoken hold is pasted"
+            );
+
+            rig.at(rig.now() + 800).await;
+            rig.server.connect_again();
+            rig.press().await;
+            rig.server.ready();
+            settle().await;
+            rig.at(rig.now() + 230).await;
+            let before = rig.sent().len();
+            let mut state = 12_345;
+            for _ in 0..20 {
+                rig.at(rig.now() + FRAME_MS).await;
+                rig.feed.send(low_noise(&mut state));
+                settle().await;
+            }
+            rig.release(rig.now() + FRAME_MS).await;
+            assert_eq!(
+                rig.sent().len(),
+                before,
+                "the noise-only hold sends no frames after a spoken one"
             );
             assert_eq!(
                 rig.server
@@ -447,21 +638,13 @@ async fn a_buffered_wake_capture_uploads_after_the_voice_pause() {
                     .iter()
                     .filter(|call| matches!(call, FakeCall::FinishAudio))
                     .count(),
-                1
+                1,
+                "the noise-only hold makes no second upload"
             );
-            rig.at(8_000).await;
-            assert_eq!(
-                rig.state(),
-                EngineState::TranscribingLive {
-                    route: CaptureRoute::Paste
-                },
-                "a buffered upload does not use the microphone watchdog"
-            );
-            assert!(!task.is_finished(), "the pending upload can still answer");
-            rig.finals("voice after a pause").await;
             assert_eq!(
                 finished(task).await,
-                accepted(CaptureRoute::Paste, "voice after a pause")
+                failed(CaptureError::NothingHeard),
+                "a fresh gate ignores noise that followed speech"
             );
         })
         .await;
@@ -2160,6 +2343,29 @@ async fn every_model_call_records_its_latency_and_outcome_apart_from_what_the_us
                 "only audio sent after the cue is recorded"
             );
             assert!(folder.join("wake.wav").exists());
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skipped_buffered_upload_records_why_no_call_was_made() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = record_dir("silence-skip");
+            let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+            let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+            rig.server.buffer_audio();
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1_600, Kind::Quiet).await;
+            assert_eq!(finished(task).await, failed(CaptureError::NothingHeard));
+            let lines = read_lines(&dir.join("metrics.jsonl"));
+            let skipped: Vec<_> = lines
+                .iter()
+                .filter(|line| line["event"] == "desktop_recognition_skipped")
+                .collect();
+            assert_eq!(skipped.len(), 1, "{skipped:?}");
+            assert_eq!(skipped[0]["outcome"], "silence");
         })
         .await;
 }

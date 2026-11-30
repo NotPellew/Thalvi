@@ -25,6 +25,7 @@ use crate::phrases::WordList;
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
 };
+use crate::whole_clip;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -573,8 +574,8 @@ struct Shared<L: Launcher> {
     store: ModelStore,
     metrics: Metrics,
     name: String,
-    /// The word list as the helper's prompt, `, `-joined; `None` when it is empty.
-    prompt: Option<Arc<str>>,
+    /// The word list, sent as the helper's `, `-joined prompt when non-empty.
+    words: WordList,
     steps: watch::Sender<Step>,
     /// The model and voice detector, once their checksums have been verified, which a restart need not repeat.
     files: OnceCell<(PathBuf, PathBuf)>,
@@ -630,7 +631,7 @@ impl<L: Launcher> WhisperRecognizer<L> {
                 store,
                 metrics,
                 name: backend.name().to_owned(),
-                prompt: (!phrases.is_empty()).then(|| Arc::from(phrases.hint())),
+                words: phrases.clone(),
                 steps: watch::channel(Step::Reading).0,
                 files: OnceCell::new(),
                 slot: Mutex::new(Slot::Idle),
@@ -987,7 +988,7 @@ impl<L: Launcher> WhisperSession<L> {
         let (sender, reply) = oneshot::channel();
         let running = Arc::clone(&self.running);
         let shared = Arc::clone(&self.shared);
-        let prompt = self.shared.prompt.clone();
+        let prompt = (!self.shared.words.is_empty()).then(|| self.shared.words.hint());
         let (format, lang) = match reading {
             Reading::Preview => ("verbose_json", "auto".to_owned()),
             Reading::Final => (
@@ -1010,7 +1011,7 @@ impl<L: Launcher> WhisperSession<L> {
                 if let Some(prompt) = &prompt {
                     // VAD keeps the prompt out of a capture with no speech, which whisper would echo.
                     fields.push(("vad", "true"));
-                    fields.push(("prompt", prompt));
+                    fields.push(("prompt", prompt.as_str()));
                 }
                 let timeout = reading.timeout(frames.len());
                 infer(&running.client, running.port, &fields, &audio, timeout).await
@@ -1075,7 +1076,13 @@ impl<L: Launcher> WhisperSession<L> {
         let ok = matches!(answer, Ok(Ok(_)));
         self.request = Request::Answered { ok };
         match answer {
-            Ok(Ok(transcript)) => Ok(RecognizerEvent::Final(transcript.text)),
+            Ok(Ok(transcript)) => {
+                let cleaned = whole_clip::clean(&transcript.text, &self.shared.words);
+                if let Some(dropped) = cleaned.dropped {
+                    whole_clip::record(&self.shared.metrics, dropped, "whisper_helper");
+                }
+                Ok(RecognizerEvent::Final(cleaned.text))
+            }
             Ok(Err(error)) => Err(error),
             Err(_) => Err(stopped()),
         }
@@ -1131,7 +1138,11 @@ impl<L: Launcher> RecognizerSession for WhisperSession<L> {
                         {
                             self.language = Some(language);
                         }
-                        Some(transcript.text)
+                        let cleaned = whole_clip::clean(&transcript.text, &self.shared.words);
+                        if let Some(dropped) = cleaned.dropped {
+                            whole_clip::record(&self.shared.metrics, dropped, "whisper_helper");
+                        }
+                        Some(cleaned.text)
                     } else {
                         None
                     };

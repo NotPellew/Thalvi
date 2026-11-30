@@ -1,8 +1,8 @@
 {
-  "sync_commit": "a9ab38e00bc72d9ad4006fa8ae66f5c670d00c10",
+  "sync_commit": "794bfb4c25d862657f1cc3e1099f7db5c831df14",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
-      "sha256": "4df1d2208d7fcbc807b975177b84b54f8d22ecbdbe04dc1149b6546602c70a1f",
+      "sha256": "eb3717c24c4b775e800b03fc7e2bd56ac3dfeff33fbae17404e2d03a58d61b60",
       "functions": [
         "Requests::take",
         "Requests::read_queued",
@@ -12,7 +12,7 @@
       ]
     },
     "crates/thalvi-desktop/src/engine.rs": {
-      "sha256": "07a6ed76bedcb994767c2a111b6ce57b78564f67dc2974df18928a0e94349390",
+      "sha256": "7e67d10b3c57b644224af1bc66ee06eb288c680ab905e58611246b2763a87ba3",
       "functions": [
         "EngineHandle::cancel",
         "Engine::capture",
@@ -53,7 +53,7 @@
       ]
     },
     "crates/thalvi-desktop/src/openai_live.rs": {
-      "sha256": "26bd799771ccb626576e7e409e0c4cd99cbcc36f5521cb839a4aff1f79d37aec",
+      "sha256": "7bdca799d1bb493c6d1b222261819f705b20014947700c1a3079b20777588f64",
       "functions": [
         "OpenAiSession::cancel",
         "OpenAiSession::close",
