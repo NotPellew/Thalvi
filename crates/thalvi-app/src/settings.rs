@@ -58,7 +58,7 @@ impl Store {
             let backup = self.sibling(&candidate);
             let mut temporary = backup.as_os_str().to_owned();
             temporary.push(".tmp");
-            if backup == self.path || PathBuf::from(temporary) == self.path {
+            if backup == self.path || temporary.as_os_str() == self.path.as_os_str() {
                 continue;
             }
             match std::fs::read(&backup) {
@@ -1050,6 +1050,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn a_start_from_a_named_backup_keeps_the_original_after_a_save(original: &str) {
+        let (store, dir) = self::store("lenient-backup-named-source");
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(&store.path, original).unwrap();
+        let backup = store.sibling("desktop.json.ignored");
+        store.start().unwrap();
+        std::fs::write(&backup, "someone else's copy").unwrap();
+        let (_, _, _, ignored) = store.start().unwrap();
+        let named = ignored.expect("a bad key must be reported").backup;
+        std::fs::write(&named, original).unwrap();
+
+        let from_backup = Store::new(Some(named.clone())).unwrap();
+        let (restored, _, _, ignored) = from_backup
+            .start()
+            .unwrap_or_else(|error| panic!("a content-named backup should start: {error}"));
+        let kept = ignored.expect("a bad key must be reported").backup;
+        assert_ne!(kept, named, "the backup must not be the config file");
+        let mut temporary = kept.as_os_str().to_owned();
+        temporary.push(".tmp");
+        assert_ne!(
+            temporary.as_os_str(),
+            named.as_os_str(),
+            "the backup's temporary file must not be the config file"
+        );
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
+        let mut form = settings_json(&restored).unwrap();
+        form["microphone"] = json!("Restored Mic");
+        from_backup.save(form, &restored).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&kept).unwrap(),
+            original,
+            "a save must leave the original intact"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "someone else's copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn a_config_at_a_backup_temp_name_survives_start(original: &str) {
+        let (store, dir) = self::store("lenient-backup-temp-source");
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        let path = store.sibling("desktop.json.ignored.tmp");
+        std::fs::write(&path, original).unwrap();
+        let from_temporary = Store::new(Some(path.clone())).unwrap();
+        let (_, _, _, ignored) = from_temporary.start().unwrap_or_else(|error| {
+            panic!("a config at a backup's temp name should start: {error}")
+        });
+        let kept = ignored.expect("a bad key must be reported").backup;
+        assert_ne!(kept, path, "the backup must not be the config file");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original,
+            "start must not move a config at a backup's temp name"
+        );
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn an_existing_backup_is_never_overwritten(original: &str) {
+        let (occupied, dir) = self::store("lenient-backup-occupied");
+        std::fs::create_dir_all(occupied.path.parent().unwrap()).unwrap();
+        std::fs::write(&occupied.path, original).unwrap();
+        let primary = occupied.sibling("desktop.json.ignored");
+        std::fs::write(&primary, "first recovery copy").unwrap();
+        let (_, _, _, ignored) = occupied.start().unwrap_or_else(|error| panic!("{error}"));
+        let derived = ignored.expect("a bad key must be reported").backup;
+        assert_eq!(std::fs::read_to_string(&derived).unwrap(), original);
+        std::fs::write(&derived, "second recovery copy").unwrap();
+        for _ in 0..2 {
+            let (_, _, _, ignored) = occupied.start().unwrap_or_else(|error| panic!("{error}"));
+            let kept = ignored.expect("a bad key must be reported").backup;
+            assert_ne!(kept, primary, "an existing backup must survive");
+            assert_ne!(kept, derived, "an existing backup must survive");
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
+            assert_eq!(
+                std::fs::read_to_string(&primary).unwrap(),
+                "first recovery copy"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&derived).unwrap(),
+                "second recovery copy"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn a_duplicate_key_is_backed_up() {
+        let (store, dir) = self::store("lenient-backup-duplicate");
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        let duplicated = r#"{"ending_pause": {"paste": 9, "paste": 2}, "microphone": "USB Mic"}"#;
+        std::fs::write(&store.path, duplicated).unwrap();
+        let (_, _, _, ignored) = store.start().unwrap_or_else(|error| panic!("{error}"));
+        let ignored = ignored.expect("a duplicated key must be reported");
+        assert_eq!(ignored.reasons.len(), 1, "{:?}", ignored.reasons);
+        assert_eq!(ignored.reasons[0].key, "ending_pause");
+        assert!(
+            ignored.reasons[0].reason.contains("duplicate"),
+            "{ignored:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&ignored.backup).unwrap(),
+            duplicated
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_lenient_start_keeps_the_file_and_copies_the_original_before_anything_is_saved() {
         // High risk: #761
@@ -1089,92 +1197,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), someone_elses);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 
-        let from_backup = Store::new(Some(named.clone())).unwrap();
-        let (restored, _, _, ignored) = from_backup
-            .start()
-            .unwrap_or_else(|error| panic!("a content-named backup should start: {error}"));
-        let kept = ignored.expect("a bad key must be reported").backup;
-        assert_ne!(kept, named, "the backup must not be the config file");
-        let mut temporary = kept.as_os_str().to_owned();
-        temporary.push(".tmp");
-        assert_ne!(
-            PathBuf::from(temporary),
-            named,
-            "the backup's temporary file must not be the config file"
-        );
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
-        let mut form = settings_json(&restored).unwrap();
-        form["microphone"] = json!("Restored Mic");
-        from_backup.save(form, &restored).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&kept).unwrap(),
-            original,
-            "a save must leave the original intact"
-        );
-        assert_eq!(std::fs::read_to_string(&backup).unwrap(), someone_elses);
-
-        let temporary_path = store.sibling("desktop.json.ignored.tmp");
-        std::fs::write(&temporary_path, original).unwrap();
-        let from_temporary = Store::new(Some(temporary_path.clone())).unwrap();
-        let (_, _, _, ignored) = from_temporary.start().unwrap_or_else(|error| {
-            panic!("a config at a backup's temp name should start: {error}")
-        });
-        let kept = ignored.expect("a bad key must be reported").backup;
-        assert_ne!(
-            kept, temporary_path,
-            "the backup must not be the config file"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&temporary_path).unwrap(),
-            original,
-            "start must not move a config at a backup's temp name"
-        );
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
+        a_start_from_a_named_backup_keeps_the_original_after_a_save(original);
+        a_config_at_a_backup_temp_name_survives_start(original);
+        an_existing_backup_is_never_overwritten(original);
+        a_duplicate_key_is_backed_up();
         let _ = std::fs::remove_dir_all(&dir);
-
-        let (occupied, occupied_dir) = self::store("lenient-backup-occupied");
-        std::fs::create_dir_all(occupied.path.parent().unwrap()).unwrap();
-        std::fs::write(&occupied.path, original).unwrap();
-        let primary = occupied.sibling("desktop.json.ignored");
-        std::fs::write(&primary, "first recovery copy").unwrap();
-        let (_, _, _, ignored) = occupied.start().unwrap_or_else(|error| panic!("{error}"));
-        let derived = ignored.expect("a bad key must be reported").backup;
-        assert_eq!(std::fs::read_to_string(&derived).unwrap(), original);
-        std::fs::write(&derived, "second recovery copy").unwrap();
-        for _ in 0..2 {
-            let (_, _, _, ignored) = occupied.start().unwrap_or_else(|error| panic!("{error}"));
-            let kept = ignored.expect("a bad key must be reported").backup;
-            assert_ne!(kept, primary, "an existing backup must survive");
-            assert_ne!(kept, derived, "an existing backup must survive");
-            assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
-            assert_eq!(
-                std::fs::read_to_string(&primary).unwrap(),
-                "first recovery copy"
-            );
-            assert_eq!(
-                std::fs::read_to_string(&derived).unwrap(),
-                "second recovery copy"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&occupied_dir);
-
-        let (duplicate, duplicate_dir) = self::store("lenient-backup-duplicate");
-        std::fs::create_dir_all(duplicate.path.parent().unwrap()).unwrap();
-        let duplicated = r#"{"ending_pause": {"paste": 9, "paste": 2}, "microphone": "USB Mic"}"#;
-        std::fs::write(&duplicate.path, duplicated).unwrap();
-        let (_, _, _, ignored) = duplicate.start().unwrap_or_else(|error| panic!("{error}"));
-        let ignored = ignored.expect("a duplicated key must be reported");
-        assert_eq!(ignored.reasons.len(), 1, "{:?}", ignored.reasons);
-        assert_eq!(ignored.reasons[0].key, "ending_pause");
-        assert!(
-            ignored.reasons[0].reason.contains("duplicate"),
-            "{ignored:?}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&ignored.backup).unwrap(),
-            duplicated
-        );
-        let _ = std::fs::remove_dir_all(&duplicate_dir);
 
         let (refusing, refused_dir) = self::store("lenient-backup-refused");
         std::fs::create_dir_all(refusing.path.parent().unwrap()).unwrap();

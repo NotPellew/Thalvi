@@ -733,6 +733,45 @@ impl<'de> Deserialize<'de> for TopEntries {
     }
 }
 
+/// The top-level settings whose value repeats a key, with the reason to show.
+fn repeated_settings(raw: &TopEntries) -> Vec<(String, String)> {
+    let mut tainted: Vec<(String, String)> = raw
+        .repeated
+        .iter()
+        .map(|key| (key.clone(), format!("duplicate field `{key}`")))
+        .collect();
+    for (key, value) in &raw.entries {
+        if let Some(field) = duplicate_field(value.get())
+            && !tainted.iter().any(|(name, _)| name == key)
+        {
+            tainted.push((key.clone(), format!("duplicate field `{field}`")));
+        }
+    }
+    tainted
+}
+
+/// Where and why a repeated top-level setting was ignored.
+fn repeated_ignored(
+    raw: &TopEntries,
+    tainted: &[(String, String)],
+) -> Vec<(usize, IgnoredSetting)> {
+    tainted
+        .iter()
+        .map(|(key, reason)| {
+            (
+                raw.entries
+                    .iter()
+                    .position(|(name, _)| name == key)
+                    .unwrap_or_default(),
+                IgnoredSetting {
+                    key: key.clone(),
+                    reason: reason.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
 /// The first repeated field found in a value, at any depth.
 fn duplicate_field(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start();
@@ -825,33 +864,9 @@ fn load_with(
         )));
     };
     let raw = serde_json::from_str::<TopEntries>(json).map_err(invalid)?;
-    let mut tainted: Vec<(String, String)> = Vec::new();
-    for key in &raw.repeated {
-        tainted.push((key.clone(), format!("duplicate field `{key}`")));
-    }
-    for (key, value) in &raw.entries {
-        if let Some(field) = duplicate_field(value.get()) {
-            if !tainted.iter().any(|(name, _)| name == key) {
-                tainted.push((key.clone(), format!("duplicate field `{field}`")));
-            }
-        }
-    }
+    let tainted = repeated_settings(&raw);
     let mut kept = serde_json::Map::new();
-    let mut ignored: Vec<(usize, IgnoredSetting)> = tainted
-        .iter()
-        .map(|(key, reason)| {
-            (
-                raw.entries
-                    .iter()
-                    .position(|(name, _)| name == key)
-                    .unwrap_or_default(),
-                IgnoredSetting {
-                    key: key.clone(),
-                    reason: reason.clone(),
-                },
-            )
-        })
-        .collect();
+    let mut ignored = repeated_ignored(&raw, &tainted);
     for key in TOP_LEVEL_KEYS {
         if tainted.iter().any(|(name, _)| name == key) {
             continue;
