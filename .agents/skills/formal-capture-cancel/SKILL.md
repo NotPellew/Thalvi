@@ -17,6 +17,8 @@ after the user cancels or pauses.
 
 The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
 
+The shell-paste fix (#765) adds two `Delivered` variants that carry a shell class name, maps the copied one to its notice and records one `desktop_host_call` metric for either outcome in `Delivery::paste_in`. All three happen after the host call returns, inside the already-modeled `delivered` action: no new await, queue step, cancellation write or delivery admission, so the model actions and bounds are unchanged.
+
 Classifying a silent recognizer's handshake timeout (#841) adds `RecognizerError::TimedOut` and maps
 `thalvi_asr::Error::Timeout` to it in `realtime.rs`'s failure classifier. That changes only the words
 and headline of a connection that failed before a session existed; no await, queue step, cancellation
