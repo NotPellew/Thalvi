@@ -414,8 +414,9 @@ real engine's outcome through the real admission code.
 A finding prints `FINDING` and exits 1; a resolved replay exits 0; a compile,
 setup, or 300 s timeout failure exits 2. Raw evidence stays outside Git.
 Before the fix the replay failed with `CANCEL_REACHED_DELIVERY`, Accepted
-output and `delivered=true`. Now it observes Accepted output with `ended=true`,
-no host call, and one cancelled history entry and draft carrying the text.
+output and `delivered=true`. Now it observes a cancelled outcome carrying the
+dictated text with `ended=true`, no host call, and one cancelled history entry
+and draft carrying the text.
 The second replay gates the same shutdown without Cancel, presses and releases
 the hold key while close is pending, and checks one refusal and successful delivery.
 The settings replay extracts `Runner::apply_engine` and `refuse_unheard` byte for byte,
