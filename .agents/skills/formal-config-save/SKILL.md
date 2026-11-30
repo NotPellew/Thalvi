@@ -106,10 +106,11 @@ The plain look (#815) changes only a test in `settings.rs`: the effective config
 A bad top-level key at start (#761) makes `Store::start` copy the original to
 `desktop.json.ignored`, or a name derived from its contents when that name is taken, and load the
 config with that key defaulted, without rewriting `desktop.json`. `setup` records one notice for
-the tray and Settings; that writes no config and takes no save lock. The copy happens before `setup` registers the state,
-serves requests or opens Settings, so no other writer exists yet. The notice, the shared backup
-helper and the lenient loader add no writer, lock, temporary name or apply path, so the model and
-its three invariants are unchanged.
+the tray's Copy details and shows the same text in an information dialog at start; neither writes
+config nor takes a save lock. The copy happens before `setup` registers the state, serves requests
+or opens Settings, so no other writer exists yet. The notice, dialog, shared backup helper and
+lenient loader add no writer, lock, temporary name or apply path, so the model and its three
+invariants are unchanged.
 
 Cleaning a 0.1.3 file at start replaces the conversation-head rewrite in `Store::start`: a file that
 holds `wake.conversation`, Discord commands or `themes` is first copied unchanged to
