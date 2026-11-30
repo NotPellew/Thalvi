@@ -85,9 +85,7 @@ pub enum Target {
         terminal: bool,
     },
     /// The shell was in front and no other window could be bound; delivery only copies.
-    Clipboard {
-        shell: ShellCheck,
-    },
+    Clipboard { shell: ShellCheck },
 }
 
 impl Target {
@@ -133,9 +131,12 @@ const SHELL_POLLS: usize = 20;
 /// The shell only when one of its classes belongs to Explorer; a class alone never counts.
 fn shell_check(api: &impl Win32, window: Hwnd) -> Option<ShellCheck> {
     let class = api.class(window);
-    let owned_by_explorer = api
-        .process(window)
-        .is_some_and(|process| process.identity.executable.eq_ignore_ascii_case("explorer.exe"));
+    let owned_by_explorer = api.process(window).is_some_and(|process| {
+        process
+            .identity
+            .executable
+            .eq_ignore_ascii_case("explorer.exe")
+    });
     (SHELL_CLASSES.contains(&class.as_str()) && owned_by_explorer).then_some(ShellCheck { class })
 }
 
@@ -288,9 +289,9 @@ impl<A: Win32> Windows<A> {
     }
 
     fn live_process(&self, target: &Target) -> Result<Process, HostError> {
-        let window = target.window().ok_or_else(|| {
-            nothing_typed("The window closed. Nothing was pasted.")
-        })?;
+        let window = target
+            .window()
+            .ok_or_else(|| nothing_typed("The window closed. Nothing was pasted."))?;
         self.api
             .process(window)
             .filter(|process| Some(&process.identity) == target.identity())
@@ -391,7 +392,10 @@ impl<A: Win32> Host for Windows<A> {
         if let Some(shell) = shell_check(&self.api, window) {
             let previous = self.api.top_level_windows().into_iter().find_map(|window| {
                 let process = self.api.process(window)?;
-                (!process.identity.executable.eq_ignore_ascii_case("explorer.exe")
+                (!process
+                    .identity
+                    .executable
+                    .eq_ignore_ascii_case("explorer.exe")
                     && shell_check(&self.api, window).is_none())
                 .then(|| self.bind(window, process.identity))
             });
@@ -625,9 +629,9 @@ fn virtual_key(name: &str) -> Option<u16> {
 mod tests {
     use super::*;
     use crate::config::DesktopConfig;
+    use crate::delivery::Delivery;
     use crate::host::Shortcut;
     use crate::metrics::Recorder;
-    use crate::delivery::Delivery;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -997,10 +1001,9 @@ mod tests {
 
     fn shell_in_front(state: &mut State, class: &str) {
         state.foreground = Some(SHELL);
-        state.processes.insert(
-            SHELL,
-            process(4, "explorer.exe", Some(MEDIUM)),
-        );
+        state
+            .processes
+            .insert(SHELL, process(4, "explorer.exe", Some(MEDIUM)));
         state.classes.insert(SHELL, class.to_owned());
     }
 
@@ -1022,7 +1025,9 @@ mod tests {
             let desktop = windows(Fake::desktop());
             desktop.api.with(|state| {
                 state.foreground = Some(OTHER);
-                state.processes.insert(OTHER, process(5, owner, Some(MEDIUM)));
+                state
+                    .processes
+                    .insert(OTHER, process(5, owner, Some(MEDIUM)));
                 state.classes.insert(OTHER, class.to_owned());
             });
 
@@ -1106,7 +1111,8 @@ mod tests {
 
     #[tokio::test]
     async fn shell_metrics_name_the_class_and_never_a_window_title() {
-        let root = std::env::temp_dir().join(format!("thalvi-shell-metrics-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("thalvi-shell-metrics-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let recorder = Recorder::in_dir(
             crate::metrics::RecordKinds {

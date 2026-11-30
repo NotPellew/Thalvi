@@ -234,8 +234,8 @@ where
         };
         match result {
             Ok(delivered) => {
-                if let Delivered::CopiedFromShell(check)
-                | Delivered::InWindowAfterShell(check) = &delivered
+                if let Delivered::CopiedFromShell(check) | Delivered::InWindowAfterShell(check) =
+                    &delivered
                 {
                     recorder.metric(
                         Event::HostCall,
@@ -258,10 +258,9 @@ where
                 };
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
-                    (
-                        Some(Ok(probe)),
-                        Delivered::InWindow | Delivered::InWindowAfterShell(_),
-                    ) => Some(Ok(probe)),
+                    (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
+                        Some(Ok(probe))
+                    }
                     _ => None,
                 };
                 Finished {
