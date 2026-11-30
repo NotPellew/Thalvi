@@ -105,8 +105,8 @@ The plain look (#815) changes only a test in `settings.rs`: the effective config
 
 A bad top-level key at start (#761) makes `Store::start` copy the original to
 `desktop.json.ignored`, or a name derived from its contents when that name is taken, and load the
-config with that key defaulted, without rewriting `desktop.json`. `setup` records and publishes
-one notice for the tray and Settings; that writes no config and takes no save lock. The copy happens before `setup` registers the state,
+config with that key defaulted, without rewriting `desktop.json`. `setup` records one notice for
+the tray and Settings; that writes no config and takes no save lock. The copy happens before `setup` registers the state,
 serves requests or opens Settings, so no other writer exists yet. The notice, the shared backup
 helper and the lenient loader add no writer, lock, temporary name or apply path, so the model and
 its three invariants are unchanged.
