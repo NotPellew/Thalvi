@@ -17,20 +17,21 @@ use ::windows::Win32::Foundation::{
 };
 use ::windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, HDC, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW,
+    HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, SelectObject,
 };
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+    MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, HWND_TOPMOST, MA_NOACTIVATE, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
-    SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
-    WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, HWND_TOPMOST, MA_NOACTIVATE,
+    MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+    RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
+    WM_APP, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use ::windows::core::{HSTRING, w};
 
@@ -52,7 +53,7 @@ fn failed(cause: impl std::fmt::Display) -> HostError {
     ))
 }
 
-/// Where the overlay goes on Windows: the top of the primary monitor's work area.
+/// Where the overlay goes on Windows: the top of the work area of the monitor under the cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayPlan;
 
@@ -105,84 +106,142 @@ impl OverlayPlan {
         }
         .map_err(failed)?;
         // SAFETY: a window this thread just made.
-        let dpi = unsafe { GetDpiForWindow(window) }.max(96);
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "GetDpiForWindow returns an integer DPI; f32 rounds only above 2^24 DPI"
-        )]
-        let scale = dpi as f32 / 96.0;
+        let dpi = unsafe { GetDpiForWindow(window) };
+        let scale = scale_of(dpi);
         SCALE.with(|cell| cell.set(scale));
-        let mut area = RECT::default();
-        // SAFETY: SPI_GETWORKAREA fills the RECT that `area` points to, which outlives the call.
-        unsafe {
-            SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                Some((&raw mut area).cast()),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-        }
-        .map_err(failed)?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Win32 SIZE holds signed 32-bit pixels; ceil rounds outwards and the cast saturates at i32::MAX"
-        )]
-        let size = SIZE {
-            cx: (width * scale).ceil() as i32,
-            cy: (height * scale).ceil() as i32,
-        };
-        let at = POINT {
-            x: area.left + (area.right - area.left - size.cx) / 2,
-            y: area.top,
-        };
-        let (dc, bits) = pixels(size)?;
+        let points = (width, height);
+        let dib = Dib::new(pixel_size(points, scale))?;
         Ok(OverlaySurface {
             window,
+            points,
             scale,
-            at,
-            size,
-            dc,
-            bits,
+            at: POINT::default(),
+            dib,
         })
     }
 }
 
-/// A memory DC with a top-down 32-bit DIB of `size` selected, and the DIB's pixels.
-fn pixels(size: SIZE) -> Result<(HDC, *mut u8), HostError> {
-    let header = BITMAPINFOHEADER {
-        biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).map_err(failed)?,
-        biWidth: size.cx,
-        biHeight: -size.cy,
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB.0,
+/// Physical pixels per point at `dpi`, never below one.
+fn scale_of(dpi: u32) -> f32 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "an integer DPI; f32 rounds only above 2^24 DPI"
+    )]
+    let scale = dpi.max(96) as f32 / 96.0;
+    scale
+}
+
+fn pixel_size(points: (f32, f32), scale: f32) -> SIZE {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Win32 SIZE holds signed 32-bit pixels; ceil rounds outwards and the cast saturates at i32::MAX"
+    )]
+    let size = SIZE {
+        cx: (points.0 * scale).ceil() as i32,
+        cy: (points.1 * scale).ceil() as i32,
+    };
+    size
+}
+
+/// The work area and DPI of the monitor under the cursor; the primary monitor's when the cursor
+/// is on another desktop, as during a UAC prompt or on the lock screen.
+fn pointer_monitor() -> Result<(RECT, u32), HostError> {
+    let mut pointer = POINT::default();
+    // SAFETY: fills the POINT that `pointer` points to, which outlives the call.
+    let _ = unsafe { GetCursorPos(&raw mut pointer) };
+    // SAFETY: takes a point by value; NEAREST always names a monitor.
+    let monitor = unsafe { MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).map_err(failed)?,
         ..Default::default()
     };
-    let info = BITMAPINFO {
-        bmiHeader: header,
-        ..Default::default()
-    };
-    // SAFETY: a memory DC compatible with the screen, kept for the window's life.
-    let dc = unsafe { CreateCompatibleDC(None) };
-    let mut bits: *mut c_void = std::ptr::null_mut();
-    // SAFETY: `info` describes the DIB and outlives the call; `bits` receives its pixels.
-    let bitmap = unsafe {
-        CreateDIBSection(
-            Some(dc),
-            &raw const info,
-            DIB_RGB_COLORS,
-            &raw mut bits,
-            None,
-            0,
-        )
+    // SAFETY: a monitor handle just returned and a MONITORINFO with its size set, outliving the call.
+    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
+        .ok()
+        .map_err(failed)?;
+    let (mut dpi, mut unused) = (0, 0);
+    // SAFETY: the same monitor; both outputs outlive the call.
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) }
+        .map_err(failed)?;
+    Ok((info.rcWork, dpi))
+}
+
+/// The top-left corner that hangs `size` from the top centre of `area`.
+fn top_centre(area: RECT, size: SIZE) -> POINT {
+    POINT {
+        x: area.left + (area.right - area.left - size.cx) / 2,
+        y: area.top,
     }
-    .map_err(failed)?;
-    // SAFETY: both handles were just made; the DIB stays selected for the window's life.
-    unsafe { SelectObject(dc, bitmap.into()) };
-    if bits.is_null() {
-        return Err(failed("no pixels for the window"));
+}
+
+/// A memory DC with a top-down 32-bit DIB selected, and the DIB's pixels.
+struct Dib {
+    size: SIZE,
+    dc: HDC,
+    bitmap: HBITMAP,
+    bits: *mut u8,
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        // SAFETY: this DIB's own DC and bitmap, used by nothing else; the DC goes first so the
+        // bitmap is no longer selected into it.
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap.into());
+        }
     }
-    Ok((dc, bits.cast()))
+}
+
+impl Dib {
+    fn new(size: SIZE) -> Result<Self, HostError> {
+        let header = BITMAPINFOHEADER {
+            biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).map_err(failed)?,
+            biWidth: size.cx,
+            biHeight: -size.cy,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let info = BITMAPINFO {
+            bmiHeader: header,
+            ..Default::default()
+        };
+        // SAFETY: a memory DC compatible with the screen, deleted with the DIB.
+        let dc = unsafe { CreateCompatibleDC(None) };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `info` describes the DIB and outlives the call; `bits` receives its pixels.
+        let bitmap = match unsafe {
+            CreateDIBSection(
+                Some(dc),
+                &raw const info,
+                DIB_RGB_COLORS,
+                &raw mut bits,
+                None,
+                0,
+            )
+        } {
+            Ok(bitmap) => bitmap,
+            Err(error) => {
+                // SAFETY: the DC made above, which nothing else holds.
+                let _ = unsafe { DeleteDC(dc) };
+                return Err(failed(error));
+            }
+        };
+        // SAFETY: both handles were just made; the bitmap stays selected until the DC is deleted.
+        unsafe { SelectObject(dc, bitmap.into()) };
+        let dib = Self {
+            size,
+            dc,
+            bitmap,
+            bits: bits.cast(),
+        };
+        if dib.bits.is_null() {
+            return Err(failed("no pixels for the window"));
+        }
+        Ok(dib)
+    }
 }
 
 /// Wakes the overlay's thread from any thread.
@@ -206,11 +265,11 @@ impl OverlayWaker {
 /// The status overlay's window: hidden until shown, never activated.
 pub struct OverlaySurface {
     window: HWND,
+    /// The overlay's size in points.
+    points: (f32, f32),
     scale: f32,
     at: POINT,
-    size: SIZE,
-    dc: HDC,
-    bits: *mut u8,
+    dib: Dib,
 }
 
 impl OverlaySurface {
@@ -223,6 +282,23 @@ impl OverlaySurface {
     #[must_use]
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// Moves the hidden window to the top of the work area of the monitor under the cursor, and
+    /// returns that monitor's physical pixels per point, at which the next frame must be drawn.
+    ///
+    /// # Errors
+    /// Why Windows named no monitor or no pixels for it.
+    pub fn place(&mut self) -> Result<f32, HostError> {
+        let (area, dpi) = pointer_monitor()?;
+        let scale = scale_of(dpi);
+        if scale.to_bits() != self.scale.to_bits() {
+            self.dib = Dib::new(pixel_size(self.points, scale))?;
+            self.scale = scale;
+            SCALE.with(|cell| cell.set(scale));
+        }
+        self.at = top_centre(area, self.dib.size);
+        Ok(self.scale)
     }
 
     /// Shows `frame` on a window that was hidden, re-asserting topmost Z-order without taking
@@ -254,14 +330,16 @@ impl OverlaySurface {
     /// # Errors
     /// Why Windows did not take the frame.
     pub fn present(&mut self, frame: &OverlayFrame) -> Result<(), HostError> {
-        let fits = i32::try_from(frame.width) == Ok(self.size.cx)
-            && i32::try_from(frame.height) == Ok(self.size.cy);
+        let fits = i32::try_from(frame.width) == Ok(self.dib.size.cx)
+            && i32::try_from(frame.height) == Ok(self.dib.size.cy);
         if !fits {
             return Err(failed("a frame of the wrong size"));
         }
-        // SAFETY: `bits` holds the DIB's width × height × 4 bytes for the window's life, and
-        // the frame has exactly that many.
-        unsafe { std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), self.bits, frame.bgra.len()) };
+        // SAFETY: `bits` holds the DIB's width × height × 4 bytes while it lives, and the frame
+        // has exactly that many.
+        unsafe {
+            std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), self.dib.bits, frame.bgra.len());
+        }
         let blend = BLENDFUNCTION {
             BlendOp: u8::try_from(AC_SRC_OVER).unwrap_or(0),
             BlendFlags: 0,
@@ -275,8 +353,8 @@ impl OverlaySurface {
                 self.window,
                 None,
                 Some(&raw const self.at),
-                Some(&raw const self.size),
-                Some(self.dc),
+                Some(&raw const self.dib.size),
+                Some(self.dib.dc),
                 Some(&raw const origin),
                 COLORREF(0),
                 Some(&raw const blend),
@@ -365,8 +443,8 @@ fn push(event: OverlayEvent) {
 mod tests {
     use ::windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        DestroyWindow, GW_HWNDNEXT, GWL_EXSTYLE, GetWindow, GetWindowLongW, HWND_NOTOPMOST,
-        IsWindowVisible, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
+        DestroyWindow, GW_HWNDNEXT, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowRect,
+        HWND_NOTOPMOST, IsWindowVisible, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
     };
 
     use super::*;
@@ -387,8 +465,11 @@ mod tests {
     #[test]
     fn showing_reasserts_topmost_without_activating_after_demotion() {
         let mut surface = OverlayPlan.open(10.0, 10.0, true).expect("overlay opens");
-        let width = u32::try_from(surface.size.cx).expect("positive width");
-        let height = u32::try_from(surface.size.cy).expect("positive height");
+        surface
+            .place()
+            .expect("the overlay finds the cursor's monitor");
+        let width = u32::try_from(surface.dib.size.cx).expect("positive width");
+        let height = u32::try_from(surface.dib.size.cy).expect("positive height");
         let bytes = usize::try_from(width * height * 4).expect("frame bytes");
         let frame = OverlayFrame {
             width,
@@ -451,6 +532,11 @@ mod tests {
             )
         };
         let raised = above(surface.window, other);
+        let mut placed = RECT::default();
+        // SAFETY: this thread's window and a RECT that outlives the call.
+        unsafe { GetWindowRect(surface.window, &raw mut placed) }.expect("the overlay has a rect");
+        let (area, _) = pointer_monitor().expect("the cursor's monitor");
+        let hangs = top_centre(area, surface.dib.size);
 
         surface.hide();
         // SAFETY: reads visibility of the window owned by this thread.
@@ -466,5 +552,10 @@ mod tests {
         assert!(topmost, "overlay must regain WS_EX_TOPMOST on show");
         assert!(raised, "overlay must rise above normal windows on show");
         assert!(hidden, "overlay must hide when asked");
+        assert_eq!(
+            (placed.left, placed.top),
+            (hangs.x, hangs.y),
+            "overlay must hang from the top centre of the cursor's monitor's work area"
+        );
     }
 }

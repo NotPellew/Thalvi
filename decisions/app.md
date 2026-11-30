@@ -5,6 +5,9 @@ The running app: looks, settings, history and recordings, controls, errors and l
 - **Four fixed looks for the desktop UI.** `look` is plain (default), gunmetal, holo or neon. Each look is static Settings CSS plus one overlay palette; nothing about it can be overridden, and a saved `themes` key is refused. The overlay hangs from the top of the usable area, one 460 × 200 size, and plain and neon follow the system light or dark theme.
   Why: plain gives a neutral first impression that matches the desktop; the others stay, and per-property overrides were mostly colour knobs, not the customization the developer wanted.
   Rejected: per-property overrides (#470), dropping the neon pill, y = 0 (a bar covers it), a size per look.
+- **The overlay shows on the monitor under the pointer.** Each show puts it at the top of that monitor's usable area, drawn at its scale; Hyprland does this itself for each new layer surface.
+  Why: the user looks where they point. GNOME keeps the primary monitor: `XWayland` keeps the pointer where it last left an X11 window, and a Mutter-placed X11 window ignored the pointer (headless GNOME, two monitors, measured).
+  Rejected: following the overlay while it shows (it would jump mid-sentence), a GNOME Shell extension (a second thing to install).
 - **A bad setting starts at its default.** A top-level key in `desktop.json` that cannot be read is ignored at start, named in a dialog at start and the tray's Copy details with its reason and the copy of the original; the file is not rewritten until a save. Why: one bad value must not stop dictation or lose the other settings, and the next save must not destroy the original. Rejected: keeping raw values in memory and restoring them on save (#761's first version).
 - **Opt-in recordings.** Metrics, dictation text and mic audio (with ~2 s before each wake) are each
   written locally by settings switches, applied between captures. Why: to judge changes and

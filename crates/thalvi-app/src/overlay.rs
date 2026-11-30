@@ -378,6 +378,17 @@ fn run(thread: Thread, cancel: &dyn Fn()) {
     }
 }
 
+/// Puts the hidden surface where it shows next and draws at that place's scale.
+fn place(surface: &mut impl Surface, painter: &mut Painter) -> Result<(), HostError> {
+    if painter.rescale(surface.place()?) {
+        Ok(())
+    } else {
+        Err(HostError::Unsupported(
+            "The status overlay could not be drawn at this scale.".to_owned(),
+        ))
+    }
+}
+
 /// Keeps `reason` where the tray and Settings read it, once per distinct reason, and shows it.
 fn publish(failures: &LastError, sink: Option<&FailureSink>, reason: &str) {
     let (headline, notice) = overlay_failure(reason);
@@ -398,12 +409,18 @@ fn publish(failures: &LastError, sink: Option<&FailureSink>, reason: &str) {
 
 /// What the overlay's thread asks of its surface: the desktop's, or a test's.
 trait Surface {
+    /// Readies the hidden surface for its next show; returns the scale to draw that show at.
+    fn place(&mut self) -> Result<f32, HostError>;
     fn show(&mut self, frame: &OverlayFrame) -> Result<(), HostError>;
     fn present(&mut self, frame: &OverlayFrame) -> Result<(), HostError>;
     fn hide(&mut self);
 }
 
 impl Surface for OverlaySurface {
+    fn place(&mut self) -> Result<f32, HostError> {
+        Self::place(self)
+    }
+
     fn show(&mut self, frame: &OverlayFrame) -> Result<(), HostError> {
         Self::show(self, frame)
     }
@@ -643,18 +660,27 @@ impl Overlaying {
             (Some(view), Some(look)) => Some(view.min(look)),
             (view, look) => view.or(look),
         };
-        let (frame, complete) = painter.render(&self.view, clock);
-        if let Some(preview) = self.view.status.final_preview()
-            && !complete
-        {
-            preview.failed(PreviewError::TooLong);
-            self.frame_at = None;
-            return Draw::Idle;
-        }
-        let drawn = if matches!(self.shown, Shown::Showing { .. }) {
-            surface.present(frame)
-        } else {
-            surface.show(frame)
+        let placed = match self.shown {
+            Shown::Hidden => place(surface, painter),
+            Shown::Placing | Shown::Showing { .. } => Ok(()),
+        };
+        let drawn = match placed {
+            Ok(()) => {
+                let (frame, complete) = painter.render(&self.view, clock);
+                if let Some(preview) = self.view.status.final_preview()
+                    && !complete
+                {
+                    preview.failed(PreviewError::TooLong);
+                    self.frame_at = None;
+                    return Draw::Idle;
+                }
+                if matches!(self.shown, Shown::Showing { .. }) {
+                    surface.present(frame)
+                } else {
+                    surface.show(frame)
+                }
+            }
+            Err(error) => Err(error),
         };
         // A redraw of a surface already showing is the same show.
         let first_frame = !matches!(self.shown, Shown::Showing { .. });
@@ -701,6 +727,7 @@ impl Overlaying {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::time::Duration;
 
     use thalvi_desktop::capture::CaptureRoute;
@@ -719,11 +746,22 @@ mod tests {
         vanish: bool,
         /// Show answers that the compositor has not placed the surface yet.
         pending: bool,
+        /// The scales `place` answers in turn; 1 once they run out.
+        scales: VecDeque<f32>,
+        /// The width of each frame shown, after how many places.
+        shown: Vec<(usize, u32)>,
+        places: usize,
     }
 
     impl Surface for Fake {
-        fn show(&mut self, _: &OverlayFrame) -> Result<(), HostError> {
+        fn place(&mut self) -> Result<f32, HostError> {
+            self.places += 1;
+            Ok(self.scales.pop_front().unwrap_or(1.0))
+        }
+
+        fn show(&mut self, frame: &OverlayFrame) -> Result<(), HostError> {
             self.calls.push("show");
+            self.shown.push((self.places, frame.width));
             if self.pending {
                 return Err(HostError::Unsupported(
                     "the layer surface is not placed yet".to_owned(),
@@ -768,7 +806,12 @@ mod tests {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut painter = Painter::new(1.0, Arc::new(Style::of(Look::Gunmetal)), true).unwrap();
-        let (mut surface, mut overlay) = (Fake::default(), Overlaying::new(false, start));
+        // The second show is on a screen with twice the pixels per point.
+        let mut surface = Fake {
+            scales: VecDeque::from([1.0, 2.0]),
+            ..Fake::default()
+        };
+        let mut overlay = Overlaying::new(false, start);
         let mut step = |message: Option<Message>, due: bool, now: Instant| {
             if let Some(message) = message {
                 overlay.take(message, now);
@@ -807,6 +850,11 @@ mod tests {
         assert_eq!(
             surface.calls,
             ["show", "present", "present", "hide", "show", "hide"]
+        );
+        assert_eq!(
+            surface.shown,
+            [(1, 460), (2, 920)],
+            "each show is placed first and drawn at its place's scale"
         );
     }
 
