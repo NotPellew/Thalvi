@@ -792,20 +792,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_desktop_that_only_copies_says_so_and_does_not_copy_twice() {
-        for (route, enter, notice) in [
-            (CaptureRoute::Paste, false, "Copied — press Ctrl+V to paste"),
+    async fn a_desktop_that_only_copies_or_hit_the_shell_says_so_and_does_not_copy_twice() {
+        for (host, route, enter, notice) in [
             (
+                FakeHost::default().clipboard_only(),
+                CaptureRoute::Paste,
+                false,
+                "Copied — press Ctrl+V to paste",
+            ),
+            (
+                FakeHost::default().clipboard_only(),
                 CaptureRoute::Submit,
                 true,
                 "Copied — press Ctrl+V then Enter",
             ),
+            (
+                FakeHost::default().copied_from_shell(),
+                CaptureRoute::Paste,
+                false,
+                "Copied — the desktop was in front. Press Ctrl+V to paste.",
+            ),
         ] {
-            let (finished, seen) = finish(
-                FakeHost::default().clipboard_only(),
-                accepted(route, "secret words"),
-            )
-            .await;
+            let (finished, seen) = finish(host, accepted(route, "secret words")).await;
             let finished = finished.unwrap();
             assert!(finished.delivered, "{route:?}");
             assert_eq!(finished.notice, notice, "{route:?}");
