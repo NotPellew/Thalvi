@@ -59,6 +59,9 @@ const MIC_TIMEOUT: Duration = Duration::from_secs(3);
 /// the user continuing.
 const CONTINUATION_FRAMES: u8 = 3;
 
+/// Voice frames, 240 ms, that make a buffered capture worth a whole-clip recognizer call.
+const VOICE_FRAMES: u8 = 3;
+
 /// The shortest hold of the dictation key that dictates; a shorter one is a slip of the finger.
 pub const MIN_HOLD: Duration = Duration::from_millis(300);
 
@@ -517,6 +520,8 @@ pub struct Engine<R, W, C> {
     cues_on: Cues,
     gate: InputGate,
     vad: VadDetector,
+    /// The stricter detector decides whether a buffered capture has enough voice to be sent.
+    gate_vad: VadDetector,
     endings: Endings,
     pauses: EndingPauses,
     scripts: Vec<Script>,
@@ -651,6 +656,11 @@ struct Live<S> {
     relayed: bool,
     /// Whether the latest frame was speech.
     speech: bool,
+    /// Voice frames the strict detector heard, and the last one's time, for the whole-clip gate.
+    voiced: u8,
+    voice_at: Option<Instant>,
+    /// Frames held until the whole-clip gate passes, including the silence before the first voice.
+    unsent: Vec<Frame>,
     last_audio: Instant,
     started: Instant,
     /// When the recognizer last returned words.
@@ -1027,6 +1037,7 @@ where
             cues_on: config.cues,
             gate: parts.gate,
             vad: VadDetector::new(),
+            gate_vad: VadDetector::new(),
             endings: config.endings.clone(),
             pauses: config.ending_pause,
             scripts: config.scripts.clone(),
@@ -1748,6 +1759,9 @@ where
             speech_run: 0,
             relayed: false,
             speech: false,
+            voiced: 0,
+            voice_at: None,
+            unsent: Vec::new(),
             last_audio: Instant::now(),
             started: Instant::now(),
             last_words: Instant::now(),
@@ -1768,6 +1782,19 @@ where
         self.recorder.kinds().audio || buffers_audio
     }
 
+    /// Whether a buffered capture has too little voice to justify a whole-clip call.
+    fn gate_failed<S: RecognizerSession>(&self, live: &Live<S>) -> bool {
+        live.session.buffers_audio() && live.voiced < VOICE_FRAMES
+    }
+
+    /// Records why a whole-clip call was skipped, and ends the capture with no words.
+    fn no_voice(&mut self) -> Done {
+        self.recorder
+            .metric(Event::RecognitionSkipped, "silence", None, json!({}));
+        self.hold_end = Some("empty");
+        Done::Failed(CaptureError::NothingHeard)
+    }
+
     /// Sends frames buffered while connecting and any hold release that happened before ready.
     async fn start_drive(
         &mut self,
@@ -1784,6 +1811,9 @@ where
         if let (Some(at), Some(held)) = (released, held) {
             self.held_for = Some(at.duration_since(held.at));
             live.session.hold_released();
+            if self.gate_failed(live) {
+                return Some(self.no_voice());
+            }
             if live.session.buffers_audio() {
                 if let Err(error) = live.session.finish_audio().await {
                     return Some(Done::Failed(error.into()));
@@ -1928,11 +1958,13 @@ where
                 self.publish(live);
                 None
             }
-            _ if live.session.buffers_audio() => Some(Done::Failed(CaptureError::Recognizer(
-                RecognizerError::said(
+            _ if live.session.buffers_audio() => Some(if self.gate_failed(live) {
+                self.no_voice()
+            } else {
+                Done::Failed(CaptureError::Recognizer(RecognizerError::said(
                     "The speech server took too long to transcribe this capture. Nothing was delivered.",
-                ),
-            ))),
+                )))
+            }),
             release => {
                 let done = self.finish_hold(live, held);
                 if let Release::Behind(at) = release {
@@ -1949,6 +1981,9 @@ where
         held: Option<&Started>,
         event: Result<RecognizerEvent, RecognizerError>,
     ) -> Option<Done> {
+        if self.gate_failed(live) && !matches!(event, Err(_)) {
+            return None;
+        }
         match event {
             Err(error) => Some(Done::Failed(error.into())),
             Ok(RecognizerEvent::Ended) => {
@@ -1998,6 +2033,9 @@ where
 
     /// Ends a released hold with the text the recognizer has.
     fn hold_done(&mut self, live: &mut Live<R::Session>, held: Option<&Started>) -> Done {
+        if self.gate_failed(live) {
+            return self.no_voice();
+        }
         if held.is_none()
             && let Some(pending) = live.text.pending()
         {
@@ -2085,6 +2123,9 @@ where
             live.cutoff = Some(cutoff);
         }
         live.session.hold_released();
+        if self.gate_failed(live) {
+            return Some(self.no_voice());
+        }
         if live.session.buffers_audio() {
             if let Err(error) = live.session.finish_audio().await {
                 return Some(Done::Failed(error.into()));
@@ -2114,6 +2155,9 @@ where
 
     /// Ends a released hold: what was said, with the words still being recognized, is pasted.
     fn finish_hold(&mut self, live: &mut Live<R::Session>, held: Option<&Started>) -> Done {
+        if self.gate_failed(live) {
+            return self.no_voice();
+        }
         if let Some(partial) = live.partial.take().filter(|text| has_words(text))
             && let Some(done) = self.on_final(live, &partial)
         {
@@ -2312,6 +2356,31 @@ where
             if !live.heard.words_came {
                 live.heard.first.get_or_insert(now);
             }
+        }
+        if live.session.buffers_audio() && live.voiced < VOICE_FRAMES {
+            let voice = self.gate_vad.speech(frame, true);
+            if voice {
+                live.voiced += 1;
+                live.voice_at = Some(now);
+            }
+            if live.voiced < VOICE_FRAMES {
+                live.unsent.push(*frame);
+                if !voice
+                    && matches!(live.release, Release::Over)
+                    && now.duration_since(live.voice_at.unwrap_or(live.started))
+                        >= self.pauses.get(CaptureRoute::Paste)
+                {
+                    self.recorder
+                        .metric(Event::RecognitionSkipped, "silence", None, json!({}));
+                    self.hold_end = Some("empty");
+                    return Err(Stop::Failed(CaptureError::NothingHeard));
+                }
+                return Ok(());
+            }
+            let mut out = std::mem::take(&mut live.unsent);
+            out.push(*frame);
+            self.send(live, &out).await?;
+            return Ok(());
         }
         if !pending {
             live.speech_run = 0;
