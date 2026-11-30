@@ -1,6 +1,6 @@
 //! How Thalvi keeps a cleanup of one pasted dictation and suggests corrected names.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -310,16 +310,20 @@ fn only_name_like_single_edits_become_suggestions() {
 
 #[tokio::test(start_paused = true)]
 async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
-    for end in [
-        FieldEnd::FocusLeft,
-        FieldEnd::Closed,
-        FieldEnd::Protected,
-        FieldEnd::Unreadable,
+    let private = "CYBER-X2-PRIVATE-FIELD-TEXT-7f3a";
+    let left = format!("{private}{} before ", "z".repeat(210));
+    let right = format!(" after{}", "q".repeat(210));
+    for (end, left, right) in [
+        (FieldEnd::FocusLeft, "before ", ""),
+        (FieldEnd::Closed, "before ", ""),
+        (FieldEnd::Protected, "before ", ""),
+        (FieldEnd::Unreadable, "before ", ""),
+        (FieldEnd::FocusLeft, &left, &right),
     ] {
         let shared = Arc::new(Mutex::new(Shared {
             reads: vec![
-                Read::Text("before cyber x2".to_owned()),
-                Read::Text("before Cybrex2".to_owned()),
+                Read::Text(format!("{left}cyber x2{right}")),
+                Read::Text(format!("{left}Cybrex2{right}")),
                 Read::End(end),
                 Read::Text("never read again".to_owned()),
             ],
@@ -367,51 +371,10 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
         assert_eq!(line["outcome"], "corrected", "{end:?}");
         assert_eq!(line["reads"], 3, "{end:?}");
 
-        // High risk: #875 - a leak here would silently expose the user's whole field.
-        let private = "CYBER-X2-PRIVATE-FIELD-TEXT-7f3a";
-        let left = "z".repeat(210);
-        let right = format!(" after{}", "q".repeat(210));
-        let shared = Arc::new(Mutex::new(Shared {
-            reads: vec![
-                Read::Text(format!("{private}{left} before cyber x2{right}")),
-                Read::Text(format!("{left} before Cybrex2{right}")),
-                Read::End(end),
-            ],
-            taken: 0,
-        }));
-        let (_enabled, enabled_rx) = tokio_watch::channel(true);
-        let (_cancel, cancel_rx) = oneshot::channel();
-        let root = dir(&format!("{end:?}-private"));
-        let recorder = Recorder::in_dir(
-            RecordKinds {
-                metrics: true,
-                text: false,
-                audio: false,
-            },
-            &root,
-        )
-        .expect("the recorder starts");
-        let learned = watch(
-            resolved(shared, None),
-            "cyber x2",
-            &[],
-            enabled_rx,
-            cancel_rx,
-            &recorder.metrics(),
-        )
-        .await;
-        recorder.finish().await;
-        assert_eq!(learned.corrected.as_deref(), Some("Cybrex2"), "{end:?}");
-        let log = std::fs::read_to_string(root.join("metrics.jsonl"))
-            .expect("the watch wrote one metric");
-        assert!(
-            !log.contains(private),
-            "High risk: #875 field text reached the metrics log: {log}"
-        );
-        assert!(
-            !log.contains(&left[..200]) && !log.contains(&right[..200]),
-            "High risk: #875 anchors reached the metrics log: {log}"
-        );
+        // High risk: #875 - field text can include private text outside the paste.
+        for text in [private, "before", "after", "cyber x2", "Cybrex2"] {
+            assert!(!log.contains(text), "{end:?}: field text reached metrics");
+        }
     }
 }
 
