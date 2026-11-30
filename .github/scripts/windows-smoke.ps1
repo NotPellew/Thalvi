@@ -199,6 +199,39 @@ public static class Windows {
     GetClassName(GetForegroundWindow(), name, 256);
     return name.ToString();
   }
+  static System.Threading.Thread watcher;
+  static volatile bool watching;
+  static List<string> changes = new List<string>();
+  // Polls the foreground window, so a window that is in front for a moment is still named.
+  public static void StartForegroundLog() {
+    lock (changes) changes.Clear();
+    watching = true;
+    var started = System.Diagnostics.Stopwatch.StartNew();
+    watcher = new System.Threading.Thread(() => {
+      IntPtr last = IntPtr.Zero;
+      while (watching) {
+        IntPtr now = GetForegroundWindow();
+        if (now != last) {
+          last = now;
+          var name = new StringBuilder(256);
+          GetClassName(now, name, 256);
+          uint process;
+          GetWindowThreadProcessId(now, out process);
+          string image = "";
+          try { image = System.Diagnostics.Process.GetProcessById((int)process).ProcessName; } catch {}
+          lock (changes) changes.Add(started.ElapsedMilliseconds + " ms " + name + " (" + image + ")");
+        }
+        System.Threading.Thread.Sleep(5);
+      }
+    });
+    watcher.IsBackground = true;
+    watcher.Start();
+  }
+  public static string StopForegroundLog() {
+    watching = false;
+    if (watcher != null) watcher.Join();
+    lock (changes) return string.Join("; ", changes);
+  }
   public static bool FocusTaskbar() {
     var bar = FindWindow("Shell_TrayWnd", null);
     if (bar == IntPtr.Zero) return false;
@@ -556,9 +589,11 @@ function Invoke-FileDelivery {
 
     $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
     # A fresh paste, edited at once, so no earlier check can move focus and end its watch first.
+    [Windows]::StartForegroundLog()
     $learningOn = Invoke-NotepadPaste
     $afterPaste = [Windows]::ForegroundClass()
     if ($learningOn.error) {
+      $null = [Windows]::StopForegroundLog()
       Write-StepNote "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
       Write-StepNote "Delivery timing comparison: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
     } else {
@@ -588,6 +623,8 @@ function Invoke-FileDelivery {
       } catch {
         $injectError = $_.Exception.Message
       }
+      $foregrounds = [Windows]::StopForegroundLog()
+      Write-StepNote "Foreground windows during the correction check: $foregrounds"
       if ($focusLost) {
         throw "Focus left Notepad between the paste and the edit, which ends the field watch. Foreground after the paste: $afterPaste; before the edit: $focusLost. Last field watch (outcome/end): $(Get-LearnOutcome $metrics)."
       }
