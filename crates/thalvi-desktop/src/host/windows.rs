@@ -975,6 +975,47 @@ mod tests {
         assert!(finished.delivered, "the copy is still a delivery");
     }
 
+    #[tokio::test]
+    async fn shell_metrics_name_the_class_and_never_a_window_title() {
+        let root = std::env::temp_dir().join(format!("thalvi-shell-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let recorder = Recorder::in_dir(
+            crate::metrics::RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .unwrap();
+        let desktop = windows(Fake::desktop());
+        desktop.api.with(|state| {
+            state.titles.insert(NOTEPAD, "private title".to_owned());
+            shell_in_front(state, "Shell_TrayWnd");
+        });
+        let delivery = Delivery::new(desktop);
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+
+        let bound = delivery.bind(&recorder).await;
+        delivery
+            .finish(
+                &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
+                    route: crate::capture::CaptureRoute::Paste,
+                    text: "hi".to_owned(),
+                }),
+                &bound,
+                &config,
+                &recorder,
+            )
+            .await;
+        recorder.finish().await;
+
+        let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.contains("Shell_TrayWnd"), "{written}");
+        assert!(!written.contains("private title"), "{written}");
+    }
+
     #[test]
     fn a_closed_window_or_reused_handle_or_reused_pid_never_matches() {
         let reused = [
