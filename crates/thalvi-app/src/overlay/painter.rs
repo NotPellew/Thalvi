@@ -66,6 +66,24 @@ impl Painter {
         })
     }
 
+    /// Draws at `scale` pixels per point from the next frame; `false` when nothing can be drawn
+    /// at it, leaving the old scale.
+    pub(super) fn rescale(&mut self, scale: f32) -> bool {
+        if scale.to_bits() == self.scale.to_bits() {
+            return true;
+        }
+        let (Some(canvas), Some(skin)) = (
+            Canvas::new(WIDTH, HEIGHT, scale),
+            Skin::new(&self.style, self.dark, scale),
+        ) else {
+            return false;
+        };
+        self.canvas = canvas;
+        self.skin = skin;
+        self.scale = scale;
+        true
+    }
+
     /// Applies a new active palette on the next frame. An inactive palette can change in place.
     pub(super) fn restyle(&mut self, style: &Arc<Style>, dark: bool) -> bool {
         let scheme = style.scheme(dark);
