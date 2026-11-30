@@ -64,7 +64,7 @@
       ]
     },
     "crates/thalvi-desktop/src/host/windows/pipe.rs": {
-      "sha256": "e4c81fcea30b226b79462e5c1847e4cea003231e951a90d7ca814a5c7b83512d",
+      "sha256": "25f2c3ad637c3790f44f2296b76d13eb87f5ceaedcdfbc22107156b4de8b4a07",
       "functions": [
         "accept",
         "answer"

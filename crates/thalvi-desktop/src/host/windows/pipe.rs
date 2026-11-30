@@ -569,7 +569,7 @@ mod tests {
         let name = wide(&pipe_name(&own_sid().unwrap(), &instance));
         let mut held: Vec<File> = (0..MAX_CONNECTIONS).map(|_| open(&name).unwrap()).collect();
         let busy = refusal("Thalvi is busy. Try again in a moment.");
-        let mut ninth = open(&name).unwrap();
+        let ninth = open(&name).unwrap();
         let mut writer = &ninth;
         writeln!(writer, "must-not-run").unwrap();
         assert_eq!(
