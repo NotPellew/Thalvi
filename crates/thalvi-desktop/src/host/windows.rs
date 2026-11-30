@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::{
     App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
-    PasteText, RequestServer, StatusAnnouncer, WebUrl, WindowApp,
+    PasteText, RequestServer, ShellCheck, StatusAnnouncer, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -64,6 +64,8 @@ pub trait Win32: Send + Sync {
     fn top_level_windows(&self) -> Vec<Hwnd>;
     /// Asks Windows once to bring `window` to the front; Windows may refuse.
     fn focus(&self, window: Hwnd);
+    /// Waits between polls of the foreground window. The test seam does not block.
+    fn sleep(&self, duration: Duration);
     fn own_integrity(&self) -> Option<u32>;
     /// How many events Windows accepted.
     fn send_input(&self, events: &[KeyEvent]) -> usize;
@@ -71,28 +73,100 @@ pub trait Win32: Send + Sync {
     fn open_url(&self, url: &str) -> bool;
 }
 
-/// A window as bound at wake.
+/// A window as bound at wake, or the shell with nowhere to paste.
 #[derive(Clone, Debug, Eq)]
-pub struct Target {
-    window: Hwnd,
-    identity: Identity,
-    /// Read once, when the window was bound. Never part of [`Display`].
-    title: String,
-    terminal: bool,
+pub enum Target {
+    /// A real window that can receive keys.
+    Window {
+        window: Hwnd,
+        identity: Identity,
+        /// Read once, when the window was bound. Never part of [`Display`].
+        title: String,
+        terminal: bool,
+    },
+    /// The shell was in front and no other window could be bound; delivery only copies.
+    Clipboard { shell: ShellCheck },
+}
+
+impl Target {
+    fn window(&self) -> Option<Hwnd> {
+        match self {
+            Self::Window { window, .. } => Some(*window),
+            Self::Clipboard { .. } => None,
+        }
+    }
+
+    fn identity(&self) -> Option<&Identity> {
+        match self {
+            Self::Window { identity, .. } => Some(identity),
+            Self::Clipboard { .. } => None,
+        }
+    }
+
+    fn shell(&self) -> Option<&ShellCheck> {
+        match self {
+            Self::Window { .. } => None,
+            Self::Clipboard { shell } => Some(shell),
+        }
+    }
 }
 
 /// Window classes of the terminals Ctrl+V pastes into: the console host and Windows Terminal.
 const TERMINAL_CLASSES: [&str; 2] = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
 
+/// Explorer's window classes that stand for the desktop, the taskbar or a taskbar flyout.
+const SHELL_CLASSES: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "TopLevelWindowForOverflowXamlIsland",
+];
+
+/// One poll of the foreground window while waiting for the bound window to come back.
+const SHELL_POLL: Duration = Duration::from_millis(10);
+/// Two hundred milliseconds of polling, as the shell needs to bring back the previous window.
+const SHELL_POLLS: usize = 20;
+
+/// The shell only when one of its classes belongs to Explorer; a class alone never counts.
+fn shell_check(api: &impl Win32, window: Hwnd) -> Option<ShellCheck> {
+    let class = api.class(window);
+    let owned_by_explorer = api.process(window).is_some_and(|process| {
+        process
+            .identity
+            .executable
+            .eq_ignore_ascii_case("explorer.exe")
+    });
+    (SHELL_CLASSES.contains(&class.as_str()) && owned_by_explorer).then_some(ShellCheck { class })
+}
+
 impl PartialEq for Target {
     fn eq(&self, other: &Self) -> bool {
-        self.window == other.window && self.identity == other.identity
+        match (self, other) {
+            (
+                Self::Window {
+                    window: left,
+                    identity: a,
+                    ..
+                },
+                Self::Window {
+                    window: right,
+                    identity: b,
+                    ..
+                },
+            ) => left == right && a == b,
+            (Self::Clipboard { shell: a }, Self::Clipboard { shell: b }) => a == b,
+            _ => false,
+        }
     }
 }
 
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.identity.executable)
+        match self {
+            Self::Window { identity, .. } => f.write_str(&identity.executable),
+            Self::Clipboard { .. } => f.write_str("the desktop"),
+        }
     }
 }
 
@@ -206,7 +280,7 @@ impl<A: Win32> Windows<A> {
     }
 
     fn bind(&self, window: Hwnd, identity: Identity) -> Target {
-        Target {
+        Target::Window {
             window,
             identity,
             title: self.api.title(window),
@@ -215,9 +289,12 @@ impl<A: Win32> Windows<A> {
     }
 
     fn live_process(&self, target: &Target) -> Result<Process, HostError> {
+        let window = target
+            .window()
+            .ok_or_else(|| nothing_typed("The window closed. Nothing was pasted."))?;
         self.api
-            .process(target.window)
-            .filter(|process| process.identity == target.identity)
+            .process(window)
+            .filter(|process| Some(&process.identity) == target.identity())
             .ok_or_else(|| nothing_typed("The window closed. Nothing was pasted."))
     }
 
@@ -242,6 +319,17 @@ impl<A: Win32> Windows<A> {
         }
         self.api.focus(window);
         self.api.foreground() == Some(window)
+    }
+
+    /// Waits up to 200 ms, polling every 10 ms, for the bound window to reach the front.
+    fn wait_for_front(&self, window: Hwnd) -> bool {
+        for _ in 0..SHELL_POLLS {
+            self.api.sleep(SHELL_POLL);
+            if self.api.foreground() == Some(window) {
+                return true;
+            }
+        }
+        false
     }
 
     fn send(&self, events: &[KeyEvent], partial: &str) -> Result<(), HostError> {
@@ -279,7 +367,7 @@ impl<A: Win32> Host for Windows<A> {
     }
 
     fn is_terminal(&self, target: &Target) -> bool {
-        target.terminal
+        matches!(target, Target::Window { terminal: true, .. })
     }
 
     fn watch_field(&self, _target: &Target) -> Result<Box<dyn FieldProbe>, FieldLimit> {
@@ -301,14 +389,28 @@ impl<A: Win32> Host for Windows<A> {
         let process = self.api.process(window).ok_or_else(|| {
             nothing_typed("Thalvi could not tell which program the window in front belongs to.")
         })?;
+        if let Some(shell) = shell_check(&self.api, window) {
+            let previous = self.api.top_level_windows().into_iter().find_map(|window| {
+                let process = self.api.process(window)?;
+                (!process
+                    .identity
+                    .executable
+                    .eq_ignore_ascii_case("explorer.exe")
+                    && shell_check(&self.api, window).is_none())
+                .then(|| self.bind(window, process.identity))
+            });
+            return Ok(previous.unwrap_or(Target::Clipboard { shell }));
+        }
         Ok(self.bind(window, process.identity))
     }
 
     fn writing_target(&self, target: &Target) -> Result<WindowApp, AppMatchLimit> {
-        Ok(WindowApp::new(
-            target.identity.executable.clone(),
-            target.title.clone(),
-        ))
+        match target {
+            Target::Window {
+                identity, title, ..
+            } => Ok(WindowApp::new(identity.executable.clone(), title.clone())),
+            Target::Clipboard { .. } => Err(AppMatchLimit::NoWindow),
+        }
     }
 
     fn recent_app(&self) -> Result<Option<WindowApp>, AppMatchLimit> {
@@ -330,13 +432,33 @@ impl<A: Win32> Host for Windows<A> {
         if paste {
             self.copy(text.as_str())?;
         }
+        if let Some(shell) = target.shell() {
+            return Ok(Delivered::CopiedFromShell(shell.clone()));
+        }
+        let window = target
+            .window()
+            .ok_or_else(|| nothing_typed("The window closed. Nothing was pasted."))?;
         let process = self.live_process(target)?;
         self.check_input_reaches(&process)?;
-        if !self.in_front(target.window) {
-            return Err(nothing_typed("The window changed. Nothing was pasted."));
+        let events = paste_events(paste, enter);
+        let shell = self
+            .api
+            .foreground()
+            .and_then(|front| shell_check(&self.api, front));
+        if let Some(shell) = shell {
+            self.api.focus(window);
+            if self.wait_for_front(window) {
+                self.send(&events, MAYBE_PASTED)
+                    .map(|()| Delivered::InWindowAfterShell(shell))
+            } else {
+                Ok(Delivered::CopiedFromShell(shell))
+            }
+        } else if !self.in_front(window) {
+            Err(nothing_typed("The window changed. Nothing was pasted."))
+        } else {
+            self.send(&events, MAYBE_PASTED)
+                .map(|()| Delivered::InWindow)
         }
-        self.send(&paste_events(paste, enter), MAYBE_PASTED)
-            .map(|()| Delivered::InWindow)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -506,7 +628,10 @@ fn virtual_key(name: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DesktopConfig;
+    use crate::delivery::Delivery;
     use crate::host::Shortcut;
+    use crate::metrics::Recorder;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -515,6 +640,7 @@ mod tests {
     const NOTEPAD: Hwnd = 10;
     const EDITOR: Hwnd = 20;
     const OTHER: Hwnd = 30;
+    const SHELL: Hwnd = 40;
 
     fn identity(pid: u32, executable: &str) -> Identity {
         Identity {
@@ -534,10 +660,15 @@ mod tests {
     #[derive(Default)]
     struct State {
         foreground: Option<Hwnd>,
+        /// When set, `foreground` reports `window` from this many reads on, so a poll can win focus.
+        foreground_after: Option<(usize, Hwnd)>,
+        foreground_reads: usize,
         processes: HashMap<Hwnd, Process>,
         stack: Vec<Hwnd>,
         /// Window that `focus` brings to the front; `None` when Windows refuses.
         focus_grants: Option<Hwnd>,
+        /// Durations of the foreground polls; the fake clock never actually waits.
+        sleeps: Vec<Duration>,
         accepts: Option<usize>,
         /// How many events of a batch after the first Windows accepts; `accepts` when unset.
         later_accepts: Option<usize>,
@@ -580,7 +711,12 @@ mod tests {
 
     impl Win32 for Fake {
         fn foreground(&self) -> Option<Hwnd> {
-            self.read(|state| state.foreground)
+            let mut state = self.0.lock().unwrap();
+            state.foreground_reads += 1;
+            match state.foreground_after {
+                Some((count, window)) if state.foreground_reads >= count => Some(window),
+                _ => state.foreground,
+            }
         }
         fn title(&self, window: Hwnd) -> String {
             self.read(|state| state.titles.get(&window).cloned().unwrap_or_default())
@@ -601,6 +737,9 @@ mod tests {
                     state.foreground = Some(window);
                 }
             });
+        }
+        fn sleep(&self, duration: Duration) {
+            self.with(|state| state.sleeps.push(duration));
         }
         fn own_integrity(&self) -> Option<u32> {
             Some(MEDIUM)
@@ -705,8 +844,8 @@ mod tests {
                 .insert(NOTEPAD, "notes.txt - Notepad".to_owned());
         });
         let target = desktop.capture_target().unwrap();
-        assert_eq!(target.window, NOTEPAD);
-        assert_eq!(target.identity, identity(1, "notepad.exe"));
+        assert_eq!(target.window(), Some(NOTEPAD));
+        assert_eq!(target.identity(), Some(&identity(1, "notepad.exe")));
         assert_eq!(target.to_string(), "notepad.exe");
         assert_eq!(
             desktop.writing_target(&target).unwrap(),
@@ -773,6 +912,9 @@ mod tests {
             }
             fn focus(&self, window: Hwnd) {
                 self.0.focus(window);
+            }
+            fn sleep(&self, duration: Duration) {
+                self.0.sleep(duration);
             }
             fn own_integrity(&self) -> Option<u32> {
                 None
@@ -857,6 +999,158 @@ mod tests {
         }
     }
 
+    fn shell_in_front(state: &mut State, class: &str) {
+        state.foreground = Some(SHELL);
+        state
+            .processes
+            .insert(SHELL, process(4, "explorer.exe", Some(MEDIUM)));
+        state.classes.insert(SHELL, class.to_owned());
+    }
+
+    #[test]
+    fn only_explorer_owned_shell_classes_are_skipped_at_wake() {
+        for (class, owner, expected) in [
+            ("Progman", "explorer.exe", "notepad.exe"),
+            ("WorkerW", "explorer.exe", "notepad.exe"),
+            ("Shell_TrayWnd", "explorer.exe", "notepad.exe"),
+            ("Shell_SecondaryTrayWnd", "explorer.exe", "notepad.exe"),
+            (
+                "TopLevelWindowForOverflowXamlIsland",
+                "explorer.exe",
+                "notepad.exe",
+            ),
+            ("Shell_TrayWnd", "calc.exe", "calc.exe"),
+            ("CabinetWClass", "explorer.exe", "explorer.exe"),
+        ] {
+            let desktop = windows(Fake::desktop());
+            desktop.api.with(|state| {
+                state.foreground = Some(OTHER);
+                state
+                    .processes
+                    .insert(OTHER, process(5, owner, Some(MEDIUM)));
+                state.classes.insert(OTHER, class.to_owned());
+            });
+
+            let bound = desktop.capture_target().unwrap();
+            assert_eq!(
+                desktop.writing_target(&bound).unwrap().app(),
+                expected,
+                "{class} owned by {owner}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_in_front_with_no_other_window_leaves_nothing_to_write_to() {
+        let desktop = windows(Fake::desktop());
+        desktop.api.with(|state| {
+            shell_in_front(state, "Shell_TrayWnd");
+            state.stack = vec![SHELL];
+        });
+
+        let bound = desktop.capture_target().unwrap();
+
+        assert!(
+            desktop.writing_target(&bound).is_err(),
+            "no real window should be bound when only the shell is there"
+        );
+    }
+
+    #[test]
+    fn a_shell_in_front_at_delivery_pastes_only_when_the_bound_window_comes_back() {
+        for (grants_after, pasted) in [(Some(4), true), (None, false)] {
+            let desktop = windows(Fake::desktop());
+            let target = desktop.capture_target().unwrap();
+            desktop.api.with(|state| {
+                shell_in_front(state, "Shell_TrayWnd");
+                state.foreground_after = grants_after.map(|count| (count, NOTEPAD));
+            });
+
+            let result = desktop.deliver(&target, &text("hi"), false);
+
+            assert!(result.is_ok(), "{result:?}");
+            let sent = desktop.api.read(|state| state.sent.clone());
+            assert_eq!(!sent.is_empty(), pasted, "{grants_after:?}");
+            assert_eq!(desktop.api.read(|state| state.clipboard.clone()), ["hi"]);
+            let sleeps = desktop.api.read(|state| state.sleeps.clone());
+            let expected = if pasted { 2 } else { SHELL_POLLS };
+            assert_eq!(sleeps, vec![SHELL_POLL; expected], "{grants_after:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shell_in_front_says_the_text_was_copied_instead_of_delivered() {
+        let desktop = windows(Fake::desktop());
+        desktop
+            .api
+            .with(|state| shell_in_front(state, "Shell_TrayWnd"));
+        let delivery = Delivery::new(desktop);
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+
+        let bound = delivery.bind(&recorder).await;
+        let finished = delivery
+            .finish(
+                &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
+                    route: crate::capture::CaptureRoute::Paste,
+                    text: "hi".to_owned(),
+                }),
+                &bound,
+                &config,
+                &recorder,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            finished.notice,
+            "Copied — the desktop was in front. Press Ctrl+V to paste."
+        );
+        assert!(finished.delivered, "the copy is still a delivery");
+    }
+
+    #[tokio::test]
+    async fn shell_metrics_name_the_class_and_never_a_window_title() {
+        let root =
+            std::env::temp_dir().join(format!("thalvi-shell-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let recorder = Recorder::in_dir(
+            crate::metrics::RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .unwrap();
+        let desktop = windows(Fake::desktop());
+        desktop.api.with(|state| {
+            state.titles.insert(NOTEPAD, "private title".to_owned());
+            shell_in_front(state, "Shell_TrayWnd");
+        });
+        let delivery = Delivery::new(desktop);
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+
+        let bound = delivery.bind(&recorder).await;
+        delivery
+            .finish(
+                &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
+                    route: crate::capture::CaptureRoute::Paste,
+                    text: "hi".to_owned(),
+                }),
+                &bound,
+                &config,
+                &recorder,
+            )
+            .await;
+        recorder.finish().await;
+
+        let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.contains("Shell_TrayWnd"), "{written}");
+        assert!(!written.contains("private title"), "{written}");
+    }
+
     #[test]
     fn a_closed_window_or_reused_handle_or_reused_pid_never_matches() {
         let reused = [
@@ -914,7 +1208,7 @@ mod tests {
                 state.foreground = Some(EDITOR);
                 state.focus_grants = Some(NOTEPAD);
             });
-            let target = Target {
+            let target = Target::Window {
                 window: NOTEPAD,
                 identity: identity(1, "notepad.exe"),
                 title: String::new(),
@@ -1008,8 +1302,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(desktop.api.read(|state| state.focused.clone()), [OTHER]);
-        assert_eq!(target.window, OTHER);
-        assert_eq!(target.identity, identity(3, "T3 Code.exe"));
+        assert_eq!(target.window(), Some(OTHER));
+        assert_eq!(target.identity(), Some(&identity(3, "T3 Code.exe")));
         let expected: Vec<KeyEvent> = [
             tap(0x11)[0],
             tap(0x10)[0],
