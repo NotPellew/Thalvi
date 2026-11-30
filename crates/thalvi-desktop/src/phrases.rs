@@ -1,15 +1,12 @@
 //! Owns the local word list and checks direct recognizers for phrase boosting.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::entries::Realtime;
 use crate::metrics::{Event, Metrics};
-
-/// How long a direct recognizer check may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The most entries a word list may hold; the server and the self-hosted recognizer agree.
 pub const MAX_PHRASES: usize = 100;
@@ -89,35 +86,47 @@ impl From<WordList> for Vec<String> {
 pub async fn realtime_boosts(realtime: &Realtime, metrics: &Metrics) -> Result<bool, String> {
     let started = Instant::now();
     let address = realtime.address();
-    let opened = tokio::time::timeout(
-        TIMEOUT,
-        thalvi_asr::Connection::open(thalvi_asr::Handshake {
-            url: address,
-            model: realtime.model(),
-            api_key: realtime.api_key(),
-            phrases: &[],
-        }),
-    )
+    let opened = thalvi_asr::Connection::open(thalvi_asr::Handshake {
+        url: address,
+        model: realtime.model(),
+        api_key: realtime.api_key(),
+        phrases: &[],
+    })
     .await;
-    let result = match opened {
-        Ok(Ok(mut connection)) => {
+    let (result, outcome) = match opened {
+        Ok(mut connection) => {
             let boosts = connection.boosts_phrases();
             connection.close().await;
-            Ok(boosts)
+            (Ok(boosts), "ok")
         }
-        Ok(Err(thalvi_asr::Error::Refused(message))) => Err(format!(
-            "The recognizer at {address} refused the session when Thalvi asked about a word list: {message}"
-        )),
-        Ok(Err(thalvi_asr::Error::Connect(_))) | Err(_) => Err(format!(
-            "Thalvi could not reach the recognizer at {address} to ask about a word list."
-        )),
-        Ok(Err(_)) => Err(format!(
-            "The recognizer at {address} answered something Thalvi did not understand when asked about a word list."
-        )),
+        Err(thalvi_asr::Error::Refused(message)) => (
+            Err(format!(
+                "The recognizer at {address} refused the session when Thalvi asked about a word list: {message}"
+            )),
+            "error",
+        ),
+        Err(thalvi_asr::Error::Connect(_)) => (
+            Err(format!(
+                "Thalvi could not reach the recognizer at {address} to ask about a word list."
+            )),
+            "error",
+        ),
+        Err(thalvi_asr::Error::Timeout) => (
+            Err(format!(
+                "The recognizer at {address} did not answer in time when Thalvi asked about a word list."
+            )),
+            "timeout",
+        ),
+        Err(_) => (
+            Err(format!(
+                "The recognizer at {address} answered something Thalvi did not understand when asked about a word list."
+            )),
+            "error",
+        ),
     };
     metrics.metric(
         Event::WordList,
-        if result.is_ok() { "ok" } else { "error" },
+        outcome,
         Some(started.elapsed()),
         json!({"call": "check"}),
     );

@@ -59,6 +59,10 @@ fn recognition() -> Cases {
             "Speech server hung up — Settings",
         ),
         (
+            Box::new(RecognizerError::TimedOut { speech: office() }),
+            "Speech server timed out — Settings",
+        ),
+        (
             Box::new(RecognizerError::NotUnderstood { speech: office() }),
             "Bad speech server reply — Settings",
         ),

@@ -192,6 +192,12 @@ pub enum RecognizerError {
     )]
     Dropped { speech: SpeechSource },
     #[error(
+        "{} did not answer in time. Nothing was delivered. {}",
+        speech.subject(),
+        speech.fix()
+    )]
+    TimedOut { speech: SpeechSource },
+    #[error(
         "{} sent something Thalvi did not understand. Check that its address under Settings → Recognition is {}.",
         speech.subject(),
         speech.expected()
@@ -226,6 +232,7 @@ impl UserError for RecognizerError {
             Self::Certificate { .. } => "Server certificate problem",
             Self::Unreachable { .. } => "Can't reach speech server — Settings",
             Self::Dropped { .. } => "Speech server hung up — Settings",
+            Self::TimedOut { .. } => "Speech server timed out — Settings",
             Self::NotUnderstood { .. } => "Bad speech server reply — Settings",
             Self::Model { headline, .. } => return headline.clone(),
             Self::Reported { .. } | Self::Said(_) => "Speech recognition failed — Settings",
