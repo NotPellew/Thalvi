@@ -66,9 +66,7 @@ fn quiet_speech() -> &'static [Frame] {
         wav[44..]
             .chunks_exact(2 * FRAME_SAMPLES)
             .map(|chunk| {
-                std::array::from_fn(|i| {
-                    i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]) / 100
-                })
+                std::array::from_fn(|i| i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]) / 100)
             })
             .collect()
     })
@@ -134,7 +132,11 @@ impl Kind {
             Self::Voice => voiced(id),
             Self::Hiss => hiss(id),
             Self::QuietWord | Self::QuietPassage => {
-                let limit = if matches!(self, Self::QuietWord) { 5 } else { 20 };
+                let limit = if matches!(self, Self::QuietWord) {
+                    5
+                } else {
+                    20
+                };
                 quiet_speech()
                     .get(id.saturating_sub(3))
                     .filter(|_| id.saturating_sub(3) < limit)
@@ -469,7 +471,12 @@ async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
         ("room hiss", Kind::Hiss, 400, false),
         ("three voiced frames", Kind::Voice, 400, true),
         ("a quiet word at -40 dBFS", Kind::QuietWord, 560, true),
-        ("a quiet passage at -40 dBFS", Kind::QuietPassage, 1_200, true),
+        (
+            "a quiet passage at -40 dBFS",
+            Kind::QuietPassage,
+            1_200,
+            true,
+        ),
     ];
     LocalSet::new()
         .run_until(async {
@@ -596,7 +603,10 @@ async fn a_second_capture_does_not_inherit_the_voice_gate_state() {
             assert_eq!(uploads, 1, "the spoken hold uploads");
             rig.finals("Thank you.").await;
             assert_eq!(
-                tokio::time::timeout(ms(5_000), first_rx).await.unwrap().unwrap(),
+                tokio::time::timeout(ms(5_000), first_rx)
+                    .await
+                    .unwrap()
+                    .unwrap(),
                 accepted(CaptureRoute::Paste, "Thank you."),
                 "the spoken hold is pasted"
             );
