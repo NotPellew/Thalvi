@@ -15,12 +15,13 @@ use crate::{
         TranscriptionFailure,
     },
     secondary::{Language, OpenAiLive, SecondaryError, request_audio},
+    whole_clip,
 };
 
 pub struct OpenAiRecognizer {
     speech: SpeechSource,
     live: OpenAiLive,
-    prompt: String,
+    words: WordList,
     client: reqwest::Client,
     metrics: Metrics,
 }
@@ -38,7 +39,7 @@ impl OpenAiRecognizer {
         Self {
             speech,
             live,
-            prompt: words.hint(),
+            words: words.clone(),
             client,
             metrics,
         }
@@ -85,7 +86,7 @@ fn failure(speech: &SpeechSource, error: &SecondaryError) -> RecognizerError {
 pub struct OpenAiSession {
     speech: SpeechSource,
     live: OpenAiLive,
-    prompt: String,
+    words: WordList,
     frames: Vec<Frame>,
     finished: bool,
     client: reqwest::Client,
@@ -111,7 +112,7 @@ impl Recognizer for OpenAiRecognizer {
         Ok(OpenAiSession {
             speech: self.speech.clone(),
             live: self.live.clone(),
-            prompt: self.prompt.clone(),
+            words: self.words.clone(),
             frames: Vec::new(),
             finished: false,
             client: self.client.clone(),
@@ -165,7 +166,7 @@ impl RecognizerSession for OpenAiSession {
             let client = self.client.clone();
             let speech = self.speech.clone();
             let live = self.live.clone();
-            let prompt = self.prompt.clone();
+            let words = self.words.clone();
             let frames = self.frames.clone();
             let metrics = self.metrics.clone();
             let released_at = self.released_at.unwrap_or_else(Instant::now);
@@ -179,6 +180,11 @@ impl RecognizerSession for OpenAiSession {
                 let started = Instant::now();
                 let mut first_text = true;
                 let mut deltas = 0_u32;
+                let prompt = if words.is_empty() {
+                    String::new()
+                } else {
+                    words.hint()
+                };
                 let result = request_audio(&client, &live, &frames, &prompt, |event| {
                     if matches!(event, RecognizerEvent::Partial(_)) {
                         deltas = deltas.saturating_add(1);
@@ -224,7 +230,11 @@ impl RecognizerSession for OpenAiSession {
                                 serde_json::json!({}),
                             );
                         }
-                        let _ = sender.send(Ok(RecognizerEvent::Final(transcript.text)));
+                        let cleaned = whole_clip::clean(&transcript.text, &words);
+                        if let Some(dropped) = cleaned.dropped {
+                            whole_clip::record(&metrics, dropped, "openai_upload");
+                        }
+                        let _ = sender.send(Ok(RecognizerEvent::Final(cleaned.text)));
                     }
                     Err(error) => {
                         let _ = sender.send(Err(failure(&speech, &error)));

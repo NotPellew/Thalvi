@@ -41,4 +41,5 @@ pub mod vad;
 pub mod wake;
 pub mod wake_stats;
 pub mod whisper;
+mod whole_clip;
 pub mod writing;

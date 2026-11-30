@@ -82,6 +82,8 @@ pub enum Event {
     WordList,
     /// One local recognition: its engine, device, model latency and outcome.
     LocalStt,
+    /// A whole-clip recognizer call skipped or a result dropped, and the rule that did it. Never text.
+    RecognitionSkipped,
     ReadyCue,
     Cue,
     EndingState,
@@ -137,6 +139,7 @@ impl Event {
             Self::ChatLoad => "desktop_chat_load",
             Self::WordList => "desktop_word_list",
             Self::LocalStt => "desktop_local_stt",
+            Self::RecognitionSkipped => "desktop_recognition_skipped",
             Self::ReadyCue => "desktop_ready_cue",
             Self::Cue => "desktop_cue",
             Self::EndingState => "desktop_ending_state",

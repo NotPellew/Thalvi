@@ -5210,8 +5210,20 @@ mod tests {
         let mut frames = Vec::new();
         for n in 0..8 {
             let mut frame = [0_i16; FRAME_SAMPLES];
-            if n == 0 {
-                frame.fill(2_000);
+            if n < 8 {
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    let phase = (n * FRAME_SAMPLES + i) % 114;
+                    let slope = if phase < 28 {
+                        i32::try_from(phase).unwrap() * 80
+                    } else if phase < 57 {
+                        i32::try_from(57 - phase).unwrap() * 80
+                    } else if phase < 85 {
+                        -i32::try_from(phase - 57).unwrap() * 80
+                    } else {
+                        -i32::try_from(114 - phase).unwrap() * 80
+                    };
+                    *sample = i16::try_from(slope).unwrap();
+                }
             }
             frames.push(frame);
         }
@@ -5765,7 +5777,11 @@ mod tests {
                         spoken.said()
                     );
                     // The words are recognized the moment the key comes up: delivery follows at once.
-                    tokio::time::advance(Duration::from_millis(500)).await;
+                    // Step the paused clock so the fed clip's three voice frames all arrive.
+                    for _ in 0..8 {
+                        tokio::time::advance(Duration::from_millis(80)).await;
+                        tokio::task::yield_now().await;
+                    }
                     key.set(false);
                     script
                         .server
