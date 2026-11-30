@@ -707,7 +707,7 @@ fn load_with(
         path: path.to_owned(),
         source,
     };
-    let value: serde_json::Value = serde_json::from_str(json).map_err(&invalid)?;
+    let value: serde_json::Value = serde_json::from_str(json).map_err(invalid)?;
     let Some(top) = value.as_object() else {
         return Err(invalid(serde::de::Error::custom(
             "The desktop config must be a JSON object.",
@@ -752,7 +752,7 @@ fn load_with(
 
     let built = |kept: &serde_json::Map<String, serde_json::Value>| {
         serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(kept.clone()))
-            .map_err(&invalid)
+            .map_err(invalid)
             .and_then(|raw| {
                 build(raw, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
             })
