@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use crate::capture::{CaptureLimits, EndingPauses, Endings};
 use crate::cues::Cues;
@@ -696,6 +698,115 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "writing",
 ];
 
+/// The top level as written, so a repeated key can be named instead of taking its last value.
+struct TopEntries {
+    entries: Vec<(String, Box<RawValue>)>,
+    repeated: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for TopEntries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> Visitor<'de> for Entries {
+            type Value = TopEntries;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut entries: Vec<(String, Box<RawValue>)> = Vec::new();
+                let mut repeated = Vec::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    if entries.iter().any(|(name, _)| name == &key) {
+                        if !repeated.contains(&key) {
+                            repeated.push(key);
+                        }
+                    } else {
+                        entries.push((key, value));
+                    }
+                }
+                Ok(TopEntries { entries, repeated })
+            }
+        }
+        deserializer.deserialize_map(Entries)
+    }
+}
+
+/// The first repeated field found in a value, at any depth.
+fn duplicate_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_start();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+        return None;
+    }
+    serde_json::from_str::<Duplicates>(trimmed)
+        .ok()
+        .and_then(|found| found.0)
+}
+
+struct Duplicates(Option<String>);
+
+impl<'de> Deserialize<'de> for Duplicates {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Nested;
+
+        impl<'de> Visitor<'de> for Nested {
+            type Value = Duplicates;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut found = None;
+                let mut seen: Vec<String> = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
+                    if seen.contains(&key) {
+                        found = found.or_else(|| Some(key.clone()));
+                    } else {
+                        seen.push(key);
+                    }
+                    found = found.or_else(|| duplicate_field(value.get()));
+                }
+                Ok(Duplicates(found))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut found = None;
+                while let Some(value) = seq.next_element::<Box<RawValue>>()? {
+                    found = found.or_else(|| duplicate_field(value.get()));
+                }
+                Ok(Duplicates(found))
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Duplicates(None))
+            }
+        }
+        deserializer.deserialize_any(Nested)
+    }
+}
+
 /// Reads `json` as the config at `path`, with the desktop's `defaults` and key `check`.
 fn load_with(
     path: &Path,
@@ -713,9 +824,38 @@ fn load_with(
             "The desktop config must be a JSON object.",
         )));
     };
+    let raw = serde_json::from_str::<TopEntries>(json).map_err(invalid)?;
+    let mut tainted: Vec<(String, String)> = Vec::new();
+    for key in &raw.repeated {
+        tainted.push((key.clone(), format!("duplicate field `{key}`")));
+    }
+    for (key, value) in &raw.entries {
+        if let Some(field) = duplicate_field(value.get()) {
+            if !tainted.iter().any(|(name, _)| name == key) {
+                tainted.push((key.clone(), format!("duplicate field `{field}`")));
+            }
+        }
+    }
     let mut kept = serde_json::Map::new();
-    let mut ignored: Vec<(usize, IgnoredSetting)> = Vec::new();
+    let mut ignored: Vec<(usize, IgnoredSetting)> = tainted
+        .iter()
+        .map(|(key, reason)| {
+            (
+                raw.entries
+                    .iter()
+                    .position(|(name, _)| name == key)
+                    .unwrap_or_default(),
+                IgnoredSetting {
+                    key: key.clone(),
+                    reason: reason.clone(),
+                },
+            )
+        })
+        .collect();
     for key in TOP_LEVEL_KEYS {
+        if tainted.iter().any(|(name, _)| name == key) {
+            continue;
+        }
         let Some(position) = top.keys().position(|name| name == key) else {
             continue;
         };
@@ -738,7 +878,9 @@ fn load_with(
         }
     }
     for (position, key) in top.keys().enumerate() {
-        if !TOP_LEVEL_KEYS.contains(&key.as_str()) {
+        if !TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !tainted.iter().any(|(name, _)| name == key)
+        {
             ignored.push((
                 position,
                 IgnoredSetting {
