@@ -7,8 +7,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::LazyLock;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -21,7 +20,7 @@ use ::windows::Win32::UI::Accessibility::{
     IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindow};
-use ::windows::core::{IUnknown, Interface};
+use ::windows::core::{BOOL, IUnknown, Interface};
 
 use super::{Hwnd, Win32};
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
@@ -29,7 +28,7 @@ use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 /// The wait for a focused element after the paste, kept off the paste path.
 const WAIT: Duration = Duration::from_secs(1);
 /// The same cap the Hyprland probe uses.
-const MAX_CHARS: usize = 20_000;
+const MAX_CHARS: u16 = 20_000;
 /// No UI Automation call may hang the watch past this many milliseconds.
 const TIMEOUT_MS: u32 = 1_000;
 /// How often a probe looks for a focused element before its wait ends.
@@ -42,7 +41,7 @@ const HINT: &str =
 
 /// One probed element, held for the whole watch; no text is read until asked.
 trait Element: Send + Sync + 'static {
-    fn text(&self, max: usize) -> Result<String, FieldEnd>;
+    fn text(&self, until: Instant) -> Result<String, FieldEnd>;
 }
 
 /// The focused element, checked before any of its text is requested.
@@ -54,13 +53,13 @@ struct Focused {
 
 /// The UI Automation seam. Arming a probe touches none of it.
 trait Automation: Send + Sync + 'static {
-    /// Whether a UI Automation client can be made at all.
-    fn available(&self) -> bool;
     /// The focused element by `until`; never reads its text.
-    fn focused(&self, until: Instant) -> Option<Focused>;
+    fn focused(&self, until: Instant) -> Result<Option<Focused>, NoClient>;
     /// Whether `window` still exists.
     fn alive(&self, window: Hwnd) -> bool;
 }
+
+struct NoClient;
 
 /// Whether the bound window still has the keyboard, checked without UI Automation.
 trait Focus: Send + Sync + 'static {
@@ -71,21 +70,20 @@ type Reply<T> = SyncSender<T>;
 
 /// What a watch asks the UI Automation thread for. No text crosses into a log or an error.
 enum Request {
-    Ping(Reply<bool>),
     Focused {
         until: Instant,
         reply: Reply<Option<Found>>,
     },
     Text {
         id: usize,
-        max: usize,
+        until: Instant,
         reply: Reply<Result<String, FieldEnd>>,
     },
+    Release(usize),
     Stop,
 }
 
 /// What the probe needs to know about the held element, and its key in the thread's map.
-#[derive(Clone, Copy)]
 struct Found {
     root: Option<Hwnd>,
     protected: bool,
@@ -97,14 +95,20 @@ struct Client(Sender<Request>);
 
 impl Client {
     /// Asks the UI Automation thread and gives up rather than waiting forever on a hung app.
-    fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Request, wait: Duration) -> Option<T> {
-        let (reply, received) = mpsc::sync_channel(1);
-        self.0.send(make(reply)).ok()?;
-        received.recv_timeout(wait).ok()
+    fn ask<T>(
+        &self,
+        until: Instant,
+        make: impl FnOnce(Reply<T>) -> Request,
+    ) -> Result<T, RecvTimeoutError> {
+        let (reply, received) = mpsc::sync_channel(0);
+        self.0
+            .send(make(reply))
+            .map_err(|_| RecvTimeoutError::Disconnected)?;
+        received.recv_timeout(until.saturating_duration_since(Instant::now()))
     }
 }
 
-static CLIENT: LazyLock<Mutex<Option<Client>>> = LazyLock::new(|| Mutex::new(None));
+static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
 fn client() -> Option<Client> {
     CLIENT
@@ -115,7 +119,7 @@ fn client() -> Option<Client> {
 
 /// Starts or stops the UI Automation thread when learning switches. Only the spawn or the message
 /// happens here; COM and every UI Automation call belong to the thread.
-pub fn listen(on: bool) {
+pub(super) fn listen(on: bool) {
     let mut slot = CLIENT.lock().unwrap_or_else(PoisonError::into_inner);
     if on {
         if slot.is_some() {
@@ -155,63 +159,76 @@ impl Drop for Apartment {
 }
 
 /// The top-level window of `element`, by its native handle or the control-view parent chain.
-fn root_of(automation: &IUIAutomation, element: &IUIAutomationElement) -> Option<Hwnd> {
-    // SAFETY: the walker belongs to the client made on this thread and outlives the walk.
-    let walker = unsafe { automation.ControlViewWalker() }.ok()?;
+fn root_of(
+    automation: &IUIAutomation,
+    element: &IUIAutomationElement,
+    until: Instant,
+) -> Option<Hwnd> {
     let mut current = element.clone();
+    let mut walker = None;
     for _ in 0..16 {
+        if Instant::now() >= until {
+            break;
+        }
         // SAFETY: `current` is a live element from this client; the property only reads its state.
         if let Ok(handle) = unsafe { current.CurrentNativeWindowHandle() }
             && !handle.is_invalid()
         {
             // SAFETY: UIA reported this window handle; GetAncestor only reads window state.
             let root = unsafe { GetAncestor(handle, GA_ROOT) };
-            return Some(root.0 as isize);
+            return (!root.is_invalid()).then_some(root.0 as isize);
         }
-        // SAFETY: both interfaces are live on this thread for the whole call.
-        let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
-            return None;
+        let walker = match &walker {
+            Some(walker) => walker,
+            // SAFETY: the walker belongs to the client made on this thread.
+            None => walker.insert(unsafe { automation.ControlViewWalker() }.ok()?),
         };
-        current = parent;
+        // SAFETY: both interfaces are live on this thread for the whole call.
+        current = unsafe { walker.GetParentElement(&current) }.ok()?;
     }
     None
 }
 
-/// Whether the element refuses text. An unreadable property is treated as a refusal.
-fn protected(element: &IUIAutomationElement) -> bool {
+fn protected(element: &IUIAutomationElement) -> Result<bool, FieldEnd> {
     // SAFETY: a live element from this client; the property only reads its state.
     unsafe { element.CurrentIsPassword() }
-        .map(|answer| answer.as_bool())
-        .unwrap_or(true)
-}
-
-/// The focused element, its window and its password state, without asking for any text.
-fn focused(
-    automation: &IUIAutomation,
-) -> Result<(IUIAutomationElement, Option<Hwnd>, bool), FieldEnd> {
-    // SAFETY: the client is live on the UI Automation thread for the whole call.
-    let element = unsafe { automation.GetFocusedElement() }.map_err(|_| FieldEnd::Unreadable)?;
-    let is_protected = protected(&element);
-    let root = root_of(automation, &element);
-    Ok((element, root, is_protected))
+        .map(BOOL::as_bool)
+        .map_err(|_| FieldEnd::Unreadable)
 }
 
 /// The held element's whole text: the document range when there is one, else the value.
-fn read_text(element: &IUIAutomationElement, limit: i32) -> Result<String, FieldEnd> {
-    // SAFETY: the element is live; a missing pattern is an error, never a text request.
-    if let Ok(text) =
-        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
-            .and_then(|pattern| unsafe { pattern.DocumentRange() })
-            .and_then(|range| unsafe { range.GetText(limit) })
-    {
-        return Ok(text.to_string());
+fn read_text(element: &IUIAutomationElement, until: Instant) -> Result<String, FieldEnd> {
+    if Instant::now() >= until {
+        return Err(FieldEnd::Unreadable);
     }
-    // SAFETY: the element is live; the Value pattern answers controls without a document.
-    let value =
-        unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
-            .map_err(|_| FieldEnd::Unreadable)?;
-    // SAFETY: the pattern came from the element above and is live for this call.
-    let text = unsafe { value.CurrentValue() }.map_err(|_| FieldEnd::Unreadable)?;
+    if protected(element)? {
+        return Err(FieldEnd::Protected);
+    }
+    if Instant::now() >= until {
+        return Err(FieldEnd::Unreadable);
+    }
+    // SAFETY: the element is live; a missing pattern is an error, never a text request.
+    let range =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+            .ok()
+            .and_then(|pattern| {
+                // SAFETY: the pattern came from the element above and is live for this call.
+                unsafe { pattern.DocumentRange() }.ok()
+            });
+    let text = if let Some(range) = range {
+        // SAFETY: the range came from the live pattern; the cap leaves room for UTF-16 pairs.
+        unsafe { range.GetText(i32::from(MAX_CHARS) * 2 + 1) }.map_err(|_| FieldEnd::Unreadable)?
+    } else {
+        if Instant::now() >= until {
+            return Err(FieldEnd::Unreadable);
+        }
+        // SAFETY: the element is live; the Value pattern answers controls without a document.
+        let value =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+                .map_err(|_| FieldEnd::Unreadable)?;
+        // SAFETY: the pattern came from the element above and is live for this call.
+        unsafe { value.CurrentValue() }.map_err(|_| FieldEnd::Unreadable)?
+    };
     Ok(text.to_string())
 }
 
@@ -234,7 +251,7 @@ fn serve(requests: Receiver<Request>) {
     if unsafe {
         bounded
             .SetConnectionTimeout(TIMEOUT_MS)
-            .and_then(|_| bounded.SetTransactionTimeout(TIMEOUT_MS))
+            .and_then(|()| bounded.SetTransactionTimeout(TIMEOUT_MS))
     }
     .is_err()
     {
@@ -244,65 +261,65 @@ fn serve(requests: Receiver<Request>) {
     let mut next = 0;
     for request in requests {
         match request {
-            Request::Ping(reply) => {
-                let _ = reply.send(true);
-            }
             Request::Focused { until, reply } => {
                 let found = loop {
-                    if let Ok((element, root, is_protected)) = focused(&automation) {
+                    if Instant::now() >= until {
+                        break None;
+                    }
+                    // SAFETY: the client is live on this thread for the whole call.
+                    if let Ok(element) = unsafe { automation.GetFocusedElement() } {
+                        let root = root_of(&automation, &element, until);
+                        let Ok(protected) = protected(&element) else {
+                            break None;
+                        };
                         let id = next;
                         next += 1;
                         held.insert(id, element);
                         break Some(Found {
                             root,
-                            protected: is_protected,
+                            protected,
                             id,
                         });
                     }
-                    if Instant::now() >= until {
-                        break None;
-                    }
                     std::thread::sleep(POLL);
                 };
-                let _ = reply.send(found);
+                if let Err(mpsc::SendError(Some(found))) = reply.send(found) {
+                    held.remove(&found.id);
+                }
             }
-            Request::Text { id, max, reply } => {
-                let text = match (held.get(&id), i32::try_from(max)) {
-                    (Some(element), Ok(limit)) => read_text(element, limit),
-                    _ => Err(FieldEnd::Unreadable),
-                };
+            Request::Text { id, until, reply } => {
+                let text = held
+                    .get(&id)
+                    .ok_or(FieldEnd::Unreadable)
+                    .and_then(|element| read_text(element, until));
                 let _ = reply.send(text);
+            }
+            Request::Release(id) => {
+                held.remove(&id);
             }
             Request::Stop => break,
         }
     }
-    held.clear();
 }
 
 /// The UI Automation seam, reached only over the client thread's channel.
-struct Uia(Option<Client>);
+struct Uia;
 
 impl Automation for Uia {
-    fn available(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|client| client.ask(Request::Ping, REPLY).is_some())
-    }
-
-    fn focused(&self, until: Instant) -> Option<Focused> {
-        let client = self.0.as_ref()?;
-        let wait = until.saturating_duration_since(Instant::now()) + REPLY;
-        let Some(Some(found)) = client.ask(|reply| Request::Focused { until, reply }, wait) else {
-            return None;
-        };
-        Some(Focused {
-            root: found.root,
-            protected: found.protected,
-            element: Box::new(UiaElement {
-                client: client.clone(),
-                id: found.id,
-            }),
-        })
+    fn focused(&self, until: Instant) -> Result<Option<Focused>, NoClient> {
+        let client = client().ok_or(NoClient)?;
+        match client.ask(until, |reply| Request::Focused { until, reply }) {
+            Ok(Some(found)) => Ok(Some(Focused {
+                root: found.root,
+                protected: found.protected,
+                element: Box::new(UiaElement {
+                    client,
+                    id: found.id,
+                }),
+            })),
+            Ok(None) | Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(NoClient),
+        }
     }
 
     fn alive(&self, window: Hwnd) -> bool {
@@ -318,17 +335,20 @@ struct UiaElement {
 }
 
 impl Element for UiaElement {
-    fn text(&self, max: usize) -> Result<String, FieldEnd> {
+    fn text(&self, until: Instant) -> Result<String, FieldEnd> {
         self.client
-            .ask(
-                |reply| Request::Text {
-                    id: self.id,
-                    max,
-                    reply,
-                },
-                REPLY,
-            )
+            .ask(until, |reply| Request::Text {
+                id: self.id,
+                until,
+                reply,
+            })
             .unwrap_or(Err(FieldEnd::Unreadable))
+    }
+}
+
+impl Drop for UiaElement {
+    fn drop(&mut self) {
+        let _ = self.client.0.send(Request::Release(self.id));
     }
 }
 
@@ -352,24 +372,21 @@ fn arm_with(
     focus: Arc<dyn Focus>,
     window: Hwnd,
     app: String,
-    since: Instant,
 ) -> Box<dyn FieldProbe> {
     Box::new(Armed {
         automation,
         focus,
         window,
         app,
-        since,
     })
 }
 
-/// A probe armed just before a paste. It stores the window and the time; no UIA work happens here.
+/// A probe armed just before a paste. UI Automation work starts when it is resolved.
 struct Armed {
     automation: Arc<dyn Automation>,
     focus: Arc<dyn Focus>,
     window: Hwnd,
     app: String,
-    since: Instant,
 }
 
 impl FieldProbe for Armed {
@@ -378,18 +395,18 @@ impl FieldProbe for Armed {
             app: self.app.clone(),
             hint: HINT,
         };
-        if !self.automation.available() {
-            return Err(FieldLimit::NoAccessibility);
-        }
-        let Some(focused) = self.automation.focused(self.since + WAIT) else {
-            return Err(not_shared());
+        let until = Instant::now() + WAIT;
+        let focused = match self.automation.focused(until) {
+            Ok(Some(focused)) => focused,
+            Ok(None) => return Err(not_shared()),
+            Err(NoClient) => return Err(FieldLimit::NoAccessibility),
         };
         if focused.root != Some(self.window) {
             return Err(not_shared());
         }
         if !focused.protected
             && !matches!(
-                focused.element.text(MAX_CHARS + 1),
+                focused.element.text(until),
                 Ok(text) if text.contains(pasted)
             )
         {
@@ -421,20 +438,18 @@ struct FieldAt {
 
 impl Field for FieldAt {
     fn text(&mut self) -> Result<String, FieldEnd> {
-        if self.focus.foreground() != Some(self.window) {
-            if self.left {
-                return Err(FieldEnd::FocusLeft);
-            }
-            self.left = true;
+        if self.left {
+            return Err(FieldEnd::FocusLeft);
         }
+        self.left = self.focus.foreground() != Some(self.window);
         if !self.automation.alive(self.window) {
             return Err(FieldEnd::Closed);
         }
         if self.protected {
             return Err(FieldEnd::Protected);
         }
-        let text = self.element.text(MAX_CHARS + 1)?;
-        if text.chars().count() > MAX_CHARS {
+        let text = self.element.text(Instant::now() + REPLY)?;
+        if text.chars().count() > usize::from(MAX_CHARS) {
             return Err(FieldEnd::Unreadable);
         }
         Ok(text)
@@ -447,13 +462,7 @@ pub(super) fn probe<A: Win32 + 'static>(
     window: Hwnd,
     app: String,
 ) -> Box<dyn FieldProbe> {
-    arm_with(
-        Arc::new(Uia(client())),
-        Arc::new(WindowFocus::new(api)),
-        window,
-        app,
-        Instant::now(),
-    )
+    arm_with(Arc::new(Uia), Arc::new(WindowFocus::new(api)), window, app)
 }
 
 #[cfg(test)]
@@ -491,8 +500,7 @@ mod tests {
     }
 
     impl Element for FakeElement {
-        fn text(&self, max: usize) -> Result<String, FieldEnd> {
-            assert_eq!(max, MAX_CHARS + 1, "reads are capped before logging");
+        fn text(&self, _until: Instant) -> Result<String, FieldEnd> {
             let mut state = self.0.lock().expect("no poison");
             assert!(
                 !state.texts.is_empty(),
@@ -523,8 +531,7 @@ mod tests {
     struct FakeState {
         available: bool,
         alive: bool,
-        foreground: Option<Hwnd>,
-        focused: Vec<FakeElement>,
+        focused: usize,
         elements: Vec<FakeElement>,
     }
 
@@ -536,7 +543,6 @@ mod tests {
             Self(Mutex::new(FakeState {
                 available: true,
                 alive: true,
-                focused: vec![elements[0].clone()],
                 elements,
                 ..FakeState::default()
             }))
@@ -545,7 +551,7 @@ mod tests {
         /// Puts a different control in focus without telling the held field.
         fn shift_focus(&self, index: usize) {
             let mut state = self.0.lock().expect("no poison");
-            state.focused = vec![state.elements[index].clone()];
+            state.focused = index;
         }
 
         fn reads(&self) -> Vec<usize> {
@@ -560,22 +566,21 @@ mod tests {
     }
 
     impl Automation for Fake {
-        fn available(&self) -> bool {
-            self.0.lock().expect("no poison").available
-        }
-
-        fn focused(&self, _until: Instant) -> Option<Focused> {
+        fn focused(&self, _until: Instant) -> Result<Option<Focused>, NoClient> {
             let state = self.0.lock().expect("no poison");
-            let element = state.focused.first()?.clone();
+            if !state.available {
+                return Err(NoClient);
+            }
+            let element = state.elements[state.focused].clone();
             let (root, is_protected) = {
                 let held = element.0.lock().expect("no poison");
                 (held.root, held.protected)
             };
-            Some(Focused {
+            Ok(Some(Focused {
                 root,
                 protected: is_protected,
                 element: Box::new(element),
-            })
+            }))
         }
 
         fn alive(&self, window: Hwnd) -> bool {
@@ -623,46 +628,104 @@ mod tests {
         }
     }
 
+    fn check(row: Row, pasted: &str) {
+        let fake = Arc::new(Fake::new(&row.elements));
+        {
+            let mut state = fake.0.lock().expect("no poison");
+            state.available = row.available;
+            state.alive = row.alive;
+        }
+        let focus = Arc::new(FakeFocus::default());
+        focus.set(row.foreground);
+        let automation: Arc<dyn Automation> = fake.clone();
+        let probe = arm_with(automation, focus.clone(), TARGET, "notepad.exe".to_owned());
+        let resolved = match (probe.field(pasted), row.limit) {
+            (Ok(field), None) => Some(field),
+            (Err(actual), Some(want)) => {
+                assert_eq!(actual, want, "{}", row.name);
+                None
+            }
+            (Ok(_), Some(want)) => {
+                panic!("{}: a field was found instead of {want:?}", row.name)
+            }
+            (Err(actual), None) => panic!("{}: {actual:?}", row.name),
+        };
+        if let Some(index) = row.shift {
+            fake.shift_focus(index);
+        }
+        if let Some(mut field) = resolved {
+            let actual: Vec<_> = row
+                .reads
+                .iter()
+                .map(|_| {
+                    let read = field.text();
+                    focus.set(Some(TARGET));
+                    read
+                })
+                .collect();
+            assert_eq!(actual, row.reads, "{}", row.name);
+        }
+        let counts = fake.reads();
+        assert_eq!(
+            counts[0],
+            row.elements[0].texts.len(),
+            "{}: text requests to the held field",
+            row.name
+        );
+        assert!(
+            counts[1..].iter().all(|count| *count == 0),
+            "{}: text was requested from a different control",
+            row.name
+        );
+    }
+
+    fn not_shared(name: &'static str, element: ElementCase) -> Row {
+        Row {
+            name,
+            elements: vec![element],
+            limit: Some(FieldLimit::NotShared {
+                app: "notepad.exe".to_owned(),
+                hint: HINT,
+            }),
+            ..ordinary()
+        }
+    }
+
     #[test]
     fn the_probe_holds_the_pasted_field_and_every_refusal_has_its_own_outcome() {
         let pasted = "cyber x2";
         let shared = format!("before {pasted} after");
         let edited = "before Cybrex2 after".to_owned();
-        let long = format!("{} {pasted}", "x".repeat(MAX_CHARS));
-        let not_shared = || FieldLimit::NotShared {
-            app: "notepad.exe".to_owned(),
-            hint: HINT,
-        };
+        let at_cap = format!(
+            "{} {pasted}",
+            "x".repeat(usize::from(MAX_CHARS) - pasted.len() - 1)
+        );
+        let long = format!("x{at_cap}");
         let cases = vec![
             Row {
                 name: "the field with the paste is found",
-                elements: vec![ElementCase::editable(vec![Ok(shared.clone())])],
-                reads: vec![Ok(shared.clone())],
+                elements: vec![ElementCase::editable(vec![
+                    Ok(shared.clone()),
+                    Ok(at_cap.clone()),
+                ])],
+                reads: vec![Ok(at_cap)],
                 ..ordinary()
             },
-            Row {
-                name: "focus in another window shares no text",
-                elements: vec![ElementCase {
+            not_shared(
+                "focus in another window shares no text",
+                ElementCase {
                     root: Some(OTHER),
                     ..ElementCase::editable(vec![])
-                }],
-                limit: Some(not_shared()),
-                ..ordinary()
-            },
-            Row {
-                name: "an element without text shares nothing",
-                elements: vec![ElementCase::editable(vec![Err(FieldEnd::Unreadable)])],
-                limit: Some(not_shared()),
-                ..ordinary()
-            },
-            Row {
-                name: "text without the paste is not the field",
-                elements: vec![ElementCase::editable(vec![Ok(
-                    "nothing pasted here".to_owned()
-                )])],
-                limit: Some(not_shared()),
-                ..ordinary()
-            },
+                },
+            ),
+            not_shared(
+                "an element without text shares nothing",
+                ElementCase::editable(vec![Err(FieldEnd::Unreadable)]),
+            ),
+            not_shared(
+                "text without the paste is not the field",
+                ElementCase::editable(vec![Ok("nothing pasted here".to_owned())]),
+            ),
             Row {
                 name: "no UI Automation client is available",
                 available: false,
@@ -685,7 +748,10 @@ mod tests {
                 foreground: Some(OTHER),
                 elements: vec![
                     ElementCase::editable(vec![Ok(shared.clone()), Ok(edited.clone())]),
-                    ElementCase::editable(vec![]),
+                    ElementCase {
+                        root: Some(OTHER),
+                        ..ElementCase::editable(vec![])
+                    },
                 ],
                 shift: Some(1),
                 reads: vec![Ok(edited.clone()), Err(FieldEnd::FocusLeft)],
@@ -719,58 +785,13 @@ mod tests {
             },
             Row {
                 name: "text over the cap is unreadable",
-                elements: vec![ElementCase::editable(vec![Ok(long.clone()), Ok(long)])],
+                elements: vec![ElementCase::editable(vec![Ok(shared), Ok(long)])],
                 reads: vec![Err(FieldEnd::Unreadable)],
                 ..ordinary()
             },
         ];
         for row in cases {
-            let fake = Arc::new(Fake::new(&row.elements));
-            {
-                let mut state = fake.0.lock().expect("no poison");
-                state.available = row.available;
-                state.alive = row.alive;
-            }
-            let focus = Arc::new(FakeFocus::default());
-            focus.set(row.foreground);
-            let automation: Arc<dyn Automation> = fake.clone();
-            let probe = arm_with(
-                automation,
-                focus,
-                TARGET,
-                "notepad.exe".to_owned(),
-                Instant::now(),
-            );
-            let resolved = match (probe.field(pasted), row.limit) {
-                (Ok(field), None) => Some(field),
-                (Err(actual), Some(want)) => {
-                    assert_eq!(actual, want, "{}", row.name);
-                    None
-                }
-                (Ok(_), Some(want)) => {
-                    panic!("{}: a field was found instead of {want:?}", row.name)
-                }
-                (Err(actual), None) => panic!("{}: {actual:?}", row.name),
-            };
-            if let Some(index) = row.shift {
-                fake.shift_focus(index);
-            }
-            if let Some(mut field) = resolved {
-                let actual: Vec<_> = row.reads.iter().map(|_| field.text()).collect();
-                assert_eq!(actual, row.reads, "{}", row.name);
-            }
-            let counts = fake.reads();
-            assert_eq!(
-                counts[0],
-                row.elements[0].texts.len(),
-                "{}: text requests to the held field",
-                row.name
-            );
-            assert!(
-                counts[1..].iter().all(|count| *count == 0),
-                "{}: text was requested from a different control",
-                row.name
-            );
+            check(row, pasted);
         }
     }
 }
@@ -783,12 +804,12 @@ mod live {
     use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use ::windows::Win32::System::Threading::GetCurrentThreadId;
-    use ::windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_PASSWORD, GetMessageW,
-        MSG, PostThreadMessageW, RegisterClassW, SW_SHOW, SetForegroundWindow, SetWindowTextW,
-        ShowWindow, WINDOW_STYLE, WM_APP, WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW,
-        WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_PASSWORD,
+        GetForegroundWindow, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+        RegisterClassW, SW_SHOW, SetForegroundWindow, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use ::windows::core::{HSTRING, w};
 
@@ -806,7 +827,7 @@ mod live {
     /// Owns the window thread and stops it before the test ends.
     struct Window {
         parts: Parts,
-        focused: Receiver<()>,
+        focused: Receiver<bool>,
         handle: Option<JoinHandle<()>>,
     }
 
@@ -816,10 +837,10 @@ mod live {
             let (focus_tx, focused) = mpsc::channel();
             let handle = std::thread::Builder::new()
                 .name("thalvi-field-test".to_owned())
-                .spawn(move || serve(ready_tx, focus_tx))
+                .spawn(move || serve(&ready_tx, &focus_tx))
                 .expect("the window thread starts");
             let parts = ready_rx
-                .recv()
+                .recv_timeout(Duration::from_secs(5))
                 .expect("the window thread answered")
                 .expect("the window was made");
             Self {
@@ -835,14 +856,17 @@ mod live {
                 PostThreadMessageW(
                     self.parts.thread,
                     WM_FOCUS,
-                    WPARAM(child as usize),
+                    WPARAM(child.cast_unsigned()),
                     LPARAM(0),
                 )
             }
             .expect("the focus message was posted");
-            self.focused
-                .recv()
-                .expect("the window thread focused the child");
+            assert!(
+                self.focused
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the window thread answered the focus request"),
+                "the requested edit must have keyboard focus"
+            );
         }
     }
 
@@ -856,7 +880,7 @@ mod live {
         }
     }
 
-    fn serve(ready: Sender<Result<Parts, String>>, focus_tx: Sender<()>) {
+    fn serve(ready: &Sender<Result<Parts, String>>, focus_tx: &Sender<bool>) {
         // SAFETY: the handle of this test's own module.
         let instance = match unsafe { GetModuleHandleW(None) } {
             Ok(instance) => instance,
@@ -878,7 +902,7 @@ mod live {
         // SAFETY: a top-level window of the class registered above, owned by this thread.
         let top = match unsafe {
             CreateWindowExW(
-                Default::default(),
+                WINDOW_EX_STYLE(0),
                 class,
                 w!("field probe"),
                 WS_OVERLAPPEDWINDOW,
@@ -902,7 +926,7 @@ mod live {
             // SAFETY: a child edit of this thread's live top-level window.
             unsafe {
                 CreateWindowExW(
-                    Default::default(),
+                    WINDOW_EX_STYLE(0),
                     w!("Edit"),
                     w!(""),
                     WS_CHILD | WS_VISIBLE | style,
@@ -931,24 +955,26 @@ mod live {
         let _ = unsafe { ShowWindow(top, SW_SHOW) };
         // SAFETY: takes no arguments.
         let thread = unsafe { GetCurrentThreadId() };
+        let mut message = MSG::default();
+        // SAFETY: `message` is a valid MSG; PeekMessageW creates the thread's queue.
+        let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
         let _ = ready.send(Ok(Parts {
             thread,
             top: top.0 as isize,
             plain: plain.0 as isize,
             password: password.0 as isize,
         }));
-        let mut message = MSG::default();
         // SAFETY: `message` is a valid MSG; GetMessageW returns 0 on WM_QUIT.
         while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {
             if message.message == WM_FOCUS && message.hwnd.is_invalid() {
-                // SAFETY: the posted handle names one of this thread's live windows.
                 let child = HWND(message.wParam.0 as *mut c_void);
                 // SAFETY: both handles are windows this thread owns and has just read.
-                unsafe {
+                let focused = unsafe {
                     let _ = SetForegroundWindow(top);
                     let _ = SetFocus(Some(child));
-                }
-                let _ = focus_tx.send(());
+                    GetForegroundWindow() == top && GetFocus() == child
+                };
+                let _ = focus_tx.send(focused);
             } else {
                 // SAFETY: a message this thread's queue just returned.
                 unsafe { DispatchMessageW(&raw const message) };
@@ -979,13 +1005,13 @@ mod live {
 
     #[test]
     fn real_ui_automation_reads_an_edit_and_refuses_a_password_edit() {
-        listen(true);
         struct Stop;
         impl Drop for Stop {
             fn drop(&mut self) {
                 listen(false);
             }
         }
+        listen(true);
         let _stop = Stop;
         let window = Window::start();
         // SAFETY: both edits are alive on the running window thread for the whole test.
@@ -1004,11 +1030,10 @@ mod live {
         window.focus(window.parts.plain);
         let focus: Arc<dyn Focus> = Arc::new(BoundFocus(window.parts.top));
         let probe = arm_with(
-            Arc::new(Uia(client())),
+            Arc::new(Uia),
             Arc::clone(&focus),
             window.parts.top,
             "notepad.exe".to_owned(),
-            Instant::now(),
         );
         let mut field = probe.field("cyber x2").expect("the plain edit was found");
         assert_eq!(
@@ -1017,17 +1042,24 @@ mod live {
         );
 
         window.focus(window.parts.password);
+        // SAFETY: the plain edit is alive on the running window thread.
+        unsafe {
+            SetWindowTextW(
+                HWND(window.parts.plain as *mut c_void),
+                &HSTRING::from("before Cybrex2 after"),
+            )
+            .expect("the plain edit took its changed text");
+        }
         assert_eq!(
             field.text().expect("the held plain edit was read again"),
-            "before cyber x2 after",
+            "before Cybrex2 after",
             "focus moving to another control cannot change the held field"
         );
         let probe = arm_with(
-            Arc::new(Uia(client())),
+            Arc::new(Uia),
             focus,
             window.parts.top,
             "notepad.exe".to_owned(),
-            Instant::now(),
         );
         let mut field = probe
             .field("cyber x2")
