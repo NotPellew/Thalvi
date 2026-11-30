@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 from threading import Thread
@@ -52,6 +53,25 @@ def wait_for(description, read, seconds=60):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
+def stage(what, command, seconds, **kwargs):
+    """Runs one stage and kills its whole process tree when it overruns: an installer or app left
+    running keeps the CI step's output open, and the runner then loses the step's log."""
+    print(f"STAGE {what}", flush=True)
+    started = time.monotonic()
+    process = subprocess.Popen(command, start_new_session=not WINDOWS, **kwargs)
+    try:
+        code = process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], check=False)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise RuntimeError(f"{what} did not finish within {seconds} s, so its processes were killed") from None
+    require(code == 0, f"{what} failed with exit code {code}")
+    print(f"STAGE {what} took {time.monotonic() - started:.0f} s", flush=True)
+
+
 def tauri(app, *args, **kwargs):
     cli = app / "ui/node_modules/@tauri-apps/cli/tauri.js"
     return subprocess.run(["node", cli, *args], cwd=app, **kwargs)
@@ -90,8 +110,9 @@ def build(app, work, feed, public_key, version):
     else:
         env["LD_LIBRARY_PATH"] = str(target / "release")
         env["LINUXDEPLOY_EXCLUDED_LIBRARIES"] = "libvulkan.so*"
-    tauri(app, "build", "--ci", "--bundles", bundle, "--features", "update-fixture",
-          "--config", config, *extra, "--", "--locked", env=env, check=True)
+    stage(f"build package {version}", ["node", app / "ui/node_modules/@tauri-apps/cli/tauri.js", "build", "--ci",
+          "--bundles", bundle, "--features", "update-fixture", "--config", config, *extra, "--", "--locked"],
+          900, cwd=app, env=env)
     suffix = "x64-setup.exe" if WINDOWS else "amd64.AppImage"
     name = f"Thalvi_{version}_{suffix}"
     return Path(shutil.copy2(target / "release/bundle" / bundle / name, work / name))
@@ -194,9 +215,9 @@ def suite(out):
         }
         write_json(out / "packages.json", packages)
         if WINDOWS:
-            subprocess.run(["pwsh", "-NoProfile", "-File", root / ".github/scripts/windows-smoke.ps1",
-                            "-Installer", a, "-OutDir", out, "-UpdateFeed", server.origin,
-                            "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], check=True)
+            stage("the Windows smoke and update check", ["pwsh", "-NoProfile", "-File",
+                  root / ".github/scripts/windows-smoke.ps1", "-Installer", a, "-OutDir", out,
+                  "-UpdateFeed", server.origin, "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], 1200)
         else:
             run_linux(root, work, a, out, server.origin)
             receipt = json.loads((out / "update-receipt.json").read_text(encoding="utf-8"))
