@@ -71,6 +71,9 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .trow.add.word-add { justify-content: flex-start; }
 .trow.add.phrase-add { justify-content: flex-start; }
 .trow.add.phrase-add input { max-width: none; }
+.trow.replacement { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
+.trow.replacement input { min-width: 0; max-width: none; }
+.trow.replacement .phrase { white-space: pre-wrap; overflow-wrap: anywhere; }
 .trow.check input { flex: 1; }
 .card { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-card); padding: var(--card-pad-y) var(--card-pad-x); margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap-y) var(--card-gap-x); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .card legend { font: var(--weight-label) var(--fs-12) var(--mono); color: var(--neon); padding: 0 var(--legend-inset); min-width: 0; overflow-wrap: anywhere; }

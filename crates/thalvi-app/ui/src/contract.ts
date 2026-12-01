@@ -182,6 +182,11 @@ export interface ScriptSettings {
   label?: string | null;
 }
 
+export interface PhraseReplacement {
+  heard: string;
+  written: string;
+}
+
 /** The desktop config file with every field filled. */
 export interface Settings {
   /** `enabled` is the Wake words switch: off, only the hold keys start a capture. */
@@ -195,6 +200,8 @@ export interface Settings {
     entries: SpeechEntry[];
     /** Spellings recognition favours; absent when empty. */
     phrases?: string[];
+    /** Corrections applied to final dictation text; absent when empty. */
+    replacements?: PhraseReplacement[];
     /** Whether Thalvi watches a field after a paste. */
     learn_from_corrections: boolean;
   };

@@ -16,6 +16,7 @@ cpal.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
 ort = { workspace = true, features = ["webgpu", "api-24", "copy-dylibs"] }
+regex-syntax.workspace = true
 reqwest.workspace = true
 rtrb.workspace = true
 rustls.workspace = true
@@ -27,6 +28,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+unicode-segmentation.workspace = true
 webrtc-vad.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

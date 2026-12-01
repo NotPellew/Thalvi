@@ -41,6 +41,7 @@ dirs = "7"
 futures-util = { version = "0.3", features = ["sink"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+regex-syntax = { version = "0.8", features = ["unicode-case"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "json"] }
 rtrb = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
@@ -48,7 +49,7 @@ nix = { version = "0.31", default-features = false, features = ["socket"] }
 rustix = { version = "1", default-features = false, features = ["std", "process", "event", "pipe"] }
 serde = { version = "1", features = ["derive"] }
 semver = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 thiserror = "2"
 # The overlay is drawn on the CPU and handed to each desktop's own overlay surface: no GPU device.
@@ -72,6 +73,7 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots", "
 thalvi-asr = { path = "crates/thalvi-asr" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-segmentation = "1.13"
 webrtc-vad = "0.4"
 xkbcommon = { version = "0.9", default-features = false }
 windows-registry = "0.6"
