@@ -602,6 +602,10 @@ mod tests {
 
     /// `hyprctl -j getoption input:kb_file` when nobody set it.
     const UNSET: &str = r#"{"option": "input:kb_file", "str": "[[EMPTY]]", "set": false }"#;
+    const FOCUS_WITHOUT_WARP: &str = concat!(
+        "hyprctl --batch keyword cursor:no_warps 1; ",
+        "dispatch focuswindow address:0x2; keyword cursor:no_warps 0"
+    );
 
     fn kb_file(path: &str) -> String {
         format!(r#"{{"option": "input:kb_file", "str": "{path}", "set": true }}"#)
@@ -654,7 +658,7 @@ mod tests {
         active: &'static str,
         focus_lands_on: &'static str,
     ) -> Hyprland<FakeRunner> {
-        desktop_typing(windows, active, focus_lands_on, Ok(String::new()))
+        desktop_typing(windows, active, focus_lands_on, false, Ok(String::new()))
     }
 
     /// A [`desktop`] whose `wtype` answers `typing`.
@@ -662,11 +666,20 @@ mod tests {
         windows: Vec<String>,
         active: &'static str,
         focus_lands_on: &'static str,
+        no_warps: bool,
         typing: Result<String, CommandError>,
     ) -> Hyprland<FakeRunner> {
         let focused = Mutex::new(active.to_owned());
         host(move |argv, _| {
             let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let focus = || {
+                if focus_lands_on.is_empty() {
+                    "No such window found"
+                } else {
+                    *focused.lock().unwrap() = focus_lands_on.to_owned();
+                    "ok"
+                }
+            };
             match args[..] {
                 ["hyprctl", "-j", "clients"] => Ok(format!("[{}]", windows.join(","))),
                 ["hyprctl", "-j", "activewindow"] => {
@@ -677,10 +690,12 @@ mod tests {
                         .cloned()
                         .unwrap_or_else(|| "{}".to_owned()))
                 }
-                ["hyprctl", "dispatch", "focuswindow", _] => {
-                    *focused.lock().unwrap() = focus_lands_on.to_owned();
-                    Ok("ok".to_owned())
-                }
+                ["hyprctl", "dispatch", "focuswindow", _] => Ok(focus().to_owned()),
+                ["hyprctl", "--batch", _] => Ok(format!("ok\n\n\n{}\n\n\nok", focus())),
+                ["hyprctl", "-j", "getoption", "cursor:no_warps"] => Ok(format!(
+                    r#"{{"option":"cursor:no_warps","int":{},"set":true}}"#,
+                    u8::from(no_warps)
+                )),
                 ["hyprctl", "-j", "getoption", "input:kb_file"] => Ok(UNSET.to_owned()),
                 ["hyprctl", "-j", "devices"] => Ok(keyboards(&[("us", "", 0, true)])),
                 ["hyprctl", "dispatch", "sendshortcut", _] => Ok("ok\n".to_owned()),
@@ -784,42 +799,63 @@ mod tests {
     }
 
     #[test]
-    fn delivery_copies_then_refocuses_the_original_window_and_presses_the_paste_shortcut() {
+    fn delivery_copies_then_focuses_if_needed_without_warping_and_presses_the_paste_shortcut() {
         let text = "--help $(not-a-command) `nor-this` café 👋\nsecond line";
         let enter = "wtype -s 250 -k Return";
-        for (class, submit, shortcut) in [
-            ("browser", false, "CTRL"),
-            ("browser", true, "CTRL"),
-            ("kitty", false, "CTRL SHIFT"),
-            ("Alacritty", true, "CTRL SHIFT"),
-            ("org.gnome.Console", false, "CTRL SHIFT"),
+        let mut observed = Vec::new();
+        let mut expected = Vec::new();
+        for (class, submit, shortcut, active, no_warps) in [
+            ("browser", false, "CTRL", "0x1", false),
+            ("browser", true, "CTRL", "0x1", false),
+            ("kitty", false, "CTRL SHIFT", "0x1", false),
+            ("Alacritty", true, "CTRL SHIFT", "0x1", false),
+            ("org.gnome.Console", false, "CTRL SHIFT", "0x1", false),
+            ("browser", false, "CTRL", "0x2", false),
+            ("browser", false, "CTRL", "0x1", true),
         ] {
-            let host = desktop(
+            let host = desktop_typing(
                 vec![row("0x1", 1, "other", 0), row("0x2", 2, class, 1)],
-                "0x1",
+                active,
                 "0x2",
+                no_warps,
+                Ok(String::new()),
             );
             assert_eq!(
                 host.deliver(&window("0x2", 2, class), &paste(text), submit),
                 Ok(Delivered::InWindow)
             );
-            let mut expected = vec![
+            let mut commands_for_case = vec![
                 format!("wl-copy --type text/plain;charset=utf-8 <{text}>"),
-                "hyprctl -j clients".to_owned(),
-                "hyprctl dispatch focuswindow address:0x2".to_owned(),
                 "hyprctl -j activewindow".to_owned(),
+            ];
+            if active != "0x2" {
+                commands_for_case.extend([
+                    "hyprctl -j clients".to_owned(),
+                    "hyprctl -j getoption cursor:no_warps".to_owned(),
+                    if no_warps {
+                        "hyprctl dispatch focuswindow address:0x2".to_owned()
+                    } else {
+                        FOCUS_WITHOUT_WARP.to_owned()
+                    },
+                    "hyprctl -j activewindow".to_owned(),
+                ]);
+            }
+            commands_for_case.extend([
                 "hyprctl -j getoption input:kb_file".to_owned(),
                 "hyprctl -j devices".to_owned(),
                 format!("hyprctl dispatch sendshortcut {shortcut},code:55,address:0x2"),
-            ];
-            expected.extend(submit.then(|| enter.to_owned()));
-            assert_eq!(commands(&host), expected, "{class} submit={submit}");
+            ]);
+            commands_for_case.extend(submit.then(|| enter.to_owned()));
+            let case = format!("{class}, submit={submit}, active={active}, no_warps={no_warps}");
+            expected.push((case.clone(), commands_for_case));
+            observed.push((case, commands(&host)));
             assert_eq!(
                 host.is_terminal(&window("0x2", 2, class)),
                 shortcut == "CTRL SHIFT",
                 "{class}"
             );
         }
+        assert_eq!(observed, expected);
     }
 
     type Reply = Result<String, CommandError>;
@@ -964,6 +1000,12 @@ mod tests {
                 "0x1",
                 "The target could not be focused. Nothing was pasted.",
             ),
+            (
+                "focus dispatch was refused",
+                vec![row("0x1", 1, "browser", 0), row("0x2", 2, "terminal", 1)],
+                "",
+                "The target could not be focused. Nothing was pasted.",
+            ),
         ] {
             let host = desktop(windows, "0x1", lands_on);
             assert_eq!(
@@ -971,6 +1013,14 @@ mod tests {
                 Err(HostError::NothingTyped(message.to_owned())),
                 "{name}"
             );
+            if name == "focus dispatch was refused" {
+                assert!(
+                    commands(&host)
+                        .iter()
+                        .any(|command| command == FOCUS_WITHOUT_WARP),
+                    "the batch must restore the setting even when focus is refused"
+                );
+            }
             // The text is kept on the clipboard, and no key is pressed.
             assert!(
                 commands(&host)
@@ -1195,7 +1245,13 @@ mod tests {
                 ),
             ),
         ] {
-            let host = desktop_typing(vec![row("0x1", 1, "code", 0)], "0x1", "0x1", Err(typing));
+            let host = desktop_typing(
+                vec![row("0x1", 1, "code", 0)],
+                "0x1",
+                "0x1",
+                false,
+                Err(typing),
+            );
             assert_eq!(host.focus_app(&app), Err(expected), "{name}");
         }
     }
