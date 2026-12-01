@@ -5,8 +5,11 @@ use std::{fmt, path::PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::config::SttConfig;
 use crate::models::CatalogSpeech;
+use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
+use crate::replacements::Replacements;
 use crate::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt, SecondarySttError};
 use crate::transducer::SpeechChoice;
 use crate::whisper::WhisperBackend;
@@ -381,24 +384,31 @@ pub fn check(entry: &Value) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The speech servers and spellings a file holds under `stt`.
+/// The speech servers, spellings and replacements a file holds under `stt`.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawStt {
     #[serde(default)]
     entries: Option<Vec<RawEntry>>,
     #[serde(default)]
-    pub(crate) phrases: crate::phrases::WordList,
+    phrases: WordList,
+    #[serde(default)]
+    replacements: Replacements,
 }
 
 impl RawStt {
-    /// The speech servers and spellings this file means.
-    pub(crate) fn entries(self) -> Result<(Entries, crate::phrases::WordList), EntryError> {
+    /// The recognition settings this file means.
+    pub(crate) fn build(self, learn_from_corrections: bool) -> Result<SttConfig, EntryError> {
         let entries = match self.entries {
             None => Entries::default(),
             Some(entries) => Entries::new(entries)?,
         };
-        Ok((entries, self.phrases))
+        Ok(SttConfig {
+            entries,
+            phrases: self.phrases,
+            replacements: self.replacements,
+            learn_from_corrections,
+        })
     }
 }
 

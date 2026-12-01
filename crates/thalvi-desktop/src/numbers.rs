@@ -1,6 +1,7 @@
 //! Formats the number words of a delivered dictation as digits, without a model call.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::secondary::Language;
 
@@ -69,10 +70,27 @@ const ENGLISH_TENS: [(&str, u64); 8] = [
 /// (the word list) as it was said. `None` formats only plain English: ASCII text.
 #[must_use]
 pub fn format(text: &str, language: Option<Language>, words: &[String]) -> Formatted {
+    format_protected(
+        text,
+        language,
+        words,
+        &[],
+        language.is_none() && text.is_ascii(),
+    )
+}
+
+/// Formats the source spans between corrections. An inserted span is opaque to the grammar.
+pub(crate) fn format_protected(
+    text: &str,
+    language: Option<Language>,
+    words: &[String],
+    spans: &[Range<usize>],
+    source_is_ascii: bool,
+) -> Formatted {
     let tongue = match language.map(Language::code) {
         Some("en") => Tongue::English,
         Some("de") => Tongue::German,
-        None if text.is_ascii() => Tongue::English,
+        None if source_is_ascii => Tongue::English,
         Some(_) | None => Tongue::Other,
     };
     if matches!(tongue, Tongue::Other) {
@@ -82,13 +100,33 @@ pub fn format(text: &str, language: Option<Language>, words: &[String]) -> Forma
         };
     }
     let protected = protected_words(words);
-    let tokens = tokenize(text);
     let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut rewritten = 0;
+    for span in spans {
+        rewritten += write_numbers(&text[copied..span.start], tongue, &protected, &mut out);
+        out.push_str(&text[span.start..span.end]);
+        copied = span.end;
+    }
+    rewritten += write_numbers(&text[copied..], tongue, &protected, &mut out);
+    Formatted {
+        text: out,
+        rewritten,
+    }
+}
+
+fn write_numbers(
+    text: &str,
+    tongue: Tongue,
+    protected: &BTreeSet<String>,
+    out: &mut String,
+) -> usize {
+    let tokens = tokenize(text);
     let mut copied = 0;
     let mut rewritten = 0;
     let mut at = 0;
     while at < tokens.len() {
-        match replacement(text, &tokens, at, tongue, &protected) {
+        match replacement(text, &tokens, at, tongue, protected) {
             Some((end, digits)) => {
                 out.push_str(&text[copied..tokens[at].start]);
                 out.push_str(&digits);
@@ -100,10 +138,7 @@ pub fn format(text: &str, language: Option<Language>, words: &[String]) -> Forma
         }
     }
     out.push_str(&text[copied..]);
-    Formatted {
-        text: out,
-        rewritten,
-    }
+    rewritten
 }
 
 /// The word list's words, whose tokens a rewrite never changes.

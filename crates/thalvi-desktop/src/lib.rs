@@ -28,6 +28,7 @@ pub mod phrases;
 pub mod private;
 pub mod realtime;
 pub mod recognizer;
+pub mod replacements;
 pub mod report;
 pub mod runtime;
 pub mod secondary;
