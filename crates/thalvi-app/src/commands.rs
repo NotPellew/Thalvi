@@ -451,13 +451,17 @@ pub async fn list_speech_models(
 }
 
 /// The catalog speech models and whether each is downloaded; the files counted are those the model loads here.
+/// The fit each reports follows the model the engine has loaded where it has one, so an actual CPU fallback
+/// of the loaded model is judged as the CPU.
 ///
 /// # Errors
 /// Why the model store cannot be reached.
 pub async fn speech_models(state: &AppState) -> Result<Vec<SpeechModelInfo>, String> {
     let store = ModelStore::per_user().map_err(|error| error.to_string())?;
+    let plans = state.speech_devices.plans().await;
+    let devices = &state.speech_devices;
     let mut models = store
-        .speech_models(state.speech_devices.plans().await)
+        .speech_models(|model| (plans(model), devices.loaded(model)))
         .await;
     models.extend(store.whisper_models().await);
     Ok(models)

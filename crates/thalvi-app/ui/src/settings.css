@@ -84,6 +84,10 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .trow.recovery { flex-wrap: wrap; align-items: flex-start; }
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) .trow.recovery > button { height: auto; min-height: var(--button-height); }
 .trow.recovery > .note { flex-basis: 100%; overflow-wrap: anywhere; }
+/* The slow-model warning under the on-device row: same shape as the recovery controls. */
+.trow.warning { flex-wrap: wrap; align-items: flex-start; }
+:is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) .trow.warning > button { height: auto; min-height: var(--button-height); }
+.trow.warning > .note { flex-basis: 100%; overflow-wrap: anywhere; }
 .trow.server { flex-wrap: wrap; }
 .trow.server .phrase { flex: 1 1 var(--phrase-basis); white-space: normal; overflow-wrap: anywhere; }
 .trow.server .unit { flex-basis: 100%; overflow-wrap: anywhere; }

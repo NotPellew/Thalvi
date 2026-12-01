@@ -1343,6 +1343,8 @@ mod tests {
                 license: "l",
                 languages: &["en"],
                 cached: false,
+                fit: thalvi_desktop::device::Fit::KeepsUp,
+                on_gpu: false,
             };
             std::future::ready(Ok(vec![
                 ModelRow::wake(&wake),

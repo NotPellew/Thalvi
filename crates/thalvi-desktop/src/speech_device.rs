@@ -52,15 +52,20 @@ impl SpeechDevices {
         move |model| Device::plan(model.uses_gpu(), || adapter.clone())
     }
 
-    /// The Settings line for `model`: where it runs if the engine has it loaded, else where it will load.
-    pub async fn line(&self, store: &ModelStore, model: CatalogSpeech) -> String {
-        let loaded = self
-            .active
+    /// Where the engine has `model` loaded, when it has a model of that name loaded.
+    #[must_use]
+    pub fn loaded(&self, model: CatalogSpeech) -> Option<Device> {
+        self.active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|active| active.name == model.name())
-            .and_then(|active| (active.device)());
+            .and_then(|active| (active.device)())
+    }
+
+    /// The Settings line for `model`: where it runs if the engine has it loaded, else where it will load.
+    pub async fn line(&self, store: &ModelStore, model: CatalogSpeech) -> String {
+        let loaded = self.loaded(model);
         let planned = self.plans().await(model);
         let gpu_files = model.uses_gpu() && store.is_cached(&model.assets_of(Export::Gpu)).await;
         let cpu_files = store.is_cached(&model.assets_of(Export::Cpu)).await;

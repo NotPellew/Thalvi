@@ -2072,11 +2072,17 @@ describe("the on-device row", () => {
   const meter = (): HTMLProgressElement => progress().querySelector("progress") as HTMLProgressElement;
   const cancel = (): HTMLButtonElement => within(progress(), "Cancel");
   const deviceLine = (): string => row().querySelector(".device")?.textContent ?? "";
+  const deviceTitle = (): string => row().querySelector<HTMLElement>(".device")?.title ?? "";
+  const warning = (): HTMLElement | null => row().querySelector<HTMLElement>(".trow.warning");
   const download = (): HTMLButtonElement | undefined => Array.from(row().querySelectorAll("button")).find((node) => node.textContent.startsWith("Download"));
   const copy = (): HTMLButtonElement | undefined => Array.from(row().querySelectorAll("button")).find((node) => node.textContent.startsWith("Cop"));
   const problem = (): string => problemOf(DEVICE);
   const folderForm = (): HTMLElement => row().querySelector(".trow.check") as HTMLElement;
   const folderPath = (): HTMLInputElement => row().querySelector('input[aria-label="Your own model folder"]') as HTMLInputElement;
+  /** Confirms the warning shown for a likely too slow pick. */
+  const useAnyway = (): void => {
+    within(warning() as HTMLElement, "Use anyway").click();
+  };
   const MESSAGE = "Could not download Nemotron Unified: could not connect to huggingface.co. Check the internet connection and try again.";
   const CAUSES = ["error sending request", "connection refused"];
 
@@ -2086,16 +2092,16 @@ describe("the on-device row", () => {
     });
     expect(listed()).toEqual([
       ["nemotron_160ms", "Nemotron Streaming · English · 662 MB"],
-      ["unified_160ms", "Nemotron Unified · 25 languages · 647 MB · downloaded"],
-      ["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB"],
+      ["unified_160ms", "Nemotron Unified · 25 languages · 647 MB · downloaded · likely too slow here"],
+      ["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · likely too slow here"],
       ["__folder", "Your own model folder…"],
     ]);
     expect(modelPicker().value).toBe("nemotron_160ms");
     expect(row().querySelector('button[aria-label^="Edit"]')).toBeNull();
     stub.speechProgress({ name: "whisper_turbo_cpu", percent: 0, status: "verifying", message: null, causes: [] });
-    expect(listed()[2]).toEqual(["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · checking files"]);
+    expect(listed()[2]).toEqual(["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · checking files · likely too slow here"]);
     stub.speechProgress({ name: "whisper_turbo_cpu", percent: 40, status: "downloading", message: null, causes: [] });
-    expect(listed()[2]).toEqual(["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · downloading 40%"]);
+    expect(listed()[2]).toEqual(["whisper_turbo_cpu", "Whisper Turbo · CPU (experimental) · 2 languages · 575 MB · downloading 40% · likely too slow here"]);
     expect([modelPicker().value, status()]).toEqual(["nemotron_160ms", ""]);
   });
 
@@ -2129,25 +2135,27 @@ describe("the on-device row", () => {
     expect(problem()).toBe("No browser could be opened.");
   });
 
-  it("says where the saved model runs and that audio stays here, asks again after a status change and a finished download, and not for a folder", async () => {
+  it("says whether the saved model keeps up here and that audio stays here, asks again after a status change and a finished download, and not for a folder", async () => {
     const stub = await openRow(local(), (s) => {
-      s.backend.speechDevice.mockResolvedValue("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
+      s.backend.speechDevice.mockResolvedValue("Runs on the CPU: no usable GPU");
     });
     expect(stub.backend.speechDevice).toHaveBeenCalledWith("nemotron_160ms");
-    expect(deviceLine()).toBe("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan) · audio stays here");
+    expect(deviceLine()).toBe("Keeps up on this CPU · audio stays here");
+    expect(deviceTitle()).toBe("Runs on the CPU: no usable GPU");
 
-    // The model loads behind the window: when the app's state changes, the row asks again.
-    stub.backend.speechDevice.mockResolvedValue("Runs on the CPU: no usable GPU");
+    // The model loads behind the window: when the app's state changes, the models are listed again.
+    stub.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, on_gpu: true }, { ...UNIFIED }]);
+    stub.backend.speechDevice.mockResolvedValue("Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)");
     stub.emit({ state: "loading", notice: "Loading the speech model." });
     stub.emit({ state: "listening" });
     await settle();
-    expect(deviceLine()).toBe("Runs on the CPU: no usable GPU · audio stays here");
+    expect(deviceLine()).toBe("Keeps up on this GPU · audio stays here");
 
     // A download finishes without a state change, so its end makes the row ask again too.
-    stub.backend.speechDevice.mockResolvedValue("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads.");
+    stub.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, fit: "likely_too_slow" }, { ...UNIFIED }]);
     stub.speechProgress({ name: "nemotron_160ms", percent: 100, status: "done", message: null, causes: [] });
     await settle();
-    expect(deviceLine()).toBe("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads. · audio stays here");
+    expect(deviceLine()).toBe("Likely too slow on this CPU · audio stays here");
 
     root.replaceChildren();
     const folder = await openRow(local("/models/mine"));
@@ -2164,7 +2172,8 @@ describe("the on-device row", () => {
       s.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON }, { ...UNIFIED, size: 1_287_000_000 }]);
       s.backend.speechDevice.mockResolvedValue("Runs on the CPU: the GPU model isn't downloaded");
     });
-    expect(deviceLine()).toBe("Runs on the CPU: the GPU model isn't downloaded · audio stays here");
+    expect(deviceLine()).toBe("Likely too slow on this CPU · audio stays here");
+    expect(deviceTitle()).toBe("Runs on the CPU: the GPU model isn't downloaded");
     const start = download() as HTMLButtonElement;
     expect([start.textContent, start.hidden]).toEqual(["Download Nemotron Unified (1.3 GB)", false]);
     const run = deferred();
@@ -2185,8 +2194,8 @@ describe("the on-device row", () => {
     await settle();
     expect(start.hidden).toBe(true);
     expect(status()).toBe("");
-    expect(listed()[1]).toEqual(["unified_160ms", "Nemotron Unified · 25 languages · 1.3 GB"]);
-    expect(deviceLine()).toBe("Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads. · audio stays here");
+    expect(listed()[1]).toEqual(["unified_160ms", "Nemotron Unified · 25 languages · 1.3 GB · likely too slow here"]);
+    expect(deviceLine()).toBe("Likely too slow on this CPU · audio stays here");
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
     expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
     expect(stub.backend.setListening).not.toHaveBeenCalled();
@@ -2274,6 +2283,7 @@ describe("the on-device row", () => {
     const stub = await openRow();
     stub.speechProgress({ name: "unified_160ms", percent: 40, status: "downloading", message: null, causes: [] });
     choose(modelPicker(), "unified_160ms");
+    useAnyway();
     await settle();
     expect(stub.backend.switchSpeechModel).toHaveBeenCalledExactlyOnceWith("on-device", "unified_160ms");
     expect(modelPicker().value).toBe("unified_160ms");
@@ -2307,7 +2317,9 @@ describe("the on-device row", () => {
     const first = deferred();
     stub.backend.switchSpeechModel.mockReturnValueOnce(first.promise);
     choose(modelPicker(), "unified_160ms");
+    useAnyway();
     choose(modelPicker(), "whisper_turbo_cpu");
+    useAnyway();
     first.reject(new DownloadFailure("The download was replaced.", ["replaced"]));
     await settle();
     expect(stub.backend.switchSpeechModel.mock.calls).toEqual([["on-device", "unified_160ms"], ["on-device", "whisper_turbo_cpu"]]);
@@ -2324,6 +2336,7 @@ describe("the on-device row", () => {
     const first = deferred();
     stub.backend.switchSpeechModel.mockReturnValueOnce(first.promise);
     choose(modelPicker(), "unified_160ms");
+    useAnyway();
     stop();
     first.reject(new DownloadFailure("The download was cancelled.", []));
     await settle();
@@ -2350,6 +2363,7 @@ describe("the on-device row", () => {
     const stub = await openRow();
     const fail = prepare(stub);
     choose(modelPicker(), "unified_160ms");
+    useAnyway();
     fail();
     await settle();
     expect(problem()).toBe(MESSAGE);
@@ -2392,6 +2406,79 @@ describe("the on-device row", () => {
     typeIn(folderPath(), "/models/mine");
     within(row(), "Use folder").click();
     expect(stub.backend.switchSpeechModel).toHaveBeenCalledExactlyOnceWith("on-device", "/models/mine");
+  });
+
+  it("warns before a likely too slow model switches: nothing is fetched on the pick or Keep current, Use anyway switches once", async () => {
+    const stub = await openRow(local(), (s) => {
+      s.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, cached: true }, { ...UNIFIED }, { ...WHISPER }]);
+    });
+    expect(listed()[1]).toEqual(["unified_160ms", "Nemotron Unified · 25 languages · 647 MB · likely too slow here"]);
+
+    choose(modelPicker(), "unified_160ms");
+    await settle();
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    expect(stub.backend.downloadSpeechModel).not.toHaveBeenCalled();
+    expect(stub.backend.cancelSpeechDownload).not.toHaveBeenCalled();
+    expect(modelPicker().value).toBe("unified_160ms"); // the pick stays shown while the warning is up
+    expect(warning()?.hidden).toBe(false);
+    expect(warning()?.textContent ?? "").toContain("Nemotron Unified will likely be too slow on this computer's CPU.");
+    expect(warning()?.textContent ?? "").toContain("Parakeet TDT v3 covers the same languages and is lighter.");
+
+    within(warning() as HTMLElement, "Keep current").focus();
+    within(warning() as HTMLElement, "Keep current").click();
+    await settle();
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    expect(stub.backend.downloadSpeechModel).not.toHaveBeenCalled();
+    expect([modelPicker().value, warning()?.hidden]).toEqual(["nemotron_160ms", true]);
+    // focus returns to the drop-down
+    expect(document.activeElement).toBe(modelPicker());
+
+    choose(modelPicker(), "unified_160ms");
+    choose(modelPicker(), "nemotron_160ms");
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    expect([modelPicker().value, warning()?.hidden]).toEqual(["nemotron_160ms", true]);
+
+    choose(modelPicker(), "unified_160ms");
+    within(warning() as HTMLElement, "Use anyway").focus();
+    within(warning() as HTMLElement, "Use anyway").click();
+    await settle();
+    expect(stub.backend.switchSpeechModel).toHaveBeenCalledExactlyOnceWith("on-device", "unified_160ms");
+    expect(warning()?.hidden).toBe(true);
+    // focus returns to a visible control
+    expect(document.activeElement).toBe(modelPicker());
+    expect(status()).toBe("Getting Nemotron Unified ready. Nemotron Streaming stays in use until then.");
+    expect(modelPicker().value).toBe("unified_160ms"); // the switch in flight is the selection
+  });
+
+  it("names Parakeet TDT v3 in the warning only for a model with languages other than English", async () => {
+    const englishOnly = { ...UNIFIED, name: "slow_english", title: "Slow English", languages: ["English"] };
+    await openRow(local(), (s) => {
+      s.backend.listSpeechModels.mockResolvedValue([{ ...NEMOTRON, cached: true }, englishOnly]);
+    });
+    choose(modelPicker(), "slow_english");
+    await settle();
+    expect(warning()?.hidden).toBe(false);
+    expect(warning()?.textContent ?? "").toContain("Slow English will likely be too slow on this computer's CPU.");
+    expect(warning()?.textContent ?? "").not.toContain("Parakeet");
+  });
+
+  it("leaves a running download and its cancel untouched while the warning is up", async () => {
+    const stub = await openRow();
+    const run = deferred();
+    stub.backend.downloadSpeechModel.mockReturnValueOnce(run.promise);
+    download()?.click();
+    stub.speechProgress({ name: "nemotron_160ms", percent: 40, status: "downloading", message: null, causes: [] });
+    choose(modelPicker(), "unified_160ms");
+    await settle();
+    expect(warning()?.hidden).toBe(false);
+    expect(status()).toBe("Nemotron Streaming: downloading 40%.");
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    within(warning() as HTMLElement, "Keep current").click();
+    await settle();
+    expect(status()).toBe("Nemotron Streaming: downloading 40%.");
+    expect(stub.backend.cancelSpeechDownload).not.toHaveBeenCalled();
+    expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
+    run.resolve();
   });
 });
 

@@ -266,6 +266,9 @@ export interface Learning {
   limit: string | null;
 }
 
+/** Whether a model will likely keep up with speech on this computer, estimated from its measured speed on the effective device. */
+export type Fit = "keeps_up" | "likely_too_slow";
+
 /** A speech model Thalvi can download, as the Rust catalog describes it. */
 export interface SpeechModelInfo {
   name: string;
@@ -280,6 +283,10 @@ export interface SpeechModelInfo {
   languages: string[];
   /** Every file is on disk and matches its checksum. */
   cached: boolean;
+  /** Whether the model will likely keep up with speech on this computer's effective device. */
+  fit: Fit;
+  /** Whether the effective device the model loads on here is a GPU. */
+  on_gpu: boolean;
 }
 
 /** A wake head Thalvi can download, as the Rust catalog describes it. */
