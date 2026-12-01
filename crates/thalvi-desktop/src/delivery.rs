@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 use crate::capture::CaptureRoute;
@@ -112,6 +113,7 @@ const RESTORE_AFTER: Duration = Duration::from_millis(500);
 /// Delivers accepted captures through one desktop host.
 pub struct Delivery<H> {
     host: Arc<H>,
+    clipboard: Arc<AsyncMutex<()>>,
     /// The clipboard restore waiting on the last paste that reached a window.
     restore: Mutex<Option<JoinHandle<()>>>,
 }
@@ -124,6 +126,7 @@ where
     pub fn new(host: H) -> Self {
         Self {
             host: Arc::new(host),
+            clipboard: Arc::new(AsyncMutex::new(())),
             restore: Mutex::new(None),
         }
     }
@@ -170,8 +173,8 @@ where
     /// Acts on how a capture ended and says what came of it; `None` when the user cancelled and
     /// there is nothing to report.
     ///
-    /// A paste that reached the window gives the clipboard back what it held 500 ms after its
-    /// last key, unless something newer was copied; a later paste moves that to after its own.
+    /// A paste that reached the window schedules a clipboard restore 500 ms after its last key.
+    /// A later paste moves that restore to after its own last key.
     /// Text that cannot be delivered is put on the clipboard and stays there, and the notice says
     /// whether anything may have been pasted.
     pub async fn finish(
@@ -234,6 +237,7 @@ where
                 "Nothing to paste".to_owned(),
             );
         }
+        let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
         let result = match (&bound.0, PasteText::new(text)) {
             (Ok(target), Ok(pasted)) => {
@@ -304,9 +308,12 @@ where
     /// earlier paste.
     fn restore_later(&self, metrics: Metrics) {
         let host = Arc::clone(&self.host);
+        let clipboard = Arc::clone(&self.clipboard);
         let due = tokio::time::Instant::now() + RESTORE_AFTER;
         let restore = tokio::spawn(async move {
             tokio::time::sleep_until(due).await;
+            // A new paste can abort this task while it waits here, before host work starts.
+            let _clipboard = clipboard.lock().await;
             match call_host(host, &metrics, "restore_clipboard", H::restore_clipboard).await {
                 Ok(restored) => record_restore(&metrics, restored),
                 Err(HostError::Unsupported(_)) => {}
@@ -449,11 +456,12 @@ fn record_restore(metrics: &Metrics, restored: Restored) {
         Restored::Back {
             formats,
             bytes,
+            skipped_formats,
             snapshot,
         } => (
             "restored",
             Some(snapshot),
-            json!({"formats": formats, "bytes": bytes}),
+            json!({"formats": formats, "bytes": bytes, "skipped_formats": skipped_formats}),
         ),
         Restored::Newer => ("newer", None, json!({})),
         Restored::Kept { why, snapshot } => ("kept", Some(snapshot), json!({"why": why})),
