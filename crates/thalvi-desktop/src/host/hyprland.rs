@@ -1,15 +1,18 @@
-//! Hyprland host: hyprctl, wtype and wl-copy.
+//! Hyprland host: hyprctl, wtype and the clipboard.
 
+mod clipboard;
 mod field;
 mod hold_binds;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use xkbcommon::xkb::{self, Keycode, Keysym};
 
+use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
     App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
@@ -44,6 +47,20 @@ impl fmt::Display for Window {
 /// The Hyprland desktop.
 pub struct Hyprland<R = SystemRunner> {
     run: R,
+    /// The clipboard Thalvi reads before a paste and offers its dictation on.
+    selection: Arc<Selection>,
+    /// The clipboard restore waiting on the last paste that reached a window.
+    pending: Mutex<Option<Pending>>,
+}
+
+/// What a paste replaced on the clipboard, waiting to be put back.
+struct Pending {
+    /// What the selection held before the paste, or why it cannot be put back.
+    before: Result<Snapshot, clipboard::Why>,
+    /// How long reading it took.
+    snapshot: Duration,
+    /// Thalvi's offer of the dictation; it is put back only while this is still the selection.
+    offer: clipboard::Offer,
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +71,11 @@ enum FocusWarp {
 
 impl Hyprland {
     pub(super) fn system() -> Self {
-        Self { run: SystemRunner }
+        Self {
+            run: SystemRunner,
+            selection: Arc::new(Selection::wayland()),
+            pending: Mutex::new(None),
+        }
     }
 
     /// The keys a config without hold keys gets: the hold key, then the write key. Hyprland takes
@@ -248,6 +269,12 @@ fn nothing_typed(error: HostError) -> HostError {
     }
 }
 
+fn clipboard_write_failed(why: clipboard::Why) -> HostError {
+    HostError::NothingTyped(format!(
+        "Hyprland would not let Thalvi use the clipboard: {why}."
+    ))
+}
+
 /// Window classes of terminals, compared ignoring case; Ctrl+V sends these a raw `^V`, so they
 /// paste with Ctrl+Shift+V.
 const TERMINAL_CLASSES: [&str; 14] = [
@@ -308,6 +335,10 @@ fn key_arguments(shortcut: &Shortcut) -> Vec<&str> {
 }
 
 impl<R: CommandRunner> Hyprland<R> {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn json(&self, query: &str) -> Result<String, HostError> {
         self.run
             .run("hyprctl", &["-j", query], None)
@@ -460,9 +491,30 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         enter: bool,
     ) -> Result<Delivered, HostError> {
         let paste = !text.as_str().is_empty();
-        // Copied first, so the text is on the clipboard whatever happens to the window.
+        // Held until the paste is done, so a restore due now cannot interleave with it.
+        let mut pending = self.pending();
+        let mut replaced = None;
         if paste {
-            wl_copy(&self.run, text.as_str()).map_err(nothing_typed)?;
+            let earlier = pending.take();
+            // Read before the dictation replaces it; an earlier paste's snapshot carries over
+            // while Thalvi still holds the selection, so two dictations put the user's back once.
+            let (before, snapshot) = match earlier {
+                Some(earlier) if self.selection.current(&earlier.offer) => {
+                    (earlier.before, earlier.snapshot)
+                }
+                _ => {
+                    let started = Instant::now();
+                    let before = self.selection.snapshot();
+                    (before, started.elapsed())
+                }
+            };
+            match self.selection.take(text.as_str()) {
+                Ok(offer) => replaced = Some((before, snapshot, offer)),
+                Err(clipboard::Why::NoProtocol) => {
+                    wl_copy(&self.run, text.as_str()).map_err(nothing_typed)?;
+                }
+                Err(why) => return Err(nothing_typed(clipboard_write_failed(why))),
+            }
         }
         self.focus(target, FocusWarp::Prevent)
             .map_err(nothing_typed)?;
@@ -499,17 +551,55 @@ impl<R: CommandRunner> Host for Hyprland<R> {
                 }
             })?;
         }
+        if let Some((before, snapshot, offer)) = replaced {
+            *pending = Some(Pending {
+                before,
+                snapshot,
+                offer,
+            });
+        }
         Ok(Delivered::InWindow)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
-        wl_copy(&self.run, text)
+        if text.is_empty() {
+            return Ok(());
+        }
+        // Thalvi's own offer replaces the pending one, so a restore due now sees it was replaced,
+        // even when the bytes are the same.
+        match self.selection.take(text) {
+            Ok(_) => Ok(()),
+            Err(clipboard::Why::NoProtocol) => wl_copy(&self.run, text),
+            Err(why) => Err(clipboard_write_failed(why)),
+        }
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
-        Err(HostError::Unsupported(
-            "Hyprland keeps the dictation on the clipboard after a paste.".to_owned(),
-        ))
+        let Some(pending) = self.pending().take() else {
+            return Ok(Restored::Nothing);
+        };
+        let snapshot = pending.snapshot;
+        let before = match pending.before {
+            Ok(before) => before,
+            Err(why) => {
+                return Ok(Restored::Kept {
+                    why: why.tag(),
+                    snapshot,
+                });
+            }
+        };
+        match self.selection.restore(&pending.offer, &before) {
+            Ok(false) => Ok(Restored::Newer),
+            Ok(true) => Ok(Restored::Back {
+                formats: before.formats().len(),
+                bytes: before.bytes(),
+                skipped_formats: before.skipped(),
+                snapshot,
+            }),
+            Err(why) => Err(HostError::NothingTyped(format!(
+                "Thalvi could not put the clipboard back: {why}."
+            ))),
+        }
     }
 
     fn focus_app(&self, app: &App) -> Result<Window, HostError> {
@@ -608,13 +698,25 @@ mod tests {
     use std::sync::Mutex;
 
     use super::super::command::fakes::FakeRunner;
+    use super::clipboard::Format;
+    use super::clipboard::fake::FakeClipboard;
     use super::*;
 
     fn host(
         reply: impl Fn(&[String], Option<&str>) -> Result<String, CommandError> + Send + Sync + 'static,
     ) -> Hyprland<FakeRunner> {
+        on(FakeClipboard::absent(), reply)
+    }
+
+    /// A desktop over `clipboard`, answering its tools with `reply`.
+    fn on(
+        clipboard: FakeClipboard,
+        reply: impl Fn(&[String], Option<&str>) -> Result<String, CommandError> + Send + Sync + 'static,
+    ) -> Hyprland<FakeRunner> {
         Hyprland {
             run: FakeRunner::new(reply),
+            selection: Arc::new(Selection::of(clipboard)),
+            pending: Mutex::new(None),
         }
     }
 
@@ -698,8 +800,27 @@ mod tests {
         no_warps: bool,
         typing: Result<String, CommandError>,
     ) -> Hyprland<FakeRunner> {
+        desktop_typing_on(
+            FakeClipboard::absent(),
+            windows,
+            active,
+            focus_lands_on,
+            no_warps,
+            typing,
+        )
+    }
+
+    /// A [`desktop_typing`] whose clipboard is `clipboard`.
+    fn desktop_typing_on(
+        clipboard: FakeClipboard,
+        windows: Vec<String>,
+        active: &'static str,
+        focus_lands_on: &'static str,
+        no_warps: bool,
+        typing: Result<String, CommandError>,
+    ) -> Hyprland<FakeRunner> {
         let focused = Mutex::new(active.to_owned());
-        host(move |argv, _| {
+        on(clipboard, move |argv, _| {
             let args: Vec<&str> = argv.iter().map(String::as_str).collect();
             let focus = || {
                 if focus_lands_on.is_empty() {
@@ -1364,5 +1485,350 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    fn sorted(mut formats: Vec<Format>) -> Vec<Format> {
+        formats.sort_by(|a, b| a.mime().cmp(b.mime()));
+        formats
+    }
+
+    /// A desktop over `clipboard` with `windows` open and `active` focused.
+    fn holding(
+        clipboard: FakeClipboard,
+        windows: Vec<String>,
+        active: &'static str,
+    ) -> Hyprland<FakeRunner> {
+        desktop_typing_on(clipboard, windows, active, active, false, Ok(String::new()))
+    }
+
+    #[test]
+    fn a_paste_puts_back_every_format_the_clipboard_held() {
+        let mine = vec![
+            Format::new("image/png", vec![0x89, b'P', b'N', b'G', 0, 1, 255]),
+            Format::text("before ✓\nsecond line"),
+        ];
+        let clipboard = FakeClipboard::holding(mine.clone());
+        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+        let target = host.capture_target().unwrap();
+        assert_eq!(
+            host.deliver(&target, &paste("hi"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(
+            clipboard.formats(),
+            vec![Format::text("hi")],
+            "the dictation replaces the selection"
+        );
+        let bytes = mine.iter().map(|format| format.bytes().len()).sum();
+        match host.restore_clipboard().unwrap() {
+            Restored::Back {
+                formats,
+                bytes: restored,
+                snapshot,
+                skipped_formats,
+            } => {
+                assert_eq!((formats, restored), (2, bytes));
+                assert_eq!(skipped_formats, 0);
+                assert!(snapshot <= Duration::from_secs(1));
+            }
+            other => panic!("expected every format back, got {other:?}"),
+        }
+        assert_eq!(sorted(clipboard.formats()), sorted(mine));
+        assert_eq!(
+            host.restore_clipboard(),
+            Ok(Restored::Nothing),
+            "a paste is put back once"
+        );
+    }
+
+    #[test]
+    fn an_empty_clipboard_stays_empty_after_a_paste() {
+        let clipboard = FakeClipboard::holding(Vec::new());
+        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+        let target = host.capture_target().unwrap();
+        host.deliver(&target, &paste("hi"), false).unwrap();
+        match host.restore_clipboard().unwrap() {
+            Restored::Back {
+                formats,
+                bytes,
+                snapshot,
+                skipped_formats,
+            } => {
+                assert_eq!((formats, bytes), (0, 0));
+                assert_eq!(skipped_formats, 0);
+                assert!(snapshot <= Duration::from_secs(1));
+            }
+            other => panic!("expected an empty clipboard back, got {other:?}"),
+        }
+        assert_eq!(clipboard.formats().len(), 0);
+    }
+
+    #[test]
+    fn a_format_too_large_to_snapshot_does_not_keep_the_rest_off_the_clipboard() {
+        let clipboard = FakeClipboard::holding(vec![
+            Format::new("image/png", vec![7; (32 << 20) + 1]),
+            Format::text("before"),
+        ]);
+        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+        let target = host.capture_target().unwrap();
+        host.deliver(&target, &paste("hi"), false).unwrap();
+        match host.restore_clipboard().unwrap() {
+            Restored::Back {
+                formats,
+                bytes,
+                skipped_formats,
+                ..
+            } => {
+                assert_eq!((formats, bytes), (1, 6));
+                assert_eq!(skipped_formats, 1);
+            }
+            other => panic!("expected the text back, got {other:?}"),
+        }
+        assert_eq!(clipboard.formats(), vec![Format::text("before")]);
+    }
+
+    #[test]
+    fn a_second_dictation_puts_back_what_the_clipboard_held_before_the_first() {
+        let mine = vec![Format::text("mine")];
+        let clipboard = FakeClipboard::holding(mine.clone());
+        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+        let target = host.capture_target().unwrap();
+        host.deliver(&target, &paste("one"), false).unwrap();
+        host.deliver(&target, &paste("two"), false).unwrap();
+        match host.restore_clipboard().unwrap() {
+            Restored::Back { formats, .. } => assert_eq!(formats, 1),
+            other => panic!("expected the original back, got {other:?}"),
+        }
+        assert_eq!(clipboard.formats(), mine);
+        let writes = clipboard.writes();
+        assert_eq!(
+            writes.len(),
+            3,
+            "the dictation twice, then the original: {writes:?}"
+        );
+        assert_eq!(writes[0], vec![Format::text("one")]);
+        assert_eq!(writes[1], vec![Format::text("two")]);
+        assert_eq!(writes[2], mine);
+    }
+
+    #[test]
+    fn a_copy_during_the_restore_window_keeps_the_new_clipboard_even_with_the_same_bytes() {
+        for same in [false, true] {
+            let clipboard = FakeClipboard::holding(vec![Format::text("mine")]);
+            let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+            let target = host.capture_target().unwrap();
+            host.deliver(&target, &paste("hi"), false).unwrap();
+            let newer = if same { "hi" } else { "newer" };
+            host.copy(newer).unwrap();
+            assert_eq!(host.restore_clipboard(), Ok(Restored::Newer), "{newer}");
+            assert_eq!(clipboard.formats(), vec![Format::text(newer)], "{newer}");
+            assert_eq!(
+                clipboard.writes().len(),
+                2,
+                "{newer}: the dictation and the copy, no restore"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_copy_200_ms_after_the_paste_keeps_the_new_clipboard() {
+        // High risk: #762 - a copy inside the 500 ms window may carry the very same text as
+        // the dictation; ownership, not a byte comparison, decides whether it is put back.
+        use crate::capture::{CaptureRequest, CaptureRoute};
+        use crate::config::DesktopConfig;
+        use crate::delivery::Delivery;
+        use crate::engine::CaptureOutcome;
+        use crate::metrics::Recorder;
+
+        for same in [false, true] {
+            let clipboard = FakeClipboard::holding(vec![Format::text("mine")]);
+            let delivery = Delivery::new(holding(
+                clipboard.clone(),
+                vec![row("0x1", 1, "kitty", 0)],
+                "0x1",
+            ));
+            let recorder = Recorder::disabled();
+            let config = DesktopConfig::from_json_str("{}").unwrap();
+            let bound = delivery.bind(&recorder).await;
+            let paste = CaptureOutcome::Accepted(CaptureRequest {
+                route: CaptureRoute::Paste,
+                text: "hi".to_owned(),
+            });
+            assert!(
+                delivery
+                    .finish(&paste, &bound, &config, &recorder)
+                    .await
+                    .unwrap()
+                    .delivered,
+                "{same}"
+            );
+            tokio::time::advance(Duration::from_millis(200)).await;
+            let newer = if same { "hi" } else { "newer" };
+            clipboard.copied(vec![Format::text(newer)]);
+            tokio::time::advance(Duration::from_millis(299)).await;
+            assert_eq!(clipboard.writes().len(), 1, "{newer}: not before 500 ms");
+            assert!(delivery.restored().await);
+            assert_eq!(clipboard.formats(), vec![Format::text(newer)], "{newer}");
+            assert_eq!(
+                clipboard.writes().len(),
+                1,
+                "{newer}: the timer left the newer copy alone"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restore_records_counts_and_never_the_text() {
+        use crate::capture::{CaptureRequest, CaptureRoute};
+        use crate::config::DesktopConfig;
+        use crate::delivery::Delivery;
+        use crate::engine::CaptureOutcome;
+        use crate::metrics::{RecordKinds, Recorder};
+
+        let dir = std::env::temp_dir().join(format!("thalvi-762-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let clipboard = FakeClipboard::holding(vec![
+            Format::text("SECRET-mine"),
+            Format::new("image/png", vec![1]),
+        ])
+        .unreadable("image/png");
+        let delivery = Delivery::new(holding(clipboard, vec![row("0x1", 1, "kitty", 0)], "0x1"));
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &dir,
+        )
+        .unwrap();
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+        let bound = delivery.bind(&recorder).await;
+        let paste = CaptureOutcome::Accepted(CaptureRequest {
+            route: CaptureRoute::Paste,
+            text: "SECRET-hi".to_owned(),
+        });
+        delivery
+            .finish(&paste, &bound, &config, &recorder)
+            .await
+            .unwrap();
+        assert!(delivery.restored().await);
+        drop(delivery);
+        recorder.finish().await;
+        let line = std::fs::read_to_string(dir.join("metrics.jsonl"))
+            .unwrap()
+            .lines()
+            .find(|line| line.contains("desktop_clipboard_restore"))
+            .expect("a restore was recorded")
+            .to_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(line.contains("\"outcome\":\"restored\""), "{line}");
+        assert!(line.contains("\"formats\":1"), "{line}");
+        assert!(line.contains("\"skipped_formats\":1"), "{line}");
+        assert!(!line.contains("SECRET"), "no contents in metrics: {line}");
+    }
+
+    #[test]
+    fn an_enter_only_submit_keeps_the_restore_a_paste_left_waiting() {
+        let mine = vec![Format::text("mine")];
+        let clipboard = FakeClipboard::holding(mine.clone());
+        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+        let target = host.capture_target().unwrap();
+        host.deliver(&target, &paste("hi"), false).unwrap();
+        host.deliver(&target, &paste(""), true).unwrap();
+        match host.restore_clipboard().unwrap() {
+            Restored::Back { formats, .. } => assert_eq!(formats, 1),
+            other => panic!("expected the original back after the submit, got {other:?}"),
+        }
+        assert_eq!(clipboard.formats(), mine);
+        assert_eq!(
+            clipboard.writes().len(),
+            2,
+            "the dictation, then the original once"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restore_that_wakes_during_a_second_paste_waits_until_its_last_key() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        use crate::capture::{CaptureRequest, CaptureRoute};
+        use crate::config::DesktopConfig;
+        use crate::delivery::Delivery;
+        use crate::engine::CaptureOutcome;
+        use crate::metrics::Recorder;
+
+        let mine = vec![Format::text("mine")];
+        let clipboard = FakeClipboard::holding(mine.clone());
+        let armed = std::sync::Arc::new(AtomicBool::new(false));
+        let (reached, mut reached_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (go, go_rx) = mpsc::channel();
+        let (go, go_rx) = (go, std::sync::Mutex::new(go_rx));
+        let host = on(clipboard.clone(), {
+            let armed = std::sync::Arc::clone(&armed);
+            move |argv, _| {
+                if argv.first().is_some_and(|program| program == "wtype")
+                    && armed.swap(false, Ordering::SeqCst)
+                {
+                    let _ = reached.send(());
+                    let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                }
+                match argv.get(2).map(String::as_str) {
+                    Some("activewindow") => Ok(row("0x1", 1, "kitty", 0)),
+                    Some("clients") => Ok(format!("[{}]", row("0x1", 1, "kitty", 0))),
+                    Some("getoption") => Ok("{}".to_owned()),
+                    _ => Ok("ok\n".to_owned()),
+                }
+            }
+        });
+        let delivery = Arc::new(Delivery::new(host));
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+        let bound = delivery.bind(&recorder).await;
+        let first = CaptureOutcome::Accepted(CaptureRequest {
+            route: CaptureRoute::Paste,
+            text: "one".to_owned(),
+        });
+        assert!(
+            delivery
+                .finish(&first, &bound, &config, &recorder)
+                .await
+                .unwrap()
+                .delivered
+        );
+        tokio::time::advance(Duration::from_millis(300)).await;
+        armed.store(true, Ordering::SeqCst);
+        let second = tokio::spawn({
+            let delivery = Arc::clone(&delivery);
+            async move {
+                let submit = CaptureOutcome::Accepted(CaptureRequest {
+                    route: CaptureRoute::Submit,
+                    text: "two".to_owned(),
+                });
+                delivery
+                    .finish(&submit, &bound, &config, &recorder)
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), reached_rx.recv())
+            .await
+            .expect("the second paste is in flight")
+            .expect("the submit reached Enter");
+        tokio::time::advance(Duration::from_millis(201)).await;
+        go.send(()).unwrap();
+        assert!(second.await.unwrap().delivered);
+        let last = tokio::time::Instant::now();
+        tokio::time::advance(Duration::from_millis(499)).await;
+        assert_eq!(clipboard.formats(), vec![Format::text("two")]);
+        assert!(delivery.restored().await);
+        assert_eq!(last.elapsed(), Duration::from_millis(500));
+        assert_eq!(clipboard.formats(), mine);
+        assert_eq!(
+            clipboard.writes().len(),
+            3,
+            "both dictations, then the original once"
+        );
     }
 }

@@ -88,11 +88,13 @@ impl Delivered {
 /// What became of the clipboard after a paste reached the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Restored {
-    /// It holds again the `formats` formats and `bytes` bytes it held before the paste; reading
-    /// them took `snapshot`.
+    /// It holds again the `formats` formats and `bytes` bytes it held before the paste, leaving
+    /// out any format that was too large or could not be read; reading them took `snapshot`.
     Back {
         formats: usize,
         bytes: usize,
+        /// Formats whose full contents could not be read within the snapshot limits.
+        skipped_formats: usize,
         snapshot: Duration,
     },
     /// Something was copied after the paste, so it was left alone.
@@ -413,8 +415,9 @@ pub trait Host: Send + Sync {
     /// Why the clipboard could not be set.
     fn copy(&self, text: &str) -> Result<(), HostError>;
 
-    /// Puts back what the clipboard held before the last paste that reached a window, unless
-    /// something newer was copied since; call once the window has taken the paste.
+    /// Puts back what the clipboard held before the last paste that reached a window, every format
+    /// that could be read, unless something newer was copied since; call once the window has taken
+    /// the paste.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop keeps the dictation on the clipboard;

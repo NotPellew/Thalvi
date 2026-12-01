@@ -5268,6 +5268,8 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "webrtc-vad",
  "windows",
  "windows-core",

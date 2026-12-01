@@ -37,6 +37,10 @@ nix.workspace = true
 rustix.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
+# `staging` carries ext-data-control-v1, which reads and owns the Hyprland selection.
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
+# The fallback for a compositor without ext-data-control-v1.
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
 x11rb.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
