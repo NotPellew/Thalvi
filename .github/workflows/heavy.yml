@@ -1,5 +1,5 @@
 name: Heavy
-run-name: Windows UI Automation gate on 48d2866
+run-name: Windows UI Automation gate on 67ea023
 
 on:
   workflow_dispatch:
@@ -16,15 +16,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1, 2, 3, 4]
+        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 48d28666ce37d142a4e2f461eac84170914b9ee0
+          ref: 67ea023e4025acbb261533d5c73957fce4727b82
           persist-credentials: false
       - name: Verify the tested commit
         shell: bash
-        run: test "$(git rev-parse HEAD)" = '48d28666ce37d142a4e2f461eac84170914b9ee0'
+        run: test "$(git rev-parse HEAD)" = '67ea023e4025acbb261533d5c73957fce4727b82'
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
         with:
           components: rustfmt, clippy
