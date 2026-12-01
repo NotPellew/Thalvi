@@ -16,6 +16,10 @@ const HOLD_FRAMES: usize = 4;
 /// stretch, while a quiet word the VAD missed still has its start.
 const WORDLESS_TAIL: usize = 16 * 1280;
 
+/// Frames of speech in a row that make a stretch voiced: hum passes the voice detector for a
+/// frame or two, while a single short word holds it longer.
+const VOICED_FRAMES: usize = 3;
+
 fn text(tokens: &[usize], pieces: &[String]) -> String {
     tokens
         .iter()
@@ -191,6 +195,11 @@ pub struct Revising<D> {
     shown: String,
     /// The voice detector heard speech since the decoder last looked.
     spoke: bool,
+    /// Frames in a row the voice detector has heard speech in.
+    speaking: usize,
+    /// The voice detector heard [`VOICED_FRAMES`] of speech in a row in this stretch; without
+    /// them, what the model makes of the noise is not words.
+    voiced: bool,
     vad: VadDetector,
 }
 
@@ -206,8 +215,19 @@ impl<D: SnapshotDecoder> Revising<D> {
             zeros: 0,
             shown: String::new(),
             spoke: false,
+            speaking: 0,
+            voiced: false,
             vad: VadDetector::new(),
         }
+    }
+
+    /// The text of a decoded stretch, empty unless the voice detector heard speech in it.
+    fn words(&self, frames: Vec<Vec<usize>>) -> String {
+        if !self.voiced {
+            return String::new();
+        }
+        let tokens: Vec<usize> = frames.into_iter().flatten().collect();
+        text(&tokens, &self.pieces)
     }
 
     /// Takes `samples`; a due preview is decoded only when `preview` allows, so frames queued
@@ -223,7 +243,10 @@ impl<D: SnapshotDecoder> Revising<D> {
         if speech {
             self.quiet = 0;
             self.spoke = true;
+            self.speaking += 1;
+            self.voiced |= self.speaking >= VOICED_FRAMES;
         } else {
+            self.speaking = 0;
             self.quiet += samples.len();
         }
         let silent = samples.iter().all(|sample| *sample == 0.0);
@@ -256,11 +279,11 @@ impl<D: SnapshotDecoder> Revising<D> {
             .rev()
             .take_while(|frame| frame.is_empty())
             .count();
-        let tokens: Vec<usize> = frames.into_iter().flatten().collect();
-        let current = text(&tokens, &self.pieces);
+        let current = self.words(frames);
         if finish && (flush || trailing >= 8) && !current.is_empty() {
             self.audio.clear();
             self.zeros = 0;
+            self.voiced = false;
             self.shown.clear();
             self.decoder.next_segment();
             return Ok(vec![RecognizerEvent::Final(current)]);
@@ -268,6 +291,7 @@ impl<D: SnapshotDecoder> Revising<D> {
         if flush {
             self.audio.clear();
             self.zeros = 0;
+            self.voiced = false;
             self.decoder.next_segment();
         } else if finish && current.is_empty() && self.audio.len() > WORDLESS_TAIL {
             self.audio.drain(..self.audio.len() - WORDLESS_TAIL);
@@ -305,10 +329,10 @@ impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
             return Ok(Vec::new());
         }
         let frames = self.decoder.finish(&self.audio)?;
-        let tokens: Vec<usize> = frames.into_iter().flatten().collect();
-        let current = text(&tokens, &self.pieces);
+        let current = self.words(frames);
         self.audio.clear();
         self.zeros = 0;
+        self.voiced = false;
         self.shown.clear();
         self.decoder.next_segment();
         Ok(if current.is_empty() {
@@ -558,7 +582,7 @@ mod tests {
             Snapshots {
                 script: [
                     (false, 2, vec![(0, 1)]),
-                    (false, 4, vec![(0, 1), (3, 2)]),
+                    (false, 4, vec![(0, 1)]),
                     (false, 8, vec![(0, 1), (7, 2)]),
                 ]
                 .into(),
@@ -601,6 +625,18 @@ mod tests {
             [],
             "an input that already ended brings out nothing more"
         );
+        let pieces = Arc::new(["▁wrong", "▁one"].map(str::to_owned).to_vec());
+        let script = [(true, 8, vec![(0, 1)])].into();
+        let mut stream = Revising::new(Snapshots { script, resets: 0 }, pieces);
+        for frame in 0..8 {
+            let events = stream.push(&[0.01; FRAME_SAMPLES], frame % 4 < 2, false);
+            assert_eq!(events.unwrap(), []);
+        }
+        assert_eq!(
+            stream.end_input().unwrap(),
+            [],
+            "hum the voice detector takes for speech two frames at a time brings out no words"
+        );
     }
 
     #[test]
@@ -640,6 +676,17 @@ mod tests {
                 "q.S.",
                 "one",
             ),
+            (
+                "and words the model makes of noise without speech are not delivered",
+                vec![
+                    (true, 8, vec![(0, 1)]),
+                    (true, 16, vec![(0, 1)]),
+                    (false, 8, vec![(0, 2)]),
+                    (true, 16, vec![(0, 2)]),
+                ],
+                "q.S.",
+                "two",
+            ),
         ] {
             let (events, stream) = run(script, snapshots);
             assert_eq!(
@@ -647,6 +694,7 @@ mod tests {
                 Some(&RecognizerEvent::Final(expected.into())),
                 "{name}"
             );
+            assert_eq!(finals(events).collect::<Vec<_>>(), [expected], "{name}");
             assert!(stream.decoder.script.is_empty(), "{name}");
         }
     }

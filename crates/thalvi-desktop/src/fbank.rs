@@ -292,10 +292,11 @@ impl WindowMel {
         }
     }
 
-    /// The features `NeMo`'s preprocessor makes of `speech` followed by silence: one frame per
-    /// [`HOP`] samples, each mel bin normalized over those frames alone.
+    /// The features `NeMo`'s preprocessor makes of `speech`: one frame per [`HOP`] samples, each
+    /// mel bin normalized over those frames alone, then `silence` frames of zeros, as `NeMo` pads a
+    /// batch after normalizing.
     #[must_use]
-    pub fn features(&self, speech: &[f32]) -> Vec<MelFrame> {
+    pub fn features(&self, speech: &[f32], silence: usize) -> Vec<MelFrame> {
         let emphasized: Vec<f32> = speech
             .iter()
             .enumerate()
@@ -325,6 +326,7 @@ impl WindowMel {
             })
             .collect();
         if frames.is_empty() {
+            frames.resize(silence, [0.0; MEL_BINS]);
             return frames;
         }
         #[expect(
@@ -355,6 +357,7 @@ impl WindowMel {
                 frame[bin] = (frame[bin] - mean) / deviation;
             }
         }
+        frames.resize(count + silence, [0.0; MEL_BINS]);
         frames
     }
 }
@@ -495,7 +498,7 @@ mod tests {
                 0.2888,
             ),
         ];
-        let frames = WindowMel::new().features(&noise(4000));
+        let frames = WindowMel::new().features(&noise(4000), 0);
         assert_eq!(frames.len(), 25);
         for (number, head, sum, last) in expected {
             let frame = &frames[number];
@@ -523,11 +526,18 @@ mod tests {
                 "bin {bin}"
             );
         }
+        let padded = WindowMel::new().features(&noise(4000), 3);
+        assert_eq!(
+            padded[..25],
+            frames[..],
+            "silence after the speech leaves its frames alone"
+        );
+        assert_eq!(padded[25..], [[0.0; MEL_BINS]; 3]);
     }
 
     #[test]
     fn digital_silence_has_no_features_to_amplify() {
-        let frames = WindowMel::new().features(&[0.0; 3200]);
+        let frames = WindowMel::new().features(&[0.0; 3200], 0);
         assert_eq!(frames.len(), 20);
         assert!(frames.iter().flatten().all(|value| *value == 0.0));
     }
