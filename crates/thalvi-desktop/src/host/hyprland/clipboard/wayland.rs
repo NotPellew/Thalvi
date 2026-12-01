@@ -563,7 +563,7 @@ impl State {
             .map_or_else(Vec::new, |announced| announced.mimes.clone()))
     }
 
-    /// Offers `formats` as the selection, unless `gate` is no longer the selection.
+    /// Offers `formats` as the selection, unless `gate`'s cancellation has reached Thalvi.
     fn set(
         &mut self,
         handle: &QueueHandle<Self>,

@@ -416,8 +416,8 @@ pub trait Host: Send + Sync {
     fn copy(&self, text: &str) -> Result<(), HostError>;
 
     /// Puts back what the clipboard held before the last paste that reached a window, every format
-    /// that could be read, unless something newer was copied since; call once the window has taken
-    /// the paste.
+    /// that could be read, unless a newer copy is seen first; a copy made between that check and
+    /// the restore is lost. Call once the window has taken the paste.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop keeps the dictation on the clipboard;

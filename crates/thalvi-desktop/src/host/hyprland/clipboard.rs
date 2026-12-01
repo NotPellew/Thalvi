@@ -159,7 +159,8 @@ pub trait Raw: Send + Sync {
     fn offered(&self) -> Result<Vec<String>, Why>;
     /// Reads one offered format, giving up at `deadline`, and giving up past `limit` bytes.
     fn read(&self, mime: &str, limit: usize, deadline: Instant) -> Result<Vec<u8>, Why>;
-    /// Offers `formats` as the selection, unless `gate` was given and is no longer the selection.
+    /// Offers `formats` as the selection, unless `gate` was given and the desktop has reported it
+    /// is no longer the selection; a copy not yet reported is replaced.
     fn set(&self, gate: Option<&Offer>, formats: Vec<Format>) -> Result<Set, Why>;
     /// Whether `offer` is the selection still, asked of the desktop after a barrier.
     fn current(&self, offer: &Offer) -> bool;
@@ -209,7 +210,9 @@ impl Selection {
         self.raw.current(offer)
     }
 
-    /// Puts `snapshot` back, unless something newer took the selection from `offer`.
+    /// Puts `snapshot` back, unless the desktop has reported that something newer took the
+    /// selection from `offer`; the protocols cannot replace only if unchanged, so a copy made
+    /// between that check and the replacement is lost.
     ///
     /// # Errors
     /// Why the desktop did not take it back.
