@@ -199,7 +199,7 @@ describe("pages", () => {
         title: "Recognition",
         groups: {
           Recognizer: ["recognizer · speech model · speech servers · on this computer"],
-          "Word list": ["word list", "learn from my corrections"],
+          "Word list": ["word list", "replacements", "learn from my corrections"],
         },
       },
       {
@@ -959,6 +959,56 @@ describe("the wake word picker", () => {
     });
     expect(control("Wake model (dictation)", "select").value).toBe("__custom");
     expect(rowOf("Wake model (dictation)").textContent).toContain("mine.onnx");
+  });
+});
+
+describe("recognition replacements", () => {
+  function field(label: string): HTMLInputElement {
+    const input = rowOf("Replacements").querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    if (!input) throw new Error(`no field ${label}`);
+    return input;
+  }
+
+  it("adds a replacement under the word list and removes it through the settings patch", async () => {
+    const stub = await open({ ...SETTINGS, stt: { ...stt([device()]), phrases: ["Thalvi"] } });
+    goTo("recognition");
+    expect(rowOf("Word list").nextElementSibling).toBe(rowOf("Replacements"));
+    type(field("Heard phrase"), "get hub");
+    type(field("Written replacement"), " GitHub ");
+    within(rowOf("Replacements"), "Add").click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "get hub", written: " GitHub " }] },
+    });
+    expect(rowOf("Replacements").textContent).toContain("GitHub");
+    expect(field("Written replacement").value).toBe("");
+    const remove = rowOf("Replacements").querySelector<HTMLButtonElement>('[aria-label="Remove replacement for get hub"]');
+    if (!remove) throw new Error("no remove button for get hub");
+    remove.click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ stt: { replacements: null } });
+    expect(rowOf("Replacements").textContent).not.toContain("GitHub");
+    expect(sent(stub).stt.phrases).toEqual(["Thalvi"]);
+  });
+
+  it("shows a refused replacement inline and keeps both fields", async () => {
+    const stub = await open({
+      ...SETTINGS, stt: { ...stt([device()]), replacements: [{ heard: "get hub", written: "GitHub" }] },
+    });
+    goTo("recognition");
+    const refusal = "Each heard phrase must be unique, ignoring case.";
+    stub.backend.saveSettings.mockRejectedValueOnce(refusal);
+    type(field("Heard phrase"), "GET HUB");
+    type(field("Written replacement"), "github again");
+    within(rowOf("Replacements"), "Add").click();
+    await settle();
+    const problem = rowOf("Replacements").querySelector<HTMLElement>('[role="alert"]');
+    expect(problem?.hidden).toBe(false);
+    expect(problem?.textContent).toBe(refusal);
+    expect(field("Heard phrase").value).toBe("GET HUB");
+    expect(field("Written replacement").value).toBe("github again");
+    expect(rowOf("Replacements").querySelectorAll('button[aria-label^="Remove replacement"]')).toHaveLength(1);
+    expect(stub.applied()).toHaveLength(0);
   });
 });
 

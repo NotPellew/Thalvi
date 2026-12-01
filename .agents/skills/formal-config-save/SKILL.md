@@ -84,10 +84,14 @@ sends two settings requests at once reaches it without the user, because
 
 ## Covers
 
-Sync commit: `a72f58e68e8590d0d19b1364c9127e88714536e6`. [source.json](source.json)
-records whole-file hashes, so a changed file cannot silently reuse this model.
+[source.json](source.json) records the sync commit and whole-file hashes,
+so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
+
+Phrase replacements (#768) extend the agent settings round-trip test. The actual
+settings request still merges, validates and saves through the existing locked
+form path. No writer, lock, file operation or model action changed.
 
 The model-fit warning (#863) reads the device plan and loaded device in the
 speech catalog command. The agent-side change updates a test fixture. Both

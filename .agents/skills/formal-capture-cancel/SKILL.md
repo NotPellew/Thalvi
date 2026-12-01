@@ -17,6 +17,13 @@ after the user cancels or pauses.
 
 The sync commit and source hashes are recorded in `source.json`. The notes below map covered changes to the model.
 
+Phrase replacements (#768) run synchronously in `Engine::format_final_text`.
+`Engine::on_armed` formats Submit before cleanup and preview, and
+`Engine::finish_transcript` formats accepted Paste and Write before their existing
+awaits. The formatter changes only the text and the number count metric. It adds
+no await, control read, cancellation write or delivery admission, so model actions
+and bounds are unchanged.
+
 Microphone interruption recovery (#760) keeps queued speech under the hold cutoff. `Engine::start`
 can wait for a session under its readiness deadline after a fault. `Engine::drive` and
 `Engine::on_release` switch from recognizing endings to keeping finalized words before sending the

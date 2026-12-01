@@ -1482,7 +1482,11 @@ mod tests {
             .unwrap()
             .push(entry("cybrex2", "realtime", true, Some(SECRET)));
 
-        let set = rig.set(json!({"stt": {"entries": entries, "phrases": ["Cybrex2"]}}));
+        assert!(before["settings"]["stt"].get("replacements").is_none());
+        let replacements = json!([{"heard": "get hub", "written": "GitHub"}]);
+        let set = rig.set(json!({"stt": {
+            "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
+        }}));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
 
         let after = rig.ask(&Request::SettingsGet);
@@ -1495,6 +1499,7 @@ mod tests {
         );
         assert!(entries[1].get("api_key").is_none());
         assert_eq!(after["settings"]["stt"]["phrases"], json!(["Cybrex2"]));
+        assert_eq!(after["settings"]["stt"]["replacements"], replacements);
         let config = rig.fake.config();
         assert_eq!(config.stt.entries.active_live().id, "cybrex2");
         assert_eq!(
@@ -1514,6 +1519,24 @@ mod tests {
         assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
+
+        let invalid = json!({"stt": {"replacements": [
+            {"heard": "get hub", "written": "GitHub"},
+            {"heard": "GET HUB", "written": "github"}
+        ]}});
+        let message = "Each heard phrase must be unique, ignoring case.";
+        assert_eq!(
+            rig.ask(&Request::SettingsCheck {
+                settings: invalid.clone()
+            })["error"],
+            message
+        );
+        assert_eq!(rig.set(invalid)["error"], message);
+        assert_eq!(
+            rig.ask(&Request::SettingsGet)["settings"]["stt"]["replacements"],
+            replacements
+        );
+        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
     }
 
     #[test]

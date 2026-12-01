@@ -6369,66 +6369,112 @@ async fn dictate(rig: &mut Rig, route: CaptureRoute) -> u64 {
     decided
 }
 
+type FinalTextRoute = (
+    &'static str,
+    &'static str,
+    CaptureRoute,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<u64>,
+);
+// (name, config, route, the ending, the words, what is delivered, rewrites)
+const FINAL_TEXT_ROUTES: [FinalTextRoute; 8] = [
+    (
+        "on by default",
+        "{}",
+        CaptureRoute::Paste,
+        "paste that",
+        "I have fifteen open issues",
+        "I have 15 open issues",
+        Some(1),
+    ),
+    (
+        "a lone one stays a word",
+        "{}",
+        CaptureRoute::Paste,
+        "paste that",
+        "a different one is fine, take two",
+        "a different one is fine, take 2",
+        Some(1),
+    ),
+    (
+        "off",
+        r#"{"writing": {"numbers_as_digits": false}}"#,
+        CaptureRoute::Paste,
+        "paste that",
+        "I have fifteen open issues",
+        "I have fifteen open issues",
+        None,
+    ),
+    (
+        "nothing to rewrite",
+        "{}",
+        CaptureRoute::Paste,
+        "paste that",
+        "I have 15 open issues",
+        "I have 15 open issues",
+        None,
+    ),
+    (
+        "replacements and digits",
+        r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"}]}}"#,
+        CaptureRoute::Paste,
+        "paste that",
+        "push two fixes to get hub",
+        "push 2 fixes to GitHub",
+        Some(1),
+    ),
+    (
+        "replacements with digits off",
+        r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"}]},"writing":{"numbers_as_digits":false}}"#,
+        CaptureRoute::Paste,
+        "paste that",
+        "push two fixes to get hub",
+        "push two fixes to GitHub",
+        None,
+    ),
+    (
+        "a task is not formatted",
+        "{}",
+        CaptureRoute::Task,
+        "do that",
+        "open tab three",
+        "open tab three",
+        None,
+    ),
+    (
+        "a task ignores replacements",
+        r#"{"stt":{"replacements":[{"heard":"open tab","written":"switch tab"}]}}"#,
+        CaptureRoute::Task,
+        "do that",
+        "open tab three",
+        "open tab three",
+        None,
+    ),
+];
+
 #[tokio::test(start_paused = true)]
-async fn a_paste_gets_number_words_as_digits_by_default_and_off_delivers_the_same_bytes_as_before()
-{
+async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_original() {
     LocalSet::new()
         .run_until(async {
-            // (name, config, route, the ending, the words, what is delivered, rewrites)
-            let cases = [
-                (
-                    "on by default",
-                    "{}".to_owned(),
-                    CaptureRoute::Paste,
-                    "paste that",
-                    "I have fifteen open issues",
-                    "I have 15 open issues",
-                    Some(1),
-                ),
-                (
-                    "a lone one stays a word",
-                    "{}".to_owned(),
-                    CaptureRoute::Paste,
-                    "paste that",
-                    "a different one is fine, take two",
-                    "a different one is fine, take 2",
-                    Some(1),
-                ),
-                (
-                    "off",
-                    r#"{"writing": {"numbers_as_digits": false}}"#.to_owned(),
-                    CaptureRoute::Paste,
-                    "paste that",
-                    "I have fifteen open issues",
-                    "I have fifteen open issues",
-                    None,
-                ),
-                (
-                    "nothing to rewrite",
-                    "{}".to_owned(),
-                    CaptureRoute::Paste,
-                    "paste that",
-                    "I have 15 open issues",
-                    "I have 15 open issues",
-                    None,
-                ),
-                (
-                    "a task is not formatted",
-                    "{}".to_owned(),
-                    CaptureRoute::Task,
-                    "do that",
-                    "open tab three",
-                    "open tab three",
-                    None,
-                ),
-            ];
-            for (name, config, route, ending, said, delivered, rewrites) in cases {
+            for (name, config, route, ending, said, delivered, rewrites) in FINAL_TEXT_ROUTES {
                 let dir = record_dir("number-formatting");
                 let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
-                let (mut rig, engine, frames) = Rig::recording(&config, recorder);
+                let (mut rig, engine, frames) = Rig::recording(config, recorder);
                 let task = capture_task(engine, frames);
                 rig.open().await;
                 rig.feed_until(1000, Kind::Quiet).await;
+                rig.partial(said).await;
+                assert_eq!(
+                    rig.state(),
+                    EngineState::Capturing {
+                        committed: String::new(),
+                        partial: Some(said.to_owned()),
+                        notice: None,
+                    },
+                    "{name}: live partial is unchanged"
+                );
                 rig.finals(&format!("{said} {ending}")).await;
                 rig.feed_until(3499, Kind::Quiet).await;
                 rig.at(3600).await;
@@ -6448,21 +6494,34 @@ async fn a_paste_gets_number_words_as_digits_by_default_and_off_delivers_the_sam
 async fn a_write_sends_the_formatted_text_to_the_writing_model() {
     LocalSet::new()
         .run_until(async {
-            let (url, mut asked, _feed) = chat(Chat::Stream(says!("I have 15 open issues."))).await;
-            let (mut rig, engine, frames) = Rig::new(&with_writing(&url));
-            let task = Ask::Ending.start(engine, frames);
-            Ask::Ending
-                .say(&mut rig, "I have fifteen open issues")
-                .await;
-            let asked = request(&mut asked).await;
-            assert_eq!(
-                asked.body["messages"][1],
-                json!({"role": "user", "content": "I have 15 open issues"})
-            );
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Paste, "I have 15 open issues.")
-            );
+            for (replacements, said, expected) in [
+                (None, "I have fifteen open issues", "I have 15 open issues"),
+                (
+                    Some(json!([{"heard":"get hub","written":"GitHub"}])),
+                    "there are fifteen get hub issues",
+                    "there are 15 GitHub issues",
+                ),
+            ] {
+                let (url, mut asked, _feed) =
+                    chat(Chat::Stream(says!("I have 15 open issues."))).await;
+                let mut config: serde_json::Value =
+                    serde_json::from_str(&with_writing(&url)).unwrap();
+                if let Some(replacements) = replacements {
+                    config["stt"] = json!({"replacements": replacements});
+                }
+                let (mut rig, engine, frames) = Rig::new(&config.to_string());
+                let task = Ask::Ending.start(engine, frames);
+                Ask::Ending.say(&mut rig, said).await;
+                let asked = request(&mut asked).await;
+                assert_eq!(
+                    asked.body["messages"][1],
+                    json!({"role": "user", "content": expected})
+                );
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, "I have 15 open issues.")
+                );
+            }
         })
         .await;
 }
@@ -6471,21 +6530,25 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
 async fn a_submit_confirms_the_formatted_text_that_is_then_accepted() {
     LocalSet::new()
         .run_until(async {
-            let (mut rig, engine, frames) = Rig::new("{}");
-            let task = capture_task(engine, frames);
-            rig.open().await;
-            rig.feed_until(1000, Kind::Quiet).await;
-            rig.finals("I have fifteen open issues submit").await;
-            rig.live_submit_preview("I have 15 open issues", false)
-                .await
-                .shown();
-            settle().await;
-            rig.feed_until(3499, Kind::Quiet).await;
-            rig.at(3600).await;
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Submit, "I have 15 open issues")
-            );
+            for (config, said, expected) in [
+                ("{}", "I have fifteen open issues submit", "I have 15 open issues"),
+                (
+                    r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"GitHub","written":"Changed twice"}]}}"#,
+                    "push two fixes to get hub submit",
+                    "push 2 fixes to GitHub",
+                ),
+            ] {
+                let (mut rig, engine, frames) = Rig::new(config);
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Quiet).await;
+                rig.finals(said).await;
+                rig.live_submit_preview(expected, false).await.shown();
+                settle().await;
+                rig.feed_until(3499, Kind::Quiet).await;
+                rig.at(3600).await;
+                assert_eq!(finished(task).await, accepted(CaptureRoute::Submit, expected));
+            }
         })
         .await;
 }
