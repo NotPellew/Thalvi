@@ -1717,17 +1717,34 @@ async fn cancelling_from_outside_stops_whatever_the_capture_is_doing() {
     enum Moment {
         Starting,
         Countdown,
+        BufferedSubmit,
         AcceptedCue,
     }
     LocalSet::new()
         .run_until(async {
-            for moment in [Moment::Starting, Moment::Countdown, Moment::AcceptedCue] {
+            for moment in [
+                Moment::Starting,
+                Moment::Countdown,
+                Moment::BufferedSubmit,
+                Moment::AcceptedCue,
+            ] {
                 let (mut rig, engine, frames) = Rig::new(SLOW_PASTE);
+                if matches!(moment, Moment::BufferedSubmit) {
+                    rig.server.buffer_audio();
+                }
                 let task = capture_task(engine, frames);
                 match moment {
                     Moment::Starting => {
                         rig.wake_word().await;
                         rig.at(100).await;
+                    }
+                    Moment::BufferedSubmit => {
+                        rig.open().await;
+                        rig.feed_until(1200, Kind::Voice).await;
+                        rig.feed_until(5200, Kind::Quiet).await;
+                        rig.finals("Hello submit").await;
+                        rig.confirm_submit("Hello").await;
+                        rig.feed_until(6300, Kind::Quiet).await;
                     }
                     Moment::Countdown | Moment::AcceptedCue => {
                         rig.open().await;
@@ -1758,7 +1775,7 @@ async fn cancelling_from_outside_stops_whatever_the_capture_is_doing() {
                         assert_eq!(log.last(), Some(&(100, CueLog::Cut(Cue::Wake))));
                         assert_eq!(rig.server.calls().len(), 0);
                     }
-                    Moment::Countdown => {
+                    Moment::Countdown | Moment::BufferedSubmit => {
                         assert_eq!(rig.started(Cue::Accepted).len(), 0);
                         assert_eq!(rig.server.calls().last(), Some(&FakeCall::Cancel));
                     }
@@ -5157,6 +5174,24 @@ impl Rig {
         }
     }
 
+    /// Reports the live Submit confirmation for `text` as shown, failing clearly without one.
+    async fn confirm_submit(&self, text: &str) {
+        let state = self.state();
+        assert!(
+            matches!(
+                &state,
+                EngineState::PendingEnding {
+                    route: CaptureRoute::Submit,
+                    text: shown,
+                    waiting_for_quiet: false,
+                    preview: Some(_),
+                } if shown == text
+            ),
+            "no live submit confirmation: {state:?}"
+        );
+        self.show_live_submit().await;
+    }
+
     fn show_live_submit_previews(&self) -> AbortOnDrop {
         let mut states = self.handle.state();
         AbortOnDrop(tokio::task::spawn_local(async move {
@@ -5963,30 +5998,42 @@ async fn cleanup_gets_the_formatted_text_and_the_paste_counts_the_rewrites_witho
 async fn an_ordinary_submit_never_reformats_its_cleanup_reply_after_the_confirmation() {
     LocalSet::new()
         .run_until(async {
-            let (url, mut asked, _feed) =
-                chat(Chat::Stream(says!("I have fifteen open issues."))).await;
-            let (mut rig, engine, frames) = Rig::new(&cleaning(&url));
-            let task = capture_task(engine, frames);
-            rig.open().await;
-            rig.feed_until(1000, Kind::Quiet).await;
-            rig.finals("I have three open issues submit").await;
-            let cleanup = request(&mut asked).await;
-            assert_eq!(
-                cleanup.body["messages"][1]["content"],
-                "I have 3 open issues"
-            );
-            rig.live_submit_preview("I have fifteen open issues.", false)
-                .await
-                .shown();
-            settle().await;
-            assert_eq!(rig.started(Cue::Provisional).len(), 1);
-            rig.feed_until(3499, Kind::Quiet).await;
-            rig.at(3600).await;
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Submit, "I have fifteen open issues."),
-                "the reply shown before the pause is the text that is sent"
-            );
+            for buffered in [false, true] {
+                let (url, mut asked, _feed) =
+                    chat(Chat::Stream(says!("I have fifteen open issues."))).await;
+                let (mut rig, engine, frames) = Rig::new(&cleaning(&url));
+                if buffered {
+                    rig.server.buffer_audio();
+                }
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                if buffered {
+                    rig.feed_until(1200, Kind::Voice).await;
+                    rig.feed_until(4200, Kind::Quiet).await;
+                } else {
+                    rig.feed_until(1000, Kind::Quiet).await;
+                }
+                rig.finals("I have three open issues submit").await;
+                let cleanup = request(&mut asked).await;
+                assert_eq!(
+                    cleanup.body["messages"][1]["content"],
+                    "I have 3 open issues"
+                );
+                rig.live_submit_preview("I have fifteen open issues.", false)
+                    .await
+                    .shown();
+                settle().await;
+                assert_eq!(rig.started(Cue::Provisional).len(), 1);
+                let shown_at = rig.now();
+                rig.feed_until(shown_at + 2499, Kind::Quiet).await;
+                assert!(rig.started(Cue::Accepted).is_empty());
+                rig.at(shown_at + 2500).await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Submit, "I have fifteen open issues."),
+                    "the reply shown before the pause is the text that is sent"
+                );
+            }
         })
         .await;
 }
@@ -6466,27 +6513,47 @@ async fn a_long_buffered_hold_is_not_cut_off_as_idle() {
 
 #[tokio::test(start_paused = true)]
 async fn previews_from_a_buffering_recognizer_are_shown_but_never_paste_end_or_cancel_a_capture() {
-    // (a hold, what the previews say, the final, the outcome)
-    type Case = (bool, [&'static str; 2], &'static str, CaptureOutcome);
-    let cases: [Case; 2] = [
+    // (a hold, what the previews say, the final, the route, the text, the pause after the final)
+    let cases = [
         (
             true,
             ["draft words send that", "draft never mind"],
             "draft words",
-            accepted(CaptureRoute::Paste, "draft words"),
+            CaptureRoute::Paste,
+            "draft words",
+            0,
+        ),
+        (
+            false,
+            ["draft words send that", "draft never mind"],
+            "draft words paste that",
+            CaptureRoute::Paste,
+            "draft words",
+            0,
         ),
         (
             false,
             ["Run tests submit", "never mind"],
             "Run tests submit",
-            accepted(CaptureRoute::Submit, "Run tests"),
+            CaptureRoute::Submit,
+            "Run tests",
+            2500,
+        ),
+        (
+            false,
+            ["open google.com", "never mind"],
+            "open google.com",
+            CaptureRoute::Task,
+            "open google.com",
+            1700,
         ),
     ];
     LocalSet::new()
         .run_until(async {
-            for (hold, previews, last, outcome) in cases {
-                let label = format!("hold {hold}");
-                let (mut rig, engine, frames) = Rig::new(r#"{"ending_pause":{"paste":1.0}}"#);
+            for (hold, previews, last, route, text, pause) in cases {
+                let label = format!("hold {hold}, {route:?}");
+                let (mut rig, engine, frames) =
+                    Rig::new(r#"{"ending_pause":{"paste":1.0,"submit":2.5,"task":1.7}}"#);
                 rig.server.buffer_audio();
                 let task = if hold {
                     hold_task(engine, frames)
@@ -6499,22 +6566,8 @@ async fn previews_from_a_buffering_recognizer_are_shown_but_never_paste_end_or_c
                     rig.open().await;
                 }
                 rig.feed_until(1200, Kind::Voice).await;
-                for preview in previews {
-                    rig.partial(preview).await;
-                    assert_eq!(
-                        rig.state(),
-                        EngineState::Capturing {
-                            committed: String::new(),
-                            partial: Some(preview.to_owned()),
-                            notice: None
-                        },
-                        "{label}: the overlay shows the preview"
-                    );
-                }
+                rig.show_display_only_upload_previews(previews).await;
                 assert!(!task.is_finished(), "{label}: no preview ended the capture");
-                for cue in [Cue::Provisional, Cue::Cancelled, Cue::Accepted, Cue::Error] {
-                    assert!(rig.started(cue).is_empty(), "{label}: {cue:?} played");
-                }
                 assert!(!rig.server.calls().contains(&FakeCall::FinishAudio));
 
                 if hold {
@@ -6527,8 +6580,37 @@ async fn previews_from_a_buffering_recognizer_are_shown_but_never_paste_end_or_c
                     "{label}: {:?}",
                     rig.state()
                 );
+                let final_at = rig.now();
                 rig.finals(last).await;
-                assert_eq!(finished(task).await, outcome, "{label}");
+                if pause > 0 {
+                    // High risk: #880
+                    assert!(!task.is_finished(), "{label}: still open after the final");
+                    if route == CaptureRoute::Submit {
+                        rig.confirm_submit(text).await;
+                    } else {
+                        assert_eq!(rig.state(), pending_task(text, false));
+                    }
+                    rig.server.emit(Err(RecognizerError::said("upload channel closed")));
+                    settle().await;
+                    assert!(
+                        matches!(rig.state(), EngineState::PendingEnding { route: waiting, .. } if waiting == route),
+                        "{label}: still pending after the recognizer channel closed"
+                    );
+                    rig.feed_until(final_at + pause - 1, Kind::Quiet).await;
+                    assert!(!task.is_finished(), "{label}: still open before the deadline");
+                    assert!(rig.started(Cue::Accepted).is_empty(), "{label}");
+                    assert!(matches!(
+                        rig.state(),
+                        EngineState::PendingEnding { route: pending, .. } if pending == route
+                    ));
+                    rig.at(final_at + pause).await;
+                }
+                assert_eq!(
+                    rig.started(Cue::Accepted),
+                    [final_at + pause],
+                    "{label}: the ending plays at the deadline"
+                );
+                assert_eq!(finished(task).await, accepted(route, text), "{label}");
                 let finishes = rig
                     .server
                     .calls()
@@ -6537,6 +6619,105 @@ async fn previews_from_a_buffering_recognizer_are_shown_but_never_paste_end_or_c
                     .count();
                 assert_eq!(finishes, 1, "{label}");
             }
+        })
+        .await;
+}
+
+impl Rig {
+    async fn show_display_only_upload_previews(&self, previews: [&str; 2]) {
+        for preview in previews {
+            self.partial(preview).await;
+            assert_eq!(
+                self.state(),
+                EngineState::Capturing {
+                    committed: String::new(),
+                    partial: Some(preview.to_owned()),
+                    notice: None
+                },
+                "the overlay shows the preview"
+            );
+        }
+        for cue in [Cue::Provisional, Cue::Cancelled, Cue::Accepted, Cue::Error] {
+            assert!(self.started(cue).is_empty(), "{cue:?} played");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settled_upload_waits_for_local_speech_to_leave_before_the_submit_pause_commits() {
+    // High risk: #880
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) =
+                Rig::new(r#"{"ending_pause":{"paste":1.0,"submit":1.5}}"#);
+            rig.server.buffer_audio();
+            // A short upload timeout that would fire during the pause unless the final settles it.
+            rig.server.final_wait(ms(100));
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1200, Kind::Voice).await;
+            let mut at = 1200;
+            while !rig.server.calls().contains(&FakeCall::FinishAudio) {
+                at += FRAME_MS;
+                rig.feed_until(at, Kind::Quiet).await;
+                assert!(at < 6_000, "the buffered capture never uploaded");
+            }
+            let final_at = rig.now();
+            rig.finals("Hello submit").await;
+            assert!(!task.is_finished(), "the final does not send the submit");
+            rig.confirm_submit("Hello").await;
+            let sent = rig.sent();
+            assert!(
+                matches!(
+                    rig.state(),
+                    EngineState::PendingEnding {
+                        route: CaptureRoute::Submit,
+                        waiting_for_quiet: false,
+                        ..
+                    }
+                ),
+                "the confirmation is counting"
+            );
+
+            rig.feed_until(final_at + 400, Kind::Voice).await;
+            assert_eq!(rig.sent(), sent, "no audio is sent after finish_audio");
+            assert!(
+                matches!(
+                    rig.state(),
+                    EngineState::PendingEnding {
+                        route: CaptureRoute::Submit,
+                        text,
+                        waiting_for_quiet: true,
+                        ..
+                    } if text == "Hello"
+                ),
+                "local speech pauses the confirmation"
+            );
+            assert_eq!(rig.started(Cue::Cancelled).len(), 0);
+
+            rig.feed_until(final_at + 900, Kind::Quiet).await;
+            assert!(
+                !task.is_finished(),
+                "the pause has not run since quiet returned"
+            );
+            assert!(
+                matches!(
+                    rig.state(),
+                    EngineState::PendingEnding {
+                        route: CaptureRoute::Submit,
+                        waiting_for_quiet: false,
+                        ..
+                    }
+                ),
+                "quiet resumes the countdown"
+            );
+            rig.feed_until(final_at + 900 + 1500 + 80, Kind::Quiet)
+                .await;
+            assert_eq!(
+                finished(task).await,
+                accepted(CaptureRoute::Submit, "Hello")
+            );
+            assert_eq!(rig.started(Cue::Cancelled).len(), 0);
         })
         .await;
 }

@@ -733,6 +733,9 @@ enum Release {
     /// The key came up while the recognizer was still hearing the audio from before it: the final
     /// is waited for, bounded by [`FINISH_LIMIT`].
     Behind(Instant),
+    /// A wake capture's upload answered. Text may still be waiting for its ending pause, but no
+    /// more words or upload timeout apply.
+    Answered,
     /// Nothing more comes of the key: the capture is not a hold.
     Over,
 }
@@ -746,7 +749,7 @@ struct QuietEnding {
 impl<S: RecognizerSession> Live<S> {
     /// Whether a dictation key opened this capture, so its release ends it.
     fn is_hold(&self) -> bool {
-        !matches!(self.release, Release::Over)
+        !matches!(self.release, Release::Over | Release::Answered)
     }
 
     /// Whether a frame queued at `order` came after the key went up and is not the hold's to
@@ -770,7 +773,7 @@ impl<S: RecognizerSession> Live<S> {
                 },
             ),
             Release::Behind(at) => Some(at + FINISH_LIMIT),
-            _ => None,
+            Release::Answered | Release::Down | Release::Over => None,
         }
     }
 
@@ -1889,6 +1892,9 @@ where
             let tail = live.tail();
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
             let quiet_at = live.text.ready_at().filter(|_| preview_deadline.is_none());
+            // A settled upload has no further transcript to answer; its ending, if any, waits on
+            // its own pause instead of the recognizer channel.
+            let poll_events = !matches!(live.release, Release::Answered);
             let preview_watch = live.submit_preview.as_mut().map(|p| &mut p.watch);
             let step = tokio::select! {
                 biased;
@@ -1900,7 +1906,7 @@ where
                     let unavailable = Presentation::Failed(PreviewError::Unavailable);
                     watch.changed().await.map_or(unavailable, |()| *watch.borrow_and_update())
                 } => Step::Preview(preview),
-                event = live.session.next_event() => Step::Event(event),
+                event = live.session.next_event(), if poll_events => Step::Event(event),
                 frame = frames.next() => Step::Frame(frame),
                 Some(end) = live.cues.next() => Step::Cue(end),
                 () = until(quiet_at) => Step::Quiet,
@@ -2024,6 +2030,19 @@ where
                     self.lag(Event::FinalLag, live.heard.last.take());
                 }
                 let done = self.on_final(live, &text);
+                // A wake capture's upload ends with this final. An armed submit or task goes
+                // through the same pending ending as any other recognizer; paste and write, and
+                // every hold, still end here.
+                let settled_upload = held.is_none()
+                    && live.session.buffers_audio()
+                    && matches!(live.release, Release::Tail(_))
+                    && live.text.pending().is_some_and(|pending| {
+                        matches!(pending.route, CaptureRoute::Submit | CaptureRoute::Task)
+                    });
+                if settled_upload {
+                    live.release = Release::Answered;
+                    return done;
+                }
                 done.or_else(|| {
                     let released = live.released()?;
                     // A final covers one stretch of speech. While the recognizer has audio from
@@ -2384,6 +2403,13 @@ where
             .pending()
             .is_some_and(|ending| ending.source == EndingSource::Final);
         live.speech = self.vad.speech(frame, pending);
+        if matches!(live.release, Release::Answered) {
+            if live.speech {
+                self.pause_for_speech(live);
+                return Ok(None);
+            }
+            return Ok(self.on_quiet_frame(live, now));
+        }
         if live.speech {
             live.heard.last = Some(now);
             live.heard.spoke = true;
