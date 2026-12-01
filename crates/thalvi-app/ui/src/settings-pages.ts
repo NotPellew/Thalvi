@@ -1693,7 +1693,7 @@ function speech(context: PageContext): SpeechRows {
   function localFormattingToggle(key: "numbers_as_digits" | "spoken_formatting" | "spoken_symbols", defaultOn: boolean) {
     return controls.toggle(settings.writing?.[key] ?? defaultOn, (on) => apply((next) => {
       if (on !== defaultOn) next.writing = { ...next.writing, [key]: on };
-      else if (next.writing !== null) delete next.writing[key];
+      else if (next.writing !== null) Reflect.deleteProperty(next.writing, key);
     }));
   }
   const numbers = localFormattingToggle("numbers_as_digits", true);
