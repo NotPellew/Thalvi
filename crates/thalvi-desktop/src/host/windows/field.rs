@@ -1058,6 +1058,20 @@ mod live {
             .expect("the password edit took its text");
         }
         window.focus(window.parts.plain);
+        // A cold UI Automation client needs its own setup budget before the probe starts.
+        let Ok(Some(focused)) = Uia.focused(Instant::now() + Duration::from_secs(5)) else {
+            panic!("UI Automation did not report fixture focus within the setup deadline");
+        };
+        assert_eq!(
+            focused.root,
+            Some(window.parts.top),
+            "UI Automation should report focus in the fixture window"
+        );
+        assert!(
+            !focused.protected,
+            "the fixture's plain edit should be unprotected"
+        );
+        drop(focused);
         let focus: Arc<dyn Focus> = Arc::new(BoundFocus(window.parts.top));
         let probe = arm_with(
             Arc::new(Uia),
