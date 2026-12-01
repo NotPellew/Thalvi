@@ -46,6 +46,12 @@ pub struct Hyprland<R = SystemRunner> {
     run: R,
 }
 
+#[derive(Clone, Copy)]
+enum FocusWarp {
+    Allow,
+    Prevent,
+}
+
 impl Hyprland {
     pub(super) fn system() -> Self {
         Self { run: SystemRunner }
@@ -111,6 +117,7 @@ const BROWSERS: [(&str, &str); 6] = [
 ];
 
 const NO_FOCUSED_WINDOW: &str = "The desktop did not identify the focused window.";
+const FOCUS_FAILED: &str = "The target could not be focused.";
 const INVALID_WINDOW_LIST: &str = "The desktop returned an invalid window list.";
 const NOTHING_TYPED: &str = " Nothing was pasted.";
 const ENTER_FAILED: &str = "The text was pasted, but Thalvi may not have pressed Enter. Check the window before trying again.";
@@ -173,6 +180,11 @@ struct StringOption {
     #[serde(default)]
     str: String,
     set: bool,
+}
+
+#[derive(Deserialize)]
+struct IntOption {
+    int: i64,
 }
 
 impl StringOption {
@@ -352,28 +364,44 @@ impl<R: CommandRunner> Hyprland<R> {
         Ok(windows.into_iter().map(|(_, window)| window).collect())
     }
 
-    /// Focuses `target` by address, then checks that it really is the focused window.
-    fn focus(&self, target: &Window) -> Result<(), HostError> {
+    fn cursor_warps_disabled(&self) -> Result<bool, HostError> {
+        let value = self
+            .run
+            .run("hyprctl", &["-j", "getoption", "cursor:no_warps"], None)
+            .map_err(|error| tool(&error))?;
+        serde_json::from_str::<IntOption>(&value)
+            .map(|option| option.int != 0)
+            .map_err(|_| HostError::NothingTyped(FOCUS_FAILED.to_owned()))
+    }
+
+    /// Verifies that `target` has focus, refocusing by address when needed for delivery.
+    fn focus(&self, target: &Window, warp: FocusWarp) -> Result<(), HostError> {
+        let prevent_warp = matches!(warp, FocusWarp::Prevent);
+        if prevent_warp && self.active().is_ok_and(|active| active == *target) {
+            return Ok(());
+        }
         if !self.windows()?.contains(target) {
             return Err(HostError::NothingTyped(
                 "The original window closed.".to_owned(),
             ));
         }
-        self.run
-            .run(
-                "hyprctl",
-                &[
-                    "dispatch",
-                    "focuswindow",
-                    &format!("address:{}", target.address),
-                ],
-                None,
-            )
-            .map_err(|error| tool(&error))?;
-        if self.active()? != *target {
-            return Err(HostError::NothingTyped(
-                "The target could not be focused.".to_owned(),
-            ));
+        let address = format!("address:{}", target.address);
+        let accepted = if prevent_warp && !self.cursor_warps_disabled()? {
+            // Hyprland runs the restore even when the focus dispatch is refused.
+            let batch = format!(
+                "keyword cursor:no_warps 1; dispatch focuswindow {address}; keyword cursor:no_warps 0"
+            );
+            self.run
+                .run("hyprctl", &["--batch", &batch], None)
+                .map(|reply| reply.split_whitespace().eq(["ok"; 3]))
+        } else {
+            self.run
+                .run("hyprctl", &["dispatch", "focuswindow", &address], None)
+                .map(|reply| !prevent_warp || reply.trim() == "ok")
+        }
+        .map_err(|error| tool(&error))?;
+        if self.active()? != *target || !accepted {
+            return Err(HostError::NothingTyped(FOCUS_FAILED.to_owned()));
         }
         Ok(())
     }
@@ -436,7 +464,8 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         if paste {
             wl_copy(&self.run, text.as_str()).map_err(nothing_typed)?;
         }
-        self.focus(target).map_err(nothing_typed)?;
+        self.focus(target, FocusWarp::Prevent)
+            .map_err(nothing_typed)?;
         if paste {
             // The compositor sends the keys with its own keymap; GTK 3 ignores a Ctrl shortcut
             // that wtype sends with its own.
@@ -494,7 +523,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
             .into_iter()
             .find(|window| classes.contains(&window.class.to_lowercase()))
             .ok_or_else(|| HostError::NothingTyped("No window of that app is open.".to_owned()))?;
-        self.focus(&selected)?;
+        self.focus(&selected, FocusWarp::Allow)?;
         if let Some(shortcut) = &app.shortcut {
             self.run
                 .run("wtype", &key_arguments(shortcut), None)
@@ -726,7 +755,7 @@ mod tests {
             bound, renamed,
             "a new title does not replace the bound window"
         );
-        assert_eq!(host.focus(&renamed), Ok(()));
+        assert_eq!(host.focus(&renamed, FocusWarp::Allow), Ok(()));
     }
 
     #[test]
