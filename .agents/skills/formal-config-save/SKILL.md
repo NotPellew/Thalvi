@@ -84,10 +84,14 @@ sends two settings requests at once reaches it without the user, because
 
 ## Covers
 
-Sync commit: `826a6969dc9d5e118e3e3de4afadd5e05798de49`. [source.json](source.json)
+The sync commit and [source.json](source.json)
 records whole-file hashes, so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
+
+Phrase replacements (#768) extend the agent settings round-trip test. The actual
+settings request still merges, validates and saves through the existing locked
+form path. No writer, lock, file operation or model action changed.
 
 The busy-socket fix (#840) reads a refused client's pending request on its own request thread before the socket or pipe is closed, on both Linux and Windows. `accept` still spawns a thread per connection and a refused request still reaches no handler, so no writer of `desktop.json` or `AppState::config`, lock or temporary name changes; `A` and `L` keep their own threads. The model and its three invariants are unchanged.
 
