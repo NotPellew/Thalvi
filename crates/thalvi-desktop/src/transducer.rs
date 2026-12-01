@@ -1146,12 +1146,18 @@ pub struct Replayed<B> {
 
 impl<B: Backend> Replayed<B> {
     const FRAME: usize = 1280;
+    /// Silence heard after the audio, so the encoder brings out the newest words instead of
+    /// treating the cut as speech that goes on.
+    const PAD: usize = 12_800;
     /// Frames re-heard before the committed text, so the new window has a word's onset.
     const LEFT: usize = 8;
     /// Frames a window holds before all but the newest are committed.
     const COMMIT: usize = 24;
     /// Newest frames left tentative, for the words they still gain from the audio after them.
     const REVISE: usize = 16;
+    /// Frames of words a preview may lose against the last one before the stretch is heard whole:
+    /// a windowed encode can drop words it had, while a word may move back a frame or two.
+    const LOST: usize = 8;
     /// Frames committed without a token that mean the decoding lost the speech: a windowed
     /// encode's frames differ from the stretch's, so the greedy search can wander off and never
     /// emit again while the speech goes on.
@@ -1196,11 +1202,20 @@ impl<B: Backend> Replayed<B> {
         self.backend.encode(features, window)
     }
 
+    /// Hears `audio` with [`Self::PAD`] after it; the count covers only the audio's own frames.
+    fn hear_padded(&mut self, audio: &[f32]) -> Result<Encoding, RecognizerError> {
+        let mut padded = audio.to_vec();
+        padded.resize(padded.len() + Self::PAD, 0.0);
+        let mut heard = self.hear(&padded)?;
+        heard.count = Self::heard(audio).min(heard.count);
+        Ok(heard)
+    }
+
     /// Commits the frames that now have their look-behind; `rest` commits the newest too.
     fn commit(&mut self, audio: &[f32], rest: bool) -> Result<Vec<Vec<usize>>, RecognizerError> {
         let start = self.prefix.len();
         let offset = start.saturating_sub(Self::LEFT);
-        let heard = self.hear(&audio[offset * Self::FRAME..])?;
+        let heard = self.hear_padded(&audio[offset * Self::FRAME..])?;
         let from = start - offset;
         let mut carried = self.anchor.clone();
         let mut all = self.prefix.clone();
@@ -1239,21 +1254,30 @@ impl<B: Backend> Replayed<B> {
     }
 
     /// Replays the whole stretch, replacing the committed text and the state it stands on.
-    fn replay(&mut self, audio: &[f32], pad: bool) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        let mut padded = audio.to_vec();
-        if pad {
-            padded.resize(padded.len() + 12_800, 0.0);
-        }
-        let heard = self.hear(&padded)?;
-        let count = audio.len().div_ceil(Self::FRAME).min(heard.count);
-        let mut state = ReplayState::default();
-        let frames =
-            self.backend
-                .decode(&heard.values, heard.stride, 0..count, &mut state.decoding())?;
-        self.quiet = 0;
-        self.prefix.clone_from(&frames);
-        self.anchor = state;
+    fn replay(&mut self, audio: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
+        let (frames, state) = self.whole(audio)?;
+        self.adopt(&frames, state);
         Ok(frames)
+    }
+
+    /// The whole stretch decoded afresh, and the state after it.
+    fn whole(&mut self, audio: &[f32]) -> Result<(Vec<Vec<usize>>, ReplayState), RecognizerError> {
+        let heard = self.hear_padded(audio)?;
+        let mut state = ReplayState::default();
+        let frames = self.backend.decode(
+            &heard.values,
+            heard.stride,
+            0..heard.count,
+            &mut state.decoding(),
+        )?;
+        Ok((frames, state))
+    }
+
+    /// Commits `frames`, a whole stretch decoded into `state`, in place of the committed text.
+    fn adopt(&mut self, frames: &[Vec<usize>], state: ReplayState) {
+        self.quiet = 0;
+        self.prefix = frames.to_vec();
+        self.anchor = state;
     }
 
     /// The last frame no later than `end - REWIND`, but no earlier than `end - TAIL`, whose first
@@ -1337,14 +1361,11 @@ impl<B: Backend> Replayed<B> {
             return Ok(None);
         };
         let offset = start.saturating_sub(Self::LEFT);
-        let mut padded = audio[offset * Self::FRAME..].to_vec();
-        padded.resize(padded.len() + 12_800, 0.0);
-        let heard = self.hear(&padded)?;
-        let to = (end - offset).min(heard.count);
+        let heard = self.hear_padded(&audio[offset * Self::FRAME..])?;
         let mut frames = self.backend.decode(
             &heard.values,
             heard.stride,
-            0..to,
+            0..heard.count,
             &mut ReplayState::default().decoding(),
         )?;
         if frames.iter().all(Vec::is_empty) {
@@ -1391,10 +1412,30 @@ impl<B: Backend> SnapshotDecoder for Replayed<B> {
         audio: &[f32],
         speech: bool,
     ) -> Result<Vec<Vec<usize>>, RecognizerError> {
+        // The frames up to the last word, so a text without words reaches zero.
+        let reach = |frames: &[Vec<usize>]| {
+            frames
+                .iter()
+                .rposition(|tokens| !tokens.is_empty())
+                .map_or(0, |frame| frame + 1)
+        };
         let all = if speech && self.quiet >= Self::QUIET {
-            self.replay(audio, false)?
+            self.replay(audio)?
         } else {
-            self.commit(audio, false)?
+            let all = self.commit(audio, false)?;
+            if reach(&all) + Self::LOST <= reach(&self.shown) {
+                // Some lengths of audio make the encoder hear no words at all, so the whole
+                // decode replaces the window's only when it hears further.
+                let (whole, state) = self.whole(audio)?;
+                if reach(&whole) > reach(&all) {
+                    self.adopt(&whole, state);
+                    whole
+                } else {
+                    all
+                }
+            } else {
+                all
+            }
         };
         self.shown.clone_from(&all);
         Ok(all)
@@ -1406,7 +1447,7 @@ impl<B: Backend> SnapshotDecoder for Replayed<B> {
         {
             return Ok(all);
         }
-        self.replay(audio, true)
+        self.replay(audio)
     }
 
     fn next_segment(&mut self) {
@@ -2447,7 +2488,11 @@ mod tests {
                 "no lost or duplicated frames at {count}"
             );
         }
-        assert_eq!(*windows.lock().unwrap(), [8, 16, 24, 32, 32, 32, 32, 32]);
+        assert_eq!(
+            *windows.lock().unwrap(),
+            [18, 26, 34, 42, 42, 42, 42, 42],
+            "each preview hears its window with the pad after it"
+        );
         assert_eq!(
             *decoded.lock().unwrap(),
             168,
@@ -2703,21 +2748,21 @@ mod tests {
     fn a_decoding_that_goes_quiet_while_the_speech_goes_on_is_replayed_whole_by_a_preview_with_speech_and_by_the_final()
      {
         for (ending, speech, expected) in [
-            ("a preview with speech", true, 56),
-            ("a preview without speech", false, 8),
-            ("the final", false, 56),
+            ("a preview with speech", true, 72),
+            ("a preview without speech", false, 24),
+            ("the final", false, 72),
         ] {
             let backend = Wanders::default();
             let encoded = Arc::clone(&backend.encoded);
             let mut stream = Replayed::new(backend, Arc::new(Vec::new()));
-            for count in [8, 16, 24, 32, 40, 48] {
+            for count in [8, 16, 24, 32, 40, 48, 56, 64] {
                 stream.snapshot(&sound(count * 1280, 0), false).unwrap();
             }
             let frames = if ending == "the final" {
-                stream.finish(&sound(56 * 1280, 0)).unwrap().concat()
+                stream.finish(&sound(72 * 1280, 0)).unwrap().concat()
             } else {
                 stream
-                    .snapshot(&sound(56 * 1280, 0), speech)
+                    .snapshot(&sound(72 * 1280, 0), speech)
                     .unwrap()
                     .concat()
             };
@@ -2727,8 +2772,78 @@ mod tests {
                 "the text covers the whole stretch again only with speech or at the final: {ending}"
             );
             assert!(
-                !speech || encoded.lock().unwrap().last() == Some(&56),
-                "the whole stretch is heard again"
+                !speech || encoded.lock().unwrap().last() == Some(&82),
+                "the whole stretch is heard again, with its pad"
+            );
+        }
+    }
+
+    /// Every whole decode of fewer than 24 frames hears a word on each frame. The window that
+    /// follows a commit hears words up to `window`, and the whole stretch heard again at 24 frames
+    /// hears them all only when `whole` is set.
+    #[derive(Clone)]
+    struct Loses {
+        window: usize,
+        whole: bool,
+    }
+
+    impl Backend for Loses {
+        fn encode(
+            &mut self,
+            _features: Vec<f32>,
+            valid: usize,
+        ) -> Result<Encoding, RecognizerError> {
+            let count = valid / 8;
+            Ok(Encoding {
+                values: Vec::new(),
+                stride: count,
+                count,
+            })
+        }
+
+        fn decode(
+            &mut self,
+            _encoded: &[f32],
+            _stride: usize,
+            range: std::ops::Range<usize>,
+            _carried: &mut Decoding<'_>,
+        ) -> Result<Vec<Vec<usize>>, RecognizerError> {
+            let hears = |frame: usize| match (range.start, range.len()) {
+                (0, ..24) => true,
+                (0, _) => self.whole,
+                _ => frame < self.window,
+            };
+            Ok(range
+                .clone()
+                .map(|frame| {
+                    if hears(frame) {
+                        vec![frame]
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn a_preview_that_loses_the_words_the_last_one_showed_hears_the_stretch_whole() {
+        for (case, window, whole, expected) in [
+            ("eight frames lost", 8, true, 24),
+            ("the whole stretch hears no words", 8, false, 8),
+            ("seven frames lost", 9, true, 9),
+        ] {
+            let mut stream = Replayed::new(Loses { window, whole }, Arc::new(Vec::new()));
+            for count in [8, 16] {
+                stream.snapshot(&sound(count * 1280, 0), false).unwrap();
+            }
+            assert_eq!(
+                stream
+                    .snapshot(&sound(24 * 1280, 0), false)
+                    .unwrap()
+                    .concat(),
+                (0..expected).collect::<Vec<_>>(),
+                "{case}"
             );
         }
     }
@@ -2744,7 +2859,7 @@ mod tests {
         ) -> Result<Encoding, RecognizerError> {
             let count = valid / 8;
             let mut values = vec![0.0; count];
-            if count >= 32 {
+            if count >= 32 + Replayed::<Self>::PAD / Replayed::<Self>::FRAME {
                 values[0] = SPEECH;
             }
             Ok(Encoding {
