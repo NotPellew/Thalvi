@@ -1,8 +1,8 @@
 {
-  "sync_commit": "a95666cf9e65e590729b4e3e87c3dca8cb0796be",
+  "sync_commit": "710b32b168070dc8dcfa4c59f9a5068c157a724d",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
-      "sha256": "eb3717c24c4b775e800b03fc7e2bd56ac3dfeff33fbae17404e2d03a58d61b60",
+      "sha256": "5fd9c4fddab008d1ff94aae14177a3d9a801629897f75ba370df1e22b54711a0",
       "functions": [
         "Requests::take",
         "Requests::read_queued",
@@ -12,7 +12,7 @@
       ]
     },
     "crates/thalvi-desktop/src/engine.rs": {
-      "sha256": "14b203a98ee6cebd94c41ef5181ab3ca4aac7076a34e5563a7c85f1257b4e009",
+      "sha256": "ca27a6a2c5fc60f589289f93fe0c20d412605e21892ef08f894591ce33316f94",
       "functions": [
         "EngineHandle::cancel",
         "Engine::capture",
@@ -36,7 +36,15 @@
         "Engine::hold_done",
         "Engine::cleans_before_confirm",
         "Engine::formats_on_delivery",
-        "Engine::finish_transcript"
+        "Engine::finish_transcript",
+        "Engine::start_drive",
+        "Engine::on_release",
+        "Engine::interrupt",
+        "Engine::recover_interruption",
+        "Engine::drain_interrupted_audio",
+        "Engine::end_input",
+        "Engine::drain_interrupted",
+        "Engine::keep_released_partial"
       ]
     },
     "crates/thalvi-desktop/src/recognizer.rs": {
@@ -46,7 +54,7 @@
       ]
     },
     "crates/thalvi-desktop/src/delivery.rs": {
-      "sha256": "5889ee92fbb2d2b5f50ccd96fcdf35470ab6b8a41b12b90022b56a8f736b63e5",
+      "sha256": "1e482fd0a8a5411dbb4b9d9f3f455c539f0e22dac9fef637b74e22b4c6fa7082",
       "functions": [
         "Delivery::finish",
         "Delivery::paste_in",
@@ -80,6 +88,26 @@
         "SubmitPreview::watch",
         "SubmitPreview::shown",
         "SubmitPreview::failed"
+      ]
+    },
+    "crates/thalvi-desktop/src/audio.rs": {
+      "sha256": "dd5456293dc43b0eb07c11736d51d8539a0d53cb8b547cb5d858431f691c4caa",
+      "functions": [
+        "Frames::failure",
+        "Frames::try_frame"
+      ]
+    },
+    "crates/thalvi-desktop/src/capture.rs": {
+      "sha256": "a572ea351543508a992d340d8d8b1f8636446c42c11e1bca150df5e717b7644a",
+      "functions": [
+        "CaptureSession::keep_finals",
+        "CaptureSession::on_final"
+      ]
+    },
+    "crates/thalvi-desktop/src/feed.rs": {
+      "sha256": "858ef3f71ffabb220899743f255a97dfe7289f129de9ddf9907b6f88f7c95af4",
+      "functions": [
+        "Fed::failure"
       ]
     }
   }

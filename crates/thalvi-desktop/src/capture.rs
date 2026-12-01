@@ -502,6 +502,13 @@ impl CaptureSession {
         self.pieces.join(" ")
     }
 
+    /// Keeps the finalized pieces and treats subsequent finals as dictated words.
+    pub(crate) fn keep_finals(&mut self) {
+        self.spoken = None;
+        self.candidate = None;
+        self.pending = None;
+    }
+
     /// Whether the user said "scratch that" at any point.
     #[must_use]
     pub fn scratched(&self) -> bool {

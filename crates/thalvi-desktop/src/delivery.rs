@@ -383,7 +383,9 @@ where
                 .await
             {
                 Ok(()) => (
-                    format!("{what_happened} Captured text is on the clipboard."),
+                    error.kept_notice().unwrap_or_else(|| {
+                        format!("{what_happened} Captured text is on the clipboard.")
+                    }),
                     error.headline(),
                 ),
                 Err(copy_error) => (
@@ -1167,6 +1169,49 @@ mod tests {
             "The writing model took longer than 15 seconds. Nothing was pasted. Captured text is on the clipboard."
         );
         assert_eq!(typed, ["capture_target", "copy:\"tell Anna I'm late\""]);
+    }
+
+    #[tokio::test]
+    async fn a_microphone_failure_says_what_was_kept_only_when_words_were_heard() {
+        let cases = [
+            (
+                AudioError::DeviceLost,
+                "The microphone was disconnected. What you said so far is on the clipboard.",
+            ),
+            (
+                AudioError::DeviceChanged,
+                "The default microphone changed. What you said so far is on the clipboard.",
+            ),
+            (
+                AudioError::Dropped,
+                "Thalvi could not keep up with the microphone audio. What you said so far is on the clipboard.",
+            ),
+            (
+                AudioError::StreamFailed(cpal::ErrorKind::BackendError.into()),
+                "The microphone stopped working. What you said so far is on the clipboard.",
+            ),
+        ];
+        for (error, with_words) in cases {
+            let failed = |text: Option<&str>| CaptureOutcome::Failed {
+                error: CaptureError::Audio(error.clone()),
+                recoverable_text: text.map(str::to_owned),
+            };
+            let (notice, seen) = run(FakeHost::default(), failed(Some("so far"))).await;
+            assert_eq!(notice.as_deref(), Some(with_words), "{error}");
+            assert_eq!(
+                seen,
+                calls(&["capture_target", "copy:\"so far\""]),
+                "{error}"
+            );
+
+            let (notice, seen) = run(FakeHost::default(), failed(None)).await;
+            assert_eq!(
+                notice.as_deref(),
+                Some(error.to_string().as_str()),
+                "{error}"
+            );
+            assert_eq!(seen, calls(&["capture_target"]), "{error}");
+        }
     }
 
     #[tokio::test]

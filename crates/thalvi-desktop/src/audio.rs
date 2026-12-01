@@ -47,6 +47,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 struct Shared {
     waker: AtomicWaker,
     overrun: AtomicBool,
+    failed: AtomicBool,
     closed: AtomicBool,
     /// Set once the first frame is queued; until then no audio can have been lost.
     delivering: AtomicBool,
@@ -59,6 +60,7 @@ impl Shared {
         Self {
             waker: AtomicWaker::new(),
             overrun: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             delivering: AtomicBool::new(false),
             error: Mutex::new(None),
@@ -88,6 +90,7 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get_or_insert(error);
+            self.failed.store(true, Ordering::Release);
             self.waker.wake();
         }
     }
@@ -150,16 +153,15 @@ impl Sink {
         } = self;
         let epoch = *seen_epoch;
         let mut emit = |frame: &Frame| {
-            if producer
-                .push(Tagged {
-                    epoch,
-                    queued: Queued::now(*frame),
-                })
-                .is_ok()
-            {
+            let queued = Queued::now(*frame);
+            if shared.failed.load(Ordering::Acquire) || shared.overrun.load(Ordering::Acquire) {
+                return;
+            }
+            if producer.push(Tagged { epoch, queued }).is_ok() {
                 shared.delivering.store(true, Ordering::Release);
                 shared.waker.wake();
             } else if !shared.overrun.swap(true, Ordering::AcqRel) {
+                shared.waker.wake();
                 tracing::warn!("microphone audio lost: the engine stopped reading for 10 s");
                 shared
                     .metrics
@@ -191,8 +193,9 @@ pub struct Frames {
 impl Frames {
     /// Waits for the next 80 ms frame, stamped with its place in the order frames were queued.
     ///
-    /// After a failure, or once the microphone is paused, every call returns that error.
-    /// Frames captured before the input gate last changed are discarded.
+    /// An interrupting failure is returned after the frames queued before it; a pause returns
+    /// [`AudioError::Closed`] before them. Frames captured before the input gate last changed are
+    /// discarded.
     ///
     /// # Errors
     ///
@@ -209,40 +212,46 @@ impl Frames {
         .await
     }
 
-    fn try_frame(&mut self) -> Option<Result<Queued, AudioError>> {
-        if let Some(error) = &self.failure {
-            return Some(Err(error.clone()));
+    pub(crate) fn failure(&mut self) -> Option<AudioError> {
+        if self.failure.is_none() {
+            let reported = if self.shared.failed.load(Ordering::Acquire) {
+                self.shared
+                    .error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+            } else {
+                None
+            };
+            self.failure = reported
+                .or_else(|| {
+                    self.shared
+                        .overrun
+                        .load(Ordering::Acquire)
+                        .then_some(AudioError::Dropped)
+                })
+                .or_else(|| {
+                    self.shared
+                        .closed
+                        .load(Ordering::Acquire)
+                        .then_some(AudioError::Closed)
+                });
         }
-        let failure = self
-            .shared
-            .error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .or_else(|| {
-                self.shared
-                    .overrun
-                    .load(Ordering::Acquire)
-                    .then_some(AudioError::Dropped)
-            })
-            .or_else(|| {
-                self.shared
-                    .closed
-                    .load(Ordering::Acquire)
-                    .then_some(AudioError::Closed)
-            });
-        if let Some(error) = failure {
-            self.failure = Some(error.clone());
-            return Some(Err(error));
+        self.failure.clone()
+    }
+
+    fn try_frame(&mut self) -> Option<Result<Queued, AudioError>> {
+        let failure = self.failure();
+        if matches!(failure, Some(AudioError::Closed)) {
+            return failure.map(Err);
         }
         let (_, current) = self.gate.state();
         while let Ok(Tagged { epoch, queued }) = self.consumer.pop() {
-            if epoch != current {
-                continue;
+            if epoch == current {
+                return Some(Ok(queued));
             }
-            return Some(Ok(queued));
         }
-        None
+        failure.map(Err)
     }
 }
 
@@ -654,13 +663,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lost_device_ends_capture_even_with_frames_queued() {
-        let gate = InputGate::default();
-        let (mut sink, mut frames) = pipeline(16_000, 1, &gate);
-        live(&mut sink, &block(1));
-        sink.shared.report(ErrorKind::DeviceNotAvailable.into());
-        assert_eq!(next(&mut frames).await, Err(AudioError::DeviceLost));
-        assert_eq!(next(&mut frames).await, Err(AudioError::DeviceLost));
+    async fn an_interrupting_error_drains_queued_frames_but_a_pause_does_not() {
+        let stream_failed = AudioError::StreamFailed(ErrorKind::BackendError.into());
+        let cases = [
+            (
+                "disconnected",
+                Some(ErrorKind::DeviceNotAvailable),
+                AudioError::DeviceLost,
+                true,
+            ),
+            (
+                "changed",
+                Some(ErrorKind::DeviceChanged),
+                AudioError::DeviceChanged,
+                true,
+            ),
+            (
+                "stream failed",
+                Some(ErrorKind::BackendError),
+                stream_failed,
+                true,
+            ),
+            ("dropped", None, AudioError::Dropped, true),
+            ("paused", None, AudioError::Closed, false),
+        ];
+        for (name, kind, expected, drains) in cases {
+            let gate = InputGate::default();
+            let (mut sink, mut frames) = pipeline(16_000, 1, &gate);
+            live(&mut sink, &block(1));
+            match expected {
+                AudioError::Dropped => sink.shared.overrun.store(true, Ordering::Release),
+                AudioError::Closed => sink.shared.close(),
+                _ => sink
+                    .shared
+                    .report(kind.expect("a reported stream error").into()),
+            }
+            if drains {
+                assert_eq!(
+                    next(&mut frames).await.map(|frame| frame[0]),
+                    Ok(1),
+                    "{name}"
+                );
+            }
+            assert_eq!(next(&mut frames).await, Err(expected.clone()), "{name}");
+            assert_eq!(next(&mut frames).await, Err(expected), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -669,6 +716,10 @@ mod tests {
         let (mut sink, mut frames) = pipeline(16_000, 1, &gate);
         for _ in 0..=QUEUE_FRAMES {
             live(&mut sink, &block(1));
+        }
+        // The queued audio is still handed over before the failure that ends the capture.
+        for _ in 0..QUEUE_FRAMES {
+            assert_eq!(next(&mut frames).await.map(|frame| frame[0]), Ok(1));
         }
         assert_eq!(next(&mut frames).await, Err(AudioError::Dropped));
     }

@@ -30,8 +30,7 @@ Init == /\ phase = "pre"
         \* `submit`: the capture ends with Enter, so its full text is shown and confirmed.
         /\ submit \in BOOLEAN
         /\ result = "none" /\ delivered = FALSE
-        \* `starting`: the recognizer loads a model on this computer, so Engine::start waits for the
-        \* load with no time limit (a remote recognizer is abandoned after READY_TIMEOUT: a failure).
+        \* `starting`: Engine::start is connecting or waiting for the local model to load.
         /\ starting \in BOOLEAN
 
 \* A producer can enqueue between any two receives, including drain iterations.
@@ -64,9 +63,11 @@ PreEmpty == /\ phase = "pre" /\ queue = <<>>
                            stopRequested, cancelPending, cueDone, cueAccepted,
                            closeDone, writing, cleaning, submit, result, delivered, starting>>
 
-\* The engine is Pending here: capture, cleanup, the preview and review pause,
+FaultPhases == {"fault_connect", "fault_frames", "fault_input_end", "fault_final"}
+
+\* The engine is Pending here: capture, fault recovery, cleanup, the preview and review pause,
 \* recognizer release or writing.
-Receive == /\ phase \in {"active", "cleaning", "ending", "preview", "confirm", "writing"}
+Receive == /\ phase \in ({"active", "cleaning", "ending", "preview", "confirm", "writing"} \cup FaultPhases)
            /\ ~quit /\ Len(queue) > 0
            /\ (~cancelPending \/ phase = "ending")
            /\ (Scenario = "all" \/ ~cueDone)
@@ -125,6 +126,49 @@ Accept == /\ phase = "active" /\ ~starting /\ ~cancelPending /\ ~cleaning /\ ~su
           /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
                          stopRequested, cancelPending, cueDone, cueAccepted,
                          closeDone, writing, cleaning, submit, result, delivered, starting>>
+\* A known fault retires ending actions before replaying queued speech. The abstract active
+\* phase also represents an already released capture, which skips frames and input end.
+AudioFault(inputEnded) ==
+    /\ phase \in {"active", "cleaning", "preview", "confirm"} /\ ~cancelPending
+    /\ phase' = IF starting THEN "fault_connect"
+                ELSE IF inputEnded THEN "fault_final" ELSE "fault_frames"
+    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                   stopRequested, cancelPending, cueDone, cueAccepted,
+                   closeDone, writing, cleaning, submit, result, delivered, starting>>
+
+\* Engine::start keeps polling connection under the ready deadline after an interruption.
+FaultConnected ==
+    /\ phase = "fault_connect" /\ ~cancelPending
+    /\ phase' = "fault_frames" /\ starting' = FALSE
+    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                   stopRequested, cancelPending, cueDone, cueAccepted,
+                   closeDone, writing, cleaning, submit, result, delivered>>
+
+\* Sending queued audio and ending input are distinct cancellation-first waits.
+FaultAudioSent ==
+    /\ phase = "fault_frames" /\ ~cancelPending
+    /\ phase' = "fault_input_end"
+    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                   stopRequested, cancelPending, cueDone, cueAccepted,
+                   closeDone, writing, cleaning, submit, result, delivered, starting>>
+
+FaultInputEnded ==
+    /\ phase = "fault_input_end" /\ ~cancelPending
+    /\ phase' = "fault_final"
+    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                   stopRequested, cancelPending, cueDone, cueAccepted,
+                   closeDone, writing, cleaning, submit, result, delivered, starting>>
+
+\* A cancel wins each wait. Connection/recognizer errors, silence, or the end of the final
+\* wait keep a failed outcome. Neither outcome admits delivery.
+FaultReturns ==
+    /\ phase \in FaultPhases
+    /\ phase' = "finish"
+    /\ result' = IF cancelPending THEN "cancelled" ELSE "failed"
+    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                   stopRequested, cancelPending, cueDone, cueAccepted,
+                   closeDone, writing, cleaning, submit, delivered, starting>>
+
 \* Every end without an accept (cancel, failure, "never mind") delivers nothing.
 ActiveCancelled == /\ phase = "active" /\ cancelPending
                    /\ phase' = "finish" /\ result' = "cancelled"
@@ -187,12 +231,12 @@ FinishEmpty == /\ phase = "finish" /\ queue = <<>> /\ phase' = "done"
 
 Next == (\E c \in Commands : Send(c)) \/ DrainOne \/ PreEmpty \/ Receive
         \/ Loaded \/ LoadFailed \/ Prepare \/ CleanupReturns \/ ShowSubmit \/ Accept \/ ActiveCancelled
-        \/ CueReturns \/ CloseReturns
+        \/ FaultConnected \/ FaultAudioSent \/ FaultInputEnded \/ FaultReturns \/ CueReturns \/ CloseReturns
         \/ WritingReturns \/ FinishEmpty
-        \/ (\E shown \in BOOLEAN : PreviewReturns(shown) \/ ConfirmReturns(shown))
+        \/ (\E shown \in BOOLEAN : PreviewReturns(shown) \/ ConfirmReturns(shown) \/ AudioFault(shown))
 Spec == Init /\ [][Next]_vars
 \* The shape of every variable; the chart command checks only this.
-TypeOK == /\ phase \in {"pre", "active", "cleaning", "ending", "preview", "confirm", "writing", "finish", "done"}
+TypeOK == /\ phase \in ({"pre", "active", "cleaning", "ending", "preview", "confirm", "writing", "finish", "done"} \cup FaultPhases)
           /\ queue \in Seq(Commands) /\ Len(queue) <= MaxControls /\ sent \in 0..MaxControls
           /\ \A b \in {off, quit, preEnds, ended, intentOff, stopRequested, cancelPending, cueDone,
                        cueAccepted, closeDone, writing, cleaning, submit, delivered, starting} : b \in BOOLEAN

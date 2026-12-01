@@ -80,6 +80,11 @@ pub trait UserError: Error {
     /// Names what only this failure knows, such as the model that fell behind, so it stays within
     /// [`MAX_HEADLINE_CHARS`].
     fn headline(&self) -> String;
+
+    /// The notice when words were kept, replacing the generic "Captured text is on the clipboard".
+    fn kept_notice(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The computer Thalvi runs on.

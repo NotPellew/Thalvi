@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use cpal::ErrorKind;
 use serde_json::json;
 use thalvi_desktop::audio::{AudioError, InputGate};
 use thalvi_desktop::capture::{CaptureRequest, CaptureRoute};
@@ -1894,7 +1895,7 @@ async fn a_failed_capture_says_what_happened_keeps_the_text_and_returns_to_liste
             Fault::MicDies,
             CaptureError::Audio(AudioError::DeviceLost),
             saved,
-            1100,
+            1350,
             true,
         ),
         (
@@ -1949,6 +1950,540 @@ async fn a_failed_capture_says_what_happened_keeps_the_text_and_returns_to_liste
             }
         })
         .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_microphone_failure_drains_the_last_frames_and_keeps_the_words_still_in_flight() {
+    let cases = [
+        (AudioError::DeviceLost, true),
+        (AudioError::DeviceChanged, true),
+        (
+            AudioError::StreamFailed(ErrorKind::BackendError.into()),
+            true,
+        ),
+        (AudioError::Dropped, true),
+        (AudioError::Closed, false),
+    ];
+    LocalSet::new()
+        .run_until(async {
+            for (error, interrupts) in cases {
+                let dir = record_dir("mic-drain");
+                let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+                let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Quiet).await;
+                rig.finals("Saved paragraph").await;
+                rig.at(1040).await;
+                rig.feed.send(quiet(901));
+                rig.feed.send(quiet(902));
+                rig.feed.fail(error.clone());
+                settle().await;
+                assert_eq!(
+                    rig.server.input_ended_calls(),
+                    u64::from(interrupts),
+                    "{error}: only an interrupting failure ends the recognizer's input"
+                );
+                if interrupts {
+                    assert!(
+                        rig.sent()
+                            .windows(2)
+                            .any(|pair| pair == [quiet(901), quiet(902)]),
+                        "{error}: the audio queued before the failure reached the recognizer"
+                    );
+                    rig.finals("and more").await;
+                }
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Failed {
+                        error: CaptureError::Audio(error.clone()),
+                        recoverable_text: Some(
+                            if interrupts {
+                                "Saved paragraph and more"
+                            } else {
+                                "Saved paragraph"
+                            }
+                            .to_owned()
+                        ),
+                    },
+                    "{error}"
+                );
+                let waited = read_lines(&dir.join("metrics.jsonl"))
+                    .into_iter()
+                    .find(|line| line["event"] == "desktop_interrupted_wait");
+                if interrupts {
+                    let waited = waited.expect("{error}: the drain wait is recorded");
+                    assert_eq!(waited["outcome"], "final", "{error}");
+                    assert_eq!(
+                        waited["duration_ms"], 0.0,
+                        "{error}: the final came at once"
+                    );
+                } else {
+                    assert!(waited.is_none(), "{error}: a pause is not an interruption");
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_while_a_failed_capture_drains_keeps_the_text_and_copies_nothing() {
+    LocalSet::new()
+        .run_until(async {
+            for buffered in [false, true] {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                let input = if buffered {
+                    rig.server.buffer_audio();
+                    Kind::Voice
+                } else {
+                    Kind::Quiet
+                };
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                rig.feed_until(1000, input).await;
+                rig.finals("Saved paragraph").await;
+                rig.at(1040).await;
+                rig.feed.fail(AudioError::DeviceLost);
+                settle().await;
+                if buffered {
+                    assert!(rig.server.calls().contains(&FakeCall::FinishAudio));
+                } else {
+                    assert_eq!(rig.server.input_ended_calls(), 1);
+                }
+                rig.handle.cancel();
+                rig.finals("and more").await;
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Cancelled {
+                        dictated: Some("Saved paragraph".to_owned())
+                    },
+                    "words arriving after the cancel are not kept (buffered={buffered})"
+                );
+                assert_eq!(rig.started(Cue::Accepted).len(), 0);
+                assert_eq!(rig.server.calls().last(), Some(&FakeCall::Cancel));
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_streaming_capture_uses_the_release_wait_rules() {
+    LocalSet::new()
+        .run_until(async {
+            // A decoder that re-hears the end gets 400 ms, not 250.
+            let (mut rig, engine, frames) = Rig::new("{}");
+            rig.server.release_limit(ms(400));
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1000, Kind::Quiet).await;
+            rig.finals("Saved").await;
+            rig.at(1040).await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            rig.at(1289).await;
+            assert!(!task.is_finished(), "250 ms is not this decoder's wait");
+            rig.finals("last words").await;
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: Some("Saved last words".to_owned()),
+                }
+            );
+
+            // A recognizer behind at the failure keeps waiting; a final for part of the audio is
+            // kept as words but does not end the capture, and the 15 s ceiling still applies.
+            let dir = record_dir("mic-drain-behind");
+            let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+            let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+            rig.server.behind(true);
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1000, Kind::Voice).await;
+            rig.finals("Saved").await;
+            rig.at(1040).await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            rig.at(1290).await;
+            assert!(
+                !task.is_finished(),
+                "a behind recognizer outlives the 250 ms wait"
+            );
+            rig.finals("partial stretch").await;
+            assert!(
+                !task.is_finished(),
+                "one stretch's final is not the capture's last word"
+            );
+            rig.server.behind(false);
+            rig.at(1300).await;
+            rig.finals("last words").await;
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: Some("Saved partial stretch last words".to_owned()),
+                }
+            );
+            let waited = read_lines(&dir.join("metrics.jsonl"))
+                .into_iter()
+                .find(|line| line["event"] == "desktop_interrupted_wait")
+                .expect("the behind wait is recorded");
+            assert_eq!(waited["outcome"], "final", "{waited}");
+            assert_eq!(waited["duration_ms"], 260.0, "{waited}");
+
+            // With no answer at all, the wait stops at the 15 s ceiling.
+            let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+            let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+            rig.server.behind(true);
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1000, Kind::Voice).await;
+            rig.finals("Saved").await;
+            rig.at(1040).await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            rig.at(16_039).await;
+            assert!(!task.is_finished(), "the recognizer is still behind");
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: Some("Saved".to_owned()),
+                }
+            );
+            assert_eq!(
+                rig.started(Cue::Error),
+                [16_040],
+                "the 15 s ceiling ended it"
+            );
+            let bounded = read_lines(&dir.join("metrics.jsonl"))
+                .into_iter()
+                .rfind(|line| line["event"] == "desktop_interrupted_wait")
+                .expect("the bounded wait is recorded");
+            assert_eq!(bounded["outcome"], "bound", "{bounded}");
+            assert_eq!(bounded["duration_ms"], 15_000.0, "{bounded}");
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_buffered_capture_ends_input_only_with_voice() {
+    LocalSet::new()
+        .run_until(async {
+            // A buffered recognizer is told by finish_audio, and its own final wait applies.
+            let (mut rig, engine, frames) = Rig::new("{}");
+            rig.server.buffer_audio();
+            rig.server.final_wait(ms(500));
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1000, Kind::Voice).await;
+            rig.finals("Saved").await;
+            rig.at(1040).await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            assert!(
+                rig.server.calls().contains(&FakeCall::FinishAudio),
+                "a buffering recognizer is given its audio before the wait"
+            );
+            rig.at(1490).await;
+            assert!(
+                !task.is_finished(),
+                "the buffered final has its own 500 ms wait"
+            );
+            rig.finals("last words").await;
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: Some("Saved last words".to_owned()),
+                }
+            );
+
+            let (mut rig, engine, frames) = Rig::new("{}");
+            rig.server.buffer_audio();
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(400, Kind::Quiet).await;
+            rig.feed.fail(AudioError::DeviceLost);
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: None,
+                }
+            );
+            assert!(
+                !rig.server.calls().contains(&FakeCall::FinishAudio),
+                "an interruption does not upload a clip with no voice"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_released_hold_does_not_end_input_again() {
+    LocalSet::new()
+        .run_until(async {
+            // A hold that already ended its input is not ended twice by the failure.
+            let (mut rig, engine, frames) = Rig::new("{}");
+            let task = hold_task(engine, frames);
+            rig.hold().await;
+            rig.say(1000, Say::Final("Saved")).await;
+            rig.release(1200).await;
+            rig.at(1250).await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            rig.finals("last words").await;
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: Some("Saved last words".to_owned()),
+                }
+            );
+            assert_eq!(
+                rig.server.input_ended_calls(),
+                1,
+                "the release owns the one ending"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_streaming_capture_keeps_a_partial_until_a_final_replaces_it() {
+    LocalSet::new()
+        .run_until(async {
+            for (buffered, partial_before_failure, final_arrives) in [
+                (false, true, false),
+                (false, false, false),
+                (false, false, true),
+                (true, false, false),
+            ] {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                if buffered {
+                    rig.server.buffer_audio();
+                    rig.server.final_wait(ms(250));
+                }
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Voice).await;
+                rig.finals("Saved").await;
+                if partial_before_failure {
+                    rig.partial("likely ending submit").await;
+                }
+                rig.feed.fail(AudioError::DeviceLost);
+                settle().await;
+                if !partial_before_failure {
+                    rig.partial("likely ending submit").await;
+                }
+                if final_arrives {
+                    rig.finals("exact ending submit").await;
+                }
+                let kept = match (buffered, final_arrives) {
+                    (true, _) => "Saved",
+                    (_, true) => "Saved exact ending submit",
+                    _ => "Saved likely ending submit",
+                };
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Failed {
+                        error: CaptureError::Audio(AudioError::DeviceLost),
+                        recoverable_text: Some(kept.to_owned()),
+                    },
+                    "buffered={buffered}, partial_before_failure={partial_before_failure}, final_arrives={final_arrives}"
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_microphone_failure_before_ready_keeps_queued_hold_speech_within_the_connection_bound() {
+    for (ready_before_fault, ready_after_fault) in [(true, false), (false, true), (false, false)] {
+        LocalSet::new()
+            .run_until(async {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                rig.cues.set_length(Cue::Wake, ms(1000));
+                let task = hold_task(engine, frames);
+                rig.press().await;
+                if ready_before_fault {
+                    rig.server.ready();
+                    settle().await;
+                }
+                rig.feed_until(400, Kind::Voice).await;
+                let marker = quiet(901);
+                rig.feed.send(marker);
+                rig.feed.fail(AudioError::DeviceLost);
+                settle().await;
+                if ready_after_fault {
+                    rig.at(500).await;
+                    rig.server.ready();
+                    settle().await;
+                }
+                let recoverable_text = if ready_before_fault || ready_after_fault {
+                    assert!(
+                        rig.sent().contains(&marker),
+                        "the hold's queued audio reaches an available session"
+                    );
+                    rig.finals("held before ready").await;
+                    Some("held before ready".to_owned())
+                } else {
+                    rig.at(7999).await;
+                    assert!(
+                        !task.is_finished(),
+                        "connection gets the existing 8 s bound"
+                    );
+                    rig.at(8000).await;
+                    None
+                };
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Failed {
+                        error: CaptureError::Audio(AudioError::DeviceLost),
+                        recoverable_text,
+                    }
+                );
+            })
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_wins_while_interrupted_audio_waits_for_a_session() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            let task = capture_task(engine, frames);
+            rig.wake_word().await;
+            rig.at(230).await;
+            rig.feed.send(audible(901));
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            assert!(
+                !task.is_finished(),
+                "the capture is still trying to recover audio"
+            );
+            rig.handle.cancel();
+            rig.server.ready();
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Cancelled { dictated: None }
+            );
+            assert_eq!(rig.server.input_ended_calls(), 0);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_microphone_failure_at_hold_release_drains_before_the_cutoff() {
+    for after_release in [false, true] {
+        LocalSet::new()
+            .run_until(async {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                let task = hold_task(engine, frames);
+                rig.hold().await;
+                rig.feed_until(1000, Kind::Voice).await;
+                let before = quiet(901);
+                let after = quiet(902);
+                rig.feed.send(before);
+                rig.key.set(false);
+                if after_release {
+                    rig.feed.send(after);
+                }
+                rig.feed.fail(AudioError::DeviceLost);
+                settle().await;
+                assert!(
+                    rig.sent().contains(&before),
+                    "the pre-release frame was kept"
+                );
+                assert!(
+                    !rig.sent().contains(&after),
+                    "the post-release frame was dropped"
+                );
+                assert_eq!(rig.server.input_ended_calls(), 1);
+                rig.finals("through the cutoff").await;
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Failed {
+                        error: CaptureError::Audio(AudioError::DeviceLost),
+                        recoverable_text: Some("through the cutoff".to_owned()),
+                    }
+                );
+            })
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_capture_never_takes_an_armed_ending() {
+    for (words, kept) in [
+        ("Hello submit", "Hello submit and more"),
+        ("open example.com", "open example.com and more"),
+    ] {
+        LocalSet::new()
+            .run_until(async {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Quiet).await;
+                rig.finals(words).await;
+                rig.at(1040).await;
+                rig.feed.fail(AudioError::DeviceLost);
+                settle().await;
+                rig.finals("and more").await;
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Failed {
+                        error: CaptureError::Audio(AudioError::DeviceLost),
+                        recoverable_text: Some(kept.to_owned()),
+                    },
+                    "{words}: the armed ending is kept as words, never sent"
+                );
+                assert!(
+                    rig.started(Cue::Accepted).is_empty(),
+                    "{words}: no ending cue from a failed capture"
+                );
+                assert_eq!(rig.server.calls().last(), Some(&FakeCall::Cancel));
+            })
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_capture_treats_an_ending_in_an_in_flight_final_as_words() {
+    for simultaneous in [false, true] {
+        LocalSet::new()
+            .run_until(async {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                rig.server.behind(true);
+                let task = capture_task(engine, frames);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Voice).await;
+                rig.feed.send(quiet(901));
+                rig.feed.fail(AudioError::DeviceLost);
+                if !simultaneous {
+                    settle().await;
+                }
+                rig.finals("Hello submit").await;
+                assert!(
+                    !matches!(rig.state(), EngineState::PendingEnding { .. }),
+                    "the interrupt must not present a Submit preview (simultaneous={simultaneous})"
+                );
+                rig.server.behind(false);
+                rig.finals("and more").await;
+                assert_eq!(
+                    finished(task).await,
+                    CaptureOutcome::Failed {
+                        error: CaptureError::Audio(AudioError::DeviceLost),
+                        recoverable_text: Some("Hello submit and more".to_owned()),
+                    }
+                );
+            })
+            .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
