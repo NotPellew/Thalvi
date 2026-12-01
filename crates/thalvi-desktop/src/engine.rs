@@ -33,10 +33,10 @@ use crate::frame::{FRAME_SAMPLES, Frame, Order, Queued};
 use crate::hold::{Action, Cutoff, KeyMode, KeyState, Press, Presses, Refusal};
 use crate::metrics::{Dictation, Event, Metrics, RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
-use crate::numbers;
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
 };
+use crate::replacements::{self, Replacements};
 use crate::report::UserError;
 use crate::secondary::Language;
 use crate::transducer::SpeechChoice;
@@ -523,12 +523,12 @@ enum ListenState {
     Active,
 }
 
-/// How a delivered dictation's number words are written: the switch, the word list whose tokens
-/// stay, and the language the recognizer was told.
-struct NumberRules {
-    as_digits: bool,
+/// The local corrections and number rules for settled dictation text.
+struct FinalTextRules {
+    replacements: Replacements,
+    numbers_as_digits: bool,
     words: Vec<String>,
-    language: Option<Language>,
+    language_hint: Option<Language>,
 }
 
 /// Wake listening and capture, owning everything they share.
@@ -547,8 +547,7 @@ pub struct Engine<R, W, C> {
     scripts: Vec<Script>,
     limits: CaptureLimits,
     writing: Option<Writing>,
-    /// How a delivered paste, submit or write writes its number words.
-    number_rules: NumberRules,
+    final_text_rules: FinalTextRules,
     /// The language of the capture's words: the entry hint until the recognizer reports the
     /// language it detected.
     language: Option<Language>,
@@ -1135,13 +1134,14 @@ where
             scripts: config.scripts.clone(),
             limits: config.capture_limits,
             writing: config.writing.clone(),
-            number_rules: NumberRules {
-                as_digits: config
+            final_text_rules: FinalTextRules {
+                replacements: config.stt.replacements.clone(),
+                numbers_as_digits: config
                     .writing
                     .as_ref()
                     .is_none_or(Writing::numbers_as_digits),
                 words: config.stt.phrases.phrases().to_vec(),
-                language: config.stt.entries.active_live().language(),
+                language_hint: config.stt.entries.active_live().language(),
             },
             language: config.stt.entries.active_live().language(),
             chat: parts.chat,
@@ -1876,7 +1876,7 @@ where
         let Some(session) = session else {
             return Err((Done::Failed(self.not_ready()), decided));
         };
-        self.language = self.number_rules.language;
+        self.language = self.final_text_rules.language_hint;
         let buffers_audio = session.buffers_audio();
         let live = Live {
             session,
@@ -2446,8 +2446,8 @@ where
     fn on_armed(&self, live: &mut Live<R::Session>, mut pending: PendingEnding) -> Option<Done> {
         live.submit_preview = None;
         // A submit's confirmation shows its formatted text, which is sent as shown.
-        if pending.route == CaptureRoute::Submit && self.number_rules.as_digits {
-            pending.text = self.text_with_numbers(&pending.text);
+        if pending.route == CaptureRoute::Submit {
+            pending.text = self.format_final_text(std::mem::take(&mut pending.text));
             if let Some(stored) = live.text.pending_mut() {
                 stored.text.clone_from(&pending.text);
             }
@@ -2958,10 +2958,11 @@ where
         decided: Instant,
     ) -> CaptureOutcome {
         let outcome = match outcome {
-            CaptureOutcome::Accepted(request)
-                if self.number_rules.as_digits && Self::formats_on_delivery(request.route) =>
+            CaptureOutcome::Accepted(mut request)
+                if matches!(request.route, CaptureRoute::Paste | CaptureRoute::Write) =>
             {
-                CaptureOutcome::Accepted(self.delivered_with_numbers(&request))
+                request.text = self.format_final_text(request.text);
+                CaptureOutcome::Accepted(request)
             }
             other => other,
         };
@@ -3128,24 +3129,16 @@ where
         self.queue_cue(live, Cue::Provisional);
     }
 
-    /// The text about to be delivered, with its number words as digits. A task is never
-    /// formatted. Counts how many numbers changed, never the text.
-    fn delivered_with_numbers(&self, request: &CaptureRequest) -> CaptureRequest {
-        CaptureRequest {
-            route: request.route,
-            text: self.text_with_numbers(&request.text),
-        }
-    }
-
-    /// Whether delivery formats this route's text: a task never is, and a submit is formatted
-    /// before its confirmation.
-    fn formats_on_delivery(route: CaptureRoute) -> bool {
-        matches!(route, CaptureRoute::Paste | CaptureRoute::Write)
-    }
-
-    /// `text` with its number words as digits; callers only pass formatted routes with digits on.
-    fn text_with_numbers(&self, text: &str) -> String {
-        let formatted = numbers::format(text, self.language, &self.number_rules.words);
+    /// Applies local rules before cleanup, writing or a submit's confirmation.
+    fn format_final_text(&self, text: String) -> String {
+        let rules = &self.final_text_rules;
+        let formatted = replacements::format_final(
+            text,
+            &rules.replacements,
+            rules.numbers_as_digits,
+            self.language,
+            &rules.words,
+        );
         if formatted.rewritten > 0 {
             self.recorder.metric(
                 Event::Numbers,

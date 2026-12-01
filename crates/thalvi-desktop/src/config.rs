@@ -17,6 +17,7 @@ use crate::host::{App, Desktop, HostError, Modifier, Shortcut, WebUrl};
 use crate::metrics::RecordKinds;
 use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
+use crate::replacements::Replacements;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
 
@@ -318,8 +319,8 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
     };
     let raw_stt: RawStt = serde_json::from_value(serde_json::Value::Object(stt))
         .map_err(|error: serde_json::Error| error.to_string())?;
-    let (entries, phrases) = raw_stt
-        .entries()
+    let stt = raw_stt
+        .build(learn_from_corrections)
         .map_err(|error: EntryError| error.to_string())?;
     Ok(DesktopConfig {
         wake: raw.wake,
@@ -327,11 +328,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         ending_pause: raw.ending_pause,
         capture_limits: raw.capture_limits,
         endings: raw.endings,
-        stt: SttConfig {
-            entries,
-            phrases,
-            learn_from_corrections,
-        },
+        stt,
         apps,
         scripts,
         overlay: raw.overlay,
@@ -497,6 +494,8 @@ pub struct SttConfig {
     pub entries: Entries,
     /// Spellings recognition favours, on this computer and on a recognizer that boosts phrases.
     pub phrases: WordList,
+    /// Corrections to the final dictation text.
+    pub replacements: Replacements,
     /// Whether Thalvi learns from a cleanup of the text it pasted. Off by default, so the file
     /// keeps the switch only when it is on.
     pub learn_from_corrections: bool,
@@ -509,12 +508,15 @@ impl Serialize for SttConfig {
             entries: &'a Entries,
             #[serde(skip_serializing_if = "WordList::is_empty")]
             phrases: &'a WordList,
+            #[serde(skip_serializing_if = "Replacements::is_empty")]
+            replacements: &'a Replacements,
             #[serde(skip_serializing_if = "Option::is_none")]
             learn_from_corrections: Option<bool>,
         }
         FileStt {
             entries: &self.entries,
             phrases: &self.phrases,
+            replacements: &self.replacements,
             learn_from_corrections: self.learn_from_corrections.then_some(true),
         }
         .serialize(serializer)
@@ -1373,6 +1375,79 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("1 to 40 characters"), "{error}");
+    }
+
+    #[test]
+    fn replacements_round_trip_exactly_and_an_empty_list_is_omitted() {
+        let entries = json!([{"heard": "get hub", "written": " GitHub  "},
+            {"heard": "Ä".repeat(60), "written": "Ä".repeat(60)}]);
+        let config = parse(&json!({"stt": {"replacements": entries}}).to_string()).unwrap();
+        let written = serde_json::to_value(&config).unwrap();
+        assert_eq!(written["stt"]["replacements"], entries);
+        assert_eq!(parse(&written.to_string()).unwrap(), config);
+        for input in ["{}", r#"{"stt":{"replacements":[]}}"#] {
+            assert!(
+                serde_json::to_value(parse(input).unwrap()).unwrap()["stt"]
+                    .get("replacements")
+                    .is_none()
+            );
+        }
+        let full: Vec<_> = (0..100)
+            .map(|index| json!({"heard": format!("term {index}"), "written": "term"}))
+            .collect();
+        let config = parse(&json!({"stt": {"replacements": full}}).to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(config).unwrap()["stt"]["replacements"],
+            json!(full)
+        );
+    }
+
+    #[test]
+    fn replacement_validation_names_the_failed_rule() {
+        let entry = |heard: &str, written: &str| json!({"heard": heard, "written": written});
+        let too_many: Vec<_> = (0..101)
+            .map(|index| entry(&format!("term {index}"), "term"))
+            .collect();
+        let mut mismatches = Vec::new();
+        for (entries, reason) in [
+            (
+                json!([entry("", "GitHub")]),
+                "Heard phrases must be 1 to 60 characters.",
+            ),
+            (
+                json!([entry(&"ä".repeat(61), "GitHub")]),
+                "Heard phrases must be 1 to 60 characters.",
+            ),
+            (
+                json!([entry("?!", "GitHub")]),
+                "A heard phrase must contain a letter or digit.",
+            ),
+            (
+                json!([entry("get hub", "")]),
+                "Written replacements must be 1 to 60 characters.",
+            ),
+            (
+                json!([entry("get hub", &"ä".repeat(61))]),
+                "Written replacements must be 1 to 60 characters.",
+            ),
+            (
+                json!([entry("ÄΣ", "one"), entry("äς", "two")]),
+                "Each heard phrase must be unique, ignoring case.",
+            ),
+            (
+                json!(too_many),
+                "Replacements can hold at most 100 entries.",
+            ),
+        ] {
+            let actual = parse(&json!({"stt": {"replacements": entries}}).to_string())
+                .err()
+                .map(|error| error.to_string());
+            let expected = format!("The desktop config is not valid: {reason}");
+            if actual.as_deref() != Some(expected.as_str()) {
+                mismatches.push((expected, actual));
+            }
+        }
+        assert!(mismatches.is_empty(), "(expected, actual): {mismatches:#?}");
     }
 
     #[test]
