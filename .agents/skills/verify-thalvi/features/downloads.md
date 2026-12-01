@@ -10,7 +10,7 @@ Spec: none — no runner drives the real app; download, hashing and timeouts are
 
 - `downloads-start` a start fetches only the selected wake head, the mel and embedding models, the active on-device speech model.
 - `downloads-wake` Listening → **Wake model (dictation)**: choosing a model downloads it and the row shows **Downloading…**; **Download** retries.
-- `downloads-speech` Recognition → speech model cards with size, **Download**, **Checking files…**, **Downloading… N%** and **Copy report** on failure.
+- `downloads-speech` Recognition → speech model cards with size, **Download**, **Checking files…**, **Downloading… N%** and **Copy report** on failure. A model the drop-down marks **likely too slow here** first shows a warning with **Use anyway** and **Keep current**: **Keep current** downloads nothing and restores the drop-down, **Use anyway** downloads and switches as usual. See [Recognition](recognition.md) for the CPU-only run.
 - `downloads-failure` a failure names the host and says **Check the internet connection and try again.**, beside the row and in the error bar.
 
 ## How to get to it (user POV)

@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::models::SpeechProgress;
@@ -75,6 +76,29 @@ impl Fallback {
 pub enum Device {
     Gpu(Gpu),
     Cpu(Fallback),
+}
+
+/// Whether a model will likely keep up with speech on a device, estimated from its measured speed there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    KeepsUp,
+    LikelyTooSlow,
+}
+
+/// A model is likely too slow from this real-time factor (compute seconds per second of audio) up.
+const TOO_SLOW_RTF: f64 = 0.5;
+
+impl Fit {
+    /// The fit of a model whose measured CPU real-time factor is `rtf`.
+    #[must_use]
+    pub fn on_cpu(rtf: f64) -> Self {
+        if rtf >= TOO_SLOW_RTF {
+            Self::LikelyTooSlow
+        } else {
+            Self::KeepsUp
+        }
+    }
 }
 
 impl Device {
@@ -409,6 +433,25 @@ mod tests {
             name: "NVIDIA GeForce RTX 5070 Ti".to_owned(),
             api: "Vulkan",
         }
+    }
+
+    #[test]
+    fn the_cpu_fit_is_likely_too_slow_from_the_threshold_up() {
+        for (rtf, expected) in [
+            (0.49, Fit::KeepsUp),
+            (0.5, Fit::LikelyTooSlow),
+            (1.0, Fit::LikelyTooSlow),
+        ] {
+            assert_eq!(Fit::on_cpu(rtf), expected, "{rtf:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(Fit::KeepsUp).expect("serializes"),
+            serde_json::json!("keeps_up")
+        );
+        assert_eq!(
+            serde_json::to_value(Fit::LikelyTooSlow).expect("serializes"),
+            serde_json::json!("likely_too_slow")
+        );
     }
 
     #[test]

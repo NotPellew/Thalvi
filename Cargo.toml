@@ -46,7 +46,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 rtrb = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 nix = { version = "0.31", default-features = false, features = ["socket"] }
-rustix = { version = "1", default-features = false, features = ["std", "process"] }
+rustix = { version = "1", default-features = false, features = ["std", "process", "event", "pipe"] }
 serde = { version = "1", features = ["derive"] }
 semver = "1"
 serde_json = { version = "1", features = ["raw_value"] }
@@ -57,6 +57,8 @@ tiny-skia = "0.12"
 cosmic-text = "0.19"
 smithay-client-toolkit = { version = "0.21", default-features = false }
 wayland-client = "0.31"
+wayland-protocols = "0.32"
+wayland-protocols-wlr = "0.3"
 x11rb = { version = "0.14", features = ["randr", "shape"] }
 zbus = "5.19"
 tokio = { version = "1", features = ["full"] }

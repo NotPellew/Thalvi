@@ -1132,7 +1132,21 @@ function serverWhere(entry: RealtimeEntry | OpenAiEntry): string {
 /** A catalog model as the model drop-down lists it: what it is, its size, and `state`. */
 function modelLabel(info: SpeechModelInfo, state: string): string {
   const languages = info.languages.length === 1 ? info.languages.join("") : `${String(info.languages.length)} languages`;
-  return [info.title, languages, formatSize(info.size), state].filter((part) => part !== "").join(" · ");
+  const slow = info.fit === "likely_too_slow" ? "likely too slow here" : "";
+  return [info.title, languages, formatSize(info.size), state, slow].filter((part) => part !== "").join(" · ");
+}
+
+/** The line under the on-device row: whether the model in use will likely keep up here. */
+function fitLine(info: SpeechModelInfo): string {
+  return `${info.fit === "likely_too_slow" ? "Likely too slow" : "Keeps up"} on this ${info.on_gpu ? "GPU" : "CPU"}`;
+}
+
+/** The warning shown for a pick that will likely be too slow on this computer. */
+function slowWarning(info: SpeechModelInfo): string {
+  const parakeet = info.languages.some((language) => language !== "English")
+    ? " Parakeet TDT v3 covers the same languages and is lighter."
+    : "";
+  return `${info.title} will likely be too slow on this computer's ${info.on_gpu ? "GPU" : "CPU"}.${parakeet}`;
 }
 
 /** Whether a download step is still running. */
@@ -1496,6 +1510,8 @@ function speech(context: PageContext): SpeechRows {
     const base = choiceBase(id);
     let shown: OnDeviceEntry = { id, kind: "on_device", name: "", active: false };
     const saved = (): string => shown.model ?? SPEECH_MODEL;
+    /** The likely too slow pick the warning is asking about, until it is answered. */
+    let slowChoice: string | null = null;
     const picker = el("select", { id: uid("f") });
     const line = el("small", { class: "device" });
     const meter = el("progress", { max: "100", value: "0", hidden: true });
@@ -1531,6 +1547,18 @@ function speech(context: PageContext): SpeechRows {
       );
     });
     const progress = el("div", { class: "trow progress", hidden: true }, meter, status, cancel);
+    const warnText = note();
+    const useAnyway = button("Use anyway", () => {
+      if (slowChoice === null) return;
+      startSwitch(slowChoice);
+      picker.focus();
+    });
+    const keepCurrent = button("Keep current", () => {
+      slowChoice = null;
+      render();
+      picker.focus();
+    }, "quiet");
+    const warning = el("div", { class: "trow warning", hidden: true }, warnText, useAnyway, keepCurrent);
     const folderPath = controls.draftText("", () => undefined, { placeholder: "/path/to/model-folder", label: "Your own model folder" });
     const folderInput = folderPath.field as HTMLInputElement;
     const useFolder = button("Use folder", () => {
@@ -1556,11 +1584,13 @@ function speech(context: PageContext): SpeechRows {
       });
     });
     const facts = details(`recognition/on-device/${id}/details`, "Details", [about, source]);
-    base.node.append(base.radio, base.name, el("span", { class: "detail" }, picker), el("div", { class: "under" }, line, listProblem, progress, download, folder, facts), base.notes);
+    base.node.append(base.radio, base.name, el("span", { class: "detail" }, picker), el("div", { class: "under" }, line, listProblem, warning, progress, download, folder, facts), base.notes);
 
     picker.addEventListener("change", () => {
       if (picker.value === OWN_FOLDER) {
+        slowChoice = null;
         folder.hidden = false;
+        refresh();
         folderInput.focus();
         return;
       }
@@ -1568,9 +1598,26 @@ function speech(context: PageContext): SpeechRows {
       choose(picker.value);
     });
 
-    /** Fetches `model` and makes it this entry's model, or stops the switch in flight when it is the saved one. */
+    /** Asks about `model` first when it will likely be too slow here; otherwise starts the switch to it. */
     function choose(model: string): void {
+      if (model === saved() && slowChoice !== null && pending?.id !== id) {
+        slowChoice = null;
+        render();
+        return;
+      }
+      if (model !== saved() && speechModelList.find((info) => info.name === model)?.fit === "likely_too_slow") {
+        forgetNotes();
+        slowChoice = model;
+        render();
+        return;
+      }
+      startSwitch(model);
+    }
+
+    /** Fetches `model` and makes it this entry's model, or stops the switch in flight when it is the saved one. */
+    function startSwitch(model: string): void {
       forgetNotes();
+      slowChoice = null;
       const choice = model === saved() ? null : { id, name: model };
       pending = choice;
       if (choice === null) folder.hidden = true;
@@ -1591,7 +1638,7 @@ function speech(context: PageContext): SpeechRows {
 
     function refresh(): void {
       const mine = pending?.id === id ? pending : null;
-      const wanted = mine?.name ?? saved();
+      const wanted = slowChoice ?? mine?.name ?? saved();
       const options: [string, string][] = speechModelList.map((info) => [info.name, modelLabel(info, modelState(info))]);
       if (!speechModelList.some((info) => info.name === saved()) && !isModelFolder(saved())) options.push([saved(), titleOf(saved())]);
       for (const own of new Set([saved(), wanted].filter(isModelFolder))) options.push([own, `Your own folder · ${fileName(own)}`]);
@@ -1628,6 +1675,9 @@ function speech(context: PageContext): SpeechRows {
       busy(download, running(step));
       if (info !== undefined) download.textContent = `Download ${info.title} (${formatSize(info.size)})`;
       say(listProblem, modelsProblem);
+      const slowInfo = slowChoice === null ? undefined : speechModelList.find((info) => info.name === slowChoice);
+      warning.hidden = slowInfo === undefined;
+      if (slowInfo !== undefined) say(warnText, slowWarning(slowInfo));
       facts.hidden = info === undefined;
       if (info !== undefined) about.textContent = `${info.description} Languages: ${info.languages.join(", ")}. License: ${info.license}. `;
     }
@@ -1639,15 +1689,18 @@ function speech(context: PageContext): SpeechRows {
         base.sync(entry);
         picker.setAttribute("aria-label", `Model for ${entry.name}`);
         const model = saved();
+        const info = speechModelList.find((item) => item.name === model);
         if (isModelFolder(model)) {
+          line.removeAttribute("title");
           line.textContent = `Your own model folder: ${model} · audio stays here`;
         } else {
+          line.textContent = info === undefined ? "" : `${fitLine(info)} · audio stays here`;
           backend.speechDevice(model).then(
             (text) => {
-              if (saved() === model) line.textContent = `${text} · audio stays here`;
+              if (saved() === model) line.title = text;
             },
             (error: unknown) => {
-              line.textContent = errorText(error);
+              if (saved() === model) line.title = errorText(error);
             },
           );
         }

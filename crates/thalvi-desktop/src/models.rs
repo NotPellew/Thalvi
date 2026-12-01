@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::device::{Device, Export};
+use crate::device::{Device, Export, Fallback, Fit};
 use crate::report::{CertificateProblem, UserError};
 use crate::transducer::SpeechChoice;
 use crate::whisper::WhisperBackend;
@@ -342,6 +342,10 @@ pub struct SpeechModelInfo {
     pub languages: &'static [&'static str],
     /// Every file is on disk at its pinned size.
     pub cached: bool,
+    /// Whether the model will likely keep up with speech on the effective device here.
+    pub fit: Fit,
+    /// Whether the effective device the model loads on here is a GPU.
+    pub on_gpu: bool,
 }
 
 /// One file of a catalog speech model, stored under `<model>.<file>`.
@@ -562,6 +566,35 @@ impl CatalogSpeech {
     #[must_use]
     pub fn uses_gpu(self) -> bool {
         self.gpu_assets().is_some()
+    }
+
+    /// The estimated fit of the model on `device`, from its measured real-time factor there.
+    fn fit(self, device: &Device) -> Fit {
+        match device {
+            Device::Cpu(_) => Fit::on_cpu(self.cpu_real_time_factor()),
+            Device::Gpu(_) => Fit::KeepsUp,
+        }
+    }
+
+    /// The measured CPU real-time factors (decisions/recognition.md): Parakeet TDT v3 about 0.15× real
+    /// time and Nemotron Unified about 1×, while Nemotron Streaming's release build took a median
+    /// 34.6 ms of compute per 160 ms of audio on the desktop rig's CPU, 0.22.
+    fn cpu_real_time_factor(self) -> f64 {
+        match self {
+            Self::Nemotron160ms => 0.22,
+            Self::Unified160ms => 1.0,
+            Self::ParakeetTdtV3 => 0.15,
+        }
+    }
+
+    /// The approximate GPU real-time factor. Unified's 0.2× estimate uses the RTX 5070 Ti's
+    /// median 32 ms partial lag per 160 ms step from #282 as a proxy for compute time.
+    #[must_use]
+    pub fn gpu_real_time_factor(self) -> Option<f64> {
+        match self {
+            Self::Unified160ms => Some(0.2),
+            Self::Nemotron160ms | Self::ParakeetTdtV3 => None,
+        }
     }
 
     /// The fp16 export that a GPU runs, kept in a folder of its own so the encoder finds its data file by the
@@ -1058,15 +1091,30 @@ impl ModelStore {
         models
     }
 
-    /// The catalog models with whether each is already downloaded; the files counted are those `device`
-    /// says the model loads.
+    /// Lists the catalog. `placement` gives the download plan and the device actually in use, if loaded.
+    /// Size and cached status describe the download. Fit follows the loaded device or the load plan with
+    /// the files already on disk.
     pub async fn speech_models(
         &self,
-        device: impl Fn(CatalogSpeech) -> Device,
+        placement: impl Fn(CatalogSpeech) -> (Device, Option<Device>),
     ) -> Vec<SpeechModelInfo> {
         let mut models = Vec::new();
         for model in CatalogSpeech::ALL {
-            let assets = model.assets_on(&device(model));
+            let (plan, loaded) = placement(model);
+            let plan = if model.uses_gpu() {
+                plan
+            } else {
+                Device::Cpu(Fallback::CpuModel)
+            };
+            let assets = model.assets_on(&plan);
+            let cached = self.is_cached(&assets).await;
+            let effective = match loaded {
+                Some(device) => device,
+                None if matches!(plan, Device::Gpu(_)) && !cached => {
+                    plan.given_files(false, self.is_cached(&model.assets()).await)
+                }
+                None => plan,
+            };
             models.push(SpeechModelInfo {
                 name: model.name(),
                 title: model.title(),
@@ -1075,7 +1123,9 @@ impl ModelStore {
                 source: model.source(),
                 license: model.license(),
                 languages: model.languages(),
-                cached: self.is_cached(&assets).await,
+                cached,
+                fit: model.fit(&effective),
+                on_gpu: matches!(effective, Device::Gpu(_)),
             });
         }
         models
@@ -1094,6 +1144,11 @@ impl ModelStore {
                 license: "MIT",
                 languages: &["English", "German"],
                 cached,
+                fit: match backend {
+                    WhisperBackend::Cpu => Fit::on_cpu(1.0),
+                    WhisperBackend::Vulkan => Fit::KeepsUp,
+                },
+                on_gpu: matches!(backend, WhisperBackend::Vulkan),
             })
             .to_vec()
     }

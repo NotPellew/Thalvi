@@ -5270,6 +5270,8 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "webrtc-vad",
  "windows",
  "windows-core",

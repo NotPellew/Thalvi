@@ -105,6 +105,8 @@ export const NEMOTRON: SpeechModelInfo = {
   license: "NVIDIA Open Model License",
   languages: ["English"],
   cached: false,
+  fit: "keeps_up",
+  on_gpu: false,
 };
 
 export const UNIFIED: SpeechModelInfo = {
@@ -116,6 +118,8 @@ export const UNIFIED: SpeechModelInfo = {
   license: "OpenMDW-1.1",
   languages: UNIFIED_LANGUAGES,
   cached: false,
+  fit: "likely_too_slow",
+  on_gpu: false,
 };
 
 export const WHISPER: SpeechModelInfo = {
@@ -127,6 +131,8 @@ export const WHISPER: SpeechModelInfo = {
   license: "MIT",
   languages: ["English", "German"],
   cached: false,
+  fit: "likely_too_slow",
+  on_gpu: false,
 };
 
 /** A backend whose calls are spies and whose events the test emits. */

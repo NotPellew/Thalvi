@@ -708,6 +708,7 @@ impl<A: Win32> Host for Windows<A> {
             Ok(true) => Ok(Restored::Back {
                 formats: clips.len(),
                 bytes: clips.iter().map(|clip| clip.data.len()).sum(),
+                skipped_formats: 0,
                 snapshot,
             }),
             Ok(false) => Ok(Restored::Newer),
@@ -1910,6 +1911,7 @@ mod tests {
         let back = |clips: &[Clip]| Restored::Back {
             formats: clips.len(),
             bytes: clips.iter().map(|clip| clip.data.len()).sum(),
+            skipped_formats: 0,
             snapshot: Duration::ZERO,
         };
         let kept = Restored::Kept {
@@ -1953,9 +1955,15 @@ mod tests {
             }
 
             let untimed = match desktop.restore_clipboard().unwrap() {
-                Restored::Back { formats, bytes, .. } => Restored::Back {
+                Restored::Back {
                     formats,
                     bytes,
+                    skipped_formats,
+                    ..
+                } => Restored::Back {
+                    formats,
+                    bytes,
+                    skipped_formats,
                     snapshot: Duration::ZERO,
                 },
                 Restored::Kept { why, .. } => Restored::Kept {
