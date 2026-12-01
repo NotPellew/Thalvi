@@ -2022,7 +2022,7 @@ describe("the on-device row", () => {
   const meter = (): HTMLProgressElement => progress().querySelector("progress") as HTMLProgressElement;
   const cancel = (): HTMLButtonElement => within(progress(), "Cancel");
   const deviceLine = (): string => row().querySelector(".device")?.textContent ?? "";
-  const deviceTitle = (): string => (row().querySelector(".device") as HTMLElement)?.title ?? "";
+  const deviceTitle = (): string => row().querySelector<HTMLElement>(".device")?.title ?? "";
   const warning = (): HTMLElement | null => row().querySelector<HTMLElement>(".trow.warning");
   const download = (): HTMLButtonElement | undefined => Array.from(row().querySelectorAll("button")).find((node) => node.textContent.startsWith("Download"));
   const copy = (): HTMLButtonElement | undefined => Array.from(row().querySelectorAll("button")).find((node) => node.textContent.startsWith("Cop"));
