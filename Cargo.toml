@@ -60,7 +60,7 @@ wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-protocols-wlr = "0.3"
 x11rb = { version = "0.14", features = ["randr", "shape"] }
-zbus = "5.19"
+zbus = "6.3"
 tokio = { version = "1", features = ["full"] }
 gtk = "0.18.2"
 tauri = { version = "2.12", features = ["tray-icon"] }
