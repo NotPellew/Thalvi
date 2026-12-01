@@ -12,7 +12,10 @@ The chat model: writing, cleanup and prompts.
 - **Dictation cleanup is opt-in.** `writing.clean_dictation`, stored only when on and refused without an endpoint, cleans each paste or submit with one built-in prompt and pastes the whole reply; a submit is cleaned before its confirmation, so that confirmation shows the text that will be sent; a failure or no reply within 3 s pastes the raw words and says so, and a cancel pastes nothing. Tasks and explicit writes are never cleaned.
   Why: tidier dictation must never cost the user their words.
   Rejected: cleaning by default, a user-editable cleanup prompt, pasting a partial reply.
-- **Local rules format dictated numbers as digits.** `writing.numbers_as_digits` defaults to on for English and German paste, submit, and write. One deterministic formatter runs after the ending is stripped and the final transcript settles, before cleanup and submit confirmation.
+- **Phrase replacements correct the final dictation.** After the ending is stripped, `stt.replacements` matches whole words ignoring case, taking the longest match and then the earliest.
+  Paste, submit and write use the result before number formatting, cleanup, writing or confirmation. Inserted spans are kept as written.
+  Why: repeated recognition mistakes have a deterministic local fix. Rejected: feeding replacements back through the same list.
+- **Local rules format dictated numbers as digits.** `writing.numbers_as_digits` defaults to on for English and German paste, submit, and write.
   Tasks, live partials, word-list tokens, and other languages pass through unchanged.
   Why: recognizers vary in how they write numbers. Local rules produce consistent digits offline, including without a chat endpoint.
   Rejected: relying on the cleanup prompt or encoding number style in the word list.
