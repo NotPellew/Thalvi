@@ -18,8 +18,8 @@ use axum::routing::get;
 use sha2::{Digest, Sha256};
 use thalvi_desktop::device::{Device, Fallback, Gpu};
 use thalvi_desktop::models::{
-    Asset, CatalogSpeech, ListedSpeech, ModelError, ModelKind, ModelStore, SpeechAssets,
-    SpeechDownloads, SpeechProgress, WHISPER_TURBO,
+    Asset, CatalogSpeech, ListedSpeech, ModelError, ModelFiles, ModelKind, ModelStore,
+    SpeechAssets, SpeechDownloads, SpeechProgress, WHISPER_TURBO,
 };
 use thalvi_desktop::report::causes;
 use thalvi_desktop::transducer::SpeechChoice;
@@ -567,7 +567,7 @@ async fn a_speech_model_is_cached_only_when_every_file_has_its_pinned_size() {
 async fn the_catalog_lists_each_model_with_its_size_license_languages_source_and_whether_it_is_downloaded()
  {
     let models = ModelStore::in_dir(dir("catalog"))
-        .speech_models(|_| Device::Cpu(Fallback::CpuModel))
+        .speech_models(|_| (Device::Cpu(Fallback::CpuModel), None))
         .await;
 
     let listed: Vec<_> = models
@@ -613,6 +613,28 @@ async fn the_catalog_lists_each_model_with_its_size_license_languages_source_and
         ]
     );
     assert!(models.iter().all(|model| !model.cached));
+    // The fit each model reports on the CPU: its measured real-time factor against the 0.5 threshold.
+    let serialized = serde_json::to_value(&models).expect("the list serializes");
+    let fits: Vec<(&str, serde_json::Value, bool)> = serialized
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|model| {
+            (
+                model["name"].as_str().expect("a name"),
+                model["fit"].clone(),
+                model["on_gpu"].as_bool().expect("on_gpu"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fits,
+        [
+            ("nemotron_160ms", serde_json::json!("keeps_up"), false),
+            ("unified_160ms", serde_json::json!("likely_too_slow"), false),
+            ("parakeet_tdt_v3", serde_json::json!("keeps_up"), false),
+        ]
+    );
     let unified = &models[1].languages;
     assert!(unified.is_sorted() && unified.contains(&"English") && unified.contains(&"Ukrainian"));
     assert_eq!(models[0].languages, ["English"]);
@@ -633,6 +655,98 @@ async fn the_catalog_lists_each_model_with_its_size_license_languages_source_and
         );
     }
     assert_eq!(CatalogSpeech::named("elsewhere"), None);
+}
+
+/// Puts every file of `assets` on disk at its pinned size, so the store counts them as cached.
+fn seed(dir: &std::path::Path, assets: &SpeechAssets<'_>) {
+    for asset in assets.files() {
+        let path = dir.join(asset.file_name);
+        fs::create_dir_all(path.parent().expect("a parent folder")).expect("dirs");
+        fs::File::create(&path)
+            .and_then(|file| file.set_len(asset.size))
+            .expect("seeded at the pinned size");
+    }
+}
+
+#[tokio::test]
+async fn the_fit_field_follows_the_effective_device_of_the_plan_and_the_measured_real_time_factors()
+{
+    for model in CatalogSpeech::ALL {
+        assert_eq!(model.gpu_real_time_factor().is_some(), model.uses_gpu());
+    }
+    let rtx = || {
+        Device::Gpu(Gpu {
+            name: "NVIDIA GeForce RTX 5070 Ti".to_owned(),
+            api: "Vulkan",
+        })
+    };
+    for (index, (case, plan, cpu_files_on_disk, loaded, expected_fit, expected_on_gpu)) in [
+        (
+            "CPU",
+            Device::Cpu(Fallback::NoUsableGpu),
+            false,
+            None,
+            "likely_too_slow",
+            false,
+        ),
+        ("GPU", rtx(), false, None, "keeps_up", true),
+        (
+            "missing GPU files",
+            rtx(),
+            true,
+            None,
+            "likely_too_slow",
+            false,
+        ),
+        (
+            "loaded CPU fallback",
+            rtx(),
+            false,
+            Some(Device::Cpu(Fallback::DriverFailed)),
+            "likely_too_slow",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = dir(&format!("fit-{index}"));
+        let store = ModelStore::in_dir(&dir);
+        if cpu_files_on_disk {
+            seed(&dir, &CatalogSpeech::Unified160ms.assets());
+        }
+        let models = store
+            .speech_models(|model| {
+                (
+                    plan.clone(),
+                    loaded
+                        .clone()
+                        .filter(|_| model == CatalogSpeech::Unified160ms),
+                )
+            })
+            .await;
+        let listed = serde_json::to_value(&models).expect("the list serializes");
+        for (model, row) in CatalogSpeech::ALL
+            .into_iter()
+            .zip(listed.as_array().expect("a list"))
+        {
+            let unified = model == CatalogSpeech::Unified160ms;
+            let fit = if unified { expected_fit } else { "keeps_up" };
+            assert_eq!(row["name"], model.name(), "{case}");
+            assert_eq!(row["fit"], fit, "{case}: {model:?}");
+            assert_eq!(
+                row["on_gpu"],
+                unified && expected_on_gpu,
+                "{case}: {model:?}"
+            );
+            assert_eq!(
+                row["size"],
+                model.assets_on(&plan).size(),
+                "{case}: the download size follows the plan"
+            );
+            assert_eq!(row["cached"], false, "{case}: the planned files are absent");
+        }
+    }
 }
 
 #[test]
@@ -938,6 +1052,32 @@ async fn the_whisper_entries_are_listed_with_one_shared_download_that_marks_both
     };
 
     let before = store.whisper_models().await;
+    // The Whisper entries' fit from the recognition decision's measured classes: a CPU read takes as
+    // long as the speech, the Vulkan one is quick on a GPU.
+    let serialized = serde_json::to_value(&before).expect("the list serializes");
+    let fits: Vec<(&str, serde_json::Value, bool)> = serialized
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|model| {
+            (
+                model["name"].as_str().expect("a name"),
+                model["fit"].clone(),
+                model["on_gpu"].as_bool().expect("on_gpu"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fits,
+        [
+            (
+                "whisper_turbo_cpu",
+                serde_json::json!("likely_too_slow"),
+                false
+            ),
+            ("whisper_turbo_vulkan", serde_json::json!("keeps_up"), true),
+        ]
+    );
     assert_eq!(
         listed(&before),
         [
@@ -997,7 +1137,7 @@ async fn the_whisper_entries_are_listed_with_one_shared_download_that_marks_both
             .all(|model| model.cached)
     );
     let catalog = store
-        .speech_models(|_| Device::Cpu(Fallback::CpuModel))
+        .speech_models(|_| (Device::Cpu(Fallback::CpuModel), None))
         .await;
     assert!(
         catalog.iter().all(|model| !model.cached),

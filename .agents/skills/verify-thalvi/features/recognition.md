@@ -11,6 +11,7 @@ Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings
 - `recognition-live` the **Recognizer** radio group picks the entry in use at once; **Next dictation:** states the choice and its status.
 - `recognition-entries` one row per entry: On this computer rows first with a **Model for NAME** drop-down, then servers with `host · model` and **Edit**; **Add a recognizer** opens a form whose first field is **Kind**.
 - `recognition-model` a model picked on the On this computer row downloads first (**Getting MODEL ready: downloading N%. OLD stays in use until then.**, with **Cancel**), then is saved; **Your own model folder…** checks a folder the same way.
+- `recognition-slow-warning` the model drop-down appends **likely too slow here** to each model that will likely not keep up on this computer, and the line under the row reads **Keeps up on this CPU** / **Keeps up on this GPU** or **Likely too slow on this CPU** before " · audio stays here"; picking a marked model shows an inline warning with **Use anyway** and **Keep current** before anything downloads — **Keep current** restores the drop-down and starts nothing, **Use anyway** starts the switch as in `recognition-model`.
 - `recognition-editor` **Edit** opens **Editing “NAME”** with **Name**, **Address**, **API key**, **Model**, **Cancel** and **Save**; fields are drafts until **Save**.
 - `recognition-unreachable` a capture through an unreachable server fails with **FAILED — Can't reach speech server — Settings**.
 
@@ -32,6 +33,20 @@ Preconditions:
 - **Proof.** The overlay shows **FAILED** / **Can't reach speech server — Settings**; the log says `Thalvi could not reach the speech server "Rig" at ws://127.0.0.1:1 (connection refused). Check that it is running, or fix its address under Settings → Recognition.`; the error bar shows the same; `$MET` has `desktop_transcription_ready` `outcome: error` and `desktop_capture_flow` `outcome: failed`, `reason: recognizer`; `ctl state` overlay `{"headline":"Can't reach speech server — Settings","state":"error"}`.
 - **Editor.** Focus Settings, `Escape`, then Tab to **Edit** for Rig (on a 400×680 window; check the ring). `Return` opens **Editing “Rig”** with focus in **Name** within a frame. Its **Cancel** closes it without saving.
 - **Restore.** `ctl settings set` with the on-device entry active; `ctl state` shows it `loading`, then `ready`.
+
+### Warn before a slow model downloads
+
+Start a separate online CPU-only run with Nemotron Streaming active and no
+`unified_160ms*` files in its model store. Open **Recognition** and pick
+**Nemotron Unified · 25 languages · 647 MB · likely too slow here**. Check
+the inline warning names Parakeet TDT v3 and offers **Use anyway** and
+**Keep current**. The device line still says **Keeps up on this CPU · audio
+stays here**, for Streaming. Check that the run's model store contains no
+`unified_160ms*` files. Press **Keep current** and check that the picker
+returns to Streaming, with focus, and the same files are still absent.
+Choose Unified again and press **Use anyway**. Check download progress,
+then verify all four Unified files and the saved model. The row now reads
+**Likely too slow on this CPU · audio stays here**.
 
 ## Layout and timing
 

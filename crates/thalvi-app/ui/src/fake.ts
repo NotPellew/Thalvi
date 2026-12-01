@@ -231,6 +231,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
       license: text("NVIDIA Open Model License"),
       languages: ["English"].map(text),
       cached: false,
+      fit: "keeps_up",
+      on_gpu: false,
     },
     {
       name: "unified_160ms",
@@ -241,6 +243,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
       license: text("OpenMDW-1.1"),
       languages: UNIFIED_LANGUAGES.map(text),
       cached: false,
+      fit: "likely_too_slow",
+      on_gpu: false,
     },
   ];
   const speak = (progress: SpeechModelProgress): void => {

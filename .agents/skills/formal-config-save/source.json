@@ -22,7 +22,7 @@
       ]
     },
     "crates/thalvi-app/src/commands.rs": {
-      "sha256": "4f924690514200f82e5625ba86f16aea827edfa5172fab364a4c37803fce5e04",
+      "sha256": "cacfc3f0d2dad6f3fa35920fc80497b24db27278f489f935eed640cd167ca7e0",
       "functions": [
         "save_settings",
         "save",
@@ -49,7 +49,7 @@
       ]
     },
     "crates/thalvi-app/src/agent.rs": {
-      "sha256": "3117fa5856cfc44848c7f4d5e321b7729445c6d474284b0a83e154e25b4ed4ad",
+      "sha256": "4bf40f6fc95898527e228e8f953f8ec2731f2876f60ec1437861931be138e7b0",
       "functions": [
         "plan",
         "plan_over",
