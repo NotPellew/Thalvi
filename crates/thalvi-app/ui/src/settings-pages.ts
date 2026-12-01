@@ -960,7 +960,7 @@ function keybinds(context: PageContext): HTMLElement[] {
 }
 
 function commands(context: PageContext): HTMLElement[] {
-  const { settings, controls, apply } = context;
+  const { settings, controls, apply, live } = context;
   const pause = (key: "paste" | "submit" | "task", label: string): HTMLElement =>
     row(
       label,
@@ -977,13 +977,26 @@ function commands(context: PageContext): HTMLElement[] {
     pause("task", "Quiet before running a task"),
   ];
   const pauses = settings.ending_pause;
-  const active = settings.stt.entries.find((entry) => entry.active);
-  const parakeet = active?.kind === "on_device" && active.model === "parakeet_tdt_v3";
+  const endings = group("Endings");
+  const parakeetHint = el("p", { class: "note ok" }, "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”.");
+  /** The hint depends on the live model, so a switch saved elsewhere updates it in place. */
+  const parakeetLive = (): boolean => {
+    const active = settings.stt.entries.find((entry) => entry.active);
+    return active?.kind === "on_device" && active.model === "parakeet_tdt_v3";
+  };
+  const withHint = parakeetLive();
+  const beforeRefresh = live.refresh;
+  live.refresh = () => {
+    beforeRefresh();
+    if (parakeetLive()) {
+      if (endings.nextElementSibling !== parakeetHint) endings.after(parakeetHint);
+    } else {
+      parakeetHint.remove();
+    }
+  };
   return [
-    group("Endings"),
-    ...(parakeet
-      ? [el("p", { class: "note ok" }, "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”.")]
-      : []),
+    endings,
+    ...(withHint ? [parakeetHint] : []),
     row("Ending phrases", "Say one to finish. Every action needs one.", endingsTable(context)),
     group("Quiet before acting"),
     details(
@@ -1655,6 +1668,15 @@ function speech(context: PageContext): SpeechRows {
   const before = context.live.refresh;
   context.live.refresh = () => {
     before();
+    // A model switch the app saved settles the pending one and its download step; a newer choice still in flight stays.
+    const inFlight = pending;
+    if (inFlight !== null) {
+      const saved = entries().find((entry) => entry.id === inFlight.id);
+      if (saved?.kind === "on_device" && (saved.model ?? SPEECH_MODEL) === inFlight.name) {
+        pending = null;
+        steps.delete(inFlight.name);
+      }
+    }
     render();
     loadModels();
   };
