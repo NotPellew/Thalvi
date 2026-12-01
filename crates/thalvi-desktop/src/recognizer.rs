@@ -21,7 +21,7 @@ use crate::secondary::Language;
 /// Samples in one frame after upsampling to 24 kHz.
 pub const UPSAMPLED_SAMPLES: usize = FRAME_SAMPLES / 2 * 3;
 
-/// Text the recognizer produced; only a `Final` can arm an ending.
+/// Text the recognizer produced; a `Final` arms an ending at once, a `Partial` once it stays quiet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecognizerEvent {
     Partial(String),

@@ -21,10 +21,10 @@ Starting and ending a capture: wake words, hold keys, cues and silence.
   only later speech, buffered while the recognizer connects; confirmations wait for ready,
   then the cue. Why: wake audio leaked the phrase into 1 in 5 live transcripts even with
   stripping. Rejected: pre-wake audio, cutting it at the wake, and stripping the phrase.
-- **Silence commits capture.** Paste waits 0.7 s of speech silence, submit and tasks 2.5 s by
-  default, each settable from 0 to 5 s; recognized speech cancels the pending ending, local speech
-  pauses the countdown, submit confirms its target, and a whole-text command waits the task pause.
-  Why: paste is undoable; submit and tasks reach others. Rejected: one fixed pause, a second spoken yes.
+- **Silence commits capture.** Paste waits 0.7 s of speech silence, submit and tasks 2.5 s by default (0 to 5 s each); a final arms an ending and holds audio back; a partial arms it after 240 ms quiet and keeps audio flowing so a final can settle it; "never mind" acts alike, "scratch that" only from finals.
+  Recognized speech cancels it, local speech pauses the countdown, submit confirms its target, a whole-text command waits the task pause.
+  Why: paste is undoable, submit and tasks reach others; realtime servers sent no final during the pause. Rejected: one fixed pause, a second spoken yes,
+  a local ending spotter (#806: 55-78% recall), server-side endpointing only.
 - **Musical earcons.** Five switchable cues share one output stream, paused between cues and rebuilt on device change or error; the mic drops frames only during playback, except a hold's start cue. Accepted delivery waits for final text, while its cue keeps playing; submit and task pauses and confirmation stay.
   Why: distinct contours explain capture state, opening output delays cues, and an undoable paste need not wait for sound. Rejected: running silence (blocks sleep), one beep for every state, a post-delivery cue, muting a hold's start cue.
 - **Keybind modes.** Settings → Keys is a list of keybinds, each an action (Dictate, or Write to
