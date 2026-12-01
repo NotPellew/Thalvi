@@ -192,6 +192,10 @@ pub fn suggestions(pasted: &str, cleaned: &str, known: &[String]) -> Vec<Suggest
     }
     let mut found = Vec::new();
     for edit in edits {
+        // Added words replace none, so there is nothing the user corrected.
+        if edit.heard.is_empty() {
+            continue;
+        }
         for (offset, word) in edit.wrote.iter().enumerate() {
             let index = edit.wrote_start + offset;
             let previous = index.checked_sub(1).and_then(|at| wrote.get(at));
