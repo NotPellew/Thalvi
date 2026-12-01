@@ -78,7 +78,7 @@ webrtc-vad = "0.4"
 xkbcommon = { version = "0.9", default-features = false }
 windows-registry = "0.6"
 # `#[implement]` from `windows` names this crate directly.
-windows-core = "0.62"
+windows-core = "0.100"
 windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
