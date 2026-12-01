@@ -276,7 +276,7 @@ mod tests {
             "team’s group",
         ),
         (
-            "Σ, ς, σ, K.",
+            "Σ, ς, σ, \u{212a}.",
             &[("σ", "Sigma"), ("k", "Kelvin")],
             true,
             None,
