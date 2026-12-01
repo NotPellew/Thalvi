@@ -421,6 +421,10 @@ impl<S: FrameSource> FrameSource for Fed<S> {
         }
     }
 
+    fn failure(&mut self) -> Option<AudioError> {
+        self.microphone.as_mut().and_then(FrameSource::failure)
+    }
+
     fn fed(&self) -> bool {
         *self.feeding.borrow()
     }

@@ -115,6 +115,11 @@ pub trait FrameSource {
     /// Waits for the next frame; safe to drop and call again.
     fn next(&mut self) -> impl Future<Output = Result<Queued, AudioError>>;
 
+    /// A known failure, even while frames queued before it are still readable.
+    fn failure(&mut self) -> Option<AudioError> {
+        None
+    }
+
     /// Whether the frames now come from a file rather than a microphone.
     fn fed(&self) -> bool {
         false
@@ -124,6 +129,10 @@ pub trait FrameSource {
 impl FrameSource for Frames {
     async fn next(&mut self) -> Result<Queued, AudioError> {
         Frames::next(self).await
+    }
+
+    fn failure(&mut self) -> Option<AudioError> {
+        Frames::failure(self)
     }
 }
 
@@ -353,6 +362,13 @@ impl UserError for CaptureError {
             Self::Full(_) => "Capture full — finish or cancel",
         }
         .to_owned()
+    }
+
+    fn kept_notice(&self) -> Option<String> {
+        match self {
+            Self::Audio(error) => error.kept_notice(),
+            _ => None,
+        }
     }
 }
 
@@ -683,6 +699,31 @@ struct Live<S> {
     submit_preview: Option<LivePreview>,
 }
 
+struct Ready<S> {
+    live: Live<S>,
+    backlog: Vec<Queued>,
+    released: Option<Instant>,
+    interrupted: Option<Interruption>,
+}
+
+struct Interruption {
+    error: AudioError,
+    at: Instant,
+}
+
+impl Interruption {
+    fn new(error: AudioError) -> Self {
+        Self {
+            error,
+            at: Instant::now(),
+        }
+    }
+
+    fn failed(self) -> Done {
+        Done::Failed(self.error.into())
+    }
+}
+
 /// What a live Submit waits for from the overlay before the quiet pause can commit.
 struct LivePreview {
     preview: SubmitPreview,
@@ -749,7 +790,7 @@ struct QuietEnding {
 impl<S: RecognizerSession> Live<S> {
     /// Whether a dictation key opened this capture, so its release ends it.
     fn is_hold(&self) -> bool {
-        !matches!(self.release, Release::Over | Release::Answered)
+        self.hold_route.is_some()
     }
 
     /// Whether a frame queued at `order` came after the key went up and is not the hold's to
@@ -785,10 +826,37 @@ impl<S: RecognizerSession> Live<S> {
         }
     }
 
+    fn extend_release_for_backlog(&mut self) -> bool {
+        if let Release::Tail(at) = self.release
+            && !self.session.buffers_audio()
+            && self.heard.spoke
+            && self.session.behind()
+        {
+            self.release = Release::Behind(at);
+            return true;
+        }
+        false
+    }
+
+    fn mic_watchdog(&self) -> Option<Instant> {
+        let limit = if self.text.pending().is_some() {
+            MIC_WATCHDOG
+        } else {
+            MIC_TIMEOUT
+        };
+        // After release a silent microphone no longer means lost words.
+        let waiting_on_recognizer = self.released().is_some()
+            && (self.session.buffers_audio() || matches!(self.release, Release::Behind(_)));
+        (!waiting_on_recognizer && self.cues.is_empty()).then(|| self.last_audio + limit)
+    }
+
     /// What the overlay shows while a released hold waits for the recognizer to finish the words
     /// said before the release.
     fn waiting(&self) -> Option<EngineState> {
-        let route = self.hold_route.filter(|_| self.text.pending().is_none())?;
+        if self.text.pending().is_some() {
+            return None;
+        }
+        let route = self.hold_route.unwrap_or(CaptureRoute::Paste);
         Some(match self.release {
             Release::Behind(_) => EngineState::Finishing { route },
             Release::Tail(_) if self.session.buffers_audio() => {
@@ -883,6 +951,12 @@ fn take_queued_before(
         backlog.push(queued);
     }
     Ok(())
+}
+
+fn take_interrupted_frames(frames: &mut impl FrameSource, queued: &mut Vec<Queued>) {
+    while let Some(Ok(frame)) = frames.next().now_or_never() {
+        queued.push(frame);
+    }
 }
 
 /// Why a hold ended before the recognizer could take any speech, and how the metrics name it.
@@ -1004,6 +1078,17 @@ fn idle_error(
     } else {
         CaptureError::NoEnding { idle, listener }
     }
+}
+
+/// Which microphone failures still owe words the recognizer has not returned.
+fn interrupts_capture(error: &AudioError) -> bool {
+    matches!(
+        error,
+        AudioError::DeviceLost
+            | AudioError::DeviceChanged
+            | AudioError::Dropped
+            | AudioError::StreamFailed(_)
+    )
 }
 
 /// What the user dictated, for recovery: the armed ending's text, else everything so far.
@@ -1478,10 +1563,21 @@ where
             );
         }
         let outcome = match self.start(frames, &woke, held.as_ref()).await {
-            Ok((mut live, backlog, released)) => {
-                let (done, decided) = self
-                    .drive(frames, &mut live, backlog, held.as_ref(), released)
-                    .await;
+            Ok(Ready {
+                mut live,
+                backlog,
+                released,
+                interrupted,
+            }) => {
+                let (done, decided) = if let Some(interruption) = interrupted {
+                    let done = self
+                        .recover_interruption(&mut live, interruption, backlog, None)
+                        .await;
+                    (done, Instant::now())
+                } else {
+                    self.drive(frames, &mut live, backlog, held.as_ref(), released)
+                        .await
+                };
                 self.conclude(done, decided, Some(live), &woke.dictation)
                     .await
             }
@@ -1663,7 +1759,7 @@ where
         frames: &mut impl FrameSource,
         woke: &Woke,
         held: Option<&Started>,
-    ) -> Result<(Live<R::Session>, Vec<Queued>, Option<Instant>), (Done, Instant)> {
+    ) -> Result<Ready<R::Session>, (Done, Instant)> {
         let started = Instant::now();
         let deadline = started + READY_TIMEOUT;
         let mut load = self.recognizer.loading();
@@ -1683,12 +1779,22 @@ where
         let mut cue_ended = false;
         let mut backlog = held.map_or_else(Vec::new, |held| held.heard.clone());
         let mut released = None;
+        let mut interrupted = None;
         let mut connection: (&str, Option<Duration>) = ("cancelled", None);
         let stop = loop {
+            if interrupted.is_none()
+                && let Some(error) = frames.failure().filter(interrupts_capture)
+            {
+                interrupted = Some(Interruption::new(error));
+                take_interrupted_frames(frames, &mut backlog);
+            }
+            if interrupted.is_some() && session.is_some() {
+                break None;
+            }
             tokio::select! {
                 biased;
                 _ = self.cancel.changed() => break Some(Done::Stopped),
-                end = &mut wake_cue, if !cue_ended => {
+                end = &mut wake_cue, if !cue_ended && interrupted.is_none() => {
                     cue_ended = true;
                     // The cue engine does not restore a gate that was already off; resetting an open one drops the frames said over the cue.
                     if mic == Mic::Muted {
@@ -1697,17 +1803,22 @@ where
                     self.cue_metric(Event::ReadyCue, &end);
                     self.cue_failed(&end, "The capture continues.");
                 }
-                () = until((session.is_some() || !loads_model).then_some(deadline)) => break Some(Done::Failed(self.not_ready())),
+                () = until((session.is_some() || !loads_model || interrupted.is_some()).then_some(deadline)) => break Some(Done::Failed(self.not_ready())),
                 // Keep reading after release so a long load cannot fill the queue; the cutoff drops what follows.
-                frame = frames.next(), if cue_ended => match frame {
+                frame = frames.next(), if (cue_ended || held.is_some()) && interrupted.is_none() => match frame {
                     Ok(queued) if !held.is_some_and(|held| held.end.precedes(queued.order)) => backlog.push(queued),
                     Ok(_) => {}
+                    Err(error) if interrupts_capture(&error) => interrupted = Some(Interruption::new(error)),
                     Err(error) => break Some(Done::Failed(error.into())),
                 },
-                () = self.key.over(held.map_or(0, |held| held.press)), if held.is_some_and(Started::holds) && released.is_none() => {
+                () = self.key.over(held.map_or(0, |held| held.press)), if held.is_some_and(Started::holds) && released.is_none() && interrupted.is_none() => {
                     if let Some(held) = held
                         && let Err(error) = take_queued_before(frames, &held.end, &mut backlog)
                     {
+                        if interrupts_capture(&error) {
+                            interrupted = Some(Interruption::new(error));
+                            continue;
+                        }
                         break Some(Done::Failed(error.into()));
                     }
                     if woke.at.elapsed() >= MIN_HOLD && speaks(&backlog) {
@@ -1737,7 +1848,7 @@ where
             // A release not yet dealt with comes first, whichever branch the select saw first.
             let release_pending = released.is_none()
                 && held.is_some_and(|held| held.holds() && self.key.is_over(held.press));
-            if cue_ended && session.is_some() && !release_pending {
+            if cue_ended && session.is_some() && !release_pending && interrupted.is_none() {
                 break None;
             }
             if cue_ended && session.is_none() && loads_model {
@@ -1746,9 +1857,19 @@ where
         };
         let decided = Instant::now();
         self.ready_metric(connection, started);
-        if let Some(done) = stop {
+        if let Some(mut done) = stop {
             if let Some(session) = session {
                 session.cancel().await;
+            }
+            if let Some(interruption) = interrupted {
+                let at = interruption.at;
+                let outcome = if matches!(done, Done::Stopped) {
+                    "cancelled"
+                } else {
+                    done = interruption.failed();
+                    "unavailable"
+                };
+                self.interrupted_wait(&woke.dictation, at, outcome);
             }
             return Err((done, decided));
         }
@@ -1783,7 +1904,12 @@ where
             submit_preview: None,
         };
         self.publish(&live);
-        Ok((live, backlog, released))
+        Ok(Ready {
+            live,
+            backlog,
+            released,
+            interrupted,
+        })
     }
 
     /// Whether the frames sent are kept: for the recordings or a buffering recognizer.
@@ -1807,40 +1933,36 @@ where
     /// Sends frames buffered while connecting and any hold release that happened before ready.
     async fn start_drive(
         &mut self,
+        frames: &mut impl FrameSource,
         live: &mut Live<R::Session>,
-        backlog: Vec<Queued>,
+        mut backlog: Vec<Queued>,
         held: Option<&Started>,
         released: Option<Instant>,
     ) -> Option<Done> {
+        if let Some(error) = frames.failure().filter(interrupts_capture) {
+            take_interrupted_frames(frames, &mut backlog);
+            return Some(
+                self.recover_interruption(live, Interruption::new(error), backlog, None)
+                    .await,
+            );
+        }
         for queued in backlog {
-            if let Err(stop) = self.on_frame(live, &queued).await {
+            if let Err(stop) = self.on_frame(frames, live, &queued).await {
                 return Some(stop.into());
             }
         }
+        if let Some(error) = frames.failure().filter(interrupts_capture) {
+            return Some(self.interrupt(frames, live, error, Vec::new(), None).await);
+        }
         if let (Some(at), Some(held)) = (released, held) {
             self.held_for = Some(at.duration_since(held.at));
-            live.session.hold_released();
             if Self::gate_failed(live) {
                 return Some(self.no_voice());
             }
-            if live.session.buffers_audio() {
-                if let Err(error) = live.session.finish_audio().await {
-                    return Some(Done::Failed(error.into()));
-                }
-                self.set_state(&EngineState::TranscribingLive {
-                    route: held.route(),
-                });
-            } else {
-                if live.session.needs_release_silence()
-                    && let Err(stop) = self.feed(live, &RELEASE_SILENCE).await
-                {
-                    return Some(stop.into());
-                }
-                live.session.input_ended();
-                self.streaming_hold_released(live);
+            if let Err(stop) = self.end_input(live).await {
+                return Some(stop.into());
             }
-            live.release = Release::Tail(Instant::now());
-            self.publish(live);
+            self.streaming_hold_released(live);
         }
         None
     }
@@ -1871,24 +1993,17 @@ where
         held: Option<&Started>,
         released: Option<Instant>,
     ) -> (Done, Instant) {
-        if let Some(done) = self.start_drive(live, backlog, held, released).await {
+        if let Some(done) = self
+            .start_drive(frames, live, backlog, held, released)
+            .await
+        {
             return (done, Instant::now());
         }
         let mut key_open = true;
         loop {
             // The biased branches are polled in order; spending budget lets the later ones and the timers run even if one stays ready.
             tokio::task::consume_budget().await;
-            let limit = if live.text.pending().is_some() {
-                MIC_WATCHDOG
-            } else {
-                MIC_TIMEOUT
-            };
-            // Once a hold's key is up its audio is in: a silent microphone no longer means lost
-            // words, and the wait is the recognizer's.
-            let waiting_on_recognizer = live.released().is_some()
-                && (live.session.buffers_audio() || matches!(live.release, Release::Behind(_)));
-            let watchdog =
-                (!waiting_on_recognizer && live.cues.is_empty()).then(|| live.last_audio + limit);
+            let watchdog = live.mic_watchdog();
             let tail = live.tail();
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
             let quiet_at = live.text.ready_at().filter(|_| preview_deadline.is_none());
@@ -1916,13 +2031,27 @@ where
                 () = tokio::time::sleep_until(live.last_words + self.limits.idle()), if !live.session.buffers_audio() => Step::Idle,
                 () = tokio::time::sleep_until(live.started + self.limits.max()) => Step::TooLong,
             };
+            if !matches!(step, Step::Cancel | Step::Key(_))
+                && let Some(error) = frames.failure().filter(interrupts_capture)
+            {
+                let (queued, event) = match step {
+                    Step::Frame(Ok(frame)) => (vec![frame], None),
+                    Step::Event(event) => (Vec::new(), Some(event)),
+                    _ => (Vec::new(), None),
+                };
+                let done = self.interrupt(frames, live, error, queued, event).await;
+                return (done, Instant::now());
+            }
             let done = match step {
                 Step::Cancel => Some(Done::Stopped),
                 Step::Preview(presentation) => Self::on_preview(live, presentation),
                 Step::PreviewTimeout => Some(Done::Failed(PreviewError::Unavailable.into())),
                 Step::Event(event) => self.on_event(live, held, event),
+                Step::Frame(Err(error)) if interrupts_capture(&error) => {
+                    Some(self.interrupt(frames, live, error, Vec::new(), None).await)
+                }
                 Step::Frame(Err(error)) => Some(Done::Failed(error.into())),
-                Step::Frame(Ok(queued)) => match self.on_frame(live, &queued).await {
+                Step::Frame(Ok(queued)) => match self.on_frame(frames, live, &queued).await {
                     Ok(done) => done,
                     Err(failed) => Some(failed.into()),
                 },
@@ -1956,7 +2085,7 @@ where
                 };
                 // `decided` is the dictation final. The confirmation shows whatever this returns.
                 let decided = Instant::now();
-                if let Some(done) = self.prepare_submit(live, request, decided).await {
+                if let Some(done) = self.prepare_submit(frames, live, request, decided).await {
                     return (done, decided);
                 }
             }
@@ -1965,14 +2094,11 @@ where
 
     /// Ends a released hold: at once, or after the recognizer behind it catches up.
     fn on_tail(&mut self, live: &mut Live<R::Session>, held: Option<&Started>) -> Option<Done> {
+        if live.extend_release_for_backlog() {
+            self.publish(live);
+            return None;
+        }
         match live.release {
-            Release::Tail(at)
-                if !live.session.buffers_audio() && live.heard.spoke && live.session.behind() =>
-            {
-                live.release = Release::Behind(at);
-                self.publish(live);
-                None
-            }
             _ if live.session.buffers_audio() => Some(if Self::gate_failed(live) {
                 self.no_voice()
             } else {
@@ -2136,47 +2262,41 @@ where
             }
             None
         };
-        let mut queued = Vec::new();
-        if let Err(error) =
-            take_queued_before(frames, cutoff.as_ref().unwrap_or(&held.end), &mut queued)
-        {
-            return Some(Done::Failed(error.into()));
-        }
-        for frame in &queued {
-            if let Err(stop) = self.on_frame(live, frame).await {
-                return Some(Done::from(stop));
-            }
-        }
         if let Some(cutoff) = cutoff {
             live.cutoff = Some(cutoff);
         }
-        live.session.hold_released();
+        let mut queued = Vec::new();
+        let cutoff = live.cutoff.as_ref().unwrap_or(&held.end);
+        let failure = take_queued_before(frames, cutoff, &mut queued)
+            .err()
+            .or_else(|| frames.failure());
+        if let Some(error) = failure {
+            return Some(if interrupts_capture(&error) {
+                self.interrupt(frames, live, error, queued, None).await
+            } else {
+                Done::Failed(error.into())
+            });
+        }
+        for frame in &queued {
+            if let Err(stop) = self.on_frame(frames, live, frame).await {
+                return Some(Done::from(stop));
+            }
+        }
+        if let Some(error) = frames.failure().filter(interrupts_capture) {
+            return Some(self.interrupt(frames, live, error, Vec::new(), None).await);
+        }
         if Self::gate_failed(live) {
             return Some(self.no_voice());
         }
-        if live.session.buffers_audio() {
-            if let Err(error) = live.session.finish_audio().await {
-                return Some(Done::Failed(error.into()));
-            }
-            self.set_state(&EngineState::TranscribingLive {
-                route: held.route(),
-            });
-        } else {
-            if live.session.needs_release_silence()
-                && let Err(stop) = self.feed(live, &RELEASE_SILENCE).await
-            {
-                return Some(Done::from(stop));
-            }
-            live.session.input_ended();
-            self.streaming_hold_released(live);
+        if let Err(stop) = self.end_input(live).await {
+            return Some(stop.into());
         }
-        live.release = Release::Tail(Instant::now());
-        self.publish(live);
+        self.streaming_hold_released(live);
         None
     }
 
     fn streaming_hold_released(&self, live: &Live<R::Session>) {
-        if live.text.pending().is_none() {
+        if !live.session.buffers_audio() && live.text.pending().is_none() {
             (self.status)(Feedback::StreamingHoldReleased);
         }
     }
@@ -2186,9 +2306,7 @@ where
         if Self::gate_failed(live) {
             return self.no_voice();
         }
-        if let Some(partial) = live.partial.take().filter(|text| has_words(text))
-            && let Some(done) = self.on_final(live, &partial)
-        {
+        if let Some(done) = self.keep_released_partial(live) {
             return done;
         }
         let text = live.text.text();
@@ -2201,6 +2319,11 @@ where
             route: held.map_or(CaptureRoute::Paste, Started::route),
             text,
         })
+    }
+
+    fn keep_released_partial(&mut self, live: &mut Live<R::Session>) -> Option<Done> {
+        let partial = live.partial.take().filter(|text| has_words(text))?;
+        self.on_final(live, &partial)
     }
 
     /// Records a recognizer that caught up after the release, and how long that took.
@@ -2383,6 +2506,7 @@ where
     /// not been heard continuing.
     async fn on_frame(
         &mut self,
+        frames: &mut impl FrameSource,
         live: &mut Live<R::Session>,
         queued: &Queued,
     ) -> Result<Option<Done>, Stop> {
@@ -2408,6 +2532,9 @@ where
                 self.pause_for_speech(live);
                 return Ok(None);
             }
+            if frames.failure().is_some() {
+                return Ok(None);
+            }
             return Ok(self.on_quiet_frame(live, now));
         }
         if live.speech {
@@ -2418,30 +2545,18 @@ where
             }
         }
         if live.session.buffers_audio() && live.voiced < VOICE_FRAMES {
-            let voice = self.gate_vad.speech(frame, false);
-            if voice {
-                live.voiced += 1;
-                live.voice_at = Some(now);
-            } else if live.voiced == 0 && live.unsent.len() == LEADING_SILENCE_FRAMES {
-                live.unsent.remove(0);
+            let voice = self.buffer_voice(live, frame, now).await?;
+            if !voice
+                && matches!(live.release, Release::Over)
+                && now.duration_since(live.voice_at.unwrap_or(live.started))
+                    >= self.pauses.get(CaptureRoute::Paste)
+                && frames.failure().is_none()
+            {
+                self.recorder
+                    .metric(Event::RecognitionSkipped, "silence", None, json!({}));
+                self.hold_end = Some("empty");
+                return Err(Stop::Failed(CaptureError::NothingHeard));
             }
-            if live.voiced < VOICE_FRAMES {
-                live.unsent.push(*frame);
-                if !voice
-                    && matches!(live.release, Release::Over)
-                    && now.duration_since(live.voice_at.unwrap_or(live.started))
-                        >= self.pauses.get(CaptureRoute::Paste)
-                {
-                    self.recorder
-                        .metric(Event::RecognitionSkipped, "silence", None, json!({}));
-                    self.hold_end = Some("empty");
-                    return Err(Stop::Failed(CaptureError::NothingHeard));
-                }
-                return Ok(None);
-            }
-            let mut out = std::mem::take(&mut live.unsent);
-            out.push(*frame);
-            self.send(live, &out).await?;
             return Ok(None);
         }
         if !holding {
@@ -2450,6 +2565,9 @@ where
             let mut out: Vec<Frame> = live.held.drain(..).collect();
             out.push(*frame);
             self.send(live, &out).await?;
+            if frames.failure().is_some() {
+                return Ok(None);
+            }
             if live.speech {
                 self.pause_for_speech(live);
             } else if let Some(done) = self.on_quiet_frame(live, now) {
@@ -2462,23 +2580,39 @@ where
                     now.duration_since(last) >= self.pauses.get(CaptureRoute::Paste)
                 })
             {
-                live.session
-                    .finish_audio()
-                    .await
-                    .map_err(|error| Stop::Failed(error.into()))?;
-                live.release = Release::Tail(now);
-                self.set_state(&EngineState::TranscribingLive {
-                    route: CaptureRoute::Paste,
-                });
+                self.end_input(live).await?;
             }
             return Ok(None);
         }
-        self.hold_frame(live, frame, now).await
+        self.hold_frame(frames, live, frame, now).await
+    }
+
+    /// Buffers a whole clip until there is enough voice to transcribe it.
+    async fn buffer_voice(
+        &mut self,
+        live: &mut Live<R::Session>,
+        frame: &Frame,
+        now: Instant,
+    ) -> Result<bool, Stop> {
+        let voice = self.gate_vad.speech(frame, false);
+        if voice {
+            live.voiced += 1;
+            live.voice_at = Some(now);
+        } else if live.voiced == 0 && live.unsent.len() == LEADING_SILENCE_FRAMES {
+            live.unsent.remove(0);
+        }
+        live.unsent.push(*frame);
+        if live.voiced == VOICE_FRAMES {
+            let out = std::mem::take(&mut live.unsent);
+            self.send(live, &out).await?;
+        }
+        Ok(voice)
     }
 
     /// Holds a frame while a final-armed ending waits for the user to be heard continuing.
     async fn hold_frame(
         &mut self,
+        frames: &mut impl FrameSource,
         live: &mut Live<R::Session>,
         frame: &Frame,
         now: Instant,
@@ -2493,6 +2627,7 @@ where
             0
         };
         if !live.speech
+            && frames.failure().is_none()
             && let Some(done) = self.on_quiet_frame(live, now)
         {
             return Ok(Some(done));
@@ -2577,6 +2712,175 @@ where
                 () = tokio::time::sleep_until(live.started + limits.max()) => {
                     return Err(Stop::Failed(CaptureError::TooLong(limits.max())));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the input once, and starts the recognizer's release timer.
+    async fn end_input(&mut self, live: &mut Live<R::Session>) -> Result<(), Stop> {
+        live.session.hold_released();
+        if live.session.buffers_audio() {
+            tokio::select! {
+                biased;
+                _ = self.cancel.changed() => return Err(Stop::Cancelled),
+                result = live.session.finish_audio() => result.map_err(|error| Stop::Failed(error.into()))?,
+            }
+        } else {
+            if live.session.needs_release_silence() {
+                self.feed(live, &RELEASE_SILENCE).await?;
+            }
+            live.session.input_ended();
+        }
+        live.release = Release::Tail(Instant::now());
+        self.publish(live);
+        Ok(())
+    }
+
+    /// Records an interrupted capture's recovery apart from model latency.
+    fn interrupted_wait(&self, dictation: &Dictation, at: Instant, outcome: &str) {
+        self.recorder.metric(
+            Event::InterruptedWait,
+            outcome,
+            Some(at.elapsed()),
+            json!({"dictation": dictation.to_string()}),
+        );
+    }
+
+    async fn interrupt(
+        &mut self,
+        frames: &mut impl FrameSource,
+        live: &mut Live<R::Session>,
+        error: AudioError,
+        mut queued: Vec<Queued>,
+        event: Option<Result<RecognizerEvent, RecognizerError>>,
+    ) -> Done {
+        let interruption = Interruption::new(error);
+        take_interrupted_frames(frames, &mut queued);
+        self.recover_interruption(live, interruption, queued, event)
+            .await
+    }
+
+    /// Retires ending actions before replaying audio and keeping any remaining finals.
+    async fn recover_interruption(
+        &mut self,
+        live: &mut Live<R::Session>,
+        interruption: Interruption,
+        queued: Vec<Queued>,
+        event: Option<Result<RecognizerEvent, RecognizerError>>,
+    ) -> Done {
+        live.text.keep_finals();
+        live.submit_preview = None;
+        live.cues.clear();
+        self.publish(live);
+        let at = interruption.at;
+        let (done, outcome) = match self.drain_interrupted(live, queued, event).await {
+            Ok(outcome) => (interruption.failed(), outcome),
+            Err(Stop::Cancelled) => (Done::Stopped, "cancelled"),
+            Err(Stop::Failed(_)) => (interruption.failed(), "error"),
+        };
+        self.interrupted_wait(&live.dictation, at, outcome);
+        done
+    }
+
+    /// Drains the mic and retains the last words under the backend's usual release rules.
+    async fn drain_interrupted(
+        &mut self,
+        live: &mut Live<R::Session>,
+        queued: Vec<Queued>,
+        mut event: Option<Result<RecognizerEvent, RecognizerError>>,
+    ) -> Result<&'static str, Stop> {
+        if self.cancel.changed().now_or_never().is_some() {
+            return Err(Stop::Cancelled);
+        }
+        if matches!(live.release, Release::Answered) {
+            return Ok("answered");
+        }
+        let streaming = !live.session.buffers_audio();
+        if live.released().is_none() {
+            match event.take() {
+                Some(Ok(RecognizerEvent::Final(text))) => self.keep_interrupted_final(live, &text),
+                Some(Ok(RecognizerEvent::Partial(text))) if streaming => {
+                    self.on_partial(live, text);
+                }
+                _ => {}
+            }
+            self.drain_interrupted_audio(live, queued).await?;
+            if Self::gate_failed(live) {
+                self.no_voice();
+                return Ok("silence");
+            }
+            self.end_input(live).await?;
+        }
+        let outcome = loop {
+            let tail = live.tail();
+            let next = tokio::select! {
+                biased;
+                _ = self.cancel.changed() => return Err(Stop::Cancelled),
+                () = until(tail) => {
+                    if live.extend_release_for_backlog() {
+                        self.publish(live);
+                        continue;
+                    }
+                    break "bound";
+                }
+                event = async {
+                    match event.take() {
+                        Some(event) => event,
+                        None => live.session.next_event().await,
+                    }
+                } => event,
+            };
+            match next {
+                Ok(RecognizerEvent::Final(text)) => {
+                    self.keep_interrupted_final(live, &text);
+                    if !live.session.behind() {
+                        break "final";
+                    }
+                }
+                Ok(RecognizerEvent::Ended) if !live.session.behind() => break "ended",
+                Ok(RecognizerEvent::Partial(text)) if streaming => self.on_partial(live, text),
+                Ok(RecognizerEvent::Partial(_) | RecognizerEvent::Ended) => {}
+                Err(error) => return Err(Stop::Failed(error.into())),
+            }
+        };
+        if streaming {
+            let _ = self.keep_released_partial(live);
+        }
+        Ok(outcome)
+    }
+
+    fn keep_interrupted_final(&mut self, live: &mut Live<R::Session>, text: &str) {
+        if let Some(language) = live.session.language() {
+            self.language = Some(language);
+        }
+        if has_words(text) {
+            self.lag(Event::FinalLag, live.heard.last.take());
+        }
+        let _ = self.on_final(live, text);
+    }
+
+    async fn drain_interrupted_audio(
+        &mut self,
+        live: &mut Live<R::Session>,
+        queued: Vec<Queued>,
+    ) -> Result<(), Stop> {
+        let held: Vec<_> = live.held.drain(..).collect();
+        self.send(live, &held).await?;
+        for frame in queued {
+            if live.after_release(frame.order) {
+                continue;
+            }
+            let now = Instant::now();
+            let speech = self.vad.speech(&frame.frame, false);
+            if speech {
+                live.heard.spoke = true;
+                live.heard.last = Some(now);
+            }
+            if Self::gate_failed(live) {
+                self.buffer_voice(live, &frame.frame, now).await?;
+            } else {
+                self.send(live, std::slice::from_ref(&frame.frame)).await?;
             }
         }
         Ok(())
@@ -2765,6 +3069,7 @@ where
     /// the 3 s limit starts.
     async fn prepare_submit(
         &mut self,
+        frames: &mut impl FrameSource,
         live: &mut Live<R::Session>,
         request: CaptureRequest,
         decided: Instant,
@@ -2773,6 +3078,9 @@ where
             CaptureOutcome::Cancelled { .. } => Some(Done::Stopped),
             CaptureOutcome::Failed { error, .. } => Some(Done::Failed(error)),
             CaptureOutcome::Accepted(cleaned) => {
+                if let Some(error) = frames.failure().filter(interrupts_capture) {
+                    return Some(self.interrupt(frames, live, error, Vec::new(), None).await);
+                }
                 if let Some(pending) = live.text.pending_mut() {
                     pending.text = cleaned.text;
                     // The pause is the confirmation of this text, so it starts now. Time spent
@@ -3214,7 +3522,7 @@ mod tests {
             dictation: engine.recorder.begin(),
         };
         server.ready();
-        let Ok((mut live, _, _)) = engine.start(&mut frames, &woke, None).await else {
+        let Ok(Ready { mut live, .. }) = engine.start(&mut frames, &woke, None).await else {
             panic!("the recognizer is ready");
         };
 
@@ -3249,7 +3557,7 @@ mod tests {
         let held = engine.held.take().expect("the Hold opened");
         let woke = engine.woke.take().expect("the Hold woke the engine");
         server.ready();
-        let Ok((mut live, _, _)) = engine.start(&mut frames, &woke, Some(&held)).await else {
+        let Ok(Ready { mut live, .. }) = engine.start(&mut frames, &woke, Some(&held)).await else {
             panic!("the recognizer is ready");
         };
 
@@ -3329,7 +3637,7 @@ mod tests {
             Recorder::disabled(),
         );
         feed.send([2_000; FRAME_SAMPLES]);
-        feed.fail(AudioError::Closed);
+        drop(feed);
 
         let heard = tokio::time::timeout(Duration::from_secs(10), engine.listen(&mut frames))
             .await

@@ -99,6 +99,10 @@ pub enum Event {
     /// release: `caught_up` when its final came, `bound` when 15 s ran out, `empty` when there
     /// was nothing to paste then. The model's own latency stays in its own event.
     ReleaseWait,
+    /// From an interrupting microphone failure to the words it kept: `final` or `ended` when the
+    /// recognizer answered, `cancelled`, `bound` when the wait ran out, `error` when it stopped.
+    /// The model's own latency stays in its own event.
+    InterruptedWait,
     /// One call to the desktop host; fields hold only the call's name.
     HostCall,
     /// What a paste's clipboard restore did: `restored` with its formats and bytes, `newer` when
@@ -153,6 +157,7 @@ impl Event {
             Self::HoldStart => "desktop_hold_start",
             Self::HoldEnd => "desktop_hold_end",
             Self::ReleaseWait => "desktop_release_wait",
+            Self::InterruptedWait => "desktop_interrupted_wait",
             Self::HostCall => "desktop_host_call",
             Self::ClipboardRestore => "desktop_clipboard_restore",
             Self::AudioGap => "desktop_audio_gap",

@@ -7,13 +7,17 @@ def state(variables: dict[str, str]) -> str:
         return 'text goes out' if variables['delivered'] == 'TRUE' else 'nothing goes out'
     if stage == 'active':
         if variables['starting'] == 'TRUE':
-            return 'listening, model still loading'
+            return 'recognizer connecting or loading'
         return 'listening [a stop was seen]' if variables['cancelPending'] == 'TRUE' else 'listening'
     if stage == 'finish':
         return 'settling [a stop was seen]' if variables['ended'] == 'TRUE' else 'settling'
     return {
         'pre': 'reading controls queued before the capture',
         'cleaning': 'dictation cleanup before Enter',
+        'fault_connect': 'microphone failed, waiting for the recognizer',
+        'fault_frames': 'sending queued microphone audio',
+        'fault_input_end': 'ending interrupted audio input',
+        'fault_final': 'waiting for the last words',
         'ending': 'ending cue plays, recognizer releases',
         'preview': 'waiting for the full text on screen',
         'confirm': 'showing the text for approval',
@@ -33,6 +37,11 @@ ACTIONS = {
     'ShowSubmit': 'full text is ready to preview',
     'Accept': 'user ends the dictation',
     'ActiveCancelled': 'capture cancelled',
+    'AudioFault': 'the microphone failed',
+    'FaultConnected': 'recognizer is ready',
+    'FaultAudioSent': 'queued audio reached the recognizer',
+    'FaultInputEnded': 'finishes recognizer input',
+    'FaultReturns': 'recovery finishes',
     'CueReturns': None,
     'CloseReturns': 'recognizer released',
     'PreviewReturns': 'preview is shown or unavailable',

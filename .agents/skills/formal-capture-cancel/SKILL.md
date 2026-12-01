@@ -17,6 +17,18 @@ after the user cancels or pauses.
 
 The sync commit and source hashes are recorded in `source.json`. The notes below map covered changes to the model.
 
+Microphone interruption recovery (#760) keeps queued speech under the hold cutoff. `Engine::start`
+can wait for a session under its readiness deadline after a fault. `Engine::drive` and
+`Engine::on_release` switch from recognizing endings to keeping finalized words before sending the
+rest of the queue. Recovery polls cancellation first when sending frames, ending input and waiting
+for finals. `Engine::end_input` may await a streaming flush. The current buffered finish methods
+only mark the input complete. A capture whose input already
+ended keeps its existing deadline and skips the input-end call. The same cancellation-first
+`Engine::end_input` serves ordinary releases, which remain in the active phase. A streaming release
+can keep its remaining partial when the recognizer finishes or the bound expires. During recovery
+this adds plain words without an ending or another await. The failed capture goes through cue and
+session release and the runner's existing completion drain, which still fences clipboard recovery.
+
 Buffered Submit and Task (#880) stay in `Engine::drive` after the upload final. `Engine::on_event`
 ends the upload wait, and `Engine::on_frame` keeps running local voice detection during the ending
 pause. The existing cancellation branch still wins over `Engine::on_quiet`. The model now places
@@ -361,6 +373,7 @@ Matching hashes establish synchronization only, not correctness of the model.
 | `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`, `Engine::capture`, `Engine::drive`, `Engine::on_event`, `Engine::on_frame`, `Engine::on_quiet` | `cancelPending` represents the watch version change. Capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work and pauses for routes other than Submit. The upload final leaves the pending review inside the cancel-first capture loop. |
 | Same file: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release and never admit delivery. |
 | Same file: `Engine::start`, `download_started`; `recognizer.rs`: `Recognizer::loading`; `local.rs`: `LocalRecognizer::connect`, `loading` | `starting`, `Loaded`, `LoadFailed`; the wait for an on-device model is unbounded and polls cancellation first. `Accept` is enabled only after `Loaded`. A download or load failure is `LoadFailed`, a failed capture that delivers nothing. Frames read during that wait, including after a hold is released, are not a delivery or cancellation step. |
+| Same file: `Engine::start`, `Engine::drive`, `Engine::on_release`, `Engine::prepare_submit`, `Engine::drain_interrupted`, `Engine::end_input` | `AudioFault` leaves the live ending path, including any Submit preview or pause. `FaultConnected` waits under the startup deadline. `FaultAudioSent` and `FaultInputEnded` represent distinct cancellation-first waits; repeated frame sends stutter in the former. An already released capture starts in the final wait. `FaultReturns` keeps an interruption as failed or cancelled. The final timeout and behind ceiling are abstracted as ways that the wait can complete. |
 | Same file: `Engine::write`, `Engine::clean`, `Engine::prepare_submit`, `bounded` | `writing`, `cleaning`, `Prepare`, `WritingReturns`, `CleanupReturns`. Awaited stages poll cancellation first. Cleanup is opt-in for Paste and Submit. Submit cleanup finishes before the preview. Paste cleanup follows acceptance. |
 | Same file: `Engine::arm_pending`, `Engine::on_preview`, `Engine::on_quiet` and `engine/submit_preview.rs`: `SubmitPreview::shown`, `SubmitPreview::failed` | `ShowSubmit` publishes the confirmation. `PreviewReturns` waits for the full text to be shown and `ConfirmReturns` waits for the quiet pause before acceptance. A failed preview ends the capture. Local speech extends the modeled wait without admitting delivery. |
 | `crates/thalvi-desktop/src/recognizer.rs`: `RecognizerSession`; `crates/thalvi-desktop/src/realtime.rs`: `RealtimeSession::close`; `crates/thalvi-desktop/src/openai_live.rs`: `OpenAiSession::cancel`, `OpenAiSession::close` | `CloseReturns` may occur before or after the independent accepted cue. Network close is awaited under a timeout, so it can remain Pending; `OpenAiSession::close` aborts its upload task and returns at once. |
@@ -390,7 +403,7 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 43,624 distinct states (129,157 generated) with no
+A faithful run here explores 63,688 distinct states (215,111 generated) with no
 error; a warm full check takes about 2 s, and the self-test about 5 s. The extra
 states are the submit's cleanup, preview and confirmation stages. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.
@@ -476,43 +489,68 @@ Compare the chart with what the product should do before reading TLA+.
 stateDiagram-v2
   state "dictation cleanup before Enter" as s1
   state "ending cue plays, recognizer releases" as s2
-  state "explicit write request" as s3
-  state "listening [a stop was seen]" as s4
-  state "listening, model still loading" as s5
-  state "nothing goes out" as s6
-  state "reading controls queued before the capture" as s7
-  state "settling [a stop was seen]" as s8
-  state "showing the text for approval" as s9
-  state "text goes out" as s10
-  state "waiting for the full text on screen" as s11
-  [*] --> s7
+  state "ending interrupted audio input" as s3
+  state "explicit write request" as s4
+  state "listening [a stop was seen]" as s5
+  state "microphone failed, waiting for the recognizer" as s6
+  state "nothing goes out" as s7
+  state "reading controls queued before the capture" as s8
+  state "recognizer connecting or loading" as s9
+  state "sending queued microphone audio" as s10
+  state "settling [a stop was seen]" as s11
+  state "showing the text for approval" as s12
+  state "text goes out" as s13
+  state "waiting for the full text on screen" as s14
+  state "waiting for the last words" as s15
+  [*] --> s8
   s1 --> listening: cleanup returns
-  s1 --> s8: cleanup returns
-  s2 --> s3: recognizer released
+  s1 --> s11: cleanup returns
+  s1 --> s10: the microphone failed
+  s1 --> s15: the microphone failed
+  s2 --> s4: recognizer released
   s2 --> settling: recognizer released
-  s2 --> s8: recognizer released
   s2 --> s11: recognizer released
-  s3 --> settling: write request returns
-  s3 --> s8: write request returns
+  s3 --> s15: finishes recognizer input
+  s3 --> settling: recovery finishes
+  s3 --> s11: recovery finishes
+  s4 --> settling: write request returns
+  s4 --> s11: write request returns
   listening --> s1: Enter ending needs cleanup
-  listening --> s4: reads a control
+  listening --> s14: full text is ready to preview
+  listening --> s5: reads a control
+  listening --> s10: the microphone failed
+  listening --> s15: the microphone failed
   listening --> s2: user ends the dictation
-  s4 --> s8: capture cancelled
-  s5 --> s8: capture cancelled
-  s5 --> settling: load fails
-  s5 --> listening: model ready
-  s7 --> listening: no controls left
-  s7 --> s5: no controls left
-  s7 --> s6: no controls left
-  settling --> s6: no controls left
-  settling --> s10: no controls left
-  settling --> s8: reads a queued control
-  s8 --> s6: no controls left
-  s9 --> settling: confirmation ends
-  s9 --> s8: confirmation ends
-  s11 --> settling: preview is shown or unavailable
-  s11 --> s8: preview is shown or unavailable
-  s11 --> s9: preview is shown or unavailable
+  s5 --> s11: capture cancelled
+  s6 --> s10: recognizer is ready
+  s6 --> settling: recovery finishes
+  s6 --> s11: recovery finishes
+  s8 --> listening: no controls left
+  s8 --> s7: no controls left
+  s8 --> s9: no controls left
+  s9 --> s11: capture cancelled
+  s9 --> settling: load fails
+  s9 --> listening: model ready
+  s9 --> s6: the microphone failed
+  s10 --> s3: queued audio reached the recognizer
+  s10 --> settling: recovery finishes
+  s10 --> s11: recovery finishes
+  settling --> s7: no controls left
+  settling --> s13: no controls left
+  settling --> s11: reads a queued control
+  s11 --> s7: no controls left
+  s12 --> s2: confirmation ends
+  s12 --> settling: confirmation ends
+  s12 --> s11: confirmation ends
+  s12 --> s10: the microphone failed
+  s12 --> s15: the microphone failed
+  s14 --> settling: preview is shown or unavailable
+  s14 --> s11: preview is shown or unavailable
+  s14 --> s12: preview is shown or unavailable
+  s14 --> s10: the microphone failed
+  s14 --> s15: the microphone failed
+  s15 --> settling: recovery finishes
+  s15 --> s11: recovery finishes
 ```
 
 ## Read a result
@@ -578,8 +616,11 @@ combined where no other actor reads them. The final empty receive is the
 admission fence. Sends after that fence belong to the next flow and are not
 covered; native delivery need not already have occurred at the fence.
 
-The pre-accept capture pipeline is abstracted as an accepted result or an
-observed cancellation; a failure and "never mind" are the same non-accepted end.
+The ordinary pre-accept capture pipeline is abstracted as an accepted result or
+an observed cancellation. Microphone fault recovery has separate connection,
+frame send, input-end and recognizer wait stages before its non-accepted end.
+The chart's delivery states represent admission of an accepted action. The
+clipboard-only recovery of failed text is exercised by the runner tests.
 The replay runs with dictation cleanup off. Recognition and silence correctness, watch wraparound,
 channel disconnection, thread/process failure, repeated captures, more than
 three controls, liveness/fair scheduling, config application, history writes,

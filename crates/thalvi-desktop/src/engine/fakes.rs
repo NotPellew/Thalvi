@@ -2,8 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -20,6 +20,7 @@ use crate::wake::{self, WakeError, WakeEvent, WakeFrame};
 pub struct FakeFrames {
     gate: InputGate,
     frames: mpsc::UnboundedReceiver<(u64, Result<Queued, AudioError>)>,
+    failure: Arc<Mutex<Option<AudioError>>>,
     /// Set when a feed is told to keep only this many unread frames, as the microphone queue does.
     cap: Option<Arc<Cap>>,
 }
@@ -35,6 +36,7 @@ struct Cap {
 pub struct FrameFeed {
     gate: InputGate,
     frames: mpsc::UnboundedSender<(u64, Result<Queued, AudioError>)>,
+    failure: Arc<Mutex<Option<AudioError>>>,
     cap: Option<Arc<Cap>>,
 }
 
@@ -60,15 +62,18 @@ impl FakeFrames {
 
     fn with_cap(gate: &InputGate, cap: Option<Arc<Cap>>) -> (Self, FrameFeed) {
         let (tx, rx) = mpsc::unbounded_channel();
+        let failure = Arc::new(Mutex::new(None));
         (
             Self {
                 gate: gate.clone(),
                 frames: rx,
+                failure: Arc::clone(&failure),
                 cap: cap.clone(),
             },
             FrameFeed {
                 gate: gate.clone(),
                 frames: tx,
+                failure,
                 cap,
             },
         )
@@ -79,7 +84,13 @@ impl FrameFeed {
     /// Delivers a frame captured now; lost when the gate is off.
     pub fn send(&self, frame: Frame) {
         let (enabled, epoch) = self.gate.state();
-        if !enabled {
+        if !enabled
+            || self
+                .failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        {
             return;
         }
         if let Some(cap) = &self.cap {
@@ -99,6 +110,10 @@ impl FrameFeed {
     /// Fails the microphone.
     pub fn fail(&self, error: AudioError) {
         let (_, epoch) = self.gate.state();
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| error.clone());
         let _ = self.frames.send((epoch, Err(error)));
     }
 }
@@ -106,14 +121,13 @@ impl FrameFeed {
 impl FrameSource for FakeFrames {
     async fn next(&mut self) -> Result<Queued, AudioError> {
         loop {
-            if self
-                .cap
-                .as_ref()
-                .is_some_and(|cap| cap.overrun.load(Ordering::Acquire))
-            {
-                return Err(AudioError::Dropped);
-            }
-            let (epoch, frame) = self.frames.recv().await.ok_or(AudioError::Closed)?;
+            let failure = self.failure();
+            let next = match failure {
+                Some(AudioError::Closed) => return Err(AudioError::Closed),
+                Some(error) => self.frames.try_recv().map_err(|_| error)?,
+                None => self.frames.recv().await.ok_or(AudioError::Closed)?,
+            };
+            let (epoch, frame) = next;
             if let Some(cap) = &self.cap
                 && frame.is_ok()
             {
@@ -123,6 +137,19 @@ impl FrameSource for FakeFrames {
                 return frame;
             }
         }
+    }
+
+    fn failure(&mut self) -> Option<AudioError> {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .or_else(|| {
+                self.cap
+                    .as_ref()
+                    .is_some_and(|cap| cap.overrun.load(Ordering::Acquire))
+                    .then_some(AudioError::Dropped)
+            })
     }
 }
 

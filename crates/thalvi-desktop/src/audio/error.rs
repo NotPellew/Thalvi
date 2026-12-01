@@ -91,6 +91,25 @@ impl std::error::Error for AudioError {
 }
 
 impl AudioError {
+    /// The notice for a stream that failed after words had already been heard.
+    #[must_use]
+    pub fn kept_notice(&self) -> Option<String> {
+        Some(match self {
+            Self::DeviceLost => {
+                "The microphone was disconnected. What you said so far is on the clipboard."
+            }
+            Self::DeviceChanged => {
+                "The default microphone changed. What you said so far is on the clipboard."
+            }
+            Self::Dropped => "Thalvi could not keep up with the microphone audio. What you said so far is on the clipboard.",
+            Self::StreamFailed(_) => {
+                "The microphone stopped working. What you said so far is on the clipboard."
+            }
+            _ => return None,
+        }
+        .to_owned())
+    }
+
     /// Maps a failure to open the stream.
     pub(super) fn from_open(error: cpal::Error) -> Self {
         match error.kind() {

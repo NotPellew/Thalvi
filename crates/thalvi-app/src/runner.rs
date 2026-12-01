@@ -5249,6 +5249,7 @@ mod tests {
         server: thalvi_desktop::recognizer::FakeControl,
         opens: Rc<Cell<u32>>,
         feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
+        host_calls: Arc<Mutex<Vec<&'static str>>>,
         texts: Arc<Mutex<Vec<String>>>,
         status: watch::Receiver<Status>,
         audio: watch::Receiver<AudioStatus>,
@@ -5327,9 +5328,10 @@ mod tests {
                 cancel_on_audio_error: options.cancel_on_audio_error.then(|| link.control.clone()),
                 first_open: Rc::new(RefCell::new(options.first_open)),
             };
+            let host_calls = Arc::new(Mutex::new(Vec::new()));
             let texts = Arc::new(Mutex::new(Vec::new()));
             let host = TestHost(
-                Arc::new(Mutex::new(Vec::new())),
+                Arc::clone(&host_calls),
                 Arc::clone(&texts),
                 Arc::new(Mutex::new(None)),
                 Arc::new(Mutex::new(None)),
@@ -5352,6 +5354,7 @@ mod tests {
                 server,
                 opens,
                 feed,
+                host_calls,
                 texts,
                 status,
                 audio,
@@ -6739,9 +6742,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_taken_for_a_clip() {
+        use thalvi_desktop::recognizer::RecognizerEvent;
+        use thalvi_desktop::wake::WakeEvent;
+
         LocalSet::new()
             .run_until(async {
-                let script = FedRun::start(false, false);
+                let mut script = FedRun::start(false, false);
                 yield_until("listening never started", || {
                     matches!(&*script.status.borrow(), Status::Listening)
                 })
@@ -6776,6 +6782,36 @@ mod tests {
                     Some("Test microphone"),
                     "the reopened microphone is the active one"
                 );
+
+                script.server.connect_again();
+                script.server.ready();
+                script.wake.fire(WakeEvent::Capture);
+                let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
+                heard[1] = 1_500;
+                script
+                    .feed
+                    .borrow()
+                    .as_ref()
+                    .expect("the reopened microphone has no frames")
+                    .send(heard);
+                pump_until("the capture did not start", || {
+                    matches!(&*script.status.borrow(), Status::Capturing { .. })
+                })
+                .await;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Final("so far".to_owned())));
+                script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
+                pump_until("the microphone failure during a capture did not show", || {
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Failed { notice, .. }
+                            if notice == "The microphone was disconnected. What you said so far is on the clipboard."
+                    )
+                })
+                .await;
+                assert_eq!(script.pasted(), ["so far"]);
+                assert_eq!(*script.host_calls.lock().unwrap(), ["copy"]);
                 script.stop().await;
             })
             .await;
