@@ -1,5 +1,7 @@
-//! Hyprland's overlay surface: a layer-shell surface on the overlay layer, drawn from shared memory.
+//! Hyprland's overlay surfaces: one layer-shell surface per monitor on the overlay layer, drawn
+//! from shared memory and kept mapped while hidden.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use crate::host::OverlayEvent;
@@ -15,13 +17,17 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
+use wayland_client::backend::ObjectId;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_output, wl_shm, wl_surface};
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 
 use crate::host::{HostError, OVERLAY_TITLE, OverlayFrame};
 
+use super::hyprland;
 use super::place::{self, Configure, Seat};
+
+type Outputs = Mutex<Vec<(String, wl_output::WlOutput)>>;
 
 fn failed(cause: impl std::fmt::Display) -> HostError {
     HostError::Unsupported(format!(
@@ -29,10 +35,11 @@ fn failed(cause: impl std::fmt::Display) -> HostError {
     ))
 }
 
-/// A layer surface committed and not yet placed, and when that wait started.
-struct Pending {
+struct Surface {
     layer: LayerSurface,
-    since: std::time::Instant,
+    /// When the first configure is still outstanding.
+    since: Option<std::time::Instant>,
+    configures: Vec<Configure>,
 }
 
 /// The overlay's layer surface, made and drawn on the overlay's thread; its events are read on a
@@ -47,10 +54,11 @@ pub struct Layer {
     scale: i32,
     /// In points.
     size: (u32, u32),
-    surface: Option<LayerSurface>,
-    configures: Arc<Mutex<mpsc::Receiver<Configure>>>,
-    /// A show waiting on the compositor; `None` once it is placed, closed or given up.
-    pending: Option<Pending>,
+    outputs: Arc<Outputs>,
+    surfaces: HashMap<Option<wl_output::WlOutput>, Surface>,
+    /// The output for this show. `None` lets Hyprland place the surface.
+    target: Option<wl_output::WlOutput>,
+    configures: Arc<Mutex<mpsc::Receiver<(ObjectId, Configure)>>>,
     /// The overlay thread hears when the event thread's connection ends, or a show is still placing.
     events: mpsc::Sender<OverlayEvent>,
 }
@@ -68,11 +76,13 @@ impl Layer {
         let shell = LayerShell::bind(&globals, &queue).map_err(failed)?;
         let shm = Shm::bind(&globals, &queue).map_err(failed)?;
         let (sender, configures) = mpsc::channel();
+        let outputs = Arc::new(Mutex::new(Vec::new()));
         let mut state = Events {
             registry: RegistryState::new(&globals),
             output: OutputState::new(&globals, &queue),
             shm,
             configures: sender,
+            outputs: outputs.clone(),
         };
         // The second round trip brings each output's scale.
         for _ in 0..2 {
@@ -114,9 +124,10 @@ impl Layer {
             pool,
             scale,
             size,
-            surface: None,
+            outputs,
+            surfaces: HashMap::new(),
+            target: None,
             configures: Arc::new(Mutex::new(configures)),
-            pending: None,
             events,
         })
     }
@@ -124,6 +135,18 @@ impl Layer {
     #[expect(clippy::cast_precision_loss, reason = "a small integer scale")]
     pub fn scale(&self) -> f32 {
         self.scale as f32
+    }
+
+    pub fn place(&mut self) {
+        self.target = hyprland::focused().and_then(|name| {
+            self.outputs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, output)| output.clone())
+        });
+        self.drop_closed();
     }
 
     pub fn show(&mut self, frame: &OverlayFrame) -> Result<(), HostError> {
@@ -138,56 +161,41 @@ impl Layer {
     /// on the one already placed. A configure still outstanding leaves it unplaced, so the caller
     /// retries later instead of waiting here.
     fn step(&mut self, frame: &OverlayFrame, show: bool) -> Result<(), HostError> {
-        let seat = match &self.pending {
-            Some(pending) => Seat::Pending {
-                waited: pending.since.elapsed(),
-            },
-            None if self.surface.is_some() => Seat::Placed,
-            None => Seat::None,
+        self.drain();
+        let (_, step) = match self.surfaces.get_mut(&self.target) {
+            None => place::show_step(Seat::None, []),
+            Some(surface) => {
+                let seat = surface.since.map_or(Seat::Placed, |since| Seat::Pending {
+                    waited: since.elapsed(),
+                });
+                place::show_step(seat, surface.configures.drain(..))
+            }
         };
-        // One drain: a show with no surface discards what was queued, and every other step keeps it.
-        let (seat, step) = place::show_step(seat, self.drain());
         match step {
-            place::Step::Create if show => self.make_surface()?,
-            place::Step::Create | place::Step::NotYet => {
+            place::Step::Create if show => {
+                self.make_surface()?;
+                return self.step(frame, false);
+            }
+            place::Step::NotYet => return Err(failed("the layer surface is not placed yet")),
+            place::Step::Create => return Err(failed("Hyprland did not place it")),
+            place::Step::Attach { gave_up: true } => {
+                // Keep the surface: a later show draws onto it instead of leaving another layer.
+                if let Some(surface) = self.surfaces.get_mut(&self.target) {
+                    surface.since = None;
+                }
                 return Err(failed("Hyprland did not place it"));
             }
             place::Step::Closed => {
-                self.surface = None;
-                self.pending = None;
+                self.surfaces.remove(&self.target);
                 return Err(failed("the layer surface closed"));
             }
-            place::Step::Attach { gave_up: true } => {
-                // Keep the surface. Dropping it and showing again leaves a layer behind on a
-                // compositor that never configured it, and the next status would make another.
-                if let Some(pending) = self.pending.take() {
-                    self.surface = Some(pending.layer);
-                }
-                return Err(failed("Hyprland did not place it"));
-            }
-            place::Step::Attach { gave_up: false } => {
-                if matches!(seat, Seat::Placed)
-                    && self.surface.is_none()
-                    && let Some(pending) = self.pending.take()
-                {
-                    self.surface = Some(pending.layer);
-                }
-            }
+            place::Step::Attach { gave_up: false } => {}
         }
-        if matches!(step, place::Step::Create) {
-            // The surface was just committed. Its configure, if the compositor already sent one,
-            // places it on this same show.
-            return match self.step(frame, false) {
-                Err(_) if self.pending.is_some() => {
-                    let _ = self.events.send(OverlayEvent::Pending);
-                    Err(failed("the layer surface is not placed yet"))
-                }
-                other => other,
-            };
-        }
-        let Some(layer) = &self.surface else {
+        let Some(surface) = self.surfaces.get_mut(&self.target) else {
             return Err(failed("Hyprland did not place it"));
         };
+        surface.since = None;
+        let layer = &surface.layer;
         let (width, height) = (
             i32::try_from(frame.width).map_err(failed)?,
             i32::try_from(frame.height).map_err(failed)?,
@@ -216,33 +224,71 @@ impl Layer {
             surface,
             Level::Overlay,
             Some(OVERLAY_TITLE),
-            None,
+            self.target.as_ref(),
         );
         layer.set_anchor(Anchor::TOP);
         layer.set_size(self.size.0, self.size.1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         self.conn.flush().map_err(failed)?;
-        self.pending = Some(Pending {
-            layer,
-            since: std::time::Instant::now(),
-        });
+        self.surfaces.insert(
+            self.target.clone(),
+            Surface {
+                layer,
+                since: Some(std::time::Instant::now()),
+                configures: Vec::new(),
+            },
+        );
+        let _ = self.events.send(OverlayEvent::Pending);
         Ok(())
     }
 
+    /// Keeps placed surfaces mapped with transparent 1×1-point buffers to preserve keyboard focus.
     pub fn hide(&mut self) {
-        self.surface = None;
-        self.pending = None;
+        self.drop_closed();
+        let side = self.scale;
+        for surface in self.surfaces.values() {
+            if surface.since.is_some() {
+                continue;
+            }
+            let Ok((buffer, pixels)) =
+                self.pool
+                    .create_buffer(side, side, side * 4, wl_shm::Format::Argb8888)
+            else {
+                continue;
+            };
+            pixels.fill(0);
+            let wl = surface.layer.wl_surface();
+            wl.damage_buffer(0, 0, side, side);
+            if buffer.attach_to(wl).is_err() {
+                continue;
+            }
+            surface.layer.commit();
+        }
         let _ = self.conn.flush();
     }
 
-    /// Every configure queued since the last step. `show_step` keeps the latest of them.
-    fn drain(&mut self) -> impl Iterator<Item = Configure> {
+    fn drain(&mut self) {
         let guard = self
             .configures
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        guard.try_iter().collect::<Vec<_>>().into_iter()
+        for (id, change) in guard.try_iter() {
+            if let Some(surface) = self
+                .surfaces
+                .values_mut()
+                .find(|surface| surface.layer.wl_surface().id() == id)
+            {
+                surface.configures.push(change);
+            }
+        }
+    }
+
+    /// Drops a surface the compositor closed while it was hidden; its next show makes a new one.
+    fn drop_closed(&mut self) {
+        self.drain();
+        self.surfaces
+            .retain(|_, surface| surface.configures.last() != Some(&Configure::Closed));
     }
 }
 
@@ -251,23 +297,39 @@ struct Events {
     registry: RegistryState,
     output: OutputState,
     shm: Shm,
-    configures: mpsc::Sender<Configure>,
+    configures: mpsc::Sender<(ObjectId, Configure)>,
+    outputs: Arc<Outputs>,
+}
+
+impl Events {
+    fn refresh_outputs(&self, removing: Option<&wl_output::WlOutput>) {
+        *self.outputs.lock().unwrap_or_else(PoisonError::into_inner) = self
+            .output
+            .outputs()
+            .filter(|output| Some(output) != removing)
+            .filter_map(|output| self.output.info(&output)?.name.map(|name| (name, output)))
+            .collect();
+    }
 }
 
 impl LayerShellHandler for Events {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        let _ = self.configures.send(Configure::Closed);
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        let _ = self
+            .configures
+            .send((layer.wl_surface().id(), Configure::Closed));
     }
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         _: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let _ = self.configures.send(Configure::Ready);
+        let _ = self
+            .configures
+            .send((layer.wl_surface().id(), Configure::Ready));
     }
 }
 
@@ -316,11 +378,23 @@ impl OutputHandler for Events {
         &mut self.output
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.refresh_outputs(None);
+    }
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.refresh_outputs(None);
+    }
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        // SCTK removes the output after this callback.
+        self.refresh_outputs(Some(&output));
+    }
 }
 
 impl ShmHandler for Events {

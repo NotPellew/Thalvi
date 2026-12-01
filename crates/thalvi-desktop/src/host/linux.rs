@@ -482,13 +482,15 @@ impl OverlaySurface {
     }
 
     /// Readies the hidden surface for its next show and returns the physical pixels per point
-    /// that show's frame is drawn at. Hyprland puts a new layer surface on the monitor under the
-    /// pointer itself; `XWayland` cannot see the pointer over Wayland windows, so GNOME's stays
-    /// on the primary monitor.
+    /// that show's frame is drawn at. Hyprland selects the focused monitor's kept surface.
+    /// `XWayland` cannot see the pointer over Wayland windows, so GNOME's stays on the primary monitor.
     ///
     /// # Errors
     /// Never fails here; Windows can.
     pub fn place(&mut self) -> Result<f32, HostError> {
+        if let Backing::Layer(layer) = &mut self.backing {
+            layer.place();
+        }
         Ok(self.scale())
     }
 
