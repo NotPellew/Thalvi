@@ -88,6 +88,8 @@ struct Found {
     root: Option<Hwnd>,
     protected: bool,
     id: usize,
+    #[cfg(test)]
+    native: Option<Hwnd>,
 }
 
 #[derive(Clone)]
@@ -193,18 +195,30 @@ fn protected(element: &IUIAutomationElement) -> Result<bool, FieldEnd> {
     // SAFETY: a live element from this client; the property only reads its state.
     unsafe { element.CurrentIsPassword() }
         .map(BOOL::as_bool)
-        .map_err(|_| FieldEnd::Unreadable)
+        .map_err(|error| unreadable("CurrentIsPassword", &error))
+}
+
+fn unreadable(operation: &str, error: &::windows::core::Error) -> FieldEnd {
+    #[cfg(test)]
+    eprintln!("UIA probe: {operation} failed with {:?}", error.code());
+    #[cfg(not(test))]
+    let _ = (operation, error);
+    FieldEnd::Unreadable
 }
 
 /// The held element's whole text: the document range when there is one, else the value.
 fn read_text(element: &IUIAutomationElement, until: Instant) -> Result<String, FieldEnd> {
     if Instant::now() >= until {
+        #[cfg(test)]
+        eprintln!("UIA probe: text deadline expired before CurrentIsPassword");
         return Err(FieldEnd::Unreadable);
     }
     if protected(element)? {
         return Err(FieldEnd::Protected);
     }
     if Instant::now() >= until {
+        #[cfg(test)]
+        eprintln!("UIA probe: text deadline expired after CurrentIsPassword");
         return Err(FieldEnd::Unreadable);
     }
     // SAFETY: the element is live; a missing pattern is an error, never a text request.
@@ -217,17 +231,20 @@ fn read_text(element: &IUIAutomationElement, until: Instant) -> Result<String, F
             });
     let text = if let Some(range) = range {
         // SAFETY: the range came from the live pattern; the cap leaves room for UTF-16 pairs.
-        unsafe { range.GetText(i32::from(MAX_CHARS) * 2 + 1) }.map_err(|_| FieldEnd::Unreadable)?
+        unsafe { range.GetText(i32::from(MAX_CHARS) * 2 + 1) }
+            .map_err(|error| unreadable("GetText", &error))?
     } else {
         if Instant::now() >= until {
+            #[cfg(test)]
+            eprintln!("UIA probe: text deadline expired before the Value pattern");
             return Err(FieldEnd::Unreadable);
         }
         // SAFETY: the element is live; the Value pattern answers controls without a document.
         let value =
             unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
-                .map_err(|_| FieldEnd::Unreadable)?;
+                .map_err(|error| unreadable("Value pattern", &error))?;
         // SAFETY: the pattern came from the element above and is live for this call.
-        unsafe { value.CurrentValue() }.map_err(|_| FieldEnd::Unreadable)?
+        unsafe { value.CurrentValue() }.map_err(|error| unreadable("CurrentValue", &error))?
     };
     Ok(text.to_string())
 }
@@ -253,7 +270,7 @@ impl Held {
             Self::Window(window) => {
                 // SAFETY: a plain handle; a window that is gone fails the call instead of reading.
                 let element = unsafe { automation.ElementFromHandle(*window) }
-                    .map_err(|_| FieldEnd::Unreadable)?;
+                    .map_err(|error| unreadable("ElementFromHandle", &error))?;
                 read_text(&element, until)
             }
             Self::Element(element) => read_text(element, until),
@@ -292,23 +309,44 @@ fn serve(requests: Receiver<Request>) {
     for request in requests {
         match request {
             Request::Focused { until, reply } => {
+                #[cfg(test)]
+                let mut last_focus_error = None;
                 let found = loop {
                     if Instant::now() >= until {
+                        #[cfg(test)]
+                        eprintln!(
+                            "UIA probe: focus deadline expired, last error {last_focus_error:?}"
+                        );
                         break None;
                     }
                     // SAFETY: the client is live on this thread for the whole call.
-                    if let Ok(element) = unsafe { automation.GetFocusedElement() } {
+                    let focused = unsafe { automation.GetFocusedElement() };
+                    #[cfg(test)]
+                    {
+                        last_focus_error = focused.as_ref().err().map(|error| error.code());
+                    }
+                    if let Ok(element) = focused {
                         let root = root_of(&automation, &element, until);
                         let Ok(protected) = protected(&element) else {
+                            #[cfg(test)]
+                            eprintln!("UIA probe: focus rejected at root {root:?}");
                             break None;
                         };
                         let id = next;
                         next += 1;
-                        held.insert(id, Held::of(element));
+                        let field = Held::of(element);
+                        #[cfg(test)]
+                        let native = match &field {
+                            Held::Window(window) => Some(window.0 as Hwnd),
+                            Held::Element(_) => None,
+                        };
+                        held.insert(id, field);
                         break Some(Found {
                             root,
                             protected,
                             id,
+                            #[cfg(test)]
+                            native,
                         });
                     }
                     std::thread::sleep(POLL);
@@ -338,13 +376,24 @@ struct Uia;
 impl Automation for Uia {
     fn focused(&self, until: Instant) -> Result<Option<Focused>, NoClient> {
         let client = client().ok_or(NoClient)?;
-        match client.ask(until, |reply| Request::Focused { until, reply }) {
+        let result = client.ask(until, |reply| Request::Focused { until, reply });
+        #[cfg(test)]
+        match &result {
+            Ok(Some(_)) => (),
+            Ok(None) => eprintln!("UIA probe: no usable focused element"),
+            Err(error) => eprintln!("UIA probe: focus reply {error:?}"),
+        }
+        match result {
             Ok(Some(found)) => Ok(Some(Focused {
                 root: found.root,
                 protected: found.protected,
                 element: Box::new(UiaElement {
                     client,
                     id: found.id,
+                    #[cfg(test)]
+                    focused: found,
+                    #[cfg(test)]
+                    remaining: until.saturating_duration_since(Instant::now()),
                 }),
             })),
             Ok(None) | Err(RecvTimeoutError::Timeout) => Ok(None),
@@ -362,23 +411,36 @@ impl Automation for Uia {
 struct UiaElement {
     client: Client,
     id: usize,
+    #[cfg(test)]
+    focused: Found,
+    #[cfg(test)]
+    remaining: Duration,
 }
 
 impl Element for UiaElement {
     fn text(&self, until: Instant) -> Result<String, FieldEnd> {
-        self.client
-            .ask(until, |reply| Request::Text {
-                id: self.id,
-                until,
-                reply,
-            })
-            .unwrap_or(Err(FieldEnd::Unreadable))
+        let result = self.client.ask(until, |reply| Request::Text {
+            id: self.id,
+            until,
+            reply,
+        });
+        #[cfg(test)]
+        if let Err(error) = &result {
+            eprintln!("UIA probe: text reply {error:?}");
+        }
+        result.unwrap_or(Err(FieldEnd::Unreadable))
     }
 }
 
 impl Drop for UiaElement {
     fn drop(&mut self) {
         let _ = self.client.0.send(Request::Release(self.id));
+        // Keep logging outside the focus and initial text read's shared deadline.
+        #[cfg(test)]
+        eprintln!(
+            "UIA probe: focused native {:?}, root {:?}, protected {}, remaining {:?}",
+            self.focused.native, self.focused.root, self.focused.protected, self.remaining
+        );
     }
 }
 
@@ -434,13 +496,16 @@ impl FieldProbe for Armed {
         if focused.root != Some(self.window) {
             return Err(not_shared());
         }
-        if !focused.protected
-            && !matches!(
-                focused.element.text(until),
-                Ok(text) if text.contains(pasted)
-            )
-        {
-            return Err(not_shared());
+        if !focused.protected {
+            let result = focused.element.text(until);
+            if !matches!(&result, Ok(text) if text.contains(pasted)) {
+                #[cfg(test)]
+                match result {
+                    Ok(_) => eprintln!("UIA probe: readable value did not contain pasted text"),
+                    Err(error) => eprintln!("UIA probe: text read returned {error:?}"),
+                }
+                return Err(not_shared());
+            }
         }
         Ok(Box::new(FieldAt {
             automation: Arc::clone(&self.automation),
@@ -1065,7 +1130,12 @@ mod live {
             window.parts.top,
             "notepad.exe".to_owned(),
         );
-        let mut field = probe.field("cyber x2").expect("the plain edit was found");
+        let mut field = probe.field("cyber x2").unwrap_or_else(|error| {
+            panic!(
+                "the plain edit was found (Win32 confirmed child {} in root {}): {error:?}",
+                window.parts.plain, window.parts.top
+            )
+        });
         assert_eq!(
             field.text().expect("the plain edit's text was read"),
             "before cyber x2 after"
@@ -1093,7 +1163,12 @@ mod live {
         );
         let mut field = probe
             .field("cyber x2")
-            .expect("the password edit was refused without a text read");
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the password edit was refused without a text read (Win32 confirmed child {} in root {}): {error:?}",
+                    window.parts.password, window.parts.top
+                )
+            });
         assert_eq!(
             field.text(),
             Err(FieldEnd::Protected),
