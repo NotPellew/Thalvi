@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::device::Fit;
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::feed::{Clip, FeedEnd};
 use thalvi_desktop::hold::{Action, KeyMode};
@@ -1344,7 +1343,7 @@ mod tests {
                 license: "l",
                 languages: &["en"],
                 cached: false,
-                fit: Fit::KeepsUp,
+                fit: thalvi_desktop::device::Fit::KeepsUp,
                 on_gpu: false,
             };
             std::future::ready(Ok(vec![

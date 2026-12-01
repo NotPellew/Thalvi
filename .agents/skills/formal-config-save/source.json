@@ -49,7 +49,7 @@
       ]
     },
     "crates/thalvi-app/src/agent.rs": {
-      "sha256": "4bf40f6fc95898527e228e8f953f8ec2731f2876f60ec1437861931be138e7b0",
+      "sha256": "0327c6d9a6942fd0ca28ed3c5cc5ab82933e1a8f57f2ae4c31f927ea4538d954",
       "functions": [
         "plan",
         "plan_over",
