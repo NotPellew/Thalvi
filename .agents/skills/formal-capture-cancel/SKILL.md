@@ -15,7 +15,13 @@ after the user cancels or pauses.
 
 ## Covers
 
-The sync commit and its source hashes are recorded in `source.json`. The notes below say why each covered change since the model was written left its actions unchanged.
+The sync commit and source hashes are recorded in `source.json`. The notes below map covered changes to the model.
+
+Buffered Submit and Task (#880) stay in `Engine::drive` after the upload final. `Engine::on_event`
+ends the upload wait, and `Engine::on_frame` keeps running local voice detection during the ending
+pause. The existing cancellation branch still wins over `Engine::on_quiet`. The model now places
+`ShowSubmit`, `PreviewReturns` and `ConfirmReturns` before the accepted cue and recognizer close.
+The Task pause stays within the abstract active phase. The final control drain is unchanged.
 
 Restoring the clipboard after a Windows paste (#763) makes `Delivery::paste_in` spawn one task after the host's
 `deliver` reports a paste that reached the window: it waits 500 ms and calls the host's `restore_clipboard` through `call_host`, which
@@ -352,10 +358,11 @@ Matching hashes establish synchronization only, not correctness of the model.
 | `crates/thalvi-app/src/runner.rs`: `Control`, `Requests::take`, `Requests::read_queued` | `Send`, `DrainOne`, `NextOff`, `Ends`; one channel send or one receive plus runner-local state update. Every receive and drain accumulates ending decisions with OR into `Requests::ended`. `Apply` has no cancellation effect. |
 | Same file: `drive` | `PreEmpty`, `Receive`, `FinishEmpty`; pre-start drain, cancellation callback while capture is Pending, and completion drain. Biased polling starts the capture before a later control branch can run. `ended` is never reset inside the call, so a control consumed by `Receive` still counts at `FinishEmpty`. |
 | Same file: `Runner::capture`, `Settling::settle` | `FinishEmpty` admits an Accepted result only if `ended` is clear. This is delivery admission at the last empty receive, not an atomic physical host effect. An ended capture skips `Delivery::finish` and is kept as cancelled. |
-| `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`, `Engine::capture` | `cancelPending` represents the watch version change; capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work before the ending. |
+| `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`, `Engine::capture`, `Engine::drive`, `Engine::on_event`, `Engine::on_frame`, `Engine::on_quiet` | `cancelPending` represents the watch version change. Capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work and pauses for routes other than Submit. The upload final leaves the pending review inside the cancel-first capture loop. |
 | Same file: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release and never admit delivery. |
 | Same file: `Engine::start`, `download_started`; `recognizer.rs`: `Recognizer::loading`; `local.rs`: `LocalRecognizer::connect`, `loading` | `starting`, `Loaded`, `LoadFailed`; the wait for an on-device model is unbounded and polls cancellation first. `Accept` is enabled only after `Loaded`. A download or load failure is `LoadFailed`, a failed capture that delivers nothing. Frames read during that wait, including after a hold is released, are not a delivery or cancellation step. |
-| Same file: `Engine::write`, `Engine::clean`, `Engine::prepare_submit`, `bounded`; `engine/submit_preview.rs`: `SubmitPreview::shown`, `SubmitPreview::failed` | `writing`, `cleaning`, `Prepare`, `WritingReturns`, `CleanupReturns`, `preview`, `confirm`. Disabled stages are skipped, awaiting stages poll cancellation first; repeated waits stutter in this abstraction. Cleanup runs only for a paste or submit with the switch on, and never after an explicit write (`~writing \/ ~cleaning`). A submit's cleanup is `Prepare` before `Accept`, so its confirmation shows the text that will be sent; a paste's is after the ending, and one stage stands for both. A cancel during it returns a cancelled outcome, so nothing is pasted. A submit's full text waits for a preview and then for its review interval; a failed preview does not enter delivery. |
+| Same file: `Engine::write`, `Engine::clean`, `Engine::prepare_submit`, `bounded` | `writing`, `cleaning`, `Prepare`, `WritingReturns`, `CleanupReturns`. Awaited stages poll cancellation first. Cleanup is opt-in for Paste and Submit. Submit cleanup finishes before the preview. Paste cleanup follows acceptance. |
+| Same file: `Engine::arm_pending`, `Engine::on_preview`, `Engine::on_quiet` and `engine/submit_preview.rs`: `SubmitPreview::shown`, `SubmitPreview::failed` | `ShowSubmit` publishes the confirmation. `PreviewReturns` waits for the full text to be shown and `ConfirmReturns` waits for the quiet pause before acceptance. A failed preview ends the capture. Local speech extends the modeled wait without admitting delivery. |
 | `crates/thalvi-desktop/src/recognizer.rs`: `RecognizerSession`; `crates/thalvi-desktop/src/realtime.rs`: `RealtimeSession::close`; `crates/thalvi-desktop/src/openai_live.rs`: `OpenAiSession::cancel`, `OpenAiSession::close` | `CloseReturns` may occur before or after the independent accepted cue. Network close is awaited under a timeout, so it can remain Pending; `OpenAiSession::close` aborts its upload task and returns at once. |
 | `crates/thalvi-desktop/src/delivery.rs`: `Delivery::finish`, `paste_in`, `call` | `delivered` abstracts admission to a valid configured host action. Actual host execution is outside the proof; once admitted it can run via `spawn_blocking`. Other changes to this file are not covered by the model. |
 
@@ -383,7 +390,7 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 45,396 distinct states (134,081 generated) with no
+A faithful run here explores 43,624 distinct states (129,157 generated) with no
 error; a warm full check takes about 2 s, and the self-test about 5 s. The extra
 states are the submit's cleanup, preview and confirmation stages. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.

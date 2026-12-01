@@ -16,10 +16,10 @@ stateDiagram-v2
   s2 --> s3: recognizer released
   s2 --> settling: recognizer released
   s2 --> s8: recognizer released
-  s2 --> s11: recognizer released
   s3 --> settling: write request returns
   s3 --> s8: write request returns
   listening --> s1: Enter ending needs cleanup
+  listening --> s11: full text is ready to preview
   listening --> s4: reads a control
   listening --> s2: user ends the dictation
   s4 --> s8: capture cancelled
@@ -33,6 +33,7 @@ stateDiagram-v2
   settling --> s10: no controls left
   settling --> s8: reads a queued control
   s8 --> s6: no controls left
+  s9 --> s2: confirmation ends
   s9 --> settling: confirmation ends
   s9 --> s8: confirmation ends
   s11 --> settling: preview is shown or unavailable
