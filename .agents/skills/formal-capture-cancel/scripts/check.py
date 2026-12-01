@@ -158,8 +158,8 @@ def main():
                 ('removed-completion-guard', 'NoDeliveryAfterStop', ('DropCompletionGuard',), None),
                 ('forgot-earlier-stop', 'NoDeliveryAfterStop', ('ForgetEarlierStop',), None),
                 ('accept-before-load', 'AcceptedOnlyAfterLoad', (),
-                 ('phase = "active" /\\ ~starting /\\ ~cancelPending /\\ ~cleaning /\\ phase\' = "ending"',
-                  'phase = "active" /\\ ~cancelPending /\\ ~cleaning /\\ phase\' = "ending"')),
+                 ('phase = "active" /\\ ~starting /\\ ~cancelPending /\\ ~cleaning /\\ ~submit /\\ phase\' = "ending"',
+                  'phase = "active" /\\ ~cancelPending /\\ ~cleaning /\\ ~submit /\\ phase\' = "ending"')),
             ]
             for label, invariant, flags, mutation in controls:
                 caught = run(java, jar, evidence, label, flags=flags,

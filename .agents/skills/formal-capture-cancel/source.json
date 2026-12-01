@@ -1,5 +1,5 @@
 {
-  "sync_commit": "108b9d1fdea49a1f692dca029774efe6ec3426a9",
+  "sync_commit": "a95666cf9e65e590729b4e3e87c3dca8cb0796be",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
       "sha256": "eb3717c24c4b775e800b03fc7e2bd56ac3dfeff33fbae17404e2d03a58d61b60",
@@ -12,7 +12,7 @@
       ]
     },
     "crates/thalvi-desktop/src/engine.rs": {
-      "sha256": "b6373ec3292a300313e826a5810217ec5538fb3b6097e7264bd291a3e1cff297",
+      "sha256": "14b203a98ee6cebd94c41ef5181ab3ca4aac7076a34e5563a7c85f1257b4e009",
       "functions": [
         "EngineHandle::cancel",
         "Engine::capture",
@@ -25,8 +25,14 @@
         "bounded",
         "Engine::start",
         "download_started",
+        "Engine::drive",
+        "Engine::on_event",
+        "Engine::on_frame",
+        "Engine::on_preview",
         "Engine::on_final",
         "Engine::on_armed",
+        "Engine::arm_pending",
+        "Engine::on_quiet",
         "Engine::hold_done",
         "Engine::cleans_before_confirm",
         "Engine::formats_on_delivery",
