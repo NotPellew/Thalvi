@@ -1,6 +1,7 @@
 //! Windows host: window identity, the clipboard and `SendInput` key presses, over a small Win32 seam.
 
 mod announce;
+mod field;
 mod overlay;
 mod pipe;
 mod win32;
@@ -49,7 +50,7 @@ pub struct KeyEvent {
 }
 
 /// The Win32 calls the host rules depend on. The real and the test implementation are the only two.
-pub trait Win32: Send + Sync {
+pub trait Win32: Send + Sync + 'static {
     fn foreground(&self) -> Option<Hwnd>;
     /// The window's title, read once when it is bound. Empty when Windows will not say.
     fn title(&self, window: Hwnd) -> String;
@@ -326,7 +327,7 @@ impl fmt::Display for Target {
 
 /// The Windows desktop.
 pub struct Windows<A = Real> {
-    api: A,
+    api: Arc<A>,
     own_integrity: u32,
     /// Held while the clipboard is replaced or put back, so a paste and a restore never interleave.
     pending: Mutex<Option<Pending>>,
@@ -427,6 +428,7 @@ impl Windows {
 
 impl<A: Win32> Windows<A> {
     fn new(api: A) -> Result<Self, HostError> {
+        let api = Arc::new(api);
         let own_integrity = api.own_integrity().ok_or_else(|| {
             HostError::Unsupported(
                 "Thalvi could not read its own permission level from Windows.".to_owned(),
@@ -570,16 +572,24 @@ impl<A: Win32> Host for Windows<A> {
         matches!(target, Target::Window { terminal: true, .. })
     }
 
-    fn watch_field(&self, _target: &Target) -> Result<Box<dyn FieldProbe>, FieldLimit> {
-        Err(FieldLimit::Desktop(
-            "Learning from corrections isn't available on this desktop yet.",
-        ))
+    fn watch_field(&self, target: &Target) -> Result<Box<dyn FieldProbe>, FieldLimit> {
+        match target {
+            Target::Window {
+                window, identity, ..
+            } => Ok(field::probe(
+                Arc::clone(&self.api),
+                *window,
+                identity.executable.clone(),
+            )),
+            Target::Clipboard { .. } => Err(FieldLimit::Desktop(
+                "There was no window in front to paste into, so there is no field to watch.",
+            )),
+        }
     }
 
-    fn learn_fields(&self, _on: bool) -> Result<(), FieldLimit> {
-        Err(FieldLimit::Desktop(
-            "Learning from corrections isn't available on this desktop yet.",
-        ))
+    fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
+        field::listen(on);
+        Ok(())
     }
 
     fn capture_target(&self) -> Result<Target, HostError> {
@@ -589,14 +599,14 @@ impl<A: Win32> Host for Windows<A> {
         let process = self.api.process(window).ok_or_else(|| {
             nothing_typed("Thalvi could not tell which program the window in front belongs to.")
         })?;
-        if let Some(shell) = shell_check(&self.api, window) {
+        if let Some(shell) = shell_check(self.api.as_ref(), window) {
             let previous = self.api.top_level_windows().into_iter().find_map(|window| {
                 let process = self.api.process(window)?;
                 (!process
                     .identity
                     .executable
                     .eq_ignore_ascii_case("explorer.exe")
-                    && shell_check(&self.api, window).is_none())
+                    && shell_check(self.api.as_ref(), window).is_none())
                 .then(|| self.bind(window, process.identity))
             });
             return Ok(previous.unwrap_or(Target::Clipboard { shell }));
@@ -650,7 +660,7 @@ impl<A: Win32> Host for Windows<A> {
         let shell = self
             .api
             .foreground()
-            .and_then(|front| shell_check(&self.api, front));
+            .and_then(|front| shell_check(self.api.as_ref(), front));
         let delivered = if let Some(shell) = shell {
             self.api.focus(window);
             if self.wait_for_front(window) {

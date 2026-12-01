@@ -15,4 +15,4 @@
 "clippy::unnecessary_wraps" = 6
 "clippy::unused_async_trait_impl" = 10
 "clippy::unused_self" = 1
-"unsafe_code" = 7
+"unsafe_code" = 8
