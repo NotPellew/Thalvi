@@ -323,7 +323,7 @@ fn serve(requests: Receiver<Request>) {
                     let focused = unsafe { automation.GetFocusedElement() };
                     #[cfg(test)]
                     {
-                        last_focus_error = focused.as_ref().err().map(|error| error.code());
+                        last_focus_error = focused.as_ref().err().map(::windows::core::Error::code);
                     }
                     if let Ok(element) = focused {
                         let root = root_of(&automation, &element, until);
