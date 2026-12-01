@@ -533,7 +533,8 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
         }, "quiet");
         remove.setAttribute("aria-label", `Remove “${words}”`);
         removes.push([words, remove]);
-        return el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${words}”`), picker.node, remove);
+        return el("div", { class: "trow ending" }, el("span", { class: "phrase" }, `“${words}”`),
+          el("div", { class: "ending-actions" }, picker.node, remove));
       }),
     );
     if (removed !== -1) focusAfterRemoval(removes.map(([, node]) => node), removed, phrase.field);

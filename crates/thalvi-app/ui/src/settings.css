@@ -62,7 +62,9 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .trow.pick > .stack { min-width: 0; max-width: 100%; }
 .trow.pick select { max-width: 100%; min-width: 0; box-sizing: border-box; }
 .trow .phrase { flex: 1; white-space: nowrap; font: var(--fs-13) var(--mono); }
-[data-page="commands"] .table .phrase { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.trow.ending { flex-wrap: wrap; }
+.trow.ending > .phrase { flex: 1 0 min(100%, var(--phrase-basis)); white-space: normal; overflow-wrap: anywhere; }
+.ending-actions { display: flex; align-items: center; gap: var(--inline-gap); }
 .trow.file .unit:last-child { overflow-wrap: anywhere; }
 .trow.add { justify-content: flex-end; }
 .trow.add input { flex: 1; max-width: var(--entry-add-max); }
