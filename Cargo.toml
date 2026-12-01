@@ -45,7 +45,7 @@ regex-syntax = { version = "0.8", features = ["unicode-case"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "json"] }
 rtrb = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
-nix = { version = "0.31", default-features = false, features = ["socket"] }
+nix = { version = "0.32", default-features = false, features = ["socket"] }
 rustix = { version = "1", default-features = false, features = ["std", "process", "event", "pipe"] }
 serde = { version = "1", features = ["derive"] }
 semver = "1"
