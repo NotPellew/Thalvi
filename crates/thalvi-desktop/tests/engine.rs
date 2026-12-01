@@ -6026,7 +6026,7 @@ async fn an_ordinary_submit_never_reformats_its_cleanup_reply_after_the_confirma
                 assert_eq!(rig.started(Cue::Provisional).len(), 1);
                 let shown_at = rig.now();
                 rig.feed_until(shown_at + 2499, Kind::Quiet).await;
-                assert!(rig.started(Cue::Accepted).is_empty());
+                assert_eq!(rig.started(Cue::Accepted), Vec::<u64>::new());
                 rig.at(shown_at + 2500).await;
                 assert_eq!(
                     finished(task).await,
