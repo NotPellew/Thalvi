@@ -6590,19 +6590,14 @@ async fn previews_from_a_buffering_recognizer_are_shown_but_never_paste_end_or_c
                     } else {
                         assert_eq!(rig.state(), pending_task(text, false));
                     }
-                    rig.server.emit(Err(RecognizerError::said("upload channel closed")));
-                    settle().await;
-                    assert!(
-                        matches!(rig.state(), EngineState::PendingEnding { route: waiting, .. } if waiting == route),
-                        "{label}: still pending after the recognizer channel closed"
-                    );
+                    rig.close_upload_during_countdown(route).await;
                     rig.feed_until(final_at + pause - 1, Kind::Quiet).await;
-                    assert!(!task.is_finished(), "{label}: still open before the deadline");
+                    assert!(
+                        !task.is_finished(),
+                        "{label}: still open before the deadline"
+                    );
                     assert!(rig.started(Cue::Accepted).is_empty(), "{label}");
-                    assert!(matches!(
-                        rig.state(),
-                        EngineState::PendingEnding { route: pending, .. } if pending == route
-                    ));
+                    rig.assert_pending_route(route);
                     rig.at(final_at + pause).await;
                 }
                 assert_eq!(
@@ -6624,6 +6619,21 @@ async fn previews_from_a_buffering_recognizer_are_shown_but_never_paste_end_or_c
 }
 
 impl Rig {
+    async fn close_upload_during_countdown(&self, route: CaptureRoute) {
+        self.server
+            .emit(Err(RecognizerError::said("upload channel closed")));
+        settle().await;
+        self.assert_pending_route(route);
+    }
+
+    fn assert_pending_route(&self, route: CaptureRoute) {
+        let state = self.state();
+        assert!(
+            matches!(&state, EngineState::PendingEnding { route: waiting, .. } if *waiting == route),
+            "expected pending {route:?}, got {state:?}"
+        );
+    }
+
     async fn show_display_only_upload_previews(&self, previews: [&str; 2]) {
         for preview in previews {
             self.partial(preview).await;
