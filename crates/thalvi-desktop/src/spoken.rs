@@ -196,6 +196,7 @@ fn with_trivia(
     span_index: usize,
     range: Range<usize>,
 ) -> Range<usize> {
+    const PUNCTUATION: [char; 6] = ['.', ',', ':', ';', '!', '?'];
     let floor = protected[..span_index].last().map_or(0, |span| span.end);
     let ceiling = protected
         .get(span_index)
@@ -205,7 +206,6 @@ fn with_trivia(
         .trim_end_matches(char::is_whitespace)
         .trim_end_matches([',', ':', ';'])
         .trim_end_matches(char::is_whitespace);
-    const PUNCTUATION: [char; 6] = ['.', ',', ':', ';', '!', '?'];
     let mut after = text[range.end..ceiling]
         .trim_start_matches(PUNCTUATION)
         .trim_start_matches(char::is_whitespace);
@@ -387,7 +387,7 @@ mod tests {
     fn spoken_toggles_are_independent_and_replacements_stay_verbatim() {
         let said = "first new line protected comma next";
         let mismatches: Vec<_> = [
-            (Options::default(), said, vec![15..24]),
+            (Options::default(), said, std::iter::once(15..24).collect()),
             (
                 Options {
                     formatting: true,
@@ -407,7 +407,8 @@ mod tests {
         ]
         .into_iter()
         .filter_map(|(options, expected, expected_span)| {
-            let (actual, spans) = format(said.to_owned(), vec![15..24], options);
+            let (actual, spans) =
+                format(said.to_owned(), std::iter::once(15..24).collect(), options);
             (actual != expected || spans != expected_span).then_some((
                 options,
                 expected,

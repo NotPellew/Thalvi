@@ -127,10 +127,14 @@ struct RawWriting {
     #[serde(default = "on")]
     numbers_as_digits: bool,
     #[serde(default)]
-    spoken_formatting: bool,
+    spoken_formatting: SpokenSwitch,
     #[serde(default)]
-    spoken_symbols: bool,
+    spoken_symbols: SpokenSwitch,
 }
+
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+struct SpokenSwitch(bool);
 
 fn on() -> bool {
     true
@@ -228,10 +232,10 @@ impl Serialize for Writing {
             clean_dictation: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             numbers_as_digits: Option<bool>,
-            #[serde(skip_serializing_if = "std::ops::Not::not")]
-            spoken_formatting: bool,
-            #[serde(skip_serializing_if = "std::ops::Not::not")]
-            spoken_symbols: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            spoken_formatting: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            spoken_symbols: Option<bool>,
         }
         let (endpoint, local) = match &self.destination {
             Destination::Manual(endpoint) => (Some(endpoint), false),
@@ -249,8 +253,8 @@ impl Serialize for Writing {
             apps: &self.apps,
             clean_dictation: self.clean_dictation,
             numbers_as_digits: (!self.numbers_as_digits).then_some(false),
-            spoken_formatting: self.spoken.formatting,
-            spoken_symbols: self.spoken.symbols,
+            spoken_formatting: self.spoken.formatting.then_some(true),
+            spoken_symbols: self.spoken.symbols.then_some(true),
         }
         .serialize(serializer)
     }
@@ -313,8 +317,8 @@ impl Writing {
             clean_dictation: raw.clean_dictation,
             numbers_as_digits: raw.numbers_as_digits,
             spoken: spoken::Options {
-                formatting: raw.spoken_formatting,
-                symbols: raw.spoken_symbols,
+                formatting: raw.spoken_formatting.0,
+                symbols: raw.spoken_symbols.0,
             },
         })
     }
