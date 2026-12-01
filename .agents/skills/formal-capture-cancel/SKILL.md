@@ -17,6 +17,12 @@ after the user cancels or pauses.
 
 The sync commit and source hashes are recorded in `source.json`. The notes below map covered changes to the model.
 
+Spoken formatting and symbols (#769) add a synchronous pass inside
+`Engine::format_final_text`, between replacements and numbers. Submit preview
+uses the rewritten text through its existing admission and cancellation steps.
+A new line reaches the unchanged terminal rule like any other line break.
+Delivery changes only in its test, so model actions and bounds are unchanged.
+
 Phrase replacements (#768) run synchronously in `Engine::format_final_text`.
 `Engine::on_armed` formats Submit before cleanup and preview, and
 `Engine::finish_transcript` formats accepted Paste and Write before their existing
