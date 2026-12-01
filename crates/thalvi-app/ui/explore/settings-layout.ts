@@ -6,10 +6,10 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The two sizes #728 recorded the Recognition page at check only that page.
+// The 1000×760 size recorded in #728 checks Recognition only.
 const viewports = [
   { width: 400, height: 680, pages: null },
-  { width: 613, height: 858, pages: ["Recognition"] },
+  { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
   { width: 1000, height: 760, pages: ["Recognition"] },

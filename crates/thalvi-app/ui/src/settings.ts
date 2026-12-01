@@ -29,6 +29,8 @@ interface Typing {
   end: number | null;
 }
 
+type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry">;
+
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
   const items = el("div", { class: "items" });
@@ -54,6 +56,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   const touchedDuringSearch = new Set<HTMLDetailsElement>();
   // What the desktop holds; pages read it and change it only through `apply`.
   let settings: Settings | null = null;
+  let pageInputs: PageInputs | null = null;
   let loadRequest = 0;
   let windowReady = false;
   let runtimeFailure = "";
@@ -244,6 +247,23 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     live.look(look);
   }
 
+  /** The settings with every on-device model choice removed, so a model switch alone is not a difference. */
+  function withoutModelChoice(value: Settings): Settings {
+    const entries = value.stt.entries.map((entry) => {
+      if (entry.kind !== "on_device") return entry;
+      const withoutModel = { ...entry };
+      delete withoutModel.model;
+      return withoutModel;
+    });
+    return { ...value, stt: { ...value.stt, entries } };
+  }
+
+  /** True when an on-device model choice is the only difference between the held and the read settings. */
+  function modelSwitchedOnly(before: Settings, after: Settings): boolean {
+    if (Object.keys(settingsPatch(before, after)).length === 0) return false;
+    return Object.keys(settingsPatch(withoutModelChoice(before), withoutModelChoice(after))).length === 0;
+  }
+
   function load(typing: Typing | null = null): void {
     const request = ++loadRequest;
     void loadSettings(request, typing).catch((error: unknown) => {
@@ -281,21 +301,34 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }));
     if (request !== loadRequest) return;
     audio = loadedAudio;
+    const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry };
+    if (settings !== null && pageInputs !== null && modelSwitchedOnly(settings, loaded) && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
+      // Pages keep their controls and any open draft through a model-only reload.
+      settings.stt.entries = loaded.stt.entries;
+      showAudio(audio);
+      refresh();
+      return;
+    }
     settings = loaded;
+    pageInputs = nextInputs;
     showLook(loaded.look);
     live.opened = () => undefined;
+    live.refresh = () => undefined;
     pages = buildPages({
-      settings: loaded, backend, open, controls, microphones, audio, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
+      ...nextInputs, settings: loaded, backend, open, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
     });
     pagesNode.replaceChildren(...pages.map((page) => page.node));
-    navButtons = pages.map((page) => {
-      const button = el("button", { type: "button", "data-page": page.id }, page.title);
-      button.addEventListener("click", () => {
-        open(page.id);
+    // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
+    if (navButtons.length === 0) {
+      navButtons = pages.map((page) => {
+        const button = el("button", { type: "button", "data-page": page.id }, page.title);
+        button.addEventListener("click", () => {
+          open(page.id);
+        });
+        return button;
       });
-      return button;
-    });
-    items.replaceChildren(...navButtons);
+      items.append(...navButtons);
+    }
     showAudio(audio);
     feedback();
     applyView();

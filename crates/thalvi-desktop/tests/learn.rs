@@ -1,13 +1,20 @@
 //! How Thalvi keeps a cleanup of one pasted dictation and suggests corrected names.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use thalvi_desktop::learn::{
     Field, FieldEnd, FieldLimit, FieldProbe, Learned, Spans, Suggestion, suggestions, watch,
 };
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Event, RecordKinds, Recorder};
 use tokio::sync::{oneshot, watch as tokio_watch};
+
+fn dir(test: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("learn-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Read {
@@ -312,16 +319,20 @@ fn only_name_like_single_edits_become_suggestions() {
 
 #[tokio::test(start_paused = true)]
 async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
-    for end in [
-        FieldEnd::FocusLeft,
-        FieldEnd::Closed,
-        FieldEnd::Protected,
-        FieldEnd::Unreadable,
+    let private = "CYBER-X2-PRIVATE-FIELD-TEXT-7f3a";
+    let left = format!("{private}{} before ", "z".repeat(210));
+    let right = format!(" after{}", "q".repeat(210));
+    for (end, left, right) in [
+        (FieldEnd::FocusLeft, "before ", ""),
+        (FieldEnd::Closed, "before ", ""),
+        (FieldEnd::Protected, "before ", ""),
+        (FieldEnd::Unreadable, "before ", ""),
+        (FieldEnd::FocusLeft, &left, &right),
     ] {
         let shared = Arc::new(Mutex::new(Shared {
             reads: vec![
-                Read::Text("before cyber x2".to_owned()),
-                Read::Text("before Cybrex2".to_owned()),
+                Read::Text(format!("{left}cyber x2{right}")),
+                Read::Text(format!("{left}Cybrex2{right}")),
                 Read::End(end),
                 Read::Text("never read again".to_owned()),
             ],
@@ -329,15 +340,26 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
         }));
         let (_enabled, enabled_rx) = tokio_watch::channel(true);
         let (_cancel, cancel_rx) = oneshot::channel();
+        let root = dir(&format!("{end:?}"));
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .expect("the recorder starts");
         let learned = watch(
             resolved(Arc::clone(&shared), None),
             "cyber x2",
             &[],
             enabled_rx,
             cancel_rx,
-            &Recorder::disabled().metrics(),
+            &recorder.metrics(),
         )
         .await;
+        recorder.finish().await;
         assert_eq!(reads(&shared), 3, "{end:?}");
         assert_eq!(
             learned,
@@ -350,6 +372,25 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
             },
             "{end:?}"
         );
+        let log = std::fs::read_to_string(root.join("metrics.jsonl"))
+            .expect("the watch wrote one metric");
+        let line: serde_json::Value =
+            serde_json::from_str(log.lines().next().expect("a metric line")).expect("a JSON line");
+        assert_eq!(line["event"], Event::FieldWatch.name(), "{end:?}");
+        assert_eq!(line["outcome"], "corrected", "{end:?}");
+        assert_eq!(line["reads"], 3, "{end:?}");
+        let ended = match end {
+            FieldEnd::FocusLeft => "focus_left",
+            FieldEnd::Closed => "closed",
+            FieldEnd::Protected => "protected",
+            FieldEnd::Unreadable => "unreadable",
+        };
+        assert_eq!(line["end"], ended, "{end:?}");
+
+        // High risk: #875 - field text can include private text outside the paste.
+        for text in [private, "before", "after", "cyber x2", "Cybrex2"] {
+            assert!(!log.contains(text), "{end:?}: field text reached metrics");
+        }
     }
 }
 
@@ -430,7 +471,8 @@ async fn a_field_limit_ends_the_watch_without_reading() {
     assert_eq!(reads(&shared), 0);
     assert_eq!(
         FieldLimit::NotShared {
-            app: "T3 Code".to_owned()
+            app: "T3 Code".to_owned(),
+            hint: "For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility.",
         }
         .reason(),
         "T3 Code shares no text with Thalvi. For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility."

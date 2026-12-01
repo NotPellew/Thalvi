@@ -30,6 +30,7 @@ ACTIONS = {
     'LoadFailed': 'load fails',
     'Prepare': 'Enter ending needs cleanup',
     'CleanupReturns': 'cleanup returns',
+    'ShowSubmit': 'full text is ready to preview',
     'Accept': 'user ends the dictation',
     'ActiveCancelled': 'capture cancelled',
     'CueReturns': None,

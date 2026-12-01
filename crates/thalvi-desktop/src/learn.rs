@@ -26,7 +26,11 @@ pub enum FieldEnd {
 pub enum FieldLimit {
     Desktop(&'static str),
     NoAccessibility,
-    NotShared { app: String },
+    /// An app shares no text, with advice that fits the desktop it runs on.
+    NotShared {
+        app: String,
+        hint: &'static str,
+    },
 }
 
 impl FieldLimit {
@@ -38,9 +42,7 @@ impl FieldLimit {
             Self::NoAccessibility => {
                 "Thalvi can't reach this desktop's accessibility service.".to_owned()
             }
-            Self::NotShared { app } => format!(
-                "{app} shares no text with Thalvi. For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility."
-            ),
+            Self::NotShared { app, hint } => format!("{app} shares no text with Thalvi. {hint}"),
         }
     }
 }
@@ -347,13 +349,20 @@ pub struct Learned {
 }
 
 impl Learned {
-    /// Records one watch: its outcome, counts and duration, never field text.
-    pub fn record(&self, metrics: &Metrics, outcome: &str, reads: usize, duration: Duration) {
+    /// Records one watch: its outcome, why it ended, counts and duration, never field text.
+    fn record(
+        &self,
+        metrics: &Metrics,
+        outcome: &str,
+        end: &str,
+        reads: usize,
+        duration: Duration,
+    ) {
         metrics.metric(
             Event::FieldWatch,
             outcome,
             Some(duration),
-            serde_json::json!({"reads": reads, "suggestions": self.suggestions.len()}),
+            serde_json::json!({"end": end, "reads": reads, "suggestions": self.suggestions.len()}),
         );
     }
 }
@@ -382,7 +391,7 @@ pub async fn watch(
         Err(limit) => {
             let learned = Learned::default();
             let outcome = format!("limit:{}", limit_kind(&limit));
-            learned.record(metrics, &outcome, 0, started.elapsed());
+            learned.record(metrics, &outcome, "limit", 0, started.elapsed());
             return learned;
         }
     };
@@ -445,7 +454,16 @@ pub async fn watch(
         End::Switch => "ended:switch",
         End::Timeout => "ended:timeout",
     };
-    learned.record(metrics, outcome, reads, started.elapsed());
+    let end = match end {
+        End::Field(FieldEnd::FocusLeft) => "focus_left",
+        End::Field(FieldEnd::Closed) => "closed",
+        End::Field(FieldEnd::Protected) => "protected",
+        End::Field(FieldEnd::Unreadable) => "unreadable",
+        End::Cancel => "cancel",
+        End::Switch => "switch",
+        End::Timeout => "timeout",
+    };
+    learned.record(metrics, outcome, end, reads, started.elapsed());
     learned
 }
 

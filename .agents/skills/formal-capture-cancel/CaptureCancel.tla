@@ -64,7 +64,8 @@ PreEmpty == /\ phase = "pre" /\ queue = <<>>
                            stopRequested, cancelPending, cueDone, cueAccepted,
                            closeDone, writing, cleaning, submit, result, delivered, starting>>
 
-\* The engine is Pending here: capture, a submit's cleanup, recognizer release or writing.
+\* The engine is Pending here: capture, cleanup, the preview and review pause,
+\* recognizer release or writing.
 Receive == /\ phase \in {"active", "cleaning", "ending", "preview", "confirm", "writing"}
            /\ ~quit /\ Len(queue) > 0
            /\ (~cancelPending \/ phase = "ending")
@@ -111,9 +112,16 @@ CleanupReturns == /\ phase = "cleaning"
                                  stopRequested, cancelPending, cueDone, cueAccepted,
                                  closeDone, writing, submit, delivered, starting>>
 
-\* Abstract the pre-accept capture awaits: observed cancellation cannot accept. A submit's
-\* cleanup has already returned before this accept.
-Accept == /\ phase = "active" /\ ~starting /\ ~cancelPending /\ ~cleaning /\ phase' = "ending"
+\* A live Submit shows its preview before acceptance, including after an upload final.
+ShowSubmit == /\ phase = "active" /\ ~starting /\ ~cancelPending /\ ~cleaning /\ submit
+              /\ phase' = "preview"
+              /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                             stopRequested, cancelPending, cueDone, cueAccepted,
+                             closeDone, writing, cleaning, submit, result, delivered, starting>>
+
+\* For other routes, any pre-accept awaits, including a Task's quiet pause,
+\* stay in "active". Observed cancellation cannot accept.
+Accept == /\ phase = "active" /\ ~starting /\ ~cancelPending /\ ~cleaning /\ ~submit /\ phase' = "ending"
           /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
                          stopRequested, cancelPending, cueDone, cueAccepted,
                          closeDone, writing, cleaning, submit, result, delivered, starting>>
@@ -123,10 +131,6 @@ ActiveCancelled == /\ phase = "active" /\ cancelPending
                    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
                                   stopRequested, cancelPending, cueDone, cueAccepted,
                                   closeDone, writing, cleaning, submit, delivered, starting>>
-
-AfterEnding == IF writing THEN "writing"
-               ELSE IF submit THEN "preview"
-               ELSE "finish"
 
 \* The accepted cue runs independently: its completion or cancellation only records feedback.
 \* It may end while close, later processing or delivery admission has already finished.
@@ -140,8 +144,8 @@ CueReturns == /\ (phase = "ending" \/ closeDone) /\ ~cueDone
 \* The runner's completion drain still guards admission when release returns Accepted.
 CloseReturns == /\ phase = "ending" /\ ~closeDone
                 /\ closeDone' = TRUE
-                /\ phase' = IF ~cancelPending /\ (writing \/ submit) THEN AfterEnding ELSE "finish"
-                /\ result' = IF ~cancelPending /\ (writing \/ submit) THEN "none"
+                /\ phase' = IF ~cancelPending /\ writing THEN "writing" ELSE "finish"
+                /\ result' = IF ~cancelPending /\ writing THEN "none"
                               ELSE IF cancelPending THEN "cancelled" ELSE "accepted"
                 /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
                                stopRequested, cancelPending, cueDone, cueAccepted,
@@ -157,9 +161,10 @@ PreviewReturns(shown) == /\ phase = "preview"
                                         closeDone, writing, cleaning, submit, delivered, starting>>
 
 ConfirmReturns(stillShown) ==
-    /\ phase = "confirm" /\ phase' = "finish"
+    /\ phase = "confirm"
+    /\ phase' = IF cancelPending \/ ~stillShown THEN "finish" ELSE "ending"
     /\ result' = IF cancelPending THEN "cancelled"
-                  ELSE IF stillShown THEN "accepted" ELSE "failed"
+                  ELSE IF stillShown THEN "none" ELSE "failed"
     /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
                    stopRequested, cancelPending, cueDone, cueAccepted,
                    closeDone, writing, cleaning, submit, delivered, starting>>
@@ -181,7 +186,7 @@ FinishEmpty == /\ phase = "finish" /\ queue = <<>> /\ phase' = "done"
                               closeDone, writing, cleaning, submit, result, starting>>
 
 Next == (\E c \in Commands : Send(c)) \/ DrainOne \/ PreEmpty \/ Receive
-        \/ Loaded \/ LoadFailed \/ Prepare \/ CleanupReturns \/ Accept \/ ActiveCancelled
+        \/ Loaded \/ LoadFailed \/ Prepare \/ CleanupReturns \/ ShowSubmit \/ Accept \/ ActiveCancelled
         \/ CueReturns \/ CloseReturns
         \/ WritingReturns \/ FinishEmpty
         \/ (\E shown \in BOOLEAN : PreviewReturns(shown) \/ ConfirmReturns(shown))

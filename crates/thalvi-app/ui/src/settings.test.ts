@@ -510,6 +510,25 @@ describe("applying a change", () => {
       await settle();
       expect(checkedNames()).toEqual(["Cybrex2"]);
       expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("data-page")).toBe("recognition");
+      goTo("app");
+      const appButton = button("App");
+      appButton.focus();
+      expect(document.activeElement).toBe(appButton);
+      expect(control("Update channel", "select").value).toBe("stable");
+      changed.update_channel = "development";
+      stub.changedElsewhere();
+      await settle();
+      expect(control("Update channel", "select").value).toBe("development");
+      expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("data-page")).toBe("app");
+      expect(document.activeElement).toBe(appButton);
+
+      expect(control("Start Thalvi when I log in", "input").checked).toBe(false);
+      changed.stt.entries = changed.stt.entries.map((entry) => entry.kind === "on_device" ? { ...entry, model: "unified_160ms" } : entry);
+      stub.backend.getStartAtLogin.mockResolvedValue({ kind: "available", on: true, problem: null });
+      stub.changedElsewhere();
+      await settle();
+      expect(control("Start Thalvi when I log in", "input").checked).toBe(true);
+      expect(document.activeElement).toBe(appButton);
     });
   });
 });
@@ -551,6 +570,10 @@ describe("the ending hint", () => {
     stub.changedElsewhere();
     await settle();
     expect(endingNote()?.textContent).toBe(HINT);
+    stub.backend.getSettings.mockImplementation(() => Promise.resolve(local()));
+    stub.changedElsewhere();
+    await settle();
+    expect(endingNote()).toBeNull();
   });
 });
 
@@ -1836,26 +1859,44 @@ describe("the attached speech editor", () => {
     const stub = await openSeveral();
     edit("Cybrex2");
     await settle();
-    const name = editorEl().querySelector("input") as HTMLInputElement;
+    const editor = editorEl();
+    const name = editor.querySelector("input") as HTMLInputElement;
     name.focus();
     typeIn(name, "My server");
     name.setSelectionRange(3, 3);
     const events = vi.fn();
     for (const event of ["blur", "focus", "change"]) name.addEventListener(event, events);
     const saves = stub.backend.saveSettings.mock.calls.length;
+    const progressShown = (): boolean => !(choiceNamed("On this computer").querySelector(".trow.progress") as HTMLElement).hidden;
+
+    // High risk: #883 — the reload event that follows a successful background model switch, with a
+    // switch still in flight, must keep the open editor attached, focused, with its draft and caret.
+    const switched = several();
+    switched.stt.entries = switched.stt.entries.map((entry) => (entry.kind === "on_device" ? { ...entry, model: "unified_160ms" } : entry));
+    const reloadAfterSwitch = (): void => {
+      choose(modelPicker(), "unified_160ms");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(switched)));
+      stub.changedElsewhere();
+    };
 
     for (const trigger of [
       () => { stub.emit({ state: "paused" }); },
       () => { stub.speechProgress({ name: "nemotron_160ms", percent: 100, status: "done", message: null, causes: [] }); },
+      reloadAfterSwitch,
     ]) {
       trigger();
       await settle();
       expect.soft(document.activeElement).toBe(name);
+      expect.soft(editorEl()).toBe(editor);
       expect.soft(name.value).toBe("My server");
       expect.soft([name.selectionStart, name.selectionEnd]).toEqual([3, 3]);
       expect.soft(events).not.toHaveBeenCalled();
       expect.soft(stub.backend.saveSettings).toHaveBeenCalledTimes(saves);
     }
+
+    // After the reload the selected model is the new one and the pending switch is settled, without another UI settings save.
+    expect(modelPicker().value).toBe("unified_160ms");
+    expect(progressShown()).toBe(false);
   });
 
   it.each(["Edit button", "radio", "model drop-down", "search box", "body"] as const)("keeps focus on the %s after a status refresh", async (where) => {
