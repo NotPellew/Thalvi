@@ -6379,7 +6379,7 @@ type FinalTextRoute = (
     Option<u64>,
 );
 // (name, config, route, the ending, the words, what is delivered, rewrites)
-const FINAL_TEXT_ROUTES: [FinalTextRoute; 8] = [
+const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
     (
         "on by default",
         "{}",
@@ -6435,6 +6435,33 @@ const FINAL_TEXT_ROUTES: [FinalTextRoute; 8] = [
         None,
     ),
     (
+        "spoken commands off by default",
+        "{}",
+        CaptureRoute::Paste,
+        "paste that",
+        "thanks comma see you new line Sam",
+        "thanks comma see you new line Sam",
+        None,
+    ),
+    (
+        "spoken commands between replacements and numbers",
+        r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"alias","written":"two comma"}]},"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
+        CaptureRoute::Paste,
+        "paste that",
+        "get hub new line two comma alias",
+        "GitHub\n2, two comma",
+        Some(1),
+    ),
+    (
+        "spoken marks separate number phrases",
+        r#"{"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
+        CaptureRoute::Paste,
+        "paste that",
+        "twenty new line two hyphen three",
+        "20\n2-3",
+        Some(3),
+    ),
+    (
         "a task is not formatted",
         "{}",
         CaptureRoute::Task,
@@ -6452,13 +6479,22 @@ const FINAL_TEXT_ROUTES: [FinalTextRoute; 8] = [
         "open tab three",
         None,
     ),
+    (
+        "a task ignores spoken commands",
+        r#"{"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
+        CaptureRoute::Task,
+        "do that",
+        "open tab comma new line",
+        "open tab comma new line",
+        None,
+    ),
 ];
 
 #[tokio::test(start_paused = true)]
 async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_original() {
     LocalSet::new()
         .run_until(async {
-            for (name, config, route, ending, said, delivered, rewrites) in FINAL_TEXT_ROUTES {
+            for &(name, config, route, ending, said, delivered, rewrites) in FINAL_TEXT_ROUTES {
                 let dir = record_dir("number-formatting");
                 let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
                 let (mut rig, engine, frames) = Rig::recording(config, recorder);
@@ -6494,12 +6530,24 @@ async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_or
 async fn a_write_sends_the_formatted_text_to_the_writing_model() {
     LocalSet::new()
         .run_until(async {
-            for (replacements, said, expected) in [
-                (None, "I have fifteen open issues", "I have 15 open issues"),
+            for (replacements, spoken_formatting, said, expected) in [
+                (
+                    None,
+                    false,
+                    "I have fifteen open issues",
+                    "I have 15 open issues",
+                ),
                 (
                     Some(json!([{"heard":"get hub","written":"GitHub"}])),
+                    false,
                     "there are fifteen get hub issues",
                     "there are 15 GitHub issues",
+                ),
+                (
+                    None,
+                    true,
+                    "I have fifteen issues new line Thanks",
+                    "I have 15 issues\nThanks",
                 ),
             ] {
                 let (url, mut asked, _feed) =
@@ -6508,6 +6556,9 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
                     serde_json::from_str(&with_writing(&url)).unwrap();
                 if let Some(replacements) = replacements {
                     config["stt"] = json!({"replacements": replacements});
+                }
+                if spoken_formatting {
+                    config["writing"]["spoken_formatting"] = json!(true);
                 }
                 let (mut rig, engine, frames) = Rig::new(&config.to_string());
                 let task = Ask::Ending.start(engine, frames);
@@ -6536,6 +6587,11 @@ async fn a_submit_confirms_the_formatted_text_that_is_then_accepted() {
                     r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"GitHub","written":"Changed twice"}]}}"#,
                     "push two fixes to get hub submit",
                     "push 2 fixes to GitHub",
+                ),
+                (
+                    r#"{"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
+                    "first new line open quote two close quote comma done submit",
+                    "first\n\"2\", done",
                 ),
             ] {
                 let (mut rig, engine, frames) = Rig::new(config);

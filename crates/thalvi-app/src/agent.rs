@@ -1667,6 +1667,44 @@ mod tests {
     }
 
     #[test]
+    fn spoken_commands_only_store_enabled_switches_and_survive_removing_the_endpoint() {
+        let rig = Rig::new("spoken-commands", "{}");
+        for (patch, expected) in [
+            (
+                json!({"spoken_formatting": true, "spoken_symbols": true}),
+                json!({"spoken_formatting": true, "spoken_symbols": true}),
+            ),
+            (
+                json!({"spoken_symbols": false}),
+                json!({"spoken_formatting": true}),
+            ),
+            (
+                json!({"url": "http://127.0.0.1:9/v1", "model": "m", "spoken_symbols": true}),
+                json!({"url": "http://127.0.0.1:9/v1", "model": "m", "spoken_formatting": true, "spoken_symbols": true}),
+            ),
+            (
+                json!({"url": null, "model": null, "spoken_formatting": false}),
+                json!({"spoken_symbols": true}),
+            ),
+            (json!({"spoken_symbols": false}), Value::Null),
+        ] {
+            let set = rig.set(json!({"writing": patch}));
+            assert_eq!(
+                set,
+                json!({"ok": true, "changed": true, "applies": "now"}),
+                "{patch}"
+            );
+            let saved = rig.fake.saves.store.load().unwrap();
+            assert_eq!(saved, rig.fake.config());
+            assert_eq!(serde_json::to_value(saved).unwrap()["writing"], expected);
+            let shown = rig.ask(&Request::SettingsGet);
+            for name in ["spoken_formatting", "spoken_symbols"] {
+                assert_eq!(shown["settings"]["writing"][name], expected[name], "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn writing_apps_are_checked_and_set_like_settings() {
         let rig = Rig::new(
             "writing-apps",

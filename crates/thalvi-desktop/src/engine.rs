@@ -39,6 +39,7 @@ use crate::recognizer::{
 use crate::replacements::{self, Replacements};
 use crate::report::UserError;
 use crate::secondary::Language;
+use crate::spoken;
 use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeEvent, WakeFrame};
@@ -523,10 +524,11 @@ enum ListenState {
     Active,
 }
 
-/// The local corrections and number rules for settled dictation text.
+/// The local formatting rules for settled dictation text.
 struct FinalTextRules {
     replacements: Replacements,
     numbers_as_digits: bool,
+    spoken: spoken::Options,
     words: Vec<String>,
     language_hint: Option<Language>,
 }
@@ -1140,6 +1142,10 @@ where
                     .writing
                     .as_ref()
                     .is_none_or(Writing::numbers_as_digits),
+                spoken: config
+                    .writing
+                    .as_ref()
+                    .map_or_else(spoken::Options::default, Writing::spoken_commands),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
             },
@@ -3136,6 +3142,7 @@ where
             text,
             &rules.replacements,
             rules.numbers_as_digits,
+            rules.spoken,
             self.language,
             &rules.words,
         );

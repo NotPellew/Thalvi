@@ -340,10 +340,11 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         start_at_login: raw.start_at_login,
         show_in_menu: raw.show_in_menu,
         keys,
-        // Numbers as digits with no endpoint is the default, so it is not kept.
-        writing: raw
-            .writing
-            .filter(|writing| writing.has_endpoint() || !writing.numbers_as_digits()),
+        writing: raw.writing.filter(|writing| {
+            writing.has_endpoint()
+                || !writing.numbers_as_digits()
+                || writing.spoken_commands().enabled()
+        }),
     })
 }
 

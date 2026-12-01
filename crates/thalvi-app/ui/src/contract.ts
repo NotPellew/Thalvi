@@ -165,6 +165,10 @@ export interface WritingSettings {
   clean_dictation?: boolean;
   /** Whether a delivered dictation gets its number words as digits; absent with no writing settings (the default, on). */
   numbers_as_digits?: boolean;
+  /** Present when spoken line breaks and quotes are enabled. */
+  spoken_formatting?: boolean;
+  /** Present when spoken punctuation and symbols are enabled. */
+  spoken_symbols?: boolean;
 }
 export type LiveEntry = RealtimeEntry | OnDeviceEntry | OpenAiEntry;
 export type SpeechEntry = LiveEntry;

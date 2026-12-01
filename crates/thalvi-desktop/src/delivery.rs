@@ -828,10 +828,19 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_gets_only_single_lines_and_confirmed_submits() {
         let held_back = "Thalvi did not paste these lines into the terminal, because a pasted line break can run a command. Captured text is on the clipboard.";
-        for (route, text, delivered, host_call, notice) in [
+        for (route, text, spoken_formatting, delivered, host_call, notice) in [
             (
                 CaptureRoute::Paste,
                 "first\nsecond",
+                false,
+                false,
+                "copy:\"first\\nsecond\"",
+                held_back,
+            ),
+            (
+                CaptureRoute::Paste,
+                "first new line second",
+                true,
                 false,
                 "copy:\"first\\nsecond\"",
                 held_back,
@@ -840,12 +849,14 @@ mod tests {
                 CaptureRoute::Write,
                 "first\r\nsecond",
                 false,
+                false,
                 "copy:\"first\\r\\nsecond\"",
                 held_back,
             ),
             (
                 CaptureRoute::Paste,
                 "ls\t-la",
+                false,
                 true,
                 "deliver:the editor:\"ls\\t-la\":enter=false",
                 "Delivered.",
@@ -853,13 +864,22 @@ mod tests {
             (
                 CaptureRoute::Submit,
                 "first\nsecond",
+                false,
                 true,
                 "deliver:the editor:\"first\\nsecond\":enter=true",
                 "Delivered.",
             ),
         ] {
+            let (text, _) = crate::spoken::format(
+                text.to_owned(),
+                Vec::new(),
+                crate::spoken::Options {
+                    formatting: spoken_formatting,
+                    symbols: false,
+                },
+            );
             let (finished, seen) =
-                finish(FakeHost::default().terminal(), accepted(route, text)).await;
+                finish(FakeHost::default().terminal(), accepted(route, &text)).await;
             let finished = finished.unwrap();
             assert_eq!(
                 seen,

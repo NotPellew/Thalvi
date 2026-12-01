@@ -179,6 +179,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     settingsReady: vi.fn(() => Promise.resolve()),
     saveSettings: vi.fn<(patch: SettingsPatch) => Promise<void>>((patch) => {
       held = Object.assign({ writing: null, microphone: null }, applyPatch(held, patch));
+      if (held.writing !== null && Object.keys(held.writing).length === 0) held.writing = null;
       applied.push(structuredClone(held));
       return Promise.resolve();
     }),

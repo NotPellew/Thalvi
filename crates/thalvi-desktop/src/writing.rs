@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::report::UserError;
 use crate::secondary::base_url;
+use crate::spoken;
 
 /// How long writing may take in all before nothing is pasted.
 pub const LIMIT: Duration = Duration::from_secs(15);
@@ -125,6 +126,10 @@ struct RawWriting {
     clean_dictation: bool,
     #[serde(default = "on")]
     numbers_as_digits: bool,
+    #[serde(default)]
+    spoken_formatting: bool,
+    #[serde(default)]
+    spoken_symbols: bool,
 }
 
 fn on() -> bool {
@@ -159,7 +164,7 @@ pub enum Destination {
     Computer {
         saved: Option<Endpoint>,
     },
-    /// Only the Writing page's settings that need no endpoint, such as numbers as digits.
+    /// Only the Writing page's local formatting settings.
     None,
 }
 
@@ -174,6 +179,7 @@ pub struct Writing {
     apps: Vec<AppStyle>,
     clean_dictation: bool,
     numbers_as_digits: bool,
+    spoken: spoken::Options,
 }
 
 impl fmt::Debug for Writing {
@@ -192,6 +198,7 @@ impl fmt::Debug for Writing {
             Destination::None => f
                 .debug_struct("Writing")
                 .field("numbers_as_digits", &self.numbers_as_digits)
+                .field("spoken", &self.spoken)
                 .finish_non_exhaustive(),
         }
     }
@@ -221,6 +228,10 @@ impl Serialize for Writing {
             clean_dictation: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             numbers_as_digits: Option<bool>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            spoken_formatting: bool,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            spoken_symbols: bool,
         }
         let (endpoint, local) = match &self.destination {
             Destination::Manual(endpoint) => (Some(endpoint), false),
@@ -238,6 +249,8 @@ impl Serialize for Writing {
             apps: &self.apps,
             clean_dictation: self.clean_dictation,
             numbers_as_digits: (!self.numbers_as_digits).then_some(false),
+            spoken_formatting: self.spoken.formatting,
+            spoken_symbols: self.spoken.symbols,
         }
         .serialize(serializer)
     }
@@ -246,20 +259,15 @@ impl Serialize for Writing {
 impl Writing {
     fn with_destination(
         destination: Destination,
-        chat_build: Option<crate::chat::Build>,
-        prompt: Option<&str>,
-        openings: Vec<Opening>,
-        apps: Vec<AppStyle>,
-        clean_dictation: bool,
-        numbers_as_digits: bool,
+        raw: RawWriting,
     ) -> Result<Self, WritingSettingsError> {
-        let prompt = match prompt.map(str::trim) {
+        let prompt = match raw.prompt.as_deref().map(str::trim) {
             Some("") => return Err(WritingSettingsError::Prompt),
             Some(prompt) if prompt != DEFAULT_PROMPT => Some(prompt.to_owned()),
             _ => None,
         };
-        let mut checked: Vec<Opening> = Vec::with_capacity(openings.len());
-        for opening in openings {
+        let mut checked: Vec<Opening> = Vec::with_capacity(raw.openings.len());
+        for opening in raw.openings {
             let phrase = normalize(&opening.phrase);
             if phrase.is_empty() {
                 return Err(WritingSettingsError::OpeningPhrase);
@@ -276,8 +284,8 @@ impl Writing {
                 prompt: prompt.to_owned(),
             });
         }
-        let mut styles = Vec::with_capacity(apps.len());
-        for style in apps {
+        let mut styles = Vec::with_capacity(raw.apps.len());
+        for style in raw.apps {
             let app = style.app.trim();
             if app.is_empty() {
                 return Err(WritingSettingsError::App);
@@ -298,12 +306,16 @@ impl Writing {
         }
         Ok(Self {
             destination,
-            chat_build,
+            chat_build: raw.chat_build,
             prompt,
             openings: checked,
             apps: styles,
-            clean_dictation,
-            numbers_as_digits,
+            clean_dictation: raw.clean_dictation,
+            numbers_as_digits: raw.numbers_as_digits,
+            spoken: spoken::Options {
+                formatting: raw.spoken_formatting,
+                symbols: raw.spoken_symbols,
+            },
         })
     }
 
@@ -317,6 +329,11 @@ impl Writing {
     #[must_use]
     pub fn numbers_as_digits(&self) -> bool {
         self.numbers_as_digits
+    }
+
+    /// Whether layout and symbol commands are applied to final dictation.
+    pub(crate) fn spoken_commands(&self) -> spoken::Options {
+        self.spoken
     }
 
     /// Whether a chat endpoint exists to write or clean with.
@@ -481,9 +498,7 @@ impl Endpoint {
 impl TryFrom<RawWriting> for Writing {
     type Error = WritingSettingsError;
 
-    fn try_from(raw: RawWriting) -> Result<Self, Self::Error> {
-        // Cleanup needs an endpoint and says so itself; the other settings that need none are the
-        // Writing page's, such as numbers as digits.
+    fn try_from(mut raw: RawWriting) -> Result<Self, Self::Error> {
         if raw.clean_dictation
             && !raw.local
             && raw.url.as_ref().is_none_or(|url| url.trim().is_empty())
@@ -512,7 +527,7 @@ impl TryFrom<RawWriting> for Writing {
                 return Err(WritingSettingsError::NeedsEndpoint(setting));
             }
         }
-        let endpoint = match (raw.url, raw.model) {
+        let endpoint = match (raw.url.take(), raw.model.take()) {
             (None, None) => None,
             (None, _) => return Err(WritingSettingsError::Url),
             (_, None) => return Err(WritingSettingsError::Model),
@@ -525,7 +540,7 @@ impl TryFrom<RawWriting> for Writing {
                 Some(Endpoint {
                     url,
                     model: model.to_owned(),
-                    key: raw.api_key,
+                    key: std::mem::take(&mut raw.api_key),
                 })
             }
         };
@@ -537,15 +552,7 @@ impl TryFrom<RawWriting> for Writing {
                 None => Destination::None,
             }
         };
-        Self::with_destination(
-            destination,
-            raw.chat_build,
-            raw.prompt.as_deref(),
-            raw.openings,
-            raw.apps,
-            raw.clean_dictation,
-            raw.numbers_as_digits,
-        )
+        Self::with_destination(destination, raw)
     }
 }
 
