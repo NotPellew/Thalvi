@@ -84,8 +84,8 @@ sends two settings requests at once reaches it without the user, because
 
 ## Covers
 
-The sync commit and [source.json](source.json)
-records whole-file hashes, so a changed file cannot silently reuse this model.
+[source.json](source.json) records the sync commit and whole-file hashes,
+so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
 
