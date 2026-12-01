@@ -213,7 +213,8 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
 #[test]
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
-    let cases: [Case; 8] = [
+    let log = "send the log";
+    let cases: [Case; 10] = [
         (
             "a corrected name",
             "send the Cyber X2 build log",
@@ -224,6 +225,14 @@ fn only_name_like_single_edits_become_suggestions() {
                 heard: "Cyber X2".to_owned(),
             }],
         ),
+        (
+            "an inserted link",
+            log,
+            "send the log https://gitea.example/x/y/issues/103",
+            &[],
+            &[],
+        ),
+        ("an inserted name", log, "send the log Cybrex2", &[], &[]),
         ("a lowercase edit", "hello wrld", "hello world", &[], &[]),
         (
             "an all-caps word",
