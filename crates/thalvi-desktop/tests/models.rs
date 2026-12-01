@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -36,6 +37,7 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 async fn serve() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let damaged_once = Arc::new(AtomicBool::new(false));
     let app = Router::new()
         .route("/good.onnx", get(|| async { GOOD }))
         .route(
@@ -49,6 +51,19 @@ async fn serve() -> (SocketAddr, tokio::task::JoinHandle<()>) {
             }),
         )
         .route("/other.onnx", get(|| async { "something else entirely" }))
+        .route(
+            "/damaged-once.onnx",
+            get(move || {
+                let first = !damaged_once.swap(true, Ordering::SeqCst);
+                async move {
+                    if first {
+                        b"something else entirely".as_slice()
+                    } else {
+                        GOOD
+                    }
+                }
+            }),
+        )
         .route("/gone.onnx", get(|| async { StatusCode::NOT_FOUND }))
         .route("/forbidden.onnx", get(|| async { StatusCode::FORBIDDEN }))
         .route(
@@ -150,12 +165,13 @@ async fn a_download_names_the_client_for_hosts_that_refuse_anonymous_ones() {
 }
 
 #[tokio::test]
-async fn a_download_that_is_not_the_pinned_file_is_deleted_and_refused() {
+async fn a_download_that_is_not_the_pinned_file_is_tried_once_more_then_deleted_and_refused() {
     let (address, _server) = serve().await;
     for (served, kind, file_name, noun) in [
         ("other.onnx", ModelKind::Wake, "good.onnx", "wake"),
         ("endless.onnx", ModelKind::Wake, "good.onnx", "wake"),
         ("other.onnx", ModelKind::Speech, "speech.onnx", "speech"),
+        ("damaged-once.onnx", ModelKind::Wake, "good.onnx", "wake"),
     ] {
         let dir = dir(&format!("mismatch-{noun}-{served}"));
         let url = format!("http://{address}/{served}");
@@ -168,18 +184,35 @@ async fn a_download_that_is_not_the_pinned_file_is_deleted_and_refused() {
             sha256: &sha,
         };
 
-        let error = tokio::time::timeout(
+        let result = tokio::time::timeout(
             Duration::from_secs(5),
             ModelStore::in_dir(&dir).fetch(&asset),
         )
         .await
-        .expect("stops on its own")
-        .expect_err("refused");
-        assert!(matches!(error, ModelError::Checksum { .. }), "{served}");
+        .expect("stops on its own");
+        if served == "damaged-once.onnx" {
+            let path = result.expect("the second try is intact");
+            assert_eq!(fs::read(path).expect("saved"), GOOD);
+            assert_eq!(leftovers(&dir), ["good.onnx"]);
+            continue;
+        }
+        let error = result.expect_err("refused");
+        let ModelError::Checksum {
+            received, expected, ..
+        } = error
+        else {
+            panic!("{served}: {error}");
+        };
+        assert_eq!(expected, GOOD.len() as u64, "{served}");
+        if served == "endless.onnx" {
+            assert!(received > expected, "stopped once past the pinned size");
+        } else {
+            assert_eq!(received, expected, "{served}");
+        }
         assert_eq!(
             error.to_string(),
             format!(
-                "The downloaded {noun} model {file_name} did not match its expected checksum, so it was thrown away. Try again, and report it if it keeps happening."
+                "The downloaded {noun} model {file_name} did not match its expected checksum ({received} bytes arrived of {expected}), so it was thrown away. Try again, and report it if it keeps happening."
             ),
             "{served}"
         );
@@ -823,7 +856,7 @@ async fn a_speech_download_with_a_bad_checksum_says_so_and_is_not_cached() {
 
     assert_eq!(
         error.to_string(),
-        "The downloaded speech model m.joiner.onnx did not match its expected checksum, so it was thrown away. Try again, and report it if it keeps happening."
+        "The downloaded speech model m.joiner.onnx did not match its expected checksum (23 bytes arrived of 23), so it was thrown away. Try again, and report it if it keeps happening."
     );
     assert_ne!(events.last(), Some(&SpeechProgress::Done));
     let mut kept = leftovers(&dir);

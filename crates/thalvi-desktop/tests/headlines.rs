@@ -270,6 +270,8 @@ fn everything_else() -> Cases {
             Box::new(ModelError::Checksum {
                 kind: ModelKind::Wake,
                 file: "f".to_owned(),
+                received: 1,
+                expected: 2,
             }),
             "Downloaded model was damaged",
         ),

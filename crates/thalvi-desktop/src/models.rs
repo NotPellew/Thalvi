@@ -676,10 +676,15 @@ pub enum ModelError {
         source: Arc<reqwest::Error>,
     },
     #[error(
-        "The downloaded {} {file} did not match its expected checksum, so it was thrown away. Try again, and report it if it keeps happening.",
+        "The downloaded {} {file} did not match its expected checksum ({received} bytes arrived of {expected}), so it was thrown away. Try again, and report it if it keeps happening.",
         kind.noun()
     )]
-    Checksum { kind: ModelKind, file: String },
+    Checksum {
+        kind: ModelKind,
+        file: String,
+        received: u64,
+        expected: u64,
+    },
     #[error("The stored {} {file} was damaged, so it was removed. {cause}", kind.noun())]
     Replaced {
         kind: ModelKind,
@@ -836,8 +841,9 @@ impl ModelStore {
     /// deleted before it is downloaded again.
     ///
     /// # Errors
-    /// Fails when the download fails, the checksum does not match (the file is deleted), or the
-    /// directory cannot be written. When a damaged stored file was removed first, the error says so.
+    /// Fails when the download fails, the checksum does not match on two tries (the file is
+    /// deleted), or the directory cannot be written. When a damaged stored file was removed first,
+    /// the error says so.
     pub async fn fetch(&self, asset: &Asset<'_>) -> Result<PathBuf, ModelError> {
         self.fetch_reporting(asset, |_| {}).await
     }
@@ -920,12 +926,15 @@ impl ModelStore {
                 true
             }
         };
-        let result = self
-            .download(asset, path, |bytes| {
-                in_flight.progress.send_replace(bytes);
-                received(bytes);
-            })
-            .await;
+        let mut report = |bytes| {
+            in_flight.progress.send_replace(bytes);
+            received(bytes);
+        };
+        // A damaged transfer is usually a one-off on the host's side, so it gets one fresh try.
+        let result = match self.download(asset, path, &mut report).await {
+            Err(ModelError::Checksum { .. }) => self.download(asset, path, &mut report).await,
+            first => first,
+        };
         match result {
             Ok(()) => Ok(()),
             Err(cause) if damaged => Err(ModelError::Replaced {
@@ -979,6 +988,8 @@ impl ModelStore {
                     return Err(ModelError::Checksum {
                         kind: asset.kind,
                         file: asset.file_name.to_owned(),
+                        received: total,
+                        expected: asset.size,
                     });
                 }
                 hasher.update(&chunk);
@@ -996,6 +1007,8 @@ impl ModelStore {
             return Err(ModelError::Checksum {
                 kind: asset.kind,
                 file: asset.file_name.to_owned(),
+                received: total,
+                expected: asset.size,
             });
         }
         // Another fetch of this asset may have finished first, and Windows will not replace a
@@ -1526,7 +1539,11 @@ mod tests {
             let err = result.expect_err("corrupt file fails checksum");
             assert!(matches!(err, ModelError::Checksum { .. }), "{err}");
         }
-        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            2,
+            "both fetches share one download and its one retry"
+        );
         assert!(!path.exists());
 
         // An explicit retry after the failure starts a fresh attempt.
@@ -1536,7 +1553,7 @@ mod tests {
             .0
             .expect_err("corrupt retry fails checksum");
         assert!(matches!(err, ModelError::Checksum { .. }), "{err}");
-        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        assert_eq!(connections.load(Ordering::SeqCst), 4);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
