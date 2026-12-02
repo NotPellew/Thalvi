@@ -78,6 +78,12 @@ and a cancel still wins the same biased select, so the model actions and bounds 
 Dropping the conversation wake head (#804) changes only `runner.rs` tests: two wake configs lose
 their `conversation` key and one case its name. No production code in the covered files changed.
 
+A Task ending whose text is no task (#913) is delivered as a Paste of the whole capture. `CaptureSession::on_final` arms
+endings as before and also keeps the capture as said, privately beside the armed ending; `CaptureSession::poll_ready`
+picks the route when the pause ends, inside the engine's existing `on_quiet` acceptance. `keep_finals` still clears the
+armed ending. Neither Task nor Paste is Submit, so both stay in the abstract `Accept`: no await, control read,
+cancellation write or delivery path is added, and the model actions and bounds are unchanged.
+
 Removing the Discord action (#804) deletes one `Task` variant and its always-refused host call from
 `delivery.rs`. `Delivery::run_task` still decides a task and calls `tasks::execute` through the same
 `call` beneath `Delivery::finish`; no await, queue step, cancellation write or delivery admission

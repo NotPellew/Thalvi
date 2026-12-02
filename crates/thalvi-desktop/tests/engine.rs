@@ -4405,8 +4405,8 @@ async fn spoken_endings_are_text_during_a_hold_and_act_after_the_wake_word() {
         ),
         (
             "{}",
-            "run the tests do that",
-            accepted(CaptureRoute::Task, "run the tests"),
+            "open example.com do that",
+            accepted(CaptureRoute::Task, "open example.com"),
         ),
         (
             "{}",
@@ -4427,8 +4427,8 @@ async fn spoken_endings_are_text_during_a_hold_and_act_after_the_wake_word() {
         ),
         (
             CUSTOM,
-            "run the tests make it so",
-            accepted(CaptureRoute::Task, "run the tests"),
+            "open example.com make it so",
+            accepted(CaptureRoute::Task, "open example.com"),
         ),
         (
             "{}",
@@ -6463,7 +6463,7 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
     ),
     (
         "a task is not formatted",
-        "{}",
+        r#"{"scripts":[{"phrase":"open tab three","action":"open_url","destination":"https://example.com/"}]}"#,
         CaptureRoute::Task,
         "do that",
         "open tab three",
@@ -6472,7 +6472,7 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
     ),
     (
         "a task ignores replacements",
-        r#"{"stt":{"replacements":[{"heard":"open tab","written":"switch tab"}]}}"#,
+        r#"{"stt":{"replacements":[{"heard":"open tab","written":"switch tab"}]},"scripts":[{"phrase":"open tab three","action":"open_url","destination":"https://example.com/"}]}"#,
         CaptureRoute::Task,
         "do that",
         "open tab three",
@@ -6480,8 +6480,17 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
         None,
     ),
     (
+        "a task ending with no task pastes everything, formatted",
+        "{}",
+        CaptureRoute::Paste,
+        "do that",
+        "we should fix two bugs",
+        "we should fix 2 bugs do that",
+        Some(1),
+    ),
+    (
         "a task ignores spoken commands",
-        r#"{"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
+        r#"{"writing":{"spoken_formatting":true,"spoken_symbols":true},"scripts":[{"phrase":"open tab comma new line","action":"open_url","destination":"https://example.com/"}]}"#,
         CaptureRoute::Task,
         "do that",
         "open tab comma new line",
