@@ -139,7 +139,7 @@ unmount_image() {
 
 cleanup() {
   local rc=$? app_holder='' comp_holder='' app_gone=yes comp_gone=yes candidate
-  trap - EXIT
+  trap - EXIT ERR
   trap '' TERM INT
   set +e
   if [[ -n $victim_pid ]]; then
@@ -177,6 +177,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'printf "GNOME AppImage smoke failed at line %s (exit %s): %s\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
@@ -305,9 +306,13 @@ before=$(count_file_captures)
 timeout 30 "$rig" ctl "$run" feed "$probe/dictation-feed.wav" | tee "$run/out/committed-feed.json" | jq -e '.ok == true' >/dev/null
 file_landed() { [[ $(count_file_captures) -gt $before ]]; }
 await 40 'a new successful file capture' file_landed
-jq -se 'any(.[]; .event == "desktop_local_stt" and .model == "nemotron_160ms" and .outcome == "ok")' \
-  "$run/home/.local/share/thalvi/recordings/metrics.jsonl" > /dev/null
+nemotron_recorded() {
+  jq -se 'any(.[]; .event == "desktop_local_stt" and .model == "nemotron_160ms" and .outcome == "ok")' \
+    "$run/home/.local/share/thalvi/recordings/metrics.jsonl" > /dev/null
+}
+await 8 'the successful Nemotron transcription metric' nemotron_recorded
 timeout 10 "$rig" shot "$run" delivery >/dev/null
+[[ -s $run/out/delivery.png ]]
 timeout 8 "$rig" gnome "$run" clip > "$run/out/clipboard.txt"
 "$check" transcript "$expected" "$(cat "$run/out/clipboard.txt")"
 if grep -q 'focus-out' "$run/out/victim-focus.log"; then
