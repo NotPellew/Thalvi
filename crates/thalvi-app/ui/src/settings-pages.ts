@@ -332,8 +332,6 @@ function wakeHeads(context: PageContext): HTMLElement[] {
     function startDownload(wanted: string): void {
       state.sayProblem("");
       downloading.add(wanted);
-      // Hiding a focused Download would drop focus to the page.
-      if (document.activeElement === download) picker.focus();
       state.render();
       backend.downloadWakeModel(wanted).then(
         () => {
@@ -424,7 +422,10 @@ function wakeHeads(context: PageContext): HTMLElement[] {
               : "Not downloaded"
             : "Checking…";
       badge.dataset["on"] = String(!state.custom && info?.cached === true);
-      download.hidden = state.custom || downloading.has(model()) || info?.cached !== false;
+      const hideDownload = state.custom || downloading.has(model()) || info?.cached !== false;
+      // Hiding a focused Download would drop focus to the page.
+      if (hideDownload && document.activeElement === download) picker.focus();
+      download.hidden = hideDownload;
       customRow.hidden = !state.custom;
       chosenFile.textContent = state.customPath === "" ? "" : fileName(state.customPath);
     };
@@ -2172,6 +2173,7 @@ function speech(context: PageContext): SpeechRows {
     }).then(syncCleanup);
   }
 
+  const removeButtons = (list: HTMLElement): HTMLButtonElement[] => Array.from(list.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
   const openingsList = el("div", { class: "stack wide" });
   const openingProblem = note();
   const openingPhrase = controls.draftText("", () => undefined, { label: "New opening phrase", placeholder: "write me an email" });
@@ -2190,6 +2192,7 @@ function speech(context: PageContext): SpeechRows {
 
   function renderOpenings(): void {
     const openings = settings.writing?.openings ?? [];
+    const focused = removeButtons(openingsList).findIndex((node) => node === document.activeElement);
     openingsList.replaceChildren(
       ...openings.map((opening) => {
         const prompt = controls.text(opening.prompt, (value) =>
@@ -2202,6 +2205,7 @@ function speech(context: PageContext): SpeechRows {
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
       }),
     );
+    if (focused !== -1) focusAfterRemoval(removeButtons(openingsList), focused, openingPhrase.field);
   }
   renderOpenings();
 
@@ -2245,6 +2249,7 @@ function speech(context: PageContext): SpeechRows {
   }
 
   function renderAppStyles(): void {
+    const focused = removeButtons(appStylesList).findIndex((node) => node === document.activeElement);
     appStylesList.replaceChildren(...(settings.writing?.apps ?? []).map((style, index) => {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
@@ -2272,55 +2277,56 @@ function speech(context: PageContext): SpeechRows {
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
       return el("div", { class: "stack wide" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
     }));
+    if (focused !== -1) focusAfterRemoval(removeButtons(appStylesList), focused, byName);
   }
   renderAppStyles();
 
+  const newApp = controls.draftText("", () => undefined, { label: "New app", placeholder: "Slack.exe or firefox" });
+  const newTitle = controls.draftText("", () => undefined, { label: "New title contains (optional)", placeholder: "Any window title" });
+  const appInput = newApp.field as HTMLInputElement;
+  const titleInput = newTitle.field as HTMLInputElement;
+  const add = button("Add", () => {
+    const app = appInput.value.trim();
+    if (app === "") {
+      say(appStyleProblem, "Type the app name to add first.");
+      return;
+    }
+    const title = titleInput.value.trim();
+    void setAppStyles((known) => [...known, { app, ...(title === "" ? {} : { title }), prompt: promptArea.value }]).then(() => {
+      appInput.value = "";
+      titleInput.value = "";
+      addRow.hidden = true;
+      byName.focus();
+    }, (error: unknown) => {
+      say(appStyleProblem, errorText(error));
+    });
+  });
+  const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
+  const byName = button("Add by name", () => {
+    say(appStyleProblem, "");
+    appInput.value = "";
+    titleInput.value = "";
+    addRow.hidden = false;
+    appInput.focus();
+  }, "quiet");
+  const currentApp = button("Add the app you're in now", () => {
+    say(appStyleProblem, "");
+    void backend.getCurrentApp().then((current) => {
+      if (current === null) {
+        say(appStyleProblem, "Thalvi doesn't know which app you were in yet. Choose Add by name, or write into the app once and try again.");
+        return;
+      }
+      appInput.value = current.app;
+      titleInput.value = current.title;
+      addRow.hidden = false;
+      titleInput.focus();
+    }, (error: unknown) => {
+      say(appStyleProblem, errorText(error));
+    });
+  }, "quiet");
   if (context.appStylesUnavailable !== null) {
     appStylesField.prepend(unavailable({ kind: "unavailable", reason: context.appStylesUnavailable, line: null }));
   } else {
-    const newApp = controls.draftText("", () => undefined, { label: "New app", placeholder: "Slack.exe or firefox" });
-    const newTitle = controls.draftText("", () => undefined, { label: "New title contains (optional)", placeholder: "Any window title" });
-    const appInput = newApp.field as HTMLInputElement;
-    const titleInput = newTitle.field as HTMLInputElement;
-    const add = button("Add", () => {
-      const app = appInput.value.trim();
-      if (app === "") {
-        say(appStyleProblem, "Type the app name to add first.");
-        return;
-      }
-      const title = titleInput.value.trim();
-      void setAppStyles((known) => [...known, { app, ...(title === "" ? {} : { title }), prompt: promptArea.value }]).then(() => {
-        appInput.value = "";
-        titleInput.value = "";
-        addRow.hidden = true;
-        byName.focus();
-      }, (error: unknown) => {
-        say(appStyleProblem, errorText(error));
-      });
-    });
-    const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
-    const byName = button("Add by name", () => {
-      say(appStyleProblem, "");
-      appInput.value = "";
-      titleInput.value = "";
-      addRow.hidden = false;
-      appInput.focus();
-    }, "quiet");
-    const currentApp = button("Add the app you're in now", () => {
-      say(appStyleProblem, "");
-      void backend.getCurrentApp().then((current) => {
-        if (current === null) {
-          say(appStyleProblem, "Thalvi doesn't know which app you were in yet. Choose Add by name, or write into the app once and try again.");
-          return;
-        }
-        appInput.value = current.app;
-        titleInput.value = current.title;
-        addRow.hidden = false;
-        titleInput.focus();
-      }, (error: unknown) => {
-        say(appStyleProblem, errorText(error));
-      });
-    }, "quiet");
     appStylesField.insertBefore(el("div", { class: "trow kind-add" }, currentApp, byName), appStyleProblem);
     appStylesField.insertBefore(addRow, appStyleProblem);
   }

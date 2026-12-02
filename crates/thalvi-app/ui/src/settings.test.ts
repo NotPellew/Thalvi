@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Draft, HistoryEntry, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState } from "./contract.ts";
+import type { Draft, HistoryEntry, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WritingSettings } from "./contract.ts";
 import { DownloadFailure } from "./contract.ts";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
@@ -882,10 +882,11 @@ describe("the wake word picker", () => {
   });
 
   it.each([
-    ["presses Download", "stays", "Download"],
-    ["picks the model", "stays", "Download"],
-    ["presses Download", "moves to Details", "Details"],
-  ] as const)("when the user %s, focus %s and the download fails, focus is on %s", async (start, move, expected) => {
+    ["presses Download", "stays", "Download", "retries"],
+    ["picks the model", "stays", "Download", "retries"],
+    ["presses Download", "moves to Details", "Details", "retries"],
+    ["picks the model", "stays", "Download", "picks a downloaded model"],
+  ] as const)("when the user %s, focus %s and the download fails, focus is on %s, and stays in the row when the user %s", async (start, move, expected, then) => {
     const uncached = { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_mycroft", threshold: 0.5 } } };
     const stub = await openCapture(start === "presses Download" ? uncached : SETTINGS);
     let fail = (): void => { throw new Error("download has not started"); };
@@ -910,6 +911,13 @@ describe("the wake word picker", () => {
     expect(problem("Wake model (dictation)")).toBe("offline");
     expect(download.hidden).toBe(false);
     expect(document.activeElement).toBe(expected === "Details" ? folder : download);
+    if (then === "picks a downloaded model") {
+      choose(picker, "hey_thalvi");
+      await settle();
+      expect(download.hidden).toBe(true);
+      expect(document.activeElement).toBe(picker);
+      return;
+    }
     (document.activeElement as HTMLElement).click();
     await settle();
     expect(stub.backend.downloadWakeModel).toHaveBeenCalledTimes(expected === "Details" ? 1 : 2);
@@ -2841,15 +2849,20 @@ describe("writing", () => {
         { phrase: "write a message", prompt: "Message." },
       ];
       const stub = await open({ ...SETTINGS, writing: { ...saved, openings } });
-      goTo("recognition");
+      goTo("chat");
       expect(phrases()).toEqual(["“write me an email”", "“write a message”"]);
       expect(promptOf("write a message").value).toBe("Message.");
-      (rows().querySelector('button[aria-label="Remove “write me an email”"]') as HTMLElement).click();
+      const removeFirst = rows().querySelector<HTMLElement>('button[aria-label="Remove “write me an email”"]') as HTMLElement;
+      removeFirst.focus();
+      removeFirst.click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...saved, openings: [openings[1]] });
-      (rows().querySelector('button[aria-label="Remove “write a message”"]') as HTMLElement).click();
+      const removeLast = rows().querySelector<HTMLElement>('button[aria-label="Remove “write a message”"]') as HTMLElement;
+      expect(document.activeElement).toBe(removeLast);
+      removeLast.click();
       await settle();
       expect(stub.applied()[1]?.writing).toEqual(saved);
+      expect(document.activeElement).toBe(addField());
     });
 
     it("refuses a phrase that is already there, ignoring case and punctuation, and an empty one", async () => {
@@ -2944,12 +2957,15 @@ describe("writing", () => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, apps, openings } });
       goTo("chat");
       const remove = (): HTMLButtonElement => rows().querySelector('button[aria-label="Remove app style for “firefox”"]') as HTMLButtonElement;
+      remove().focus();
       remove().click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...saved, apps: [apps[1]], openings });
+      expect(document.activeElement).toBe(remove());
       remove().click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...saved, openings });
+      expect(document.activeElement).toBe(within(rows(), "Add by name"));
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ writing: { apps: null } });
       expect(rows().querySelector("textarea")).toBeNull();
     });
@@ -4566,4 +4582,40 @@ describe("local chat model", () => {
     expect([button("Download chat model").disabled, button("Download chat model").hasAttribute("aria-disabled")]).toEqual([false, false]);
     expect(row.querySelector("output")?.textContent).toBe("");
   });
+});
+
+describe("removing an opening phrase or app style", () => {
+  const lists: { name: string; writing: Partial<WritingSettings>; target: string }[] = [
+    { name: "Opening phrases", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
+    { name: "App styles", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
+  ];
+  const refusal = "The config file is read-only.";
+  const labelOf = (node: Element | null): string | null => node?.getAttribute("aria-label") ?? node?.textContent ?? null;
+
+  it.each(lists.flatMap((list) => (["saved", "refused"] as const).flatMap((outcome) => (["stays on Remove", "moves on"] as const).map((focus) => ({ ...list, outcome, focus })))))(
+    "$name: a removal that is $outcome while focus $focus leaves focus where it belongs",
+    async ({ name, writing, target, outcome, focus }) => {
+      const stub = await open({ ...SETTINGS, writing: { url: "https://example.test", model: "test-model", ...writing } });
+      goTo("chat");
+      const row = rowOf(name);
+      const removes = (): HTMLButtonElement[] => Array.from(row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
+      const elsewhere = Array.from(row.querySelectorAll<HTMLElement>("input, button")).find((node) => labelOf(node) === target) as HTMLElement;
+      const save = stub.backend.saveSettings.getMockImplementation();
+      let settle_save = (): void => { throw new Error("the save has not started"); };
+      stub.backend.saveSettings.mockImplementationOnce((patch) => new Promise<void>((resolve, reject) => {
+        settle_save = () => { if (outcome === "saved") resolve(save?.(patch)); else reject(new Error(refusal)); };
+      }));
+      const [first, second] = removes() as [HTMLButtonElement, HTMLButtonElement];
+      first.focus();
+      first.click();
+      await settle();
+      if (focus === "moves on") elsewhere.focus();
+      settle_save();
+      await settle();
+
+      expect(removes().map(labelOf)).toEqual(outcome === "saved" ? [labelOf(second)] : [labelOf(first), labelOf(second)]);
+      const expected = focus === "moves on" ? elsewhere : outcome === "saved" ? removes()[0] : first;
+      expect(labelOf(document.activeElement)).toBe(labelOf(expected ?? null));
+    },
+  );
 });

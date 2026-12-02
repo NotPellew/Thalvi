@@ -4195,6 +4195,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupported_one_is_not()
+    {
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone)]
+        struct LogSink(Arc<Mutex<Vec<String>>>);
+
+        impl std::io::Write for LogSink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(buf).into_owned());
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for LogSink {
+            type Writer = LogSink;
+
+            fn make_writer(&'a self) -> LogSink {
+                self.clone()
+            }
+        }
+
+        static LOGS: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+        let logs = LOGS
+            .get_or_init(|| {
+                let logs = Arc::new(Mutex::new(Vec::new()));
+                let sink = LogSink(Arc::clone(&logs));
+                let _ = tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::WARN)
+                    .with_writer(sink)
+                    .without_time()
+                    .try_init();
+                logs
+            })
+            .clone();
+
+        LocalSet::new()
+            .run_until(async {
+                for (error, expected) in [
+                    (
+                        HostError::NothingTyped("thalvi paste-keys probe".to_owned()),
+                        1,
+                    ),
+                    (
+                        HostError::Unsupported("thalvi paste-keys probe".to_owned()),
+                        0,
+                    ),
+                ] {
+                    logs.lock().unwrap().clear();
+                    let calls = Arc::new(Mutex::new(Vec::new()));
+                    let seen = Arc::clone(&calls);
+                    let failure = error.clone();
+                    let mut config = feed_config();
+                    config.gnome_paste = true;
+                    let script = FedRun::configured(
+                        false,
+                        false,
+                        FedOptions {
+                            config,
+                            switches: HostSwitches {
+                                paste_keys: Arc::new(move |on| {
+                                    seen.lock().unwrap().push(on);
+                                    Err(failure.clone())
+                                }),
+                                ..FedOptions::default().switches
+                            },
+                            ..FedOptions::default()
+                        },
+                    );
+                    tokio::time::timeout(WAIT, async {
+                        loop {
+                            if !calls.lock().unwrap().is_empty() {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("the switch reached the host");
+                    script.stop().await;
+                    let warned = logs
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|line| line.contains("The paste-keys switch could not be set"))
+                        .count();
+                    assert_eq!(warned, expected, "{error}");
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn only_a_paste_with_learning_on_arms_a_probe() {
         let dir = std::env::temp_dir().join(format!("thalvi-learning-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -1656,4 +1656,95 @@ mod tests {
         );
         assert!(!written.contains("secret"));
     }
+
+    /// A warn-level subscriber that keeps every event's message, installed once per test run.
+    struct WarnLog(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for WarnLog {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(message.0);
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn warn_log() -> Arc<Mutex<Vec<String>>> {
+        static LOGS: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+        LOGS.get_or_init(|| {
+            let logs = Arc::new(Mutex::new(Vec::new()));
+            let _ = tracing::subscriber::set_global_default(WarnLog(Arc::clone(&logs)));
+            logs
+        })
+        .clone()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_input_session_release_is_logged_and_an_unsupported_one_is_not() {
+        let logs = warn_log();
+        for (error, expected) in [
+            (
+                HostError::NothingTyped("thalvi release probe".to_owned()),
+                1,
+            ),
+            (HostError::Unsupported("thalvi release probe".to_owned()), 0),
+        ] {
+            logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            let delivery = Delivery::new(
+                FakeHost::default()
+                    .portal()
+                    .failing("release_keys", error.clone()),
+            );
+            let recorder = Recorder::disabled();
+            let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+            let bound = delivery.bind(&recorder).await;
+            delivery
+                .finish(
+                    &accepted(CaptureRoute::Paste, "hi"),
+                    &bound,
+                    &config,
+                    &recorder,
+                )
+                .await;
+            tokio::time::advance(RELEASE_AFTER + Duration::from_millis(100)).await;
+            assert!(delivery.released().await, "{error}");
+            let warned = logs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|message| message.contains("The input session was not closed"))
+                .count();
+            assert_eq!(warned, expected, "{error}");
+        }
+    }
 }

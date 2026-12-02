@@ -1124,6 +1124,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_start_cleans_each_pre_0_1_3_flag_on_its_own() {
+        let (store, dir) = store("from-0-1-3-single-flags");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let path = store.path.clone();
+        let backup = store.sibling("desktop.json.0.1.3");
+        let removed = || Cleaned {
+            discord: Vec::new(),
+            themes: false,
+            backup: backup.clone(),
+        };
+        let device = || json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
+        let server = || json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
+        let kept = || json!({"stt": {"entries": [device(), server()]}});
+        for (case, original, cleaned) in [
+            (
+                "the merge and second-pass switches together",
+                json!({"stt": {"entries": [device(), server()], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}),
+                kept(),
+            ),
+            (
+                "only an extra flag on an entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server()]}}),
+                kept(),
+            ),
+            (
+                "only a final-pass flag on an entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server()]}}),
+                kept(),
+            ),
+            (
+                "both flags on one entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true, "final_pass": true}, server()]}}),
+                kept(),
+            ),
+        ] {
+            let original = original.to_string();
+            let _ = std::fs::remove_file(&backup);
+            std::fs::write(&path, &original).unwrap();
+            let (loaded, _, cleaned_flag, ignored) = store.start().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap(),
+                cleaned,
+                "{case}"
+            );
+            assert_eq!((cleaned_flag, ignored), (Some(removed()), None), "{case}");
+            assert_eq!(
+                std::fs::read_to_string(&backup).unwrap(),
+                original,
+                "{case}"
+            );
+            assert_eq!(loaded, store.load().unwrap(), "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn a_start_from_a_named_backup_keeps_the_original_after_a_save(original: &str) {
         let (store, dir) = self::store("lenient-backup-named-source");
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
@@ -1256,6 +1313,18 @@ mod tests {
             "a lenient start never rewrites the file"
         );
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+
+        // A backup that already holds the original is reused, not copied again under a new name.
+        let (_, _, _, ignored) = store.start().unwrap();
+        let ignored = ignored.expect("the bad key is still there");
+        assert_eq!(
+            ignored.backup, backup,
+            "an identical backup is reused as it is"
+        );
+        let mut contents = DefaultHasher::new();
+        original.hash(&mut contents);
+        let derived = store.sibling(&format!("desktop.json.ignored-{:016x}", contents.finish()));
+        assert!(!derived.exists(), "no second copy is written beside it");
 
         let someone_elses = "someone else's copy";
         std::fs::write(&backup, someone_elses).unwrap();
