@@ -554,6 +554,7 @@ struct FileForm<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     keys: Option<&'a [KeyBind]>,
     writing: &'a Option<Writing>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     gnome_paste: bool,
 }
 
