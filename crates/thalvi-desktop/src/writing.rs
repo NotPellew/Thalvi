@@ -849,6 +849,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dictation_style_is_stored_only_when_chosen_and_needs_no_endpoint() {
+        let parse = |json: &str| serde_json::from_str::<Writing>(json);
+        let as_said = parse(r#"{"style":"as_said"}"#).unwrap();
+        assert_eq!(serde_json::to_value(&as_said).unwrap(), json!({}));
+        for style in ["polished", "casual", "notes"] {
+            let writing = parse(&format!(r#"{{"style":"{style}"}}"#)).unwrap();
+            assert!(
+                !writing.has_endpoint(),
+                "{style}: the style needs no endpoint"
+            );
+            let stored = serde_json::to_value(&writing).unwrap();
+            assert_eq!(stored, json!({"style": style}));
+            assert_eq!(parse(&stored.to_string()).unwrap(), writing);
+        }
+        let with_endpoint =
+            parse(r#"{"url":"http://host/v1","model":"m","style":"notes"}"#).unwrap();
+        assert!(with_endpoint.has_endpoint());
+        let stored = serde_json::to_value(&with_endpoint).unwrap();
+        assert_eq!(stored["style"], "notes");
+        assert_eq!(parse(&stored.to_string()).unwrap(), with_endpoint);
+        for unknown in ["fancy", "AsSaid", ""] {
+            assert!(
+                parse(&format!(r#"{{"style":"{unknown}"}}"#)).is_err(),
+                "{unknown:?} is not a style"
+            );
+        }
+    }
+
+    #[test]
     fn a_dictation_gets_the_prompt_of_the_longest_opening_it_begins_with_else_the_fallback() {
         let rules = vec![
             opening("write me an email", "EMAIL"),

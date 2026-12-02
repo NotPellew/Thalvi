@@ -216,7 +216,7 @@ describe("pages", () => {
         id: "chat",
         title: "Chat model",
         groups: {
-          Writing: ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation", "writing prompt", "opening phrases", "app styles"],
+          Writing: ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key", "dictation style", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation", "writing prompt", "opening phrases", "app styles"],
         },
       },
       {
@@ -2591,6 +2591,41 @@ describe("writing", () => {
       await settle();
       expect(reason("Writing prompt")).toBe("writing.prompt must not be blank. Restore the default to start over.");
       expect(area().value).toBe("  ");
+    });
+  });
+
+  describe("dictation style", () => {
+    const picker = (): HTMLSelectElement => control("Dictation style", "select");
+
+    it("is As said by default, works without an endpoint and stores a chosen style", async () => {
+      const stub = await open();
+      goTo("chat");
+      expect(picker().value).toBe("as_said");
+      expect(picker().disabled).toBe(false);
+      for (const style of ["polished", "casual", "notes"]) {
+        choose(picker(), style);
+        await settle();
+        expect(sent(stub).writing).toEqual({ style });
+        expect(picker().value).toBe(style);
+      }
+    });
+
+    it("keeps the style through other edits and clearing the endpoint, and removes it on As said", async () => {
+      const writing = { url: endpoint.url, model: endpoint.model, has_key: true, style: "casual" };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      expect(picker().value).toBe("casual");
+      type(control("Writing model", "input"), "updated");
+      await settle();
+      expect(sent(stub).writing).toEqual({ ...writing, model: "updated" });
+      type(control("Writing endpoint address", "input"), "");
+      type(control("Writing model", "input"), "");
+      await settle();
+      expect(sent(stub).writing).toEqual({ style: "casual" });
+      choose(picker(), "as_said");
+      await settle();
+      expect(sent(stub).writing).toBeNull();
+      expect(picker().value).toBe("as_said");
     });
   });
 

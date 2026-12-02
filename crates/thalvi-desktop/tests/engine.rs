@@ -6462,6 +6462,15 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
         Some(3),
     ),
     (
+        "a polished paste is styled",
+        r#"{"writing": {"style": "polished"}}"#,
+        CaptureRoute::Paste,
+        "paste that",
+        "yeah so i'm gonna send it tomorrow",
+        "Yeah so I'm going to send it tomorrow.",
+        None,
+    ),
+    (
         "a task is not formatted",
         r#"{"scripts":[{"phrase":"open tab three","action":"open_url","destination":"https://example.com/"}]}"#,
         CaptureRoute::Task,
@@ -6539,24 +6548,35 @@ async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_or
 async fn a_write_sends_the_formatted_text_to_the_writing_model() {
     LocalSet::new()
         .run_until(async {
-            for (replacements, spoken_formatting, said, expected) in [
+            // (replacements, spoken formatting, dictation style, said, what the model is asked)
+            for (replacements, spoken_formatting, style, said, expected) in [
                 (
                     None,
                     false,
+                    None,
                     "I have fifteen open issues",
                     "I have 15 open issues",
                 ),
                 (
                     Some(json!([{"heard":"get hub","written":"GitHub"}])),
                     false,
+                    None,
                     "there are fifteen get hub issues",
                     "there are 15 GitHub issues",
                 ),
                 (
                     None,
                     true,
+                    None,
                     "I have fifteen issues new line Thanks",
                     "I have 15 issues\nThanks",
+                ),
+                (
+                    None,
+                    false,
+                    Some("polished"),
+                    "yeah so i'm gonna send it tomorrow",
+                    "yeah so i'm gonna send it tomorrow",
                 ),
             ] {
                 let (url, mut asked, _feed) =
@@ -6568,6 +6588,9 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
                 }
                 if spoken_formatting {
                     config["writing"]["spoken_formatting"] = json!(true);
+                }
+                if let Some(style) = style {
+                    config["writing"]["style"] = json!(style);
                 }
                 let (mut rig, engine, frames) = Rig::new(&config.to_string());
                 let task = Ask::Ending.start(engine, frames);
@@ -6602,6 +6625,11 @@ async fn a_submit_confirms_the_formatted_text_that_is_then_accepted() {
                     "first new line open quote two close quote comma done submit",
                     "first\n\"2\", done",
                 ),
+                (
+                    r#"{"writing":{"style":"polished"}}"#,
+                    "yeah so i'm gonna send it tomorrow submit",
+                    "Yeah so I'm going to send it tomorrow.",
+                ),
             ] {
                 let (mut rig, engine, frames) = Rig::new(config);
                 let task = capture_task(engine, frames);
@@ -6623,36 +6651,60 @@ async fn cleanup_gets_the_formatted_text_and_the_paste_counts_the_rewrites_witho
 {
     LocalSet::new()
         .run_until(async {
-            let dir = record_dir("numbers-cleanup");
-            let (url, mut asked, _feed) =
-                chat(Chat::After(500, says!("I have 15 open issues."))).await;
-            let (mut rig, engine, frames) =
-                Rig::recording(&cleaning(&url), Recorder::in_dir(ALL, &dir).unwrap());
-            let task = capture_in(engine, frames, WakeTrigger::Capture, None);
-            rig.open().await;
-            rig.feed_until(1000, Kind::Quiet).await;
-            rig.finals("I have fifteen open issues paste that").await;
-            rig.feed_until(3499, Kind::Quiet).await;
-            rig.at(3600).await;
-            let body = request(&mut asked).await.body;
-            assert_eq!(body["messages"][0]["content"], CLEANUP_PROMPT);
-            assert_eq!(body["messages"][1]["content"], "I have 15 open issues");
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Paste, "I have 15 open issues.")
-            );
-            let metrics = read_lines(&dir.join("metrics.jsonl"));
-            let numbers = metrics
-                .iter()
-                .find(|line| line["event"] == "desktop_numbers")
-                .expect("a numbers metric");
-            assert_eq!(numbers["outcome"], "ok");
-            assert_eq!(numbers["count"], 1);
-            assert!(
-                !numbers.to_string().contains("I have"),
-                "no dictated text in the metrics: {numbers}"
-            );
-            std::fs::remove_dir_all(&dir).unwrap();
+            // (name, style, the reply, what cleanup is asked, what is pasted)
+            let cases = [
+                (
+                    "numbers",
+                    None,
+                    Chat::After(500, says!("I have 15 open issues.")),
+                    "I have 15 open issues",
+                    "I have 15 open issues.",
+                ),
+                (
+                    "polished",
+                    Some("polished"),
+                    Chat::After(500, says!("i have fifteen open issues")),
+                    "I have 15 open issues",
+                    "I have fifteen open issues.",
+                ),
+            ];
+            for (name, style, reply, asked_for, delivered) in cases {
+                let dir = record_dir(&format!("numbers-cleanup-{name}"));
+                let (url, mut asked, _feed) = chat(reply).await;
+                let mut config: serde_json::Value =
+                    serde_json::from_str(&cleaning(&url)).unwrap();
+                if let Some(style) = style {
+                    config["writing"]["style"] = json!(style);
+                }
+                let (mut rig, engine, frames) =
+                    Rig::recording(&config.to_string(), Recorder::in_dir(ALL, &dir).unwrap());
+                let task = capture_in(engine, frames, WakeTrigger::Capture, None);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Quiet).await;
+                rig.finals("I have fifteen open issues paste that").await;
+                rig.feed_until(3499, Kind::Quiet).await;
+                rig.at(3600).await;
+                let body = request(&mut asked).await.body;
+                assert_eq!(body["messages"][0]["content"], CLEANUP_PROMPT, "{name}");
+                assert_eq!(body["messages"][1]["content"], asked_for, "{name}");
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, delivered),
+                    "{name}"
+                );
+                let metrics = read_lines(&dir.join("metrics.jsonl"));
+                let numbers = metrics
+                    .iter()
+                    .find(|line| line["event"] == "desktop_numbers")
+                    .expect("a numbers metric");
+                assert_eq!(numbers["outcome"], "ok", "{name}");
+                assert_eq!(numbers["count"], 1, "{name}");
+                assert!(
+                    !numbers.to_string().contains("I have"),
+                    "no dictated text in the metrics: {numbers}"
+                );
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
         })
         .await;
 }
@@ -6752,11 +6804,12 @@ async fn the_entries_hint_or_the_detected_language_formats_the_dictation() {
 async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
     LocalSet::new()
         .run_until(async {
-            // (name, route, the reply, what is delivered, the notice, how the cleanup went)
+            // (name, route, style, the reply, what is delivered, the notice, how it went)
             let cases = [
                 (
                     "a reply in time",
                     CaptureRoute::Paste,
+                    None,
                     Chat::After(500, says!("I think we should ship it on Friday.")),
                     Some("I think we should ship it on Friday."),
                     None,
@@ -6765,6 +6818,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                 (
                     "a submit shows the cleaned text",
                     CaptureRoute::Submit,
+                    None,
                     Chat::After(500, says!("Tell Anna I am late.")),
                     Some("Tell Anna I am late."),
                     None,
@@ -6773,6 +6827,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                 (
                     "an error pastes the raw words",
                     CaptureRoute::Paste,
+                    None,
                     Chat::Status(500),
                     Some(WORDS),
                     Some("Cleanup failed: The writing model failed with status 500. — pasted as said"),
@@ -6781,17 +6836,41 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                 (
                     "no reply by the limit pastes the raw words",
                     CaptureRoute::Submit,
+                    None,
                     Chat::Stall,
                     Some(WORDS),
                     Some("Cleanup failed: The cleanup took longer than 3 seconds. — pasted as said"),
                     "raw: The cleanup took longer than 3 seconds.",
                 ),
+                (
+                    "a styled submit shows the styled cleaned text",
+                    CaptureRoute::Submit,
+                    Some("casual"),
+                    Chat::After(500, says!("Tell Anna I am late.")),
+                    Some("tell Anna i am late"),
+                    None,
+                    "cleaned",
+                ),
+                (
+                    "a styled paste styles the raw fallback",
+                    CaptureRoute::Paste,
+                    Some("polished"),
+                    Chat::Status(500),
+                    Some("Tell Anna I'm late."),
+                    Some("Cleanup failed: The writing model failed with status 500. — pasted as said"),
+                    "raw: The writing model failed with status 500.",
+                ),
             ];
-            for (name, route, reply, delivered, notice, cleanup) in cases {
+            for (name, route, style, reply, delivered, notice, cleanup) in cases {
                 let (url, mut asked, _feed) = chat(reply).await;
                 let dir = record_dir(&format!("cleanup-{name}"));
+                let mut config: serde_json::Value =
+                    serde_json::from_str(&cleaning(&url)).unwrap();
+                if let Some(style) = style {
+                    config["writing"]["style"] = json!(style);
+                }
                 let (mut rig, mut engine, mut frames) = Rig::recording(
-                    &cleaning(&url),
+                    &config.to_string(),
                     Recorder::in_dir(ALL, &dir).unwrap(),
                 );
                 let _previews = rig.show_live_submit_previews();

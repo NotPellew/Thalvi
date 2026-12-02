@@ -1669,6 +1669,42 @@ mod tests {
     }
 
     #[test]
+    fn a_dictation_style_round_trips_without_a_writing_endpoint_and_as_said_stores_nothing() {
+        let rig = Rig::new("style", "{}");
+        assert_eq!(
+            rig.ask(&Request::SettingsGet)["settings"]["writing"],
+            Value::Null,
+            "as said is the default"
+        );
+        for style in ["polished", "casual", "notes"] {
+            let set = rig.set(json!({"writing": {"style": style}}));
+            assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
+            let saved = rig.fake.saves.store.load().unwrap();
+            assert_eq!(
+                serde_json::to_value(&saved).unwrap()["writing"],
+                json!({"style": style})
+            );
+            assert_eq!(saved, rig.fake.config());
+            let shown = rig.ask(&Request::SettingsGet);
+            assert_eq!(shown["settings"]["writing"]["style"], style);
+            assert!(
+                shown["settings"]["writing"].get("url").is_none(),
+                "{style} needs no endpoint"
+            );
+        }
+        let set = rig.set(json!({"writing": {"style": "as_said"}}));
+        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
+        assert!(
+            rig.fake.config().writing.is_none(),
+            "as said is the default and is not stored"
+        );
+        assert_eq!(
+            rig.ask(&Request::SettingsGet)["settings"]["writing"],
+            Value::Null
+        );
+    }
+
+    #[test]
     fn spoken_commands_only_store_enabled_switches_and_survive_removing_the_endpoint() {
         let rig = Rig::new("spoken-commands", "{}");
         for (patch, expected) in [
