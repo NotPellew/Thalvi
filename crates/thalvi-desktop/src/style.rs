@@ -10,7 +10,7 @@ use crate::secondary::Language;
 /// How delivered dictation is shaped before it is pasted or submitted.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Style {
+pub(crate) enum Style {
     #[default]
     AsSaid,
     Polished,
@@ -260,7 +260,7 @@ fn without_period(line: &str) -> &str {
             if !before.ends_with(['.', '…'])
                 && !line.split_whitespace().next_back().is_some_and(is_link) =>
         {
-            before
+            before.trim_end()
         }
         _ => line,
     }
