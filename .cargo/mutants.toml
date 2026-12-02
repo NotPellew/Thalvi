@@ -27,7 +27,7 @@ exclude_re = [
     "^crates/thalvi-desktop/src/hold.rs:\\d+:\\d+: replace < with <= in Cutoff::precedes$",
     # Equivalent: the down branch returns right after the write, and every later key event reconciles the bits before reading them.
     "^crates/thalvi-desktop/src/hold.rs:\\d+:\\d+: replace \\|= with &= in HoldHook::on_modifier$",
-    # Equivalent: drive's frames.failure() check above the match intercepts every interrupting frame error first, and each FrameSource impl (Frames, Fed, the test fakes) reports the error next() returns through failure(), so this arm only ever runs for errors whose guard is false anyway.
+    # Equivalent: drive's frames.failure() check above the match intercepts every interrupting frame error first, and both production FrameSources (Frames, and Fed through its microphone) report every error next() returns through failure(), so this arm only ever runs for errors whose guard is false anyway.
     "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace match guard interrupts_capture\\(&error\\) with false in Engine<R, W, C>::drive$",
     # Equivalent: a session never reports behind once next_event has delivered Ended (LocalSession marks its backlog ended after every sent frame is finished; server sessions and the fake never report behind), so the guard is always true when this arm runs.
     "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace match guard !live.session.behind\\(\\) with true in Engine<R, W, C>::drain_interrupted$",
