@@ -1,8 +1,8 @@
 {
-  "sync_commit": "71cfd373b8f9c38dede2f87411e4d66d553a3263",
+  "sync_commit": "f8e95de141c4321f78c29c2318a1d0fac54945c0",
   "files": {
     "crates/thalvi-app/src/settings.rs": {
-      "sha256": "3767268137bedc5edd178ac240bb19c36d9950b257f2861c036f316eaf9fc984",
+      "sha256": "5db503624346de07478cc8a8b9d557987e8471c72c0b9e624bca5e5b2e2844d7",
       "functions": [
         "Store::start",
         "Store::save",
