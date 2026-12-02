@@ -2197,7 +2197,11 @@ function speech(context: PageContext): SpeechRows {
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other))),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
+          const focused = document.activeElement === remove;
+          const position = Array.from(openingsList.querySelectorAll('button[aria-label^="Remove"]')).indexOf(remove);
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).then(() => {
+            if (focused) focusAfterRemoval(Array.from(openingsList.querySelectorAll<HTMLElement>('button[aria-label^="Remove"]')), position, openingPhrase.field);
+          });
         }, "quiet");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
@@ -2266,7 +2270,10 @@ function speech(context: PageContext): SpeechRows {
       }), { label: `Title contains for “${style.app}”`, placeholder: "—" });
       const prompt = controls.text(style.prompt, (value) => update((other) => ({ ...other, prompt: value })), { rows: 4, label: `Prompt for app “${style.app}”` });
       const remove = button("Remove", () => {
-        void setAppStyles((known) => known.filter((_, at) => at !== index)).catch((error: unknown) => {
+        const focused = document.activeElement === remove;
+        void setAppStyles((known) => known.filter((_, at) => at !== index)).then(() => {
+          if (focused) focusAfterRemoval(Array.from(appStylesList.querySelectorAll<HTMLElement>('button[aria-label^="Remove"]')), index, byName);
+        }, (error: unknown) => {
           say(appStyleProblem, errorText(error));
         });
       }, "quiet");
@@ -2276,52 +2283,52 @@ function speech(context: PageContext): SpeechRows {
   }
   renderAppStyles();
 
+  const newApp = controls.draftText("", () => undefined, { label: "New app", placeholder: "Slack.exe or firefox" });
+  const newTitle = controls.draftText("", () => undefined, { label: "New title contains (optional)", placeholder: "Any window title" });
+  const appInput = newApp.field as HTMLInputElement;
+  const titleInput = newTitle.field as HTMLInputElement;
+  const add = button("Add", () => {
+    const app = appInput.value.trim();
+    if (app === "") {
+      say(appStyleProblem, "Type the app name to add first.");
+      return;
+    }
+    const title = titleInput.value.trim();
+    void setAppStyles((known) => [...known, { app, ...(title === "" ? {} : { title }), prompt: promptArea.value }]).then(() => {
+      appInput.value = "";
+      titleInput.value = "";
+      addRow.hidden = true;
+      byName.focus();
+    }, (error: unknown) => {
+      say(appStyleProblem, errorText(error));
+    });
+  });
+  const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
+  const byName = button("Add by name", () => {
+    say(appStyleProblem, "");
+    appInput.value = "";
+    titleInput.value = "";
+    addRow.hidden = false;
+    appInput.focus();
+  }, "quiet");
+  const currentApp = button("Add the app you're in now", () => {
+    say(appStyleProblem, "");
+    void backend.getCurrentApp().then((current) => {
+      if (current === null) {
+        say(appStyleProblem, "Thalvi doesn't know which app you were in yet. Choose Add by name, or write into the app once and try again.");
+        return;
+      }
+      appInput.value = current.app;
+      titleInput.value = current.title;
+      addRow.hidden = false;
+      titleInput.focus();
+    }, (error: unknown) => {
+      say(appStyleProblem, errorText(error));
+    });
+  }, "quiet");
   if (context.appStylesUnavailable !== null) {
     appStylesField.prepend(unavailable({ kind: "unavailable", reason: context.appStylesUnavailable, line: null }));
   } else {
-    const newApp = controls.draftText("", () => undefined, { label: "New app", placeholder: "Slack.exe or firefox" });
-    const newTitle = controls.draftText("", () => undefined, { label: "New title contains (optional)", placeholder: "Any window title" });
-    const appInput = newApp.field as HTMLInputElement;
-    const titleInput = newTitle.field as HTMLInputElement;
-    const add = button("Add", () => {
-      const app = appInput.value.trim();
-      if (app === "") {
-        say(appStyleProblem, "Type the app name to add first.");
-        return;
-      }
-      const title = titleInput.value.trim();
-      void setAppStyles((known) => [...known, { app, ...(title === "" ? {} : { title }), prompt: promptArea.value }]).then(() => {
-        appInput.value = "";
-        titleInput.value = "";
-        addRow.hidden = true;
-        byName.focus();
-      }, (error: unknown) => {
-        say(appStyleProblem, errorText(error));
-      });
-    });
-    const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
-    const byName = button("Add by name", () => {
-      say(appStyleProblem, "");
-      appInput.value = "";
-      titleInput.value = "";
-      addRow.hidden = false;
-      appInput.focus();
-    }, "quiet");
-    const currentApp = button("Add the app you're in now", () => {
-      say(appStyleProblem, "");
-      void backend.getCurrentApp().then((current) => {
-        if (current === null) {
-          say(appStyleProblem, "Thalvi doesn't know which app you were in yet. Choose Add by name, or write into the app once and try again.");
-          return;
-        }
-        appInput.value = current.app;
-        titleInput.value = current.title;
-        addRow.hidden = false;
-        titleInput.focus();
-      }, (error: unknown) => {
-        say(appStyleProblem, errorText(error));
-      });
-    }, "quiet");
     appStylesField.insertBefore(el("div", { class: "trow kind-add" }, currentApp, byName), appStyleProblem);
     appStylesField.insertBefore(addRow, appStyleProblem);
   }
