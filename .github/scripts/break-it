@@ -306,9 +306,9 @@ stage_mutants() {
   config=$WORK/mutants.toml
   awk '/^examine_globs = \[/ { skip = 1 } !skip { print } skip && /^\]/ { skip = 0 }' .cargo/mutants.toml > "$config"
   (
-    ulimit -c 0
     # As in Heavy: bound mutants that allocate forever. Each copy builds into its own target directory.
-    ulimit -v 4194304
+    host=$(rustc -vV | sed -n 's/^host: //p' | tr a-z- A-Z_)
+    export "CARGO_TARGET_${host}_RUNNER=$PWD/.github/scripts/capped"
     unset CARGO_TARGET_DIR
     timeout -s INT --kill-after=120 "$seconds" cargo mutants --config "$config" --jobs "$jobs" --timeout 600 \
       --gitignore false --colors never --output "$OUT"

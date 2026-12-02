@@ -135,8 +135,7 @@ jobs:
         timeout-minutes: 60
         run: |
           # Bound mutants that allocate forever before their test timeout.
-          ulimit -c 0
-          ulimit -v 4194304
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
           packages=()
           if [[ $SCOPE != all ]]; then packages=(--package "$SCOPE"); fi
           status=0
