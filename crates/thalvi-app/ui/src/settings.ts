@@ -1,6 +1,6 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, PasteKeysState, Settings, Status } from "./contract.ts";
+import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
 import { el } from "./dom.ts";

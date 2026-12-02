@@ -2,7 +2,7 @@
 // and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -441,7 +441,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
         params.has("gnome")
           ? { kind: "offered", problem: params.has("gnome-problem") ? text("GNOME refused Thalvi's request to press keys.") : null }
           : { kind: "not_offered" },
-      ) as Promise<PasteKeysState>,
+      ),
     setMenuEntry: (on) => {
       menuEntry = on;
       return Promise.resolve();

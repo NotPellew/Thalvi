@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use std::collections::VecDeque;
 
@@ -120,18 +121,15 @@ enum Behavior {
 
 /// Succeeds at everything unless told otherwise.
 #[derive(Clone, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per behavior the tests pick, named as they are"
-)]
 pub struct FakeHost {
     calls: Arc<Mutex<Vec<String>>>,
     behavior: BTreeMap<&'static str, Behavior>,
     clipboard_only: bool,
     shell_copied: bool,
     terminal: bool,
-    /// Delivers through an input session, so `deliver` queues one drained input call.
-    portal: bool,
+    /// Delivers through an input session, so `deliver` queues one drained input call; the
+    /// latency that call is recorded with.
+    portal_latency: Option<Duration>,
     input_calls: Arc<Mutex<Vec<InputCall>>>,
     probe: Arc<Mutex<Option<FakeProbe>>>,
     boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
@@ -169,7 +167,7 @@ impl FakeHost {
     /// call that `take_input_calls` drains.
     #[must_use]
     pub fn portal(mut self) -> Self {
-        self.portal = true;
+        self.portal_latency = Some(Duration::from_millis(1));
         self
     }
 
@@ -287,14 +285,14 @@ impl Host for FakeHost {
             "deliver",
             format!("deliver:{}:{:?}:enter={enter}", target.0, text.as_str()),
         );
-        if self.portal && result.is_ok() {
+        if let (Some(latency), true) = (self.portal_latency, result.is_ok()) {
             self.input_calls
                 .lock()
                 .expect("the fake host's lock")
                 .push(InputCall {
                     name: "portal_keys",
                     outcome: "ok",
-                    latency: std::time::Duration::from_millis(1),
+                    latency,
                 });
         }
         result.map(|()| {
