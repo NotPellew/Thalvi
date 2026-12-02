@@ -1135,24 +1135,24 @@ mod tests {
             themes: false,
             backup: backup.clone(),
         };
-        let device = json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
-        let server = json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
-        let kept = json!({"stt": {"entries": [device.clone(), server.clone()]}});
+        let device = || json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
+        let server = || json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
+        let kept = || json!({"stt": {"entries": [device(), server()]}});
         for (case, original, cleaned) in [
             (
                 "the merge and second-pass switches together",
-                json!({"stt": {"entries": [device.clone(), server.clone()], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}),
-                kept.clone(),
+                json!({"stt": {"entries": [device(), server()], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}),
+                kept(),
             ),
             (
                 "only an extra flag on an entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server.clone()]}}),
-                kept.clone(),
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server()]}}),
+                kept(),
             ),
             (
                 "only a final-pass flag on an entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server.clone()]}}),
-                kept,
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server()]}}),
+                kept(),
             ),
         ] {
             let original = original.to_string();
