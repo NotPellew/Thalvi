@@ -89,6 +89,12 @@ so a changed file cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 The notes below say why each covered change since the model was written added no writer.
 
+Spoken formatting and symbols (#769) use independent writing fields in the
+existing Settings and agent patches. Each Settings toggle sends its field,
+including when it turns off the last switch the window knew about.
+The same lock spans rebasing, validation, the file write and applying the save.
+There is no change to the model's writers or bounds.
+
 Phrase replacements (#768) extend the agent settings round-trip test. The actual
 settings request still merges, validates and saves through the existing locked
 form path. No writer, lock, file operation or model action changed.

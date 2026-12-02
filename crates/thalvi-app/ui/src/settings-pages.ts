@@ -1736,15 +1736,22 @@ function speech(context: PageContext): SpeechRows {
   const hasWritingEndpoint = (candidate: { readonly url?: string; readonly model?: string; readonly local?: boolean } | null): boolean =>
     candidate !== null && (candidate.local === true || ((candidate.url ?? "").trim() !== "" && (candidate.model ?? "").trim() !== ""));
   const hasEndpoint = (): boolean => hasWritingEndpoint(settings.writing);
-  const numbers = controls.toggle(settings.writing?.numbers_as_digits !== false, (on) => apply((next) => {
-    if (on) {
-      if (next.writing === null) return;
-      delete next.writing.numbers_as_digits;
-      if (!hasWritingEndpoint(next.writing) && Object.keys(next.writing).length === 0) next.writing = null;
-    } else {
-      next.writing = { ...next.writing, numbers_as_digits: false };
-    }
-  }));
+  function localFormattingOnly(writing: WritingSettings): WritingSettings {
+    const formatting: WritingSettings = {};
+    if (writing.numbers_as_digits !== undefined) formatting.numbers_as_digits = writing.numbers_as_digits;
+    if (writing.spoken_formatting !== undefined) formatting.spoken_formatting = writing.spoken_formatting;
+    if (writing.spoken_symbols !== undefined) formatting.spoken_symbols = writing.spoken_symbols;
+    return formatting;
+  }
+  function localFormattingToggle(key: "numbers_as_digits" | "spoken_formatting" | "spoken_symbols", defaultOn: boolean) {
+    return controls.toggle(settings.writing?.[key] ?? defaultOn, (on) => apply((next) => {
+      if (on !== defaultOn) next.writing = { ...next.writing, [key]: on };
+      else if (next.writing !== null) Reflect.deleteProperty(next.writing, key);
+    }));
+  }
+  const numbers = localFormattingToggle("numbers_as_digits", true);
+  const spokenFormatting = localFormattingToggle("spoken_formatting", false);
+  const spokenSymbols = localFormattingToggle("spoken_symbols", false);
   const cleanup = controls.toggle(settings.writing?.clean_dictation === true, (on) => {
     if (!hasEndpoint()) return Promise.reject(new Error("Set a writing endpoint first"));
     return apply((next) => {
@@ -1991,7 +1998,7 @@ function speech(context: PageContext): SpeechRows {
     return apply((next) => {
       if (value === "local") next.writing = { ...next.writing, local: true };
       else if (next.writing?.url && next.writing.model) next.writing.local = false;
-      else next.writing = next.writing?.numbers_as_digits === false ? { numbers_as_digits: false } : null;
+      else if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
     }).then(syncChatSource);
   });
   let chosenBuild: ChatBuild = writing?.chat_build ?? "vulkan";
@@ -2106,7 +2113,7 @@ function speech(context: PageContext): SpeechRows {
         return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
       }
       return apply((next) => {
-        next.writing = next.writing?.numbers_as_digits === false ? { numbers_as_digits: false } : null;
+        if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
       }).then(syncCleanup);
     }
     if (!local && (url.trim() === "" || model.trim() === "")) {
@@ -2346,6 +2353,8 @@ function speech(context: PageContext): SpeechRows {
         "“fifteen” becomes “15”.",
         numbers,
       ),
+      row("Spoken formatting", "Say “new line” or “open quote”.", spokenFormatting),
+      row("Spoken symbols", "Say “comma”, “at sign”, or “underscore”.", spokenSymbols),
       row(
         "Clean up dictation",
         "Tidies each dictation before it is pasted.",

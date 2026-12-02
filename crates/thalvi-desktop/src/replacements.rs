@@ -8,7 +8,7 @@ use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{numbers, secondary::Language};
+use crate::{numbers, secondary::Language, spoken};
 
 const MAX_REPLACEMENTS: usize = 100;
 const MAX_REPLACEMENT_CHARS: usize = 60;
@@ -171,16 +171,18 @@ fn fold_case(character: char) -> char {
         .map_or(character, ClassUnicodeRange::start)
 }
 
-/// Corrects the settled text and formats number words outside inserted spans.
+/// Corrects settled text, then interprets spoken commands and numbers in the remaining words.
 pub(crate) fn format_final(
     text: String,
     rules: &Replacements,
     digits: bool,
+    spoken: spoken::Options,
     language: Option<Language>,
     words: &[String],
 ) -> numbers::Formatted {
     let source_is_ascii = digits && language.is_none() && text.is_ascii();
     let (text, protected) = rules.apply(text);
+    let (text, protected) = spoken::format(text, protected, spoken);
     if digits {
         numbers::format_protected(&text, language, words, &protected, source_is_ascii)
     } else {
@@ -336,7 +338,15 @@ mod tests {
             ))
             .unwrap();
             let language = language.and_then(|code| Language::parse(code).unwrap());
-            let actual = format_final(said.to_owned(), &rules, digits, language, &[]).text;
+            let actual = format_final(
+                said.to_owned(),
+                &rules,
+                digits,
+                spoken::Options::default(),
+                language,
+                &[],
+            )
+            .text;
             if actual != expected {
                 mismatches.push((said, expected, actual));
             }

@@ -216,7 +216,7 @@ describe("pages", () => {
         id: "chat",
         title: "Chat model",
         groups: {
-          Writing: ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key", "write numbers as digits", "clean up dictation", "writing prompt", "opening phrases", "app styles"],
+          Writing: ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation", "writing prompt", "opening phrases", "app styles"],
         },
       },
       {
@@ -2639,6 +2639,60 @@ describe("writing", () => {
       await settle();
       expect(sent(stub).writing).not.toHaveProperty("numbers_as_digits");
       expect(sent(stub).writing?.url).toBe(endpoint.url);
+    });
+  });
+
+  describe("spoken commands", () => {
+    const formatting = (): HTMLInputElement => control("Spoken formatting", "input");
+    const symbols = (): HTMLInputElement => control("Spoken symbols", "input");
+
+    it("stores the independent switches only when on and needs no endpoint", async () => {
+      const stub = await open();
+      goTo("chat");
+      for (const toggle of [formatting(), symbols()]) {
+        expect(toggle.checked).toBe(false);
+        expect(toggle.disabled).toBe(false);
+      }
+      formatting().click();
+      await settle();
+      expect(sent(stub).writing).toEqual({ spoken_formatting: true });
+      symbols().click();
+      await settle();
+      expect(sent(stub).writing).toEqual({ spoken_formatting: true, spoken_symbols: true });
+      formatting().click();
+      await settle();
+      expect(sent(stub).writing).toEqual({ spoken_symbols: true });
+      symbols().click();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ writing: { spoken_symbols: null } });
+      expect(sent(stub).writing).toBeNull();
+    });
+
+    it("does not erase a writing setting that changed elsewhere while turning off the last switch it shows", async () => {
+      const stub = await open({ ...SETTINGS, writing: { spoken_symbols: true } });
+      goTo("chat");
+      await stub.backend.saveSettings({ writing: { spoken_formatting: true } });
+      symbols().click();
+      await settle();
+      expect(sent(stub).writing).toEqual({ spoken_formatting: true });
+    });
+
+    it("keeps local formatting when the writing endpoint is cleared", async () => {
+      const stub = await open({
+        ...SETTINGS,
+        writing: { ...endpoint, has_key: true, spoken_formatting: true, spoken_symbols: true, numbers_as_digits: false },
+      });
+      goTo("chat");
+      expect(formatting().checked).toBe(true);
+      expect(symbols().checked).toBe(true);
+      type(control("Writing endpoint address", "input"), "");
+      type(control("Writing model", "input"), "");
+      await settle();
+      expect(sent(stub).writing).toEqual({
+        spoken_formatting: true,
+        spoken_symbols: true,
+        numbers_as_digits: false,
+      });
     });
   });
 

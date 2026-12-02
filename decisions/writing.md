@@ -15,6 +15,8 @@ The chat model: writing, cleanup and prompts.
 - **Phrase replacements correct the final dictation.** After the ending is stripped, `stt.replacements` matches whole words ignoring case, taking the longest match and then the earliest.
   Paste, submit and write use the result before number formatting, cleanup, writing or confirmation. Inserted spans are kept as written.
   Why: repeated recognition mistakes have a deterministic local fix. Rejected: feeding replacements back through the same list.
+- **Spoken formatting and symbols are opt-in.** Both lists match whole English and German phrases without regard to case or the selected language. The longer command wins.
+  Paste, submit and write use the commands after replacements and before numbers. Why: everyday dictation can say “new line” or “colon” as words.
 - **Local rules format dictated numbers as digits.** `writing.numbers_as_digits` defaults to on for English and German paste, submit, and write.
   Tasks, live partials, word-list tokens, and other languages pass through unchanged.
   Why: recognizers vary in how they write numbers. Local rules produce consistent digits offline, including without a chat endpoint.

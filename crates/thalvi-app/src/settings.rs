@@ -373,8 +373,7 @@ fn check_keys(
     check(&keys).map_err(|error| format!("{error} The keys that were set before still work."))
 }
 
-/// Whether the form's writing settings name an endpoint to write with; numbers as digits can be
-/// kept without one.
+/// Whether the form's writing settings name an endpoint. Local formatting can be kept without one.
 fn writing_has_endpoint(writing: &serde_json::Map<String, Value>) -> bool {
     if writing.get("local") == Some(&Value::Bool(true)) {
         return true;
@@ -633,7 +632,7 @@ fn unmask_keys(settings: &mut Value, current: &DesktopConfig) {
     }
     if let Some(writing) = settings.get_mut("writing").and_then(Value::as_object_mut) {
         writing.remove("has_key");
-        // A key belongs to an endpoint; numbers as digits alone keeps none.
+        // A key belongs to an endpoint, so it goes when only local formatting is left.
         if writing_has_endpoint(writing) && !writing.contains_key("api_key") {
             let saved = current.writing.as_ref().map_or("", Writing::key);
             writing.insert("api_key".to_owned(), Value::String(saved.to_owned()));
