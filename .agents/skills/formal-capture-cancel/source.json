@@ -1,8 +1,8 @@
 {
-  "sync_commit": "f8e95de141c4321f78c29c2318a1d0fac54945c0",
+  "sync_commit": "99fa2f95c222b8e580824b3d28fd3e082f335979",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
-      "sha256": "44a3d9f06bfa9f0ed86186fa05a588c766681a1b1ab2fd252d02fbfe02d3e819",
+      "sha256": "a12a062ea386f1a34dd64279facb64c36d4cbe08bb4d3096e7faf7b787d20bfc",
       "functions": [
         "Requests::take",
         "Requests::read_queued",
@@ -55,7 +55,7 @@
       ]
     },
     "crates/thalvi-desktop/src/delivery.rs": {
-      "sha256": "58eceba0a0523c0afab43ab9723ce4045357b61e11f93bd3ae3e97b265746f41",
+      "sha256": "2dc726368286e69737ccf029a6d3c7b63f63b1a08573420b548b91a0ccaa4bdb",
       "functions": [
         "Delivery::finish",
         "Delivery::paste_in",
