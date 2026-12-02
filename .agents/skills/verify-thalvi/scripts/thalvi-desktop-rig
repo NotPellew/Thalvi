@@ -11,7 +11,9 @@ GNOME_HELPER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/thalvi-gnome-rig.py
 usage() {
   cat <<'EOF'
 up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...]
-                           start the compositors (or headless GNOME Shell); prints RUN_DIR=<R> last. --models hardlinks
+                           start the compositors (or headless GNOME Shell); prints RUN_DIR=<R> last. A --gnome run also
+                           starts the real xdg-desktop-portal and xdg-desktop-portal-gnome when they are installed
+                           (then $R/out/portal.ready appears). --models hardlinks
                            cached NAME or NAME.* files from $BASE/models into the run, stopping if any is missing;
                            --mic gives a Hyprland run the private microphone a --gnome run always has; --offline puts every sandbox
                            of the run in a network namespace with only loopback; --software is only for a --gnome run
@@ -32,7 +34,14 @@ shot R NAME                screenshot of the inner compositor to R/out/NAME.png
 burst R NAME N GAP         N screenshots NAME-001.png... GAP seconds apart (0.1 works); NAME-times.txt stamps each (not in --gnome runs)
 say R WAV                  runs with a microphone: play WAV into it, in real time (queues behind earlier ones);
                            prints QUEUED=NAME, and R/out/mic.log gets `played NAME` when it has played
-gnome R ARGS...            --gnome runs: windows | focus | key NAME | type TEXT | clip | victim LOG (what holds focus, keys, clipboard)
+gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | clip | clip-set TEXT | victim LOG |
+                           portal-introspect | portal-flow TOKEN (the portal-* verbs run in the compositor's own
+                           sandbox and drive the real org.freedesktop.portal.RemoteDesktop; portal-flow does
+                           CreateSession -> SelectDevices(types=1, persist_mode=2) -> Start, answers GNOME's
+                           permission dialog with rig input, pastes Ctrl+V via NotifyKeyboardKeycode, closes,
+                           and reopens from the restore token without a dialog)
+hosted R CMD...            --gnome runs: run CMD in the compositor's own sandbox via its exec socket (a PID the
+                           bus can attribute; needed by portal clients, e.g. hosted R /tmp/thalvi-gnome-rig.py portal-flow TOKEN)
 sh R CMD...                run any command in a sandbox joined to the same private dirs
 proof R                    write R/out/isolation.txt: what the sandbox cannot reach
 down R                     stop everything started by this run; evidence stays in R/out until a later up prunes it (24 h)
@@ -190,9 +199,18 @@ cmd_up_gnome() {
 set -u
 cd /home/rig
 RUN=/run/user/$(id -u)
+# D-Bus-activated services inherit the bus daemon's environment, so everything the portal stack needs is
+# exported before the daemons start: the desktop selects the gnome backend, XDG_DESKTOP_PORTAL_DIR limits
+# the backend list to gnome.portal (the helper needs the gtk backend name free for gnome-shell's
+# Introspect allow-list), and WAYLAND_DISPLAY lets the backend draw its permission dialogs.
+mkdir -p /home/rig/portal-dir
+ln -sf /usr/share/xdg-desktop-portal/portals/gnome.portal /home/rig/portal-dir/gnome.portal
+printf '[preferred]\ndefault=gnome\n' > /home/rig/portal-dir/gnome-portals.conf
+export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=rig-gnome XDG_DESKTOP_PORTAL_DIR=/home/rig/portal-dir
 bus_config() {
   cat > "/home/rig/dbus-$1.conf" <<CONF
 <busconfig><type>$1</type><listen>unix:path=$2</listen><auth>EXTERNAL</auth>
+<servicedir>/usr/share/dbus-1/services</servicedir>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
 <apparmor mode="disabled"/></busconfig>
 CONF
@@ -218,8 +236,37 @@ grep -q 'GNOME Shell started' /tmp/out/gnome-shell.log || { echo "gnome-shell di
 /tmp/thalvi-gnome-rig.py input > /tmp/out/input.log 2>&1 &
 for _ in $(seq 100); do [ -S "$RUN/rig-input.sock" ] && break; sleep 0.1; done
 [ -S "$RUN/rig-input.sock" ] || { echo "no virtual keyboard" >> /tmp/out/supervisor.log; exit 1; }
+# The real xdg-desktop-portal and its GNOME backend, when installed, so portal clients in the run get the
+# real org.freedesktop.portal.Desktop. The backend owns org.freedesktop.impl.portal.desktop.gnome, the
+# name the helper used to take for Screenshot/Introspect; the helper now uses the other names gnome-shell
+# allow-lists (MediaKeys and the gtk backend name). The backend starts first, so the portal's backend
+# proxies find the name already owned.
+if [ -x /usr/libexec/xdg-desktop-portal ] && [ -x /usr/libexec/xdg-desktop-portal-gnome ]; then
+  export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
+  /usr/libexec/xdg-desktop-portal-gnome > /tmp/out/xdg-desktop-portal-gnome.log 2>&1 &
+  /usr/libexec/xdg-desktop-portal > /tmp/out/xdg-desktop-portal.log 2>&1 &
+  unset DBUS_SYSTEM_BUS_ADDRESS
+  name_owned() { gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1" 2>/dev/null | grep -q '(true,)'; }
+  for _ in $(seq 150); do
+    name_owned org.freedesktop.portal.Desktop && name_owned org.freedesktop.impl.portal.desktop.gnome && break
+    sleep 0.1
+  done
+  if name_owned org.freedesktop.portal.Desktop && name_owned org.freedesktop.impl.portal.desktop.gnome; then
+    echo "portal up" >> /tmp/out/supervisor.log
+    echo ready > /tmp/out/portal.ready
+  else
+    echo "xdg-desktop-portal did not come up" >> /tmp/out/supervisor.log
+    exit 1
+  fi
+fi
 sed -n 's/.*Using public X11 display :\([0-9]*\),.*/\1/p' /tmp/out/gnome-shell.log > /tmp/out/x11.number
 (cd "$RUN" && ls .mutter-Xwaylandauth.* | head -1) > /tmp/out/x11.auth
+export DISPLAY="unix:/tmp/.X11-unix/X$(cat /tmp/out/x11.number)" XAUTHORITY="$RUN/$(cat /tmp/out/x11.auth)"
+# Commands run through the exec socket share this namespace and environment: the bus can attribute their
+# PID (xdg-desktop-portal refuses callers it cannot), and portal clients see the same display.
+/tmp/thalvi-gnome-rig.py execd > /tmp/out/execd.log 2>&1 &
+for _ in $(seq 50); do [ -S "$RUN/rig-exec.sock" ] && break; sleep 0.1; done
+[ -S "$RUN/rig-exec.sock" ] || { echo "no exec socket" >> /tmp/out/supervisor.log; exit 1; }
 echo rig-gnome > /tmp/out/inner.display
 echo ready >> /tmp/out/supervisor.log
 wait
@@ -552,6 +599,16 @@ cmd_down() {
   echo "down: $r (evidence stays in $r/out)"
 }
 
+# Runs CMD inside the compositor's own sandbox (same PID namespace as gnome-shell and the bus daemon),
+# through the run's exec socket. Portal clients need this: the bus attributes a PID only to callers in the
+# compositor's PID namespace.
+cmd_hosted() {
+  local r=$1; shift
+  [ -e "$r/gnome" ] || die "hosted: this run is not --gnome"
+  [ -S "$r/rt/rig-exec.sock" ] || die "hosted: no exec socket in $r"
+  python3 "$GNOME_HELPER" exec "$r/rt/rig-exec.sock" "$@"
+}
+
 cmd_proof() {
   local r=$1
   run_inner "$r" bash -c '
@@ -576,6 +633,7 @@ cmd_proof() {
     fi
     if [ -d /tmp/.X11-unix ]; then
       echo "--- GNOME run: the system bus is the run'"'"'s own (the host'"'"'s, with the developer'"'"'s logind, is hidden); X sockets: $(ls /tmp/.X11-unix | tr "\n" " ")"
+      echo "--- portal: $([ -e /tmp/out/portal.ready ] && echo run-local-xdg-desktop-portal-up || echo not-started-no-portal-binaries)"
       echo "--- X on the host'"'"'s abstract :0 without the run'"'"'s cookie: $(env -u XAUTHORITY DISPLAY=:0 timeout 5 xdpyinfo 2>&1 | head -1)"
       echo "--- X on the run'"'"'s socket $DISPLAY with its cookie: $(timeout 5 xdpyinfo 2>&1 | grep -m1 "^name of display")"
       echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; DISPLAY names the socket file so the host'"'"'s X is not tried"
@@ -617,7 +675,14 @@ main() {
       if [ -e "$r/gnome" ]; then run_inner "$r" /tmp/thalvi-gnome-rig.py shot "/tmp/out/$2.png" > /dev/null; else run_inner "$r" grim "/tmp/out/$2.png"; fi
       echo "$r/out/$2.png" ;;
     say) cmd_say "$@" ;;
-    gnome) local r=$1; shift; [ -e "$r/gnome" ] || die "gnome: this run is not --gnome"; run_inner "$r" /tmp/thalvi-gnome-rig.py "$@" ;;
+    gnome) local r=$1; shift; [ -e "$r/gnome" ] || die "gnome: this run is not --gnome"
+      case ${1:-} in
+        # The portal-* verbs run in the compositor's own sandbox: xdg-desktop-portal refuses callers whose
+        # PID the bus cannot attribute, and only the compositor's PID namespace has one.
+        portal-*) cmd_hosted "$r" /tmp/thalvi-gnome-rig.py "$@" ;;
+        *) run_inner "$r" /tmp/thalvi-gnome-rig.py "$@" ;;
+      esac ;;
+    hosted) local r=$1; shift; cmd_hosted "$r" "$@" ;;
     burst)
       local r=$1 name=$2 n=$3 gap=$4
       not_gnome "$r" burst
