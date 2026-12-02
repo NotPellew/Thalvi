@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Start the current package on a profile the last published release wrote."""
+"""Start the current package on a profile the last published release wrote.
+
+Regression tests: python3 .github/scripts/e2e/upgrade-from-release.test.py
+"""
 
 import argparse
 import hashlib
@@ -24,6 +27,9 @@ REPO = os.environ.get("GH_REPO", "NotPellew/Thalvi")
 ASSET = "*x64-setup.exe" if WINDOWS else "*amd64.AppImage"
 FOLDER_MODEL = "thalvi-upgrade-model"
 BACKUP = "desktop.json.0.1.3"
+QUIT_WAIT = 10
+# The published Windows release can stay alive after its engine logs `Stopped.` (#923).
+IMMUTABLE_RELEASE = "desktop-v0.1.4"
 
 # The values 0.1.3 wrote with every option set, from its own fixture. The folder model gets a real
 # folder in this profile, because Settings checks that a folder model's files exist before saving.
@@ -206,6 +212,33 @@ class UpgradeDesktop(update.Desktop):
         reply = self.reply("settings", "get")
         return reply["settings"] if reply and reply.get("ok") else None
 
+    def stop(self, label, release_tag=None):
+        require(self.cli("quit"), f"The {label} app did not acknowledge quit")
+        app = self.app
+        forced = False
+        try:
+            code = app.wait(timeout=QUIT_WAIT)
+        except subprocess.TimeoutExpired as error:
+            log = self.out / f"app-{label}.log"
+            if not (WINDOWS and label == "release" and release_tag == IMMUTABLE_RELEASE
+                    and app.poll() is None and log.is_file()
+                    and "Stopped." in log.read_text(encoding="utf-8", errors="replace").splitlines()):
+                raise RuntimeError(f"The {label} app did not exit within {QUIT_WAIT} s of quit") from error
+            app.kill()
+            code = app.wait(timeout=QUIT_WAIT)
+            forced = True
+            print(f"The published {release_tag} engine stopped, but its process needed to be terminated", flush=True)
+        require(forced or code == 0, f"The {label} app exited with code {code}")
+        if WINDOWS:
+            # The installer needs the process and its single-instance lock to be gone.
+            update.wait_for("the Windows Thalvi process to exit", self.windows_stopped, 30)
+        self.app = None
+        if release_tag is not None:
+            write_json(self.out / "release-exit.json", {
+                "tag": release_tag, "code": code, "outcome": "tolerated_timeout" if forced else "clean",
+            })
+        return code
+
     def swap(self, package):
         if WINDOWS:
             installer = subprocess.run([package, "/S"], timeout=180, check=False)
@@ -222,7 +255,7 @@ class UpgradeDesktop(update.Desktop):
         self.exe = folder / "squashfs-root/AppRun"
 
 
-def drive(old, current, out):
+def drive(old, current, out, tag=""):
     model = Path(tempfile.gettempdir()) / FOLDER_MODEL / "mine"
     model.mkdir(parents=True, exist_ok=True)
     for name in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"):
@@ -245,7 +278,7 @@ def drive(old, current, out):
         before = desktop.get()
         write_json(out / "release-settings.json", before)
         shutil.copy2(desktop.config, out / "release-desktop.json")
-        require(desktop.stop() == 0, "The published release did not quit cleanly")
+        desktop.stop("release", tag)
         write_json(out / "cleanup-keys.json", cleanup)
         for key, source in cleanup.items():
             print(f"CLEANUP_KEY {key}: {source}", flush=True)
@@ -272,14 +305,17 @@ def drive(old, current, out):
                     (out / "release-desktop.json").read_text(encoding="utf-8"),
                     "The original settings file was not kept as " + BACKUP)
             receipt["backup_kept"] = True
+        # The current package must quit cleanly within the same budget before this reports success.
+        receipt["current_exit_code"] = desktop.stop("current")
         write_json(out / "upgrade-receipt.json", receipt)
+        write_json(out / "last-app-exit.json", {"code": receipt["current_exit_code"]})
         print("upgrade from release passed", flush=True)
     finally:
         app, desktop.app = desktop.app, None
         if app is not None:
             if app.poll() is None:
                 app.kill()
-            code = app.wait(timeout=10)
+            code = app.wait(timeout=QUIT_WAIT)
             write_json(out / "last-app-exit.json", {"code": code})
 
 
@@ -306,7 +342,7 @@ def suite(out, current):
             "current_package": current.name, "current_sha256": sha256(current),
         })
         if WINDOWS:
-            drive(old.resolve(), current.resolve(), out)
+            drive(old.resolve(), current.resolve(), out, tag)
             return
         rig = ROOT / ".agents/skills/verify-thalvi/scripts/thalvi-desktop-rig"
         env = os.environ | {"THALVI_RIG_BASE": str(work / "rig")}
@@ -324,7 +360,7 @@ def suite(out, current):
             for name in ("upgrade-from-release.py", "update-fixture.py"):
                 shutil.copy2(E2E / name, e2e / name)
             subprocess.run([rig, "sh", run, "/usr/bin/python3", "/home/rig/e2e/upgrade-from-release.py",
-                            "drive", "/home/rig/release.AppImage", "/home/rig/current.AppImage", "/tmp/out"],
+                            "drive", "/home/rig/release.AppImage", "/home/rig/current.AppImage", "/tmp/out", tag],
                            env=env, check=True)
         finally:
             try:
@@ -343,11 +379,13 @@ def main():
     installed.add_argument("old", type=Path)
     installed.add_argument("current", type=Path)
     installed.add_argument("out", type=Path)
+    installed.add_argument("tag", nargs="?", default="",
+                           help="the release tag `old` was downloaded from; scopes the quit tolerance")
     args = parser.parse_args()
     if args.command == "suite":
         suite(args.out.resolve(), args.current.resolve())
     else:
-        drive(args.old, args.current, args.out)
+        drive(args.old, args.current, args.out, args.tag)
 
 
 if __name__ == "__main__":

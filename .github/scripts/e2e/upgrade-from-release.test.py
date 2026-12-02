@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Exercise the process-exit contract used by the upgrade fixture."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+E2E = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("upgrade_from_release", E2E / "upgrade-from-release.py")
+upgrade = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(upgrade)
+
+
+class UpgradeStop(unittest.TestCase):
+    def test_only_the_published_windows_014_timeout_after_engine_stop_is_tolerated(self):
+        for label, tag, windows, ack, log, exit_code, outcome in [
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", None, "tolerated_timeout"),
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", 0, "clean"),
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", 1, None),
+            ("release", "desktop-v0.1.4", True, False, "Stopped.", None, None),
+            ("release", "desktop-v0.1.4", True, True, "  Stopped.", None, None),
+            ("release", "desktop-v0.1.4", True, True, "", None, None),
+            ("release", "desktop-v0.1.4", False, True, "Stopped.", None, None),
+            ("release", "desktop-v0.1.5", True, True, "Stopped.", None, None),
+            ("current", None, True, True, "Stopped.", None, None),
+            ("current", "desktop-v0.1.4", True, True, "Stopped.", None, None),
+            ("current", None, True, True, "Stopped.", 0, "clean"),
+        ]:
+            with self.subTest(label=label, tag=tag, windows=windows, ack=ack, log=log, exit_code=exit_code), \
+                    tempfile.TemporaryDirectory() as scratch, patch.object(upgrade, "WINDOWS", windows):
+                desktop = object.__new__(upgrade.UpgradeDesktop)
+                desktop.out = Path(scratch)
+                app = desktop.app = Mock()
+                app.poll.return_value = exit_code
+                app.wait.side_effect = ([subprocess.TimeoutExpired("thalvi-desktop", 10), 1]
+                                        if exit_code is None else [exit_code])
+                desktop.cli = Mock(return_value={"ok": True} if ack else None)
+                desktop.windows_stopped = Mock(return_value=True)
+                (desktop.out / f"app-{label}.log").write_text(f"{log}\n", encoding="utf-8")
+                if outcome is None:
+                    with self.assertRaises(RuntimeError):
+                        desktop.stop(label, tag)
+                    self.assertIs(desktop.app, app, "the driver still owns the process for cleanup")
+                else:
+                    code = desktop.stop(label, tag)
+                    self.assertEqual(code, int(outcome == "tolerated_timeout"))
+                    self.assertIsNone(desktop.app)
+                    if tag is not None:
+                        receipt = json.loads((desktop.out / "release-exit.json").read_text(encoding="utf-8"))
+                        self.assertEqual(receipt, {"tag": tag, "code": code, "outcome": outcome})
+                    if windows:
+                        desktop.windows_stopped.assert_called_once()
+                if outcome == "tolerated_timeout":
+                    app.kill.assert_called_once()
+                    self.assertEqual(app.wait.call_count, 2)
+                else:
+                    app.kill.assert_not_called()
+                    self.assertEqual(app.wait.call_count, int(ack))
+                self.assertTrue(all(call.kwargs == {"timeout": 10} for call in app.wait.call_args_list))
+                desktop.cli.assert_called_once_with("quit")
+
+
+if __name__ == "__main__":
+    unittest.main()
