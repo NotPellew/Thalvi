@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -220,7 +220,7 @@ struct Names {
 }
 
 impl Names {
-    fn next(&mut self, at: &Zoned) -> Dictation {
+    fn next(&mut self, at: &ZonedDateTime) -> Dictation {
         let name = at.strftime("%Y-%m-%d/%H-%M-%S").to_string();
         if name == self.last {
             self.repeats += 1;
@@ -375,7 +375,7 @@ impl Recorder {
         self.names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .next(&Zoned::now())
+            .next(&ZonedDateTime::now())
     }
 
     /// Queues one line for the dictation's `text.txt`.
@@ -872,7 +872,7 @@ mod tests {
         let at = |second| {
             jiff::civil::date(2026, 11, 3)
                 .at(23, 59, second, 0)
-                .to_zoned(zone.clone())
+                .to_zoned_datetime(zone.clone())
                 .unwrap()
         };
         let mut names = Names::default();
