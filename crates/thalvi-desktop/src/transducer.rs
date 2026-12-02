@@ -15,13 +15,13 @@ use crate::device::{
     self, Adapters, Attempt, Device, Export, Fallback, Gpu, Nodes, Placement, Provider, Step,
 };
 use crate::fbank::{HOP, LogMel, MEL_BINS, MelFrame, WindowMel};
-use crate::frame::Frame;
+use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::local::{ModelSource, SpeechModel, SpeechStream};
 use crate::models::{CatalogSpeech, ModelStore, SpeechProgress};
 use crate::phrases::WordList;
 use crate::recognizer::{RELEASE_LIMIT, REPLAYED_RELEASE_LIMIT, RecognizerError, RecognizerEvent};
 use crate::runtime;
-use crate::segments::{FrameDecoder, Revising, Segments, SnapshotDecoder};
+use crate::segments::{FinalSnapshot, FrameDecoder, Revising, Segments, SnapshotDecoder};
 use crate::tdt::{DURATIONS, tdt_greedy};
 use crate::whisper::WhisperBackend;
 
@@ -29,6 +29,13 @@ use crate::whisper::WhisperBackend;
 const ENDPOINT_MS: usize = 600;
 /// One feature frame is 10 ms.
 const FRAME_MS: usize = 10;
+/// Mel frames in one 80 ms capture frame.
+const CAPTURE_MEL_FRAMES: usize = FRAME_SAMPLES / HOP;
+
+/// The capture frame whose audio an encoder frame summarizes.
+fn capture_frame(encoder_frame: usize, subsampling: usize) -> usize {
+    encoder_frame * subsampling / CAPTURE_MEL_FRAMES
+}
 /// Silence that the look-ahead appends for a buffered model: 400 ms (5 encoder frames), matching
 /// its right context so a single end-of-input pass aligns with the last decoded frame.
 const BUFFERED_LOOKAHEAD: usize = 6_400;
@@ -684,6 +691,13 @@ impl FrameDecoder for ModelStream {
             Self::Buffered(stream) => stream.batches_frames(),
         }
     }
+
+    fn capture_frame(&self, encoder_frame: usize) -> usize {
+        match self {
+            Self::CacheAware(stream) => stream.capture_frame(encoder_frame),
+            Self::Buffered(stream) => stream.capture_frame(encoder_frame),
+        }
+    }
 }
 
 /// What the encoder carries from one chunk to the next.
@@ -967,6 +981,10 @@ impl FrameDecoder for TransducerStream {
 
     fn next_segment(&mut self) {
         self.carried.next_segment();
+    }
+
+    fn capture_frame(&self, encoder_frame: usize) -> usize {
+        capture_frame(encoder_frame, self.shape.subsampling)
     }
 }
 
@@ -1349,7 +1367,7 @@ impl<B: Backend> Replayed<B> {
 
     /// Hears the last words again, from the stretch heard before the words the windowed decoding
     /// lost, and keeps the text before them.
-    fn tail(&mut self, audio: &[f32]) -> Result<Option<Vec<Vec<usize>>>, RecognizerError> {
+    fn tail(&mut self, audio: &[f32]) -> Result<Option<FinalSnapshot>, RecognizerError> {
         let end = Self::heard(audio);
         let Some(start) = self.tail_start(end) else {
             return Ok(None);
@@ -1381,7 +1399,7 @@ impl<B: Backend> Replayed<B> {
         } else {
             let mut all = self.shown[..start].to_vec();
             all.resize_with(offset + frames.len(), Vec::new);
-            return Ok(Some(all));
+            return Ok(Some(FinalSnapshot::new(all)));
         };
         let keep = offset + left.frame;
         let join = offset + right.frame;
@@ -1396,7 +1414,16 @@ impl<B: Backend> Replayed<B> {
         let mut all = self.shown[..before].to_vec();
         all.resize_with(join, Vec::new);
         all.extend(frames.into_iter().skip(right.frame));
-        Ok(Some(all))
+        let mut final_snapshot = FinalSnapshot::new(all);
+        for (index, tokens) in self.shown[before..keep].iter().enumerate() {
+            if !tokens.is_empty() {
+                final_snapshot.include_source(before + index);
+            }
+        }
+        if left.token > 0 {
+            final_snapshot.include_source(keep);
+        }
+        Ok(Some(final_snapshot))
     }
 }
 
@@ -1435,13 +1462,13 @@ impl<B: Backend> SnapshotDecoder for Replayed<B> {
         Ok(all)
     }
 
-    fn finish(&mut self, audio: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
+    fn finish(&mut self, audio: &[f32]) -> Result<FinalSnapshot, RecognizerError> {
         if Self::heard(audio) > Self::WHOLE
             && let Some(all) = self.tail(audio)?
         {
             return Ok(all);
         }
-        self.replay(audio)
+        self.replay(audio).map(FinalSnapshot::new)
     }
 
     fn next_segment(&mut self) {
@@ -1639,6 +1666,15 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
 
     fn batches_frames(&self) -> bool {
         true
+    }
+
+    fn capture_frame(&self, encoder_frame: usize) -> usize {
+        // The first decode slices left of the encoder's right context, before capture frame zero.
+        let context = self.shape.frames - self.shape.begin - self.shape.decoded;
+        capture_frame(
+            encoder_frame.saturating_sub(context),
+            self.shape.subsampling,
+        )
     }
 }
 
@@ -2493,7 +2529,11 @@ mod tests {
             "each tentative frame is decoded once per replay"
         );
         assert_eq!(
-            stream.finish(&sound(64 * 1280, 0)).unwrap().concat(),
+            stream
+                .finish(&sound(64 * 1280, 0))
+                .unwrap()
+                .tokens()
+                .concat(),
             (0..64).collect::<Vec<_>>()
         );
         assert_eq!(
@@ -2687,7 +2727,8 @@ mod tests {
             };
             let mut stream = Replayed::new(backend, Arc::clone(&pieces));
             stream.shown = frames(shown, 0);
-            let final_frames = stream.finish(&sound(END * 1280, 0)).unwrap();
+            let final_snapshot = stream.finish(&sound(END * 1280, 0)).unwrap();
+            let final_frames = final_snapshot.tokens();
             assert_eq!(stream.backend.windows, heard, "{case}");
             assert_eq!(final_frames.len(), END, "{case}");
             let actual = final_frames
@@ -2701,6 +2742,19 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:?}");
+
+        let backend = SpliceFake {
+            frames: frames(&[(132, "▁region")], OFFSET),
+            windows: Vec::new(),
+        };
+        let mut stream = Replayed::new(backend, Arc::clone(&pieces));
+        stream.shown = frames(&[(134, "▁the"), (136, "▁region")], 0);
+        let final_snapshot = stream.finish(&sound(END * 1280, 0)).unwrap();
+        assert_eq!(
+            final_snapshot.token_frames(),
+            crate::recognizer::TokenFrames::new(132, 134),
+            "a word moved by the splice preserves its original encoder frame"
+        );
     }
 
     /// A model whose windowed decoding loses the speech after its first words.
@@ -2753,7 +2807,11 @@ mod tests {
                 stream.snapshot(&sound(count * 1280, 0), false).unwrap();
             }
             let frames = if ending == "the final" {
-                stream.finish(&sound(72 * 1280, 0)).unwrap().concat()
+                stream
+                    .finish(&sound(72 * 1280, 0))
+                    .unwrap()
+                    .tokens()
+                    .concat()
             } else {
                 stream
                     .snapshot(&sound(72 * 1280, 0), speech)

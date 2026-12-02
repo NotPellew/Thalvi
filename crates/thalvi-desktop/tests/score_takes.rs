@@ -160,10 +160,10 @@ fn word_errors_and_compute_time_on_the_takes() {
             for event in events {
                 match event {
                     RecognizerEvent::Final(text) => {
-                        if !words(&text).is_empty() {
+                        if !words(text.text()).is_empty() {
                             last_final = Some(available);
                         }
-                        finals.push(text);
+                        finals.push(text.into_text());
                         partial.clear();
                     }
                     RecognizerEvent::Partial(text) => partial = text,

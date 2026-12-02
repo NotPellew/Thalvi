@@ -10,7 +10,9 @@ use thalvi_desktop::cues::{Cue, CueError, CueTiming, Mic};
 use thalvi_desktop::engine::MIN_HOLD;
 use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl};
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
-use thalvi_desktop::recognizer::{FakeControl, FakeRecognizer, RecognizerError, RecognizerEvent};
+use thalvi_desktop::recognizer::{
+    FakeControl, FakeRecognizer, Heard, RecognizerError, RecognizerEvent,
+};
 use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::Notify;
 
@@ -595,7 +597,7 @@ impl Case {
                 };
                 let server = recognition.server.as_mut().unwrap();
                 server.ready();
-                server.emit(Ok(RecognizerEvent::Final(text)));
+                server.emit(Ok(RecognizerEvent::Final(Heard::new(text, None))));
             }
             Action::Fail => {
                 let mut recognition = self.rig.recognition.lock().unwrap();

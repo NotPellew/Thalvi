@@ -11,7 +11,7 @@ use crate::{
     metrics::{Event, Metrics},
     phrases::WordList,
     recognizer::{
-        Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
+        Heard, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
         TranscriptionFailure,
     },
     secondary::{Language, OpenAiLive, SecondaryError, request_audio},
@@ -234,7 +234,8 @@ impl RecognizerSession for OpenAiSession {
                         if let Some(dropped) = cleaned.dropped {
                             whole_clip::record(&metrics, dropped, "openai_upload");
                         }
-                        let _ = sender.send(Ok(RecognizerEvent::Final(cleaned.text)));
+                        let _ =
+                            sender.send(Ok(RecognizerEvent::Final(Heard::new(cleaned.text, None))));
                     }
                     Err(error) => {
                         let _ = sender.send(Err(failure(&speech, &error)));

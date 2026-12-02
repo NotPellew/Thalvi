@@ -140,7 +140,7 @@ async fn dictate(entry: OpenAiLive, words: &[&str], dir: &Path) -> (Heard, Vec<V
     let outcome = loop {
         match session.next_event().await {
             Ok(RecognizerEvent::Partial(text)) => partials.push(text),
-            Ok(RecognizerEvent::Final(text)) => break Ok(text),
+            Ok(RecognizerEvent::Final(text)) => break Ok(text.into_text()),
             Ok(RecognizerEvent::Ended) => {}
             Err(error) => break Err(error),
         }

@@ -12,7 +12,7 @@ use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::phrases::{WordList, realtime_boosts};
 use thalvi_desktop::realtime::RealtimeRecognizer;
 use thalvi_desktop::recognizer::{
-    ConnectFailure, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
+    ConnectFailure, Heard, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
     UPSAMPLED_SAMPLES,
 };
 use tokio::net::TcpListener;
@@ -126,7 +126,10 @@ async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_ev
             .expect("event")
     };
     assert_eq!(next().await, Ok(RecognizerEvent::Partial("hel".into())));
-    assert_eq!(next().await, Ok(RecognizerEvent::Final("hello".into())));
+    assert_eq!(
+        next().await,
+        Ok(RecognizerEvent::Final(Heard::new("hello", None)))
+    );
     let failed = next().await.unwrap_err();
     assert_eq!(
         failed.to_string(),

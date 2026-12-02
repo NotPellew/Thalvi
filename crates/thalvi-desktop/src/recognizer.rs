@@ -25,10 +25,89 @@ pub const UPSAMPLED_SAMPLES: usize = FRAME_SAMPLES / 2 * 3;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecognizerEvent {
     Partial(String),
-    Final(String),
+    Final(Heard),
     /// Every result for the audio the hold's end signal covered has been sent, including any
     /// text the model held back until it heard the end.
     Ended,
+}
+
+/// The capture frames, zero-based in 80 ms units from the start of the stream, that produced a final's first and
+/// last token. An on-device model knows these; a server does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenFrames {
+    first: usize,
+    last: usize,
+}
+
+impl TokenFrames {
+    /// `None` when the span runs backwards.
+    #[must_use]
+    pub fn new(first: usize, last: usize) -> Option<Self> {
+        (first <= last).then_some(Self { first, last })
+    }
+
+    pub(crate) fn including(self, frame: usize) -> Self {
+        Self {
+            first: self.first.min(frame),
+            last: self.last.max(frame),
+        }
+    }
+
+    pub(crate) fn offset(self, start: usize) -> Self {
+        Self {
+            first: self.first + start,
+            last: self.last + start,
+        }
+    }
+
+    /// The frame that produced the first token.
+    #[must_use]
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
+    /// The frame that produced the last token.
+    #[must_use]
+    pub fn last(&self) -> usize {
+        self.last
+    }
+}
+
+/// A settled stretch of text and, when on-device, which frames produced its tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    text: String,
+    frames: Option<TokenFrames>,
+}
+
+impl Heard {
+    /// Empty text never carries a frame span.
+    #[must_use]
+    pub fn new(text: impl Into<String>, frames: Option<TokenFrames>) -> Self {
+        let text = text.into();
+        Self {
+            frames: if text.is_empty() { None } else { frames },
+            text,
+        }
+    }
+
+    /// The settled text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The frames that produced its tokens, when the recognizer reports them.
+    #[must_use]
+    pub fn frames(&self) -> Option<TokenFrames> {
+        self.frames
+    }
+
+    /// The settled text, for callers that own the event.
+    #[must_use]
+    pub fn into_text(self) -> String {
+        self.text
+    }
 }
 
 /// Where an entry recognizes speech, as errors and notices name it.

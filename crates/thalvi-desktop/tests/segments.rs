@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::local::SpeechStream;
-use thalvi_desktop::recognizer::{RecognizerError, RecognizerEvent};
+use thalvi_desktop::recognizer::{Heard, RecognizerError, RecognizerEvent, TokenFrames};
 use thalvi_desktop::segments::{FrameDecoder, Segments};
 
 /// Blank encoder frames after speech that end a stretch.
@@ -92,11 +92,11 @@ fn run(spoken: &[(usize, usize)], ghost: bool, frames: usize) -> Vec<(usize, Rec
         .collect()
 }
 
-fn finals(events: &[(usize, RecognizerEvent)]) -> Vec<(usize, &str)> {
+fn finals(events: &[(usize, RecognizerEvent)]) -> Vec<(usize, &str, Option<TokenFrames>)> {
     events
         .iter()
         .filter_map(|(at, event)| match event {
-            RecognizerEvent::Final(text) => Some((*at, text.as_str())),
+            RecognizerEvent::Final(text) => Some((*at, text.text(), text.frames())),
             RecognizerEvent::Partial(_) | RecognizerEvent::Ended => None,
         })
         .collect()
@@ -110,28 +110,31 @@ fn a_stretch_ends_in_a_final_with_the_words_the_look_ahead_still_held() {
             &[(0, 0)][..],
             false,
             12,
-            &[(6, "one")][..],
+            &[(6, "one", TokenFrames::new(3, 3))][..],
         ),
         (
             "a word spoken as the endpoint falls is in the final: \"two\" is spoken at frame 6, still in the look-ahead when the endpoint is reached, and arrives at frame 9",
             &[(0, 0), (6, 1)],
             false,
             20,
-            &[(12, "one two")],
+            &[(12, "one two", TokenFrames::new(3, 9))],
         ),
         (
             "words after a long pause start the next stretch",
             &[(0, 0), (14, 1)],
             false,
             30,
-            &[(6, "one"), (20, "two")],
+            &[
+                (6, "one", TokenFrames::new(3, 3)),
+                (20, "two", TokenFrames::new(17, 17)),
+            ],
         ),
         (
             "words the look-ahead promised but never came delay the final only briefly",
             &[(0, 0)],
             true,
             20,
-            &[(10, "one")],
+            &[(10, "one", TokenFrames::new(3, 3))],
         ),
     ] {
         let events = run(spoken, ghost, frames);
@@ -152,7 +155,10 @@ fn end_input_flushes_words_held_in_the_look_ahead_without_trailing_silence() {
     assert_eq!(segments.accept(&frame).expect("frame is accepted"), []);
     assert_eq!(
         segments.end_input().expect("end flushes look-ahead"),
-        [RecognizerEvent::Final("one".to_owned())]
+        [RecognizerEvent::Final(Heard::new(
+            "one",
+            TokenFrames::new(1, 1)
+        ))]
     );
 }
 
@@ -221,7 +227,10 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
     for _ in 0..4 {
         saw_final.extend(segments.accept(&frame).expect("frame"));
     }
-    assert!(saw_final.contains(&RecognizerEvent::Final("one".to_owned())));
+    assert!(saw_final.contains(&RecognizerEvent::Final(Heard::new(
+        "one",
+        TokenFrames::new(0, 0)
+    ))));
     assert_eq!(pending_checks.load(Ordering::SeqCst), 1);
     assert_eq!(
         lookaheads.load(Ordering::SeqCst),
@@ -233,7 +242,13 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
         .finish_batch(&[frame, frame])
         .expect("fused supported")
         .expect("fused succeeds");
-    assert_eq!(finished, [RecognizerEvent::Final("two".to_owned())]);
+    assert_eq!(
+        finished,
+        [RecognizerEvent::Final(Heard::new(
+            "two",
+            TokenFrames::new(4, 4)
+        ))]
+    );
     assert_eq!(combined.load(Ordering::SeqCst), 1);
     assert_eq!(lookaheads.load(Ordering::SeqCst), 0);
 }

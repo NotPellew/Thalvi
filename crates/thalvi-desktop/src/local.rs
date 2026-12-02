@@ -201,6 +201,39 @@ pub trait SpeechStream: 'static {
     }
 }
 
+/// Hears a whole capture again on a fresh stream of an already loaded model, as fast as the
+/// hardware allows, and returns its joined final text. Partials are superseded by finals.
+///
+/// # Errors
+/// Fails when the model cannot continue the fresh stream.
+pub fn rehear<M: SpeechModel>(model: &M, frames: &[Frame]) -> Result<String, RecognizerError> {
+    let mut stream = model.stream();
+    let mut text = String::new();
+    let mut append = |events: Vec<RecognizerEvent>| {
+        for event in events {
+            if let RecognizerEvent::Final(heard) = event
+                && !heard.text().is_empty()
+            {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(heard.text());
+            }
+        }
+    };
+    if stream.batches_frames() {
+        for batch in frames.chunks(MAX_BATCH_FRAMES) {
+            append(stream.accept_batch(batch)?);
+        }
+    } else {
+        for frame in frames {
+            append(stream.accept(frame)?);
+        }
+    }
+    append(stream.end_input()?);
+    Ok(text)
+}
+
 /// Where a speech model comes from; loading may download it, and is retried until it works.
 pub trait ModelSource: Send + Sync + 'static {
     type Model: SpeechModel;
@@ -661,6 +694,79 @@ impl<M: SpeechModel> Work<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::Fallback;
+    use crate::frame::FRAME_SAMPLES;
+    use crate::recognizer::Heard;
+
+    struct Echo {
+        batches: bool,
+    }
+
+    struct EchoStream {
+        seen: usize,
+        batches: bool,
+    }
+
+    impl SpeechModel for Echo {
+        type Stream = EchoStream;
+
+        fn device(&self) -> Device {
+            Device::Cpu(Fallback::CpuModel)
+        }
+
+        fn stream(&self) -> EchoStream {
+            EchoStream {
+                seen: 0,
+                batches: self.batches,
+            }
+        }
+    }
+
+    impl SpeechStream for EchoStream {
+        fn accept(&mut self, _frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+            self.seen += 1;
+            Ok(if self.seen == 2 {
+                vec![RecognizerEvent::Final(Heard::new("first", None))]
+            } else {
+                Vec::new()
+            })
+        }
+
+        fn accept_batch(
+            &mut self,
+            frames: &[Frame],
+        ) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+            self.seen += frames.len();
+            Ok(vec![RecognizerEvent::Final(Heard::new(
+                format!("batch of {}", frames.len()),
+                None,
+            ))])
+        }
+
+        fn batches_frames(&self) -> bool {
+            self.batches
+        }
+
+        fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+            Ok(vec![RecognizerEvent::Final(Heard::new(
+                format!("last after {}", self.seen),
+                None,
+            ))])
+        }
+    }
+
+    #[test]
+    fn rehear_runs_one_fresh_stream_over_every_frame_and_joins_its_finals() {
+        let frames = [[0; FRAME_SAMPLES]; 3];
+        assert_eq!(
+            rehear(&Echo { batches: false }, &frames).expect("rehear"),
+            "first last after 3"
+        );
+        assert_eq!(
+            rehear(&Echo { batches: true }, &frames).expect("batched rehear"),
+            "batch of 3 last after 3"
+        );
+    }
 
     #[test]
     fn a_hold_is_behind_until_the_stream_that_holds_text_back_answers_the_end_of_its_audio() {

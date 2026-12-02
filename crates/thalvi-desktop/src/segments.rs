@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::frame::Frame;
+use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::local::SpeechStream;
-use crate::recognizer::{RecognizerError, RecognizerEvent};
+use crate::recognizer::{Heard, RecognizerError, RecognizerEvent, TokenFrames};
 use crate::vad::VadDetector;
 
 const PCM_SCALE: f32 = 32768.0;
@@ -20,10 +20,10 @@ const WORDLESS_TAIL: usize = 16 * 1280;
 /// frame or two, while a single short word holds it longer.
 const VOICED_FRAMES: usize = 3;
 
-fn text(tokens: &[usize], pieces: &[String]) -> String {
+fn text(tokens: impl IntoIterator<Item = usize>, pieces: &[String]) -> String {
     tokens
-        .iter()
-        .filter_map(|id| pieces.get(*id))
+        .into_iter()
+        .filter_map(|id| pieces.get(id))
         .flat_map(|piece| piece.chars())
         .map(|c| if c == '\u{2581}' { ' ' } else { c })
         .collect::<String>()
@@ -78,6 +78,12 @@ pub trait FrameDecoder: Send + 'static {
     fn batches_frames(&self) -> bool {
         false
     }
+
+    /// The 80 ms capture frame, from the start of the stream, whose audio produced an encoder
+    /// frame. Defaults to one encoder frame per capture frame; subsampled encoders override it.
+    fn capture_frame(&self, encoder_frame: usize) -> usize {
+        encoder_frame
+    }
 }
 
 /// Cuts a decoder's tokens into partials and finals.
@@ -93,6 +99,9 @@ pub struct Segments<D> {
     /// The look-ahead was done in the current silence.
     looked_ahead: bool,
     shown: String,
+    /// Encoder frames decoded so far, so a token can be placed on its capture frame.
+    encoder_frames: usize,
+    token_frames: Option<TokenFrames>,
 }
 
 impl<D: FrameDecoder> Segments<D> {
@@ -114,11 +123,13 @@ impl<D: FrameDecoder> Segments<D> {
             trailing_blanks: 0,
             looked_ahead: false,
             shown: String::new(),
+            encoder_frames: 0,
+            token_frames: None,
         }
     }
 
     fn text(&self) -> String {
-        text(&self.spoken, &self.pieces)
+        text(self.spoken.iter().copied(), &self.pieces)
     }
 
     /// Whether the stretch of speech is over. The model hears a word some frames after it is
@@ -142,25 +153,63 @@ impl<D: FrameDecoder> Segments<D> {
             return Vec::new();
         }
         let text = self.text();
+        let span = self.token_frames.take();
         self.spoken.clear();
         self.trailing_blanks = 0;
         self.looked_ahead = false;
         self.shown.clear();
         self.decoder.next_segment();
-        vec![RecognizerEvent::Final(text)]
+        vec![RecognizerEvent::Final(Heard::new(text, span))]
     }
 
-    fn take(&mut self, frames: Vec<Vec<usize>>) {
-        for tokens in frames {
-            if tokens.is_empty() {
-                self.trailing_blanks += 1;
-            } else {
-                self.spoken.extend(tokens);
-                // A frame that emitted ends in a blank, which sherpa-onnx's endpoint counts too.
-                self.trailing_blanks = 1;
-                self.looked_ahead = false;
-            }
+    fn take(&mut self, index: usize, tokens: Vec<usize>) {
+        if tokens.is_empty() {
+            self.trailing_blanks += 1;
+        } else {
+            let frame = self.decoder.capture_frame(index);
+            self.token_frames = self.token_frames.map_or_else(
+                || TokenFrames::new(frame, frame),
+                |span| Some(span.including(frame)),
+            );
+            self.spoken.extend(tokens);
+            // A frame that emitted ends in a blank, which sherpa-onnx's endpoint counts too.
+            self.trailing_blanks = 1;
+            self.looked_ahead = false;
         }
+    }
+}
+
+/// A finalized snapshot's tokens by frame and the source span within the snapshot audio.
+pub struct FinalSnapshot {
+    tokens: Vec<Vec<usize>>,
+    span: Option<TokenFrames>,
+}
+
+impl FinalSnapshot {
+    #[must_use]
+    pub fn new(tokens: Vec<Vec<usize>>) -> Self {
+        let span = tokens
+            .iter()
+            .position(|frame| !frame.is_empty())
+            .zip(tokens.iter().rposition(|frame| !frame.is_empty()))
+            .and_then(|(first, last)| TokenFrames::new(first, last));
+        Self { tokens, span }
+    }
+
+    /// Keeps the source of a retained token that the text splice moved to a different frame.
+    pub(crate) fn include_source(&mut self, frame: usize) {
+        self.span = self.span.map(|span| span.including(frame));
+    }
+
+    /// The source span in zero-based 80 ms frames within this snapshot.
+    #[must_use]
+    pub fn token_frames(&self) -> Option<TokenFrames> {
+        self.span
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tokens(&self) -> &[Vec<usize>] {
+        &self.tokens
     }
 }
 
@@ -178,7 +227,7 @@ pub trait SnapshotDecoder: Send + 'static {
     ///
     /// # Errors
     /// Fails when the model cannot continue.
-    fn finish(&mut self, audio: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError>;
+    fn finish(&mut self, audio: &[f32]) -> Result<FinalSnapshot, RecognizerError>;
 
     /// The finalized stretch is no longer part of the tentative decoding state.
     fn next_segment(&mut self);
@@ -201,6 +250,8 @@ pub struct Revising<D> {
     /// them, what the model makes of the noise is not words.
     voiced: bool,
     vad: VadDetector,
+    /// Capture frames accepted so far, from the start of the stream.
+    accepted_frames: usize,
 }
 
 impl<D: SnapshotDecoder> Revising<D> {
@@ -218,16 +269,21 @@ impl<D: SnapshotDecoder> Revising<D> {
             speaking: 0,
             voiced: false,
             vad: VadDetector::new(),
+            accepted_frames: 0,
         }
     }
 
+    fn capture_span(&self, span: Option<TokenFrames>) -> Option<TokenFrames> {
+        let start = self.accepted_frames - self.audio.len() / FRAME_SAMPLES;
+        span.map(|span| span.offset(start))
+    }
+
     /// The text of a decoded stretch, empty unless the voice detector heard speech in it.
-    fn words(&self, frames: Vec<Vec<usize>>) -> String {
+    fn words(&self, frames: &[Vec<usize>]) -> String {
         if !self.voiced {
             return String::new();
         }
-        let tokens: Vec<usize> = frames.into_iter().flatten().collect();
-        text(&tokens, &self.pieces)
+        text(frames.iter().flatten().copied(), &self.pieces)
     }
 
     /// Takes `samples`; a due preview is decoded only when `preview` allows, so frames queued
@@ -240,6 +296,7 @@ impl<D: SnapshotDecoder> Revising<D> {
     ) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         const UPDATE: usize = 2_560;
         const ENDPOINT: usize = 10_240;
+        self.accepted_frames += 1;
         if speech {
             self.quiet = 0;
             self.spoke = true;
@@ -269,24 +326,26 @@ impl<D: SnapshotDecoder> Revising<D> {
         }
         self.waiting = 0;
         let spoke = std::mem::take(&mut self.spoke);
-        let frames = if finish {
-            self.decoder.finish(&self.audio)?
+        let (frames, span) = if finish {
+            let snapshot = self.decoder.finish(&self.audio)?;
+            (snapshot.tokens, snapshot.span)
         } else {
-            self.decoder.snapshot(&self.audio, spoke)?
+            (self.decoder.snapshot(&self.audio, spoke)?, None)
         };
         let trailing = frames
             .iter()
             .rev()
             .take_while(|frame| frame.is_empty())
             .count();
-        let current = self.words(frames);
+        let current = self.words(&frames);
         if finish && (flush || trailing >= 8) && !current.is_empty() {
+            let span = self.capture_span(span);
             self.audio.clear();
             self.zeros = 0;
             self.voiced = false;
             self.shown.clear();
             self.decoder.next_segment();
-            return Ok(vec![RecognizerEvent::Final(current)]);
+            return Ok(vec![RecognizerEvent::Final(Heard::new(current, span))]);
         }
         if flush {
             self.audio.clear();
@@ -328,8 +387,9 @@ impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
         if self.audio.is_empty() {
             return Ok(Vec::new());
         }
-        let frames = self.decoder.finish(&self.audio)?;
-        let current = self.words(frames);
+        let snapshot = self.decoder.finish(&self.audio)?;
+        let current = self.words(&snapshot.tokens);
+        let span = self.capture_span(snapshot.span);
         self.audio.clear();
         self.zeros = 0;
         self.voiced = false;
@@ -338,7 +398,7 @@ impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
         Ok(if current.is_empty() {
             Vec::new()
         } else {
-            vec![RecognizerEvent::Final(current)]
+            vec![RecognizerEvent::Final(Heard::new(current, span))]
         })
     }
 }
@@ -357,16 +417,12 @@ impl<D: FrameDecoder> SpeechStream for Segments<D> {
         let encoded_frames = self.decoder.push(&samples)?;
         let mut events = Vec::new();
         for encoded in encoded_frames {
-            self.take(vec![encoded]);
+            self.take(self.encoder_frames, encoded);
+            self.encoder_frames += 1;
             if !self.ends_here()? {
                 continue;
             }
-            events.push(RecognizerEvent::Final(self.text()));
-            self.spoken.clear();
-            self.trailing_blanks = 0;
-            self.looked_ahead = false;
-            self.shown.clear();
-            self.decoder.next_segment();
+            events.extend(self.flush_final());
         }
         let text = self.text();
         if text != self.shown {
@@ -393,14 +449,18 @@ impl<D: FrameDecoder> SpeechStream for Segments<D> {
             .decoder
             .push_and_lookahead(&samples, &vec![0.0; self.lookahead_samples])?;
         Some(pending.map(|tokens| {
-            self.take(tokens);
+            for (index, frame) in tokens.into_iter().enumerate() {
+                self.take(self.encoder_frames + index, frame);
+            }
             self.flush_final()
         }))
     }
 
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         let pending = self.decoder.lookahead(&vec![0.0; self.lookahead_samples])?;
-        self.take(pending);
+        for (index, frame) in pending.into_iter().enumerate() {
+            self.take(self.encoder_frames + index, frame);
+        }
         Ok(self.flush_final())
     }
 }
@@ -444,8 +504,8 @@ mod tests {
             Ok(self.next(audio, false))
         }
 
-        fn finish(&mut self, audio: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            Ok(self.next(audio, true))
+        fn finish(&mut self, audio: &[f32]) -> Result<FinalSnapshot, RecognizerError> {
+            Ok(FinalSnapshot::new(self.next(audio, true)))
         }
 
         fn next_segment(&mut self) {
@@ -490,7 +550,7 @@ mod tests {
                 vec![
                     RecognizerEvent::Partial("wrong".into()),
                     RecognizerEvent::Partial("one two".into()),
-                    RecognizerEvent::Final("one two".into()),
+                    RecognizerEvent::Final(Heard::new("one two", TokenFrames::new(0, 1))),
                 ],
             ),
             (
@@ -504,9 +564,9 @@ mod tests {
                 "S..............S.",
                 vec![
                     RecognizerEvent::Partial("one".into()),
-                    RecognizerEvent::Final("one".into()),
+                    RecognizerEvent::Final(Heard::new("one", TokenFrames::new(0, 0))),
                     RecognizerEvent::Partial("two".into()),
-                    RecognizerEvent::Final("two".into()),
+                    RecognizerEvent::Final(Heard::new("two", TokenFrames::new(120, 120))),
                 ],
             ),
             (
@@ -520,7 +580,7 @@ mod tests {
                 vec![
                     RecognizerEvent::Partial("one".into()),
                     RecognizerEvent::Partial("one two".into()),
-                    RecognizerEvent::Final("one two".into()),
+                    RecognizerEvent::Final(Heard::new("one two", TokenFrames::new(0, 15))),
                 ],
             ),
             (
@@ -533,7 +593,7 @@ mod tests {
                 "qS.",
                 vec![
                     RecognizerEvent::Partial("one".into()),
-                    RecognizerEvent::Final("one".into()),
+                    RecognizerEvent::Final(Heard::new("one", TokenFrames::new(0, 0))),
                 ],
             ),
             (
@@ -542,7 +602,7 @@ mod tests {
                 "S.",
                 vec![
                     RecognizerEvent::Partial("wrong".into()),
-                    RecognizerEvent::Final("one".into()),
+                    RecognizerEvent::Final(Heard::new("one", TokenFrames::new(0, 0))),
                 ],
             ),
             (
@@ -556,7 +616,7 @@ mod tests {
                 vec![
                     RecognizerEvent::Partial("wrong".into()),
                     RecognizerEvent::Partial(String::new()),
-                    RecognizerEvent::Final("one".into()),
+                    RecognizerEvent::Final(Heard::new("one", TokenFrames::new(0, 0))),
                 ],
             ),
         ];
@@ -616,7 +676,10 @@ mod tests {
         assert_eq!(events, [RecognizerEvent::Partial("one".into())]);
         assert_eq!(
             stream.end_input().unwrap(),
-            [RecognizerEvent::Final("one".into())]
+            [RecognizerEvent::Final(Heard::new(
+                "one",
+                TokenFrames::new(0, 0)
+            ))]
         );
         assert!(stream.decoder.script.is_empty());
         assert_eq!(stream.decoder.resets, 1);
@@ -649,7 +712,7 @@ mod tests {
             events,
             [
                 RecognizerEvent::Partial("one".into()),
-                RecognizerEvent::Final("one".into()),
+                RecognizerEvent::Final(Heard::new("one", TokenFrames::new(55, 55))),
             ]
         );
         assert!(stream.decoder.script.is_empty());
@@ -658,12 +721,14 @@ mod tests {
 
     #[test]
     fn digital_silence_ends_the_stretch_at_once() {
-        for (name, snapshots, script, expected) in [
+        for (name, snapshots, script, expected, first, last) in [
             (
                 "with its pending word",
                 vec![(false, 8, vec![(0, 1)]), (true, 16, vec![(0, 1), (15, 2)])],
                 "S.",
                 "one two",
+                0,
+                15,
             ),
             (
                 "and a wordless stretch is not carried into the next",
@@ -675,6 +740,8 @@ mod tests {
                 ],
                 "q.S.",
                 "one",
+                16,
+                16,
             ),
             (
                 "and words the model makes of noise without speech are not delivered",
@@ -686,12 +753,17 @@ mod tests {
                 ],
                 "q.S.",
                 "two",
+                16,
+                16,
             ),
         ] {
             let (events, stream) = run(script, snapshots);
             assert_eq!(
                 events.last(),
-                Some(&RecognizerEvent::Final(expected.into())),
+                Some(&RecognizerEvent::Final(Heard::new(
+                    expected,
+                    TokenFrames::new(first, last)
+                ))),
                 "{name}"
             );
             assert_eq!(finals(events).collect::<Vec<_>>(), [expected], "{name}");
@@ -727,10 +799,6 @@ mod tests {
             audio: &[f32],
             _speech: bool,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            self.finish(audio)
-        }
-
-        fn finish(&mut self, audio: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
             Ok(audio
                 .chunks(FRAME_SAMPLES)
                 .map(|frame| {
@@ -743,12 +811,16 @@ mod tests {
                 .collect())
         }
 
+        fn finish(&mut self, audio: &[f32]) -> Result<FinalSnapshot, RecognizerError> {
+            self.snapshot(audio, false).map(FinalSnapshot::new)
+        }
+
         fn next_segment(&mut self) {}
     }
 
     fn finals(events: Vec<RecognizerEvent>) -> impl Iterator<Item = String> {
         events.into_iter().filter_map(|event| match event {
-            RecognizerEvent::Final(text) => Some(text),
+            RecognizerEvent::Final(text) => Some(text.into_text()),
             _ => None,
         })
     }

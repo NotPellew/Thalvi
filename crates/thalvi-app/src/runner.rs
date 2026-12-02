@@ -5676,7 +5676,7 @@ mod tests {
     }
 
     async fn deliver(script: &mut FedRun) {
-        use thalvi_desktop::recognizer::RecognizerEvent;
+        use thalvi_desktop::recognizer::{Heard, RecognizerEvent};
         use thalvi_desktop::wake::WakeEvent;
 
         let prior_pastes = script.pasted().len();
@@ -5688,9 +5688,10 @@ mod tests {
             .await
             .unwrap_or_else(|end| panic!("the file was refused: {end:?}"));
         capture_started(script).await;
-        script
-            .server
-            .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+        script.server.emit(Ok(RecognizerEvent::Final(Heard::new(
+            "Hello paste that",
+            None,
+        ))));
         pump_until("the file was not delivered", || {
             script.pasted().len() > prior_pastes
         })
@@ -5708,7 +5709,7 @@ mod tests {
         script
             .server
             .emit(Ok(thalvi_desktop::recognizer::RecognizerEvent::Final(
-                "Hello paste that".to_owned(),
+                thalvi_desktop::recognizer::Heard::new("Hello paste that", None),
             )));
         pump_until(&format!("{label}: nothing was pasted"), || {
             script.pasted() == ["Hello"]
@@ -5747,7 +5748,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_went() {
-        use thalvi_desktop::recognizer::RecognizerEvent;
+        use thalvi_desktop::recognizer::{Heard, RecognizerEvent};
 
         use crate::announcement::tests::Spoken;
 
@@ -5795,7 +5796,7 @@ mod tests {
                     key.set(false);
                     script
                         .server
-                        .emit(Ok(RecognizerEvent::Final("Hello".to_owned())));
+                        .emit(Ok(RecognizerEvent::Final(Heard::new("Hello", None))));
                     if !buffered {
                         script.server.emit(Ok(RecognizerEvent::Ended));
                     }
@@ -6742,7 +6743,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_taken_for_a_clip() {
-        use thalvi_desktop::recognizer::RecognizerEvent;
+        use thalvi_desktop::recognizer::{Heard, RecognizerEvent};
         use thalvi_desktop::wake::WakeEvent;
 
         LocalSet::new()
@@ -6800,7 +6801,7 @@ mod tests {
                 .await;
                 script
                     .server
-                    .emit(Ok(RecognizerEvent::Final("so far".to_owned())));
+                    .emit(Ok(RecognizerEvent::Final(Heard::new("so far", None))));
                 script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
                 pump_until("the microphone failure during a capture did not show", || {
                     matches!(

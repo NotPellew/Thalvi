@@ -2153,7 +2153,8 @@ where
                 self.on_partial(live, text);
                 None
             }
-            Ok(RecognizerEvent::Final(text)) => {
+            Ok(RecognizerEvent::Final(heard)) => {
+                let text = heard.into_text();
                 if let Some(language) = live.session.language() {
                     self.language = Some(language);
                 }
@@ -2805,7 +2806,9 @@ where
         let streaming = !live.session.buffers_audio();
         if live.released().is_none() {
             match event.take() {
-                Some(Ok(RecognizerEvent::Final(text))) => self.keep_interrupted_final(live, &text),
+                Some(Ok(RecognizerEvent::Final(heard))) => {
+                    self.keep_interrupted_final(live, heard.text())
+                }
                 Some(Ok(RecognizerEvent::Partial(text))) if streaming => {
                     self.on_partial(live, text);
                 }
@@ -2838,8 +2841,8 @@ where
                 } => event,
             };
             match next {
-                Ok(RecognizerEvent::Final(text)) => {
-                    self.keep_interrupted_final(live, &text);
+                Ok(RecognizerEvent::Final(heard)) => {
+                    self.keep_interrupted_final(live, heard.text());
                     if !live.session.behind() {
                         break "final";
                     }

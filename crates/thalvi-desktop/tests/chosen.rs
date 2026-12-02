@@ -14,7 +14,7 @@ use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::ModelStore;
 use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
-    RELEASE_LIMIT, Recognizer, RecognizerEvent, RecognizerSession, UPSAMPLED_SAMPLES,
+    Heard, RELEASE_LIMIT, Recognizer, RecognizerEvent, RecognizerSession, UPSAMPLED_SAMPLES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -198,7 +198,7 @@ async fn a_buffered_entry_sends_its_audio_once_finished_and_closing_or_cancellin
             let heard = tokio::time::timeout(WAIT, heard).await.expect("heard");
             assert_eq!(
                 heard.expect("task").expect("final"),
-                RecognizerEvent::Final("Heard.".to_owned())
+                RecognizerEvent::Final(Heard::new("Heard.", None))
             );
             continue;
         };

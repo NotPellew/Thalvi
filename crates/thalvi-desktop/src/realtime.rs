@@ -8,7 +8,7 @@ use crate::entries::Realtime;
 use crate::frame::Frame;
 use crate::phrases::WordList;
 use crate::recognizer::{
-    ConnectFailure, Detail, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
+    ConnectFailure, Detail, Heard, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
     SpeechSource, Upsampler,
 };
 
@@ -102,7 +102,7 @@ impl RecognizerSession for RealtimeSession {
             match self.connection.next_event().await {
                 Some(Ok(Event::Partial { text })) => return Ok(RecognizerEvent::Partial(text)),
                 Some(Ok(Event::SpeechComplete { text, .. })) => {
-                    return Ok(RecognizerEvent::Final(text));
+                    return Ok(RecognizerEvent::Final(Heard::new(text, None)));
                 }
                 Some(Ok(Event::SpeechStart | Event::SpeechEnd)) => {}
                 Some(Ok(Event::Error { message })) => {

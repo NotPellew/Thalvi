@@ -28,7 +28,7 @@ use thalvi_desktop::host::WindowApp;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::models::CatalogSpeech;
 use thalvi_desktop::recognizer::{
-    FakeCall, FakeControl, FakeRecognizer, RecognizerError, RecognizerEvent, SpeechSource,
+    FakeCall, FakeControl, FakeRecognizer, Heard, RecognizerError, RecognizerEvent, SpeechSource,
 };
 use thalvi_desktop::report::UserError;
 use thalvi_desktop::secondary::Language;
@@ -324,8 +324,10 @@ impl Rig {
     }
 
     async fn finals(&self, text: &str) {
-        self.server
-            .emit(Ok(RecognizerEvent::Final(text.to_owned())));
+        self.server.emit(Ok(RecognizerEvent::Final(Heard::new(
+            text.to_owned(),
+            None,
+        ))));
         settle().await;
     }
 

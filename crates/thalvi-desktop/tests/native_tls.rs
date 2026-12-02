@@ -125,7 +125,7 @@ async fn check(fixture: &Fixture) {
             assert!(error.to_string().contains(&problem.to_string()));
         } else {
             assert!(
-                matches!(heard, Ok(RecognizerEvent::Final(text)) if text == "Trusted transcription.")
+                matches!(heard, Ok(RecognizerEvent::Final(text)) if text.text() == "Trusted transcription.")
             );
         }
         let websocket = tokio::time::timeout(
