@@ -127,7 +127,7 @@ back what it held; they need a desktop session, which `windows-2025-vs2026` runn
 
 Two CI checks are not in the script:
 
-- Dependencies (`deny.toml`, cargo-deny 0.20.2): `cargo deny --workspace --locked
+- Dependencies (`deny.toml`, cargo-deny 0.22.2): `cargo deny --workspace --locked
   check advisories licenses sources`.
 - Secrets (`.gitleaks.toml`, gitleaks 8.30.1): `gitleaks git --redact --no-banner
   --verbose --log-opts=HEAD .` on the full history. With gitleaks on `PATH`, the
