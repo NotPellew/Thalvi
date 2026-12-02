@@ -12,3 +12,9 @@ updates:
       interval: monthly
     commit-message:
       prefix: "build(deps)"
+    groups:
+      # windows-rs crates only compile against each other's matching release.
+      windows-rs:
+        patterns:
+          - "windows"
+          - "windows-*"
