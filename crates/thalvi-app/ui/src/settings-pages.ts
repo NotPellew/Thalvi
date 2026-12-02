@@ -2173,6 +2173,7 @@ function speech(context: PageContext): SpeechRows {
     }).then(syncCleanup);
   }
 
+  const removeButtons = (list: HTMLElement): HTMLButtonElement[] => Array.from(list.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
   const openingsList = el("div", { class: "stack wide" });
   const openingProblem = note();
   const openingPhrase = controls.draftText("", () => undefined, { label: "New opening phrase", placeholder: "write me an email" });
@@ -2191,22 +2192,20 @@ function speech(context: PageContext): SpeechRows {
 
   function renderOpenings(): void {
     const openings = settings.writing?.openings ?? [];
+    const focused = removeButtons(openingsList).findIndex((node) => node === document.activeElement);
     openingsList.replaceChildren(
       ...openings.map((opening) => {
         const prompt = controls.text(opening.prompt, (value) =>
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other))),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          const focused = document.activeElement === remove;
-          const position = Array.from(openingsList.querySelectorAll('button[aria-label^="Remove"]')).indexOf(remove);
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).then(() => {
-            if (focused) focusAfterRemoval(Array.from(openingsList.querySelectorAll<HTMLElement>('button[aria-label^="Remove"]')), position, openingPhrase.field);
-          });
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
         }, "quiet");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
       }),
     );
+    if (focused !== -1) focusAfterRemoval(removeButtons(openingsList), focused, openingPhrase.field);
   }
   renderOpenings();
 
@@ -2250,6 +2249,7 @@ function speech(context: PageContext): SpeechRows {
   }
 
   function renderAppStyles(): void {
+    const focused = removeButtons(appStylesList).findIndex((node) => node === document.activeElement);
     appStylesList.replaceChildren(...(settings.writing?.apps ?? []).map((style, index) => {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
@@ -2270,16 +2270,14 @@ function speech(context: PageContext): SpeechRows {
       }), { label: `Title contains for “${style.app}”`, placeholder: "—" });
       const prompt = controls.text(style.prompt, (value) => update((other) => ({ ...other, prompt: value })), { rows: 4, label: `Prompt for app “${style.app}”` });
       const remove = button("Remove", () => {
-        const focused = document.activeElement === remove;
-        void setAppStyles((known) => known.filter((_, at) => at !== index)).then(() => {
-          if (focused) focusAfterRemoval(Array.from(appStylesList.querySelectorAll<HTMLElement>('button[aria-label^="Remove"]')), index, byName);
-        }, (error: unknown) => {
+        void setAppStyles((known) => known.filter((_, at) => at !== index)).catch((error: unknown) => {
           say(appStyleProblem, errorText(error));
         });
       }, "quiet");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
       return el("div", { class: "stack wide" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
     }));
+    if (focused !== -1) focusAfterRemoval(removeButtons(appStylesList), focused, byName);
   }
   renderAppStyles();
 
