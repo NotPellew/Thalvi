@@ -6579,8 +6579,15 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
                     "yeah so i'm gonna send it tomorrow",
                 ),
             ] {
-                let (url, mut asked, _feed) =
-                    chat(Chat::Stream(says!("I have 15 open issues."))).await;
+                let (stream, reply) = if style.is_some() {
+                    (
+                        says!("i'm gonna send it tomorrow"),
+                        "i'm gonna send it tomorrow",
+                    )
+                } else {
+                    (says!("I have 15 open issues."), "I have 15 open issues.")
+                };
+                let (url, mut asked, _feed) = chat(Chat::Stream(stream)).await;
                 let mut config: serde_json::Value =
                     serde_json::from_str(&with_writing(&url)).unwrap();
                 if let Some(replacements) = replacements {
@@ -6600,10 +6607,7 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
                     asked.body["messages"][1],
                     json!({"role": "user", "content": expected})
                 );
-                assert_eq!(
-                    finished(task).await,
-                    accepted(CaptureRoute::Paste, "I have 15 open issues.")
-                );
+                assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, reply));
             }
         })
         .await;
@@ -6671,8 +6675,7 @@ async fn cleanup_gets_the_formatted_text_and_the_paste_counts_the_rewrites_witho
             for (name, style, reply, asked_for, delivered) in cases {
                 let dir = record_dir(&format!("numbers-cleanup-{name}"));
                 let (url, mut asked, _feed) = chat(reply).await;
-                let mut config: serde_json::Value =
-                    serde_json::from_str(&cleaning(&url)).unwrap();
+                let mut config: serde_json::Value = serde_json::from_str(&cleaning(&url)).unwrap();
                 if let Some(style) = style {
                     config["writing"]["style"] = json!(style);
                 }

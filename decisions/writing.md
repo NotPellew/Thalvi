@@ -21,6 +21,8 @@ The chat model: writing, cleanup and prompts.
   Tasks, live partials, word-list tokens, and other languages pass through unchanged.
   Why: recognizers vary in how they write numbers. Local rules produce consistent digits offline, including without a chat endpoint.
   Rejected: relying on the cleanup prompt or encoding number style in the word list.
+- **Dictation styles are local rules.** After replacements, spoken formatting, numbers and any cleanup, `writing.style` shapes paste and submit text before delivery and the submit confirmation. As said leaves the text unchanged.
+  Why: offline, instant, and consistent across recognizers. Rejected: a prompt per style.
 - **Local chat is a pinned prebuilt child.** Settings installs llama.cpp b12255 and Qwen3 4B Q4_K_M (Apache-2.0); the runtime's own Vulkan device check chooses GPU or CPU, with a CPU override. Writing lazily starts one loopback child with a fresh key, deterministic sampling and thinking disabled in the template; loading is cancellable and measured separately. One crash gets one restart on the next use, and quitting stops it.
   Why: the 4B kept EN/DE/ES meaning in the fixed comparison and CPU generation stayed below 1.6 s on the desktop; the smaller candidates invented text or translated it. Windows laptop acceptance remains required.
   Rejected: user builds, containers, OS services, a reasoning-budget flag alone, and downloading into a remote server.

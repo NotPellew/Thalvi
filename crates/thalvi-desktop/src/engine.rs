@@ -40,6 +40,7 @@ use crate::replacements::{self, Replacements};
 use crate::report::UserError;
 use crate::secondary::Language;
 use crate::spoken;
+use crate::style::{self, Style};
 use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeEvent, WakeFrame};
@@ -529,6 +530,7 @@ struct FinalTextRules {
     replacements: Replacements,
     numbers_as_digits: bool,
     spoken: spoken::Options,
+    style: Style,
     words: Vec<String>,
     language_hint: Option<Language>,
 }
@@ -1146,6 +1148,10 @@ where
                     .writing
                     .as_ref()
                     .map_or_else(spoken::Options::default, Writing::spoken_commands),
+                style: config
+                    .writing
+                    .as_ref()
+                    .map_or_else(Style::default, Writing::style),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
             },
@@ -2452,12 +2458,19 @@ where
     fn on_armed(&self, live: &mut Live<R::Session>, mut pending: PendingEnding) -> Option<Done> {
         live.submit_preview = None;
         // A submit's confirmation shows its formatted text, which is sent as shown.
-        if pending.route == CaptureRoute::Submit {
+        let cleans_before_confirm = if pending.route == CaptureRoute::Submit {
             pending.text = self.format_final_text(std::mem::take(&mut pending.text));
+            let cleans = self.cleans_dictation(&pending.text);
+            if !cleans {
+                pending.text = self.style_text(pending.text);
+            }
             if let Some(stored) = live.text.pending_mut() {
                 stored.text.clone_from(&pending.text);
             }
-        }
+            cleans
+        } else {
+            false
+        };
         if live.relayed {
             live.relayed = false;
             live.held.clear();
@@ -2465,7 +2478,7 @@ where
         }
         live.last_audio = Instant::now();
         // A submit is cleaned before its confirmation is shown.
-        if self.cleans_before_confirm(&pending) {
+        if cleans_before_confirm {
             return Some(Done::Prepare(CaptureRequest {
                 route: pending.route,
                 text: pending.text,
@@ -2976,16 +2989,19 @@ where
             CaptureOutcome::Accepted(request) if request.route == CaptureRoute::Write => {
                 self.write(request.text).await
             }
-            // A submit is cleaned before its confirmation is shown.
-            CaptureOutcome::Accepted(request)
-                if request.route == CaptureRoute::Paste
-                    && self
-                        .writing
-                        .as_ref()
-                        .is_some_and(writing::Writing::clean_dictation)
-                    && has_words(&request.text) =>
-            {
-                self.clean(request, decided).await
+            CaptureOutcome::Accepted(request) if request.route == CaptureRoute::Paste => {
+                let outcome = if self.cleans_dictation(&request.text) {
+                    self.clean(request, decided).await
+                } else {
+                    CaptureOutcome::Accepted(request)
+                };
+                match outcome {
+                    CaptureOutcome::Accepted(mut request) => {
+                        request.text = self.style_text(request.text);
+                        CaptureOutcome::Accepted(request)
+                    }
+                    other => other,
+                }
             }
             outcome => outcome,
         }
@@ -3060,15 +3076,9 @@ where
         }
     }
 
-    /// Whether an armed submit is cleaned before its confirmation, so that confirmation shows
-    /// the text that will be sent. Paste is cleaned after its pause, in [`Self::conclude`].
-    fn cleans_before_confirm(&self, pending: &PendingEnding) -> bool {
-        pending.route == CaptureRoute::Submit
-            && self
-                .writing
-                .as_ref()
-                .is_some_and(writing::Writing::clean_dictation)
-            && has_words(&pending.text)
+    /// Whether there are words to send through the configured cleanup model.
+    fn cleans_dictation(&self, text: &str) -> bool {
+        self.writing.as_ref().is_some_and(Writing::clean_dictation) && has_words(text)
     }
 
     /// Cleans an armed submit before its confirmation is published, so that confirmation is the
@@ -3089,7 +3099,7 @@ where
                     return Some(self.interrupt(frames, live, error, Vec::new(), None).await);
                 }
                 if let Some(pending) = live.text.pending_mut() {
-                    pending.text = cleaned.text;
+                    pending.text = self.style_text(cleaned.text);
                     // The pause is the confirmation of this text, so it starts now. Time spent
                     // cleaning does not count toward it.
                     if matches!(pending.window, QuietWindow::CountingDown { .. }) {
@@ -3155,6 +3165,15 @@ where
             );
         }
         formatted.text
+    }
+
+    fn style_text(&self, text: String) -> String {
+        let style = self.final_text_rules.style;
+        if style == Style::AsSaid {
+            text
+        } else {
+            style::apply(&text, style, self.language)
+        }
     }
 
     /// Sends the text that would be delivered through the writing endpoint with the built-in
