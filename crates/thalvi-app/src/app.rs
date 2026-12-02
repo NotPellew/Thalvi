@@ -352,10 +352,10 @@ impl AppState {
         ));
         let history = Arc::new(history::Store::per_user());
         let drafts = Arc::new(Drafts::default());
-        let host = Arc::new(Desktop::detect().map_err(|error| error.to_string())?);
         let delivery = Arc::new(Delivery::new(
             Desktop::detect().map_err(|error| error.to_string())?,
         ));
+        let host = Arc::clone(delivery.host());
         let speech_devices = Arc::new(SpeechDevices::new(Adapters::default()));
         let learning = Arc::new(Learning::default());
         let stores = crate::runner::StoreHandles {

@@ -138,8 +138,10 @@ where
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn host(&self) -> &H {
+    /// The host this delivery pastes through; switches such as the paste keys are set on it, so
+    /// the app never acts on a second instance that delivery does not see.
+    #[must_use]
+    pub fn host(&self) -> &Arc<H> {
         &self.host
     }
 
