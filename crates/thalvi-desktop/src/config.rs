@@ -18,6 +18,7 @@ use crate::metrics::RecordKinds;
 use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
 use crate::replacements::Replacements;
+use crate::style::Style;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
 
@@ -342,6 +343,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         keys,
         writing: raw.writing.filter(|writing| {
             writing.has_endpoint()
+                || writing.style() != Style::AsSaid
                 || !writing.numbers_as_digits()
                 || writing.spoken_commands().enabled()
         }),

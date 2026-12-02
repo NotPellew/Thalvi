@@ -1738,6 +1738,7 @@ function speech(context: PageContext): SpeechRows {
   const hasEndpoint = (): boolean => hasWritingEndpoint(settings.writing);
   function localFormattingOnly(writing: WritingSettings): WritingSettings {
     const formatting: WritingSettings = {};
+    if (writing.style !== undefined) formatting.style = writing.style;
     if (writing.numbers_as_digits !== undefined) formatting.numbers_as_digits = writing.numbers_as_digits;
     if (writing.spoken_formatting !== undefined) formatting.spoken_formatting = writing.spoken_formatting;
     if (writing.spoken_symbols !== undefined) formatting.spoken_symbols = writing.spoken_symbols;
@@ -1749,6 +1750,14 @@ function speech(context: PageContext): SpeechRows {
       else if (next.writing !== null) Reflect.deleteProperty(next.writing, key);
     }));
   }
+  const dictationStyle = controls.select(
+    [["as_said", "As said"], ["polished", "Polished"], ["casual", "Casual"], ["notes", "Notes"]],
+    settings.writing?.style ?? "as_said",
+    (style) => apply((next) => {
+      if (style !== "as_said") next.writing = { ...next.writing, style };
+      else if (next.writing !== null) delete next.writing.style;
+    }),
+  );
   const numbers = localFormattingToggle("numbers_as_digits", true);
   const spokenFormatting = localFormattingToggle("spoken_formatting", false);
   const spokenSymbols = localFormattingToggle("spoken_symbols", false);
@@ -2348,6 +2357,7 @@ function speech(context: PageContext): SpeechRows {
       row("Chat model source", "Writing uses this.", source),
       ...localRows,
       ...manualRows,
+      row("Dictation style", "For paste and submit. Works offline.", dictationStyle),
       row(
         "Write numbers as digits",
         "“fifteen” becomes “15”.",
