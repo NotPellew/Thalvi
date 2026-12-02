@@ -28,7 +28,7 @@ use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, HoldReport, Host, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
@@ -52,6 +52,15 @@ pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Starts or stops the field listener when the learning switch changes.
 pub(crate) type LearnFields = Arc<dyn Fn(bool) -> Result<(), FieldLimit> + Send + Sync>;
+
+/// Sets the host's paste-keys switch when it changes; `Unsupported` desktops are ignored here.
+pub(crate) type SetPasteKeys = Arc<dyn Fn(bool) -> Result<(), HostError> + Send + Sync>;
+
+/// The host calls the runner makes as a switch changes, passed to the engine as one argument.
+pub(crate) struct HostSwitches {
+    pub(crate) learn_fields: LearnFields,
+    pub(crate) paste_keys: SetPasteKeys,
+}
 
 /// What the app asks of the engine.
 #[derive(Debug)]
@@ -159,14 +168,14 @@ impl EngineLink {
         devices: Arc<SpeechDevices>,
         paused: bool,
         whisper_helpers: PathBuf,
-        learn_fields: LearnFields,
+        switches: HostSwitches,
     ) -> Result<Self, String> {
         let (link, ends, stopped) = Self::wire_with(
             &config,
             paused,
             status_announcer(),
             Arc::clone(&stores.learning),
-            learn_fields,
+            switches,
         );
         let (ready_tx, ready) = std_mpsc::channel();
         std::thread::Builder::new()
@@ -209,7 +218,10 @@ impl EngineLink {
             paused,
             None,
             Arc::new(Learning::default()),
-            Arc::new(|_| Ok(())),
+            HostSwitches {
+                learn_fields: Arc::new(|_| Ok(())),
+                paste_keys: Arc::new(|_| Ok(())),
+            },
         )
     }
 
@@ -218,7 +230,7 @@ impl EngineLink {
         paused: bool,
         announcer: Option<Arc<dyn StatusAnnouncer>>,
         learning: Arc<Learning>,
-        learn_fields: LearnFields,
+        switches: HostSwitches,
     ) -> (Self, RunnerEnds, std_mpsc::Sender<()>) {
         let last_writing_window = Arc::new(Mutex::new(None));
         let (control, control_rx) = mpsc::unbounded_channel();
@@ -264,7 +276,8 @@ impl EngineLink {
             learning,
             watch_enabled,
             watch_enabled_rx,
-            learn_fields,
+            learn_fields: switches.learn_fields,
+            paste_keys: switches.paste_keys,
         };
         (link, ends, stopped_tx)
     }
@@ -378,6 +391,7 @@ struct RunnerEnds {
     watch_enabled: watch::Sender<bool>,
     watch_enabled_rx: watch::Receiver<bool>,
     learn_fields: LearnFields,
+    paste_keys: SetPasteKeys,
 }
 
 impl RunnerEnds {
@@ -410,6 +424,7 @@ impl RunnerEnds {
                 learning: self.learning,
                 watch_enabled: self.watch_enabled,
                 learn_fields: self.learn_fields,
+                paste_keys: self.paste_keys,
             },
         )
         .run()
@@ -1038,6 +1053,7 @@ struct Shared<S: Rig> {
     learning: Arc<Learning>,
     watch_enabled: watch::Sender<bool>,
     learn_fields: LearnFields,
+    paste_keys: SetPasteKeys,
 }
 
 struct Runner<S: Rig> {
@@ -1077,8 +1093,12 @@ struct Runner<S: Rig> {
     watch_enabled: watch::Sender<bool>,
     /// Starts and stops the field listener as the switch changes.
     learn_fields: LearnFields,
+    /// Sets the host's paste-keys switch as it changes.
+    paste_keys: SetPasteKeys,
     /// The listener's last requested state, so an unchanged setting does not restart it.
     field_listening: Option<bool>,
+    /// The paste-keys switch's last requested state, so an unchanged setting does not re-set it.
+    paste_keys_set: Option<bool>,
     /// Stops the field watch of the previous delivery when a newer one arrives.
     watch_cancel: Option<oneshot::Sender<()>>,
 }
@@ -1120,7 +1140,9 @@ impl<S: Rig> Runner<S> {
             learning: shared.learning,
             watch_enabled: shared.watch_enabled,
             learn_fields: shared.learn_fields,
+            paste_keys: shared.paste_keys,
             field_listening: None,
+            paste_keys_set: None,
             watch_cancel: None,
         }
     }
@@ -1128,6 +1150,7 @@ impl<S: Rig> Runner<S> {
     async fn run(mut self) {
         let config = self.config.clone();
         self.set_learning(config.stt.learn_from_corrections);
+        self.set_paste_keys(config.gnome_paste);
         self.start(config).await;
         while let Flow::Continue = Box::pin(self.step()).await {}
         stop_watch(&mut self.watch_cancel);
@@ -1621,6 +1644,19 @@ impl<S: Rig> Runner<S> {
         }
     }
 
+    /// Tells the host the paste-keys switch changed, once at start and when an applied config
+    /// changes it. A desktop that always pastes itself answers `Unsupported`, which is ignored.
+    fn set_paste_keys(&mut self, on: bool) {
+        if self.paste_keys_set != Some(on) {
+            self.paste_keys_set = Some(on);
+            if let Err(error) = (self.paste_keys)(on)
+                && !matches!(error, HostError::Unsupported(_))
+            {
+                tracing::warn!("The paste-keys switch could not be set: {error}");
+            }
+        }
+    }
+
     /// Turns the field watch off at once when the switch goes off, and starts or stops the
     /// listener when the switch actually changes.
     fn set_learning(&mut self, on: bool) {
@@ -1702,6 +1738,7 @@ impl<S: Rig> Runner<S> {
                 .update(|view| view.wake_words = config.wake.enabled());
             self.take_history(&config);
             self.set_learning(config.stt.learn_from_corrections);
+            self.set_paste_keys(config.gnome_paste);
             self.config = config;
             return;
         }
@@ -1745,6 +1782,7 @@ impl<S: Rig> Runner<S> {
                 });
                 self.take_history(&config);
                 self.set_learning(config.stt.learn_from_corrections);
+                self.set_paste_keys(config.gnome_paste);
                 self.config = config;
                 self.load_speech_model();
                 self.open_microphone().await;
@@ -2245,6 +2283,7 @@ fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
             learn_from_corrections: old.stt.learn_from_corrections,
             ..new.stt.clone()
         },
+        gnome_paste: old.gnome_paste,
         ..new.clone()
     }
 }
@@ -3851,6 +3890,28 @@ mod tests {
             Ok(())
         }
 
+        fn paste_keys(&self, on: bool) -> Result<(), thalvi_desktop::host::HostError> {
+            self.called(if on {
+                "paste_keys:on"
+            } else {
+                "paste_keys:off"
+            });
+            Ok(())
+        }
+
+        fn paste_keys_switch(&self) -> thalvi_desktop::host::PasteKeys {
+            thalvi_desktop::host::PasteKeys::NotOffered
+        }
+
+        fn release_keys(&self) -> Result<(), thalvi_desktop::host::HostError> {
+            self.called("release_keys");
+            Ok(())
+        }
+
+        fn take_input_calls(&self) -> Vec<thalvi_desktop::host::InputCall> {
+            Vec::new()
+        }
+
         fn restore_clipboard(
             &self,
         ) -> Result<thalvi_desktop::host::Restored, thalvi_desktop::host::HostError> {
@@ -4042,10 +4103,13 @@ mod tests {
                     false,
                     false,
                     FedOptions {
-                        learn_fields: Arc::new(move |on| {
-                            recorder.lock().unwrap().push(on);
-                            Ok(())
-                        }),
+                        switches: HostSwitches {
+                            learn_fields: Arc::new(move |on| {
+                                recorder.lock().unwrap().push(on);
+                                Ok(())
+                            }),
+                            ..FedOptions::default().switches
+                        },
                         ..FedOptions::default()
                     },
                 );
@@ -4074,6 +4138,57 @@ mod tests {
                 })
                 .await
                 .expect("the switch off did not stop the listener");
+                script.stop().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn the_paste_keys_switch_reaches_the_host_at_start_and_when_an_applied_config_changes_it()
+    {
+        LocalSet::new()
+            .run_until(async {
+                let calls = Arc::new(Mutex::new(Vec::new()));
+                let recorder = Arc::clone(&calls);
+                let mut config = feed_config();
+                config.gnome_paste = true;
+                let script = FedRun::configured(
+                    false,
+                    false,
+                    FedOptions {
+                        config,
+                        switches: HostSwitches {
+                            paste_keys: Arc::new(move |on| {
+                                recorder.lock().unwrap().push(on);
+                                Ok(())
+                            }),
+                            ..FedOptions::default().switches
+                        },
+                        ..FedOptions::default()
+                    },
+                );
+                tokio::time::timeout(WAIT, async {
+                    loop {
+                        if calls.lock().unwrap().as_slice() == [true] {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the switch at start did not reach the host");
+
+                script.link.send(Control::Apply(Box::new(feed_config())));
+                tokio::time::timeout(WAIT, async {
+                    loop {
+                        if calls.lock().unwrap().as_slice() == [true, false] {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the changed switch did not reach the host");
                 script.stop().await;
             })
             .await;
@@ -4224,6 +4339,7 @@ mod tests {
                     learning: Arc::clone(&learning),
                     watch_enabled: ends.watch_enabled,
                     learn_fields: ends.learn_fields,
+                    paste_keys: ends.paste_keys,
                 },
             );
             runner.set_learning(true);
@@ -4742,6 +4858,7 @@ mod tests {
                 learning: ends.learning,
                 watch_enabled: ends.watch_enabled,
                 learn_fields: ends.learn_fields,
+                paste_keys: ends.paste_keys,
             },
         );
         for show in [true, false] {
@@ -5265,7 +5382,7 @@ mod tests {
         cancel_on_audio_error: bool,
         first_open: Option<oneshot::Receiver<()>>,
         announcer: Option<Arc<dyn StatusAnnouncer>>,
-        learn_fields: LearnFields,
+        switches: HostSwitches,
     }
 
     impl Default for FedOptions {
@@ -5279,7 +5396,10 @@ mod tests {
                 cancel_on_audio_error: false,
                 first_open: None,
                 announcer: None,
-                learn_fields: Arc::new(|_| Ok(())),
+                switches: HostSwitches {
+                    learn_fields: Arc::new(|_| Ok(())),
+                    paste_keys: Arc::new(|_| Ok(())),
+                },
             }
         }
     }
@@ -5313,7 +5433,7 @@ mod tests {
                 paused,
                 options.announcer,
                 Arc::new(Learning::default()),
-                options.learn_fields,
+                options.switches,
             );
             let lab = MicLab {
                 opens: Rc::clone(&opens),

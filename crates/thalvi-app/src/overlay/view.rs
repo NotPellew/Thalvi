@@ -26,8 +26,8 @@ pub(super) const SLOT: (f32, f32) = (MODULE_X + module::SLOT_X, module::SLOT_TOP
 /// The cancel button, in points from the overlay's top-left corner.
 pub(super) const CANCEL: (f32, f32, f32, f32) = (SLOT.0 + SLOT_W - 24.0, SLOT.1 + 6.0, 18.0, 18.0);
 
-/// Longest target the countdown label spells out.
-const MAX_TARGET: usize = 10;
+/// Longest target the countdown label spells out: "the focused window" needs 18.
+const MAX_TARGET: usize = 18;
 
 const HISTORY: usize = 40;
 const SAMPLE_S: f64 = 0.08;
@@ -563,7 +563,21 @@ mod tests {
                 Some("a-very-long-window"),
                 false,
                 1000,
-                "SEND TO A-VERY-LO… IN 1 s",
+                "SEND TO A-VERY-LONG-WINDOW IN 1 s",
+            ),
+            (
+                CaptureRoute::Submit,
+                Some("the focused window"),
+                false,
+                2500,
+                "SEND TO THE FOCUSED WINDOW IN 3 s",
+            ),
+            (
+                CaptureRoute::Paste,
+                Some("the focused window"),
+                false,
+                2500,
+                "PASTE INTO THE FOCUSED WINDOW IN 3 s",
             ),
             (
                 CaptureRoute::Paste,
@@ -667,6 +681,14 @@ mod tests {
         assert_eq!(
             done_message(CaptureRoute::Submit, Some("kitty"), "Done."),
             "✓ Sent to kitty. Done."
+        );
+        assert_eq!(
+            done_message(CaptureRoute::Paste, Some("the focused window"), "Done."),
+            "✓ Pasted into the focused window. Done."
+        );
+        assert_eq!(
+            done_message(CaptureRoute::Submit, Some("the focused window"), "Done."),
+            "✓ Sent to the focused window. Done."
         );
         assert_eq!(
             done_message(CaptureRoute::Task, Some("kitty"), "Opened."),

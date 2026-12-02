@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DownloadFailure, errorText } from "./contract.ts";
-import type { AudioStatus, Backend, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, Learning, Level, OverlayPreviewState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
+import type { AudioStatus, Backend, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
 
 /** The rejection of `download_speech_model`, which carries `{ message, causes }`, as a typed error. */
 function downloadFailure(rejection: unknown): DownloadFailure {
@@ -87,6 +87,7 @@ export function tauriBackend(): Backend {
     getStartAtLogin: () => invoke<SwitchState>("get_start_at_login"),
     setStartAtLogin: (on) => invoke<undefined>("set_start_at_login", { on }),
     getMenuEntry: () => invoke<SwitchState>("get_menu_entry"),
+    getPasteKeysSwitch: () => invoke<PasteKeysState>("get_paste_keys_switch"),
     setMenuEntry: (on) => invoke<undefined>("set_menu_entry", { on }),
     copyLoginLine: () => invoke<undefined>("copy_login_line"),
     validateSpeechModelFolder: (path) => invoke<undefined>("validate_speech_model_folder", { path }),

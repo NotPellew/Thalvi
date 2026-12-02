@@ -308,10 +308,11 @@ work as above; `hypr` and `burst` do not exist.
 | Need | Command |
 | --- | --- |
 | Which window has focus | `$H gnome $R focus` (titles), `$H gnome $R windows` (focus, class, size, title) |
-| Keys | `$H gnome $R key Return`, `$H gnome $R type 'text'` (to the focused window) |
+| Keys | `$H gnome $R key Return`, `$H gnome $R type 'text'` (to the focused window); `down NAME` / `up NAME` hold a key for chords, e.g. `down Alt_L`, `key Tab`, `up Alt_L` |
 | Clipboard text | `$H gnome $R clip` reads through X11 without taking focus |
 | Say something | `$H say $R file.wav` plays into the default microphone, in real time, once the app captures (16 kHz mono; later files queue; `played NAME` in `$R/out/mic.log` when done) |
-| A window that logs focus | `/tmp/thalvi-gnome-rig.py victim LOG &` inside `$H sh $R bash -c '...'`; the sandbox ends with its command |
+| A window that logs focus | `$H hosted $R /tmp/thalvi-gnome-rig.py victim /tmp/out/victim-focus.log` in a separate managed command; `hosted` runs it in the compositor's own sandbox, so the shell sees its window and the bus can attribute its PID |
+| RemoteDesktop portal | `$H gnome $R portal-introspect` (properties and methods), `$H gnome $R portal-flow TOKEN` (the full keyboard-grant scenario below); any other command in the compositor's sandbox: `$H hosted $R CMD...` |
 
 - `wl-copy` and `wl-paste` each take keyboard focus for about a millisecond, every
   time (10 of 10 in a victim window). An X11 selection does not, and mutter
@@ -321,10 +322,82 @@ work as above; `hypr` and `burst` do not exist.
   keep-above and type hints did not help). An X11 window with the same hints takes
   no focus, and `move()` puts it at the top centre (below the 32 px panel).
 - `shot` and `windows` ask the shell over D-Bus, which answers only the owner of
-  `org.freedesktop.impl.portal.desktop.gnome`; the helper takes that name on the
-  run's private bus. The orange dot in the panel comes with the virtual keyboard
-  session.
+  names on its allow-lists. When the host has the portal installed, `up --gnome`
+  also starts the real `/usr/libexec/xdg-desktop-portal` and
+  `xdg-desktop-portal-gnome` in the run (`$R/out/portal.ready` appears), and the
+  backend owns `org.freedesktop.impl.portal.desktop.gnome`; the helper then takes
+  the other allow-listed names (`org.gnome.SettingsDaemon.MediaKeys` for
+  Screenshot, `org.freedesktop.impl.portal.desktop.gtk` for Introspect, which the
+  portal never activates because the run sets `XDG_DESKTOP_PORTAL_DIR` to a
+  directory holding only `gnome.portal`). The orange dot in the panel comes with
+  the virtual keyboard session.
 - Playback goes to a speaker that discards, in real time.
+
+### GNOME RemoteDesktop portal (issue #104 route)
+
+A `--gnome` run on a host with `xdg-desktop-portal` and `xdg-desktop-portal-gnome`
+installed exposes the real `org.freedesktop.portal.Desktop` on the run's private
+session bus, backed by the real GNOME backend. Live read:
+
+```sh
+$H sh $R gdbus introspect --session --dest org.freedesktop.portal.Desktop \
+  --object-path /org/freedesktop/portal/desktop
+```
+
+lists `org.freedesktop.portal.RemoteDesktop` with `version = 2`,
+`AvailableDeviceTypes = 7` (keyboard|pointer|touchscreen) and the methods
+`CreateSession`, `SelectDevices`, `Start`, `NotifyKeyboardKeycode`,
+`NotifyKeyboardKeysym`, the `NotifyPointer*`/`NotifyTouch*` methods and
+`ConnectToEIS`.
+
+Portal clients must run in the compositor's own PID namespace, because the bus
+can attribute a PID only to callers there and the portal refuses the others
+(`UnixProcessIdUnknown`). That is what `hosted` is for, and the `portal-*`
+verbs of `gnome` use it automatically:
+
+```sh
+$H gnome "$R" portal-flow rigflow1     # run as a managed command; it blocks on the dialog
+```
+
+`portal-flow TOKEN` drives one client connection through the whole scenario
+(sessions die with their client, so it is one process): `CreateSession` →
+`SelectDevices(types=1, persist_mode=2)` → `Start` → Ctrl+V via
+`NotifyKeyboardKeycode` (evdev 29, 47; press 1, release 0) → `Close` →
+`NotifyKeyboardKeycode` on the closed session → a second session with the
+`restore_token` in `SelectDevices` → `Start` → Ctrl+V again. It prints one JSON
+line per step.
+
+While `Start` blocks, GNOME's permission dialog is up: a `xdg-desktop-portal-gnome`
+window titled **Remote Desktop** (`$H gnome $R windows` shows it, `$H shot $R d`
+captures it). Answer it with rig input; the **Share** button is insensitive until
+**Allow Remote Interaction** is on, and with `persist_mode=2` the
+**Remember This Selection** checkbox is already checked, so the mnemonics
+`down Alt_L`, `key i`, `up Alt_L` (interaction on) then `down Alt_L`, `key s`,
+`up Alt_L` (Share) grant it, and `key c` with Alt held denies it. `Start`'s
+response is `0` on allow with `results` `{devices: 1, restore_token: <uuid>}`
+(`restore_token` only when the persist checkbox was left on), `1` on deny with
+empty `results`. The request handle is
+`/org/freedesktop/portal/desktop/request/<unique name, ':' dropped, '.' → '_'>/<token>`
+with the `handle_token` option as token, and the answer arrives as the
+`org.freedesktop.portal.Request.Response(u response, a{sv} results)` signal on
+that path; the session handle is
+`/org/freedesktop/portal/desktop/session/<sender>/<session_handle_token>`.
+`NotifyKeyboardKeycode` on a closed (or denied) session fails with
+`org.freedesktop.DBus.Error.AccessDenied`. A restored session starts without a
+dialog and returns the same `restore_token`.
+
+To paste into the victim, set the clipboard through X11 and keep the victim
+focused, then let the flow paste:
+
+```sh
+$H gnome "$R" clip-set 'text to paste'
+$H hosted "$R" /tmp/thalvi-gnome-rig.py victim /tmp/out/victim-focus.log   # managed command
+$H gnome "$R" focus                                                        # must name victim
+$H gnome "$R" portal-flow rigflow1
+```
+
+Afterwards `$R/out/victim.txt` holds the pasted text (once per paste) and
+`$H shot $R name` shows it in the window.
 
 ### GNOME recognition and clipboard check
 
@@ -333,10 +406,11 @@ It does not automatically paste into a window, and physical hold shortcuts are
 unavailable on GNOME Wayland. The CLI hold controls below exercise the engine;
 they do not establish a working keyboard shortcut.
 
-After Launch and Doctor, keep the victim alive in a separate managed command:
+After Launch and Doctor, keep the victim alive in a separate managed command
+(run it through `hosted`, so the shell sees its window and `gnome focus` names it):
 
 ```sh
-$H gnome "$R" victim /tmp/out/victim-focus.log
+$H hosted "$R" /tmp/thalvi-gnome-rig.py victim /tmp/out/victim-focus.log
 ```
 
 Use the existing `say` recipe with a padded PCM16, mono, 16 kHz sentence. Check
@@ -421,7 +495,10 @@ namespace that differs from the host's, no `/dev/snd`, only one render node, a
 private `/run/user/<uid>` holding only the run's sockets (no PipeWire, Pulse or
 real Wayland or Hyprland socket), `/home/<you>` absent with a private `HOME`,
 no `DISPLAY`, and an ALSA null device. A GNOME run has its own system bus,
-Xwayland and a private PipeWire instead (`rig-pipewire`, also in `up --mic` runs). The network
+Xwayland and a private PipeWire instead (`rig-pipewire`, also in `up --mic` runs),
+and on a host with the portal packages its own `xdg-desktop-portal` and
+`xdg-desktop-portal-gnome` on the run's private session bus (the host's portal
+is never touched; `$R/out/portal.ready` marks a run that has them). The network
 namespace is shared on purpose unless the run is `--offline`, so downloads are real and local
 proxies work; it also means abstract unix sockets are shared with the host, which is why X11
 is off and the app is forced onto Wayland.

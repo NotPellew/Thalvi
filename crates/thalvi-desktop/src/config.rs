@@ -97,6 +97,9 @@ pub struct DesktopConfig {
     pub keys: Vec<KeyBind>,
     /// The chat endpoint that writes dictation out; without one, asking for it says where to set it up.
     pub writing: Option<Writing>,
+    /// Whether a GNOME user lets Thalvi press the paste keys itself through the `RemoteDesktop`
+    /// portal. Off by default, so the file keeps the switch only when it is on.
+    pub gnome_paste: bool,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +144,8 @@ struct RawDesktopConfig {
     keys: Option<Vec<KeyBind>>,
     #[serde(default)]
     writing: Option<Writing>,
+    #[serde(default)]
+    gnome_paste: bool,
 }
 
 impl DesktopConfig {
@@ -347,6 +352,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
                 || !writing.numbers_as_digits()
                 || writing.spoken_commands().enabled()
         }),
+        gnome_paste: raw.gnome_paste,
     })
 }
 
@@ -548,6 +554,8 @@ struct FileForm<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     keys: Option<&'a [KeyBind]>,
     writing: &'a Option<Writing>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gnome_paste: bool,
 }
 
 #[derive(Serialize)]
@@ -648,6 +656,7 @@ impl DesktopConfig {
             show_in_menu: self.show_in_menu,
             keys: stored_keys(&self.keys, defaults),
             writing: &self.writing,
+            gnome_paste: self.gnome_paste,
         }
         .serialize(serializer)
     }
@@ -701,6 +710,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "show_in_menu",
     "keys",
     "writing",
+    "gnome_paste",
 ];
 
 /// The top level as written, so a repeated key can be named instead of taking its last value.
@@ -1003,6 +1013,23 @@ mod tests {
 
     fn parse(json: &str) -> Result<DesktopConfig, ConfigError> {
         DesktopConfig::from_json_str(json)
+    }
+
+    #[test]
+    fn gnome_paste_is_off_by_default_and_stored_only_when_on() {
+        let config = parse("{}").unwrap();
+        assert!(!config.gnome_paste);
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(
+            written.get("gnome_paste").is_none(),
+            "off is not written: {written}"
+        );
+        let on = parse(r#"{"gnome_paste": true}"#).unwrap();
+        assert!(on.gnome_paste);
+        let written = serde_json::to_value(&on).unwrap();
+        assert_eq!(written["gnome_paste"], serde_json::json!(true));
+        assert_eq!(parse(&written.to_string()).unwrap(), on);
+        assert!(parse(r#"{"gnome_paste": "yes"}"#).is_err());
     }
 
     #[test]

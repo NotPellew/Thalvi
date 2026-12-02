@@ -4,7 +4,7 @@ Speak instead of typing, in any window. Say **"Hey Thalvi"** (or hold a key), sa
 
 Typing everything out is slow and breaks flow—whether you are writing messages, emails, notes, or prompts for coding agents. Speaking lets you get the whole thought out naturally, correct yourself as you go, and look at something else while you talk; your words still land in the window you started from.
 
-Thalvi is a local-first desktop app for **Hyprland**, **Windows**, and **GNOME Wayland** (clipboard-only on GNOME). Speech recognition runs on your computer by default with no account or cloud required, and every part—wake words, speech recognition, and optional AI writing—can also be swapped or extended in Settings.
+Thalvi is a local-first desktop app for **Hyprland**, **Windows**, and **GNOME Wayland** (clipboard-only on GNOME unless you turn on the opt-in paste switch). Speech recognition runs on your computer by default with no account or cloud required, and every part—wake words, speech recognition, and optional AI writing—can also be swapped or extended in Settings.
 
 > Spoken conversation (with a separate server and web client) lived here up to [`conversation-final`](https://github.com/NotPellew/Thalvi/tree/conversation-final).
 
@@ -35,7 +35,7 @@ Thalvi pastes via the clipboard (**Ctrl+V**, or **Ctrl+Shift+V** in known Linux 
 | --- | --- |
 | Hyprland | Full (auto-binds hold keys; targets window by PID) |
 | Windows | Full (global hook for hold keys; `AltGr` supported) |
-| GNOME Wayland | Clipboard only (wake word works; no hold keys or app styles; requires XWayland) |
+| GNOME Wayland | Clipboard only by default; the opt-in "Paste into the focused window" switch pastes via the desktop portal (wake word works; no hold keys or app styles; requires XWayland) |
 
 ## Install
 

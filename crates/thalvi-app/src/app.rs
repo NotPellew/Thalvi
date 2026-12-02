@@ -352,10 +352,10 @@ impl AppState {
         ));
         let history = Arc::new(history::Store::per_user());
         let drafts = Arc::new(Drafts::default());
-        let host = Arc::new(Desktop::detect().map_err(|error| error.to_string())?);
         let delivery = Arc::new(Delivery::new(
             Desktop::detect().map_err(|error| error.to_string())?,
         ));
+        let host = Arc::clone(delivery.host());
         let speech_devices = Arc::new(SpeechDevices::new(Adapters::default()));
         let learning = Arc::new(Learning::default());
         let stores = crate::runner::StoreHandles {
@@ -371,9 +371,15 @@ impl AppState {
             // An update restarts the app as it was: a paused microphone stays closed.
             marker.as_ref().is_some_and(|marker| marker.paused),
             whisper_helpers,
-            {
-                let fields = Arc::clone(&host);
-                Arc::new(move |on| fields.learn_fields(on))
+            crate::runner::HostSwitches {
+                learn_fields: {
+                    let fields = Arc::clone(&host);
+                    Arc::new(move |on| fields.learn_fields(on))
+                },
+                paste_keys: {
+                    let host = Arc::clone(&host);
+                    Arc::new(move |on| host.paste_keys(on))
+                },
             },
         )?;
         let mut held = watch_hold_keys(&config, &link, false);
@@ -774,6 +780,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::copy_login_line,
             commands::get_menu_entry,
             commands::set_menu_entry,
+            commands::get_paste_keys_switch,
             commands::validate_speech_model_folder,
             commands::list_wake_models,
             commands::validate_wake_model_choices,

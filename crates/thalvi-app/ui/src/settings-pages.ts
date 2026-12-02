@@ -20,6 +20,7 @@ import type {
   Look,
   OnDeviceEntry,
   OpenAiEntry,
+  PasteKeysState,
   PendingModel,
   PhraseReplacement,
   RealtimeEntry,
@@ -72,6 +73,8 @@ export interface PageContext {
   startAtLogin: SwitchRead;
   /** Whether Thalvi is in the app menu, or why that could not be read. */
   menuEntry: SwitchRead;
+  /** Whether this desktop offers the paste-keys switch, or why that could not be read. */
+  pasteKeys: PasteKeysRead;
   /** Shows a look on this window at once, before the desktop has saved it. */
   showLook: (look: Look) => void;
   /** Shows the page with this id. */
@@ -105,6 +108,9 @@ export interface ApplyOptions {
 
 /** An OS switch as read, or why it could not be. */
 export type SwitchRead = SwitchState | { kind: "unreadable"; message: string };
+
+/** The paste-keys switch as read, or why it could not be. */
+export type PasteKeysRead = PasteKeysState | { kind: "unreadable"; message: string };
 
 export interface Page {
   id: string;
@@ -761,6 +767,36 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
   backend.getLearning().then(render, () => undefined);
   backend.onLearningChanged(render);
   return { switchRow, suggestions: list };
+}
+
+/** The GNOME-only switch that makes Thalvi press Ctrl+V itself; no row where it is not offered. */
+function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: PageContext): HTMLElement[] {
+  if (pasteKeys.kind !== "offered") return [];
+  const problem = note();
+  say(problem, pasteKeys.problem ?? "");
+  // A refusal happens during a dictation, after the page was built.
+  const before = live.refresh;
+  live.refresh = () => {
+    before();
+    void backend.getPasteKeysSwitch().then(
+      (state) => { say(problem, state.kind === "offered" ? state.problem ?? "" : ""); },
+      (error: unknown) => { say(problem, errorText(error)); },
+    );
+  };
+  const toggle = controls.toggle(settings.gnome_paste, (wanted) => apply((next) => {
+    next.gnome_paste = wanted;
+  }));
+  return [
+    group("Paste"),
+    row("Paste into the focused window (at your own risk)", [
+      "GNOME doesn't tell Thalvi which window is focused.",
+      "Text goes to whatever has focus when the pause ends, and multi-line text can run in a terminal.",
+      "Off: dictation stays on the clipboard.",
+    ], {
+      node: el("span", { class: "stack" }, toggle.node, problem),
+      field: toggle.field,
+    }),
+  ];
 }
 
 /** The Wake words switch: off, Thalvi keeps listening but only keybinds start a capture. */
@@ -3199,7 +3235,7 @@ function app(context: PageContext): HTMLElement[] {
 }
 
 function listening(context: PageContext): HTMLElement[] {
-  return [...microphone(context), ...wakeSwitch(context), ...wakeHeads(context), ...keybinds(context), ...limits(context)];
+  return [...microphone(context), ...wakeSwitch(context), ...pasteKeysRow(context), ...wakeHeads(context), ...keybinds(context), ...limits(context)];
 }
 
 const PAGES: readonly (readonly [string, string, (context: PageContext, speech: SpeechRows) => HTMLElement[]])[] = [

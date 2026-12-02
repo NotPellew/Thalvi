@@ -18,6 +18,8 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::report::UserError;
 
@@ -83,6 +85,27 @@ impl Delivered {
     pub fn in_window(&self) -> bool {
         matches!(self, Self::InWindow | Self::InWindowAfterShell(_))
     }
+}
+
+/// Whether the desktop offers the opt-in switch that makes Thalvi press the paste keys itself
+/// (GNOME through the `RemoteDesktop` portal), and how that is going.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum PasteKeys {
+    /// This desktop pastes the keys itself or never asks, so no switch is offered.
+    NotOffered,
+    /// The switch is offered; `problem` is the last reason a key press failed, in plain words,
+    /// cleared by a successful paste or by turning the switch on again.
+    Offered { problem: Option<String> },
+}
+
+/// One call the host made to its input session, for the opt-in metrics: a name, an outcome tag
+/// and how long it took, never text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputCall {
+    pub name: &'static str,
+    pub outcome: &'static str,
+    pub latency: Duration,
 }
 
 /// What became of the clipboard after a paste reached the window.
@@ -414,6 +437,28 @@ pub trait Host: Send + Sync {
     /// # Errors
     /// Why the clipboard could not be set.
     fn copy(&self, text: &str) -> Result<(), HostError>;
+
+    /// Turns the opt-in switch that makes Thalvi press the paste keys itself on or off. Call at
+    /// start with the config value and whenever the setting changes. Turning it on clears a
+    /// sticky refusal, so off→on asks the desktop again. Desktops that always paste themselves
+    /// return [`HostError::Unsupported`], which the app ignores here.
+    ///
+    /// # Errors
+    /// Why the switch could not be set.
+    fn paste_keys(&self, on: bool) -> Result<(), HostError>;
+
+    /// Whether this desktop offers the paste-keys switch, with the last problem in plain words.
+    fn paste_keys_switch(&self) -> PasteKeys;
+
+    /// Closes the open input session, so the desktop's remote-control indicator goes off.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] on a desktop with no input session to close.
+    fn release_keys(&self) -> Result<(), HostError>;
+
+    /// The input-session calls made since the last drain, each with its outcome and latency;
+    /// drained after each `deliver` and `release_keys`.
+    fn take_input_calls(&self) -> Vec<InputCall>;
 
     /// Puts back what the clipboard held before the last paste that reached a window, every format
     /// that could be read, unless a newer copy is seen first; a copy made between that check and

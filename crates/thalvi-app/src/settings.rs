@@ -545,6 +545,8 @@ pub fn settings_json(config: &DesktopConfig) -> Result<Value, String> {
             "writing_default_prompt".to_owned(),
             Value::String(DEFAULT_PROMPT.to_owned()),
         );
+        // The file keeps this switch only when it is on; the form always shows it.
+        settings.insert("gnome_paste".to_owned(), config.gnome_paste.into());
     }
     Ok(settings)
 }

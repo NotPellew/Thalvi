@@ -225,6 +225,8 @@ export interface Settings {
   writing_default_prompt: string;
   /** Whether finished captures are kept on this computer, and how many. */
   history: { enabled: boolean; limit: number };
+  /** Whether a GNOME user lets Thalvi press the paste keys itself through the portal; the row is offered only there. */
+  gnome_paste: boolean;
 }
 
 export type HistoryOutcome = "accepted" | "cancelled" | "failed";
@@ -415,6 +417,8 @@ export interface Backend {
   setStartAtLogin(on: boolean): Promise<void>;
   /** Whether Thalvi is in the app menu, or why it offers no switch for that. */
   getMenuEntry(): Promise<SwitchState>;
+  /** Whether this desktop offers the paste-keys switch, with the last problem in plain words. */
+  getPasteKeysSwitch(): Promise<PasteKeysState>;
   /** Adds or removes the app menu entry; rejects with the plain reason it could not. */
   setMenuEntry(on: boolean): Promise<void>;
   /** Puts the line that starts Thalvi at login on the clipboard, when the state carries one. */
@@ -484,6 +488,11 @@ export interface KeyBind {
 export type SwitchState =
   | { kind: "available"; on: boolean; problem: string | null }
   | { kind: "unavailable"; reason: string; line: string | null };
+
+/** Whether the desktop offers the switch that makes Thalvi press the paste keys itself, and the last problem in plain words. */
+export type PasteKeysState =
+  | { kind: "not_offered" }
+  | { kind: "offered"; problem: string | null };
 
 export function errorText(error: unknown): string {
   if (typeof error === "string") return error;

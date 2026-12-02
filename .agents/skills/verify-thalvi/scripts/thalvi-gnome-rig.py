@@ -1,18 +1,27 @@
 #!/usr/bin/python3 -I
 """Helpers for the GNOME mode of thalvi-desktop-rig; each subcommand runs inside the rig's sandbox.
 
-Daemons (started by the rig): logind, input, mic. Tools: shot, windows, focus, key, type, clip, clip-set, victim.
+Daemons (started by the rig): logind, input, execd, mic, and (when installed) the real xdg-desktop-portal and
+its GNOME backend. Tools: shot, windows, focus, key, down, up, type, clip, clip-set, victim, portal-*, and
+exec (a client for the execd socket, run on the host).
 """
 import json
 import os
+import re
+import shlex
 import socket
 import sys
 import time
 
 RUNTIME = "/run/user/%d" % os.getuid()
 INPUT_SOCKET = RUNTIME + "/rig-input.sock"
-# gnome-shell only answers Screenshot and Introspect calls from the owner of one of these names.
-ALLOWED_NAME = "org.freedesktop.impl.portal.desktop.gnome"
+EXEC_SOCKET = RUNTIME + "/rig-exec.sock"
+# gnome-shell answers Screenshot calls only from the owner of a name on its Screenshot allow-list and
+# Introspect calls only from the owner of a portal backend name (DBusSenderChecker allow-lists in
+# gnome-shell's js/ui/screenshot.js and js/misc/introspect.js). The real xdg-desktop-portal-gnome owns
+# org.freedesktop.impl.portal.desktop.gnome, so the helper takes the other allow-listed names: MediaKeys
+# for Screenshot, the gtk backend name for Introspect (the portal activates only the gnome backend).
+SHELL_NAMES = ("org.gnome.SettingsDaemon.MediaKeys", "org.freedesktop.impl.portal.desktop.gtk")
 
 
 def gio():
@@ -147,6 +156,9 @@ def run_input():
         for pressed in (True, False):
             call(path, iface, "NotifyKeyboardKeysym", (keyval, pressed), "(ub)")
 
+    def hold(keyval, pressed):
+        call(path, iface, "NotifyKeyboardKeysym", (keyval, pressed), "(ub)")
+
     # The first event makes the seat advertise a keyboard.
     tap(Gdk.keyval_from_name("Shift_L"))
     server = socket.socket(socket.AF_UNIX)
@@ -159,6 +171,10 @@ def run_input():
             verb, _, arg = line.rstrip("\n").partition(" ")
             if verb == "key":
                 tap(Gdk.keyval_from_name(arg))
+            elif verb == "down":
+                hold(Gdk.keyval_from_name(arg), True)
+            elif verb == "up":
+                hold(Gdk.keyval_from_name(arg), False)
             elif verb == "type":
                 for char in arg:
                     tap(Gdk.unicode_to_keyval(ord(char)))
@@ -214,16 +230,68 @@ def run_mic(fifo, queue):
         time.sleep(max(0.0, start + tick * chunk_ms / 1000 - time.monotonic()))
 
 
+def run_execd():
+    """Runs each command line received on the exec socket in this process's (the compositor's) namespace.
+
+    Portal clients must run through here: the bus can attribute a PID only to callers in the same PID
+    namespace as the bus daemon, and xdg-desktop-portal refuses callers whose PID it cannot determine.
+    Each connection gets its own thread, so a long-running command (the victim) does not block others.
+    """
+    import subprocess
+    import threading
+
+    def serve(conn):
+        try:
+            cmd = conn.makefile().readline().rstrip("\n")
+            proc = subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            for line in proc.stdout:
+                conn.sendall(line)
+            proc.wait()
+            conn.sendall(("EXIT %d\n" % proc.returncode).encode())
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    try:
+        os.unlink(EXEC_SOCKET)
+    except OSError:
+        pass
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(EXEC_SOCKET)
+    server.listen(8)
+    print("ready", flush=True)
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+
+def run_exec(sock, cmd):
+    """Runs cmd in the compositor's sandbox through the run's exec socket; prints its output and exit line."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(sock)
+        s.sendall((cmd + "\n").encode())
+        s.shutdown(socket.SHUT_WR)
+        while True:
+            data = s.recv(65536)
+            if not data:
+                break
+            sys.stdout.write(data.decode(errors="replace"))
+            sys.stdout.flush()
+
+
 def shell_call(path, iface, method, args, sig):
-    """Calls gnome-shell as the owner of an allowlisted name; returns the unpacked reply."""
+    """Calls gnome-shell as the owner of allow-listed names; returns the unpacked reply."""
     _, Gio, GLib = gio()
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    owned = []
-    Gio.bus_own_name_on_connection(bus, ALLOWED_NAME, Gio.BusNameOwnerFlags.NONE, lambda *_: owned.append(1), None)
+    owned = set()
+    for name in SHELL_NAMES:
+        Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE,
+                                       lambda *_a, name=name: owned.add(name), None)
     context = GLib.MainContext.default()
-    while not owned:
+    while len(owned) < len(SHELL_NAMES):
         context.iteration(True)
-    GLib.usleep(400000)  # the shell watches the name asynchronously
+    GLib.usleep(400000)  # the shell watches the names asynchronously
     variant = GLib.Variant(sig, args) if sig else None
     return bus.call_sync("org.gnome.Shell", path, iface, method, variant, None, Gio.DBusCallFlags.NONE, 5000,
                          None).unpack()
@@ -238,6 +306,130 @@ def send_input(line):
         s.connect(INPUT_SOCKET)
         s.sendall((line + "\n").encode())
         s.recv(8)
+
+
+PORTAL = "org.freedesktop.portal.Desktop"
+PORTAL_PATH = "/org/freedesktop/portal/desktop"
+REMOTE_DESKTOP = "org.freedesktop.portal.RemoteDesktop"
+REQUEST_IFACE = "org.freedesktop.portal.Request"
+SESSION_IFACE = "org.freedesktop.portal.Session"
+
+
+def run_portal_introspect():
+    """The live read: RemoteDesktop's properties and methods as the run's session bus reports them."""
+    _, Gio, GLib = gio()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    props = bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.DBus.Properties", "GetAll",
+                          GLib.Variant("(s)", (REMOTE_DESKTOP,)), GLib.VariantType("(a{sv})"),
+                          Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    xml = bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.DBus.Introspectable", "Introspect", None,
+                        GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    node = re.search(r"<interface name=\"%s\">.*?</interface>" % re.escape(REMOTE_DESKTOP), xml, re.S)
+    methods = re.findall(r'<method name="(\w+)"', node.group(0)) if node else []
+    print(json.dumps({"properties": props, "methods": methods}))
+
+
+def portal_round(bus, Gio, GLib, method, args, sig, timeout=180):
+    """One request/response round on org.freedesktop.portal.RemoteDesktop; returns (request path, response)."""
+    loop = GLib.MainLoop()
+    out = {}
+    handle = [None]
+
+    def on_response(_conn, _sender, path, _iface, _signal, params):
+        if path == handle[0]:
+            out["response"], out["results"] = params.unpack()
+            loop.quit()
+
+    sub = bus.signal_subscribe(PORTAL, REQUEST_IFACE, "Response", None, None, Gio.DBusSignalFlags.NONE,
+                               on_response)
+    handle[0] = bus.call_sync(PORTAL, PORTAL_PATH, REMOTE_DESKTOP, method, GLib.Variant(sig, args), None,
+                              Gio.DBusCallFlags.NONE, 30000, None).unpack()[0]
+    GLib.timeout_add_seconds(timeout, loop.quit)
+    loop.run()
+    bus.signal_unsubscribe(sub)
+    return handle[0], out
+
+
+def portal_key(bus, Gio, GLib, session, keycode, pressed):
+    # NotifyKeyboardKeycode takes an evdev keycode (i) and a state (u): 1 press, 0 release.
+    bus.call_sync(PORTAL, PORTAL_PATH, REMOTE_DESKTOP, "NotifyKeyboardKeycode",
+                  GLib.Variant("(oa{sv}iu)", (session, {}, int(keycode), 1 if pressed else 0)), None,
+                  Gio.DBusCallFlags.NONE, 5000, None)
+
+
+def portal_paste(bus, Gio, GLib, session):
+    """Ctrl+V as evdev keycodes: 29 is left Ctrl, 47 is V; press 1, release 0."""
+    for keycode, pressed in ((29, True), (47, True), (47, False), (29, False)):
+        portal_key(bus, Gio, GLib, session, keycode, pressed)
+        GLib.usleep(80000)
+
+
+def run_portal_flow(token):
+    """The end-to-end RemoteDesktop keyboard flow against the real portal, over one client connection.
+
+    A session dies with its client, so the whole scenario runs in one process: CreateSession ->
+    SelectDevices(types=1 keyboard, persist_mode=2) -> Start (GNOME's permission dialog must be answered
+    with rig input while this blocks) -> Ctrl+V via NotifyKeyboardKeycode -> Close -> NotifyKeyboardKeycode
+    on the closed session -> a second session restored with the restore_token (no dialog) -> Ctrl+V again.
+    Prints one JSON line per step.
+    """
+    _, Gio, GLib = gio()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    step = 0
+
+    def say(**kw):
+        nonlocal step
+        step += 1
+        print(json.dumps({"step": step, **kw}), flush=True)
+
+    h, out = portal_round(bus, Gio, GLib, "CreateSession", ({"session_handle_token": GLib.Variant("s", token)},),
+                          "(a{sv})")
+    say(method="CreateSession", request=h, **out)
+    session = out["results"]["session_handle"]
+    h, out = portal_round(bus, Gio, GLib, "SelectDevices",
+                          (session, {"types": GLib.Variant("u", 1), "persist_mode": GLib.Variant("u", 2)}),
+                          "(oa{sv})")
+    say(method="SelectDevices", request=h, **out)
+    h, out = portal_round(bus, Gio, GLib, "Start",
+                          (session, "", {"handle_token": GLib.Variant("s", token + "start")}), "(osa{sv})")
+    say(method="Start", request=h, **out)
+    restore = out.get("results", {}).get("restore_token")
+    try:
+        portal_paste(bus, Gio, GLib, session)
+        say(method="paste", session=session)
+    except GLib.GError as e:
+        say(method="paste", session=session, error=Gio.dbus_error_get_remote_error(e) or str(e))
+    bus.call_sync(PORTAL, session, SESSION_IFACE, "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None)
+    say(method="Close")
+    time.sleep(1)
+    try:
+        portal_key(bus, Gio, GLib, session, 47, True)
+        say(method="key-on-closed-session", error=None)
+    except GLib.GError as e:
+        say(method="key-on-closed-session", error=Gio.dbus_error_get_remote_error(e) or str(e))
+    h, out = portal_round(bus, Gio, GLib, "CreateSession", ({"session_handle_token": GLib.Variant("s", token + "2")},),
+                          "(a{sv})")
+    say(method="CreateSession2", request=h, **out)
+    session2 = out["results"]["session_handle"]
+    options = {"types": GLib.Variant("u", 1), "persist_mode": GLib.Variant("u", 2)}
+    if restore:
+        options["restore_token"] = GLib.Variant("s", restore)
+    h, out = portal_round(bus, Gio, GLib, "SelectDevices", (session2, options), "(oa{sv})")
+    say(method="SelectDevices2", request=h, restore_token=restore, **out)
+    say(method="pause", note="watch for a dialog before Start2")
+    time.sleep(3)
+    h, out = portal_round(bus, Gio, GLib, "Start",
+                          (session2, "", {"handle_token": GLib.Variant("s", token + "start2")}), "(osa{sv})")
+    restore2 = out.get("results", {}).get("restore_token")
+    say(method="Start2", request=h, restore_token=restore, restore_token2=restore2,
+        token_changed=restore != restore2, **out)
+    try:
+        portal_paste(bus, Gio, GLib, session2)
+        say(method="paste2", session=session2)
+    except GLib.GError as e:
+        say(method="paste2", session=session2, error=Gio.dbus_error_get_remote_error(e) or str(e))
+    bus.call_sync(PORTAL, session2, SESSION_IFACE, "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None)
+    say(method="Close2")
 
 
 def run_clip():
@@ -321,6 +513,10 @@ def main(argv):
         run_logind()
     elif verb == "input":
         run_input()
+    elif verb == "execd":
+        run_execd()
+    elif verb == "exec" and len(argv) >= 4:
+        run_exec(argv[2], shlex.join(argv[3:]))
     elif verb == "mic" and len(argv) == 4:
         run_mic(argv[2], argv[3])
     elif verb == "shot" and len(argv) == 3:
@@ -332,7 +528,7 @@ def main(argv):
                                          w.get("height"), w.get("title")))
     elif verb == "focus":
         print(json.dumps([w.get("title") for w in windows().values() if w.get("has-focus")]))
-    elif verb in ("key", "type") and len(argv) == 3:
+    elif verb in ("key", "down", "up", "type") and len(argv) == 3:
         send_input("%s %s" % (verb, argv[2]))
     elif verb == "clip":
         run_clip()
@@ -340,8 +536,12 @@ def main(argv):
         run_clip_set(" ".join(argv[2:]))
     elif verb in ("victim", "victim-x11") and len(argv) == 3:
         run_victim(argv[2], x11=verb == "victim-x11")
+    elif verb == "portal-introspect":
+        run_portal_introspect()
+    elif verb == "portal-flow" and len(argv) == 3:
+        run_portal_flow(argv[2])
     else:
-        sys.exit("usage: thalvi-gnome-rig.py logind|input|mic FIFO QUEUE|shot FILE|windows|focus|key NAME|type TEXT|clip|clip-set TEXT|victim LOG|victim-x11 LOG")
+        sys.exit("usage: thalvi-gnome-rig.py logind|input|execd|exec SOCKET CMD...|mic FIFO QUEUE|shot FILE|windows|focus|key NAME|down NAME|up NAME|type TEXT|clip|clip-set TEXT|victim LOG|victim-x11 LOG|portal-introspect|portal-flow TOKEN")
 
 
 main(sys.argv)
