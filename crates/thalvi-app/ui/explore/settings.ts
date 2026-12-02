@@ -510,6 +510,18 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
       { kind: "click", name: "Dismiss error" },
     ],
   },
+  {
+    issue: 914,
+    title: "failed wake-model download with the picker focused",
+    query: `${PINNED}&${WAKE_FAULT}`,
+    steps: [
+      ...WAKE_START,
+      { kind: "key", key: "Enter" },
+      { kind: "key", key: "ArrowLeft" },
+      { kind: "key", key: "ArrowUp" },
+      { kind: "wait", ms: 5000 },
+    ],
+  },
 ];
 
 function replayLine(seed: number, path: string | undefined): string {

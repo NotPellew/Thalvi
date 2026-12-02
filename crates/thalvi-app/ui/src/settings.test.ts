@@ -882,10 +882,11 @@ describe("the wake word picker", () => {
   });
 
   it.each([
-    ["presses Download", "stays", "Download"],
-    ["picks the model", "stays", "Download"],
-    ["presses Download", "moves to Details", "Details"],
-  ] as const)("when the user %s, focus %s and the download fails, focus is on %s", async (start, move, expected) => {
+    ["presses Download", "stays", "Download", "retries"],
+    ["picks the model", "stays", "Download", "retries"],
+    ["presses Download", "moves to Details", "Details", "retries"],
+    ["picks the model", "stays", "Download", "picks a downloaded model"],
+  ] as const)("when the user %s, focus %s and the download fails, focus is on %s, and stays in the row when the user %s", async (start, move, expected, then) => {
     const uncached = { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_mycroft", threshold: 0.5 } } };
     const stub = await openCapture(start === "presses Download" ? uncached : SETTINGS);
     let fail = (): void => { throw new Error("download has not started"); };
@@ -910,6 +911,13 @@ describe("the wake word picker", () => {
     expect(problem("Wake model (dictation)")).toBe("offline");
     expect(download.hidden).toBe(false);
     expect(document.activeElement).toBe(expected === "Details" ? folder : download);
+    if (then === "picks a downloaded model") {
+      choose(picker, "hey_thalvi");
+      await settle();
+      expect(download.hidden).toBe(true);
+      expect(document.activeElement).toBe(picker);
+      return;
+    }
     (document.activeElement as HTMLElement).click();
     await settle();
     expect(stub.backend.downloadWakeModel).toHaveBeenCalledTimes(expected === "Details" ? 1 : 2);
