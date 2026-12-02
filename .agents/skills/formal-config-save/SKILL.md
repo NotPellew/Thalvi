@@ -445,6 +445,10 @@ temporary-file cleanup alone is not a failing recipe with serialized writers.
 `agent.rs` changed only in `hold_start` and its tests, to read the status before a press as seen; no
 covered function changed, so the model is unchanged and only the hash moved.
 
+Dictation style (#770) round-trips through the existing writing settings
+serialization and merge-patch path. `agent.rs` adds a test only. The save and
+apply actions and their locking are unchanged.
+
 ## Scope
 
 Three writers that each save once: a Settings save on the main thread, and an

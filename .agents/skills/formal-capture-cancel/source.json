@@ -12,7 +12,7 @@
       ]
     },
     "crates/thalvi-desktop/src/engine.rs": {
-      "sha256": "ad91b071d15ed80aa8db1c752a2e67f9ea9b444cce45c83f48eef356b470e823",
+      "sha256": "c0cdd101351022f66ba023e2b8d12bb746908bb7c1fac2da3931be6765013559",
       "functions": [
         "EngineHandle::cancel",
         "Engine::capture",
@@ -34,8 +34,9 @@
         "Engine::arm_pending",
         "Engine::on_quiet",
         "Engine::hold_done",
-        "Engine::cleans_before_confirm",
+        "Engine::cleans_dictation",
         "Engine::format_final_text",
+        "Engine::style_text",
         "Engine::finish_transcript",
         "Engine::start_drive",
         "Engine::on_release",

@@ -17,6 +17,12 @@ after the user cancels or pauses.
 
 The sync commit and source hashes are recorded in `source.json`. The notes below map covered changes to the model.
 
+Dictation style (#770) synchronously shapes accepted Paste in
+`Engine::finish_transcript`, and Submit in `Engine::on_armed` or
+`Engine::prepare_submit` before the preview. It runs after formatting and any
+cleanup, adds no await or control read, and leaves delivery admission and the
+model's actions and bounds unchanged.
+
 Spoken formatting and symbols (#769) add a synchronous pass inside
 `Engine::format_final_text`, between replacements and numbers. Submit preview
 uses the rewritten text through its existing admission and cancellation steps.
