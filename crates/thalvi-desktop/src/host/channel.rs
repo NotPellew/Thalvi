@@ -661,15 +661,17 @@ mod tests {
 
     #[test]
     fn a_client_past_the_connection_limit_is_told_the_app_is_busy_until_one_finishes() {
-        let dir = Dir::new("busy", 0o700);
         let (requests, received) = std::sync::mpsc::channel();
-        let server = serve_in(&dir.0, me(), Duration::from_secs(60), move |request| {
-            let _ = requests.send(request.to_owned());
-            echo(request)
-        })
-        .unwrap();
         let busy = refusal("Thalvi is busy. Try again in a moment.");
         for writes_request in [false, true] {
+            // Each row gets its own app: a place the last row closed is freed only once the app notices.
+            let dir = Dir::new("busy", 0o700);
+            let requests = requests.clone();
+            let server = serve_in(&dir.0, me(), Duration::from_secs(60), move |request| {
+                let _ = requests.send(request.to_owned());
+                echo(request)
+            })
+            .unwrap();
             let mut silent: Vec<UnixStream> = (0..MAX_CONNECTIONS)
                 .map(|_| UnixStream::connect(dir.socket()).unwrap())
                 .collect();
@@ -697,12 +699,12 @@ mod tests {
             };
             assert_eq!(answer, "heard state");
             drop(silent);
+            drop(server);
         }
         assert!(
             !received.try_iter().any(|request| request == "must-not-run"),
             "a refused request never runs"
         );
-        drop(server);
     }
 
     #[test]
