@@ -167,14 +167,15 @@ impl Word<'_> {
 
 fn words(line: &str) -> impl Iterator<Item = Word<'_>> {
     chunks(line).flat_map(|(offset, chunk)| {
-        let link = is_link(chunk);
-        link.then_some((0, chunk))
+        let protected = is_link(chunk);
+        protected
+            .then_some((0, chunk))
             .into_iter()
-            .chain(chunk.unicode_word_indices().filter(move |_| !link))
+            .chain(chunk.unicode_word_indices().filter(move |_| !protected))
             .map(move |(start, text)| Word {
                 start: offset + start,
                 text,
-                link,
+                link: protected,
             })
     })
 }
@@ -430,7 +431,7 @@ fn drop_connectives(mut line: &str, tongue: Tongue) -> &str {
     };
     loop {
         let words: Vec<_> = words(line).take(2).collect();
-        if !words.first().is_some_and(|word| word.start == 0) {
+        if words.first().is_none_or(|word| word.start != 0) {
             return line;
         }
         let Some(after) = phrases.iter().find_map(|phrase| {

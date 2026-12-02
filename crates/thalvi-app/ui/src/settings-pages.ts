@@ -2357,7 +2357,7 @@ function speech(context: PageContext): SpeechRows {
       row("Chat model source", "Writing uses this.", source),
       ...localRows,
       ...manualRows,
-      row("Dictation style", "Shapes pasted and submitted dictation on this computer.", dictationStyle),
+      row("Dictation style", "For paste and submit. Works offline.", dictationStyle),
       row(
         "Write numbers as digits",
         "“fifteen” becomes “15”.",
