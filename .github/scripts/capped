@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Cargo's test runner under mutation testing: caps each test binary at 4 GiB so a mutant that allocates
+# forever fails fast, while rustc, which needs more, stays uncapped.
+ulimit -c 0
+ulimit -v 4194304
+exec "$@"

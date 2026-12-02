@@ -143,10 +143,12 @@ gate_speech() {
 gate_issue_sync() {
   step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
     .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
-    .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg
+    .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
+    .github/scripts/capped .github/scripts/capped.test.sh
   step .github/scripts/issue-refs.test.sh
   step .github/scripts/commit-msg.test.sh
   step .github/scripts/break-it.test.sh
+  step .github/scripts/capped.test.sh
   step .github/scripts/changed.test.sh
   step python3 .github/scripts/required-checks.test.py
   step python3 .github/scripts/changed-tests.test.py
