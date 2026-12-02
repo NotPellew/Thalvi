@@ -665,7 +665,7 @@ mod tests {
         let busy = refusal("Thalvi is busy. Try again in a moment.");
         for writes_request in [false, true] {
             // Each row gets its own app: a place the last row closed is freed only once the app notices.
-            let dir = Dir::new(&format!("busy-{writes_request}"), 0o700);
+            let dir = Dir::new("busy", 0o700);
             let requests = requests.clone();
             let server = serve_in(&dir.0, me(), Duration::from_secs(60), move |request| {
                 let _ = requests.send(request.to_owned());
