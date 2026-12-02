@@ -201,10 +201,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
 
     /// The stored restore token, when there is one.
     fn stored_token(&self) -> Option<String> {
-        std::fs::read_to_string(&self.token_path).ok().and_then(|token| {
-            let token = token.trim();
-            (!token.is_empty()).then(|| token.to_owned())
-        })
+        std::fs::read_to_string(&self.token_path)
+            .ok()
+            .and_then(|token| {
+                let token = token.trim();
+                (!token.is_empty()).then(|| token.to_owned())
+            })
     }
 
     /// Saves `token` over the stored one, owner-only.
@@ -408,7 +410,8 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         let mut paste = self.paste();
         if let Some(session) = paste.session.take() {
             let portal = &self.portal;
-            if let Err(failure) = Self::timed(&mut paste, "portal_close", || portal.close(&session)) {
+            if let Err(failure) = Self::timed(&mut paste, "portal_close", || portal.close(&session))
+            {
                 paste.problem = Some(failure.sentence());
             }
         }
@@ -501,10 +504,10 @@ mod tests {
     impl Portal for FakePortal {
         fn open(&self, restore_token: Option<&str>) -> Result<Opened, PortalFailure> {
             *self.opens.lock().unwrap() += 1;
-            self.calls.lock().unwrap().push(format!(
-                "open:{}",
-                restore_token.unwrap_or("none")
-            ));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("open:{}", restore_token.unwrap_or("none")));
             if let Some(failure) = self.fail_open.lock().unwrap().take() {
                 return Err(failure);
             }
@@ -519,7 +522,12 @@ mod tests {
             })
         }
 
-        fn key(&self, _session: &Session, keycode: u32, pressed: bool) -> Result<(), PortalFailure> {
+        fn key(
+            &self,
+            _session: &Session,
+            keycode: u32,
+            pressed: bool,
+        ) -> Result<(), PortalFailure> {
             self.calls
                 .lock()
                 .unwrap()
@@ -604,7 +612,10 @@ mod tests {
     #[test]
     fn app_styles_are_unavailable_because_gnome_names_no_app() {
         let host = host(|_, _| panic!("app matching must not run a command"));
-        assert_eq!(host.writing_target(&Target::Clipboard), Err(AppMatchLimit::Gnome));
+        assert_eq!(
+            host.writing_target(&Target::Clipboard),
+            Err(AppMatchLimit::Gnome)
+        );
         assert_eq!(host.recent_app(), Err(AppMatchLimit::Gnome));
         assert_eq!(
             AppMatchLimit::Gnome.reason(),
@@ -723,9 +734,12 @@ mod tests {
     fn with_the_switch_off_no_key_is_pressed_and_no_portal_session_is_opened() {
         // High risk: #104 - a regression here would quietly type into arbitrary windows.
         let portal = FakePortal::default();
-        let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
-            Ok(String::new())
-        });
+        let host = host_with_portal(
+            FakeToolkit::default(),
+            portal.clone(),
+            FakeSleep::default(),
+            |_, _| Ok(String::new()),
+        );
         assert_eq!(host.paste_keys(false), Ok(()));
         assert_eq!(host.capture_target(), Ok(Target::Clipboard));
         assert!(host.copies_only());
@@ -733,8 +747,15 @@ mod tests {
             host.deliver(&Target::Clipboard, &typed("hi"), false),
             Ok(Delivered::OnClipboard)
         );
-        assert_eq!(host.deliver(&Target::Clipboard, &typed("hi"), true), Ok(Delivered::OnClipboard));
-        assert_eq!(portal.calls(), Vec::<String>::new(), "the fake portal records zero calls");
+        assert_eq!(
+            host.deliver(&Target::Clipboard, &typed("hi"), true),
+            Ok(Delivered::OnClipboard)
+        );
+        assert_eq!(
+            portal.calls(),
+            Vec::<String>::new(),
+            "the fake portal records zero calls"
+        );
         assert_eq!(host.take_input_calls(), Vec::<InputCall>::new());
         assert_eq!(
             host.paste_keys_switch(),
@@ -743,11 +764,15 @@ mod tests {
     }
 
     #[test]
-    fn with_the_switch_on_a_paste_sets_the_clipboard_then_sends_exactly_ctrl_v_and_reuses_the_session() {
+    fn with_the_switch_on_a_paste_sets_the_clipboard_then_sends_exactly_ctrl_v_and_reuses_the_session()
+     {
         let portal = FakePortal::default();
-        let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
-            Ok(String::new())
-        });
+        let host = host_with_portal(
+            FakeToolkit::default(),
+            portal.clone(),
+            FakeSleep::default(),
+            |_, _| Ok(String::new()),
+        );
         host.paste_keys(true).unwrap();
         assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
         assert_eq!(Target::FocusedWindow.to_string(), "the focused window");
@@ -795,18 +820,28 @@ mod tests {
                 .count(),
             8
         );
-        assert!(calls.iter().all(|call| call.latency <= Duration::from_secs(60)));
+        assert!(
+            calls
+                .iter()
+                .all(|call| call.latency <= Duration::from_secs(60))
+        );
         assert_eq!(host.take_input_calls(), Vec::<InputCall>::new(), "drained");
-        assert_eq!(host.paste_keys_switch(), PasteKeys::Offered { problem: None });
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered { problem: None }
+        );
     }
 
     #[test]
     fn a_submit_waits_250_ms_between_ctrl_v_and_enter() {
         let portal = FakePortal::default();
         let sleep = FakeSleep::default();
-        let host = host_with_portal(FakeToolkit::default(), portal.clone(), sleep.clone(), |_, _| {
-            Ok(String::new())
-        });
+        let host = host_with_portal(
+            FakeToolkit::default(),
+            portal.clone(),
+            sleep.clone(),
+            |_, _| Ok(String::new()),
+        );
         host.paste_keys(true).unwrap();
         let target = host.capture_target().unwrap();
         assert_eq!(
@@ -832,18 +867,22 @@ mod tests {
     #[test]
     fn release_keys_closes_the_session_and_the_next_paste_restores_it_from_the_saved_token() {
         let portal = FakePortal::default();
-        let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
-            Ok(String::new())
-        });
+        let host = host_with_portal(
+            FakeToolkit::default(),
+            portal.clone(),
+            FakeSleep::default(),
+            |_, _| Ok(String::new()),
+        );
         host.paste_keys(true).unwrap();
         let target = host.capture_target().unwrap();
         host.deliver(&target, &typed("hi"), false).unwrap();
         assert_eq!(host.release_keys(), Ok(()));
         assert_eq!(portal.calls().last().map(String::as_str), Some("close"));
-        assert!(host
-            .take_input_calls()
-            .iter()
-            .any(|call| call.name == "portal_close" && call.outcome == "ok"));
+        assert!(
+            host.take_input_calls()
+                .iter()
+                .any(|call| call.name == "portal_close" && call.outcome == "ok")
+        );
         // The next paste restores from the saved token: no new permission request.
         assert_eq!(
             host.deliver(&target, &typed("again"), false),
@@ -903,9 +942,12 @@ mod tests {
         ];
         for (label, failure, sticky, sentence) in cases {
             let portal = FakePortal::default();
-            let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
-                Ok(String::new())
-            });
+            let host = host_with_portal(
+                FakeToolkit::default(),
+                portal.clone(),
+                FakeSleep::default(),
+                |_, _| Ok(String::new()),
+            );
             host.paste_keys(true).unwrap();
             let target = host.capture_target().unwrap();
             match &failure {
@@ -917,7 +959,11 @@ mod tests {
                 Err(HostError::NothingTyped(sentence.to_owned())),
                 "{label}"
             );
-            assert_eq!(clipboard(&host), ["keep me"], "{label}: the text was set first");
+            assert_eq!(
+                clipboard(&host),
+                ["keep me"],
+                "{label}: the text was set first"
+            );
             assert_eq!(
                 host.paste_keys_switch(),
                 PasteKeys::Offered {
@@ -926,7 +972,11 @@ mod tests {
                 "{label}"
             );
             if sticky {
-                assert_eq!(host.capture_target(), Ok(Target::Clipboard), "{label}: sticky");
+                assert_eq!(
+                    host.capture_target(),
+                    Ok(Target::Clipboard),
+                    "{label}: sticky"
+                );
                 assert!(host.copies_only(), "{label}");
                 // Turning the switch on again clears the refusal and asks GNOME again.
                 host.paste_keys(true).unwrap();
@@ -937,7 +987,11 @@ mod tests {
                     "{label}"
                 );
             } else {
-                assert_eq!(host.capture_target(), Ok(Target::FocusedWindow), "{label}: not sticky");
+                assert_eq!(
+                    host.capture_target(),
+                    Ok(Target::FocusedWindow),
+                    "{label}: not sticky"
+                );
                 // The session was dropped, so the next paste reopens it.
                 if matches!(failure, PortalFailure::Closed) {
                     assert_eq!(

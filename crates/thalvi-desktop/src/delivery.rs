@@ -356,7 +356,8 @@ where
             tokio::time::sleep_until(due).await;
             // A new paste can abort this task while it waits here, before host work starts.
             let _clipboard = clipboard.lock().await;
-            let result = call_host(Arc::clone(&host), &metrics, "release_keys", H::release_keys).await;
+            let result =
+                call_host(Arc::clone(&host), &metrics, "release_keys", H::release_keys).await;
             if let Err(error) = result
                 && !matches!(error, HostError::Unsupported(_))
             {
@@ -1598,7 +1599,11 @@ mod tests {
         tokio::time::advance(Duration::from_secs(60)).await;
         assert!(!delivery.released().await);
         assert!(
-            !delivery.host().calls().iter().any(|call| call == "release_keys")
+            !delivery
+                .host()
+                .calls()
+                .iter()
+                .any(|call| call == "release_keys")
         );
     }
 

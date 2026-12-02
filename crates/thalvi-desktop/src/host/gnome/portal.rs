@@ -213,17 +213,15 @@ impl RemoteDesktop {
         let message = waiting
             .recv_timeout(RESPONSE_WAIT)
             .map_err(|_| {
-                PortalFailure::Other("The desktop portal did not answer within a minute.".to_owned())
+                PortalFailure::Other(
+                    "The desktop portal did not answer within a minute.".to_owned(),
+                )
             })?
             .transpose()
             .map_err(|error| classify(&error))?
-            .ok_or_else(|| {
-                PortalFailure::Other("The portal's answer stream ended.".to_owned())
-            })?;
-        let (response, results): (u32, HashMap<String, OwnedValue>) = message
-            .body()
-            .deserialize()
-            .map_err(|error| {
+            .ok_or_else(|| PortalFailure::Other("The portal's answer stream ended.".to_owned()))?;
+        let (response, results): (u32, HashMap<String, OwnedValue>) =
+            message.body().deserialize().map_err(|error| {
                 PortalFailure::Other(format!("The portal's answer could not be read: {error}"))
             })?;
         match response {
@@ -296,10 +294,15 @@ impl RemoteDesktop {
     }
 
     fn close(&self, session: &Session) -> Result<(), PortalFailure> {
-        Proxy::new(&self.connection, PORTAL_DEST, session.0.clone(), SESSION_IFACE)
-            .map_err(|_| PortalFailure::Missing)?
-            .call("Close", &())
-            .map_err(|error| classify(&error))
+        Proxy::new(
+            &self.connection,
+            PORTAL_DEST,
+            session.0.clone(),
+            SESSION_IFACE,
+        )
+        .map_err(|_| PortalFailure::Missing)?
+        .call("Close", &())
+        .map_err(|error| classify(&error))
     }
 }
 

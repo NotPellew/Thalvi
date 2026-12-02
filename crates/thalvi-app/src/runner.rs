@@ -3891,7 +3891,11 @@ mod tests {
         }
 
         fn paste_keys(&self, on: bool) -> Result<(), thalvi_desktop::host::HostError> {
-            self.called(if on { "paste_keys:on" } else { "paste_keys:off" });
+            self.called(if on {
+                "paste_keys:on"
+            } else {
+                "paste_keys:off"
+            });
             Ok(())
         }
 
@@ -4140,7 +4144,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_paste_keys_switch_reaches_the_host_at_start_and_when_an_applied_config_changes_it() {
+    async fn the_paste_keys_switch_reaches_the_host_at_start_and_when_an_applied_config_changes_it()
+    {
         LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(Mutex::new(Vec::new()));

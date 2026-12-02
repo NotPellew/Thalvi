@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall, OverlayEvent,
-    OverlayFrame, PasteKeys, PasteText, RequestServer, Restored, WebUrl, WindowApp, channel,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall,
+    OverlayEvent, OverlayFrame, PasteKeys, PasteText, RequestServer, Restored, WebUrl, WindowApp,
+    channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -666,21 +667,21 @@ mod tests {
             Err(foreign())
         );
         let desktop = Desktop::Gnome(Gnome::system());
-        assert_eq!(desktop.capture_target(), Ok(Target::Gnome(GnomeTarget::Clipboard)));
+        assert_eq!(
+            desktop.capture_target(),
+            Ok(Target::Gnome(GnomeTarget::Clipboard))
+        );
         assert_eq!(desktop.recent_app(), Err(AppMatchLimit::Gnome));
         assert_eq!(
             desktop.writing_target(&Target::Gnome(GnomeTarget::Clipboard)),
             Err(AppMatchLimit::Gnome)
         );
-        assert_eq!(desktop.paste_keys_switch(), PasteKeys::Offered { problem: None });
+        assert_eq!(
+            desktop.paste_keys_switch(),
+            PasteKeys::Offered { problem: None }
+        );
         assert_eq!(desktop.take_input_calls(), Vec::<InputCall>::new());
-        assert!(matches!(
-            desktop.paste_keys(false),
-            Ok(())
-        ));
-        assert!(matches!(
-            desktop.release_keys(),
-            Ok(())
-        ));
+        assert!(matches!(desktop.paste_keys(false), Ok(())));
+        assert!(matches!(desktop.release_keys(), Ok(())));
     }
 }

@@ -288,11 +288,14 @@ impl Host for FakeHost {
             format!("deliver:{}:{:?}:enter={enter}", target.0, text.as_str()),
         );
         if self.portal && result.is_ok() {
-            self.input_calls.lock().expect("the fake host's lock").push(InputCall {
-                name: "portal_keys",
-                outcome: "ok",
-                latency: std::time::Duration::from_millis(1),
-            });
+            self.input_calls
+                .lock()
+                .expect("the fake host's lock")
+                .push(InputCall {
+                    name: "portal_keys",
+                    outcome: "ok",
+                    latency: std::time::Duration::from_millis(1),
+                });
         }
         result.map(|()| {
             if self.shell_copied {
