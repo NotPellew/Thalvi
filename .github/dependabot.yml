@@ -22,3 +22,6 @@ updates:
       # zbus 6 drops the blocking API; wait until accesskit and atspi move to it (#900).
       - dependency-name: "zbus"
         versions: [">=6"]
+      # Dependabot moved windows-core to 0.100 without windows, which no longer builds; move the family by hand.
+      - dependency-name: "windows*"
+        versions: [">=0.100"]
