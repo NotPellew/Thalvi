@@ -269,10 +269,13 @@ where
                 if learn {
                     armed = Some(self.host.watch_field(&target));
                 }
-                self.call(recorder, "deliver", move |host| {
-                    host.deliver(&target, &pasted, enter)
-                })
-                .await
+                let result = self
+                    .call(recorder, "deliver", move |host| {
+                        host.deliver(&target, &pasted, enter)
+                    })
+                    .await;
+                self.drain_input_calls(recorder);
+                result
             }
             (_, Err(error)) => Err(error),
             (Err(error), Ok(_)) => Err(HostError::NothingTyped(format!(
@@ -322,6 +325,59 @@ where
                 maybe_partial: matches!(error, HostError::MaybePartial(_)),
                 ..self.keep(recorder, text, &error).await
             },
+        }
+    }
+
+    /// Records the host's input calls drained after a `deliver` as host-call metrics, and asks
+    /// for the session to be released [`RELEASE_AFTER`] after the last paste that made any.
+    fn drain_input_calls(&self, recorder: &Recorder) {
+        let calls = self.host.take_input_calls();
+        let metrics = recorder.metrics();
+        for call in &calls {
+            metrics.metric(
+                Event::HostCall,
+                call.outcome,
+                Some(call.latency),
+                json!({"call": call.name}),
+            );
+        }
+        if !calls.is_empty() {
+            self.release_later(metrics);
+        }
+    }
+
+    /// Asks the host to close its input session [`RELEASE_AFTER`] from now, instead of after an
+    /// earlier paste that made input calls.
+    fn release_later(&self, metrics: Metrics) {
+        let host = Arc::clone(&self.host);
+        let clipboard = Arc::clone(&self.clipboard);
+        let due = tokio::time::Instant::now() + RELEASE_AFTER;
+        let release = tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            // A new paste can abort this task while it waits here, before host work starts.
+            let _clipboard = clipboard.lock().await;
+            let result = call_host(Arc::clone(&host), &metrics, "release_keys", H::release_keys).await;
+            if let Err(error) = result
+                && !matches!(error, HostError::Unsupported(_))
+            {
+                tracing::warn!("The input session was not closed: {error}");
+            }
+            for call in host.take_input_calls() {
+                metrics.metric(
+                    Event::HostCall,
+                    call.outcome,
+                    Some(call.latency),
+                    json!({"call": call.name}),
+                );
+            }
+        });
+        let earlier = self
+            .release
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(release);
+        if let Some(earlier) = earlier {
+            earlier.abort();
         }
     }
 
