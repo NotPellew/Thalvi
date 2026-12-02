@@ -8187,3 +8187,65 @@ async fn a_toggle_that_waited_to_be_told_from_a_chord_keeps_the_words_said_meanw
         })
         .await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_closed_microphone_reports_its_failure_through_the_frame_source_trait() {
+    use std::io::Write;
+    use thalvi_desktop::audio::Microphone;
+
+    const TEST: &str =
+        "a_closed_microphone_reports_its_failure_through_the_frame_source_trait";
+    const CHECKED: &str = "Checked the trait's failure report";
+    if std::env::var_os("THALVI_NULL_INPUT_TEST").is_some() {
+        let (mut microphone, mut frames) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut microphone = Microphone::new(
+                        InputGate::default(),
+                        None,
+                        Recorder::disabled().metrics(),
+                    );
+                    let frames = microphone.open().expect("the null input opens");
+                    (microphone, frames)
+                })
+                .join()
+                .unwrap()
+        });
+        microphone.pause();
+        assert_eq!(
+            FrameSource::failure(&mut frames),
+            Some(AudioError::Closed),
+            "the trait impl must report what the microphone's Frames report"
+        );
+        println!("{CHECKED}");
+        return;
+    }
+
+    // ALSA reads its configuration process-wide, so only the child gets the software input.
+    let config = std::env::temp_dir().join(format!("thalvi-input-alsa-{}.conf", std::process::id()));
+    std::fs::File::create_new(&config)
+        .unwrap()
+        .write_all(b"pcm.!default { type null }\n")
+        .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("ALSA_CONFIG_PATH", &config)
+            .env("THALVI_NULL_INPUT_TEST", "1")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    std::fs::remove_file(&config).unwrap();
+    let result = result
+        .expect("the null-input trait test finished")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && stdout.contains(CHECKED),
+        "{stdout}\n{stderr}"
+    );
+}
