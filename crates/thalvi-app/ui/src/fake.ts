@@ -2,7 +2,7 @@
 // and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -105,6 +105,7 @@ const SETTINGS: Settings = {
   writing: null,
   writing_default_prompt: "Write what I dictated as clear text.",
   history: { enabled: true, limit: 200 },
+  gnome_paste: false,
 };
 
 /** The settings as the desktop holds them, with every string a person or a model can supply made long. */
@@ -435,6 +436,12 @@ export function fakeBackend(params: URLSearchParams): Backend {
           ? { kind: "unavailable", reason: text("Added by the installer; uninstalling removes it."), line: null }
           : { kind: "available", on: menuEntry, problem: null },
       ),
+    getPasteKeysSwitch: () =>
+      Promise.resolve(
+        params.has("gnome")
+          ? { kind: "offered", problem: params.has("gnome-problem") ? text("GNOME refused Thalvi's request to press keys.") : null }
+          : { kind: "not_offered" },
+      ) as Promise<PasteKeysState>,
     setMenuEntry: (on) => {
       menuEntry = on;
       return Promise.resolve();

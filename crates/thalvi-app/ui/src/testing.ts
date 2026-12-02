@@ -1,7 +1,7 @@
 // Test doubles shared by the page tests.
 
 import { vi } from "vitest";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { applyPatch } from "./fake.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -42,6 +42,7 @@ export const SETTINGS: Settings = {
   writing: null,
   writing_default_prompt: "Write what I dictated as clear text.",
   history: { enabled: true, limit: 200 },
+  gnome_paste: false,
 };
 
 export const WAKE_MODELS_INFO: WakeModelInfo[] = [
@@ -229,6 +230,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     getStartAtLogin: vi.fn<() => Promise<SwitchState>>(() => Promise.resolve({ kind: "available", on: false, problem: null })),
     setStartAtLogin: vi.fn<(on: boolean) => Promise<void>>(() => Promise.resolve()),
     getMenuEntry: vi.fn<() => Promise<SwitchState>>(() => Promise.resolve({ kind: "available", on: false, problem: null })),
+    getPasteKeysSwitch: vi.fn<() => Promise<PasteKeysState>>(() => Promise.resolve({ kind: "not_offered" })),
     setMenuEntry: vi.fn<(on: boolean) => Promise<void>>(() => Promise.resolve()),
     copyLoginLine: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     validateSpeechModelFolder: vi.fn<(path: string) => Promise<void>>(() => Promise.resolve()),

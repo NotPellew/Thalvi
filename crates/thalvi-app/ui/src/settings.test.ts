@@ -790,6 +790,41 @@ describe("the wake word picker", () => {
     expect(rowOf("Wake words").querySelector(".note:not([hidden])")?.textContent ?? "").toBe(notice);
   });
 
+  it("offers the paste-keys row only where the desktop offers the switch", async () => {
+    const stub = await open();
+    expect(stub.backend.getPasteKeysSwitch).toHaveBeenCalledTimes(1);
+    expect(Array.from(root.querySelectorAll<HTMLElement>(".row")).some((row) => row.dataset["label"] === "paste into the focused window (at your own risk)")).toBe(false);
+
+    stub.backend.getPasteKeysSwitch.mockResolvedValue({ kind: "offered", problem: null });
+    document.body.innerHTML = '<div id="settings"></div>';
+    root = document.getElementById("settings") as HTMLElement;
+    mountSettings(root, stub.backend);
+    await settle();
+    const input = control("Paste into the focused window (at your own risk)", "input");
+    expect(input.checked).toBe(false);
+
+    flip(input);
+    await settle();
+    expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ gnome_paste: true }]);
+    expect(sent(stub).gnome_paste).toBe(true);
+  });
+
+  it("shows the paste-keys row's risk text and the last portal problem on GNOME", async () => {
+    const stub = await open();
+    stub.backend.getPasteKeysSwitch.mockResolvedValue({
+      kind: "offered",
+      problem: "GNOME refused Thalvi's request to press keys.",
+    });
+    document.body.innerHTML = '<div id="settings"></div>';
+    root = document.getElementById("settings") as HTMLElement;
+    mountSettings(root, stub.backend);
+    await settle();
+    const row = rowOf("Paste into the focused window (at your own risk)");
+    expect(row.textContent).toContain("GNOME doesn't tell Thalvi which window is focused.");
+    expect(row.textContent).toContain("Off: dictation stays on the clipboard.");
+    expect(row.querySelector(".note:not([hidden])")?.textContent).toBe("GNOME refused Thalvi's request to press keys.");
+  });
+
   const badge = (label: string): string => rowOf(label).querySelector(".badge")?.textContent ?? "";
   const problem = (label: string): string =>
     rowOf(label).querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
