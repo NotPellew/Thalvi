@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::report::UserError;
 use crate::secondary::base_url;
 use crate::spoken;
+use crate::style::Style;
 
 /// How long writing may take in all before nothing is pasted.
 pub const LIMIT: Duration = Duration::from_secs(15);
@@ -124,6 +125,8 @@ struct RawWriting {
     apps: Vec<AppStyle>,
     #[serde(default)]
     clean_dictation: bool,
+    #[serde(default)]
+    style: Style,
     #[serde(default = "on")]
     numbers_as_digits: bool,
     #[serde(default)]
@@ -182,6 +185,7 @@ pub struct Writing {
     openings: Vec<Opening>,
     apps: Vec<AppStyle>,
     clean_dictation: bool,
+    style: Style,
     numbers_as_digits: bool,
     spoken: spoken::Options,
 }
@@ -201,6 +205,7 @@ impl fmt::Debug for Writing {
                 .finish_non_exhaustive(),
             Destination::None => f
                 .debug_struct("Writing")
+                .field("style", &self.style)
                 .field("numbers_as_digits", &self.numbers_as_digits)
                 .field("spoken", &self.spoken)
                 .finish_non_exhaustive(),
@@ -231,6 +236,8 @@ impl Serialize for Writing {
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             clean_dictation: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
+            style: Option<Style>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             numbers_as_digits: Option<bool>,
             #[serde(skip_serializing_if = "Option::is_none")]
             spoken_formatting: Option<bool>,
@@ -252,6 +259,7 @@ impl Serialize for Writing {
             openings: &self.openings,
             apps: &self.apps,
             clean_dictation: self.clean_dictation,
+            style: (self.style != Style::AsSaid).then_some(self.style),
             numbers_as_digits: (!self.numbers_as_digits).then_some(false),
             spoken_formatting: self.spoken.formatting.then_some(true),
             spoken_symbols: self.spoken.symbols.then_some(true),
@@ -315,6 +323,7 @@ impl Writing {
             openings: checked,
             apps: styles,
             clean_dictation: raw.clean_dictation,
+            style: raw.style,
             numbers_as_digits: raw.numbers_as_digits,
             spoken: spoken::Options {
                 formatting: raw.spoken_formatting.0,
@@ -327,6 +336,11 @@ impl Writing {
     #[must_use]
     pub fn clean_dictation(&self) -> bool {
         self.clean_dictation
+    }
+
+    /// The local style applied to paste and submit text.
+    pub(crate) fn style(&self) -> Style {
+        self.style
     }
 
     /// Whether a delivered dictation gets its number words as digits.
