@@ -809,12 +809,9 @@ describe("the wake word picker", () => {
     expect(sent(stub).gnome_paste).toBe(true);
   });
 
-  it("shows the paste-keys row's risk text and the last portal problem on GNOME", async () => {
+  it("shows the paste-keys row's risk text and the last portal problem on GNOME, also after a dictation refused", async () => {
     const stub = await open();
-    stub.backend.getPasteKeysSwitch.mockResolvedValue({
-      kind: "offered",
-      problem: "GNOME refused Thalvi's request to press keys.",
-    });
+    stub.backend.getPasteKeysSwitch.mockResolvedValue({ kind: "offered", problem: null });
     document.body.innerHTML = '<div id="settings"></div>';
     root = document.getElementById("settings") as HTMLElement;
     mountSettings(root, stub.backend);
@@ -822,7 +819,18 @@ describe("the wake word picker", () => {
     const row = rowOf("Paste into the focused window (at your own risk)");
     expect(row.textContent).toContain("GNOME doesn't tell Thalvi which window is focused.");
     expect(row.textContent).toContain("Off: dictation stays on the clipboard.");
-    expect(row.querySelector(".note:not([hidden])")?.textContent).toBe("GNOME refused Thalvi's request to press keys.");
+    expect(row.querySelector(".note:not([hidden])")).toBeNull();
+
+    // The refusal comes during a dictation, while the window stays open.
+    stub.backend.getPasteKeysSwitch.mockResolvedValue({
+      kind: "offered",
+      problem: "GNOME refused Thalvi's request to press keys.",
+    });
+    stub.emit({ state: "capturing", target: null, committed: "", partial: null, notice: null });
+    stub.emit({ state: "listening" });
+    await settle();
+    expect(rowOf("Paste into the focused window (at your own risk)").querySelector(".note:not([hidden])")?.textContent)
+      .toBe("GNOME refused Thalvi's request to press keys.");
   });
 
   const badge = (label: string): string => rowOf(label).querySelector(".badge")?.textContent ?? "";

@@ -770,19 +770,28 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
 }
 
 /** The GNOME-only switch that makes Thalvi press Ctrl+V itself; no row where it is not offered. */
-function pasteKeysRow({ settings, controls, apply, pasteKeys }: PageContext): HTMLElement[] {
+function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: PageContext): HTMLElement[] {
   if (pasteKeys.kind !== "offered") return [];
   const problem = note();
   say(problem, pasteKeys.problem ?? "");
+  // A refusal happens during a dictation, after the page was built.
+  const before = live.refresh;
+  live.refresh = () => {
+    before();
+    void backend.getPasteKeysSwitch().then(
+      (state) => { say(problem, state.kind === "offered" ? state.problem ?? "" : ""); },
+      (error: unknown) => { say(problem, errorText(error)); },
+    );
+  };
   const toggle = controls.toggle(settings.gnome_paste, (wanted) => apply((next) => {
     next.gnome_paste = wanted;
   }));
   return [
     group("Paste"),
     row("Paste into the focused window (at your own risk)", [
-      "GNOME doesn't tell Thalvi which window is focused. Text goes to",
-      "whatever has focus when the pause ends, and multi-line text can",
-      "run in a terminal. Off: dictation stays on the clipboard.",
+      "GNOME doesn't tell Thalvi which window is focused.",
+      "Text goes to whatever has focus when the pause ends, and multi-line text can run in a terminal.",
+      "Off: dictation stays on the clipboard.",
     ], {
       node: el("span", { class: "stack" }, toggle.node, problem),
       field: toggle.field,
