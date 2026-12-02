@@ -1,8 +1,9 @@
 //! Shapes delivered dictation in the chosen dictation style with fixed local rules.
 
-use std::ops::Range;
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::secondary::Language;
 
@@ -51,6 +52,14 @@ const ENGLISH_EXPANSIONS: [(&str, &str); 5] = [
     ("lemme", "let me"),
 ];
 
+const NOTE_BREAKS: &[(&[&str], &str)] = &[
+    (&["new", "line"], ""),
+    (&["neue", "zeile"], ""),
+    (&["bullet", "point"], "- "),
+    (&["bullet"], "- "),
+    (&["stichpunkt"], "- "),
+];
+
 const ENGLISH_CONNECTIVES: &[&[&str]] = &[
     &["and", "then"],
     &["okay", "so"],
@@ -59,7 +68,6 @@ const ENGLISH_CONNECTIVES: &[&[&str]] = &[
     &["well"],
     &["and"],
 ];
-
 const GERMAN_CONNECTIVES: &[&[&str]] = &[
     &["und", "dann"],
     &["na", "ja"],
@@ -68,538 +76,373 @@ const GERMAN_CONNECTIVES: &[&[&str]] = &[
     &["und"],
 ];
 
-/// `text` in `style`, using `language` to choose the rules.
-#[must_use]
+/// Shapes settled dictation using the detected language or the configured hint.
 pub(crate) fn apply(text: &str, style: Style, language: Option<Language>) -> String {
     if style == Style::AsSaid {
         return text.to_owned();
     }
     let tongue = Tongue::of(language, text);
-    let mut out = normalize(text);
-    drop_fillers(&mut out, tongue);
-    match style {
-        Style::AsSaid => unreachable!("as said returns above"),
-        Style::Polished => {
-            if tongue == Tongue::English {
-                expand_contractions(&mut out);
-                english_i(&mut out, true);
-            }
-            if tongue != Tongue::Other {
-                change_sentence_words(&mut out, true);
-            }
-            add_final_periods(&mut out);
+    let short = !text.contains('\n');
+    let mut quotes = Quotes::default();
+    let mut result = String::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            result.push('\n');
         }
-        Style::Casual => {
-            if tongue == Tongue::English {
-                english_i(&mut out, false);
+        let line = normalize(line);
+        let line = drop_fillers(&line, tongue);
+        if style == Style::Notes && tongue != Tongue::Other {
+            let broken = note_breaks(&line, &mut quotes);
+            for (index, line) in broken.split('\n').enumerate() {
+                if index > 0 {
+                    result.push('\n');
+                }
+                result.push_str(&note_items(line, tongue));
             }
-            if tongue != Tongue::Other {
-                change_sentence_words(&mut out, false);
+        } else {
+            let cased = if tongue == Tongue::Other || style == Style::Notes {
+                line.into_owned()
+            } else {
+                sentence_case(&line, style, tongue, &mut quotes)
+            };
+            match style {
+                Style::Polished if !cased.is_empty() && !ends_in_mark(&cased) => {
+                    result.push_str(&cased);
+                    result.push('.');
+                }
+                Style::Notes => result.push_str(without_period(&cased)),
+                Style::Casual if short && sentence_ends(&cased, true).nth(1).is_none() => {
+                    result.push_str(without_period(&cased));
+                }
+                _ => result.push_str(&cased),
             }
-            drop_short_final_period(&mut out);
-        }
-        Style::Notes => {
-            if tongue != Tongue::Other {
-                spoken_breaks(&mut out, tongue);
-                note_items(&mut out, tongue);
-            }
-            drop_line_periods(&mut out);
         }
     }
-    if out.chars().any(char::is_alphanumeric) {
-        out
+    if result.chars().any(char::is_alphanumeric) {
+        result
     } else {
         text.to_owned()
     }
 }
 
-fn normalize(text: &str) -> String {
-    text.split('\n')
-        .map(|line| {
-            line.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+fn normalize(line: &str) -> String {
+    line.trim()
+        .split([' ', '\t'])
+        .filter(|chunk| !chunk.is_empty())
         .collect::<Vec<_>>()
-        .join("\n")
+        .join(" ")
 }
 
-/// Which bytes belong to a URL or an email token: those stay exactly as said.
-fn protected_mask(text: &str) -> Vec<bool> {
-    let mut mask = vec![false; text.len() + 1];
-    let mut start = None;
-    for (at, character) in text.char_indices() {
-        if character.is_whitespace() {
-            if let Some(from) = start.take() {
-                if is_link(&text[from..at]) {
-                    mask[from..=at].fill(true);
-                }
-            }
-        } else if start.is_none() {
-            start = Some(at);
-        }
-    }
-    if let Some(from) = start
-        && is_link(&text[from..])
-    {
-        mask[from..].fill(true);
-    }
-    mask
+fn chunks(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    line.split_inclusive(char::is_whitespace)
+        .scan(0, |offset, chunk| {
+            let start = *offset;
+            *offset += chunk.len();
+            Some((start, chunk.trim_end()))
+        })
+        .filter(|(_, chunk)| !chunk.is_empty())
 }
 
 fn is_link(chunk: &str) -> bool {
-    chunk.contains("://") || chunk.contains('@') || chunk.to_ascii_lowercase().starts_with("www.")
+    chunk.contains("://")
+        || chunk.contains('@')
+        || chunk
+            .trim_start_matches(['"', '“', '„', '«', '(', '[', '<'])
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("www."))
 }
 
-/// Which bytes are inside a quoted span: contractions there are not expanded or changed.
-fn quote_mask(text: &str) -> Vec<bool> {
-    let mut mask = vec![false; text.len() + 1];
-    let mut expected: Vec<char> = Vec::new();
-    for (at, character) in text.char_indices() {
-        mask[at] = !expected.is_empty();
-        match character {
-            '"' => toggle(&mut expected, '"', '"'),
-            '“' => {
-                if expected.last() == Some(&'“') {
-                    expected.pop();
-                } else {
-                    expected.push('”');
-                }
-            }
-            '„' => expected.push('“'),
-            '«' => expected.push('»'),
-            '»' => {
-                if expected.last() == Some(&'«') {
-                    expected.pop();
-                }
-            }
-            '”' => {
-                if expected.last() == Some(&'“') {
-                    expected.pop();
-                }
-            }
-            _ => {}
-        }
-    }
-    mask
-}
-
-fn toggle(expected: &mut Vec<char>, open: char, close: char) {
-    if expected.last() == Some(&open) {
-        expected.pop();
-    } else {
-        expected.push(close);
-    }
-}
-
-struct Word {
-    text: String,
-    lower: String,
+#[derive(Clone, Copy)]
+struct Word<'a> {
     start: usize,
-    end: usize,
-    protected: bool,
-    quoted: bool,
+    text: &'a str,
+    link: bool,
 }
 
-/// Runs of letters and digits, keeping an apostrophe inside a contraction with the word.
-fn words(text: &str, protected: &[bool], quoted: &[bool]) -> Vec<Word> {
-    let mut result = Vec::new();
-    let mut start = None;
-    let mut end = 0;
-    for (at, character) in text.char_indices() {
-        if character.is_alphanumeric() {
-            start.get_or_insert(at);
-            end = at + character.len_utf8();
-        } else if (character == '\'' || character == '’')
-            && start.is_some()
-            && text[end..].chars().next().is_some_and(char::is_alphabetic)
-        {
-            end = at + character.len_utf8();
-        } else if let Some(from) = start.take() {
-            result.push(Word {
-                text: text[from..end].to_owned(),
-                lower: text[from..end].to_lowercase(),
-                start: from,
-                end,
-                protected: protected.get(from).copied().unwrap_or(false),
-                quoted: quoted.get(from).copied().unwrap_or(false),
+impl Word<'_> {
+    fn end(self) -> usize {
+        self.start + self.text.len()
+    }
+}
+
+fn words(line: &str) -> impl Iterator<Item = Word<'_>> {
+    chunks(line).flat_map(|(offset, chunk)| {
+        let link = is_link(chunk);
+        link.then_some((0, chunk))
+            .into_iter()
+            .chain(chunk.unicode_word_indices().filter(move |_| !link))
+            .map(move |(start, text)| Word {
+                start: offset + start,
+                text,
+                link,
+            })
+    })
+}
+
+fn drop_fillers(line: &str, tongue: Tongue) -> Cow<'_, str> {
+    let fillers = tongue.fillers();
+    if fillers.is_empty() {
+        return Cow::Borrowed(line);
+    }
+    let mut out = String::new();
+    let mut cursor = 0;
+    for word in words(line)
+        .filter(|word| !word.link && fillers.contains(&word.text.to_lowercase().as_str()))
+    {
+        let before = &line[cursor..word.start];
+        let after = line[word.end()..].trim_start();
+        if let Some(after_comma) = after.strip_prefix(',') {
+            out.push_str(before);
+            cursor = line.len() - after_comma.len();
+        } else {
+            let previous = before.trim_end();
+            let previous_is_link = previous.split_whitespace().next_back().is_some_and(is_link);
+            out.push_str(if previous_is_link {
+                before
+            } else {
+                previous.strip_suffix(',').unwrap_or(before)
             });
-            end = 0;
+            cursor = word.end();
         }
     }
-    if let Some(from) = start {
-        result.push(Word {
-            text: text[from..end].to_owned(),
-            lower: text[from..end].to_lowercase(),
-            start: from,
-            end,
-            protected: protected.get(from).copied().unwrap_or(false),
-            quoted: quoted.get(from).copied().unwrap_or(false),
-        });
-    }
-    result
-}
-
-fn no_marks(text: &str) -> Vec<bool> {
-    vec![false; text.len() + 1]
-}
-
-fn apply_edits(text: &mut String, mut edits: Vec<(Range<usize>, String)>) {
-    edits.sort_by_key(|(range, _)| range.start);
-    for (range, replacement) in edits.into_iter().rev() {
-        text.replace_range(range, &replacement);
-    }
-}
-
-fn first_letter(text: &str, upper: bool) -> String {
-    let mut letters = text.chars();
-    let Some(first) = letters.next() else {
-        return String::new();
-    };
-    let changed: String = if upper {
-        first.to_uppercase().collect()
+    if cursor == 0 {
+        Cow::Borrowed(line)
     } else {
-        first.to_lowercase().collect()
-    };
-    format!("{changed}{}", letters.as_str())
-}
-
-/// Acronyms and words with an inner capital keep their case.
-fn keep_case(word: &str) -> bool {
-    let letters: Vec<char> = word.chars().filter(|character| character.is_alphabetic()).collect();
-    letters.len() >= 2 && letters.iter().all(|letter| letter.is_uppercase())
-        || letters.iter().skip(1).any(|letter| letter.is_uppercase())
-}
-
-fn line_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for (at, _) in text.match_indices('\n') {
-        ranges.push(start..at);
-        start = at + 1;
+        out.push_str(&line[cursor..]);
+        Cow::Owned(normalize(&out))
     }
-    ranges.push(start..text.len());
-    ranges
 }
 
-fn drop_fillers(text: &mut String, tongue: Tongue) {
-    if tongue == Tongue::Other {
-        return;
+#[derive(Default)]
+struct Quotes(Vec<char>);
+
+impl Quotes {
+    fn read(&mut self, text: &str) {
+        for character in text.chars() {
+            if self.0.last() == Some(&character) {
+                self.0.pop();
+            } else if let Some(closing) = match character {
+                '"' => Some('"'),
+                '“' => Some('”'),
+                '„' => Some('“'),
+                '«' => Some('»'),
+                _ => None,
+            } {
+                self.0.push(closing);
+            }
+        }
     }
-    let protected = protected_mask(text);
-    let mut edits = Vec::new();
-    for word in words(text, &protected, &no_marks(text)) {
-        if word.protected || !tongue.fillers().contains(&word.lower.as_str()) {
-            continue;
-        }
-        let mut start = word.start;
-        let mut end = word.end;
-        let before = text[..start].trim_end();
-        if before.ends_with(',') {
-            start = before.len() - 1;
-        }
-        let after = text[end..].trim_start();
-        if after.starts_with(',') {
-            end += text[end..].len() - after.len() + 1;
-        }
-        edits.push((start..end, String::new()));
+
+    fn inside(&self) -> bool {
+        !self.0.is_empty()
     }
-    apply_edits(text, edits);
-    *text = normalize(text);
 }
 
-fn expand_contractions(text: &mut String) {
-    let protected = protected_mask(text);
-    let quoted = quote_mask(text);
-    let mut edits = Vec::new();
-    for word in words(text, &protected, &quoted) {
-        if word.protected || word.quoted {
-            continue;
-        }
-        let Some((_, expanded)) = ENGLISH_EXPANSIONS
-            .iter()
-            .find(|(spoken, _)| *spoken == word.lower)
-        else {
-            continue;
-        };
-        let replacement = if word
-            .text
-            .chars()
-            .next()
-            .is_some_and(char::is_uppercase)
+const CLOSING_QUOTES: &[char] = &['"', '”', '“', '»'];
+
+fn ends_in_mark(line: &str) -> bool {
+    line.trim_end_matches(CLOSING_QUOTES)
+        .ends_with(['.', '!', '?', '…', ':', ';'])
+}
+
+fn sentence_ends(line: &str, ellipsis: bool) -> impl Iterator<Item = usize> {
+    chunks(line).filter_map(move |(start, chunk)| {
+        let ending = chunk.trim_end_matches(CLOSING_QUOTES);
+        (!is_link(chunk)
+            && (ending.ends_with(['.', '!', '?']) || ellipsis && ending.ends_with('…')))
+        .then_some(start + chunk.len())
+    })
+}
+
+fn without_period(line: &str) -> &str {
+    match line.strip_suffix('.') {
+        Some(before)
+            if !before.ends_with(['.', '…'])
+                && !line.split_whitespace().next_back().is_some_and(is_link) =>
         {
-            first_letter(expanded, true)
+            before
+        }
+        _ => line,
+    }
+}
+
+fn with_first_case(out: &mut String, word: &str, upper: bool) {
+    let mut characters = word.chars();
+    if let Some(first) = characters.next() {
+        if upper {
+            out.extend(first.to_uppercase());
         } else {
-            (*expanded).to_owned()
-        };
-        edits.push((word.start..word.end, replacement));
+            out.extend(first.to_lowercase());
+        }
+        out.push_str(characters.as_str());
     }
-    apply_edits(text, edits);
 }
 
-fn english_i(text: &mut String, upper: bool) {
-    let protected = protected_mask(text);
-    let quoted = quote_mask(text);
-    let mut edits = Vec::new();
-    for word in words(text, &protected, &quoted) {
-        if word.protected || word.quoted {
-            continue;
+fn has_inner_capital(word: &str) -> bool {
+    word.chars()
+        .filter(|character| character.is_alphabetic())
+        .skip(1)
+        .any(char::is_uppercase)
+}
+
+fn sentence_case(line: &str, style: Style, tongue: Tongue, quotes: &mut Quotes) -> String {
+    let upper = style == Style::Polished;
+    let mut ends = sentence_ends(line, false).peekable();
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0;
+    let mut starts = true;
+    for word in words(line) {
+        let gap = &line[cursor..word.start];
+        out.push_str(gap);
+        quotes.read(gap);
+        while ends.next_if(|&end| end <= word.start).is_some() {
+            starts = true;
         }
-        let replacement = match word.lower.as_str() {
-            "i" => "i",
-            "i'm" => "i'm",
-            "i've" => "i've",
-            "i'll" => "i'll",
-            "i'd" => "i'd",
-            _ => continue,
-        };
-        let replacement = if upper {
-            first_letter(replacement, true)
+
+        if word.link {
+            out.push_str(word.text);
+            quotes.read(word.text);
+        } else if tongue == Tongue::English
+            && !quotes.inside()
+            && let Some((shaped, capitalize)) = english_word(word.text, upper, starts)
+        {
+            with_first_case(&mut out, &shaped, capitalize);
+        } else if starts && (upper || !has_inner_capital(word.text)) {
+            with_first_case(&mut out, word.text, upper);
         } else {
-            replacement.to_owned()
-        };
-        if replacement != word.text {
-            edits.push((word.start..word.end, replacement));
+            out.push_str(word.text);
+        }
+        cursor = word.end();
+        if word.link || word.text.chars().any(char::is_alphabetic) {
+            starts = false;
         }
     }
-    apply_edits(text, edits);
+    out.push_str(&line[cursor..]);
+    quotes.read(&line[cursor..]);
+    out
 }
 
-/// Capitalizes or lowercases the first letter of each line and after a sentence mark.
-fn change_sentence_words(text: &mut String, upper: bool) {
-    let protected = protected_mask(text);
-    let quoted = quote_mask(text);
-    let mut edits = Vec::new();
-    for line in line_ranges(text) {
-        let line_text = &text[line.clone()];
-        let mut previous = line.start;
-        let mut first = true;
-        for word in words(line_text, &protected[line.start..], &quoted[line.start..]) {
-            let start = line.start + word.start;
-            let begins = first || {
-                let gap = &text[previous..start];
-                let trimmed = gap.trim_end();
-                trimmed.chars().next_back().is_some_and(|mark| {
-                    let at = previous + trimmed.len() - mark.len_utf8();
-                    matches!(mark, '.' | '!' | '?')
-                        && !protected.get(at).copied().unwrap_or(false)
-                })
-            };
-            if begins
-                && !word.protected
-                && !keep_case(&word.text)
-                && word
-                    .text
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_alphabetic)
-            {
-                let mut letters = word.text.chars();
-                let first = letters.next().unwrap_or(' ');
-                let changed: String = if upper {
-                    first.to_uppercase().collect()
-                } else {
-                    first.to_lowercase().collect()
-                };
-                edits.push((start..start + first.len_utf8(), changed));
-            }
-            previous = line.start + word.end;
-            first = false;
-        }
+fn english_word(word: &str, upper: bool, starts: bool) -> Option<(Cow<'_, str>, bool)> {
+    let lower = word.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "i" | "i'm" | "i've" | "i'll" | "i'd" | "i’m" | "i’ve" | "i’ll" | "i’d"
+    ) {
+        return Some((Cow::Owned(lower), upper));
     }
-    apply_edits(text, edits);
-}
-
-fn add_final_periods(text: &mut String) {
-    let mut edits = Vec::new();
-    for line in line_ranges(text) {
-        let trimmed = text[line.clone()].trim_end();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let end = line.start + trimmed.len();
-        let mut before_quotes = trimmed;
-        let mut last = before_quotes.chars().next_back().unwrap_or(' ');
-        while matches!(last, '"' | '”' | '“' | '»') {
-            before_quotes = &before_quotes[..before_quotes.len() - last.len_utf8()];
-            last = before_quotes.chars().next_back().unwrap_or(' ');
-        }
-        if !matches!(last, '.' | '!' | '?' | '…' | ':' | ';') {
-            edits.push((end..end, ".".to_owned()));
-        }
-    }
-    apply_edits(text, edits);
-}
-
-fn drop_short_final_period(text: &mut String) {
-    if text.contains('\n') {
-        return;
-    }
-    let protected = protected_mask(text);
-    let mut ends = Vec::new();
-    for (at, character) in text.char_indices() {
-        if protected.get(at).copied().unwrap_or(false) {
-            continue;
-        }
-        match character {
-            '!' | '?' | '…' => ends.push(at),
-            '.' => {
-                let next = text[at + character.len_utf8()..].chars().next();
-                if next.is_none_or(char::is_whitespace) {
-                    ends.push(at);
-                }
-            }
-            _ => {}
-        }
-    }
-    if ends.len() == 1 && ends[0] + 1 == text.len() && text.ends_with('.') {
-        text.pop();
-    }
-}
-
-const NOTE_PHRASES: &[(&[&str], &str)] = &[
-    (&["new", "line"], "\n"),
-    (&["neue", "zeile"], "\n"),
-    (&["bullet", "point"], "\n- "),
-    (&["bullet"], "\n- "),
-    (&["stichpunkt"], "\n- "),
-];
-
-fn spoken_breaks(text: &mut String, tongue: Tongue) {
-    if tongue == Tongue::Other {
-        return;
-    }
-    let protected = protected_mask(text);
-    let quoted = quote_mask(text);
-    let words = words(text, &protected, &quoted);
-    let phrases = NOTE_PHRASES;
-    let mut edits = Vec::new();
-    let mut at = 0;
-    while at < words.len() {
-        let phrase = phrases.iter().find_map(|(spoken, rendered)| {
-            (spoken.len() + at <= words.len()
-                && spoken
-                    .iter()
-                    .zip(&words[at..])
-                    .all(|(word, said)| *word == said.lower)
-                && !words[at..at + spoken.len()]
-                    .iter()
-                    .any(|word| word.protected || word.quoted))
-            .then_some((spoken.len(), *rendered))
+    if upper {
+        let capitalize = starts || word.starts_with(char::is_uppercase);
+        return ENGLISH_EXPANSIONS.iter().find_map(|&(spoken, written)| {
+            (spoken == lower).then_some((Cow::Borrowed(written), capitalize))
         });
-        if let Some((used, rendered)) = phrase {
-            let last = at + used;
-            edits.push((words[at].start..words[last - 1].end, rendered.to_owned()));
-            at = last;
-        } else {
-            at += 1;
-        }
     }
-    apply_edits(text, edits);
-    *text = normalize(text).trim_matches('\n').to_owned();
+    None
 }
 
-fn note_items(text: &mut String, tongue: Tongue) {
-    let protected = protected_mask(text);
-    let mut lines = Vec::new();
-    for line in line_ranges(text) {
-        let parts = split_sentences(&text[line.clone()], &protected[line.start..]);
-        if parts.len() > 1 {
-            lines.extend(parts.into_iter().map(|part| format!("- {}", part.trim_start_matches("- "))));
-        } else {
-            lines.push(text[line].to_owned());
-        }
-    }
-    let mut shaped = Vec::new();
-    for line in lines {
-        let mut owned = line;
-        drop_connectives(&mut owned, tongue);
-        capitalize_line(&mut owned);
-        shaped.push(owned);
-    }
-    *text = shaped.join("\n");
-}
-
-fn split_sentences(line: &str, protected: &[bool]) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for (at, character) in line.char_indices() {
-        if protected.get(at).copied().unwrap_or(false)
-            || !matches!(character, '.' | '!' | '?' | '…')
+fn phrase_end(line: &str, words: &[Word<'_>], phrase: &[&str]) -> Option<usize> {
+    let first = words.first()?;
+    let mut end = first.start;
+    for (word, part) in words.get(..phrase.len())?.iter().zip(phrase) {
+        if word.link
+            || !word.text.eq_ignore_ascii_case(part)
+            || !line[end..word.start].chars().all(char::is_whitespace)
         {
+            return None;
+        }
+        end = word.end();
+    }
+    Some(end)
+}
+
+fn after_comma(text: &str) -> &str {
+    text.trim_start()
+        .strip_prefix(',')
+        .unwrap_or(text)
+        .trim_start()
+}
+
+fn note_breaks(line: &str, quotes: &mut Quotes) -> String {
+    let words: Vec<_> = words(line).collect();
+    let mut out = String::new();
+    let mut cursor = 0;
+    let mut quote_cursor = 0;
+    for (index, word) in words.iter().enumerate() {
+        if word.start < cursor {
             continue;
         }
-        let after = &line[at + character.len_utf8()..];
-        let trimmed = after.trim_start();
-        if trimmed.len() < after.len()
-            && trimmed.chars().next().is_some_and(char::is_alphanumeric)
-        {
-            let end = at + character.len_utf8() + (after.len() - trimmed.len());
-            parts.push(line[start..end].trim().to_owned());
-            start = end;
+        quotes.read(&line[quote_cursor..word.end()]);
+        quote_cursor = word.end();
+        if quotes.inside() {
+            continue;
+        }
+        if let Some((end, prefix)) = NOTE_BREAKS.iter().find_map(|&(said, written)| {
+            phrase_end(line, &words[index..], said).map(|end| (end, written))
+        }) {
+            out.push_str(line[cursor..word.start].trim_end());
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(prefix);
+            cursor = line.len() - after_comma(&line[end..]).len();
         }
     }
-    parts.push(line[start..].trim().to_owned());
-    parts
+    quotes.read(&line[quote_cursor..]);
+    out.push_str(&line[cursor..]);
+    out.trim_end().to_owned()
 }
 
-fn drop_connectives(line: &mut String, tongue: Tongue) {
+fn note_items(line: &str, tongue: Tongue) -> String {
+    let last_word = line.rfind(char::is_alphanumeric).unwrap_or_default();
+    let mut ends = sentence_ends(line, true)
+        .take_while(|&end| end <= last_word)
+        .peekable();
+    let list = ends.peek().is_some() || line.starts_with("- ");
+    let mut start = 0;
+    let mut out = String::new();
+    for end in ends.chain(std::iter::once(line.len())) {
+        let item = line[start..end].trim();
+        start = end;
+        let item = item.strip_prefix("- ").unwrap_or(item);
+        let item = without_period(drop_connectives(item, tongue));
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if list && !item.is_empty() {
+            out.push_str("- ");
+        }
+        match words(item).next() {
+            Some(word) if !word.link && !has_inner_capital(word.text) => {
+                out.push_str(&item[..word.start]);
+                with_first_case(&mut out, word.text, true);
+                out.push_str(&item[word.end()..]);
+            }
+            _ => out.push_str(item),
+        }
+    }
+    out
+}
+
+fn drop_connectives(mut line: &str, tongue: Tongue) -> &str {
     let phrases = match tongue {
         Tongue::English => ENGLISH_CONNECTIVES,
         Tongue::German => GERMAN_CONNECTIVES,
-        Tongue::Other => return,
+        Tongue::Other => &[],
     };
     loop {
-        let protected = protected_mask(line);
-        let words = words(line, &protected, &no_marks(line));
-        let Some(first) = words.first() else {
-            break;
-        };
-        if first.protected {
-            break;
+        let words: Vec<_> = words(line).take(2).collect();
+        if !words.first().is_some_and(|word| word.start == 0) {
+            return line;
         }
-        let Some(phrase) = phrases.iter().find(|phrase| {
-            phrase.len() <= words.len()
-                && phrase.iter().zip(&words).all(|(word, said)| *word == said.lower)
+        let Some(after) = phrases.iter().find_map(|phrase| {
+            let end = phrase_end(line, &words, phrase)?;
+            let after = &line[end..];
+            (after.is_empty() || after.starts_with(',') || after.starts_with(char::is_whitespace))
+                .then_some(after)
         }) else {
-            break;
+            return line;
         };
-        let mut end = words[phrase.len() - 1].end;
-        let after = line[end..].trim_start();
-        if after.starts_with(',') {
-            end += line[end..].len() - after.len() + 1;
-        }
-        line.replace_range(first.start..end, "");
-        *line = normalize(line);
+        line = after_comma(after);
     }
-}
-
-fn capitalize_line(line: &mut String) {
-    let protected = protected_mask(line);
-    let words = words(line, &protected, &no_marks(line));
-    let Some(word) = words.first() else {
-        return;
-    };
-    if word.protected || keep_case(&word.text) {
-        return;
-    }
-    let mut letters = word.text.chars();
-    let Some(first) = letters.next() else {
-        return;
-    };
-    if !first.is_alphabetic() {
-        return;
-    }
-    let changed: String = first.to_uppercase().collect();
-    line.replace_range(word.start..word.start + first.len_utf8(), &changed);
-}
-
-fn drop_line_periods(text: &mut String) {
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        lines.push(line.strip_suffix('.').unwrap_or(line).to_owned());
-    }
-    *text = lines.join("\n");
 }
 
 #[cfg(test)]
@@ -611,15 +454,7 @@ mod tests {
     }
 
     // (name, said, language, as said, polished, casual, notes)
-    const CASES: &[(
-        &str,
-        &str,
-        &str,
-        &str,
-        &str,
-        &str,
-        &str,
-    )] = &[
+    const CASES: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
         (
             "the issue example",
             "yeah so i'm gonna send it tomorrow",
