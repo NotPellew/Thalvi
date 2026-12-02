@@ -1083,20 +1083,79 @@ mod tests {
 
     #[test]
     fn an_ending_delivers_the_capture_only_after_the_whole_pause() {
-        for (ending, route, pause) in [
-            ("paste that", CaptureRoute::Paste, 700),
-            ("Paste that.", CaptureRoute::Paste, 700),
-            ("write that out", CaptureRoute::Write, 700),
-            ("SUBMIT!", CaptureRoute::Submit, 2500),
-            ("do that.", CaptureRoute::Task, 2500),
+        let explained = "Explain how to submit a change. Then show the next test.";
+        let sentences: &[&str] = &[
+            "Explain how to submit a change.",
+            "Then show the next test.",
+        ];
+        // (finals before the ending, ending, armed route, armed text, pause, delivered)
+        for (finals, ending, route, before, pause, delivered) in [
+            (
+                sentences,
+                "paste that",
+                CaptureRoute::Paste,
+                explained,
+                700,
+                (CaptureRoute::Paste, explained),
+            ),
+            (
+                sentences,
+                "Paste that.",
+                CaptureRoute::Paste,
+                explained,
+                700,
+                (CaptureRoute::Paste, explained),
+            ),
+            (
+                sentences,
+                "write that out",
+                CaptureRoute::Write,
+                explained,
+                700,
+                (CaptureRoute::Write, explained),
+            ),
+            (
+                sentences,
+                "SUBMIT!",
+                CaptureRoute::Submit,
+                explained,
+                2500,
+                (CaptureRoute::Submit, explained),
+            ),
+            (
+                sentences,
+                "do that.",
+                CaptureRoute::Task,
+                explained,
+                2500,
+                (
+                    CaptureRoute::Paste,
+                    "Explain how to submit a change. Then show the next test. do that.",
+                ),
+            ),
+            (
+                &[],
+                "Yeah, we should definitely do that.",
+                CaptureRoute::Task,
+                "Yeah, we should definitely",
+                2500,
+                (
+                    CaptureRoute::Paste,
+                    "Yeah, we should definitely do that.",
+                ),
+            ),
+            (
+                &[],
+                "open example.com do that",
+                CaptureRoute::Task,
+                "open example.com",
+                2500,
+                (CaptureRoute::Task, "open example.com"),
+            ),
         ] {
             let mut session = session();
             let base = Instant::now();
-            let expected = "Explain how to submit a change. Then show the next test.";
-            for text in [
-                "Explain how to submit a change.",
-                "Then show the next test.",
-            ] {
+            for text in finals {
                 assert_eq!(
                     session.on_final(text, base, false),
                     Ok(FinalStep::Continue {
@@ -1105,18 +1164,18 @@ mod tests {
                 );
             }
             let step = session.on_final(ending, base, false).unwrap();
-            assert_eq!(armed_parts(&step), armed(route, expected), "{ending}");
+            assert_eq!(armed_parts(&step), armed(route, before), "{ending}");
             assert_eq!(session.poll_ready(ms(base, pause - 1)), None, "{ending}");
             assert_eq!(
                 session.poll_ready(ms(base, pause)),
                 Some(CaptureRequest {
-                    route,
-                    text: expected.to_owned()
+                    route: delivered.0,
+                    text: delivered.1.to_owned()
                 }),
                 "{ending}"
             );
             assert_eq!(session.pending(), None);
-            assert_eq!(session.text(), expected);
+            assert_eq!(session.text(), delivered.1);
         }
     }
 
@@ -1310,21 +1369,35 @@ mod tests {
     #[test]
     fn an_ending_in_a_partial_acts_only_after_quiet_and_only_when_a_final_would_deliver() {
         let base = Instant::now();
-        // (said, what it became after three quiet frames)
-        let cases: [(&str, Armed); 5] = [
-            ("hello submit", Some((CaptureRoute::Submit, "hello", false))),
+        // (said, what it became after three quiet frames, what was delivered)
+        let cases: [(&str, Armed, Option<(CaptureRoute, &str)>); 6] = [
+            (
+                "hello submit",
+                Some((CaptureRoute::Submit, "hello", false)),
+                Some((CaptureRoute::Submit, "hello")),
+            ),
             (
                 "hello write that out",
                 Some((CaptureRoute::Write, "hello", false)),
+                Some((CaptureRoute::Write, "hello")),
             ),
             (
                 "open google.com",
                 Some((CaptureRoute::Task, "open google.com", true)),
+                Some((CaptureRoute::Task, "open google.com")),
             ),
-            ("hello scratch that", None),
-            ("hello", None),
+            (
+                "Yeah, we should definitely do that.",
+                Some((CaptureRoute::Task, "Yeah, we should definitely", false)),
+                Some((
+                    CaptureRoute::Paste,
+                    "Yeah, we should definitely do that.",
+                )),
+            ),
+            ("hello scratch that", None, None),
+            ("hello", None, None),
         ];
-        for (said, armed) in cases {
+        for (said, armed, delivered) in cases {
             let mut session = session();
             partial(&mut session, said);
             let step = quiet(&mut session, base, 3);
@@ -1344,6 +1417,16 @@ mod tests {
                 None => assert_eq!(step, QuietStep::Nothing, "{said:?}"),
             }
             assert_eq!(session.text(), "", "{said:?}");
+            if let Some((route, text)) = delivered {
+                assert_eq!(
+                    session.poll_ready(ms(base, 2_600)),
+                    Some(CaptureRequest {
+                        route,
+                        text: text.to_owned()
+                    }),
+                    "{said:?}"
+                );
+            }
         }
 
         // Speech restarts the quiet; a changed partial drops the candidate.
@@ -1400,8 +1483,8 @@ mod tests {
         assert_eq!(
             session.poll_ready(ms(base, 13_500)),
             Some(CaptureRequest {
-                route: CaptureRoute::Task,
-                text: "hello submit more words".to_owned()
+                route: CaptureRoute::Paste,
+                text: "hello submit more words do that".to_owned()
             })
         );
     }
