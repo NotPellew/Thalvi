@@ -440,8 +440,16 @@ enum Heard {
 struct Candidate {
     heard: Heard,
     before: String,
+    said: String,
     quiet_frames: u8,
     quiet_since: Option<Instant>,
+}
+
+/// An armed ending with the whole capture as it was said, phrase included.
+#[derive(Debug)]
+struct Armed {
+    ending: PendingEnding,
+    said: String,
 }
 
 /// The capture cannot take more text.
@@ -465,7 +473,7 @@ pub struct CaptureSession {
     pauses: EndingPauses,
     pieces: Vec<String>,
     scratched: bool,
-    pending: Option<PendingEnding>,
+    pending: Option<Armed>,
     candidate: Option<Candidate>,
 }
 
@@ -517,18 +525,18 @@ impl CaptureSession {
 
     #[must_use]
     pub fn pending(&self) -> Option<&PendingEnding> {
-        self.pending.as_ref()
+        self.pending.as_ref().map(|armed| &armed.ending)
     }
 
     /// The armed ending, to replace its text with what the user will confirm.
     pub fn pending_mut(&mut self) -> Option<&mut PendingEnding> {
-        self.pending.as_mut()
+        self.pending.as_mut().map(|armed| &mut armed.ending)
     }
 
     /// When the armed ending's running countdown started; `None` until quiet starts.
     #[must_use]
     pub fn quiet_since(&self) -> Option<Instant> {
-        match self.pending.as_ref()?.window {
+        match self.pending.as_ref()?.ending.window {
             QuietWindow::CountingDown { since } => Some(since),
             QuietWindow::WaitingForQuiet => None,
         }
@@ -537,7 +545,7 @@ impl CaptureSession {
     /// When the armed ending is delivered if the quiet continues; `None` until quiet starts.
     #[must_use]
     pub fn ready_at(&self) -> Option<Instant> {
-        let pause = self.pauses.get(self.pending.as_ref()?.route);
+        let pause = self.pauses.get(self.pending.as_ref()?.ending.route);
         Some(self.quiet_since()? + pause)
     }
 
@@ -587,20 +595,28 @@ impl CaptureSession {
                 Ok(FinalStep::Continue { cancelled_pending })
             }
             Some((Ending::Paste, before)) => {
-                self.arm(CaptureRoute::Paste, before, text, now, speech, false)
+                self.arm(CaptureRoute::Paste, before, &combined, text, now, speech, false)
             }
             Some((Ending::Write, before)) => {
-                self.arm(CaptureRoute::Write, before, text, now, speech, false)
+                self.arm(CaptureRoute::Write, before, &combined, text, now, speech, false)
             }
             Some((Ending::Submit, before)) => {
-                self.arm(CaptureRoute::Submit, before, text, now, speech, false)
+                self.arm(CaptureRoute::Submit, before, &combined, text, now, speech, false)
             }
             Some((Ending::Task, before)) => {
-                self.arm(CaptureRoute::Task, before, text, now, speech, false)
+                self.arm(CaptureRoute::Task, before, &combined, text, now, speech, false)
             }
             None => {
                 if self.is_whole_task(&combined) {
-                    return self.arm(CaptureRoute::Task, &combined, text, now, speech, true);
+                    return self.arm(
+                        CaptureRoute::Task,
+                        &combined,
+                        &combined,
+                        text,
+                        now,
+                        speech,
+                        true,
+                    );
                 }
                 self.pieces.push(text.to_owned());
                 self.pending = None;
@@ -644,6 +660,7 @@ impl CaptureSession {
         &mut self,
         route: CaptureRoute,
         before: &str,
+        said: &str,
         text: &str,
         now: Instant,
         speech: bool,
@@ -654,35 +671,38 @@ impl CaptureSession {
         }
         self.pieces.push(text.to_owned());
         let mut keeps_window = false;
-        if let Some(pending) = self.pending.as_mut()
-            && pending.route == route
-            && pending.without_ending == without_ending
+        if let Some(armed) = self.pending.as_mut()
+            && armed.ending.route == route
+            && armed.ending.without_ending == without_ending
         {
-            if pending.source == EndingSource::Partial {
+            if armed.ending.source == EndingSource::Partial {
                 // The final settles the ending a partial armed; a submit or task restarts its
                 // pause because the pause confirms the text shown.
-                if pending.heard == before {
-                    pending.source = EndingSource::Final;
+                if armed.ending.heard == before {
+                    armed.ending.source = EndingSource::Final;
+                    said.clone_into(&mut armed.said);
                     return Ok(FinalStep::Continue {
                         cancelled_pending: false,
                     });
                 }
                 if matches!(route, CaptureRoute::Paste | CaptureRoute::Write) {
-                    pending.source = EndingSource::Final;
-                    before.clone_into(&mut pending.heard);
-                    before.clone_into(&mut pending.text);
+                    armed.ending.source = EndingSource::Final;
+                    before.clone_into(&mut armed.ending.heard);
+                    before.clone_into(&mut armed.ending.text);
+                    said.clone_into(&mut armed.said);
                     return Ok(FinalStep::Continue {
                         cancelled_pending: false,
                     });
                 }
             } else {
-                keeps_window = pending.heard == before;
+                keeps_window = armed.ending.heard == before;
             }
         }
         let window = self.window(keeps_window, now, speech);
         Ok(FinalStep::Armed(self.set_pending(
             route,
             before,
+            said,
             EndingSource::Final,
             window,
             without_ending,
@@ -690,7 +710,7 @@ impl CaptureSession {
     }
 
     fn window(&self, keeps_window: bool, now: Instant, speech: bool) -> QuietWindow {
-        match &self.pending {
+        match self.pending.as_ref().map(|armed| &armed.ending) {
             Some(pending) if keeps_window => pending.window,
             _ if speech => QuietWindow::WaitingForQuiet,
             _ => QuietWindow::CountingDown { since: now },
@@ -701,11 +721,12 @@ impl CaptureSession {
         &mut self,
         route: CaptureRoute,
         before: &str,
+        said: &str,
         source: EndingSource,
         window: QuietWindow,
         without_ending: bool,
     ) -> PendingEnding {
-        let pending = PendingEnding {
+        let ending = PendingEnding {
             route,
             source,
             heard: before.to_owned(),
@@ -713,8 +734,11 @@ impl CaptureSession {
             window,
             without_ending,
         };
-        self.pending = Some(pending.clone());
-        pending
+        self.pending = Some(Armed {
+            ending: ending.clone(),
+            said: said.to_owned(),
+        });
+        ending
     }
 
     /// What the capture so far asks for in its ending, if anything a partial may act on:
@@ -753,23 +777,23 @@ impl CaptureSession {
             return self.cancel_pending();
         };
         if let (
-            Some(pending),
+            Some(armed),
             Heard::Deliver {
                 route,
                 without_ending,
             },
         ) = (self.pending.as_mut(), &heard)
-            && pending.route == *route
-            && pending.without_ending == *without_ending
+            && armed.ending.route == *route
+            && armed.ending.without_ending == *without_ending
         {
-            if pending.heard == before {
+            if armed.ending.heard == before {
                 return PartialStep::Unchanged;
             }
-            if pending.source == EndingSource::Partial
+            if armed.ending.source == EndingSource::Partial
                 && matches!(route, CaptureRoute::Paste | CaptureRoute::Write)
             {
-                pending.heard.clone_from(&before);
-                pending.text = before;
+                armed.ending.heard.clone_from(&before);
+                armed.ending.text = before;
                 return PartialStep::Unchanged;
             }
         }
@@ -778,11 +802,15 @@ impl CaptureSession {
             .as_ref()
             .is_some_and(|candidate| candidate.heard == heard && candidate.before == before)
         {
+            if let Some(candidate) = self.candidate.as_mut() {
+                candidate.said = combined;
+            }
             return PartialStep::Unchanged;
         }
         self.candidate = Some(Candidate {
             heard,
             before,
+            said: combined,
             quiet_frames: 0,
             quiet_since: None,
         });
@@ -800,12 +828,10 @@ impl CaptureSession {
     /// Reports one quiet audio frame: it starts the armed ending's countdown, or counts toward
     /// arming the ending a partial heard.
     pub fn on_quiet_frame(&mut self, now: Instant) -> QuietStep {
-        if let Some(PendingEnding {
-            window: window @ QuietWindow::WaitingForQuiet,
-            ..
-        }) = self.pending.as_mut()
+        if let Some(armed) = self.pending.as_mut()
+            && matches!(armed.ending.window, QuietWindow::WaitingForQuiet)
         {
-            *window = QuietWindow::CountingDown { since: now };
+            armed.ending.window = QuietWindow::CountingDown { since: now };
             return QuietStep::CountdownStarted;
         }
         let Some(candidate) = self.candidate.as_mut() else {
@@ -816,7 +842,13 @@ impl CaptureSession {
         if candidate.quiet_frames < PROMOTION_FRAMES {
             return QuietStep::Nothing;
         }
-        let Some(Candidate { heard, before, .. }) = self.candidate.take() else {
+        let Some(Candidate {
+            heard,
+            before,
+            said,
+            ..
+        }) = self.candidate.take()
+        else {
             return QuietStep::Nothing;
         };
         match heard {
@@ -833,6 +865,7 @@ impl CaptureSession {
             } => QuietStep::Promoted(Promotion::Armed(self.set_pending(
                 route,
                 &before,
+                &said,
                 EndingSource::Partial,
                 QuietWindow::CountingDown { since },
                 without_ending,
@@ -849,33 +882,41 @@ impl CaptureSession {
             candidate.quiet_since = None;
         }
         match self.pending.as_mut() {
-            Some(PendingEnding {
-                window: window @ QuietWindow::CountingDown { .. },
-                ..
-            }) => {
-                *window = QuietWindow::WaitingForQuiet;
+            Some(armed)
+                if matches!(
+                    armed.ending.window,
+                    QuietWindow::CountingDown { .. }
+                ) =>
+            {
+                armed.ending.window = QuietWindow::WaitingForQuiet;
                 true
             }
             _ => false,
         }
     }
 
-    /// Delivers the armed ending once its quiet window has lasted the whole pause.
+    /// Delivers the armed ending once its quiet window has lasted the whole pause. A Task whose
+    /// text is no task pastes the whole capture instead, phrase included.
     pub fn poll_ready(&mut self, now: Instant) -> Option<CaptureRequest> {
         let ready_at = self.ready_at()?;
         if now < ready_at {
             return None;
         }
-        let pending = self.pending.take()?;
-        self.pieces = if pending.text.is_empty() {
+        let Armed { ending: pending, said } = self.pending.take()?;
+        let (route, text) = if pending.route == CaptureRoute::Task
+            && !pending.without_ending
+            && !self.is_whole_task(&pending.text)
+        {
+            (CaptureRoute::Paste, said)
+        } else {
+            (pending.route, pending.text)
+        };
+        self.pieces = if text.is_empty() {
             Vec::new()
         } else {
-            vec![pending.text.clone()]
+            vec![text.clone()]
         };
-        Some(CaptureRequest {
-            route: pending.route,
-            text: pending.text,
-        })
+        Some(CaptureRequest { route, text })
     }
 }
 
