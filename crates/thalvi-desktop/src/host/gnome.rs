@@ -57,16 +57,15 @@ impl fmt::Display for Target {
     }
 }
 
-/// The paste-keys switch, its sticky refusal and the open portal session, one host at a time.
-struct PasteState {
+/// The paste-keys switch. Locked only briefly and never across a portal call, so the runner
+/// and Settings read it at once even while a permission dialog waits for an answer.
+#[derive(Default)]
+struct Switch {
     on: bool,
-    /// A refusal or a missing portal the switch stays copies-only until `paste_keys(true)` runs.
-    sticky: Option<String>,
+    /// A refusal or a missing portal keeps the switch copies-only until `paste_keys(true)` runs.
+    sticky: bool,
     /// The last portal problem in plain words, for the Settings row; cleared by a good paste.
     problem: Option<String>,
-    session: Option<portal::Session>,
-    /// The input calls since the last drain, recorded as metrics.
-    calls: Vec<InputCall>,
 }
 
 /// The GNOME Wayland desktop.
@@ -78,7 +77,11 @@ pub struct Gnome<R = SystemRunner, T = Gtk, P = LazyPortal, S = ThreadSleep> {
     /// The file holding the portal's restore token, owner-only; `None` when the platform has
     /// no per-user data directory.
     token_path: Option<PathBuf>,
-    paste: Mutex<PasteState>,
+    switch: Mutex<Switch>,
+    /// The open portal session, held across portal calls so pastes and releases take turns.
+    session: Mutex<Option<portal::Session>>,
+    /// The input calls since the last drain, recorded as metrics.
+    calls: Mutex<Vec<InputCall>>,
 }
 
 impl Gnome {
@@ -89,13 +92,9 @@ impl Gnome {
             portal: LazyPortal::default(),
             sleep: ThreadSleep,
             token_path: token_file(),
-            paste: Mutex::new(PasteState {
-                on: false,
-                sticky: None,
-                problem: None,
-                session: None,
-                calls: Vec::new(),
-            }),
+            switch: Mutex::default(),
+            session: Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -224,19 +223,32 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
         self.toolkit.work_area_top()
     }
 
-    fn paste(&self) -> std::sync::MutexGuard<'_, PasteState> {
-        self.paste.lock().unwrap_or_else(PoisonError::into_inner)
+    fn switch(&self) -> std::sync::MutexGuard<'_, Switch> {
+        self.switch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn session(&self) -> std::sync::MutexGuard<'_, Option<portal::Session>> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the focused-window target is live: the switch is on and nothing sticky refuses it.
     fn window_target(&self) -> bool {
-        let paste = self.paste();
-        paste.on && paste.sticky.is_none()
+        let switch = self.switch();
+        switch.on && !switch.sticky
+    }
+
+    /// Records a portal failure for the Settings row; a refusal or a missing portal is sticky.
+    fn failed(&self, failure: &PortalFailure) {
+        let mut switch = self.switch();
+        switch.problem = Some(failure.sentence());
+        if matches!(failure, PortalFailure::Refused | PortalFailure::Missing) {
+            switch.sticky = true;
+        }
     }
 
     /// Runs one portal call, timing it into the drained input calls.
     fn timed<Out>(
-        paste: &mut PasteState,
+        &self,
         name: &'static str,
         call: impl FnOnce() -> Result<Out, PortalFailure>,
     ) -> Result<Out, PortalFailure> {
@@ -246,11 +258,14 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
             Ok(_) => "ok",
             Err(failure) => failure.outcome(),
         };
-        paste.calls.push(InputCall {
-            name,
-            outcome,
-            latency: started.elapsed(),
-        });
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(InputCall {
+                name,
+                outcome,
+                latency: started.elapsed(),
+            });
         result
     }
 
@@ -288,16 +303,11 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     /// Presses or releases `keycode` on the open session, recording the call.
     fn key(
         &self,
-        paste: &mut PasteState,
+        session: &portal::Session,
         keycode: i32,
         pressed: bool,
     ) -> Result<(), PortalFailure> {
-        let Some(session) = paste.session.clone() else {
-            return Err(PortalFailure::Closed);
-        };
-        Self::timed(paste, "portal_keys", || {
-            self.portal.key(&session, keycode, pressed)
-        })
+        self.timed("portal_keys", || self.portal.key(session, keycode, pressed))
     }
 
     /// Sets the clipboard as today, then presses Ctrl+V through the portal — opening or
@@ -308,32 +318,32 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
         if paste {
             self.toolkit.set_clipboard(text.as_str())?;
         }
-        let mut state = self.paste();
-        if state.session.is_none() {
+        let mut open = self.session();
+        let session = if let Some(session) = open.as_ref() {
+            session.clone()
+        } else {
             let token = self.stored_token();
             let name = if token.is_some() {
                 "portal_restore"
             } else {
                 "portal_start"
             };
-            match Self::timed(&mut state, name, || self.portal.open(token.as_deref())) {
+            match self.timed(name, || self.portal.open(token.as_deref())) {
                 Ok(opened) => {
                     // A token is single-use; each new one replaces the stored one, and an
                     // absent one (the grant is not persisted) leaves the stored token alone.
                     if let Some(token) = &opened.restore_token {
                         self.store_token(token);
                     }
-                    state.session = Some(opened.session);
+                    *open = Some(opened.session.clone());
+                    opened.session
                 }
                 Err(failure) => {
-                    state.problem = Some(failure.sentence());
-                    if matches!(failure, PortalFailure::Refused | PortalFailure::Missing) {
-                        state.sticky = Some(failure.sentence());
-                    }
+                    self.failed(&failure);
                     return Err(HostError::NothingTyped(failure.sentence()));
                 }
             }
-        }
+        };
         let mut down: Vec<i32> = Vec::new();
         let mut sent = false;
         let mut failure = None;
@@ -345,8 +355,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
                 (portal::V, false),
                 (portal::CTRL_L, false),
             ] {
-                if let Err(failed) =
-                    self.send_key(&mut state, &mut down, &mut sent, keycode, pressed)
+                if let Err(failed) = self.send_key(&session, &mut down, &mut sent, keycode, pressed)
                 {
                     failure = Some(failed);
                     break;
@@ -358,8 +367,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
                 self.sleep.sleep(ENTER_WAIT);
             }
             for (keycode, pressed) in [(portal::RETURN, true), (portal::RETURN, false)] {
-                if let Err(failed) =
-                    self.send_key(&mut state, &mut down, &mut sent, keycode, pressed)
+                if let Err(failed) = self.send_key(&session, &mut down, &mut sent, keycode, pressed)
                 {
                     failure = Some(failed);
                     break;
@@ -369,22 +377,18 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
         // A failure after a key went down would leave it held, so always try to release
         // whatever is still down.
         for keycode in down.drain(..) {
-            let _ = self.key(&mut state, keycode, false);
+            let _ = self.key(&session, keycode, false);
         }
         match failure {
             None => {
-                state.problem = None;
+                self.switch().problem = None;
                 Ok(Delivered::InWindow)
             }
             Some(failed) => {
-                state.problem = Some(failed.sentence());
-                match failed {
-                    PortalFailure::Refused | PortalFailure::Missing => {
-                        state.sticky = Some(failed.sentence());
-                    }
-                    // The session is gone; the next paste reopens it from the token.
-                    PortalFailure::Closed => state.session = None,
-                    PortalFailure::Other(_) => {}
+                self.failed(&failed);
+                // The session is gone; the next paste reopens it from the token.
+                if failed == PortalFailure::Closed {
+                    *open = None;
                 }
                 // Once any key went out it is not known whether the text reached the window.
                 let sentence = failed.sentence();
@@ -400,13 +404,13 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     /// Sends one key event, remembering which keys are down and whether any key went out.
     fn send_key(
         &self,
-        state: &mut PasteState,
+        session: &portal::Session,
         down: &mut Vec<i32>,
         sent: &mut bool,
         keycode: i32,
         pressed: bool,
     ) -> Result<(), PortalFailure> {
-        self.key(state, keycode, pressed)?;
+        self.key(session, keycode, pressed)?;
         *sent = true;
         if pressed {
             down.push(keycode);
@@ -491,40 +495,36 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         self.toolkit.set_clipboard(text)
     }
 
+    // No I/O: an open session closes at the release the last paste scheduled.
     fn paste_keys(&self, on: bool) -> Result<(), HostError> {
-        let mut paste = self.paste();
-        paste.on = on;
+        let mut switch = self.switch();
+        switch.on = on;
         if on {
             // Off→on asks GNOME again.
-            paste.sticky = None;
-            paste.problem = None;
-        } else if let Some(session) = paste.session.take() {
-            let portal = &self.portal;
-            let _ = Self::timed(&mut paste, "portal_close", || portal.close(&session));
+            switch.sticky = false;
+            switch.problem = None;
         }
         Ok(())
     }
 
     fn paste_keys_switch(&self) -> PasteKeys {
         PasteKeys::Offered {
-            problem: self.paste().problem.clone(),
+            problem: self.switch().problem.clone(),
         }
     }
 
     fn release_keys(&self) -> Result<(), HostError> {
-        let mut paste = self.paste();
-        if let Some(session) = paste.session.take() {
-            let portal = &self.portal;
-            if let Err(failure) = Self::timed(&mut paste, "portal_close", || portal.close(&session))
-            {
-                paste.problem = Some(failure.sentence());
-            }
+        let mut open = self.session();
+        if let Some(session) = open.take()
+            && let Err(failure) = self.timed("portal_close", || self.portal.close(&session))
+        {
+            self.switch().problem = Some(failure.sentence());
         }
         Ok(())
     }
 
     fn take_input_calls(&self) -> Vec<InputCall> {
-        std::mem::take(&mut self.paste().calls)
+        std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
@@ -719,13 +719,9 @@ mod tests {
             portal,
             sleep,
             token_path: Some(token_path),
-            paste: Mutex::new(PasteState {
-                on: false,
-                sticky: None,
-                problem: None,
-                session: None,
-                calls: Vec::new(),
-            }),
+            switch: Mutex::default(),
+            session: Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -1231,14 +1227,85 @@ mod tests {
             portal: LazyPortal::new(connect),
             sleep: FakeSleep::default(),
             token_path: None,
-            paste: Mutex::new(PasteState {
-                on: false,
-                sticky: None,
-                problem: None,
-                session: None,
-                calls: Vec::new(),
-            }),
+            switch: Mutex::default(),
+            session: Mutex::default(),
+            calls: Mutex::default(),
         }
+    }
+
+    /// A portal whose `open` waits, like a permission dialog nobody has answered yet.
+    struct DialogPortal {
+        opened: Mutex<std::sync::mpsc::Sender<()>>,
+        answer: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Portal for DialogPortal {
+        fn open(&self, _restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
+            self.opened.lock().unwrap().send(()).unwrap();
+            self.answer.lock().unwrap().recv().unwrap();
+            Err(PortalFailure::Refused)
+        }
+
+        fn key(
+            &self,
+            _session: &Session,
+            _keycode: i32,
+            _pressed: bool,
+        ) -> Result<(), PortalFailure> {
+            Ok(())
+        }
+
+        fn close(&self, _session: &Session) -> Result<(), PortalFailure> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_switch_answers_at_once_while_a_permission_dialog_waits() {
+        // The runner reads `copies_only` at each wake and sets the switch on its own thread, and
+        // Settings reads the row; none may wait out a dialog that can stay open for a minute.
+        use std::sync::mpsc::channel;
+        let (opened, dialog_shown) = channel();
+        let (answer, answered) = channel();
+        let host = std::sync::Arc::new(Gnome {
+            run: FakeRunner::new(|_, _| Ok(String::new())),
+            toolkit: FakeToolkit::default(),
+            portal: DialogPortal {
+                opened: Mutex::new(opened),
+                answer: Mutex::new(answered),
+            },
+            sleep: FakeSleep::default(),
+            token_path: None,
+            switch: Mutex::default(),
+            session: Mutex::default(),
+            calls: Mutex::default(),
+        });
+        host.paste_keys(true).unwrap();
+        let pasting = std::sync::Arc::clone(&host);
+        let paste = std::thread::spawn(move || {
+            pasting.deliver(&Target::FocusedWindow, &typed("hi"), false)
+        });
+        dialog_shown.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, read) = channel();
+        let reading = std::sync::Arc::clone(&host);
+        std::thread::spawn(move || {
+            let copies = reading.copies_only();
+            let switch = reading.paste_keys_switch();
+            let set = reading.paste_keys(false);
+            done.send((copies, switch, set)).unwrap();
+        });
+        assert_eq!(
+            read.recv_timeout(Duration::from_secs(5)),
+            Ok((false, PasteKeys::Offered { problem: None }, Ok(()))),
+            "the switch waited for the dialog"
+        );
+        answer.send(()).unwrap();
+        assert_eq!(
+            paste.join().unwrap(),
+            Err(HostError::NothingTyped(
+                "GNOME refused Thalvi's request to press keys.".to_owned()
+            ))
+        );
     }
 
     #[test]
