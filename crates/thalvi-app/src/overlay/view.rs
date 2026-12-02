@@ -566,6 +566,20 @@ mod tests {
                 "SEND TO A-VERY-LO… IN 1 s",
             ),
             (
+                CaptureRoute::Submit,
+                Some("the focused window"),
+                false,
+                2500,
+                "SEND TO THE FOCUSED WINDOW IN 3 s",
+            ),
+            (
+                CaptureRoute::Paste,
+                Some("the focused window"),
+                false,
+                2500,
+                "PASTE INTO THE FOCUSED WINDOW IN 3 s",
+            ),
+            (
                 CaptureRoute::Paste,
                 Some("powershell"),
                 false,

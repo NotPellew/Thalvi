@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, Delivered, Host, HostError, PasteText, Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, Delivered, Host, HostError, InputCall, PasteKeys, PasteText, Restored,
+    WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -125,6 +126,9 @@ pub struct FakeHost {
     clipboard_only: bool,
     shell_copied: bool,
     terminal: bool,
+    /// Delivers through an input session, so `deliver` queues one drained input call.
+    portal: bool,
+    input_calls: Arc<Mutex<Vec<InputCall>>>,
     probe: Arc<Mutex<Option<FakeProbe>>>,
     boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
 }
@@ -154,6 +158,14 @@ impl FakeHost {
     #[must_use]
     pub fn terminal(mut self) -> Self {
         self.terminal = true;
+        self
+    }
+
+    /// Delivers through an input session like the GNOME portal: each `deliver` queues one input
+    /// call that `take_input_calls` drains.
+    #[must_use]
+    pub fn portal(mut self) -> Self {
+        self.portal = true;
         self
     }
 
@@ -267,11 +279,18 @@ impl Host for FakeHost {
         text: &PasteText,
         enter: bool,
     ) -> Result<Delivered, HostError> {
-        self.record(
+        let result = self.record(
             "deliver",
             format!("deliver:{}:{:?}:enter={enter}", target.0, text.as_str()),
-        )
-        .map(|()| {
+        );
+        if self.portal && result.is_ok() {
+            self.input_calls.lock().expect("the fake host's lock").push(InputCall {
+                name: "portal_keys",
+                outcome: "ok",
+                latency: std::time::Duration::from_millis(1),
+            });
+        }
+        result.map(|()| {
             if self.shell_copied {
                 Delivered::CopiedFromShell(crate::host::ShellCheck {
                     class: "Shell_TrayWnd".to_owned(),
@@ -286,6 +305,22 @@ impl Host for FakeHost {
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
         self.record("copy", format!("copy:{text:?}"))
+    }
+
+    fn paste_keys(&self, on: bool) -> Result<(), HostError> {
+        self.record("paste_keys", format!("paste_keys:{on}"))
+    }
+
+    fn paste_keys_switch(&self) -> PasteKeys {
+        PasteKeys::NotOffered
+    }
+
+    fn release_keys(&self) -> Result<(), HostError> {
+        self.record("release_keys", "release_keys".to_owned())
+    }
+
+    fn take_input_calls(&self) -> Vec<InputCall> {
+        std::mem::take(&mut *self.input_calls.lock().expect("the fake host's lock"))
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {

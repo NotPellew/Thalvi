@@ -574,6 +574,27 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         }
     }
 
+    fn paste_keys(&self, _on: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported(
+            "Hyprland always presses the paste keys itself, so there is no switch to set."
+                .to_owned(),
+        ))
+    }
+
+    fn paste_keys_switch(&self) -> super::PasteKeys {
+        super::PasteKeys::NotOffered
+    }
+
+    fn release_keys(&self) -> Result<(), HostError> {
+        Err(HostError::Unsupported(
+            "Hyprland has no remote-control session to close.".to_owned(),
+        ))
+    }
+
+    fn take_input_calls(&self) -> Vec<super::InputCall> {
+        Vec::new()
+    }
+
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
         let Some(pending) = self.pending().take() else {
             return Ok(Restored::Nothing);

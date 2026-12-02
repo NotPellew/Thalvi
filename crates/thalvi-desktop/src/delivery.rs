@@ -110,12 +110,18 @@ impl Finished {
 /// How long after the last key of a paste the clipboard gets back what it held.
 const RESTORE_AFTER: Duration = Duration::from_millis(500);
 
+/// How long after the last paste through an input session the session is closed, so the
+/// desktop's remote-control indicator goes off.
+const RELEASE_AFTER: Duration = Duration::from_secs(15);
+
 /// Delivers accepted captures through one desktop host.
 pub struct Delivery<H> {
     host: Arc<H>,
     clipboard: Arc<AsyncMutex<()>>,
     /// The clipboard restore waiting on the last paste that reached a window.
     restore: Mutex<Option<JoinHandle<()>>>,
+    /// The input-session release waiting on the last paste that made input calls.
+    release: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl<H> Delivery<H>
@@ -128,6 +134,7 @@ where
             host: Arc::new(host),
             clipboard: Arc::new(AsyncMutex::new(())),
             restore: Mutex::new(None),
+            release: Mutex::new(None),
         }
     }
 
@@ -146,6 +153,20 @@ where
             .take();
         match restore {
             Some(restore) => restore.await.is_ok(),
+            None => false,
+        }
+    }
+
+    /// Waits for the input-session release of the last portal paste; `false` when none was waiting.
+    #[cfg(test)]
+    pub(crate) async fn released(&self) -> bool {
+        let release = self
+            .release
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match release {
+            Some(release) => release.await.is_ok(),
             None => false,
         }
     }
@@ -1474,6 +1495,101 @@ mod tests {
                 ("deliver".to_owned(), "maybe_partial".to_owned(), true),
                 ("copy".to_owned(), "ok".to_owned(), true),
             ]
+        );
+        assert!(!written.contains("secret"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_portal_paste_closes_the_input_session_15_s_after_the_last_one() {
+        let delivery = Delivery::new(FakeHost::default().portal());
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+        let bound = delivery.bind(&recorder).await;
+        let paste = accepted(CaptureRoute::Paste, "hi");
+        let releases = |delivery: &Delivery<FakeHost>| {
+            delivery
+                .host()
+                .calls()
+                .iter()
+                .filter(|call| *call == "release_keys")
+                .count()
+        };
+        delivery.finish(&paste, &bound, &config, &recorder).await;
+        tokio::time::advance(Duration::from_millis(14_900)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(releases(&delivery), 0, "not at 14.9 s");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(delivery.released().await, "released at 15 s");
+        assert_eq!(releases(&delivery), 1);
+
+        // A paste at 10 s moves the release to 15 s after its own last key.
+        let delivery = Delivery::new(FakeHost::default().portal());
+        let bound = delivery.bind(&recorder).await;
+        delivery.finish(&paste, &bound, &config, &recorder).await;
+        tokio::time::advance(Duration::from_secs(10)).await;
+        delivery.finish(&paste, &bound, &config, &recorder).await;
+        tokio::time::advance(Duration::from_millis(14_900)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(releases(&delivery), 0, "the second paste moved the release");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(delivery.released().await);
+        assert_eq!(releases(&delivery), 1, "one release, not one per paste");
+
+        // A paste that made no input calls schedules no release.
+        let delivery = Delivery::new(FakeHost::default());
+        let bound = delivery.bind(&recorder).await;
+        delivery.finish(&paste, &bound, &config, &recorder).await;
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(!delivery.released().await);
+        assert!(
+            !delivery.host().calls().iter().any(|call| call == "release_keys")
+        );
+    }
+
+    #[tokio::test]
+    async fn portal_calls_record_their_name_outcome_and_latency_and_never_text() {
+        let root =
+            std::env::temp_dir().join(format!("thalvi-delivery-portal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .unwrap();
+        let delivery = Delivery::new(FakeHost::default().portal());
+        let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+        let bound = delivery.bind(&recorder).await;
+        delivery
+            .finish(
+                &accepted(CaptureRoute::Paste, "secret words"),
+                &bound,
+                &config,
+                &recorder,
+            )
+            .await;
+        recorder.finish().await;
+
+        let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let portal_events: Vec<(String, String, bool)> = written
+            .lines()
+            .filter(|line| line.contains("desktop_host_call") && line.contains("portal_"))
+            .map(|line| {
+                let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                (
+                    line["call"].as_str().unwrap().to_owned(),
+                    line["outcome"].as_str().unwrap().to_owned(),
+                    line["duration_ms"].is_number(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            portal_events,
+            [("portal_keys".to_owned(), "ok".to_owned(), true)]
         );
         assert!(!written.contains("secret"));
     }

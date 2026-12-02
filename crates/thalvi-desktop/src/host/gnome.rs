@@ -1,34 +1,83 @@
 //! GNOME Wayland host: the app's own X11 GTK clipboard and `gio`, since Mutter shows apps no focused window and takes no typed keys.
+//! With the opt-in paste-keys switch on, keys go through the RemoteDesktop portal instead.
 
+mod portal;
 mod toolkit;
 
+use self::portal::{Portal, PortalFailure, RemoteDesktop};
 use self::toolkit::{Gtk, Toolkit};
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, PasteText, Restored,
-    WebUrl, WindowApp,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall, PasteKeys,
+    PasteText, Restored, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
 
-/// Where GNOME dictation goes: there is no window to bind, so the text waits on the clipboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Clipboard;
+/// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
+/// (decisions/delivery.md); the test seam records the wait instead of sleeping.
+pub trait Sleeper: Send + Sync {
+    /// Waits `duration` on the calling thread.
+    fn sleep(&self, duration: Duration);
+}
 
-impl fmt::Display for Clipboard {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the clipboard")
+/// Sleeps on the calling thread.
+pub struct ThreadSleep;
+
+impl Sleeper for ThreadSleep {
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
     }
 }
 
+/// The paste-and-Enter pause after a paste, so a terminal agent does not read the Enter as a new line.
+const ENTER_WAIT: Duration = Duration::from_millis(250);
+
+/// Where GNOME dictation goes: the clipboard, or with the paste-keys switch on, the focused window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The text waits on the clipboard for the user to paste.
+    Clipboard,
+    /// The text is pasted into whatever window has focus, through the portal.
+    FocusedWindow,
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Clipboard => f.write_str("the clipboard"),
+            Self::FocusedWindow => f.write_str("the focused window"),
+        }
+    }
+}
+
+/// The paste-keys switch, its sticky refusal and the open portal session, one host at a time.
+struct PasteState {
+    on: bool,
+    /// A refusal or a missing portal the switch stays copies-only until `paste_keys(true)` runs.
+    sticky: Option<String>,
+    /// The last portal problem in plain words, for the Settings row; cleared by a good paste.
+    problem: Option<String>,
+    session: Option<portal::Session>,
+    /// The input calls since the last drain, recorded as metrics.
+    calls: Vec<InputCall>,
+}
+
 /// The GNOME Wayland desktop.
-pub struct Gnome<R = SystemRunner, T = Gtk> {
+pub struct Gnome<R = SystemRunner, T = Gtk, P = std::sync::Arc<dyn Portal>, S = ThreadSleep> {
     run: R,
     toolkit: T,
+    portal: P,
+    sleep: S,
+    /// The file holding the portal's restore token, owner-only.
+    token_path: PathBuf,
+    paste: Mutex<PasteState>,
 }
 
 impl Gnome {
@@ -36,6 +85,19 @@ impl Gnome {
         Self {
             run: SystemRunner,
             toolkit: Gtk,
+            portal: match RemoteDesktop::connect() {
+                Ok(portal) => std::sync::Arc::new(portal),
+                Err(_) => std::sync::Arc::new(BrokenPortal),
+            },
+            sleep: ThreadSleep,
+            token_path: token_file(),
+            paste: Mutex::new(PasteState {
+                on: false,
+                sticky: None,
+                problem: None,
+                session: None,
+                calls: Vec::new(),
+            }),
         }
     }
 
@@ -58,7 +120,39 @@ impl Gnome {
     }
 }
 
-impl<R: CommandRunner, T: Toolkit> Gnome<R, T> {
+/// A portal that cannot be reached answers every call as missing, so a desktop without one
+/// still reports the problem instead of failing to start.
+struct BrokenPortal;
+
+impl Portal for BrokenPortal {
+    fn open(&self, _restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
+        Err(PortalFailure::Missing)
+    }
+
+    fn key(
+        &self,
+        _session: &portal::Session,
+        _keycode: u32,
+        _pressed: bool,
+    ) -> Result<(), PortalFailure> {
+        Err(PortalFailure::Missing)
+    }
+
+    fn close(&self, _session: &portal::Session) -> Result<(), PortalFailure> {
+        Err(PortalFailure::Missing)
+    }
+}
+
+/// Where the portal's restore token lives: a file in the app's per-user data directory, never the
+/// config, readable only by its owner.
+fn token_file() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("thalvi")
+        .join("portal-restore-token")
+}
+
+impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     fn gio_open(&self, what: &str) -> Result<(), HostError> {
         self.run
             .run("gio", &["open", what], None)
@@ -74,10 +168,57 @@ impl<R: CommandRunner, T: Toolkit> Gnome<R, T> {
     pub(super) fn overlay_top(&self) -> Result<f64, HostError> {
         self.toolkit.work_area_top()
     }
+
+    fn paste(&self) -> std::sync::MutexGuard<'_, PasteState> {
+        self.paste.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the focused-window target is live: the switch is on and nothing sticky refuses it.
+    fn window_target(&self) -> bool {
+        let paste = self.paste();
+        paste.on && paste.sticky.is_none()
+    }
+
+    /// Runs one portal call, timing it into the drained input calls.
+    fn timed<Out>(
+        &self,
+        paste: &mut PasteState,
+        name: &'static str,
+        call: impl FnOnce() -> Result<Out, PortalFailure>,
+    ) -> Result<Out, PortalFailure> {
+        let started = Instant::now();
+        let result = call();
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(failure) => failure.outcome(),
+        };
+        paste.calls.push(InputCall {
+            name,
+            outcome,
+            latency: started.elapsed(),
+        });
+        result
+    }
+
+    /// The stored restore token, when there is one.
+    fn stored_token(&self) -> Option<String> {
+        std::fs::read_to_string(&self.token_path).ok().and_then(|token| {
+            let token = token.trim();
+            (!token.is_empty()).then(|| token.to_owned())
+        })
+    }
+
+    /// Saves `token` over the stored one, owner-only.
+    fn store_token(&self, token: &str) {
+        if let Some(parent) = self.token_path.parent() {
+            let _ = crate::private::create_dir(parent);
+        }
+        let _ = crate::private::write_atomically(self.token_path.as_path(), token.as_bytes());
+    }
 }
 
-impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
-    type Target = Clipboard;
+impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P, S> {
+    type Target = Target;
 
     // The overlay is an ordinary window here, and a click on it only focuses it.
     fn overlay_takes_clicks(&self) -> bool {
@@ -85,15 +226,15 @@ impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
     }
 
     fn copies_only(&self) -> bool {
-        true
+        !self.window_target()
     }
 
-    // Nothing is ever pasted here, so no line can run.
-    fn is_terminal(&self, _target: &Clipboard) -> bool {
+    // No window is read on GNOME, so no line can be held back from a terminal here.
+    fn is_terminal(&self, _target: &Target) -> bool {
         false
     }
 
-    fn watch_field(&self, _target: &Clipboard) -> Result<Box<dyn FieldProbe>, FieldLimit> {
+    fn watch_field(&self, _target: &Target) -> Result<Box<dyn FieldProbe>, FieldLimit> {
         Err(FieldLimit::Desktop(
             "Learning from corrections isn't available on this desktop yet.",
         ))
@@ -105,7 +246,7 @@ impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
         ))
     }
 
-    fn writing_target(&self, _target: &Clipboard) -> Result<WindowApp, AppMatchLimit> {
+    fn writing_target(&self, _target: &Target) -> Result<WindowApp, AppMatchLimit> {
         Err(AppMatchLimit::Gnome)
     }
 
@@ -113,13 +254,17 @@ impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
         Err(AppMatchLimit::Gnome)
     }
 
-    fn capture_target(&self) -> Result<Clipboard, HostError> {
-        Ok(Clipboard)
+    fn capture_target(&self) -> Result<Target, HostError> {
+        Ok(if self.window_target() {
+            Target::FocusedWindow
+        } else {
+            Target::Clipboard
+        })
     }
 
     fn deliver(
         &self,
-        _target: &Clipboard,
+        _target: &Target,
         text: &PasteText,
         _enter: bool,
     ) -> Result<Delivered, HostError> {
@@ -129,9 +274,9 @@ impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
                     .to_owned(),
             ));
         }
-        self.toolkit
-            .set_clipboard(text.as_str())
-            .map(|()| Delivered::OnClipboard)
+        self.toolkit.set_clipboard(text.as_str())?;
+        // The portal paste lands in a later change; until then the text waits as on the clipboard.
+        Ok(Delivered::OnClipboard)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -142,13 +287,48 @@ impl<R: CommandRunner, T: Toolkit> Host for Gnome<R, T> {
         self.toolkit.set_clipboard(text)
     }
 
+    fn paste_keys(&self, on: bool) -> Result<(), HostError> {
+        let mut paste = self.paste();
+        paste.on = on;
+        if on {
+            // Off→on asks GNOME again.
+            paste.sticky = None;
+            paste.problem = None;
+        } else if let Some(session) = paste.session.take() {
+            let portal = &self.portal;
+            let _ = self.timed(&mut paste, "portal_close", || portal.close(&session));
+        }
+        Ok(())
+    }
+
+    fn paste_keys_switch(&self) -> PasteKeys {
+        PasteKeys::Offered {
+            problem: self.paste().problem.clone(),
+        }
+    }
+
+    fn release_keys(&self) -> Result<(), HostError> {
+        let mut paste = self.paste();
+        if let Some(session) = paste.session.take() {
+            let portal = &self.portal;
+            if let Err(failure) = self.timed(&mut paste, "portal_close", || portal.close(&session)) {
+                paste.problem = Some(failure.sentence());
+            }
+        }
+        Ok(())
+    }
+
+    fn take_input_calls(&self) -> Vec<InputCall> {
+        std::mem::take(&mut self.paste().calls)
+    }
+
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
         Err(HostError::Unsupported(
             "GNOME only copies, so no paste replaced the clipboard.".to_owned(),
         ))
     }
 
-    fn focus_app(&self, _app: &App) -> Result<Clipboard, HostError> {
+    fn focus_app(&self, _app: &App) -> Result<Target, HostError> {
         Err(HostError::Unsupported(
             "Switching apps is unavailable on GNOME Wayland.".to_owned(),
         ))
@@ -169,6 +349,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::super::command::{CommandError, fakes::FakeRunner};
+    use super::portal::{Opened, Session};
     use super::*;
     use crate::hold::{Action, KeyMode, KeyName};
 
@@ -193,23 +374,129 @@ mod tests {
         }
     }
 
+    /// A portal that records every call and fails the next open or key when told to.
+    #[derive(Clone, Default)]
+    struct FakePortal {
+        calls: std::sync::Arc<Mutex<Vec<String>>>,
+        fail_open: std::sync::Arc<Mutex<Option<PortalFailure>>>,
+        fail_key: std::sync::Arc<Mutex<Option<PortalFailure>>>,
+        opens: std::sync::Arc<Mutex<usize>>,
+    }
+
+    impl FakePortal {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn fail_open(&self, failure: PortalFailure) {
+            *self.fail_open.lock().unwrap() = Some(failure);
+        }
+
+        fn fail_key(&self, failure: PortalFailure) {
+            *self.fail_key.lock().unwrap() = Some(failure);
+        }
+
+        fn opens(&self) -> usize {
+            *self.opens.lock().unwrap()
+        }
+    }
+
+    impl Portal for FakePortal {
+        fn open(&self, restore_token: Option<&str>) -> Result<Opened, PortalFailure> {
+            *self.opens.lock().unwrap() += 1;
+            self.calls.lock().unwrap().push(format!(
+                "open:{}",
+                restore_token.unwrap_or("none")
+            ));
+            if let Some(failure) = self.fail_open.lock().unwrap().take() {
+                return Err(failure);
+            }
+            let opened = self.opens();
+            Ok(Opened {
+                session: Session(
+                    format!("/org/freedesktop/portal/desktop/session/thalvi/{opened}")
+                        .try_into()
+                        .unwrap(),
+                ),
+                restore_token: format!("token-{opened}"),
+            })
+        }
+
+        fn key(&self, _session: &Session, keycode: u32, pressed: bool) -> Result<(), PortalFailure> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("key:{keycode}:{}", u8::from(pressed)));
+            if let Some(failure) = self.fail_key.lock().unwrap().take() {
+                return Err(failure);
+            }
+            Ok(())
+        }
+
+        fn close(&self, _session: &Session) -> Result<(), PortalFailure> {
+            self.calls.lock().unwrap().push("close".to_owned());
+            Ok(())
+        }
+    }
+
+    /// A sleeper that records the waits instead of sleeping.
+    #[derive(Clone, Default)]
+    struct FakeSleep {
+        waits: std::sync::Arc<Mutex<Vec<Duration>>>,
+    }
+
+    impl Sleeper for FakeSleep {
+        fn sleep(&self, duration: Duration) {
+            self.waits.lock().unwrap().push(duration);
+        }
+    }
+
+    type TestGnome = Gnome<FakeRunner, FakeToolkit, FakePortal, FakeSleep>;
+
     fn host_with(
         toolkit: FakeToolkit,
         reply: impl Fn(&[String], Option<&str>) -> Result<String, CommandError> + Send + Sync + 'static,
-    ) -> Gnome<FakeRunner, FakeToolkit> {
+    ) -> TestGnome {
+        host_with_portal(toolkit, FakePortal::default(), FakeSleep::default(), reply)
+    }
+
+    fn host_with_portal(
+        toolkit: FakeToolkit,
+        portal: FakePortal,
+        sleep: FakeSleep,
+        reply: impl Fn(&[String], Option<&str>) -> Result<String, CommandError> + Send + Sync + 'static,
+    ) -> TestGnome {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_HOST: AtomicU64 = AtomicU64::new(0);
+        let token_path = std::env::temp_dir().join(format!(
+            "thalvi-gnome-test-token-{}-{}",
+            std::process::id(),
+            NEXT_HOST.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&token_path);
         Gnome {
             run: FakeRunner::new(reply),
             toolkit,
+            portal,
+            sleep,
+            token_path,
+            paste: Mutex::new(PasteState {
+                on: false,
+                sticky: None,
+                problem: None,
+                session: None,
+                calls: Vec::new(),
+            }),
         }
     }
 
     fn host(
         reply: impl Fn(&[String], Option<&str>) -> Result<String, CommandError> + Send + Sync + 'static,
-    ) -> Gnome<FakeRunner, FakeToolkit> {
+    ) -> TestGnome {
         host_with(FakeToolkit::default(), reply)
     }
 
-    fn clipboard(host: &Gnome<FakeRunner, FakeToolkit>) -> Vec<String> {
+    fn clipboard(host: &TestGnome) -> Vec<String> {
         host.toolkit.clipboard.lock().unwrap().clone()
     }
 
@@ -220,7 +507,7 @@ mod tests {
     #[test]
     fn app_styles_are_unavailable_because_gnome_names_no_app() {
         let host = host(|_, _| panic!("app matching must not run a command"));
-        assert_eq!(host.writing_target(&Clipboard), Err(AppMatchLimit::Gnome));
+        assert_eq!(host.writing_target(&Target::Clipboard), Err(AppMatchLimit::Gnome));
         assert_eq!(host.recent_app(), Err(AppMatchLimit::Gnome));
         assert_eq!(
             AppMatchLimit::Gnome.reason(),
@@ -237,11 +524,11 @@ mod tests {
     #[test]
     fn dictation_waits_on_the_clipboard_without_any_key_or_focus_command() {
         let host = host(|_, _| Ok(String::new()));
-        assert_eq!(host.capture_target(), Ok(Clipboard));
-        assert_eq!(Clipboard.to_string(), "the clipboard");
+        assert_eq!(host.capture_target(), Ok(Target::Clipboard));
+        assert_eq!(Target::Clipboard.to_string(), "the clipboard");
         for enter in [false, true] {
             assert_eq!(
-                host.deliver(&Clipboard, &typed("café 👋 --help"), enter),
+                host.deliver(&Target::Clipboard, &typed("café 👋 --help"), enter),
                 Ok(Delivered::OnClipboard)
             );
         }
@@ -272,12 +559,12 @@ mod tests {
             |_, _| Ok(String::new()),
         );
         assert_eq!(
-            refusing.deliver(&Clipboard, &typed("hi"), false),
+            refusing.deliver(&Target::Clipboard, &typed("hi"), false),
             Err(refused)
         );
         let nothing = host(|_, _| Ok(String::new()));
         assert_eq!(
-            nothing.deliver(&Clipboard, &typed(""), true),
+            nothing.deliver(&Target::Clipboard, &typed(""), true),
             Err(HostError::Unsupported(
                 "There is no text to copy, and Thalvi cannot press Enter on GNOME Wayland."
                     .to_owned()
@@ -333,5 +620,236 @@ mod tests {
             drop,
         );
         assert!(matches!(source, Ok(HoldSource::Unavailable(reason)) if reason.contains("let go")));
+    }
+
+    #[test]
+    fn with_the_switch_off_no_key_is_pressed_and_no_portal_session_is_opened() {
+        // High risk: #104 - a regression here would quietly type into arbitrary windows.
+        let portal = FakePortal::default();
+        let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
+            Ok(String::new())
+        });
+        assert_eq!(host.paste_keys(false), Ok(()));
+        assert_eq!(host.capture_target(), Ok(Target::Clipboard));
+        assert!(host.copies_only());
+        assert_eq!(
+            host.deliver(&Target::Clipboard, &typed("hi"), false),
+            Ok(Delivered::OnClipboard)
+        );
+        assert_eq!(host.deliver(&Target::Clipboard, &typed("hi"), true), Ok(Delivered::OnClipboard));
+        assert_eq!(portal.calls(), Vec::<String>::new(), "the fake portal records zero calls");
+        assert_eq!(host.take_input_calls(), Vec::<InputCall>::new());
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered { problem: None }
+        );
+    }
+
+    #[test]
+    fn with_the_switch_on_a_paste_sets_the_clipboard_then_sends_exactly_ctrl_v_and_reuses_the_session() {
+        let portal = FakePortal::default();
+        let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
+            Ok(String::new())
+        });
+        host.paste_keys(true).unwrap();
+        assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
+        assert_eq!(Target::FocusedWindow.to_string(), "the focused window");
+        assert!(!host.copies_only());
+        let target = host.capture_target().unwrap();
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(clipboard(&host), ["hi"]);
+        assert_eq!(
+            portal.calls(),
+            ["open:none", "key:29:1", "key:47:1", "key:47:0", "key:29:0"]
+        );
+        // A second dictation within the session reuses it: one CreateSession in all.
+        assert_eq!(
+            host.deliver(&target, &typed("again"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(portal.opens(), 1);
+        assert_eq!(
+            portal.calls(),
+            [
+                "open:none",
+                "key:29:1",
+                "key:47:1",
+                "key:47:0",
+                "key:29:0",
+                "key:29:1",
+                "key:47:1",
+                "key:47:0",
+                "key:29:0",
+            ]
+        );
+        let calls = host.take_input_calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.name == "portal_start" && call.outcome == "ok")
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.name == "portal_keys")
+                .count(),
+            8
+        );
+        assert!(calls.iter().all(|call| call.latency <= Duration::from_secs(60)));
+        assert_eq!(host.take_input_calls(), Vec::<InputCall>::new(), "drained");
+        assert_eq!(host.paste_keys_switch(), PasteKeys::Offered { problem: None });
+    }
+
+    #[test]
+    fn a_submit_waits_250_ms_between_ctrl_v_and_enter() {
+        let portal = FakePortal::default();
+        let sleep = FakeSleep::default();
+        let host = host_with_portal(FakeToolkit::default(), portal.clone(), sleep.clone(), |_, _| {
+            Ok(String::new())
+        });
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        assert_eq!(
+            host.deliver(&target, &typed("run it"), true),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(
+            portal.calls(),
+            [
+                "open:none",
+                "key:29:1",
+                "key:47:1",
+                "key:47:0",
+                "key:29:0",
+                "key:28:1",
+                "key:28:0",
+            ]
+        );
+        assert_eq!(*sleep.waits.lock().unwrap(), [ENTER_WAIT]);
+        assert_eq!(clipboard(&host), ["run it"]);
+    }
+
+    #[test]
+    fn release_keys_closes_the_session_and_the_next_paste_restores_it_from_the_saved_token() {
+        let portal = FakePortal::default();
+        let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
+            Ok(String::new())
+        });
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        host.deliver(&target, &typed("hi"), false).unwrap();
+        assert_eq!(host.release_keys(), Ok(()));
+        assert_eq!(portal.calls().last().map(String::as_str), Some("close"));
+        assert!(host
+            .take_input_calls()
+            .iter()
+            .any(|call| call.name == "portal_close" && call.outcome == "ok"));
+        // The next paste restores from the saved token: no new permission request.
+        assert_eq!(
+            host.deliver(&target, &typed("again"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(
+            portal.calls(),
+            [
+                "open:none",
+                "key:29:1",
+                "key:47:1",
+                "key:47:0",
+                "key:29:0",
+                "close",
+                "open:token-1",
+                "key:29:1",
+                "key:47:1",
+                "key:47:0",
+                "key:29:0",
+            ]
+        );
+        assert_eq!(portal.opens(), 2);
+        assert_eq!(
+            std::fs::read_to_string(&host.token_path).ok().as_deref(),
+            Some("token-1")
+        );
+    }
+
+    #[test]
+    fn refused_revoked_missing_and_other_portal_failures_copy_nothing_and_say_why() {
+        let cases: [(&str, PortalFailure, bool, &str); 4] = [
+            (
+                "refused",
+                PortalFailure::Refused,
+                true,
+                "GNOME refused Thalvi's request to press keys.",
+            ),
+            (
+                "missing portal",
+                PortalFailure::Missing,
+                true,
+                "The desktop's remote-control portal is missing or too old, so Thalvi cannot press keys through it.",
+            ),
+            (
+                "revoked",
+                PortalFailure::Closed,
+                false,
+                "GNOME ended Thalvi's remote-control session.",
+            ),
+            (
+                "generic error",
+                PortalFailure::Other("The desktop portal failed: boom.".to_owned()),
+                false,
+                "The desktop portal failed: boom.",
+            ),
+        ];
+        for (label, failure, sticky, sentence) in cases {
+            let portal = FakePortal::default();
+            let host = host_with_portal(FakeToolkit::default(), portal.clone(), FakeSleep::default(), |_, _| {
+                Ok(String::new())
+            });
+            host.paste_keys(true).unwrap();
+            let target = host.capture_target().unwrap();
+            match &failure {
+                PortalFailure::Closed => portal.fail_key(failure.clone()),
+                other => portal.fail_open(other.clone()),
+            }
+            assert_eq!(
+                host.deliver(&target, &typed("keep me"), false),
+                Err(HostError::NothingTyped(sentence.to_owned())),
+                "{label}"
+            );
+            assert_eq!(clipboard(&host), ["keep me"], "{label}: the text was set first");
+            assert_eq!(
+                host.paste_keys_switch(),
+                PasteKeys::Offered {
+                    problem: Some(sentence.to_owned())
+                },
+                "{label}"
+            );
+            if sticky {
+                assert_eq!(host.capture_target(), Ok(Target::Clipboard), "{label}: sticky");
+                assert!(host.copies_only(), "{label}");
+                // Turning the switch on again clears the refusal and asks GNOME again.
+                host.paste_keys(true).unwrap();
+                assert_eq!(host.capture_target(), Ok(Target::FocusedWindow), "{label}");
+                assert_eq!(
+                    host.paste_keys_switch(),
+                    PasteKeys::Offered { problem: None },
+                    "{label}"
+                );
+            } else {
+                assert_eq!(host.capture_target(), Ok(Target::FocusedWindow), "{label}: not sticky");
+                // The session was dropped, so the next paste reopens it.
+                if matches!(failure, PortalFailure::Closed) {
+                    assert_eq!(
+                        host.deliver(&target, &typed("again"), false),
+                        Ok(Delivered::InWindow),
+                        "{label}: the next paste reopens"
+                    );
+                    assert_eq!(portal.opens(), 2, "{label}");
+                }
+            }
+        }
     }
 }

@@ -11,11 +11,11 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::gnome::{Clipboard, Gnome};
+use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, OverlayEvent,
-    OverlayFrame, PasteText, RequestServer, Restored, WebUrl, WindowApp, channel,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall, OverlayEvent,
+    OverlayFrame, PasteKeys, PasteText, RequestServer, Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -79,18 +79,18 @@ pub enum Desktop {
     Gnome(Gnome),
 }
 
-/// What a capture is bound to: the window on Hyprland, the clipboard on GNOME.
+/// What a capture is bound to: the window on Hyprland, GNOME's clipboard or focused window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Window(Window),
-    Clipboard(Clipboard),
+    Gnome(GnomeTarget),
 }
 
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Window(window) => window.fmt(f),
-            Self::Clipboard(clipboard) => clipboard.fmt(f),
+            Self::Gnome(target) => target.fmt(f),
         }
     }
 }
@@ -307,7 +307,7 @@ impl Host for Desktop {
     fn is_terminal(&self, target: &Target) -> bool {
         match (self, target) {
             (Self::Hyprland(host), Target::Window(window)) => host.is_terminal(window),
-            (Self::Gnome(host), Target::Clipboard(clipboard)) => host.is_terminal(clipboard),
+            (Self::Gnome(host), Target::Gnome(gnome)) => host.is_terminal(gnome),
             _ => false,
         }
     }
@@ -333,7 +333,7 @@ impl Host for Desktop {
     fn writing_target(&self, target: &Target) -> Result<WindowApp, AppMatchLimit> {
         match (self, target) {
             (Self::Hyprland(host), Target::Window(window)) => host.writing_target(window),
-            (Self::Gnome(host), Target::Clipboard(clipboard)) => host.writing_target(clipboard),
+            (Self::Gnome(host), Target::Gnome(gnome)) => host.writing_target(gnome),
             _ => Err(AppMatchLimit::Gnome),
         }
     }
@@ -348,7 +348,7 @@ impl Host for Desktop {
     fn capture_target(&self) -> Result<Target, HostError> {
         match self {
             Self::Hyprland(host) => host.capture_target().map(Target::Window),
-            Self::Gnome(host) => host.capture_target().map(Target::Clipboard),
+            Self::Gnome(host) => host.capture_target().map(Target::Gnome),
         }
     }
 
@@ -360,9 +360,7 @@ impl Host for Desktop {
     ) -> Result<Delivered, HostError> {
         match (self, target) {
             (Self::Hyprland(host), Target::Window(window)) => host.deliver(window, text, enter),
-            (Self::Gnome(host), Target::Clipboard(clipboard)) => {
-                host.deliver(clipboard, text, enter)
-            }
+            (Self::Gnome(host), Target::Gnome(gnome)) => host.deliver(gnome, text, enter),
             _ => Err(foreign()),
         }
     }
@@ -371,6 +369,34 @@ impl Host for Desktop {
         match self {
             Self::Hyprland(host) => host.copy(text),
             Self::Gnome(host) => host.copy(text),
+        }
+    }
+
+    fn paste_keys(&self, on: bool) -> Result<(), HostError> {
+        match self {
+            Self::Hyprland(host) => host.paste_keys(on),
+            Self::Gnome(host) => host.paste_keys(on),
+        }
+    }
+
+    fn paste_keys_switch(&self) -> PasteKeys {
+        match self {
+            Self::Hyprland(host) => host.paste_keys_switch(),
+            Self::Gnome(host) => host.paste_keys_switch(),
+        }
+    }
+
+    fn release_keys(&self) -> Result<(), HostError> {
+        match self {
+            Self::Hyprland(host) => host.release_keys(),
+            Self::Gnome(host) => host.release_keys(),
+        }
+    }
+
+    fn take_input_calls(&self) -> Vec<InputCall> {
+        match self {
+            Self::Hyprland(host) => host.take_input_calls(),
+            Self::Gnome(host) => host.take_input_calls(),
         }
     }
 
@@ -384,7 +410,7 @@ impl Host for Desktop {
     fn focus_app(&self, app: &App) -> Result<Target, HostError> {
         match self {
             Self::Hyprland(host) => host.focus_app(app).map(Target::Window),
-            Self::Gnome(host) => host.focus_app(app).map(Target::Clipboard),
+            Self::Gnome(host) => host.focus_app(app).map(Target::Gnome),
         }
     }
 
@@ -631,17 +657,30 @@ mod tests {
     fn a_target_names_its_window_or_the_clipboard_and_belongs_to_one_desktop() {
         let desktop = Desktop::Hyprland(Hyprland::system());
         let text = PasteText::new("hi").unwrap();
-        assert_eq!(Target::Clipboard(Clipboard).to_string(), "the clipboard");
         assert_eq!(
-            desktop.deliver(&Target::Clipboard(Clipboard), &text, false),
+            Target::Gnome(GnomeTarget::Clipboard).to_string(),
+            "the clipboard"
+        );
+        assert_eq!(
+            desktop.deliver(&Target::Gnome(GnomeTarget::Clipboard), &text, false),
             Err(foreign())
         );
         let desktop = Desktop::Gnome(Gnome::system());
-        assert_eq!(desktop.capture_target(), Ok(Target::Clipboard(Clipboard)));
+        assert_eq!(desktop.capture_target(), Ok(Target::Gnome(GnomeTarget::Clipboard)));
         assert_eq!(desktop.recent_app(), Err(AppMatchLimit::Gnome));
         assert_eq!(
-            desktop.writing_target(&Target::Clipboard(Clipboard)),
+            desktop.writing_target(&Target::Gnome(GnomeTarget::Clipboard)),
             Err(AppMatchLimit::Gnome)
         );
+        assert_eq!(desktop.paste_keys_switch(), PasteKeys::Offered { problem: None });
+        assert_eq!(desktop.take_input_calls(), Vec::<InputCall>::new());
+        assert!(matches!(
+            desktop.paste_keys(false),
+            Ok(())
+        ));
+        assert!(matches!(
+            desktop.release_keys(),
+            Ok(())
+        ));
     }
 }

@@ -3851,6 +3851,24 @@ mod tests {
             Ok(())
         }
 
+        fn paste_keys(&self, on: bool) -> Result<(), thalvi_desktop::host::HostError> {
+            self.called(if on { "paste_keys:on" } else { "paste_keys:off" });
+            Ok(())
+        }
+
+        fn paste_keys_switch(&self) -> thalvi_desktop::host::PasteKeys {
+            thalvi_desktop::host::PasteKeys::NotOffered
+        }
+
+        fn release_keys(&self) -> Result<(), thalvi_desktop::host::HostError> {
+            self.called("release_keys");
+            Ok(())
+        }
+
+        fn take_input_calls(&self) -> Vec<thalvi_desktop::host::InputCall> {
+            Vec::new()
+        }
+
         fn restore_clipboard(
             &self,
         ) -> Result<thalvi_desktop::host::Restored, thalvi_desktop::host::HostError> {
