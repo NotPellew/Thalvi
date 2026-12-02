@@ -591,6 +591,15 @@ mod tests {
             "Please wait...",
         ),
         (
+            "spacing around a detached final period",
+            "  please\t wait .  ",
+            "en",
+            "  please\t wait .  ",
+            "Please wait .",
+            "please wait",
+            "Please wait",
+        ),
+        (
             "an expansion after a closed quote",
             "he said „gonna“ then «kinda» and i wanna go",
             "en",
