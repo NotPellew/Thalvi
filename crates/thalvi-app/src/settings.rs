@@ -1154,6 +1154,11 @@ mod tests {
                 json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server()]}}),
                 kept(),
             ),
+            (
+                "both flags on one entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true, "final_pass": true}, server()]}}),
+                kept(),
+            ),
         ] {
             let original = original.to_string();
             let _ = std::fs::remove_file(&backup);
