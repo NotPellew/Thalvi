@@ -17,6 +17,9 @@ struct State {
     formats: Vec<Format>,
     /// Thalvi's offer of it, while Thalvi owns the selection.
     offer: Option<Offer>,
+    /// The MIME types of an offer whose owner exited without a `selection(null)` reaching the
+    /// long-lived device: it still lists them and reads them as empty.
+    dead: Option<Vec<String>>,
     /// Formats that cannot be read, and why.
     unreadable: HashMap<String, Why>,
     /// Every selection Thalvi offered, in order.
@@ -31,6 +34,7 @@ impl Default for FakeClipboard {
             state: Arc::new(Mutex::new(State {
                 formats: Vec::new(),
                 offer: None,
+                dead: None,
                 unreadable: HashMap::new(),
                 writes: Vec::new(),
                 protocol: false,
@@ -64,7 +68,21 @@ impl FakeClipboard {
         if let Some(offer) = state.offer.take() {
             offer.take();
         }
+        state.dead = None;
         state.formats = formats;
+    }
+
+    /// The program that owns the selection exits: the clipboard is empty, but the long-lived
+    /// device is not told, as on Hyprland.
+    pub fn owner_exited(&self) {
+        let mut state = self.state();
+        let mimes = state
+            .formats
+            .iter()
+            .map(|format| format.mime().to_owned())
+            .collect();
+        state.dead = Some(mimes);
+        state.formats = Vec::new();
     }
 
     /// Leaves `mime` out of what can be read, as a program that does not answer it.
@@ -96,6 +114,9 @@ impl FakeClipboard {
 impl Raw for FakeClipboard {
     fn offered(&self) -> Result<Vec<String>, Why> {
         let state = self.state();
+        if let Some(dead) = &state.dead {
+            return Ok(dead.clone());
+        }
         if state.protocol {
             Ok(state
                 .formats
@@ -111,6 +132,13 @@ impl Raw for FakeClipboard {
         let state = self.state();
         if let Some(why) = state.unreadable.get(mime) {
             return Err(*why);
+        }
+        if state
+            .dead
+            .as_ref()
+            .is_some_and(|dead| dead.iter().any(|dead| dead == mime))
+        {
+            return Ok(Vec::new());
         }
         let format = state
             .formats
@@ -140,6 +168,7 @@ impl Raw for FakeClipboard {
         if let Some(offer) = state.offer.take() {
             offer.take();
         }
+        state.dead = None;
         state.formats = formats.clone();
         state.writes.push(formats.clone());
         if formats.is_empty() {
