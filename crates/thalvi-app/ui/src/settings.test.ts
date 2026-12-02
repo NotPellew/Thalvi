@@ -2849,15 +2849,20 @@ describe("writing", () => {
         { phrase: "write a message", prompt: "Message." },
       ];
       const stub = await open({ ...SETTINGS, writing: { ...saved, openings } });
-      goTo("recognition");
+      goTo("chat");
       expect(phrases()).toEqual(["“write me an email”", "“write a message”"]);
       expect(promptOf("write a message").value).toBe("Message.");
-      (rows().querySelector('button[aria-label="Remove “write me an email”"]') as HTMLElement).click();
+      const removeFirst = rows().querySelector<HTMLElement>('button[aria-label="Remove “write me an email”"]') as HTMLElement;
+      removeFirst.focus();
+      removeFirst.click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...saved, openings: [openings[1]] });
-      (rows().querySelector('button[aria-label="Remove “write a message”"]') as HTMLElement).click();
+      const removeLast = rows().querySelector<HTMLElement>('button[aria-label="Remove “write a message”"]') as HTMLElement;
+      expect(document.activeElement).toBe(removeLast);
+      removeLast.click();
       await settle();
       expect(stub.applied()[1]?.writing).toEqual(saved);
+      expect(document.activeElement).toBe(addField());
     });
 
     it("refuses a phrase that is already there, ignoring case and punctuation, and an empty one", async () => {
@@ -2952,12 +2957,15 @@ describe("writing", () => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, apps, openings } });
       goTo("chat");
       const remove = (): HTMLButtonElement => rows().querySelector('button[aria-label="Remove app style for “firefox”"]') as HTMLButtonElement;
+      remove().focus();
       remove().click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...saved, apps: [apps[1]], openings });
+      expect(document.activeElement).toBe(remove());
       remove().click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...saved, openings });
+      expect(document.activeElement).toBe(within(rows(), "Add by name"));
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ writing: { apps: null } });
       expect(rows().querySelector("textarea")).toBeNull();
     });
