@@ -2,7 +2,7 @@
 
 #![cfg(test)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -18,8 +18,8 @@ use thalvi_desktop::engine::fakes::{
     CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl,
 };
 use thalvi_desktop::engine::{
-    CaptureError, CaptureOutcome, EndingListener, Engine, EngineHandle, EngineState, FrameSource,
-    ListenError, Parts, PreviewError, SubmitPreview, WakeTrigger,
+    CaptureError, CaptureOutcome, EndingListener, Engine, EngineHandle, EngineState, Feedback,
+    FrameSource, ListenError, Parts, PreviewError, SubmitPreview, WakeTrigger,
 };
 use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
@@ -173,8 +173,30 @@ struct Rig {
     handle: EngineHandle,
     gate: InputGate,
     notices: Rc<RefCell<Vec<String>>>,
+    /// How often the engine reported a streaming hold release.
+    releases: Rc<Cell<u32>>,
+    /// Every state the engine published.
+    states: Rc<RefCell<Vec<EngineState>>>,
     /// The dictation key.
     key: HoldInput,
+}
+
+/// A status sink that counts [`Feedback::StreamingHoldReleased`] reports and logs every published
+/// state into a rig.
+fn feedback_log() -> (Rc<Cell<u32>>, Rc<RefCell<Vec<EngineState>>>, Box<dyn Fn(Feedback<'_>)>) {
+    let releases = Rc::new(Cell::new(0));
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let counted = Rc::clone(&releases);
+    let logged = Rc::clone(&states);
+    (
+        releases,
+        states,
+        Box::new(move |feedback| match feedback {
+            Feedback::StreamingHoldReleased => counted.set(counted.get() + 1),
+            Feedback::State(state) => logged.borrow_mut().push(state.clone()),
+            Feedback::KeyRefused(_) => {}
+        }),
+    )
 }
 
 impl Rig {
@@ -199,6 +221,7 @@ impl Rig {
         let (cue_player, cues) = FakeCuePlayer::new();
         let notices = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&notices);
+        let (releases, states, status) = feedback_log();
         let (key, hold) = HoldInput::new();
         let (recognizer, server) = FakeRecognizer::new();
         let (engine, handle) = Engine::new(
@@ -211,7 +234,7 @@ impl Rig {
                 http: reqwest::Client::new(),
                 hold,
                 notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
-                status: Box::new(|_| {}),
+                status,
             },
             config,
             recorder,
@@ -225,6 +248,8 @@ impl Rig {
                 handle,
                 gate,
                 notices,
+                releases,
+                states,
                 key,
             },
             engine,
@@ -266,6 +291,7 @@ impl Rig {
         let (cue_player, cues) = FakeCuePlayer::new();
         let notices = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&notices);
+        let (releases, states, status) = feedback_log();
         let (key, hold) = HoldInput::new();
         let (engine, handle) = Engine::new(
             Parts {
@@ -277,7 +303,7 @@ impl Rig {
                 http: reqwest::Client::new(),
                 hold,
                 notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
-                status: Box::new(|_| {}),
+                status,
             },
             &config,
             recorder,
@@ -291,6 +317,8 @@ impl Rig {
                 handle,
                 gate,
                 notices,
+                releases,
+                states,
                 key,
             },
             engine,
@@ -573,6 +601,56 @@ async fn a_long_silent_hold_keeps_only_the_last_two_seconds_before_voice() {
                 finished(task).await,
                 accepted(CaptureRoute::Paste, "words after a long silence")
             );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_buffered_capture_sends_every_voiced_frame_once_three_are_buffered() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            rig.server.buffer_audio();
+            let task = hold_task(engine, frames);
+            rig.hold().await;
+            rig.feed_until(480, Kind::Voice).await;
+            assert_eq!(
+                rig.sent(),
+                vec![voiced(3), voiced(4), voiced(5), voiced(6)],
+                "the three buffered frames flush, and the fourth is sent, not held back"
+            );
+            rig.release(560).await;
+            rig.finals("words").await;
+            assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, "words"));
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_released_hold_reports_a_streaming_release_only_to_a_streaming_recognizer() {
+    LocalSet::new()
+        .run_until(async {
+            for (buffered, expected) in [(false, 1), (true, 0)] {
+                let (mut rig, engine, frames) = Rig::new("{}");
+                if buffered {
+                    rig.server.buffer_audio();
+                }
+                let task = hold_task(engine, frames);
+                rig.hold().await;
+                rig.feed_until(1000, Kind::Voice).await;
+                rig.release(1200).await;
+                rig.finals("words after the release").await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, "words after the release"),
+                    "buffered={buffered}"
+                );
+                assert_eq!(
+                    rig.releases.get(),
+                    expected,
+                    "buffered={buffered}: only a streaming release is reported"
+                );
+            }
         })
         .await;
 }
@@ -2253,14 +2331,15 @@ async fn an_interrupted_released_hold_does_not_end_input_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_interrupted_streaming_capture_keeps_a_partial_until_a_final_replaces_it() {
+async fn an_interrupted_capture_keeps_a_partial_only_while_streaming() {
     LocalSet::new()
         .run_until(async {
-            for (buffered, partial_before_failure, final_arrives) in [
+            // (buffered, the partial arrives together with the failure, a final arrives after)
+            for (buffered, partial_with_failure, final_arrives) in [
                 (false, true, false),
                 (false, false, false),
                 (false, false, true),
-                (true, false, false),
+                (true, true, false),
             ] {
                 let (mut rig, engine, frames) = Rig::new("{}");
                 if buffered {
@@ -2271,14 +2350,30 @@ async fn an_interrupted_streaming_capture_keeps_a_partial_until_a_final_replaces
                 rig.open().await;
                 rig.feed_until(1000, Kind::Voice).await;
                 rig.finals("Saved").await;
-                if partial_before_failure {
+                if partial_with_failure {
+                    // No settle between the two, so the drive loop takes the event and the
+                    // failure in one step and hands the event to the drain.
+                    rig.server
+                        .emit(Ok(RecognizerEvent::Partial("likely ending submit".to_owned())));
+                    rig.feed.fail(AudioError::DeviceLost);
+                } else {
+                    rig.feed.fail(AudioError::DeviceLost);
+                    settle().await;
                     rig.partial("likely ending submit").await;
                 }
-                rig.feed.fail(AudioError::DeviceLost);
                 settle().await;
-                if !partial_before_failure {
-                    rig.partial("likely ending submit").await;
-                }
+                let showed_partial = rig.states.borrow().iter().any(|state| {
+                    matches!(
+                        state,
+                        EngineState::Capturing { partial, .. }
+                            if partial.as_deref() == Some("likely ending submit")
+                    )
+                });
+                assert_eq!(
+                    showed_partial,
+                    !buffered,
+                    "buffered={buffered}, partial_with_failure={partial_with_failure}: only a streaming capture shows the partial"
+                );
                 if final_arrives {
                     rig.finals("exact ending submit").await;
                 }
@@ -2293,9 +2388,45 @@ async fn an_interrupted_streaming_capture_keeps_a_partial_until_a_final_replaces
                         error: CaptureError::Audio(AudioError::DeviceLost),
                         recoverable_text: Some(kept.to_owned()),
                     },
-                    "buffered={buffered}, partial_before_failure={partial_before_failure}, final_arrives={final_arrives}"
+                    "buffered={buffered}, partial_with_failure={partial_with_failure}, final_arrives={final_arrives}"
                 );
             }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_event_during_the_interrupted_drain_ends_it_at_once() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = record_dir("mic-drain-ended");
+            let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+            let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+            let task = capture_task(engine, frames);
+            rig.open().await;
+            rig.feed_until(1000, Kind::Voice).await;
+            rig.finals("Saved").await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            rig.server.emit(Ok(RecognizerEvent::Ended));
+            settle().await;
+            assert_eq!(
+                finished(task).await,
+                CaptureOutcome::Failed {
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                    recoverable_text: Some("Saved".to_owned()),
+                }
+            );
+            let waited = read_lines(&dir.join("metrics.jsonl"))
+                .into_iter()
+                .find(|line| line["event"] == "desktop_interrupted_wait")
+                .expect("the drain wait is recorded");
+            assert_eq!(waited["outcome"], "ended", "{waited}");
+            assert!(
+                waited["duration_ms"].as_f64().unwrap() < 100.0,
+                "the Ended ended the wait at once: {waited}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
 }
