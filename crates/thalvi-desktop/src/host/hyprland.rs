@@ -1543,24 +1543,36 @@ mod tests {
 
     #[test]
     fn an_empty_clipboard_stays_empty_after_a_paste() {
-        let clipboard = FakeClipboard::holding(Vec::new());
-        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
-        let target = host.capture_target().unwrap();
-        host.deliver(&target, &paste("hi"), false).unwrap();
-        match host.restore_clipboard().unwrap() {
-            Restored::Back {
-                formats,
-                bytes,
-                snapshot,
-                skipped_formats,
-            } => {
-                assert_eq!((formats, bytes), (0, 0));
-                assert_eq!(skipped_formats, 0);
-                assert!(snapshot <= Duration::from_secs(1));
+        let quit_owner = FakeClipboard::holding(vec![
+            Format::text("copied"),
+            Format::new("image/png", vec![1, 2, 3]),
+        ]);
+        quit_owner.owner_exited();
+        for (case, clipboard) in [
+            (
+                "nothing was ever copied",
+                FakeClipboard::holding(Vec::new()),
+            ),
+            ("the owner of the copy exited", quit_owner),
+        ] {
+            let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
+            let target = host.capture_target().unwrap();
+            host.deliver(&target, &paste("hi"), false).unwrap();
+            match host.restore_clipboard().unwrap() {
+                Restored::Back {
+                    formats,
+                    bytes,
+                    snapshot,
+                    skipped_formats,
+                } => {
+                    assert_eq!((formats, bytes), (0, 0), "{case}");
+                    assert_eq!(skipped_formats, 0, "{case}");
+                    assert!(snapshot <= Duration::from_secs(1), "{case}");
+                }
+                other => panic!("{case}: expected an empty clipboard back, got {other:?}"),
             }
-            other => panic!("expected an empty clipboard back, got {other:?}"),
+            assert_eq!(clipboard.formats().len(), 0, "{case}");
         }
-        assert_eq!(clipboard.formats().len(), 0);
     }
 
     #[test]

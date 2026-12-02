@@ -68,6 +68,10 @@ impl Wayland {
 }
 
 impl Raw for Wayland {
+    fn look(&self) -> Result<(), Why> {
+        self.desk()?.ask(Command::Look, ASK_TIME)?
+    }
+
     fn offered(&self) -> Result<Vec<String>, Why> {
         match self.desk()?.ask(Command::Offered, ASK_TIME)? {
             Ok(mimes) => Ok(mimes),
@@ -115,7 +119,9 @@ impl Raw for Wayland {
 
 /// One request to the connection thread.
 enum Command {
-    /// The MIME types the selection offers now.
+    /// Learns the selection through a device made for the purpose.
+    Look(Sender<Result<(), Why>>),
+    /// The MIME types the selection offered when it was last looked at.
     Offered(Sender<Result<Vec<String>, Why>>),
     /// One format's bytes.
     Read {
@@ -280,8 +286,10 @@ fn drain(woken: &OwnedFd) {
 fn handle(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State, command: Command) {
     match command {
         Command::Stop => {}
+        Command::Look(reply) => {
+            let _ = reply.send(look(queue, state));
+        }
         Command::Offered(reply) => {
-            barrier(queue, state);
             let _ = reply.send(state.offered());
         }
         Command::Read {
@@ -323,6 +331,19 @@ fn barrier(queue: &mut EventQueue<State>, state: &mut State) {
     }
 }
 
+/// Replaces the selection kept from earlier with the one a device made now is told, which
+/// Hyprland does not tell the long-lived device when the owner exits. The offer outlives the
+/// device that announced it.
+fn look(queue: &mut EventQueue<State>, state: &mut State) -> Result<(), Why> {
+    if let Some(why) = state.lost {
+        return Err(why);
+    }
+    let viewer = state.watch(&queue.handle());
+    barrier(queue, state);
+    viewer.destroy();
+    state.lost.map_or(Ok(()), Err)
+}
+
 /// Asks one offered format for its bytes and reads them within `limit` and `deadline`.
 fn read_format(
     conn: &Connection,
@@ -332,10 +353,6 @@ fn read_format(
     limit: usize,
     deadline: Instant,
 ) -> Result<Vec<u8>, Why> {
-    if let Some(why) = state.lost {
-        return Err(why);
-    }
-    barrier(queue, state);
     if let Some(why) = state.lost {
         return Err(why);
     }
@@ -452,6 +469,29 @@ enum Api {
     },
 }
 
+/// Which device a data-control event came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The one kept for the life of the connection, which owns Thalvi's selection.
+    Owner,
+    /// One made to be told the selection as it is now.
+    Viewer,
+}
+
+enum Viewer {
+    Ext(ExtDataControlDeviceV1),
+    Wlr(ZwlrDataControlDeviceV1),
+}
+
+impl Viewer {
+    fn destroy(self) {
+        match self {
+            Self::Ext(device) => device.destroy(),
+            Self::Wlr(device) => device.destroy(),
+        }
+    }
+}
+
 enum Source {
     Ext(ExtDataControlSourceV1),
     Wlr(ZwlrDataControlSourceV1),
@@ -507,10 +547,11 @@ struct Served {
     offer: Offer,
 }
 
-/// The connection's state: the device it manages, and the selection announced to it.
+/// The connection's state: the device that owns the selection, and the selection last looked at.
 struct State {
     api: Api,
-    /// The selection as last announced, with every MIME type it offers.
+    seat: WlSeat,
+    /// The selection the last viewer was told, with every MIME type it offers.
     selection: Option<Announced>,
     /// The offer whose MIME types are being announced right now.
     announcing: Option<OfferRef>,
@@ -529,14 +570,14 @@ impl State {
             globals.bind::<ExtDataControlManagerV1, Self, ()>(handle, 1..=1, ())
         {
             Api::Ext {
-                device: manager.get_data_device(&seat, handle, ()),
+                device: manager.get_data_device(&seat, handle, Role::Owner),
                 manager,
             }
         } else if let Ok(manager) =
             globals.bind::<ZwlrDataControlManagerV1, Self, ()>(handle, 1..=1, ())
         {
             Api::Wlr {
-                device: manager.get_data_device(&seat, handle, ()),
+                device: manager.get_data_device(&seat, handle, Role::Owner),
                 manager,
             }
         } else {
@@ -544,6 +585,7 @@ impl State {
         };
         Ok(Self {
             api,
+            seat,
             selection: None,
             announcing: None,
             mimes: Vec::new(),
@@ -552,7 +594,7 @@ impl State {
         })
     }
 
-    /// Every MIME type the selection offers now.
+    /// Every MIME type the selection offered when it was last looked at.
     fn offered(&self) -> Result<Vec<String>, Why> {
         if let Some(why) = self.lost {
             return Err(why);
@@ -584,7 +626,6 @@ impl State {
             // Destroying our source leaves a selection installed by another client intact.
             if let Some((_, source)) = previous {
                 source.destroy();
-                self.select(None);
             }
             return Ok(Set::Offered(None));
         }
@@ -619,8 +660,24 @@ impl State {
         Ok(Set::Offered(Some(offer)))
     }
 
+    /// Forgets the selection and makes a device that will be told the current one.
+    fn watch(&mut self, handle: &QueueHandle<Self>) -> Viewer {
+        self.select(Role::Viewer, None);
+        match &self.api {
+            Api::Ext { manager, .. } => {
+                Viewer::Ext(manager.get_data_device(&self.seat, handle, Role::Viewer))
+            }
+            Api::Wlr { manager, .. } => {
+                Viewer::Wlr(manager.get_data_device(&self.seat, handle, Role::Viewer))
+            }
+        }
+    }
+
     /// A new offer is being introduced, with every MIME type the following events announce.
-    fn introduce(&mut self, offer: OfferRef) {
+    fn introduce(&mut self, role: Role, offer: OfferRef) {
+        if role == Role::Owner {
+            return;
+        }
         if let Some(old) = self.announcing.take() {
             old.destroy();
         }
@@ -628,8 +685,15 @@ impl State {
         self.announcing = Some(offer);
     }
 
-    /// The selection is now `offer`, or none.
-    fn select(&mut self, offer: Option<OfferRef>) {
+    /// The selection is now `offer`, or none. The owner's device is told of selections only to
+    /// have their offers destroyed.
+    fn select(&mut self, role: Role, offer: Option<OfferRef>) {
+        if role == Role::Owner {
+            if let Some(offer) = offer {
+                offer.destroy();
+            }
+            return;
+        }
         if let Some(old) = self.selection.take() {
             old.offer.destroy();
         }
@@ -718,21 +782,21 @@ impl Dispatch<ExtDataControlManagerV1, ()> for State {
     }
 }
 
-impl Dispatch<ExtDataControlDeviceV1, ()> for State {
+impl Dispatch<ExtDataControlDeviceV1, Role> for State {
     fn event(
         state: &mut Self,
         _device: &ExtDataControlDeviceV1,
         event: ext_data_control_device_v1::Event,
-        (): &(),
+        role: &Role,
         _conn: &Connection,
         _handle: &QueueHandle<Self>,
     ) {
         match event {
             ext_data_control_device_v1::Event::DataOffer { id } => {
-                state.introduce(OfferRef::Ext(id));
+                state.introduce(*role, OfferRef::Ext(id));
             }
             ext_data_control_device_v1::Event::Selection { id } => {
-                state.select(id.map(OfferRef::Ext));
+                state.select(*role, id.map(OfferRef::Ext));
             }
             ext_data_control_device_v1::Event::PrimarySelection { id } => {
                 state.primary(id.map(OfferRef::Ext));
@@ -796,21 +860,21 @@ impl Dispatch<ZwlrDataControlManagerV1, ()> for State {
     }
 }
 
-impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
+impl Dispatch<ZwlrDataControlDeviceV1, Role> for State {
     fn event(
         state: &mut Self,
         _device: &ZwlrDataControlDeviceV1,
         event: zwlr_data_control_device_v1::Event,
-        (): &(),
+        role: &Role,
         _conn: &Connection,
         _handle: &QueueHandle<Self>,
     ) {
         match event {
             zwlr_data_control_device_v1::Event::DataOffer { id } => {
-                state.introduce(OfferRef::Wlr(id));
+                state.introduce(*role, OfferRef::Wlr(id));
             }
             zwlr_data_control_device_v1::Event::Selection { id } => {
-                state.select(id.map(OfferRef::Wlr));
+                state.select(*role, id.map(OfferRef::Wlr));
             }
             zwlr_data_control_device_v1::Event::PrimarySelection { id } => {
                 state.primary(id.map(OfferRef::Wlr));
