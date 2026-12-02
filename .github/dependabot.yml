@@ -18,3 +18,7 @@ updates:
         patterns:
           - "windows"
           - "windows-*"
+    ignore:
+      # zbus 6 drops the blocking API; wait until accesskit and atspi move to it (#900).
+      - dependency-name: "zbus"
+        versions: [">=6"]
