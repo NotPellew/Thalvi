@@ -215,6 +215,101 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
         }
         let _ = crate::private::write_atomically(self.token_path.as_path(), token.as_bytes());
     }
+
+    /// Presses or releases `keycode` on the open session, recording the call.
+    fn key(
+        &self,
+        paste: &mut PasteState,
+        keycode: u32,
+        pressed: bool,
+    ) -> Result<(), PortalFailure> {
+        let Some(session) = paste.session.clone() else {
+            return Err(PortalFailure::Closed);
+        };
+        self.timed(paste, "portal_keys", || {
+            self.portal.key(&session, keycode, pressed)
+        })
+        .map(|_| ())
+    }
+
+    /// Sets the clipboard as today, then presses Ctrl+V through the portal — opening or
+    /// restoring the session first — and Enter after [`ENTER_WAIT`] when `enter`. GNOME names
+    /// no window, so the keys go to whatever has focus.
+    fn paste_into_window(&self, text: &PasteText, enter: bool) -> Result<Delivered, HostError> {
+        let paste = !text.as_str().is_empty();
+        if paste {
+            self.toolkit.set_clipboard(text.as_str())?;
+        }
+        let mut state = self.paste();
+        if state.session.is_none() {
+            let token = self.stored_token();
+            let name = if token.is_some() {
+                "portal_restore"
+            } else {
+                "portal_start"
+            };
+            match self.timed(&mut state, name, || self.portal.open(token.as_deref())) {
+                Ok(opened) => {
+                    // A token is single-use; each new one replaces the stored one.
+                    if !opened.restore_token.is_empty() {
+                        self.store_token(&opened.restore_token);
+                    }
+                    state.session = Some(opened.session);
+                }
+                Err(failure) => {
+                    state.problem = Some(failure.sentence());
+                    if matches!(failure, PortalFailure::Refused | PortalFailure::Missing) {
+                        state.sticky = Some(failure.sentence());
+                    }
+                    return Err(HostError::NothingTyped(failure.sentence()));
+                }
+            }
+        }
+        let mut failure = None;
+        if paste {
+            // Ctrl down, V down, V up, Ctrl up.
+            for (keycode, pressed) in [
+                (portal::CTRL_L, true),
+                (portal::V, true),
+                (portal::V, false),
+                (portal::CTRL_L, false),
+            ] {
+                if let Err(failed) = self.key(&mut state, keycode, pressed) {
+                    failure = Some(failed);
+                    break;
+                }
+            }
+        }
+        if failure.is_none() && enter {
+            if paste {
+                self.sleep.sleep(ENTER_WAIT);
+            }
+            for (keycode, pressed) in [(portal::RETURN, true), (portal::RETURN, false)] {
+                if let Err(failed) = self.key(&mut state, keycode, pressed) {
+                    failure = Some(failed);
+                    break;
+                }
+            }
+        }
+        match failure {
+            None => {
+                state.problem = None;
+                Ok(Delivered::InWindow)
+            }
+            Some(failed) => {
+                state.problem = Some(failed.sentence());
+                match failed {
+                    PortalFailure::Refused | PortalFailure::Missing => {
+                        state.sticky = Some(failed.sentence());
+                    }
+                    // The session is gone; the next paste reopens it from the token.
+                    PortalFailure::Closed => state.session = None,
+                    PortalFailure::Other(_) => {}
+                }
+                Err(HostError::NothingTyped(failed.sentence()))
+            }
+        }
+    }
 }
 
 impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P, S> {
@@ -264,19 +359,23 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
 
     fn deliver(
         &self,
-        _target: &Target,
+        target: &Target,
         text: &PasteText,
-        _enter: bool,
+        enter: bool,
     ) -> Result<Delivered, HostError> {
-        if text.as_str().is_empty() {
-            return Err(HostError::Unsupported(
-                "There is no text to copy, and Thalvi cannot press Enter on GNOME Wayland."
-                    .to_owned(),
-            ));
+        match target {
+            Target::Clipboard => {
+                if text.as_str().is_empty() {
+                    return Err(HostError::Unsupported(
+                        "There is no text to copy, and Thalvi cannot press Enter on GNOME Wayland."
+                            .to_owned(),
+                    ));
+                }
+                self.toolkit.set_clipboard(text.as_str())?;
+                Ok(Delivered::OnClipboard)
+            }
+            Target::FocusedWindow => self.paste_into_window(text, enter),
         }
-        self.toolkit.set_clipboard(text.as_str())?;
-        // The portal paste lands in a later change; until then the text waits as on the clipboard.
-        Ok(Delivered::OnClipboard)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -769,9 +868,10 @@ mod tests {
             ]
         );
         assert_eq!(portal.opens(), 2);
+        // Each new restore token replaces the stored one.
         assert_eq!(
             std::fs::read_to_string(&host.token_path).ok().as_deref(),
-            Some("token-1")
+            Some("token-2")
         );
     }
 
