@@ -8191,18 +8191,14 @@ async fn a_closed_microphone_reports_its_failure_through_the_frame_source_trait(
     use std::io::Write;
     use thalvi_desktop::audio::Microphone;
 
-    const TEST: &str =
-        "a_closed_microphone_reports_its_failure_through_the_frame_source_trait";
+    const TEST: &str = "a_closed_microphone_reports_its_failure_through_the_frame_source_trait";
     const CHECKED: &str = "Checked the trait's failure report";
     if std::env::var_os("THALVI_NULL_INPUT_TEST").is_some() {
         let (mut microphone, mut frames) = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    let mut microphone = Microphone::new(
-                        InputGate::default(),
-                        None,
-                        Recorder::disabled().metrics(),
-                    );
+                    let mut microphone =
+                        Microphone::new(InputGate::default(), None, Recorder::disabled().metrics());
                     let frames = microphone.open().expect("the null input opens");
                     (microphone, frames)
                 })
@@ -8220,7 +8216,8 @@ async fn a_closed_microphone_reports_its_failure_through_the_frame_source_trait(
     }
 
     // ALSA reads its configuration process-wide, so only the child gets the software input.
-    let config = std::env::temp_dir().join(format!("thalvi-input-alsa-{}.conf", std::process::id()));
+    let config =
+        std::env::temp_dir().join(format!("thalvi-input-alsa-{}.conf", std::process::id()));
     std::fs::File::create_new(&config)
         .unwrap()
         .write_all(b"pcm.!default { type null }\n")
@@ -8236,9 +8233,7 @@ async fn a_closed_microphone_reports_its_failure_through_the_frame_source_trait(
     )
     .await;
     std::fs::remove_file(&config).unwrap();
-    let result = result
-        .expect("the null-input trait test finished")
-        .unwrap();
+    let result = result.expect("the null-input trait test finished").unwrap();
     let stdout = String::from_utf8_lossy(&result.stdout);
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(

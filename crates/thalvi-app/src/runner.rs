@@ -4195,7 +4195,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupported_one_is_not() {
+    async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupported_one_is_not()
+    {
         use tracing_subscriber::fmt::MakeWriter;
 
         #[derive(Clone)]

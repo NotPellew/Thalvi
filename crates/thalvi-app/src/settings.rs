@@ -1160,9 +1160,17 @@ mod tests {
             std::fs::write(&path, &original).unwrap();
             let (loaded, _, cleaned_flag, ignored) = store.start().unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cleaned, "{case}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap(),
+                cleaned,
+                "{case}"
+            );
             assert_eq!((cleaned_flag, ignored), (Some(removed()), None), "{case}");
-            assert_eq!(std::fs::read_to_string(&backup).unwrap(), original, "{case}");
+            assert_eq!(
+                std::fs::read_to_string(&backup).unwrap(),
+                original,
+                "{case}"
+            );
             assert_eq!(loaded, store.load().unwrap(), "{case}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1304,7 +1312,10 @@ mod tests {
         // A backup that already holds the original is reused, not copied again under a new name.
         let (_, _, _, ignored) = store.start().unwrap();
         let ignored = ignored.expect("the bad key is still there");
-        assert_eq!(ignored.backup, backup, "an identical backup is reused as it is");
+        assert_eq!(
+            ignored.backup, backup,
+            "an identical backup is reused as it is"
+        );
         let mut contents = DefaultHasher::new();
         original.hash(&mut contents);
         let derived = store.sibling(&format!("desktop.json.ignored-{:016x}", contents.finish()));

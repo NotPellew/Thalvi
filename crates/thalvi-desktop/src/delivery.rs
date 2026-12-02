@@ -1717,21 +1717,24 @@ mod tests {
                 HostError::NothingTyped("thalvi release probe".to_owned()),
                 1,
             ),
-            (
-                HostError::Unsupported("thalvi release probe".to_owned()),
-                0,
-            ),
+            (HostError::Unsupported("thalvi release probe".to_owned()), 0),
         ] {
-            logs.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            let delivery =
-                Delivery::new(FakeHost::default().portal().failing("release_keys", error.clone()));
+            logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            let delivery = Delivery::new(
+                FakeHost::default()
+                    .portal()
+                    .failing("release_keys", error.clone()),
+            );
             let recorder = Recorder::disabled();
             let config = DesktopConfig::from_json_str(CONFIG).unwrap();
             let bound = delivery.bind(&recorder).await;
             delivery
-                .finish(&accepted(CaptureRoute::Paste, "hi"), &bound, &config, &recorder)
+                .finish(
+                    &accepted(CaptureRoute::Paste, "hi"),
+                    &bound,
+                    &config,
+                    &recorder,
+                )
                 .await;
             tokio::time::advance(RELEASE_AFTER + Duration::from_millis(100)).await;
             assert!(delivery.released().await, "{error}");
