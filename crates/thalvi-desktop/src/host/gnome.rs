@@ -70,13 +70,14 @@ struct PasteState {
 }
 
 /// The GNOME Wayland desktop.
-pub struct Gnome<R = SystemRunner, T = Gtk, P = std::sync::Arc<dyn Portal>, S = ThreadSleep> {
+pub struct Gnome<R = SystemRunner, T = Gtk, P = LazyPortal, S = ThreadSleep> {
     run: R,
     toolkit: T,
     portal: P,
     sleep: S,
-    /// The file holding the portal's restore token, owner-only.
-    token_path: PathBuf,
+    /// The file holding the portal's restore token, owner-only; `None` when the platform has
+    /// no per-user data directory.
+    token_path: Option<PathBuf>,
     paste: Mutex<PasteState>,
 }
 
@@ -85,10 +86,7 @@ impl Gnome {
         Self {
             run: SystemRunner,
             toolkit: Gtk,
-            portal: match RemoteDesktop::connect() {
-                Ok(portal) => std::sync::Arc::new(portal),
-                Err(_) => std::sync::Arc::new(BrokenPortal),
-            },
+            portal: LazyPortal::default(),
             sleep: ThreadSleep,
             token_path: token_file(),
             paste: Mutex::new(PasteState {
@@ -120,6 +118,67 @@ impl Gnome {
     }
 }
 
+/// Connects to the portal on the first call only, so with the paste-keys switch off the app
+/// never touches the portal; a failed connect is remembered and answers every later call as
+/// [`PortalFailure::Missing`], like [`BrokenPortal`].
+pub struct LazyPortal {
+    connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
+    connection: Mutex<Option<std::sync::Arc<dyn Portal>>>,
+}
+
+impl Default for LazyPortal {
+    fn default() -> Self {
+        Self::new(|| {
+            RemoteDesktop::connect()
+                .map(|portal| std::sync::Arc::new(portal) as std::sync::Arc<dyn Portal>)
+        })
+    }
+}
+
+impl LazyPortal {
+    fn new(connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>) -> Self {
+        Self {
+            connect,
+            connection: Mutex::new(None),
+        }
+    }
+
+    fn get(&self) -> std::sync::Arc<dyn Portal> {
+        let mut slot = self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(portal) = slot.as_ref() {
+            return portal.clone();
+        }
+        let portal: std::sync::Arc<dyn Portal> = match (self.connect)() {
+            Ok(portal) => portal,
+            Err(_) => std::sync::Arc::new(BrokenPortal),
+        };
+        *slot = Some(portal.clone());
+        portal
+    }
+}
+
+impl Portal for LazyPortal {
+    fn open(&self, restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
+        self.get().open(restore_token)
+    }
+
+    fn key(
+        &self,
+        session: &portal::Session,
+        keycode: i32,
+        pressed: bool,
+    ) -> Result<(), PortalFailure> {
+        self.get().key(session, keycode, pressed)
+    }
+
+    fn close(&self, session: &portal::Session) -> Result<(), PortalFailure> {
+        self.get().close(session)
+    }
+}
+
 /// A portal that cannot be reached answers every call as missing, so a desktop without one
 /// still reports the problem instead of failing to start.
 struct BrokenPortal;
@@ -132,7 +191,7 @@ impl Portal for BrokenPortal {
     fn key(
         &self,
         _session: &portal::Session,
-        _keycode: u32,
+        _keycode: i32,
         _pressed: bool,
     ) -> Result<(), PortalFailure> {
         Err(PortalFailure::Missing)
@@ -143,13 +202,12 @@ impl Portal for BrokenPortal {
     }
 }
 
-/// Where the portal's restore token lives: a file in the app's per-user data directory, never the
-/// config, readable only by its owner.
-fn token_file() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("thalvi")
-        .join("portal-restore-token")
+/// Where the portal's restore token lives: a file in the app's per-user data directory
+/// (`dirs::data_local_dir()/thalvi`, where the history, models and recordings already live),
+/// never the config, readable only by its owner. `None` when the platform has no per-user data
+/// directory.
+fn token_file() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join("thalvi").join("portal-restore-token"))
 }
 
 impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
@@ -201,27 +259,40 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
 
     /// The stored restore token, when there is one.
     fn stored_token(&self) -> Option<String> {
-        std::fs::read_to_string(&self.token_path)
-            .ok()
-            .and_then(|token| {
-                let token = token.trim();
-                (!token.is_empty()).then(|| token.to_owned())
-            })
+        let path = self.token_path.as_ref()?;
+        std::fs::read_to_string(path).ok().and_then(|token| {
+            let token = token.trim();
+            (!token.is_empty()).then(|| token.to_owned())
+        })
     }
 
     /// Saves `token` over the stored one, owner-only.
     fn store_token(&self, token: &str) {
-        if let Some(parent) = self.token_path.parent() {
-            let _ = crate::private::create_dir(parent);
+        let Some(path) = self.token_path.as_ref() else {
+            tracing::warn!("no per-user data directory, so the portal restore token is not saved");
+            return;
+        };
+        if let Some(parent) = path.parent()
+            && let Err(error) = crate::private::create_dir(parent)
+        {
+            tracing::warn!(
+                "could not create the portal token folder {}: {error}",
+                parent.display()
+            );
         }
-        let _ = crate::private::write_atomically(self.token_path.as_path(), token.as_bytes());
+        if let Err(error) = crate::private::write_atomically(path, token.as_bytes()) {
+            tracing::warn!(
+                "could not save the portal restore token to {}: {error}",
+                path.display()
+            );
+        }
     }
 
     /// Presses or releases `keycode` on the open session, recording the call.
     fn key(
         &self,
         paste: &mut PasteState,
-        keycode: u32,
+        keycode: i32,
         pressed: bool,
     ) -> Result<(), PortalFailure> {
         let Some(session) = paste.session.clone() else {
@@ -250,9 +321,10 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
             };
             match Self::timed(&mut state, name, || self.portal.open(token.as_deref())) {
                 Ok(opened) => {
-                    // A token is single-use; each new one replaces the stored one.
-                    if !opened.restore_token.is_empty() {
-                        self.store_token(&opened.restore_token);
+                    // A token is single-use; each new one replaces the stored one, and an
+                    // absent one (the grant is not persisted) leaves the stored token alone.
+                    if let Some(token) = &opened.restore_token {
+                        self.store_token(token);
                     }
                     state.session = Some(opened.session);
                 }
@@ -265,6 +337,8 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
                 }
             }
         }
+        let mut down: Vec<i32> = Vec::new();
+        let mut sent = false;
         let mut failure = None;
         if paste {
             // Ctrl down, V down, V up, Ctrl up.
@@ -274,7 +348,9 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
                 (portal::V, false),
                 (portal::CTRL_L, false),
             ] {
-                if let Err(failed) = self.key(&mut state, keycode, pressed) {
+                if let Err(failed) =
+                    self.send_key(&mut state, &mut down, &mut sent, keycode, pressed)
+                {
                     failure = Some(failed);
                     break;
                 }
@@ -285,11 +361,18 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
                 self.sleep.sleep(ENTER_WAIT);
             }
             for (keycode, pressed) in [(portal::RETURN, true), (portal::RETURN, false)] {
-                if let Err(failed) = self.key(&mut state, keycode, pressed) {
+                if let Err(failed) =
+                    self.send_key(&mut state, &mut down, &mut sent, keycode, pressed)
+                {
                     failure = Some(failed);
                     break;
                 }
             }
+        }
+        // A failure after a key went down would leave it held, so always try to release
+        // whatever is still down.
+        for keycode in down.drain(..) {
+            let _ = self.key(&mut state, keycode, false);
         }
         match failure {
             None => {
@@ -306,9 +389,34 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
                     PortalFailure::Closed => state.session = None,
                     PortalFailure::Other(_) => {}
                 }
-                Err(HostError::NothingTyped(failed.sentence()))
+                // Once any key went out it is not known whether the text reached the window.
+                let sentence = failed.sentence();
+                Err(if sent {
+                    HostError::MaybePartial(sentence)
+                } else {
+                    HostError::NothingTyped(sentence)
+                })
             }
         }
+    }
+
+    /// Sends one key event, remembering which keys are down and whether any key went out.
+    fn send_key(
+        &self,
+        state: &mut PasteState,
+        down: &mut Vec<i32>,
+        sent: &mut bool,
+        keycode: i32,
+        pressed: bool,
+    ) -> Result<(), PortalFailure> {
+        self.key(state, keycode, pressed)?;
+        *sent = true;
+        if pressed {
+            down.push(keycode);
+        } else {
+            down.retain(|held| *held != keycode);
+        }
+        Ok(())
     }
 }
 
@@ -474,12 +582,16 @@ mod tests {
         }
     }
 
-    /// A portal that records every call and fails the next open or key when told to.
+    /// A portal that records every call and fails the next open, the next key, or the n-th key
+    /// when told to; it can also answer without a restore token.
     #[derive(Clone, Default)]
     struct FakePortal {
         calls: std::sync::Arc<Mutex<Vec<String>>>,
         fail_open: std::sync::Arc<Mutex<Option<PortalFailure>>>,
         fail_key: std::sync::Arc<Mutex<Option<PortalFailure>>>,
+        fail_key_on: std::sync::Arc<Mutex<Option<(usize, PortalFailure)>>>,
+        key_calls: std::sync::Arc<Mutex<usize>>,
+        no_token: std::sync::Arc<std::sync::atomic::AtomicBool>,
         opens: std::sync::Arc<Mutex<usize>>,
     }
 
@@ -494,6 +606,16 @@ mod tests {
 
         fn fail_key(&self, failure: PortalFailure) {
             *self.fail_key.lock().unwrap() = Some(failure);
+        }
+
+        /// Fails the n-th key call (1-based), leaving the earlier ones to succeed.
+        fn fail_key_on(&self, n: usize, failure: PortalFailure) {
+            *self.fail_key_on.lock().unwrap() = Some((n, failure));
+        }
+
+        fn without_token(&self) {
+            self.no_token
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
         fn opens(&self) -> usize {
@@ -512,26 +634,41 @@ mod tests {
                 return Err(failure);
             }
             let opened = self.opens();
+            let restore_token = if self.no_token.load(std::sync::atomic::Ordering::Relaxed) {
+                None
+            } else {
+                Some(format!("token-{opened}"))
+            };
             Ok(Opened {
                 session: Session(
                     format!("/org/freedesktop/portal/desktop/session/thalvi/{opened}")
                         .try_into()
                         .unwrap(),
                 ),
-                restore_token: format!("token-{opened}"),
+                restore_token,
             })
         }
 
         fn key(
             &self,
             _session: &Session,
-            keycode: u32,
+            keycode: i32,
             pressed: bool,
         ) -> Result<(), PortalFailure> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("key:{keycode}:{}", u8::from(pressed)));
+            *self.key_calls.lock().unwrap() += 1;
+            let at = *self.key_calls.lock().unwrap();
+            let mut fail_key_on = self.fail_key_on.lock().unwrap();
+            if let Some((n, _)) = *fail_key_on
+                && n == at
+            {
+                let (_, failure) = fail_key_on.take().unwrap();
+                return Err(failure);
+            }
+            drop(fail_key_on);
             if let Some(failure) = self.fail_key.lock().unwrap().take() {
                 return Err(failure);
             }
@@ -584,7 +721,7 @@ mod tests {
             toolkit,
             portal,
             sleep,
-            token_path,
+            token_path: Some(token_path),
             paste: Mutex::new(PasteState {
                 on: false,
                 sticky: None,
@@ -907,7 +1044,9 @@ mod tests {
         assert_eq!(portal.opens(), 2);
         // Each new restore token replaces the stored one.
         assert_eq!(
-            std::fs::read_to_string(&host.token_path).ok().as_deref(),
+            std::fs::read_to_string(host.token_path.as_ref().unwrap())
+                .ok()
+                .as_deref(),
             Some("token-2")
         );
     }
@@ -1003,5 +1142,191 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_key_failure_after_ctrl_went_down_releases_ctrl_and_reports_maybe_partial() {
+        let portal = FakePortal::default();
+        let host = host_with_portal(
+            FakeToolkit::default(),
+            portal.clone(),
+            FakeSleep::default(),
+            |_, _| Ok(String::new()),
+        );
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        let boom = PortalFailure::Other("The desktop portal failed: boom.".to_owned());
+        // The second key (V down) fails, after Ctrl went down.
+        portal.fail_key_on(2, boom.clone());
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Err(HostError::MaybePartial(boom.sentence())),
+            "a key went out, so it is not known whether the paste landed"
+        );
+        assert_eq!(
+            portal.calls(),
+            ["open:none", "key:29:1", "key:47:1", "key:29:0"],
+            "Ctrl is released after the failure"
+        );
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered {
+                problem: Some(boom.sentence())
+            }
+        );
+        assert_eq!(
+            host.capture_target(),
+            Ok(Target::FocusedWindow),
+            "a generic error is not sticky"
+        );
+    }
+
+    #[test]
+    fn a_restore_that_returns_no_new_token_keeps_the_stored_one() {
+        let portal = FakePortal::default();
+        let host = host_with_portal(
+            FakeToolkit::default(),
+            portal.clone(),
+            FakeSleep::default(),
+            |_, _| Ok(String::new()),
+        );
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        host.deliver(&target, &typed("hi"), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(host.token_path.as_ref().unwrap())
+                .ok()
+                .as_deref(),
+            Some("token-1")
+        );
+        host.release_keys().unwrap();
+        // The next grant is not persisted: no restore_token in the answer.
+        portal.without_token();
+        assert_eq!(
+            host.deliver(&target, &typed("again"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(
+            portal
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("open:"))
+                .collect::<Vec<_>>(),
+            ["open:none", "open:token-1"],
+            "the restore still passes the stored token"
+        );
+        assert_eq!(
+            std::fs::read_to_string(host.token_path.as_ref().unwrap())
+                .ok()
+                .as_deref(),
+            Some("token-1"),
+            "an absent restore_token leaves the stored token unchanged"
+        );
+    }
+
+    /// A host whose portal connects through `connect`, so a test can count the connections.
+    fn lazy_host(
+        connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
+    ) -> Gnome<FakeRunner, FakeToolkit, LazyPortal, FakeSleep> {
+        Gnome {
+            run: FakeRunner::new(|_, _| Ok(String::new())),
+            toolkit: FakeToolkit::default(),
+            portal: LazyPortal::new(connect),
+            sleep: FakeSleep::default(),
+            token_path: None,
+            paste: Mutex::new(PasteState {
+                on: false,
+                sticky: None,
+                problem: None,
+                session: None,
+                calls: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_portal_is_connected_lazily_only_when_a_paste_needs_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        static CONNECTS: AtomicUsize = AtomicUsize::new(0);
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "the fn pointer's shape is the lazy connector's contract"
+        )]
+        fn counting() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+            CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(std::sync::Arc::new(FakePortal::default()))
+        }
+        let host = lazy_host(counting);
+        // Switch off: the clipboard target, the switch and a release touch no portal.
+        assert_eq!(host.paste_keys(false), Ok(()));
+        assert_eq!(host.capture_target(), Ok(Target::Clipboard));
+        assert_eq!(
+            host.deliver(&Target::Clipboard, &typed("hi"), false),
+            Ok(Delivered::OnClipboard)
+        );
+        assert_eq!(host.release_keys(), Ok(()));
+        assert_eq!(
+            CONNECTS.load(AtomicOrdering::SeqCst),
+            0,
+            "no connect while the switch is off"
+        );
+        // The first window paste connects; the next reuses the one connection.
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(
+            host.deliver(&target, &typed("again"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(
+            CONNECTS.load(AtomicOrdering::SeqCst),
+            1,
+            "one connection is kept alive"
+        );
+    }
+
+    #[test]
+    fn a_failed_connect_is_a_sticky_missing_portal_until_the_switch_is_turned_on_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        static CONNECTS: AtomicUsize = AtomicUsize::new(0);
+        fn broken() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+            CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
+            Err(PortalFailure::Missing)
+        }
+        let host = lazy_host(broken);
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        let missing = PortalFailure::Missing.sentence();
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Err(HostError::NothingTyped(missing.clone()))
+        );
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered {
+                problem: Some(missing.clone())
+            }
+        );
+        assert_eq!(
+            host.capture_target(),
+            Ok(Target::Clipboard),
+            "missing is sticky"
+        );
+        assert_eq!(
+            CONNECTS.load(AtomicOrdering::SeqCst),
+            1,
+            "the failed connect is remembered, not retried per paste"
+        );
+        host.paste_keys(true).unwrap();
+        assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Err(HostError::NothingTyped(missing))
+        );
+        assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 1);
     }
 }
