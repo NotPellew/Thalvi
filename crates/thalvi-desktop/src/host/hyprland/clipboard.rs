@@ -155,7 +155,10 @@ pub enum Set {
 
 /// The clipboard as the desktop gives it: the seam the real protocols and the tests implement.
 pub trait Raw: Send + Sync {
-    /// Every MIME type the selection offers now.
+    /// Learns the selection as the desktop holds it now, which `offered` and `read` then answer
+    /// from: a device kept since earlier is not told when the owner of a selection exits.
+    fn look(&self) -> Result<(), Why>;
+    /// Every MIME type the selection offered when it was last looked at.
     fn offered(&self) -> Result<Vec<String>, Why>;
     /// Reads one offered format, giving up at `deadline`, and giving up past `limit` bytes.
     fn read(&self, mime: &str, limit: usize, deadline: Instant) -> Result<Vec<u8>, Why>;
@@ -225,6 +228,7 @@ impl Selection {
 
     fn snapshot_with(&self, now: &mut dyn FnMut() -> Instant) -> Result<Snapshot, Why> {
         let deadline = now() + READ_TIME;
+        self.raw.look()?;
         let mut offered = self.raw.offered()?;
         offered.sort_by_key(|mime| rank(mime));
         let mut formats = Vec::new();

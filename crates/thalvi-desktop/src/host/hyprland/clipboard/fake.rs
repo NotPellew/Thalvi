@@ -112,6 +112,11 @@ impl FakeClipboard {
 }
 
 impl Raw for FakeClipboard {
+    fn look(&self) -> Result<(), Why> {
+        self.state().dead = None;
+        Ok(())
+    }
+
     fn offered(&self) -> Result<Vec<String>, Why> {
         let state = self.state();
         if let Some(dead) = &state.dead {
