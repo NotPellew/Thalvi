@@ -1069,24 +1069,6 @@ mod tests {
                 removed(&[], false),
             ),
             (
-                "the merge and second-pass switches together",
-                json!({"stt": {"entries": [device, server], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}).to_string(),
-                json!({"stt": {"entries": [device, server]}}),
-                removed(&[], false),
-            ),
-            (
-                "only an extra flag on an entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server]}}).to_string(),
-                json!({"stt": {"entries": [device, server]}}),
-                removed(&[], false),
-            ),
-            (
-                "only a final-pass flag on an entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server]}}).to_string(),
-                json!({"stt": {"entries": [device, server]}}),
-                removed(&[], false),
-            ),
-            (
                 "the second pass before 0.1.3",
                 json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, {"kind": "extra", "id": "x", "name": "X", "active": true, "address": "http://127.0.0.1:9/v1", "model": "m", "api_key": "old-extra-key"}, {"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de", "final_pass": true, "extra": false}, {"kind": "second_pass", "id": "y", "name": "Why", "active": false, "address": "http://127.0.0.1:9/v1", "model": "m"}], "phrases": ["Thalvi", "Kubernetes"], "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}).to_string(),
                 json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"]}}),
@@ -1139,6 +1121,50 @@ mod tests {
         let (_, _, again, _) = store.start().unwrap();
         assert_eq!(again, None, "a cleaned file is left as it is");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_cleans_each_pre_0_1_3_flag_on_its_own() {
+        let (store, dir) = store("from-0-1-3-single-flags");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let path = store.path.clone();
+        let backup = store.sibling("desktop.json.0.1.3");
+        let removed = || Cleaned {
+            discord: Vec::new(),
+            themes: false,
+            backup: backup.clone(),
+        };
+        let device = json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
+        let server = json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
+        let kept = json!({"stt": {"entries": [device.clone(), server.clone()]}});
+        for (case, original, cleaned) in [
+            (
+                "the merge and second-pass switches together",
+                json!({"stt": {"entries": [device.clone(), server.clone()], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}),
+                kept.clone(),
+            ),
+            (
+                "only an extra flag on an entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server.clone()]}}),
+                kept.clone(),
+            ),
+            (
+                "only a final-pass flag on an entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server.clone()]}}),
+                kept,
+            ),
+        ] {
+            let original = original.to_string();
+            let _ = std::fs::remove_file(&backup);
+            std::fs::write(&path, &original).unwrap();
+            let (loaded, _, cleaned_flag, ignored) = store.start().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cleaned, "{case}");
+            assert_eq!((cleaned_flag, ignored), (Some(removed()), None), "{case}");
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), original, "{case}");
+            assert_eq!(loaded, store.load().unwrap(), "{case}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
