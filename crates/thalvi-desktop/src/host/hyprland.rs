@@ -383,14 +383,11 @@ impl<R: CommandRunner> Hyprland<R> {
             .map_or_else(|| "v".to_owned(), |code| format!("code:{code}"))
     }
 
-    /// Every window, most recently focused first.
+    /// Every identifiable window, most recently focused first.
     fn windows(&self) -> Result<Vec<Window>, HostError> {
-        let invalid = || HostError::NothingTyped(INVALID_WINDOW_LIST.to_owned());
-        let rows: Vec<Row> = serde_json::from_str(&self.json("clients")?).map_err(|_| invalid())?;
-        let mut windows = rows
-            .into_iter()
-            .map(|row| row.window().ok_or_else(invalid))
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows: Vec<Row> = serde_json::from_str(&self.json("clients")?)
+            .map_err(|_| HostError::NothingTyped(INVALID_WINDOW_LIST.to_owned()))?;
+        let mut windows = rows.into_iter().filter_map(Row::window).collect::<Vec<_>>();
         windows.sort_by_key(|(history, _)| *history);
         Ok(windows.into_iter().map(|(_, window)| window).collect())
     }
@@ -909,6 +906,7 @@ mod tests {
                     row("0x2", 2, "older", 5),
                     own.clone(),
                     row("0x3", 3, "kitty", 1),
+                    row("0x4", 4, "", 0),
                 ],
                 Some(WindowApp::new("kitty", "TITLE")),
             ),
@@ -975,25 +973,37 @@ mod tests {
         let enter = "wtype -s 250 -k Return";
         let mut observed = Vec::new();
         let mut expected = Vec::new();
-        for (class, submit, shortcut, active, no_warps) in [
-            ("browser", false, "CTRL", "0x1", false),
-            ("browser", true, "CTRL", "0x1", false),
-            ("kitty", false, "CTRL SHIFT", "0x1", false),
-            ("Alacritty", true, "CTRL SHIFT", "0x1", false),
-            ("org.gnome.Console", false, "CTRL SHIFT", "0x1", false),
-            ("browser", false, "CTRL", "0x2", false),
-            ("browser", false, "CTRL", "0x1", true),
+        for (class, submit, shortcut, active, no_warps, other_class) in [
+            ("browser", false, "CTRL", "0x1", false, "other"),
+            ("browser", true, "CTRL", "0x1", false, "other"),
+            ("kitty", false, "CTRL SHIFT", "0x1", false, "other"),
+            ("Alacritty", true, "CTRL SHIFT", "0x1", false, "other"),
+            (
+                "org.gnome.Console",
+                false,
+                "CTRL SHIFT",
+                "0x1",
+                false,
+                "other",
+            ),
+            ("browser", false, "CTRL", "0x2", false, "other"),
+            ("browser", false, "CTRL", "0x1", true, "other"),
+            ("browser", false, "CTRL", "0x1", false, ""),
         ] {
             let host = desktop_typing(
-                vec![row("0x1", 1, "other", 0), row("0x2", 2, class, 1)],
+                vec![row("0x1", 1, other_class, 0), row("0x2", 2, class, 1)],
                 active,
                 "0x2",
                 no_warps,
                 Ok(String::new()),
             );
+            let case = format!(
+                "{class}, submit={submit}, active={active}, no_warps={no_warps}, other_class={other_class:?}"
+            );
             assert_eq!(
                 host.deliver(&window("0x2", 2, class), &paste(text), submit),
-                Ok(Delivered::InWindow)
+                Ok(Delivered::InWindow),
+                "{case}"
             );
             let mut commands_for_case = vec![
                 format!("wl-copy --type text/plain;charset=utf-8 <{text}>"),
@@ -1017,7 +1027,6 @@ mod tests {
                 format!("hyprctl dispatch sendshortcut {shortcut},code:55,address:0x2"),
             ]);
             commands_for_case.extend(submit.then(|| enter.to_owned()));
-            let case = format!("{class}, submit={submit}, active={active}, no_warps={no_warps}");
             expected.push((case.clone(), commands_for_case));
             observed.push((case, commands(&host)));
             assert_eq!(
@@ -1332,6 +1341,7 @@ mod tests {
                 row("0x2", 2, "Code", 2),
                 row("0x3", 3, "code", 1),
                 row("0x4", 4, "code", -1),
+                row("0x5", 5, "", 0),
             ]
         };
         let host = desktop(windows(), "0x1", "0x3");
@@ -1477,13 +1487,16 @@ mod tests {
     }
 
     #[test]
-    fn hyprctl_window_lists_rank_by_focus_history_and_refuse_bad_rows() {
+    fn hyprctl_window_lists_rank_identifiable_rows_by_focus_history() {
         let host = desktop(
             vec![
                 row("0x1", 1, "a", 5),
                 r#"{"address": "0x2", "pid": 2, "class": "never"}"#.to_owned(),
                 row("0x3", 3, "b", 0),
                 row("0x4", 4, "c", -1),
+                row("not-an-address", 5, "d", 0),
+                row("0x6", 0, "e", 0),
+                r#"{"address": "0x7"}"#.to_owned(),
             ],
             "0x3",
             "0x3",
@@ -1496,7 +1509,7 @@ mod tests {
             .collect();
         assert_eq!(order, ["0x3", "0x1", "0x2", "0x4"]);
 
-        for json in ["{}", "[{\"address\": \"0x1\"}]", "nope"] {
+        for json in ["{}", "[42]", "nope"] {
             let host = self::host(move |_, _| Ok(json.to_owned()));
             assert_eq!(
                 host.windows(),
