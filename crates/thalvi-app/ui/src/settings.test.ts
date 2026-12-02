@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Draft, HistoryEntry, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState } from "./contract.ts";
+import type { Draft, HistoryEntry, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WritingSettings } from "./contract.ts";
 import { DownloadFailure } from "./contract.ts";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
@@ -4582,4 +4582,40 @@ describe("local chat model", () => {
     expect([button("Download chat model").disabled, button("Download chat model").hasAttribute("aria-disabled")]).toEqual([false, false]);
     expect(row.querySelector("output")?.textContent).toBe("");
   });
+});
+
+describe("removing an opening phrase or app style", () => {
+  const lists: { name: string; writing: Partial<WritingSettings>; target: string }[] = [
+    { name: "Opening phrases", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
+    { name: "App styles", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
+  ];
+  const refusal = "The config file is read-only.";
+  const labelOf = (node: Element | null): string | null => node?.getAttribute("aria-label") ?? node?.textContent ?? null;
+
+  it.each(lists.flatMap((list) => (["saved", "refused"] as const).flatMap((outcome) => (["stays on Remove", "moves on"] as const).map((focus) => ({ ...list, outcome, focus })))))(
+    "$name: a removal that is $outcome while focus $focus leaves focus where it belongs",
+    async ({ name, writing, target, outcome, focus }) => {
+      const stub = await open({ ...SETTINGS, writing: { url: "https://example.test", model: "test-model", ...writing } });
+      goTo("chat");
+      const row = rowOf(name);
+      const removes = (): HTMLButtonElement[] => Array.from(row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
+      const elsewhere = Array.from(row.querySelectorAll<HTMLElement>("input, button")).find((node) => labelOf(node) === target) as HTMLElement;
+      const save = stub.backend.saveSettings.getMockImplementation();
+      let settle_save = (): void => { throw new Error("the save has not started"); };
+      stub.backend.saveSettings.mockImplementationOnce((patch) => new Promise<void>((resolve, reject) => {
+        settle_save = () => { if (outcome === "saved") resolve(save?.(patch)); else reject(new Error(refusal)); };
+      }));
+      const [first, second] = removes() as [HTMLButtonElement, HTMLButtonElement];
+      first.focus();
+      first.click();
+      await settle();
+      if (focus === "moves on") elsewhere.focus();
+      settle_save();
+      await settle();
+
+      expect(removes().map(labelOf)).toEqual(outcome === "saved" ? [labelOf(second)] : [labelOf(first), labelOf(second)]);
+      const expected = focus === "moves on" ? elsewhere : outcome === "saved" ? removes()[0] : first;
+      expect(labelOf(document.activeElement)).toBe(labelOf(expected ?? null));
+    },
+  );
 });
