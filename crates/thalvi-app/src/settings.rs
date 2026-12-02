@@ -1069,6 +1069,24 @@ mod tests {
                 removed(&[], false),
             ),
             (
+                "the merge and second-pass switches together",
+                json!({"stt": {"entries": [device, server], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}).to_string(),
+                json!({"stt": {"entries": [device, server]}}),
+                removed(&[], false),
+            ),
+            (
+                "only an extra flag on an entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server]}}).to_string(),
+                json!({"stt": {"entries": [device, server]}}),
+                removed(&[], false),
+            ),
+            (
+                "only a final-pass flag on an entry",
+                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server]}}).to_string(),
+                json!({"stt": {"entries": [device, server]}}),
+                removed(&[], false),
+            ),
+            (
                 "the second pass before 0.1.3",
                 json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, {"kind": "extra", "id": "x", "name": "X", "active": true, "address": "http://127.0.0.1:9/v1", "model": "m", "api_key": "old-extra-key"}, {"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de", "final_pass": true, "extra": false}, {"kind": "second_pass", "id": "y", "name": "Why", "active": false, "address": "http://127.0.0.1:9/v1", "model": "m"}], "phrases": ["Thalvi", "Kubernetes"], "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}).to_string(),
                 json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"]}}),
@@ -1256,6 +1274,15 @@ mod tests {
             "a lenient start never rewrites the file"
         );
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+
+        // A backup that already holds the original is reused, not copied again under a new name.
+        let (_, _, _, ignored) = store.start().unwrap();
+        let ignored = ignored.expect("the bad key is still there");
+        assert_eq!(ignored.backup, backup, "an identical backup is reused as it is");
+        let mut contents = DefaultHasher::new();
+        original.hash(&mut contents);
+        let derived = store.sibling(&format!("desktop.json.ignored-{:016x}", contents.finish()));
+        assert!(!derived.exists(), "no second copy is written beside it");
 
         let someone_elses = "someone else's copy";
         std::fs::write(&backup, someone_elses).unwrap();
