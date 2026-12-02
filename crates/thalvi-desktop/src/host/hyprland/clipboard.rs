@@ -230,6 +230,7 @@ impl Selection {
         let deadline = now() + READ_TIME;
         self.raw.look()?;
         let mut offered = self.raw.offered()?;
+        offered.retain(|mime| !is_meta_target(mime));
         offered.sort_by_key(|mime| rank(mime));
         let mut formats = Vec::new();
         let mut skipped = 0;
@@ -260,6 +261,22 @@ impl Selection {
         }
         Ok(Snapshot { formats, skipped })
     }
+}
+
+/// X11 targets that describe the selection or ask its owner to act, carrying no content (ICCCM
+/// 2.6.2 and 2.6.3, and `SAVE_TARGETS` of the clipboard-manager protocol): a GTK owner never answers
+/// `SAVE_TARGETS`, which would hold up the whole read, and `DELETE` asks it to delete the selection.
+fn is_meta_target(mime: &str) -> bool {
+    matches!(
+        mime,
+        "SAVE_TARGETS"
+            | "TARGETS"
+            | "MULTIPLE"
+            | "TIMESTAMP"
+            | "DELETE"
+            | "INSERT_SELECTION"
+            | "INSERT_PROPERTY"
+    )
 }
 
 /// The order formats are read in: plain text, then the rest of the text, then `image/png`, then
@@ -354,9 +371,25 @@ mod tests {
 
     #[test]
     fn a_format_that_cannot_be_read_is_skipped_and_the_rest_still_come_back() {
-        let fake =
-            FakeClipboard::holding(vec![Format::text("a"), Format::new("image/png", vec![1])])
-                .unreadable("image/png");
+        let fake = FakeClipboard::holding(vec![
+            Format::text("a"),
+            Format::new("image/png", vec![1]),
+            Format::new("SAVE_TARGETS", Vec::new()),
+            Format::new("TARGETS", Vec::new()),
+            Format::new("MULTIPLE", Vec::new()),
+            Format::new("TIMESTAMP", Vec::new()),
+            Format::new("DELETE", Vec::new()),
+            Format::new("INSERT_SELECTION", Vec::new()),
+            Format::new("INSERT_PROPERTY", Vec::new()),
+        ])
+        .unreadable("image/png")
+        .unreadable("SAVE_TARGETS")
+        .unreadable("TARGETS")
+        .unreadable("MULTIPLE")
+        .unreadable("TIMESTAMP")
+        .unreadable("DELETE")
+        .unreadable("INSERT_SELECTION")
+        .unreadable("INSERT_PROPERTY");
         let selection = Selection::of(fake.clone());
         let snapshot = selection.snapshot().unwrap();
         assert_eq!(snapshot.formats(), &[Format::text("a")]);
