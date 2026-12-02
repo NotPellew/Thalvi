@@ -165,6 +165,7 @@ export interface WritingSettings {
   clean_dictation?: boolean;
   /** Whether a delivered dictation gets its number words as digits; absent with no writing settings (the default, on). */
   numbers_as_digits?: boolean;
+  style?: "polished" | "casual" | "notes";
   /** Present when spoken line breaks and quotes are enabled. */
   spoken_formatting?: boolean;
   /** Present when spoken punctuation and symbols are enabled. */

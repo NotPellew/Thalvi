@@ -2611,7 +2611,7 @@ describe("writing", () => {
     });
 
     it("keeps the style through other edits and clearing the endpoint, and removes it on As said", async () => {
-      const writing = { url: endpoint.url, model: endpoint.model, has_key: true, style: "casual" };
+      const writing = { url: endpoint.url, model: endpoint.model, has_key: true, style: "casual" } as const;
       const stub = await open({ ...SETTINGS, writing });
       goTo("chat");
       expect(picker().value).toBe("casual");
