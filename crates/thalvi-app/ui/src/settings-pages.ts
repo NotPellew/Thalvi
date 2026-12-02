@@ -332,8 +332,6 @@ function wakeHeads(context: PageContext): HTMLElement[] {
     function startDownload(wanted: string): void {
       state.sayProblem("");
       downloading.add(wanted);
-      // Hiding a focused Download would drop focus to the page.
-      if (document.activeElement === download) picker.focus();
       state.render();
       backend.downloadWakeModel(wanted).then(
         () => {
@@ -424,7 +422,10 @@ function wakeHeads(context: PageContext): HTMLElement[] {
               : "Not downloaded"
             : "Checking…";
       badge.dataset["on"] = String(!state.custom && info?.cached === true);
-      download.hidden = state.custom || downloading.has(model()) || info?.cached !== false;
+      const hideDownload = state.custom || downloading.has(model()) || info?.cached !== false;
+      // Hiding a focused Download would drop focus to the page.
+      if (hideDownload && document.activeElement === download) picker.focus();
+      download.hidden = hideDownload;
       customRow.hidden = !state.custom;
       chosenFile.textContent = state.customPath === "" ? "" : fileName(state.customPath);
     };
