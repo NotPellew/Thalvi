@@ -177,7 +177,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-trap 'printf "GNOME AppImage smoke failed at line %s (exit %s): %s\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
+trap 'printf "GNOME AppImage smoke failed at line %s (exit %s, pipeline statuses %s). Last command was %s\n" "$LINENO" "$?" "${PIPESTATUS[*]}" "$BASH_COMMAND" >&2' ERR
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
