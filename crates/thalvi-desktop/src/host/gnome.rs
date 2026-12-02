@@ -1,5 +1,5 @@
 //! GNOME Wayland host: the app's own X11 GTK clipboard and `gio`, since Mutter shows apps no focused window and takes no typed keys.
-//! With the opt-in paste-keys switch on, keys go through the RemoteDesktop portal instead.
+//! With the opt-in paste-keys switch on, keys go through the `RemoteDesktop` portal instead.
 
 mod portal;
 mod toolkit;
@@ -181,7 +181,6 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
 
     /// Runs one portal call, timing it into the drained input calls.
     fn timed<Out>(
-        &self,
         paste: &mut PasteState,
         name: &'static str,
         call: impl FnOnce() -> Result<Out, PortalFailure>,
@@ -226,10 +225,9 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
         let Some(session) = paste.session.clone() else {
             return Err(PortalFailure::Closed);
         };
-        self.timed(paste, "portal_keys", || {
+        Self::timed(paste, "portal_keys", || {
             self.portal.key(&session, keycode, pressed)
         })
-        .map(|_| ())
     }
 
     /// Sets the clipboard as today, then presses Ctrl+V through the portal — opening or
@@ -248,7 +246,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
             } else {
                 "portal_start"
             };
-            match self.timed(&mut state, name, || self.portal.open(token.as_deref())) {
+            match Self::timed(&mut state, name, || self.portal.open(token.as_deref())) {
                 Ok(opened) => {
                     // A token is single-use; each new one replaces the stored one.
                     if !opened.restore_token.is_empty() {
@@ -395,7 +393,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
             paste.problem = None;
         } else if let Some(session) = paste.session.take() {
             let portal = &self.portal;
-            let _ = self.timed(&mut paste, "portal_close", || portal.close(&session));
+            let _ = Self::timed(&mut paste, "portal_close", || portal.close(&session));
         }
         Ok(())
     }
@@ -410,7 +408,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         let mut paste = self.paste();
         if let Some(session) = paste.session.take() {
             let portal = &self.portal;
-            if let Err(failure) = self.timed(&mut paste, "portal_close", || portal.close(&session)) {
+            if let Err(failure) = Self::timed(&mut paste, "portal_close", || portal.close(&session)) {
                 paste.problem = Some(failure.sentence());
             }
         }

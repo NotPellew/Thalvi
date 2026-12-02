@@ -56,6 +56,12 @@ pub(crate) type LearnFields = Arc<dyn Fn(bool) -> Result<(), FieldLimit> + Send 
 /// Sets the host's paste-keys switch when it changes; `Unsupported` desktops are ignored here.
 pub(crate) type SetPasteKeys = Arc<dyn Fn(bool) -> Result<(), HostError> + Send + Sync>;
 
+/// The host calls the runner makes as a switch changes, passed to the engine as one argument.
+pub(crate) struct HostSwitches {
+    pub(crate) learn_fields: LearnFields,
+    pub(crate) paste_keys: SetPasteKeys,
+}
+
 /// What the app asks of the engine.
 #[derive(Debug)]
 pub enum Control {
@@ -162,16 +168,14 @@ impl EngineLink {
         devices: Arc<SpeechDevices>,
         paused: bool,
         whisper_helpers: PathBuf,
-        learn_fields: LearnFields,
-        paste_keys: SetPasteKeys,
+        switches: HostSwitches,
     ) -> Result<Self, String> {
         let (link, ends, stopped) = Self::wire_with(
             &config,
             paused,
             status_announcer(),
             Arc::clone(&stores.learning),
-            learn_fields,
-            paste_keys,
+            switches,
         );
         let (ready_tx, ready) = std_mpsc::channel();
         std::thread::Builder::new()
@@ -214,8 +218,10 @@ impl EngineLink {
             paused,
             None,
             Arc::new(Learning::default()),
-            Arc::new(|_| Ok(())),
-            Arc::new(|_| Ok(())),
+            HostSwitches {
+                learn_fields: Arc::new(|_| Ok(())),
+                paste_keys: Arc::new(|_| Ok(())),
+            },
         )
     }
 
@@ -224,8 +230,7 @@ impl EngineLink {
         paused: bool,
         announcer: Option<Arc<dyn StatusAnnouncer>>,
         learning: Arc<Learning>,
-        learn_fields: LearnFields,
-        paste_keys: SetPasteKeys,
+        switches: HostSwitches,
     ) -> (Self, RunnerEnds, std_mpsc::Sender<()>) {
         let last_writing_window = Arc::new(Mutex::new(None));
         let (control, control_rx) = mpsc::unbounded_channel();
@@ -271,8 +276,8 @@ impl EngineLink {
             learning,
             watch_enabled,
             watch_enabled_rx,
-            learn_fields,
-            paste_keys,
+            learn_fields: switches.learn_fields,
+            paste_keys: switches.paste_keys,
         };
         (link, ends, stopped_tx)
     }
@@ -4094,10 +4099,13 @@ mod tests {
                     false,
                     false,
                     FedOptions {
-                        learn_fields: Arc::new(move |on| {
-                            recorder.lock().unwrap().push(on);
-                            Ok(())
-                        }),
+                        switches: HostSwitches {
+                            learn_fields: Arc::new(move |on| {
+                                recorder.lock().unwrap().push(on);
+                                Ok(())
+                            }),
+                            ..FedOptions::default().switches
+                        },
                         ..FedOptions::default()
                     },
                 );
@@ -4144,10 +4152,13 @@ mod tests {
                     false,
                     FedOptions {
                         config,
-                        paste_keys: Arc::new(move |on| {
-                            recorder.lock().unwrap().push(on);
-                            Ok(())
-                        }),
+                        switches: HostSwitches {
+                            paste_keys: Arc::new(move |on| {
+                                recorder.lock().unwrap().push(on);
+                                Ok(())
+                            }),
+                            ..FedOptions::default().switches
+                        },
                         ..FedOptions::default()
                     },
                 );
@@ -5366,8 +5377,7 @@ mod tests {
         cancel_on_audio_error: bool,
         first_open: Option<oneshot::Receiver<()>>,
         announcer: Option<Arc<dyn StatusAnnouncer>>,
-        learn_fields: LearnFields,
-        paste_keys: SetPasteKeys,
+        switches: HostSwitches,
     }
 
     impl Default for FedOptions {
@@ -5381,8 +5391,10 @@ mod tests {
                 cancel_on_audio_error: false,
                 first_open: None,
                 announcer: None,
-                learn_fields: Arc::new(|_| Ok(())),
-                paste_keys: Arc::new(|_| Ok(())),
+                switches: HostSwitches {
+                    learn_fields: Arc::new(|_| Ok(())),
+                    paste_keys: Arc::new(|_| Ok(())),
+                },
             }
         }
     }
@@ -5416,8 +5428,7 @@ mod tests {
                 paused,
                 options.announcer,
                 Arc::new(Learning::default()),
-                options.learn_fields,
-                options.paste_keys,
+                options.switches,
             );
             let lab = MicLab {
                 opens: Rc::clone(&opens),

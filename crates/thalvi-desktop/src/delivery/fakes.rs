@@ -120,6 +120,10 @@ enum Behavior {
 
 /// Succeeds at everything unless told otherwise.
 #[derive(Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per behavior the tests pick, named as they are"
+)]
 pub struct FakeHost {
     calls: Arc<Mutex<Vec<String>>>,
     behavior: BTreeMap<&'static str, Behavior>,

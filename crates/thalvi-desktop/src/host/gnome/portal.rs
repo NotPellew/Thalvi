@@ -1,4 +1,4 @@
-//! The xdg-desktop-portal RemoteDesktop client behind a small seam: one keyboard-only session
+//! The xdg-desktop-portal `RemoteDesktop` client behind a small seam: one keyboard-only session
 //! that presses keys, kept across pastes and closed when they stop, restored from a saved token.
 
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 /// A permission dialog nobody answers must not hang delivery forever.
 const RESPONSE_WAIT: Duration = Duration::from_secs(60);
 
-/// evdev keycodes `NotifyKeyboardKeycode` takes: Ctrl left, V, Return.
+/// evdev keycodes `NotifyKeyboardKeycode` takes: `Ctrl` left, `V`, `Return`.
 pub const CTRL_L: u32 = 29;
 pub const V: u32 = 47;
 pub const RETURN: u32 = 28;
@@ -28,7 +28,7 @@ pub const RETURN: u32 = 28;
 /// `SelectDevices` `types`: keyboard only. `persist_mode` 2: the grant lasts until revoked.
 const DEVICES_KEYBOARD: u32 = 1;
 const PERSIST_UNTIL_REVOKED: u32 = 2;
-/// `persist_mode` and `restore_token` need RemoteDesktop interface version 2.
+/// `persist_mode` and `restore_token` need `RemoteDesktop` interface version 2.
 const MIN_VERSION: u32 = 2;
 
 /// Why a portal call failed; the sentence is shown to the user as written.
@@ -36,7 +36,7 @@ const MIN_VERSION: u32 = 2;
 pub enum PortalFailure {
     /// GNOME refused the request: the dialog's response was 1.
     Refused,
-    /// No portal on the bus, no RemoteDesktop interface, or older than persist_mode needs.
+    /// No portal on the bus, no `RemoteDesktop` interface, or older than `persist_mode` needs.
     Missing,
     /// The session was closed or revoked; drop it, the next paste reopens.
     Closed,
@@ -145,7 +145,7 @@ fn classify(error: &zbus::Error) -> PortalFailure {
 }
 
 impl RemoteDesktop {
-    /// Connects to the session bus and proves the RemoteDesktop interface is there and new
+    /// Connects to the session bus and proves the `RemoteDesktop` interface is there and new
     /// enough for a persistent grant.
     ///
     /// # Errors

@@ -97,7 +97,7 @@ pub struct DesktopConfig {
     pub keys: Vec<KeyBind>,
     /// The chat endpoint that writes dictation out; without one, asking for it says where to set it up.
     pub writing: Option<Writing>,
-    /// Whether a GNOME user lets Thalvi press the paste keys itself through the RemoteDesktop
+    /// Whether a GNOME user lets Thalvi press the paste keys itself through the `RemoteDesktop`
     /// portal. Off by default, so the file keeps the switch only when it is on.
     pub gnome_paste: bool,
 }

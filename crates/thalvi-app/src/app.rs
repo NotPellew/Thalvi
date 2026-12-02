@@ -371,13 +371,15 @@ impl AppState {
             // An update restarts the app as it was: a paused microphone stays closed.
             marker.as_ref().is_some_and(|marker| marker.paused),
             whisper_helpers,
-            {
-                let fields = Arc::clone(&host);
-                Arc::new(move |on| fields.learn_fields(on))
-            },
-            {
-                let host = Arc::clone(&host);
-                Arc::new(move |on| host.paste_keys(on))
+            crate::runner::HostSwitches {
+                learn_fields: {
+                    let fields = Arc::clone(&host);
+                    Arc::new(move |on| fields.learn_fields(on))
+                },
+                paste_keys: {
+                    let host = Arc::clone(&host);
+                    Arc::new(move |on| host.paste_keys(on))
+                },
             },
         )?;
         let mut held = watch_hold_keys(&config, &link, false);
