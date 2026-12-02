@@ -161,6 +161,14 @@ fn classify(error: &zbus::Error) -> PortalFailure {
     PortalFailure::Other(format!("The desktop portal failed: {error}"))
 }
 
+/// The spec drops the leading `:` of the unique name and turns `.` into `_` (`:1.42` becomes `1_42`).
+fn request_path_of(unique: &str, token: &str) -> Result<OwnedObjectPath, PortalFailure> {
+    let sender = unique.strip_prefix(':').unwrap_or(unique).replace('.', "_");
+    OwnedObjectPath::try_from(format!("{PORTAL_PATH}/request/{sender}/{token}")).map_err(|_| {
+        PortalFailure::Other("The portal's request path could not be built.".to_owned())
+    })
+}
+
 impl RemoteDesktop {
     /// Connects to the session bus and proves the `RemoteDesktop` interface is there and new
     /// enough for a persistent grant.
@@ -193,19 +201,11 @@ impl RemoteDesktop {
             .connection
             .unique_name()
             .map_or_else(|| ":1.0".to_owned(), ToString::to_string);
-        // The spec drops the leading ':' of the unique name and turns '.' into '_'
-        // (":1.42" -> "1_42").
-        let sender = unique
-            .strip_prefix(':')
-            .unwrap_or(&unique)
-            .replace('.', "_");
-        OwnedObjectPath::try_from(format!("{PORTAL_PATH}/request/{sender}/{token}")).map_err(|_| {
-            PortalFailure::Other("The portal's request path could not be built.".to_owned())
-        })
+        request_path_of(&unique, token)
     }
 
     /// Calls a Request method (`method`, `body` ending in its `options` with `handle_token`) and
-    /// waits boundedly for its `Response` signal; `0` is success, `1` a refusal.
+    /// waits boundedly for its `Response` signal; `0` is success, `1` or `2` a refusal.
     fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(
         &self,
         method: &str,
@@ -378,5 +378,44 @@ impl Portal for RemoteDesktop {
 
     fn close(&self, session: &Session) -> Result<(), PortalFailure> {
         RemoteDesktop::close(self, session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn method_error(name: &str) -> zbus::Error {
+        let message = zbus::Message::method_call("/", "Call")
+            .and_then(|builder| builder.build(&()))
+            .unwrap();
+        zbus::Error::MethodError(
+            zbus::names::OwnedErrorName::try_from(name).unwrap(),
+            Some("detail".to_owned()),
+            message,
+        )
+    }
+
+    #[test]
+    fn a_request_path_follows_the_spec_and_errors_are_classified_by_their_dbus_name() {
+        assert_eq!(
+            request_path_of(":1.42", "thalvi_create_0")
+                .unwrap()
+                .as_str(),
+            "/org/freedesktop/portal/desktop/request/1_42/thalvi_create_0"
+        );
+        for (name, expected) in [
+            // A key on a closed or revoked session is denied.
+            (ACCESS_DENIED, PortalFailure::Closed),
+            (SERVICE_UNKNOWN, PortalFailure::Missing),
+            (UNKNOWN_INTERFACE, PortalFailure::Missing),
+            (UNKNOWN_METHOD, PortalFailure::Missing),
+        ] {
+            assert_eq!(classify(&method_error(name)), expected, "{name}");
+        }
+        assert!(matches!(
+            classify(&method_error("org.freedesktop.DBus.Error.Failed")),
+            PortalFailure::Other(_)
+        ));
     }
 }

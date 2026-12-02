@@ -119,24 +119,24 @@ impl Gnome {
 }
 
 /// Connects to the portal on the first call only, so with the paste-keys switch off the app
-/// never touches the portal; a failed connect is remembered and answers every later call as
-/// [`PortalFailure::Missing`], like [`BrokenPortal`].
+/// never touches the portal; a failed connect is remembered as a [`BrokenPortal`], which
+/// answers every later call as [`PortalFailure::Missing`].
 pub struct LazyPortal {
-    connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
+    connect: fn() -> std::sync::Arc<dyn Portal>,
     connection: Mutex<Option<std::sync::Arc<dyn Portal>>>,
 }
 
 impl Default for LazyPortal {
     fn default() -> Self {
-        Self::new(|| {
-            RemoteDesktop::connect()
-                .map(|portal| std::sync::Arc::new(portal) as std::sync::Arc<dyn Portal>)
+        Self::new(|| match RemoteDesktop::connect() {
+            Ok(portal) => std::sync::Arc::new(portal),
+            Err(_) => std::sync::Arc::new(BrokenPortal),
         })
     }
 }
 
 impl LazyPortal {
-    fn new(connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>) -> Self {
+    fn new(connect: fn() -> std::sync::Arc<dyn Portal>) -> Self {
         Self {
             connect,
             connection: Mutex::new(None),
@@ -151,10 +151,7 @@ impl LazyPortal {
         if let Some(portal) = slot.as_ref() {
             return portal.clone();
         }
-        let portal: std::sync::Arc<dyn Portal> = match (self.connect)() {
-            Ok(portal) => portal,
-            Err(_) => std::sync::Arc::new(BrokenPortal),
-        };
+        let portal = (self.connect)();
         *slot = Some(portal.clone());
         portal
     }
@@ -1226,7 +1223,7 @@ mod tests {
 
     /// A host whose portal connects through `connect`, so a test can count the connections.
     fn lazy_host(
-        connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
+        connect: fn() -> std::sync::Arc<dyn Portal>,
     ) -> Gnome<FakeRunner, FakeToolkit, LazyPortal, FakeSleep> {
         Gnome {
             run: FakeRunner::new(|_, _| Ok(String::new())),
@@ -1248,13 +1245,9 @@ mod tests {
     fn the_portal_is_connected_lazily_only_when_a_paste_needs_it() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        #[expect(
-            clippy::unnecessary_wraps,
-            reason = "the fn pointer's shape is the lazy connector's contract"
-        )]
-        fn counting() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+        fn counting() -> std::sync::Arc<dyn Portal> {
             CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            Ok(std::sync::Arc::new(FakePortal::default()))
+            std::sync::Arc::new(FakePortal::default())
         }
         let host = lazy_host(counting);
         // Switch off: the clipboard target, the switch and a release touch no portal.
@@ -1293,9 +1286,9 @@ mod tests {
     fn a_failed_connect_is_a_sticky_missing_portal_until_the_switch_is_turned_on_again() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        fn broken() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+        fn broken() -> std::sync::Arc<dyn Portal> {
             CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            Err(PortalFailure::Missing)
+            std::sync::Arc::new(BrokenPortal)
         }
         let host = lazy_host(broken);
         host.paste_keys(true).unwrap();
