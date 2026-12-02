@@ -225,9 +225,11 @@ class UpgradeDesktop(update.Desktop):
                     and "Stopped." in log.read_text(encoding="utf-8", errors="replace").splitlines()):
                 raise RuntimeError(f"The {label} app did not exit within {QUIT_WAIT} s of quit") from error
             app.kill()
+            # Windows kill sets returncode itself if the process exited before termination.
+            forced = app.returncode is None
             code = app.wait(timeout=QUIT_WAIT)
-            forced = True
-            print(f"The published {release_tag} engine stopped, but its process needed to be terminated", flush=True)
+            if forced:
+                print(f"The published {release_tag} engine stopped, but its process needed to be terminated", flush=True)
         require(forced or code == 0, f"The {label} app exited with code {code}")
         if WINDOWS:
             # The installer needs the process and its single-instance lock to be gone.

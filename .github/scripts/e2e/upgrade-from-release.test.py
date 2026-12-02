@@ -17,26 +17,31 @@ spec.loader.exec_module(upgrade)
 
 class UpgradeStop(unittest.TestCase):
     def test_only_the_published_windows_014_timeout_after_engine_stop_is_tolerated(self):
-        for label, tag, windows, ack, log, exit_code, outcome in [
-            ("release", "desktop-v0.1.4", True, True, "Stopped.", None, "tolerated_timeout"),
-            ("release", "desktop-v0.1.4", True, True, "Stopped.", 0, "clean"),
-            ("release", "desktop-v0.1.4", True, True, "Stopped.", 1, None),
-            ("release", "desktop-v0.1.4", True, False, "Stopped.", None, None),
-            ("release", "desktop-v0.1.4", True, True, "  Stopped.", None, None),
-            ("release", "desktop-v0.1.4", True, True, "", None, None),
-            ("release", "desktop-v0.1.4", False, True, "Stopped.", None, None),
-            ("release", "desktop-v0.1.5", True, True, "Stopped.", None, None),
-            ("current", None, True, True, "Stopped.", None, None),
-            ("current", "desktop-v0.1.4", True, True, "Stopped.", None, None),
-            ("current", None, True, True, "Stopped.", 0, "clean"),
+        for label, tag, windows, ack, log, exit_code, outcome, late_exit in [
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", None, "tolerated_timeout", None),
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", 0, "clean", None),
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", 1, None, None),
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", None, None, 81),
+            ("release", "desktop-v0.1.4", True, True, "Stopped.", None, "clean", 0),
+            ("release", "desktop-v0.1.4", True, False, "Stopped.", None, None, None),
+            ("release", "desktop-v0.1.4", True, True, "  Stopped.", None, None, None),
+            ("release", "desktop-v0.1.4", True, True, "", None, None, None),
+            ("release", "desktop-v0.1.4", False, True, "Stopped.", None, None, None),
+            ("release", "desktop-v0.1.5", True, True, "Stopped.", None, None, None),
+            ("current", None, True, True, "Stopped.", None, None, None),
+            ("current", "desktop-v0.1.4", True, True, "Stopped.", None, None, None),
+            ("current", None, True, True, "Stopped.", 0, "clean", None),
         ]:
-            with self.subTest(label=label, tag=tag, windows=windows, ack=ack, log=log, exit_code=exit_code), \
+            with self.subTest(label=label, tag=tag, windows=windows, ack=ack, log=log, exit_code=exit_code, late_exit=late_exit), \
                     tempfile.TemporaryDirectory() as scratch, patch.object(upgrade, "WINDOWS", windows):
                 desktop = object.__new__(upgrade.UpgradeDesktop)
                 desktop.out = Path(scratch)
                 app = desktop.app = Mock()
                 app.poll.return_value = exit_code
-                app.wait.side_effect = ([subprocess.TimeoutExpired("thalvi-desktop", 10), 1]
+                app.returncode = None
+                app.kill.side_effect = lambda: setattr(app, "returncode", late_exit)
+                final_code = 1 if late_exit is None else late_exit
+                app.wait.side_effect = ([subprocess.TimeoutExpired("thalvi-desktop", 10), final_code]
                                         if exit_code is None else [exit_code])
                 desktop.cli = Mock(return_value={"ok": True} if ack else None)
                 desktop.windows_stopped = Mock(return_value=True)
@@ -54,7 +59,7 @@ class UpgradeStop(unittest.TestCase):
                         self.assertEqual(receipt, {"tag": tag, "code": code, "outcome": outcome})
                     if windows:
                         desktop.windows_stopped.assert_called_once()
-                if outcome == "tolerated_timeout":
+                if outcome == "tolerated_timeout" or late_exit is not None:
                     app.kill.assert_called_once()
                     self.assertEqual(app.wait.call_count, 2)
                 else:
