@@ -173,30 +173,29 @@ struct Rig {
     handle: EngineHandle,
     gate: InputGate,
     notices: Rc<RefCell<Vec<String>>>,
-    /// How often the engine reported a streaming hold release.
-    releases: Rc<Cell<u32>>,
-    /// Every state the engine published.
-    states: Rc<RefCell<Vec<EngineState>>>,
+    /// The engine feedback the rig captured.
+    status_log: StatusLog,
     /// The dictation key.
     key: HoldInput,
 }
 
-/// A status sink that counts [`Feedback::StreamingHoldReleased`] reports and logs every published
-/// state into a rig.
-fn feedback_log() -> (Rc<Cell<u32>>, Rc<RefCell<Vec<EngineState>>>, Box<dyn Fn(Feedback<'_>)>) {
-    let releases = Rc::new(Cell::new(0));
-    let states = Rc::new(RefCell::new(Vec::new()));
-    let counted = Rc::clone(&releases);
-    let logged = Rc::clone(&states);
-    (
-        releases,
-        states,
+/// The engine feedback a rig captures: how often it reported a streaming hold release, and every
+/// state it published.
+#[derive(Clone, Default)]
+struct StatusLog {
+    releases: Rc<Cell<u32>>,
+    states: Rc<RefCell<Vec<EngineState>>>,
+}
+
+impl StatusLog {
+    fn sink(&self) -> Box<dyn Fn(Feedback<'_>)> {
+        let log = self.clone();
         Box::new(move |feedback| match feedback {
-            Feedback::StreamingHoldReleased => counted.set(counted.get() + 1),
-            Feedback::State(state) => logged.borrow_mut().push(state.clone()),
+            Feedback::StreamingHoldReleased => log.releases.set(log.releases.get() + 1),
+            Feedback::State(state) => log.states.borrow_mut().push(state.clone()),
             Feedback::KeyRefused(_) => {}
-        }),
-    )
+        })
+    }
 }
 
 impl Rig {
@@ -221,7 +220,7 @@ impl Rig {
         let (cue_player, cues) = FakeCuePlayer::new();
         let notices = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&notices);
-        let (releases, states, status) = feedback_log();
+        let status_log = StatusLog::default();
         let (key, hold) = HoldInput::new();
         let (recognizer, server) = FakeRecognizer::new();
         let (engine, handle) = Engine::new(
@@ -234,7 +233,7 @@ impl Rig {
                 http: reqwest::Client::new(),
                 hold,
                 notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
-                status,
+                status: status_log.sink(),
             },
             config,
             recorder,
@@ -248,8 +247,7 @@ impl Rig {
                 handle,
                 gate,
                 notices,
-                releases,
-                states,
+                status_log,
                 key,
             },
             engine,
@@ -291,7 +289,7 @@ impl Rig {
         let (cue_player, cues) = FakeCuePlayer::new();
         let notices = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&notices);
-        let (releases, states, status) = feedback_log();
+        let status_log = StatusLog::default();
         let (key, hold) = HoldInput::new();
         let (engine, handle) = Engine::new(
             Parts {
@@ -303,7 +301,7 @@ impl Rig {
                 http: reqwest::Client::new(),
                 hold,
                 notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
-                status,
+                status: status_log.sink(),
             },
             &config,
             recorder,
@@ -317,8 +315,7 @@ impl Rig {
                 handle,
                 gate,
                 notices,
-                releases,
-                states,
+                status_log,
                 key,
             },
             engine,
@@ -646,7 +643,7 @@ async fn a_released_hold_reports_a_streaming_release_only_to_a_streaming_recogni
                     "buffered={buffered}"
                 );
                 assert_eq!(
-                    rig.releases.get(),
+                    rig.status_log.releases.get(),
                     expected,
                     "buffered={buffered}: only a streaming release is reported"
                 );
@@ -2362,7 +2359,7 @@ async fn an_interrupted_capture_keeps_a_partial_only_while_streaming() {
                     rig.partial("likely ending submit").await;
                 }
                 settle().await;
-                let showed_partial = rig.states.borrow().iter().any(|state| {
+                let showed_partial = rig.status_log.states.borrow().iter().any(|state| {
                     matches!(
                         state,
                         EngineState::Capturing { partial, .. }
