@@ -375,6 +375,10 @@ impl AppState {
                 let fields = Arc::clone(&host);
                 Arc::new(move |on| fields.learn_fields(on))
             },
+            {
+                let host = Arc::clone(&host);
+                Arc::new(move |on| host.paste_keys(on))
+            },
         )?;
         let mut held = watch_hold_keys(&config, &link, false);
         if let Some(notice) = held.refusal.take() {
@@ -774,6 +778,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::copy_login_line,
             commands::get_menu_entry,
             commands::set_menu_entry,
+            commands::get_paste_keys_switch,
             commands::validate_speech_model_folder,
             commands::list_wake_models,
             commands::validate_wake_model_choices,

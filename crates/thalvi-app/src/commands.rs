@@ -1028,6 +1028,13 @@ pub fn get_menu_entry(state: State<'_, AppState>) -> Result<SwitchState, String>
     menu_entry::switch(&menu_entry::System::from_env(), state.menu_problem())
 }
 
+/// Whether this desktop offers the switch that makes Thalvi press the paste keys itself, with the
+/// last problem in plain words; `not_offered` where it always pastes or never asks.
+#[tauri::command]
+pub fn get_paste_keys_switch(state: State<'_, AppState>) -> thalvi_desktop::host::PasteKeys {
+    state.host().paste_keys_switch()
+}
+
 /// Adds or removes Thalvi's app menu entry and remembers the choice.
 #[tauri::command]
 pub fn set_menu_entry(on: bool, state: State<'_, AppState>) -> Result<(), String> {
