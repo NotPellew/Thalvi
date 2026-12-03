@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fails on tests that never run, tests that pass by returning early, and duplicate test bodies.
+"""Fails on tests that never run, tests that pass by returning early, duplicate test bodies, fixed sleeps, paid API URLs and forbidden artifacts.
 
 1. A tracked *.test.sh, *.test.py, *.test.ps1, *.test.ts or test_*.py file must be named (by path
    or basename) in another tracked non-Markdown file, or sit where a runner collects it: vitest
@@ -10,6 +10,20 @@
    process), does not count.
 3. No two Rust test bodies, or TypeScript it()/test() callbacks in *.test.ts, are identical once
    comments and whitespace are dropped. The test name does not count.
+4. Tests must not sleep for a fixed wall-clock time outside a polling loop: a Rust test body must
+   not call thread::sleep or tokio::time::sleep(_until) unless its clock is paused
+   (`start_paused = true` or `tokio::time::pause()`) or the sleep sits inside a loop/while block;
+   a *.test.ts file must not pass a positive delay to setTimeout unless the test installs a fake
+   clock (`useFakeTimers`) before the call. Comments and string literals are ignored.
+5. A tracked file must not have a forbidden artifact extension (model weights, audio or video
+   captures, logs, screenshots) outside ALLOWED_ARTIFACTS.
+6. Workflows, test files by name and Rust files under a tests/ directory must not embed a live
+   paid-model API URL (http(s):// or ws(s):// on a known host, matched at an exact host boundary,
+   so lookalike hosts do not hit); comments are ignored. A URL inside a Rust test body is reported
+   once, from the test-body scan.
+
+Static scope: mask-and-regex checks, not a parser; string-concatenated URLs, dynamic hosts and
+non-literal delays are out of scope.
 """
 
 import importlib.machinery
@@ -30,10 +44,40 @@ RETURN = re.compile(r"\breturn\b")
 RUST_BOUNDARY = re.compile(r"(\basync(\s+move)?|\|(\s*->[^|{};]*)?)\s*$")
 TS_CALL = re.compile(r"(?<![\w.$])(?:it|test)\s*\(")
 TS_CALLBACK = re.compile(r"=>|\bfunction\b[^{]*(?=\{)")
+RUST_START_PAUSED = re.compile(r"\bstart_paused\s*=\s*true\b")
+RUST_PAUSE_CALL = re.compile(r"\btokio\s*::\s*time\s*::\s*pause\s*\(")
+RUST_THREAD_SLEEP = re.compile(r"(?:\bstd\s*::\s*)?\bthread\s*::\s*sleep\s*\(")
+RUST_TOKIO_SLEEP = re.compile(r"\btokio\s*::\s*time\s*::\s*sleep(?:_until)?\s*\(")
+RUST_LOOP_PREFIX = re.compile(r"(?:^|[;{}])\s*(?:'\w+\s*:\s*)?(?:loop|while\b[^{]*)\s*$")
+TS_TIMER_CALL = re.compile(r"\b(setTimeout|useFakeTimers|useRealTimers)\s*\(")
+TS_ARG_END = re.compile(r"[({\[,)]")
+TS_POSITIVE_DELAY = re.compile(r",\s*([1-9]\d*)\s*[,)]")
+HASH_COMMENT = re.compile(r"(^|\s)#.*$", re.M)
+PAID_API_HOSTS = ("api.openai.com", "api.anthropic.com", "api.llama.com", "graph.facebook.com")
+# The scheme must be followed by exactly one of the hosts, and the host must end there:
+# `https://api.openai.com.evil.example` or `https://fakeapi.openai.com` do not match.
+PAID_API_URL = re.compile(
+    r"(?:https?|wss?)://(?:" + "|".join(re.escape(host) for host in PAID_API_HOSTS) + r")(?![\w.-])",
+    re.I,
+)
+FORBIDDEN_EXTENSIONS = {
+    ".onnx", ".gguf", ".safetensors", ".pt", ".pth", ".ckpt", ".bin",
+    ".wav", ".mp3", ".flac", ".ogg", ".m4a", ".mp4", ".mov", ".webm",
+    ".log", ".jsonl", ".png", ".jpg", ".jpeg", ".webp",
+}
+# The only tracked exceptions: the app's brand icon is a source asset, not a capture or
+# screenshot, and the e2e dictation feed is a synthetic fixture generated for the test.
+ALLOWED_ARTIFACTS = {
+    "crates/thalvi-app/icons/icon.png",
+    ".github/scripts/e2e/fixtures/dictation-feed.wav",
+}
 
 HINT_UNRUN = "name it in a gate or workflow, or move it where a runner collects it"
 HINT_RETURN = 'mark it #[ignore = "<how to run it>"] and fail when its inputs are missing'
 HINT_DUPLICATE = "delete one of them, or give them different inputs"
+HINT_SLEEP = "drive time with a paused/fake clock (`start_paused = true`, `useFakeTimers`) or poll an observable event in a bounded loop"
+HINT_ARTIFACT = "never commit model weights, captures, logs, or screenshots (keep them in scratch outside git)"
+HINT_PAID_API = "tests and CI must never call paid model APIs; use a local fake/mock server"
 
 
 def load_lint_exceptions():
@@ -132,8 +176,8 @@ def line_of(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
 
-def rust_tests(text: str) -> list[tuple[str, int, int, int, str, str]]:
-    """Each test as (name, line, body start, body end, code, masked)."""
+def rust_tests(text: str) -> list[tuple[str, int, int, int, str, str, bool]]:
+    """Each test as (name, line, body start, body end, code, masked, paused)."""
     code, masked = rust_views(text)
     tests = []
     for attribute in RUST_TEST.finditer(masked):
@@ -143,8 +187,80 @@ def rust_tests(text: str) -> list[tuple[str, int, int, int, str, str]]:
         start = masked.find("{", name.end())
         if start < 0:
             continue
-        tests.append((name.group(1), line_of(text, name.start()), start, match_close(masked, start), code, masked))
+        end = match_close(masked, start)
+        paused = bool(RUST_START_PAUSED.search(attribute.group())) or bool(RUST_PAUSE_CALL.search(masked, start, end))
+        tests.append((name.group(1), line_of(text, name.start()), start, end, code, masked, paused))
     return tests
+
+
+def fixed_sleeps(masked: str, start: int, end: int, paused: bool) -> list[int]:
+    """Indexes of fixed sleeps in a Rust test body outside a loop/while polling block."""
+    found = []
+    loop_stack: list[bool] = []
+    loop_depth = 0
+    index = start
+    while index < end:
+        char = masked[index]
+        if char == "{":
+            is_loop = bool(loop_stack) and bool(RUST_LOOP_PREFIX.search(masked[start:index]))
+            loop_stack.append(is_loop)
+            loop_depth += is_loop
+        elif char == "}":
+            if loop_stack:
+                loop_depth -= loop_stack.pop()
+        elif not loop_depth:
+            if (char == "s" or char == "t") and not LEX.is_ident_continue(masked[index - 1]):
+                if RUST_THREAD_SLEEP.match(masked, index):
+                    found.append(index)
+                elif not paused and RUST_TOKIO_SLEEP.match(masked, index):
+                    found.append(index)
+        index += 1
+    return found
+
+
+def code_view(name: str, text: str) -> str:
+    """The text with comments blanked (newlines kept), so comment mentions are not findings."""
+    if name.endswith(".rs"):
+        return rust_views(text)[0]
+    if name.endswith((".ts", ".js")):
+        return ts_views(text)[0]
+    if name.endswith((".py", ".yml", ".yaml", ".sh", ".ps1", ".toml")):
+        return HASH_COMMENT.sub(lambda match: match.group(1), text)
+    return text
+
+
+def forbidden_artifacts(files: list[str]) -> list[str]:
+    findings = []
+    for name in files:
+        if name in ALLOWED_ARTIFACTS:
+            continue
+        suffix = Path(name).suffix.lower()
+        if suffix in FORBIDDEN_EXTENSIONS:
+            findings.append(f"{name}:1: forbidden tracked artifact ({suffix}); {HINT_ARTIFACT}")
+    return findings
+
+
+def paid_api_refs(files: list[str], skip: set[str]) -> list[str]:
+    """Live paid-model API URLs in workflows, test files and Rust tests/ directories.
+
+    `skip` holds the `name:line` spans the Rust test-body scan already reported, so one
+    occurrence is reported once.
+    """
+    findings = []
+    for name in files:
+        is_test_or_ci = (
+            name.startswith(".github/workflows/")
+            or (name.startswith("crates/") and "/tests/" in name and name.endswith(".rs"))
+            or bool(TEST_FILE.search(name))
+        )
+        if not is_test_or_ci:
+            continue
+        text = Path(name).read_text(encoding="utf-8", errors="replace")
+        for match in PAID_API_URL.finditer(code_view(name, text)):
+            where = f"{name}:{line_of(text, match.start())}"
+            if where not in skip:
+                findings.append(f"{where}: live paid API URL; {HINT_PAID_API}")
+    return findings
 
 
 PRINT_MACRO = re.compile(r"\be?print(?:ln)?\s*!\s*[(\[{]")
@@ -215,37 +331,69 @@ def unrun_tests(files: list[str]) -> list[str]:
     return findings
 
 
-def scan_rust(files: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+def scan_rust(files: list[str]) -> tuple[list[str], dict[str, list[str]], set[str]]:
     findings = []
     bodies: dict[str, list[str]] = {}
+    paid_spans: set[str] = set()
     for name in files:
         if not (name.startswith("crates/") and name.endswith(".rs")):
             continue
         text = Path(name).read_text(encoding="utf-8")
-        for test, line, start, end, code, masked in rust_tests(text):
+        for test, line, start, end, code, masked, paused in rust_tests(text):
             for index in early_returns(masked, start, end):
                 findings.append(f"{name}:{line_of(text, index)}: test {test} passes by returning early; {HINT_RETURN}")
+            for index in fixed_sleeps(masked, start, end, paused):
+                findings.append(f"{name}:{line_of(text, index)}: test {test} sleeps for a fixed time; {HINT_SLEEP}")
+            for match in PAID_API_URL.finditer(code, start, end):
+                where = f"{name}:{line_of(text, match.start())}"
+                findings.append(f"{where}: test {test} embeds a paid API URL; {HINT_PAID_API}")
+                paid_spans.add(where)
             key = re.sub(r"\s+", "", code[start:end])
             bodies.setdefault(key, []).append(f"{name}:{line} {test}")
-    return findings, bodies
+    return findings, bodies, paid_spans
 
 
-def scan_ts(files: list[str]) -> dict[str, list[str]]:
+def ts_fixed_timeouts(masked: str, start: int, end: int) -> list[tuple[int, str]]:
+    findings = []
+    fake_clock = False
+    for call in TS_TIMER_CALL.finditer(masked, start, end):
+        if call[1] != "setTimeout":
+            fake_clock = call[1] == "useFakeTimers"
+        elif not fake_clock:
+            arg_end = TS_ARG_END.search(masked, call.end(), end)
+            while arg_end and arg_end[0] in "({[":
+                arg_end = TS_ARG_END.search(masked, match_close(masked, arg_end.start()), end)
+            if arg_end and (delay := TS_POSITIVE_DELAY.match(masked, arg_end.start(), end)):
+                findings.append((call.start(), delay[1]))
+    return findings
+
+
+def scan_ts(files: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    findings = []
     bodies: dict[str, list[str]] = {}
     for name in files:
         if not name.endswith(".test.ts"):
             continue
         text = Path(name).read_text(encoding="utf-8")
         code, masked = ts_views(text)
+        timers = []
+        scanned_until = 0
         for call in TS_CALL.finditer(masked):
             end = match_close(masked, call.end() - 1)
             callback = TS_CALLBACK.search(masked, call.end(), end)
             if callback is None:
                 continue
+            if call.start() >= scanned_until:
+                timers.extend(ts_fixed_timeouts(masked, scanned_until, call.start()))
+                timers.extend(ts_fixed_timeouts(masked, callback.end(), end))
+                scanned_until = end
             key = re.sub(r"\s+", "", code[callback.end():end])
             title = re.search(r"""["'`]([^"'`]*)["'`]""", code[call.end():end])
             bodies.setdefault(key, []).append(f"{name}:{line_of(text, call.start())} {title.group(1) if title else ''}")
-    return bodies
+        timers.extend(ts_fixed_timeouts(masked, scanned_until, len(masked)))
+        for index, delay in timers:
+            findings.append(f"{name}:{line_of(text, index)}: fixed setTimeout({delay}ms); {HINT_SLEEP}")
+    return findings, bodies
 
 
 def duplicates(bodies: dict[str, list[str]]) -> list[str]:
@@ -260,9 +408,17 @@ def main() -> int:
     if len(sys.argv) > 1:
         sys.exit("test-hygiene: no arguments; run it from the repository root")
     files = tracked_files()
-    rust_findings, rust_bodies = scan_rust(files)
-    ts_bodies = scan_ts(files)
-    findings = [*unrun_tests(files), *rust_findings, *duplicates(rust_bodies), *duplicates(ts_bodies)]
+    rust_findings, rust_bodies, rust_paid = scan_rust(files)
+    ts_findings, ts_bodies = scan_ts(files)
+    findings = [
+        *unrun_tests(files),
+        *forbidden_artifacts(files),
+        *paid_api_refs(files, rust_paid),
+        *rust_findings,
+        *ts_findings,
+        *duplicates(rust_bodies),
+        *duplicates(ts_bodies),
+    ]
     if findings:
         print("\n".join(findings))
         return 1
