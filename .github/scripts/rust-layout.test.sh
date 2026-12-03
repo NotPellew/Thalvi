@@ -45,6 +45,7 @@ check_tree() {
   local want=$1 dir="$work/$((++fixture))" out spec
   shift
   mkdir -p "$dir"
+  git init -q "$dir"
   for spec in "$@"; do
     mkdir -p "$dir/$(dirname "${spec%%=*}")"
     printf '%b' "${spec#*=}" >"$dir/${spec%%=*}"
@@ -63,6 +64,8 @@ deps_ok='[dependencies]\nserde.workspace = true\nlocal = { path = "../local" }\n
 good_toml="${pkg}${lints}${deps_ok}"
 
 check_tree '' "crates/c/Cargo.toml=$good_toml"
+check_tree '' "crates/c/Cargo.toml=$good_toml" '.gitignore=node_modules/\n' \
+  'crates/c/ui/node_modules/native-addon/Cargo.toml=[package]\nname = "native-addon"\n'
 check_tree '' "crates/c/Cargo.toml=${pkg}${lints}[dependencies]\nort = { workspace = true, features = [\"webgpu\"] }\n"
 check_tree 'crates/ must be flat' "crates/a/b/Cargo.toml=$good_toml"
 check_tree 'crate directory name must equal' "crates/other/Cargo.toml=$good_toml"

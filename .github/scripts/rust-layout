@@ -4,6 +4,7 @@ package metadata inherited from the root, dependency versions defined only at th
 (version-free local path specs are fine), OS cfg only selects OS modules, every module starts with
 `//!`, `lib.rs` only declares."""
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -154,13 +155,23 @@ def check_dep_table(name: str, table: dict[str, object], problems: list[str]) ->
                 problems.append(f'{name}: dependency {dep} does not inherit from workspace: {WORKSPACE_DEP_FIX}')
 
 
+def crate_manifests(root: Path) -> list[Path]:
+    result = subprocess.run(
+        ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'crates'],
+        cwd=root, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        return sorted((root / 'crates').rglob('Cargo.toml'))
+    return sorted({
+        root / name.decode() for name in result.stdout.split(b'\0')
+        if name.endswith(b'/Cargo.toml') and (root / name.decode()).is_file()
+    })
+
+
 def check_manifests(root: Path) -> list[str]:
     """The crates/ layout and workspace-inheritance rules, from each member's Cargo.toml."""
     problems: list[str] = []
-    crates_dir = root / 'crates'
-    if not crates_dir.is_dir():
-        return problems
-    for manifest in sorted(crates_dir.rglob('Cargo.toml')):
+    for manifest in crate_manifests(root):
         rel = manifest.relative_to(root)
         name = rel.as_posix()
         if len(rel.parts) != 3:

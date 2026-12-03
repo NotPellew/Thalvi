@@ -97,6 +97,9 @@ class TestHygiene(unittest.TestCase):
             ({"crates/a.rs": "#[tokio::test]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, "sleeps for a fixed time"),
             ({"crates/a.rs": "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, None),
             ({"crates/a.rs": "#[tokio::test]\nasync fn t() { tokio::time::pause(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, None),
+            ({"crates/a.rs": "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::resume(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, "sleeps for a fixed time"),
+            ({"crates/a.rs": "use std::thread::sleep;\n" + rust("sleep(Duration::from_millis(10));")}, "sleeps for a fixed time"),
+            ({"crates/a.rs": "use tokio::time::sleep;\n#[tokio::test(start_paused = true)]\nasync fn t() { sleep(Duration::from_secs(1)).await; }\n"}, None),
             ({"crates/a.rs": rust("// std::thread::sleep(Duration::from_secs(9));")}, None),
             ({"crates/a.rs": rust('let s = "std::thread::sleep(Duration::from_secs(9))";')}, None),
             ({f"{UI}/a.test.ts": 'it("slow", async () => { await new Promise((r) => setTimeout(r, 250)); });\n'}, "fixed setTimeout(250ms)"),
@@ -106,6 +109,15 @@ class TestHygiene(unittest.TestCase):
             ({f"{UI}/a.test.ts": 'it("fake", () => { vi.useFakeTimers(); setTimeout(run, 250); });\n'
               'it("real", () => { setTimeout(run, 500); });\n'}, "fixed setTimeout(500ms)"),
             ({f"{UI}/a.test.ts": 'it("real", () => { vi.useFakeTimers(); vi.useRealTimers(); setTimeout(run, 500); });\n'}, "fixed setTimeout(500ms)"),
+            ({f"{UI}/a.test.ts": 'it("polls", async () => { const deadline = Date.now() + 500; '
+              'while (!ready() && Date.now() < deadline) { await new Promise((r) => setTimeout(r, 5)); } });\n'}, None),
+            ({f"{UI}/a.test.ts": 'it("unbounded", async () => { while (!ready()) { '
+              'await new Promise((r) => setTimeout(r, 5)); } });\n'}, "fixed setTimeout(5ms)"),
+            ({f"{UI}/a.test.ts": 'beforeEach(() => vi.useFakeTimers()); afterEach(() => vi.useRealTimers());\n'
+              'it("uses the hook clock", () => { setTimeout(run, 100); });\n'}, None),
+            ({f"{UI}/a.test.ts": 'describe("clock", () => { beforeEach(() => vi.useFakeTimers()); '
+              'it("inherits the clock", () => { setTimeout(run, 100); }); });\n'
+              'it("still uses a real clock", () => { setTimeout(run, 250); });\n'}, "fixed setTimeout(250ms)"),
             ({f"{UI}/a.test.ts": 'it("c", async () => { /* setTimeout(r, 500) */ run(); });\n'}, None),
         ):
             with self.subTest(files=files):
@@ -128,6 +140,7 @@ class TestHygiene(unittest.TestCase):
             ({"crates/a.rs": rust(f'let _ = "{ANTHROPIC}/v1/messages";')}, "embeds a paid API URL"),
             ({"crates/tests/helper.rs": f'fn h() {{ let _ = "{GRAPH}/v1/me"; }}\n'}, "live paid API URL"),
             ({".github/workflows/ci.yml": f"run: curl {LLAMA}/v1/chat\n"}, "live paid API URL"),
+            ({".github/workflows/ci.yml": f"run: |\n  curl -H 'X-Test-Case: run #1' {OPENAI}/v1/models\n"}, "live paid API URL"),
             ({"crates/a.rs": rust(f'let _ = "{OPENAI}.evil.example/v1";')}, None),
             ({"crates/a.rs": rust(f'let _ = "{FAKE_HOST}/v1";')}, None),
             ({"crates/a.rs": rust('let _ = "http://127.0.0.1:8080/v1/audio";')}, None),
