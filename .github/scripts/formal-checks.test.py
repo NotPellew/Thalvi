@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A formal run must follow the diff, and a stale chart must fail closed."""
+import json
 import os
 import subprocess
 import tempfile
@@ -71,6 +72,12 @@ class Selection(unittest.TestCase):
             (skill / 'SKILL.md').write_text(
                 f"Covers: {covered} '.agents/skills/{name}/**'\n"
             )
+            sources = [covered]
+            if name == 'formal-capture-cancel':
+                sources.append('crates/thalvi-desktop/src/capture.rs')
+            (skill / 'source.json').write_text(json.dumps({
+                'files': {path: {'sha256': '0' * 64} for path in sources},
+            }))
             target = self.repo / covered
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('original\n')
@@ -140,6 +147,7 @@ class Selection(unittest.TestCase):
     def test_covered_pull_request_runs_only_the_matching_checker(self):
         cases = (
             ('crates/thalvi-app/src/runner.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
+            ('crates/thalvi-desktop/src/capture.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
             ('crates/thalvi-app/src/settings.rs', 'formal-config-save', 'CHECK\nSELF_TEST\nCHART\n'),
             ('crates/thalvi-desktop/src/hold.rs', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
             ('.agents/skills/formal-hold-keys/SKILL.md', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
@@ -151,6 +159,9 @@ class Selection(unittest.TestCase):
                     if ran.exists():
                         ran.unlink()
                 head = self.change(relative)
+                plan = self.invoke('pull_request', scope='all', base=self.base, head=head, plan=True)
+                self.assertEqual(plan.returncode, 0, plan.stderr)
+                self.assertEqual(plan.stdout, f'skills={chosen}\n')
                 result = self.invoke('pull_request', scope='all', base=self.base, head=head)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.ran(chosen), expected)
@@ -158,6 +169,19 @@ class Selection(unittest.TestCase):
                     if name != chosen:
                         self.assertEqual(self.ran(name), '')
                 self.base = head
+
+    def test_pull_request_plan_rejects_an_unusable_coverage_inventory(self):
+        source = self.repo / '.agents' / 'skills' / 'formal-capture-cancel' / 'source.json'
+        head = self.change('README.md')
+        source.unlink()
+        for contents in (None, '{', '{"files": {}}'):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    source.write_text(contents)
+                plan = self.invoke('pull_request', base=self.base, head=head, plan=True)
+                self.assertEqual(plan.returncode, 1, plan.stdout + plan.stderr)
+                self.assertEqual(plan.stdout, '')
+                self.assertIn('INVALID .agents/skills/formal-capture-cancel/source.json', plan.stderr)
 
     def test_unusable_pull_request_runs_every_checker(self):
         cases = (

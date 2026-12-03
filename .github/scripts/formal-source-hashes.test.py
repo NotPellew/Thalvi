@@ -72,6 +72,29 @@ class Provenance(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('git provenance match for 1 formal skills', result.stdout)
 
+    def test_covers_must_match_source_inventory(self):
+        path = self.repo / 'crates' / 'a.rs'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'code\n')
+        self.commit('base')
+        self.source(rev(self.repo), {'crates/a.rs': b'code\n'})
+        skill_md = self.repo / '.agents' / 'skills' / 'formal-demo' / 'SKILL.md'
+        own_glob = "'.agents/skills/formal-demo/**'"
+        cases = (
+            (f'Covers: crates/a.rs {own_glob}\n', True),
+            (f'Covers: {own_glob}\n', False),
+            (f'Covers: crates/a.rs crates/b.rs {own_glob}\n', False),
+            ('Covers: crates/a.rs\n', False),
+        )
+        for contents, matches in cases:
+            with self.subTest(contents=contents):
+                skill_md.write_text(contents)
+                result = self.check()
+                if matches:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assert_fails(result, 'COVERS DRIFT')
+
     def test_an_unusable_sync_commit_fails(self):
         path = self.repo / 'crates' / 'a.rs'
         path.parent.mkdir(parents=True)

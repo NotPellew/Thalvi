@@ -37,6 +37,27 @@ def git(root, *args, binary=False):
     )
 
 
+def covers_errors(root, skill, files):
+    skill_md = skill / 'SKILL.md'
+    if not skill_md.is_file():
+        return []
+    lines = [
+        line.removeprefix('Covers:') for line in skill_md.read_text(encoding='utf-8').splitlines()
+        if line.startswith('Covers:')
+    ]
+    if not lines:
+        return []
+    globs = []
+    for token in ' '.join(lines).split():
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in "'\"":
+            token = token[1:-1]
+        globs.append(token)
+    expected = [*files, f'{skill.relative_to(root).as_posix()}/**']
+    if sorted(globs) == sorted(expected):
+        return []
+    return [f'COVERS DRIFT {skill_md.relative_to(root)}: list the source.json files and the skill directory glob']
+
+
 def provenance_errors(root, skill, inventory):
     """Errors proving sync_commit is not an ancestor that holds the recorded blobs."""
     label = skill.relative_to(root).as_posix()
@@ -81,7 +102,7 @@ def main():
     for source in skills:
         skill = source.parent
         try:
-            inventory = json.loads(source.read_text())
+            inventory = json.loads(source.read_text(encoding='utf-8'))
             files = inventory['files']
             if not isinstance(files, dict) or not files:
                 raise ValueError('source.json files must be a non-empty object')
@@ -100,7 +121,7 @@ def main():
                         file=sys.stderr,
                     )
                     failed = True
-            for error in provenance_errors(root, skill, inventory):
+            for error in covers_errors(root, skill, files) + provenance_errors(root, skill, inventory):
                 print(error, file=sys.stderr)
                 failed = True
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
