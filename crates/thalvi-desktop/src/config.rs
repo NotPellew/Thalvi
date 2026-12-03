@@ -1089,12 +1089,12 @@ mod tests {
             "overlay is not written: {written}"
         );
         for (json, expected) in [
-            (r#"{"live_words": "overlay"}"#, "overlay"),
-            (r#"{"live_words": "field"}"#, "field"),
+            (r#"{"live_words": "overlay"}"#, serde_json::Value::Null),
+            (r#"{"live_words": "field"}"#, serde_json::json!("field")),
         ] {
             let config = parse(json).unwrap();
             let written = serde_json::to_value(&config).unwrap();
-            assert_eq!(written["live_words"], serde_json::json!(expected), "{json}");
+            assert_eq!(written["live_words"], expected, "{json}: {written}");
             assert_eq!(parse(&written.to_string()).unwrap(), config, "{json}");
         }
         for json in [r#"{"live_words": "window"}"#, r#"{"live_words": "Field"}"#] {

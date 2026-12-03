@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
-use wayland_client::globals::registry_queue_init;
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2 as mgr, zwp_input_method_v2 as im,
 };
@@ -81,7 +82,9 @@ pub fn draft(
         .spawn({
             let showing = Arc::clone(&showing);
             let target = target.clone();
-            move || work(target, problem, calls.clone(), focused, asked, &woken, showing)
+            let problem = Arc::clone(&problem);
+            let calls = Arc::clone(&calls);
+            move || work(target, problem, calls, focused, asked, &woken, showing)
         });
     match worker {
         Ok(worker) => Arc::new(Draft {
@@ -231,6 +234,18 @@ impl State {
             lost: false,
             showing: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for State {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 

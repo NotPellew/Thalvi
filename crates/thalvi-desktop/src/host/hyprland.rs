@@ -1728,7 +1728,7 @@ mod tests {
             ));
             let recorder = Recorder::disabled();
             let config = DesktopConfig::from_json_str("{}").unwrap();
-            let bound = delivery.bind(&recorder).await;
+            let bound = delivery.bind(&config, &recorder).await;
             let paste = CaptureOutcome::Accepted(CaptureRequest {
                 route: CaptureRoute::Paste,
                 text: "hi".to_owned(),
@@ -1782,7 +1782,7 @@ mod tests {
         )
         .unwrap();
         let config = DesktopConfig::from_json_str("{}").unwrap();
-        let bound = delivery.bind(&recorder).await;
+        let bound = delivery.bind(&config, &recorder).await;
         let paste = CaptureOutcome::Accepted(CaptureRequest {
             route: CaptureRoute::Paste,
             text: "SECRET-hi".to_owned(),
@@ -1864,7 +1864,7 @@ mod tests {
         let delivery = Arc::new(Delivery::new(host));
         let recorder = Recorder::disabled();
         let config = DesktopConfig::from_json_str("{}").unwrap();
-        let bound = delivery.bind(&recorder).await;
+        let bound = delivery.bind(&config, &recorder).await;
         let first = CaptureOutcome::Accepted(CaptureRequest {
             route: CaptureRoute::Paste,
             text: "one".to_owned(),

@@ -918,6 +918,7 @@ mod tests {
             committed: "hello".to_owned(),
             partial: Some("wor".to_owned()),
             notice: notice.map(str::to_owned),
+            words_in_field: false,
         };
         let pending = |waiting_for_quiet| Status::Pending {
             target: None,
@@ -1152,6 +1153,7 @@ mod tests {
             committed: String::new(),
             partial: None,
             notice: None,
+            words_in_field: false,
         }
     }
 

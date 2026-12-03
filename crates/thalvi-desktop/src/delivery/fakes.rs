@@ -263,7 +263,7 @@ impl FakeHost {
 
     /// Opens `draft` in the text field when live words are set to the field.
     #[must_use]
-    pub fn drafting(mut self, draft: Arc<dyn FieldDraft>) -> Self {
+    pub fn drafting(self, draft: Arc<dyn FieldDraft>) -> Self {
         *self.draft.lock().expect("the fake host's lock") = Some(draft);
         self
     }

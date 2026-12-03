@@ -28,8 +28,7 @@ use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, DraftLimit, FieldDraft, FieldWords, HoldReport, Host, HostError, StatusAnnouncer,
-    WindowApp, status_announcer,
+    Desktop, FieldDraft, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
@@ -2567,6 +2566,7 @@ mod tests {
     use super::*;
     use crate::overlay::Visibility;
     use crate::tray::title;
+    use thalvi_desktop::host::{DraftLimit, FieldWords};
 
     #[test]
     fn stopped_is_not_reported_until_background_writes_finish() {
@@ -2662,6 +2662,49 @@ mod tests {
         publisher.finish_apply(seq);
         assert!(queued.has_changed().unwrap(), "the rebuild finished");
         assert!(!*queued.borrow(), "the rebuild is done");
+    }
+
+    #[test]
+    fn a_capturing_state_with_a_draft_shows_its_words_in_the_field_and_hides_them_from_the_overlay_while_showing()
+     {
+        let (out, status) = watch::channel(Status::Paused);
+        let publisher = Publisher::new(out, EndingPauses::default());
+        publisher.mode(Mode::Idle);
+        let draft = Arc::new(TestDraft::default());
+        publisher.draft(Some(Arc::clone(&draft) as Arc<dyn FieldDraft>));
+        let sink = publisher.status_sink();
+        let capturing = |committed: &str, partial: Option<&str>| EngineState::Capturing {
+            committed: committed.to_owned(),
+            partial: partial.map(str::to_owned),
+            notice: None,
+        };
+        draft.set_showing(true);
+        sink(Feedback::State(&capturing("hello ", Some("wor"))));
+        sink(Feedback::State(&capturing("hello world", None)));
+        assert_eq!(
+            draft.shown(),
+            ["hello wor", "hello world"],
+            "every published state's draft words go to the field in order"
+        );
+        assert!(
+            matches!(&*status.borrow(), Status::Capturing { words_in_field: true, .. }),
+            "the overlay omits the words while they show in the field"
+        );
+
+        draft.set_showing(false);
+        sink(Feedback::State(&capturing("hello world", Some("!"))));
+        assert_eq!(draft.shown(), ["hello wor", "hello world", "hello world!"]);
+        assert!(
+            matches!(&*status.borrow(), Status::Capturing { words_in_field: false, .. }),
+            "the overlay shows the words again when the field is not showing them"
+        );
+
+        publisher.draft(None);
+        sink(Feedback::State(&capturing("more", None)));
+        assert_eq!(draft.shown().len(), 3, "no draft, no words to a field");
+        assert!(
+            matches!(&*status.borrow(), Status::Capturing { words_in_field: false, .. })
+        );
     }
 
     #[test]
@@ -3863,10 +3906,6 @@ mod tests {
             host
         }
 
-        /// Opens `draft` in the text field when live words are set to the field.
-        fn drafting(&self, draft: Arc<dyn FieldDraft>) {
-            *self.4.lock().unwrap() = Some(draft);
-        }
     }
 
     impl Host for TestHost {
@@ -4011,7 +4050,6 @@ mod tests {
     struct TestDraft {
         shown: Mutex<Vec<String>>,
         commits: Mutex<Vec<String>>,
-        clears: Mutex<usize>,
         showing: std::sync::atomic::AtomicBool,
     }
 
@@ -4028,10 +4066,6 @@ mod tests {
         fn commits(&self) -> Vec<String> {
             self.commits.lock().unwrap().clone()
         }
-
-        fn clears(&self) -> usize {
-            *self.clears.lock().unwrap()
-        }
     }
 
     impl FieldDraft for TestDraft {
@@ -4044,7 +4078,6 @@ mod tests {
         }
 
         fn clear(&self) -> Result<(), HostError> {
-            *self.clears.lock().unwrap() += 1;
             self.set_showing(false);
             Ok(())
         }
@@ -5583,6 +5616,7 @@ mod tests {
         feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
         host_calls: Arc<Mutex<Vec<&'static str>>>,
         texts: Arc<Mutex<Vec<String>>>,
+        draft: Arc<Mutex<Option<Arc<dyn FieldDraft>>>>,
         status: watch::Receiver<Status>,
         audio: watch::Receiver<AudioStatus>,
         feeding: watch::Receiver<bool>,
@@ -5665,11 +5699,13 @@ mod tests {
             };
             let host_calls = Arc::new(Mutex::new(Vec::new()));
             let texts = Arc::new(Mutex::new(Vec::new()));
+            let draft = Arc::new(Mutex::new(None));
             let host = TestHost(
                 Arc::clone(&host_calls),
                 Arc::clone(&texts),
                 Arc::new(Mutex::new(None)),
                 Arc::new(Mutex::new(None)),
+                Arc::clone(&draft),
             );
             let status = link.status_updates();
             let audio = link.audio_updates();
@@ -5691,6 +5727,7 @@ mod tests {
                 feed,
                 host_calls,
                 texts,
+                draft,
                 status,
                 audio,
                 feeding,
@@ -6148,6 +6185,84 @@ mod tests {
                 })
                 .await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_capture_with_a_field_draft_drops_the_draft_without_committing_or_pasting() {
+        use thalvi_desktop::recognizer::RecognizerEvent;
+        use thalvi_desktop::wake::WakeEvent;
+
+        LocalSet::new()
+            .run_until(async {
+                let draft = Arc::new(TestDraft::default());
+                let weak = Arc::downgrade(&draft);
+                draft.set_showing(true);
+                let mut script = FedRun::configured(
+                    false,
+                    false,
+                    FedOptions {
+                        config: DesktopConfig::from_json_str(
+                            r#"{"ending_pause":{"paste":0},"history":{"enabled":false},"live_words":"field"}"#,
+                        )
+                        .unwrap(),
+                        ..FedOptions::default()
+                    },
+                );
+                *script.draft.lock().unwrap() = Some(Arc::clone(&draft) as Arc<dyn FieldDraft>);
+                yield_until("listening never started", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                script.server.ready();
+                script.wake.fire(WakeEvent::Capture);
+                let (feed, mut ended) = Feed::new(spoken_clip());
+                script.link.send(Control::Feed(feed));
+                feed_started(&mut ended, &script.feeding)
+                    .await
+                    .unwrap_or_else(|end| panic!("the file was refused: {end:?}"));
+                capture_started(&mut script).await;
+                assert!(
+                    script.host_calls.lock().unwrap().contains(&"field_draft"),
+                    "live words in the field opened a draft at bind"
+                );
+                // The host's own slot is scaffolding, not a production handle.
+                *script.draft.lock().unwrap() = None;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Partial("hel".to_owned())));
+                pump_until("the partial never reached the field", || !draft.shown().is_empty()).await;
+                assert!(
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Capturing { words_in_field: true, .. }
+                    ),
+                    "the words are in the field, so the overlay does not repeat them"
+                );
+
+                script.link.send(Control::Cancel);
+                status_until(&mut script.status, "the capture never ended", |status| {
+                    matches!(status, Status::Listening)
+                })
+                .await;
+                assert!(draft.commits().is_empty(), "a cancelled capture never commits");
+                assert!(
+                    !script.host_calls.lock().unwrap().contains(&"deliver"),
+                    "nothing was pasted: {:?}",
+                    script.host_calls.lock().unwrap()
+                );
+                assert!(script.pasted().is_empty(), "nothing was delivered at all");
+                pump_until("the capture kept a draft handle after it ended", || {
+                    Arc::strong_count(&draft) == 1
+                })
+                .await;
+                drop(draft);
+                assert!(
+                    weak.upgrade().is_none(),
+                    "dropping the last handle ends the draft, which clears the field"
+                );
+                script.stop().await;
+            })
+            .await;
     }
 
     /// Starts a file's capture and fails it with a recognizer that cannot keep up.

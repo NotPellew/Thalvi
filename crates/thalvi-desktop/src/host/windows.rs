@@ -1446,7 +1446,7 @@ mod tests {
         let recorder = Recorder::disabled();
         let config = DesktopConfig::from_json_str("{}").unwrap();
 
-        let bound = delivery.bind(&recorder).await;
+        let bound = delivery.bind(&config, &recorder).await;
         let finished = delivery
             .finish(
                 &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
@@ -1489,7 +1489,7 @@ mod tests {
         let delivery = Delivery::new(desktop);
         let config = DesktopConfig::from_json_str("{}").unwrap();
 
-        let bound = delivery.bind(&recorder).await;
+        let bound = delivery.bind(&config, &recorder).await;
         delivery
             .finish(
                 &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
@@ -2046,7 +2046,7 @@ mod tests {
             fake.with(|state| state.clipboard = mine.clone());
             let recorder = Recorder::disabled();
             let config = DesktopConfig::from_json_str("{}").unwrap();
-            let bound = delivery.bind(&recorder).await;
+            let bound = delivery.bind(&config, &recorder).await;
             let paste = CaptureOutcome::Accepted(CaptureRequest {
                 route: CaptureRoute::Paste,
                 text: "hi".to_owned(),

@@ -657,8 +657,9 @@ fn record_restore(metrics: &Metrics, restored: Restored) {
 
 #[cfg(test)]
 mod tests {
-    use super::fakes::{FakeFieldSource, FakeHost, FakeProbe, FakeWindow};
+    use super::fakes::{FakeDraft, FakeFieldSource, FakeHost, FakeProbe, FakeWindow};
     use super::*;
+    use crate::host::FieldWords;
     use crate::audio::AudioError;
     use crate::capture::CaptureRequest;
     use crate::engine::CaptureError;
@@ -1382,6 +1383,178 @@ mod tests {
             "The writing model took longer than 15 seconds. Nothing was pasted. Captured text is on the clipboard."
         );
         assert_eq!(typed, ["capture_target", "copy:\"tell Anna I'm late\""]);
+    }
+
+    /// Binds with live words in the field, so the bound capture carries `draft`, and finishes
+    /// `outcome`; returns what delivery said and what the host saw.
+    async fn drafted(
+        host: FakeHost,
+        draft: &FakeDraft,
+        outcome: CaptureOutcome,
+    ) -> (Option<Finished>, Vec<String>) {
+        let delivery = Delivery::new(host.drafting(Arc::new(draft.clone())));
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str(r#"{"live_words": "field"}"#).unwrap();
+        let bound = delivery.bind(&config, &recorder).await;
+        assert!(bound.draft().is_some(), "live words in the field open a draft");
+        let finished = delivery.finish(&outcome, &bound, &config, &recorder).await;
+        (finished, delivery.host.calls())
+    }
+
+    #[tokio::test]
+    async fn a_one_line_paste_with_a_showing_draft_commits_into_the_field_and_never_touches_the_clipboard()
+     {
+        let draft = FakeDraft::default();
+        draft.showing(true);
+        let (finished, seen) = drafted(
+            FakeHost::default(),
+            &draft,
+            accepted(CaptureRoute::Paste, "hello there"),
+        )
+        .await;
+        let finished = finished.unwrap();
+        assert!(finished.delivered);
+        assert_eq!(finished.notice, "Delivered.");
+        assert_eq!(draft.commits(), ["hello there"]);
+        assert_eq!(draft.clears(), 0, "a committed draft is not cleared first");
+        assert!(seen.contains(&"field_draft".to_owned()), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|call| call.starts_with("deliver")
+                    || call.starts_with("copy")
+                    || call.starts_with("restore_clipboard")),
+            "a committed draft never pastes nor touches the clipboard: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_cannot_take_the_text_is_cleared_and_the_paste_runs_as_today() {
+        let cases = [
+            ("multi-line", FakeHost::default(), CaptureRoute::Paste, "one\ntwo", true, None, true),
+            ("a terminal's multi-line", FakeHost::default().terminal(), CaptureRoute::Paste, "one\ntwo", true, None, false),
+            ("a submit", FakeHost::default(), CaptureRoute::Submit, "hi", true, None, true),
+            ("over 4,000 bytes", FakeHost::default(), CaptureRoute::Paste, &"x".repeat(4_001), true, None, true),
+            ("not showing", FakeHost::default(), CaptureRoute::Paste, "hi", false, None, true),
+            (
+                "a failing commit",
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                "hi",
+                true,
+                Some(HostError::NothingTyped("The input method is not active.".to_owned())),
+                true,
+            ),
+        ];
+        for (label, host, route, text, showing, commit_error, pasted) in cases {
+            let draft = FakeDraft::default();
+            draft.showing(showing);
+            let failing = commit_error.is_some();
+            if let Some(error) = commit_error {
+                draft.failing_commit(error);
+            }
+            let (finished, seen) = drafted(host, &draft, accepted(route, text)).await;
+            assert_eq!(draft.clears(), 1, "{label}: the draft is cleared once");
+            let expected_commits: Vec<String> = if failing {
+                vec![text.to_owned()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(draft.commits(), expected_commits, "{label}");
+            assert_eq!(
+                seen.iter().any(|call| call.starts_with("deliver")),
+                pasted,
+                "{label}: the host paste path runs as today: {seen:?}"
+            );
+            if !pasted {
+                assert!(
+                    seen.iter().any(|call| call.starts_with("copy")),
+                    "{label}: the held-back text went to the clipboard: {seen:?}"
+                );
+            }
+            assert!(
+                finished.is_some_and(|finished| finished.delivered == pasted),
+                "{label}: not delivered as expected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_capture_with_a_draft_never_commits_nor_pastes() {
+        let draft = FakeDraft::default();
+        draft.showing(true);
+        let (finished, seen) = drafted(
+            FakeHost::default(),
+            &draft,
+            CaptureOutcome::Cancelled {
+                dictated: Some("half a thought".to_owned()),
+            },
+        )
+        .await;
+        assert!(finished.is_none());
+        assert_eq!(draft.commits(), Vec::<String>::new());
+        assert!(
+            draft.shown().is_empty(),
+            "delivery never shows words itself; the capture's partials do"
+        );
+        assert_eq!(seen, calls(&["capture_target", "field_draft"]));
+    }
+
+    #[tokio::test]
+    async fn a_busy_seat_reports_its_problem_and_the_capture_pastes_in_the_overlay_as_today() {
+        let problem = "Another input method is running, so words show in the overlay.".to_owned();
+        let draft = FakeDraft::default(); // not showing: the seat is busy
+        let host = FakeHost::default()
+            .drafting(Arc::new(draft.clone()))
+            .field_words(FieldWords::Offered {
+                problem: Some(problem.clone()),
+            });
+        let (finished, seen) = drafted(host.clone(), &draft, accepted(CaptureRoute::Paste, "hi")).await;
+        assert!(
+            finished.is_some_and(|finished| finished.delivered),
+            "a busy seat does not hold the capture back"
+        );
+        assert_eq!(draft.clears(), 1, "the draft that cannot show is cleared");
+        assert!(draft.commits().is_empty());
+        assert!(seen.iter().any(|call| call.starts_with("deliver")), "{seen:?}");
+        assert_eq!(
+            Host::field_words(&host),
+            FieldWords::Offered {
+                problem: Some(problem)
+            },
+            "Settings reads the sticky problem through the host"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_words_in_the_overlay_never_open_a_draft_and_a_refused_draft_pastes_as_today() {
+        // The default keeps the overlay: no draft is asked for.
+        let delivery = Delivery::new(FakeHost::default().drafting(Arc::new(FakeDraft::default())));
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str("{}").unwrap();
+        let bound = delivery.bind(&config, &recorder).await;
+        assert!(bound.draft().is_none());
+        assert_eq!(delivery.host.calls(), calls(&["capture_target"]));
+
+        // A desktop that cannot open one binds without a draft and delivers as today.
+        let refused = FakeHost::default()
+            .failing("field_draft", HostError::Unsupported("No input method.".to_owned()))
+            .drafting(Arc::new(FakeDraft::default()));
+        let (finished, seen) = {
+            let delivery = Delivery::new(refused);
+            let config = DesktopConfig::from_json_str(r#"{"live_words": "field"}"#).unwrap();
+            let bound = delivery.bind(&config, &recorder).await;
+            assert!(bound.draft().is_none(), "a refused draft binds none");
+            let finished = delivery
+                .finish(&accepted(CaptureRoute::Paste, "hi"), &bound, &config, &recorder)
+                .await;
+            (finished, delivery.host.calls())
+        };
+        assert!(finished.is_some_and(|finished| finished.delivered));
+        assert_eq!(
+            seen,
+            calls(&["capture_target", "field_draft", "deliver:the editor:\"hi\":enter=false"])
+        );
     }
 
     #[tokio::test]

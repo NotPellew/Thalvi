@@ -2565,7 +2565,7 @@ function liveWords({ settings, apply, backend, live, fieldWords }: PageContext):
   return [
     row("Live words while dictating", [
       "Where the words show while you dictate.",
-      "In the text field, the overlay does not repeat them; where the field cannot take them, they show in the overlay.",
+      "Where the field can't take them, they show here.",
     ], el("div", { class: "stack wide" }, ...choices, problem)),
   ];
 }
