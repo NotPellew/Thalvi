@@ -147,6 +147,7 @@ mod tests {
         let state = || word(&receiver);
         assert_eq!(state(), "paused");
         sender.send_replace(Status::Capturing {
+            words_in_field: false,
             target: Some("kitty".to_owned()),
             committed: "my password is".to_owned(),
             partial: Some("hunter2".to_owned()),

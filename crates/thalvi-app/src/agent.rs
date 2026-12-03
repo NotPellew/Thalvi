@@ -1204,6 +1204,7 @@ mod tests {
             self.keys.key(row, bind, down);
             if down && self.current() == Status::Listening {
                 self.set_status(Status::Capturing {
+                    words_in_field: false,
                     target: Some("kitty".to_owned()),
                     committed: String::new(),
                     partial: None,
@@ -1228,6 +1229,7 @@ mod tests {
             }
             match (down, self.current()) {
                 (true, Status::Listening) => self.set_status(Status::Capturing {
+                    words_in_field: false,
                     target: Some("kitty".to_owned()),
                     committed: String::new(),
                     partial: None,
@@ -1463,6 +1465,7 @@ mod tests {
 
     fn capturing_status() -> Status {
         Status::Capturing {
+            words_in_field: false,
             target: Some("kitty".to_owned()),
             committed: "my password is".to_owned(),
             partial: Some("hunter2".to_owned()),

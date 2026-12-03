@@ -1035,6 +1035,13 @@ pub fn get_paste_keys_switch(state: State<'_, AppState>) -> thalvi_desktop::host
     state.host().paste_keys_switch()
 }
 
+/// Whether this desktop can show the live words in the text field while dictating, with the last
+/// problem in plain words; `not_offered` with its reason where it cannot.
+#[tauri::command]
+pub fn get_field_words(state: State<'_, AppState>) -> thalvi_desktop::host::FieldWords {
+    state.host().field_words()
+}
+
 /// Adds or removes Thalvi's app menu entry and remembers the choice.
 #[tauri::command]
 pub fn set_menu_entry(on: bool, state: State<'_, AppState>) -> Result<(), String> {

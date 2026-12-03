@@ -59,6 +59,8 @@ smithay-client-toolkit = { version = "0.21", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-protocols-wlr = "0.3"
+# `client` carries zwp_input_method_v2, which shows the live words in the text field.
+wayland-protocols-misc = "0.3.12"
 x11rb = { version = "0.14", features = ["randr", "shape"] }
 zbus = "5.19"
 tokio = { version = "1", features = ["full"] }

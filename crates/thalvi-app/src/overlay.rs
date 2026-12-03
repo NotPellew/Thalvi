@@ -794,6 +794,7 @@ mod tests {
 
     fn capturing() -> Status {
         Status::Capturing {
+            words_in_field: false,
             target: None,
             committed: "hello".to_owned(),
             partial: None,
@@ -886,6 +887,7 @@ mod tests {
             ),
             (
                 Status::Capturing {
+                    words_in_field: false,
                     target: target.clone(),
                     committed: String::new(),
                     partial: None,

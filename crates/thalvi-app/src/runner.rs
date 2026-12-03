@@ -28,7 +28,8 @@ use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, DraftLimit, FieldDraft, FieldWords, HoldReport, Host, HostError, StatusAnnouncer,
+    WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
@@ -484,6 +485,9 @@ pub(crate) struct Publisher {
     load_failure: Mutex<Option<Failure>>,
     /// What each published status change says to a screen reader.
     announcements: Announcements,
+    /// The draft of the capture in progress, whose words go to the text field; `None` between
+    /// captures.
+    draft: Mutex<Option<Arc<dyn FieldDraft>>>,
 }
 
 impl Publisher {
@@ -509,6 +513,7 @@ impl Publisher {
                     loading: None,
                     wake_words: true,
                     rebuilding: false,
+                    words_in_field: false,
                     offer: None,
                 },
                 requested_apply: 0,
@@ -520,7 +525,13 @@ impl Publisher {
             rebuilding: watch::channel(false).0,
             load_failure: Mutex::new(None),
             announcements: Announcements::new(announcer),
+            draft: Mutex::new(None),
         })
+    }
+
+    /// Gives the publisher the capture's draft handle, or drops it when the capture ends.
+    fn draft(self: &Arc<Self>, handle: Option<Arc<dyn FieldDraft>>) {
+        *self.draft.lock().unwrap_or_else(PoisonError::into_inner) = handle;
     }
 
     fn mutate<R>(&self, change: impl FnOnce(&mut PublisherState) -> R) -> R {
@@ -742,6 +753,26 @@ impl Publisher {
                     state.announced_finishing = false;
                 }
                 state.view.engine = engine.clone();
+                let draft = publisher
+                    .draft
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                match draft {
+                    Some(draft) => {
+                        if let EngineState::Capturing {
+                            committed, partial, ..
+                        } = engine
+                        {
+                            draft.show(&format!(
+                                "{committed}{}",
+                                partial.as_deref().unwrap_or_default()
+                            ));
+                        }
+                        state.view.words_in_field = draft.showing();
+                    }
+                    None => state.view.words_in_field = false,
+                }
             }),
             Feedback::KeyRefused(refusal) => publisher.refused(refusal),
             Feedback::StreamingHoldReleased => {
@@ -1805,8 +1836,11 @@ impl<S: Rig> Runner<S> {
             let Some(session) = self.session.as_ref() else {
                 return Flow::Continue;
             };
-            self.delivery.bind(session.engine.recorder()).await
+            self.delivery
+                .bind(&self.config, session.engine.recorder())
+                .await
         };
+        self.publisher.draft(bound.draft().cloned());
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
             *self
@@ -1842,6 +1876,7 @@ impl<S: Rig> Runner<S> {
                 ..
             }) = session.as_mut()
             else {
+                publisher.draft(None);
                 return Flow::Continue;
             };
             requests.hold_problem = hold_problem.take();
@@ -1919,6 +1954,13 @@ impl<S: Rig> Runner<S> {
                 }
             }
         };
+        // The capture is over: its draft is dropped with the publisher's handle and the bound
+        // window, cleared without blocking, and never committed.
+        self.publisher.draft(None);
+        if let Some(session) = self.session.as_ref() {
+            self.delivery
+                .drain_input_calls(session.engine.recorder());
+        }
         if let Some(config) = requests.pending.take() {
             self.pending = Some(config);
         }
@@ -2275,6 +2317,7 @@ pub(crate) fn needs_rebuild(old: &DesktopConfig, new: &DesktopConfig) -> bool {
 fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
     *old == DesktopConfig {
         look: old.look,
+        live_words: old.live_words,
         recordings: old.recordings,
         history: old.history,
         update_channel: old.update_channel,
@@ -3776,6 +3819,7 @@ mod tests {
         pub(super) Arc<Mutex<Vec<String>>>,
         Arc<Mutex<Option<TestProbe>>>,
         Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
+        Arc<Mutex<Option<Arc<dyn FieldDraft>>>>,
     );
 
     impl TestHost {
@@ -3796,6 +3840,7 @@ mod tests {
                     gate: Arc::new(Mutex::new(None)),
                 }))),
                 Arc::new(Mutex::new(None)),
+                Arc::new(Mutex::new(None)),
             )
         }
 
@@ -3808,6 +3853,7 @@ mod tests {
                     gate: Arc::new(Mutex::new(Some(gate))),
                 }))),
                 Arc::new(Mutex::new(None)),
+                Arc::new(Mutex::new(None)),
             )
         }
 
@@ -3815,6 +3861,11 @@ mod tests {
             let host = Self::default();
             *host.3.lock().unwrap() = Some(limit);
             host
+        }
+
+        /// Opens `draft` in the text field when live words are set to the field.
+        fn drafting(&self, draft: Arc<dyn FieldDraft>) {
+            *self.4.lock().unwrap() = Some(draft);
         }
     }
 
@@ -3836,6 +3887,20 @@ mod tests {
                 "learn_fields:false"
             });
             Ok(())
+        }
+
+        fn field_draft(&self, _: &String) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
+            self.called("field_draft");
+            Ok(self
+                .4
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Arc::new(TestDraft::default())))
+        }
+
+        fn field_words(&self) -> FieldWords {
+            FieldWords::Offered { problem: None }
         }
 
         fn watch_field(
@@ -3941,6 +4006,56 @@ mod tests {
         }
     }
 
+    /// A draft double that records the words it was told to show and commit.
+    #[derive(Default)]
+    struct TestDraft {
+        shown: Mutex<Vec<String>>,
+        commits: Mutex<Vec<String>>,
+        clears: Mutex<usize>,
+        showing: std::sync::atomic::AtomicBool,
+    }
+
+    impl TestDraft {
+        fn set_showing(&self, showing: bool) {
+            self.showing
+                .store(showing, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn shown(&self) -> Vec<String> {
+            self.shown.lock().unwrap().clone()
+        }
+
+        fn commits(&self) -> Vec<String> {
+            self.commits.lock().unwrap().clone()
+        }
+
+        fn clears(&self) -> usize {
+            *self.clears.lock().unwrap()
+        }
+    }
+
+    impl FieldDraft for TestDraft {
+        fn show(&self, text: &str) {
+            self.shown.lock().unwrap().push(text.to_owned());
+        }
+
+        fn showing(&self) -> bool {
+            self.showing.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn clear(&self) -> Result<(), HostError> {
+            *self.clears.lock().unwrap() += 1;
+            self.set_showing(false);
+            Ok(())
+        }
+
+        fn commit(&self, text: &str) -> Result<(), HostError> {
+            self.commits.lock().unwrap().push(text.to_owned());
+            self.set_showing(false);
+            Ok(())
+        }
+    }
+
     fn request(route: CaptureRoute, text: &str) -> CaptureOutcome {
         CaptureOutcome::Accepted(thalvi_desktop::capture::CaptureRequest {
             route,
@@ -3971,7 +4086,7 @@ mod tests {
         let history = Arc::new(History::at(dir.join("history.json")));
         let drafts = Arc::new(Drafts::default());
         let config = DesktopConfig::from_json_str("{}").unwrap();
-        let bound = delivery.bind(&recorder).await;
+        let bound = delivery.bind(&config, &recorder).await;
         let (_input, state) = HoldInput::new();
         let mut key = Presses::new(state);
         let learning = Arc::new(Learning::default());
@@ -4026,7 +4141,7 @@ mod tests {
         let learning = Arc::new(Learning::default());
         let (enabled, enabled_rx) = watch::channel(true);
         let mut cancel = None;
-        let bound = delivery.bind(&Recorder::disabled()).await;
+        let bound = delivery.bind(&DesktopConfig::from_json_str("{}").unwrap(), &Recorder::disabled()).await;
         let (_input, state) = HoldInput::new();
         let mut key = Presses::new(state);
         let finished = Settling {
@@ -4507,7 +4622,7 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             let mut watch = GatedWatch::new(&dir, at_probe);
-            let bound = watch.delivery.bind(&watch.recorder).await;
+            let bound = watch.delivery.bind(&watch.runner.config, &watch.recorder).await;
             let outcome = request(CaptureRoute::Paste, "Cyber X2");
             let finished = Settling {
                 delivery: &watch.delivery,
