@@ -55,7 +55,7 @@
       ]
     },
     "crates/thalvi-desktop/src/delivery.rs": {
-      "sha256": "28406f9079f5915e2c01a982c8fb8dfe81e18c329658788fe32ce0f260a224c2",
+      "sha256": "f57ad899a1870936e1901773e44b10a8bedb476d6ea8ee8d62f713f1deadb3f5",
       "functions": [
         "Delivery::finish",
         "Delivery::paste_in",
