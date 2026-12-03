@@ -150,6 +150,7 @@ gate_issue_sync() {
   step .github/scripts/break-it.test.sh
   step .github/scripts/capped.test.sh
   step .github/scripts/changed.test.sh
+  step .github/scripts/e2e/gnome/appimage-smoke.test.sh
   step python3 .github/scripts/required-checks.test.py
   step python3 .github/scripts/changed-tests.test.py
 }

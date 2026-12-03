@@ -119,7 +119,6 @@ unmount_image() {
         how=lazy
       else
         how=failed
-        gone=no
       fi
     fi
   fi
@@ -127,9 +126,11 @@ unmount_image() {
     kill "$mount_pid" 2>/dev/null || true
     wait "$mount_pid" 2>/dev/null || true
   fi
+  # The mount process can detach while teardown runs, so the final mount check decides.
   if [[ -n $mount_dir ]] && mountpoint -q "$mount_dir"; then
     gone=no
     how=still-mounted
+    printf 'teardown: the AppImage mount is still mounted at %s\n' "$mount_dir" >&2
   elif [[ -n $mount_dir && -d $mount_dir ]]; then
     rmdir "$mount_dir" 2>/dev/null || true
   fi
