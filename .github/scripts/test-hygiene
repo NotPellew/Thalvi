@@ -31,6 +31,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -50,14 +51,18 @@ RUST_TIMER_EVENT = re.compile(
     r"|tokio\s*::\s*time\s*::\s*(?P<tokio>sleep(?:_until)?|pause|resume)"
     r"|(?<!:)(?P<bare>sleep(?:_until)?))\s*\("
 )
-RUST_SLEEP_IMPORT = re.compile(r"\buse\s+(std\s*::\s*thread|tokio\s*::\s*time)\s*::\s*(sleep(?:_until)?)\s*;")
+RUST_SLEEP_IMPORT = re.compile(
+    r"(?P<brace>[{}])|\buse\s+(?P<path>std\s*::\s*thread|tokio\s*::\s*time)"
+    r"\s*::\s*(?P<sleep>sleep(?:_until)?)\s*;"
+)
 RUST_LOOP_PREFIX = re.compile(r"(?:^|[;{}])\s*(?:'\w+\s*:\s*)?(?:loop|while\b[^{]*)\s*$")
 TS_TIMER_CALL = re.compile(r"\b(setTimeout|useFakeTimers|useRealTimers)\s*\(")
 TS_ARG_END = re.compile(r"[({\[,)]")
 TS_POSITIVE_DELAY = re.compile(r",\s*([1-9]\d*)\s*[,)]")
-TS_SUITE_HOOK = re.compile(r"(?<![\w.$])(describe|beforeEach)\s*\(")
+TS_SUITE_HOOK = re.compile(r"(?P<brace>[{}])|(?<![\w.$])beforeEach\s*\(")
 TS_WHILE = re.compile(r"\bwhile\s*\(")
-TS_POLL_DEADLINE = re.compile(r"\b(?:Date|performance)\s*\.\s*now\s*\(\s*\)\s*<=?")
+TS_CONDITION_TOKEN = re.compile(r"[([{?,]|&&|\|\|")
+TS_POLL_DEADLINE = re.compile(r"(?:Date|performance)\s*\.\s*now\s*\(\s*\)\s*<=?\s*[\w$]+(?:\.[\w$]+)*")
 BLOCK_START = re.compile(r"\s*\{")
 HASH_TEXT = re.compile(r'''"(?:\\[^\n]|[^"\\\n])*"|'[^'\n]*'|(?P<comment>(?<!\S)\#[^\n]*)''')
 PAID_API_HOSTS = ("api.openai.com", "api.anthropic.com", "api.llama.com", "graph.facebook.com")
@@ -179,6 +184,24 @@ def match_close(masked: str, index: int) -> int:
     return len(masked)
 
 
+def scoped_matches(masked: str, pattern: re.Pattern[str]) -> Iterator[tuple[int, int, re.Match[str]]]:
+    """Return declaration matches with the bounds of their enclosing brace block."""
+    stack: list[tuple[int, list[re.Match[str]]]] = [(-1, [])]
+    for event in pattern.finditer(masked):
+        if event["brace"] == "{":
+            stack.append((event.start(), []))
+        elif event["brace"] == "}":
+            if len(stack) > 1:
+                left, matches = stack.pop()
+                for match in matches:
+                    yield left, event.start(), match
+        else:
+            stack[-1][1].append(event)
+    for left, matches in stack:
+        for match in matches:
+            yield left, len(masked), match
+
+
 def line_of(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
@@ -198,7 +221,8 @@ def rust_tests(masked: str) -> list[tuple[str, int, int, int, bool]]:
     return tests
 
 
-def fixed_sleeps(masked: str, start: int, end: int, paused: bool, imports: dict[str, bool]) -> list[int]:
+def fixed_sleeps(masked: str, start: int, end: int, paused: bool,
+                 imports: list[tuple[int, int, str, bool]]) -> list[int]:
     """Indexes of fixed sleeps in a Rust test body outside a loop/while polling block."""
     found = []
     loop_stack: list[bool] = []
@@ -215,8 +239,14 @@ def fixed_sleeps(masked: str, start: int, end: int, paused: bool, imports: dict[
         elif not loop_depth:
             if event["thread"] or (event["tokio"] and not paused):
                 found.append(event.start())
-            elif event["bare"] in imports and not (imports[event["bare"]] and paused):
-                found.append(event.start())
+            elif event["bare"]:
+                binding = max(
+                    ((left, tokio) for left, right, name, tokio in imports
+                     if name == event["bare"] and left < event.start() < right),
+                    default=None,
+                )
+                if binding is not None and not (binding[1] and paused):
+                    found.append(event.start())
     return found
 
 
@@ -342,7 +372,10 @@ def scan_rust(files: list[str]) -> tuple[list[str], dict[str, list[str]], set[st
             continue
         text = Path(name).read_text(encoding="utf-8")
         code, masked = rust_views(text)
-        imports = {sleep: path.startswith("tokio") for path, sleep in RUST_SLEEP_IMPORT.findall(masked)}
+        imports = [
+            (left, right, binding["sleep"], binding["path"].startswith("tokio"))
+            for left, right, binding in scoped_matches(masked, RUST_SLEEP_IMPORT)
+        ]
         for test, line, start, end, paused in rust_tests(masked):
             for index in early_returns(masked, start, end):
                 findings.append(f"{name}:{line_of(text, index)}: test {test} passes by returning early; {HINT_RETURN}")
@@ -358,19 +391,33 @@ def scan_rust(files: list[str]) -> tuple[list[str], dict[str, list[str]], set[st
 
 
 def ts_clock_hooks(masked: str) -> dict[tuple[int, int], bool]:
-    scopes = [(-1, len(masked))]
     hooks = {}
-    for call in TS_SUITE_HOOK.finditer(masked):
-        while call.start() >= scopes[-1][1]:
-            scopes.pop()
+    for left, right, call in scoped_matches(masked, TS_SUITE_HOOK):
         end = match_close(masked, call.end() - 1)
-        if call[1] == "describe":
-            scopes.append((call.start(), end))
-        else:
-            for timer in TS_TIMER_CALL.finditer(masked, call.end(), end):
-                if timer[1] != "setTimeout":
-                    hooks[scopes[-1]] = timer[1] == "useFakeTimers"
+        for timer in TS_TIMER_CALL.finditer(masked, call.end(), end):
+            if timer[1] != "setTimeout":
+                hooks[(left, right)] = timer[1] == "useFakeTimers"
     return hooks
+
+
+def ts_deadline_guard(condition: str) -> bool:
+    """A clock comparison must be a required conjunct of the loop condition."""
+    condition = condition.strip()
+    if condition.startswith("(") and match_close(condition, 0) == len(condition) and condition.endswith(")"):
+        return ts_deadline_guard(condition[1:-1])
+    terms = []
+    start = index = 0
+    while token := TS_CONDITION_TOKEN.search(condition, index):
+        if token[0] in "({[":
+            index = match_close(condition, token.start())
+            continue
+        if token[0] != "&&":
+            return False
+        terms.append(condition[start:token.start()])
+        start = index = token.end()
+    if terms:
+        return any(ts_deadline_guard(term) for term in [*terms, condition[start:]])
+    return bool(TS_POLL_DEADLINE.fullmatch(condition))
 
 
 def ts_fixed_timeouts(masked: str, start: int, end: int, fake_clock: bool = False) -> list[tuple[int, str]]:
@@ -378,7 +425,7 @@ def ts_fixed_timeouts(masked: str, start: int, end: int, fake_clock: bool = Fals
     polls = []
     for loop in TS_WHILE.finditer(masked, start, end):
         condition_end = match_close(masked, loop.end() - 1)
-        if TS_POLL_DEADLINE.search(masked, loop.end(), condition_end):
+        if ts_deadline_guard(masked[loop.end():condition_end - 1]):
             if block := BLOCK_START.match(masked, condition_end, end):
                 polls.append((block.end(), match_close(masked, block.end() - 1)))
     for call in TS_TIMER_CALL.finditer(masked, start, end):
