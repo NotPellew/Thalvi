@@ -296,6 +296,10 @@ pub enum Mode {
 
 /// Everything the status is derived from.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate UI switch: copy-only desktop, wake words, a queued rebuild, words in the field"
+)]
 pub struct View {
     pub mode: Mode,
     pub engine: EngineState,

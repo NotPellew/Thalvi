@@ -6267,7 +6267,7 @@ mod tests {
                     matches!(status, Status::Listening)
                 })
                 .await;
-                assert!(draft.commits().is_empty(), "a cancelled capture never commits");
+                assert_eq!(draft.commits(), Vec::<String>::new(), "a cancelled capture never commits");
                 assert!(
                     !script.host_calls.lock().unwrap().contains(&"deliver"),
                     "nothing was pasted: {:?}",

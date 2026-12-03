@@ -64,7 +64,7 @@ struct Draft {
 /// takes the input-method seat, shows preedits and commits. `problem` and `calls` are the host's.
 pub fn draft(
     target: &Window,
-    problem: Arc<Mutex<Option<String>>>,
+    problem: &Arc<Mutex<Option<String>>>,
     calls: Arc<Mutex<Vec<InputCall>>>,
     focused: impl Fn(&Window) -> bool + Send + 'static,
 ) -> Arc<dyn FieldDraft> {
@@ -83,26 +83,29 @@ pub fn draft(
         .spawn({
             let showing = Arc::clone(&showing);
             let target = target.clone();
-            let problem = Arc::clone(&problem);
+            let problem = Arc::clone(problem);
             let calls = Arc::clone(&calls);
-            move || work(target, problem, calls, focused, asked, &woken, showing)
+            move || {
+                work(
+                    &target, &problem, &calls, &focused, &asked, &woken, &showing,
+                )
+            }
         });
-    match worker {
-        Ok(worker) => Arc::new(Draft {
+    if let Ok(worker) = worker {
+        Arc::new(Draft {
             commands: Mutex::new(commands),
             wake,
             worker: Mutex::new(Some(worker)),
             showing,
             calls,
-        }),
-        Err(_) => {
-            record(&calls, "field_draft", "failed", Duration::ZERO);
-            *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
-            Arc::new(Unreachable {
-                showing: Arc::new(AtomicBool::new(false)),
-                calls,
-            })
-        }
+        })
+    } else {
+        record(&calls, "field_draft", "failed", Duration::ZERO);
+        *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
+        Arc::new(Unreachable {
+            showing: Arc::new(AtomicBool::new(false)),
+            calls,
+        })
     }
 }
 
@@ -207,6 +210,10 @@ fn record(
 }
 
 /// The connection thread's state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag names a distinct protocol state: pending and current activation, a busy seat, a lost connection"
+)]
 struct State {
     seat: Option<WlSeat>,
     manager: Option<mgr::ZwpInputMethodManagerV2>,
@@ -257,7 +264,7 @@ impl Dispatch<WlSeat, ()> for State {
         _: &mut Self,
         _: &WlSeat,
         _: wl_seat::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -269,7 +276,7 @@ impl Dispatch<mgr::ZwpInputMethodManagerV2, ()> for State {
         _: &mut Self,
         _: &mgr::ZwpInputMethodManagerV2,
         _: mgr::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -281,7 +288,7 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
         state: &mut Self,
         _: &im::ZwpInputMethodV2,
         event: im::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -311,38 +318,32 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
 
 /// Serves one capture's draft until stopped or disconnected.
 fn work(
-    target: Window,
-    problem: Arc<Mutex<Option<String>>>,
-    calls: Arc<Mutex<Vec<InputCall>>>,
-    focused: impl Fn(&Window) -> bool,
-    commands: Receiver<Command>,
+    target: &Window,
+    problem: &Arc<Mutex<Option<String>>>,
+    calls: &Arc<Mutex<Vec<InputCall>>>,
+    focused: &dyn Fn(&Window) -> bool,
+    commands: &Receiver<Command>,
     woken: &OwnedFd,
-    showing: Arc<AtomicBool>,
+    showing: &Arc<AtomicBool>,
 ) {
     let started = Instant::now();
-    let conn = match Connection::connect_to_env() {
-        Ok(conn) => conn,
-        Err(_) => {
-            record(&calls, "field_draft", "failed", started.elapsed());
-            *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
-            return;
-        }
+    let Ok(conn) = Connection::connect_to_env() else {
+        record(calls, "field_draft", "failed", started.elapsed());
+        *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
+        return;
     };
-    let (globals, mut queue) = match registry_queue_init::<State>(&conn) {
-        Ok(paired) => paired,
-        Err(_) => {
-            record(&calls, "field_draft", "failed", started.elapsed());
-            *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
-            return;
-        }
+    let Ok((globals, mut queue)) = registry_queue_init::<State>(&conn) else {
+        record(calls, "field_draft", "failed", started.elapsed());
+        *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
+        return;
     };
     let mut state = State::new(&globals, &queue.handle());
-    state.showing = Arc::clone(&showing);
+    state.showing = Arc::clone(showing);
     if queue.roundtrip(&mut state).is_err() {
         state.lost = true;
     }
     let (Some(seat), Some(manager)) = (state.seat.clone(), state.manager.clone()) else {
-        record(&calls, "field_draft", "no_protocol", started.elapsed());
+        record(calls, "field_draft", "no_protocol", started.elapsed());
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(NO_PROTOCOL.to_owned());
         return;
     };
@@ -358,7 +359,7 @@ fn work(
         &conn,
         &mut queue,
         &mut state,
-        &commands,
+        commands,
         woken,
         opened
             .is_none()
@@ -369,7 +370,7 @@ fn work(
             stop(&conn, &mut queue, &mut state, &input);
             return;
         }
-        handle(&conn, &mut queue, &mut state, &target, &focused, command);
+        handle(&conn, &mut queue, &mut state, target, focused, command);
         if state.lost {
             break;
         }
@@ -383,7 +384,7 @@ fn work(
                 opened = Some(("no_field", None));
             }
             if let Some((outcome, problem_text)) = opened {
-                record(&calls, "field_draft", outcome, started.elapsed());
+                record(calls, "field_draft", outcome, started.elapsed());
                 if let Some(text) = problem_text {
                     *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
                 }
@@ -391,7 +392,7 @@ fn work(
         }
     }
     if state.lost && opened.is_none() {
-        record(&calls, "field_draft", "failed", started.elapsed());
+        record(calls, "field_draft", "failed", started.elapsed());
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
     }
 }
@@ -498,7 +499,8 @@ fn handle(
                 && !state.lost
                 && let Some(input) = state.input.clone()
             {
-                input.set_preedit_string(text.clone(), text.len() as i32, text.len() as i32);
+                let end = i32::try_from(text.len()).unwrap_or(i32::MAX);
+                input.set_preedit_string(text, end, end);
                 input.commit(state.serial);
                 wait_done(conn, queue, state, state.serial, FLUSH_TIME);
                 state.showing.store(!state.lost, Ordering::SeqCst);
@@ -629,7 +631,7 @@ fn wait_done(
             &mut fds,
             Some(&timeout(left.min(Duration::from_millis(50)))),
         ) {
-            Ok(0) => {
+            Ok(0) | Err(Errno::INTR) => {
                 drop(guard);
             }
             Ok(_) => {
@@ -643,9 +645,6 @@ fn wait_done(
                 } else {
                     drop(guard);
                 }
-            }
-            Err(Errno::INTR) => {
-                drop(guard);
             }
             Err(_) => {
                 drop(guard);

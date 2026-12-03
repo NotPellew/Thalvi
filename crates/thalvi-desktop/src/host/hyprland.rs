@@ -475,7 +475,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
     fn field_draft(&self, target: &Window) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
         Ok(input_method::draft(
             target,
-            Arc::clone(&self.field_problem),
+            &self.field_problem,
             Arc::clone(&self.calls),
             |window| {
                 Hyprland::system()

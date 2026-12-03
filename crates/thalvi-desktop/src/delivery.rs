@@ -42,7 +42,7 @@ impl<T: Display> Bound<T> {
 
     /// A bound window without a draft, as a desktop that cannot show words in the field binds.
     #[cfg(test)]
-    pub(crate) fn bound(result: Result<T, HostError>) -> Self {
+    pub(crate) fn without_draft(result: Result<T, HostError>) -> Self {
         Self {
             result,
             draft: None,
@@ -214,9 +214,7 @@ where
                 match self.host.field_draft(target) {
                     Ok(draft) => Some(draft),
                     Err(limit) => {
-                        let reason = match limit {
-                            crate::host::DraftLimit::Unsupported(reason) => reason,
-                        };
+                        let crate::host::DraftLimit::Unsupported(reason) = limit;
                         tracing::warn!("No draft in the text field: {reason}");
                         recorder.metrics().metric(
                             Event::HostCall,
@@ -311,6 +309,63 @@ where
         }
     }
 
+    /// Whether the bound capture's showing draft can take `text` into the field: a paste or a
+    /// write, not a submit, in a bound window that is not a terminal, one line of at most
+    /// [`MAX_COMMIT_BYTES`] bytes.
+    fn draft_fits(&self, bound: &Bound<H::Target>, text: &str, enter: bool) -> bool {
+        match (bound.draft(), bound.result.as_ref()) {
+            (Some(draft), Ok(target)) => {
+                !enter
+                    && draft.showing()
+                    && !self.host.is_terminal(target)
+                    && !text.contains('\n')
+                    && text.len() <= MAX_COMMIT_BYTES
+                    && PasteText::new(text).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    /// Commits `text` into the field through the bound capture's draft, off the capture loop.
+    /// `None` when the draft cannot take it or the commit failed, so the caller clears the draft
+    /// and pastes instead; `armed` keeps the learning probe a failed commit already armed.
+    async fn commit_in_field(
+        &self,
+        recorder: &Recorder,
+        bound: &Bound<H::Target>,
+        text: &str,
+        enter: bool,
+        learn: bool,
+        armed: &mut Option<Result<Box<dyn FieldProbe>, FieldLimit>>,
+    ) -> Option<Finished> {
+        let draft = bound.draft()?;
+        if !self.draft_fits(bound, text, enter) {
+            return None;
+        }
+        let draft = Arc::clone(draft);
+        let target = bound.result.as_ref().ok()?.clone();
+        if learn {
+            *armed = Some(self.host.watch_field(&target));
+        }
+        let owned = text.to_owned();
+        let committed = tokio::task::spawn_blocking(move || draft.commit(&owned)).await;
+        self.drain_input_calls(recorder);
+        match committed {
+            Ok(Ok(())) => Some(Finished {
+                field: armed.take(),
+                ..Finished::delivered("Delivered.".to_owned())
+            }),
+            Ok(Err(error)) => {
+                tracing::warn!("The text was not committed into the field: {error}");
+                None
+            }
+            Err(_) => {
+                tracing::warn!("The text was not committed into the field: its task stopped.");
+                None
+            }
+        }
+    }
+
     async fn paste_in(
         &self,
         recorder: &Recorder,
@@ -330,43 +385,12 @@ where
         let mut armed = None;
         // A showing draft takes the text straight into the field when the route, the window and
         // the text allow it; every other case clears the draft and pastes as before.
-        if let Some(draft) = bound.draft() {
-            let target = bound.result.as_ref().ok();
-            let fits = !enter
-                && draft.showing()
-                && target.is_some_and(|target| !self.host.is_terminal(target))
-                && !text.contains('\n')
-                && text.len() <= MAX_COMMIT_BYTES
-                && PasteText::new(text).is_ok();
-            if fits && let Some(target) = target {
-                if learn {
-                    armed = Some(self.host.watch_field(target));
-                }
-                let draft = Arc::clone(draft);
-                let owned = text.to_owned();
-                let committed = tokio::task::spawn_blocking(move || draft.commit(&owned)).await;
-                self.drain_input_calls(recorder);
-                match committed {
-                    Ok(Ok(())) => {
-                        let field = match armed {
-                            Some(Err(limit)) => Some(Err(limit)),
-                            Some(Ok(probe)) => Some(Ok(probe)),
-                            None => None,
-                        };
-                        return Finished {
-                            field,
-                            ..Finished::delivered("Delivered.".to_owned())
-                        };
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!("The text was not committed into the field: {error}")
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            "The text was not committed into the field: its task stopped."
-                        )
-                    }
-                }
+        if bound.draft().is_some() {
+            if let Some(finished) = self
+                .commit_in_field(recorder, bound, text, enter, learn, &mut armed)
+                .await
+            {
+                return finished;
             }
             self.clear_draft(bound).await;
         }
@@ -1577,7 +1601,7 @@ mod tests {
             "a busy seat does not hold the capture back"
         );
         assert_eq!(draft.clears(), 1, "the draft that cannot show is cleared");
-        assert!(draft.commits().is_empty());
+        assert_eq!(draft.commits(), Vec::<String>::new());
         assert!(
             seen.iter().any(|call| call.starts_with("deliver")),
             "{seen:?}"
@@ -1841,9 +1865,9 @@ mod tests {
 
     #[test]
     fn a_bound_window_names_its_app_only_when_bound_and_supported() {
-        let bound = Bound::bound(Ok(FakeWindow("firefox")));
+        let bound = Bound::without_draft(Ok(FakeWindow("firefox")));
         assert_eq!(bound.window().as_deref(), Some("firefox"));
-        let failed = Bound::<FakeWindow>::bound(Err(HostError::Unsupported(String::new())));
+        let failed = Bound::<FakeWindow>::without_draft(Err(HostError::Unsupported(String::new())));
         assert_eq!(failed.window(), None);
         for (host, copies_only, expected) in [
             (
