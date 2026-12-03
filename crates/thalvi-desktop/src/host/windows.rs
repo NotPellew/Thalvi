@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, Delivered, DraftLimit, FieldDraft, FieldWords, HoldReport, HoldSource,
-    Host, HostError, MAYBE_PASTED, Modifier, PasteText, RequestServer, Restored, ShellCheck,
-    WebUrl, WindowApp, FIELD_WORDS_HYPRLAND_ONLY,
+    App, AppMatchLimit, Delivered, DraftLimit, FIELD_WORDS_HYPRLAND_ONLY, FieldDraft, FieldWords,
+    HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier, PasteText, RequestServer,
+    Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};

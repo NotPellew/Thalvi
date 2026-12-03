@@ -893,7 +893,11 @@ mod tests {
             (capturing(None), true, words("hello", "wor", true)),
             // While the words show in the text field, the overlay omits them but keeps the notice.
             (in_field(None), true, Line::None),
-            (in_field(Some("Speak up")), true, Line::Notice("Speak up".to_owned())),
+            (
+                in_field(Some("Speak up")),
+                true,
+                Line::Notice("Speak up".to_owned()),
+            ),
             (pending.clone(), true, words("hello", "", false)),
             (pending, false, Line::None),
             (writing.clone(), true, words("hello", "", true)),

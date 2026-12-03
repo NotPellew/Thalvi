@@ -137,17 +137,28 @@ impl FakeDraft {
 
     /// Makes `commit` fail with `error`.
     pub fn failing_commit(&self, error: HostError) {
-        self.state.lock().expect("the fake draft's lock").commit_error = Some(error);
+        self.state
+            .lock()
+            .expect("the fake draft's lock")
+            .commit_error = Some(error);
     }
 
     /// Every text `show` was called with, in order.
     pub fn shown(&self) -> Vec<String> {
-        self.state.lock().expect("the fake draft's lock").shown.clone()
+        self.state
+            .lock()
+            .expect("the fake draft's lock")
+            .shown
+            .clone()
     }
 
     /// Every text `commit` was called with, in order.
     pub fn commits(&self) -> Vec<String> {
-        self.state.lock().expect("the fake draft's lock").commits.clone()
+        self.state
+            .lock()
+            .expect("the fake draft's lock")
+            .commits
+            .clone()
     }
 
     /// How often `clear` was called.

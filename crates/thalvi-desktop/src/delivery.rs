@@ -43,7 +43,10 @@ impl<T: Display> Bound<T> {
     /// A bound window without a draft, as a desktop that cannot show words in the field binds.
     #[cfg(test)]
     pub(crate) fn bound(result: Result<T, HostError>) -> Self {
-        Self { result, draft: None }
+        Self {
+            result,
+            draft: None,
+        }
     }
 }
 
@@ -335,9 +338,7 @@ where
                 && !text.contains('\n')
                 && text.len() <= MAX_COMMIT_BYTES
                 && PasteText::new(text).is_ok();
-            if fits
-                && let Some(target) = target
-            {
+            if fits && let Some(target) = target {
                 if learn {
                     armed = Some(self.host.watch_field(target));
                 }
@@ -361,7 +362,9 @@ where
                         tracing::warn!("The text was not committed into the field: {error}")
                     }
                     Err(_) => {
-                        tracing::warn!("The text was not committed into the field: its task stopped.")
+                        tracing::warn!(
+                            "The text was not committed into the field: its task stopped."
+                        )
                     }
                 }
             }
@@ -659,10 +662,10 @@ fn record_restore(metrics: &Metrics, restored: Restored) {
 mod tests {
     use super::fakes::{FakeDraft, FakeFieldSource, FakeHost, FakeProbe, FakeWindow};
     use super::*;
-    use crate::host::FieldWords;
     use crate::audio::AudioError;
     use crate::capture::CaptureRequest;
     use crate::engine::CaptureError;
+    use crate::host::FieldWords;
     use crate::learn::{Field, FieldEnd, FieldProbe, watch as learn_watch};
     use crate::metrics::RecordKinds;
     use crate::recognizer::{ConnectFailure, Detail, RecognizerError, SpeechSource};
@@ -883,7 +886,12 @@ mod tests {
         for (label, outcome, host, json, watches) in cases {
             let delivery = Delivery::new(host.clone());
             let config = DesktopConfig::from_json_str(json).unwrap();
-            let bound = delivery.bind(&DesktopConfig::from_json_str("{}").unwrap(), &Recorder::disabled()).await;
+            let bound = delivery
+                .bind(
+                    &DesktopConfig::from_json_str("{}").unwrap(),
+                    &Recorder::disabled(),
+                )
+                .await;
             let finished = delivery
                 .finish(&outcome, &bound, &config, &Recorder::disabled())
                 .await
@@ -902,7 +910,12 @@ mod tests {
         let delivery = Delivery::new(limit.clone());
         let config =
             DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
-        let bound = delivery.bind(&DesktopConfig::from_json_str("{}").unwrap(), &Recorder::disabled()).await;
+        let bound = delivery
+            .bind(
+                &DesktopConfig::from_json_str("{}").unwrap(),
+                &Recorder::disabled(),
+            )
+            .await;
         let finished = delivery
             .finish(
                 &accepted(CaptureRoute::Paste, "cyber x2"),
@@ -937,7 +950,12 @@ mod tests {
         let delivery = Delivery::new(host);
         let config =
             DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
-        let bound = delivery.bind(&DesktopConfig::from_json_str("{}").unwrap(), &Recorder::disabled()).await;
+        let bound = delivery
+            .bind(
+                &DesktopConfig::from_json_str("{}").unwrap(),
+                &Recorder::disabled(),
+            )
+            .await;
         let finished = tokio::time::timeout(
             Duration::from_secs(2),
             delivery.finish(
@@ -1396,7 +1414,10 @@ mod tests {
         let recorder = Recorder::disabled();
         let config = DesktopConfig::from_json_str(r#"{"live_words": "field"}"#).unwrap();
         let bound = delivery.bind(&config, &recorder).await;
-        assert!(bound.draft().is_some(), "live words in the field open a draft");
+        assert!(
+            bound.draft().is_some(),
+            "live words in the field open a draft"
+        );
         let finished = delivery.finish(&outcome, &bound, &config, &recorder).await;
         (finished, delivery.host.calls())
     }
@@ -1419,11 +1440,9 @@ mod tests {
         assert_eq!(draft.clears(), 0, "a committed draft is not cleared first");
         assert!(seen.contains(&"field_draft".to_owned()), "{seen:?}");
         assert!(
-            !seen
-                .iter()
-                .any(|call| call.starts_with("deliver")
-                    || call.starts_with("copy")
-                    || call.starts_with("restore_clipboard")),
+            !seen.iter().any(|call| call.starts_with("deliver")
+                || call.starts_with("copy")
+                || call.starts_with("restore_clipboard")),
             "a committed draft never pastes nor touches the clipboard: {seen:?}"
         );
     }
@@ -1431,18 +1450,60 @@ mod tests {
     #[tokio::test]
     async fn a_draft_that_cannot_take_the_text_is_cleared_and_the_paste_runs_as_today() {
         let cases = [
-            ("multi-line", FakeHost::default(), CaptureRoute::Paste, "one\ntwo", true, None, true),
-            ("a terminal's multi-line", FakeHost::default().terminal(), CaptureRoute::Paste, "one\ntwo", true, None, false),
-            ("a submit", FakeHost::default(), CaptureRoute::Submit, "hi", true, None, true),
-            ("over 4,000 bytes", FakeHost::default(), CaptureRoute::Paste, &"x".repeat(4_001), true, None, true),
-            ("not showing", FakeHost::default(), CaptureRoute::Paste, "hi", false, None, true),
+            (
+                "multi-line",
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                "one\ntwo",
+                true,
+                None,
+                true,
+            ),
+            (
+                "a terminal's multi-line",
+                FakeHost::default().terminal(),
+                CaptureRoute::Paste,
+                "one\ntwo",
+                true,
+                None,
+                false,
+            ),
+            (
+                "a submit",
+                FakeHost::default(),
+                CaptureRoute::Submit,
+                "hi",
+                true,
+                None,
+                true,
+            ),
+            (
+                "over 4,000 bytes",
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                &"x".repeat(4_001),
+                true,
+                None,
+                true,
+            ),
+            (
+                "not showing",
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                "hi",
+                false,
+                None,
+                true,
+            ),
             (
                 "a failing commit",
                 FakeHost::default(),
                 CaptureRoute::Paste,
                 "hi",
                 true,
-                Some(HostError::NothingTyped("The input method is not active.".to_owned())),
+                Some(HostError::NothingTyped(
+                    "The input method is not active.".to_owned(),
+                )),
                 true,
             ),
         ];
@@ -1509,14 +1570,18 @@ mod tests {
             .field_words(FieldWords::Offered {
                 problem: Some(problem.clone()),
             });
-        let (finished, seen) = drafted(host.clone(), &draft, accepted(CaptureRoute::Paste, "hi")).await;
+        let (finished, seen) =
+            drafted(host.clone(), &draft, accepted(CaptureRoute::Paste, "hi")).await;
         assert!(
             finished.is_some_and(|finished| finished.delivered),
             "a busy seat does not hold the capture back"
         );
         assert_eq!(draft.clears(), 1, "the draft that cannot show is cleared");
         assert!(draft.commits().is_empty());
-        assert!(seen.iter().any(|call| call.starts_with("deliver")), "{seen:?}");
+        assert!(
+            seen.iter().any(|call| call.starts_with("deliver")),
+            "{seen:?}"
+        );
         assert_eq!(
             Host::field_words(&host),
             FieldWords::Offered {
@@ -1538,7 +1603,10 @@ mod tests {
 
         // A desktop that cannot open one binds without a draft and delivers as today.
         let refused = FakeHost::default()
-            .failing("field_draft", HostError::Unsupported("No input method.".to_owned()))
+            .failing(
+                "field_draft",
+                HostError::Unsupported("No input method.".to_owned()),
+            )
             .drafting(Arc::new(FakeDraft::default()));
         let (finished, seen) = {
             let delivery = Delivery::new(refused);
@@ -1546,14 +1614,23 @@ mod tests {
             let bound = delivery.bind(&config, &recorder).await;
             assert!(bound.draft().is_none(), "a refused draft binds none");
             let finished = delivery
-                .finish(&accepted(CaptureRoute::Paste, "hi"), &bound, &config, &recorder)
+                .finish(
+                    &accepted(CaptureRoute::Paste, "hi"),
+                    &bound,
+                    &config,
+                    &recorder,
+                )
                 .await;
             (finished, delivery.host.calls())
         };
         assert!(finished.is_some_and(|finished| finished.delivered));
         assert_eq!(
             seen,
-            calls(&["capture_target", "field_draft", "deliver:the editor:\"hi\":enter=false"])
+            calls(&[
+                "capture_target",
+                "field_draft",
+                "deliver:the editor:\"hi\":enter=false"
+            ])
         );
     }
 

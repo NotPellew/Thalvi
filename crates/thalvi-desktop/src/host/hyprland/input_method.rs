@@ -33,7 +33,8 @@ const BUSY: &str = "Another input method is running, so words show in the overla
 const NO_PROTOCOL: &str =
     "This compositor offers no input-method protocol, so words show in the overlay.";
 /// The problem Settings shows when the desktop's connection could not be made.
-const FAILED: &str = "Thalvi could not reach the desktop's input method, so words show in the overlay.";
+const FAILED: &str =
+    "Thalvi could not reach the desktop's input method, so words show in the overlay.";
 
 /// One request to the connection thread.
 enum Command {
@@ -126,9 +127,11 @@ impl FieldDraft for Draft {
     fn clear(&self) -> Result<(), HostError> {
         let (reply, answer) = mpsc::channel();
         self.send(Command::Clear(reply));
-        answer.recv_timeout(FLUSH_TIME).unwrap_or(Err(HostError::MaybePartial(
-            "The field draft did not answer. Check the window before trying again.".to_owned(),
-        )))
+        answer
+            .recv_timeout(FLUSH_TIME)
+            .unwrap_or(Err(HostError::MaybePartial(
+                "The field draft did not answer. Check the window before trying again.".to_owned(),
+            )))
     }
 
     fn commit(&self, text: &str) -> Result<(), HostError> {
@@ -179,12 +182,7 @@ impl FieldDraft for Unreachable {
     }
 
     fn commit(&self, _text: &str) -> Result<(), HostError> {
-        record(
-            &self.calls,
-            "field_commit",
-            "not_active",
-            Duration::ZERO,
-        );
+        record(&self.calls, "field_commit", "not_active", Duration::ZERO);
         Err(HostError::NothingTyped(
             "The input method is not active. Nothing was typed.".to_owned(),
         ))
@@ -192,7 +190,12 @@ impl FieldDraft for Unreachable {
 }
 
 /// Records one host call's outcome and latency, never text.
-fn record(calls: &Arc<Mutex<Vec<InputCall>>>, name: &'static str, outcome: &'static str, latency: Duration) {
+fn record(
+    calls: &Arc<Mutex<Vec<InputCall>>>,
+    name: &'static str,
+    outcome: &'static str,
+    latency: Duration,
+) {
     calls
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -357,7 +360,9 @@ fn work(
         &mut state,
         &commands,
         woken,
-        opened.is_none().then(|| deadline.saturating_duration_since(Instant::now())),
+        opened
+            .is_none()
+            .then(|| deadline.saturating_duration_since(Instant::now())),
         &mut backlog,
     ) {
         if matches!(command, Command::Stop) {
@@ -380,8 +385,7 @@ fn work(
             if let Some((outcome, problem_text)) = opened {
                 record(&calls, "field_draft", outcome, started.elapsed());
                 if let Some(text) = problem_text {
-                    *problem.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(text.to_owned());
+                    *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
                 }
             }
         }
@@ -490,7 +494,8 @@ fn handle(
         Command::Stop => {}
         Command::Show(text) => {
             // `next` already coalesced the shows queued together, so only this text is sent.
-            if state.active && !state.lost
+            if state.active
+                && !state.lost
                 && let Some(input) = state.input.clone()
             {
                 input.set_preedit_string(text.clone(), text.len() as i32, text.len() as i32);
@@ -581,7 +586,12 @@ fn clear_preedit(conn: &Connection, queue: &mut EventQueue<State>, state: &mut S
 }
 
 /// Clears the preedit, destroys the input method and ends; a crash leaves no text behind.
-fn stop(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State, input: &im::ZwpInputMethodV2) {
+fn stop(
+    conn: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    input: &im::ZwpInputMethodV2,
+) {
     if state.active && !state.lost {
         clear_preedit(conn, queue, state);
     }
@@ -615,7 +625,10 @@ fn wait_done(
         };
         let connection = guard.connection_fd();
         let mut fds = [PollFd::new(&connection, PollFlags::IN)];
-        match poll(&mut fds, Some(&timeout(left.min(Duration::from_millis(50))))) {
+        match poll(
+            &mut fds,
+            Some(&timeout(left.min(Duration::from_millis(50)))),
+        ) {
             Ok(0) => {
                 drop(guard);
             }

@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, Delivered, DraftLimit, FieldDraft, FieldWords, HoldReport, HoldSource,
-    Host, HostError, InputCall, OverlayEvent, OverlayFrame, PasteKeys, PasteText, RequestServer,
-    Restored, WebUrl, WindowApp, channel, FIELD_WORDS_HYPRLAND_ONLY,
+    App, AppMatchLimit, Delivered, DraftLimit, FIELD_WORDS_HYPRLAND_ONLY, FieldDraft, FieldWords,
+    HoldReport, HoldSource, Host, HostError, InputCall, OverlayEvent, OverlayFrame, PasteKeys,
+    PasteText, RequestServer, Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};

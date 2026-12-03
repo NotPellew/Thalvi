@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, Delivered, DraftLimit, FieldDraft, FieldWords, HoldReport, HoldSource,
-    Host, HostError, InputCall, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
-    FIELD_WORDS_HYPRLAND_ONLY,
+    App, AppMatchLimit, Delivered, DraftLimit, FIELD_WORDS_HYPRLAND_ONLY, FieldDraft, FieldWords,
+    HoldReport, HoldSource, Host, HostError, InputCall, PasteKeys, PasteText, Restored, WebUrl,
+    WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};

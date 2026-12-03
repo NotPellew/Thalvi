@@ -1957,8 +1957,7 @@ impl<S: Rig> Runner<S> {
         // window, cleared without blocking, and never committed.
         self.publisher.draft(None);
         if let Some(session) = self.session.as_ref() {
-            self.delivery
-                .drain_input_calls(session.engine.recorder());
+            self.delivery.drain_input_calls(session.engine.recorder());
         }
         if let Some(config) = requests.pending.take() {
             self.pending = Some(config);
@@ -2687,7 +2686,13 @@ mod tests {
             "every published state's draft words go to the field in order"
         );
         assert!(
-            matches!(&*status.borrow(), Status::Capturing { words_in_field: true, .. }),
+            matches!(
+                &*status.borrow(),
+                Status::Capturing {
+                    words_in_field: true,
+                    ..
+                }
+            ),
             "the overlay omits the words while they show in the field"
         );
 
@@ -2695,16 +2700,26 @@ mod tests {
         sink(Feedback::State(&capturing("hello world", Some("!"))));
         assert_eq!(draft.shown(), ["hello wor", "hello world", "hello world!"]);
         assert!(
-            matches!(&*status.borrow(), Status::Capturing { words_in_field: false, .. }),
+            matches!(
+                &*status.borrow(),
+                Status::Capturing {
+                    words_in_field: false,
+                    ..
+                }
+            ),
             "the overlay shows the words again when the field is not showing them"
         );
 
         publisher.draft(None);
         sink(Feedback::State(&capturing("more", None)));
         assert_eq!(draft.shown().len(), 3, "no draft, no words to a field");
-        assert!(
-            matches!(&*status.borrow(), Status::Capturing { words_in_field: false, .. })
-        );
+        assert!(matches!(
+            &*status.borrow(),
+            Status::Capturing {
+                words_in_field: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -3905,7 +3920,6 @@ mod tests {
             *host.3.lock().unwrap() = Some(limit);
             host
         }
-
     }
 
     impl Host for TestHost {
@@ -4174,7 +4188,12 @@ mod tests {
         let learning = Arc::new(Learning::default());
         let (enabled, enabled_rx) = watch::channel(true);
         let mut cancel = None;
-        let bound = delivery.bind(&DesktopConfig::from_json_str("{}").unwrap(), &Recorder::disabled()).await;
+        let bound = delivery
+            .bind(
+                &DesktopConfig::from_json_str("{}").unwrap(),
+                &Recorder::disabled(),
+            )
+            .await;
         let (_input, state) = HoldInput::new();
         let mut key = Presses::new(state);
         let finished = Settling {
@@ -4655,7 +4674,10 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             let mut watch = GatedWatch::new(&dir, at_probe);
-            let bound = watch.delivery.bind(&watch.runner.config, &watch.recorder).await;
+            let bound = watch
+                .delivery
+                .bind(&watch.runner.config, &watch.recorder)
+                .await;
             let outcome = request(CaptureRoute::Paste, "Cyber X2");
             let finished = Settling {
                 delivery: &watch.delivery,
@@ -6188,7 +6210,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cancelled_capture_with_a_field_draft_drops_the_draft_without_committing_or_pasting() {
+    async fn a_cancelled_capture_with_a_field_draft_drops_the_draft_without_committing_or_pasting()
+    {
         use thalvi_desktop::recognizer::RecognizerEvent;
         use thalvi_desktop::wake::WakeEvent;
 
