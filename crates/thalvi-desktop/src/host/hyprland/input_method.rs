@@ -11,6 +11,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
@@ -218,6 +219,11 @@ struct State {
     activation: Activation,
     /// The serial of the last `done`, which `commit` carries.
     serial: u32,
+    /// The last `wl_display.sync` sent, and the last one the compositor answered.
+    sync_sent: u32,
+    synced: u32,
+    /// The latest words asked for while the input method was not active, shown once it is.
+    pending: Option<String>,
     /// The connection and the input-method seat.
     link: Link,
     showing: Arc<AtomicBool>,
@@ -249,6 +255,9 @@ impl State {
             input: None,
             activation: Activation::Off,
             serial: 0,
+            sync_sent: 0,
+            synced: 0,
+            pending: None,
             link: Link::Open,
             showing: Arc::new(AtomicBool::new(false)),
         }
@@ -264,6 +273,21 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<WlCallback, u32> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        sent: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.synced = state.synced.max(*sent);
+        }
     }
 }
 
@@ -364,22 +388,29 @@ fn work(
     let deadline = Instant::now() + ACTIVATE_TIME;
     let mut opened: Option<(&'static str, Option<&'static str>)> = None;
     let mut backlog: std::collections::VecDeque<Command> = std::collections::VecDeque::new();
-    while let Some(command) = next(
-        &conn,
-        &mut queue,
-        &mut state,
-        commands,
-        woken,
-        opened
+    loop {
+        let wait = opened
             .is_none()
-            .then(|| deadline.saturating_duration_since(Instant::now())),
-        &mut backlog,
-    ) {
-        if matches!(command, Command::Stop) {
-            stop(&conn, &mut queue, &mut state, &input);
-            return;
+            .then(|| deadline.saturating_duration_since(Instant::now()));
+        match next(
+            &conn,
+            &mut queue,
+            &mut state,
+            commands,
+            woken,
+            wait,
+            &mut backlog,
+        ) {
+            Next::Closed => break,
+            Next::Events => {}
+            Next::Command(Command::Stop) => {
+                stop(&conn, &mut queue, &mut state, &input);
+                return;
+            }
+            Next::Command(command) => {
+                handle(&conn, &mut queue, &mut state, target, focused, command);
+            }
         }
-        handle(&conn, &mut queue, &mut state, target, focused, command);
         if state.link == Link::Lost {
             break;
         }
@@ -389,6 +420,16 @@ fn work(
             } else if state.activation == Activation::On {
                 opened = Some(("active", None));
                 *problem.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                if let Some(text) = state.pending.take() {
+                    handle(
+                        &conn,
+                        &mut queue,
+                        &mut state,
+                        target,
+                        focused,
+                        Command::Show(text),
+                    );
+                }
             } else if Instant::now() >= deadline {
                 opened = Some(("no_field", None));
             }
@@ -406,9 +447,20 @@ fn work(
     }
 }
 
+/// What woke the connection thread.
+enum Next {
+    /// A command to run.
+    Command(Command),
+    /// While the draft opens (`wait` given): the desktop's events were read, or `wait` passed.
+    Events,
+    /// The handle is gone.
+    Closed,
+}
+
 /// Waits for either a command or the desktop, and returns the next command without handling it.
 /// Shows queued together are coalesced into the latest one; anything queued behind them waits in
-/// `backlog`.
+/// `backlog`. With `wait`, it also returns after reading events or once `wait` has passed, so the
+/// caller sees the input method activate or the field never come.
 fn next(
     conn: &Connection,
     queue: &mut EventQueue<State>,
@@ -417,10 +469,10 @@ fn next(
     woken: &OwnedFd,
     wait: Option<Duration>,
     backlog: &mut std::collections::VecDeque<Command>,
-) -> Option<Command> {
+) -> Next {
     loop {
         if let Some(command) = backlog.pop_front() {
-            return Some(command);
+            return Next::Command(command);
         }
         // A wake byte only says that commands may be queued; more than one can be waiting, so the
         // channel is checked every turn rather than drained once.
@@ -437,20 +489,23 @@ fn next(
                         Err(_) => break,
                     }
                 }
-                return Some(Command::Show(text));
+                return Next::Command(Command::Show(text));
             }
-            Ok(command) => return Some(command),
+            Ok(command) => return Next::Command(command),
             Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Disconnected) => return Next::Closed,
         }
         if conn.flush().is_err() {
             state.link = Link::Lost;
-            return commands.try_recv().ok();
+            return Next::Events;
         }
         let Some(guard) = conn.prepare_read() else {
             if queue.dispatch_pending(state).is_err() {
                 state.link = Link::Lost;
-                return commands.try_recv().ok();
+                return Next::Events;
+            }
+            if wait.is_some() {
+                return Next::Events;
             }
             continue;
         };
@@ -478,10 +533,19 @@ fn next(
             Some((false, true)) => {
                 if guard.read().is_err() || queue.dispatch_pending(state).is_err() {
                     state.link = Link::Lost;
-                    return commands.try_recv().ok();
+                    return Next::Events;
+                }
+                if wait.is_some() {
+                    return Next::Events;
                 }
             }
-            Some((false, false)) | None => drop(guard),
+            Some((false, false)) => drop(guard),
+            None => {
+                drop(guard);
+                if wait.is_some() {
+                    return Next::Events;
+                }
+            }
         }
     }
 }
@@ -510,12 +574,13 @@ fn handle(
             {
                 let end = i32::try_from(text.len()).unwrap_or(i32::MAX);
                 input.set_preedit_string(text, end, end);
-                let answer = state.serial.wrapping_add(1);
                 input.commit(state.serial);
-                wait_done(conn, queue, state, answer, FLUSH_TIME);
+                flush_through(conn, queue, state, FLUSH_TIME);
                 state
                     .showing
                     .store(state.link != Link::Lost, Ordering::SeqCst);
+            } else {
+                state.pending = Some(text);
             }
         }
         Command::Clear(reply) => {
@@ -561,9 +626,8 @@ fn handle(
                 match input {
                     Some(input) => {
                         input.commit_string(text);
-                        let answer = state.serial.wrapping_add(1);
                         input.commit(state.serial);
-                        wait_done(conn, queue, state, answer, FLUSH_TIME);
+                        flush_through(conn, queue, state, FLUSH_TIME);
                         state.showing.store(false, Ordering::SeqCst);
                         if state.link == Link::Lost {
                             (
@@ -594,9 +658,8 @@ fn handle(
 fn clear_preedit(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State) {
     if let Some(input) = state.input.clone() {
         input.set_preedit_string(String::new(), 0, 0);
-        let answer = state.serial.wrapping_add(1);
         input.commit(state.serial);
-        wait_done(conn, queue, state, answer, FLUSH_TIME);
+        flush_through(conn, queue, state, FLUSH_TIME);
     }
     state.showing.store(false, Ordering::SeqCst);
 }
@@ -615,16 +678,19 @@ fn stop(
     let _ = conn.flush();
 }
 
-/// Waits for the `done` that answers `serial`, bounded by `wait`.
-fn wait_done(
+/// Waits, bounded by `wait`, until the compositor has handled every request sent so far. The
+/// field's own `done` is no answer: Chrome and kitty send none after a commit.
+fn flush_through(
     conn: &Connection,
     queue: &mut EventQueue<State>,
     state: &mut State,
-    serial: u32,
     wait: Duration,
 ) {
+    state.sync_sent = state.sync_sent.wrapping_add(1);
+    let sent = state.sync_sent;
+    conn.display().sync(&queue.handle(), sent);
     let deadline = Instant::now() + wait;
-    while state.serial < serial && state.link != Link::Lost {
+    while state.synced < sent && state.link != Link::Lost {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
