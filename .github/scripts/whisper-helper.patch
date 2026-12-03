@@ -1,0 +1,19 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 1675f33..5358b9d 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -7931,4 +7931,13 @@ int whisper_full_with_state(
+             if (single_timestamp_ending) {
+-                WHISPER_LOG_DEBUG("single timestamp ending - skip entire chunk\n");
++                const int speech_end = seek + seek_delta;
+                 seek_delta = std::min(seek_end - seek, WHISPER_CHUNK_SIZE * 100);
++                if (params.vad && state->has_vad_segments) {
++                    // A closing timestamp cannot rule out a later VAD-confirmed span.
++                    for (const auto & segment : state->vad_segments) {
++                        if (segment.vad_start >= speech_end && segment.vad_start < seek + seek_delta) {
++                            seek_delta = segment.vad_start - seek;
++                            break;
++                        }
++                    }
++                }
+             }

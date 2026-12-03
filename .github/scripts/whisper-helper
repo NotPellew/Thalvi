@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # Builds the pinned whisper.cpp server twice, CPU only and with Vulkan, into OUT/{cpu,vulkan}.
 # Usage: whisper-helper OUT [cpu|vulkan]...   (both by default). A variant whose OUT/<variant>.built
-# names this script's hash is kept. Needs git, cmake and a C++ compiler; the Vulkan build also needs
+# names the build script and patch hash is kept. Needs git, cmake and a C++ compiler; the Vulkan build also needs
 # the Vulkan and SPIR-V headers, the loader library and glslc.
 set -euo pipefail
 
 COMMIT=d1be6fde11ac6e0407606b4e42fe72d34add8037
 REPO=https://github.com/ggml-org/whisper.cpp
+patch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/whisper-helper.patch
 
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 shift
 variants=("$@")
 [[ $# -eq 0 ]] && variants=(cpu vulkan)
 
-stamp=$(sha256sum "${BASH_SOURCE[0]}" | cut -d' ' -f1)
+stamp=$(cat "${BASH_SOURCE[0]}" "$patch" | sha256sum | cut -d' ' -f1)
 pending=()
 for variant in "${variants[@]}"; do
   [[ $(cat "$out/$variant.built" 2>/dev/null) == "$stamp" ]] || pending+=("$variant")
@@ -30,6 +31,10 @@ if [[ $(git -C "$work" rev-parse HEAD 2>/dev/null) != "$COMMIT" ]]; then
   git -C "$work" checkout -q FETCH_HEAD
 fi
 [[ $(git -C "$work" rev-parse HEAD) == "$COMMIT" ]]
+
+# Apply to the pin afresh when reusing the checkout after a patch change or a failed build.
+git -C "$work" reset -q --hard "$COMMIT"
+git -C "$work" apply --index "$patch"
 
 # x86-64-v3 (AVX2, FMA, F16C) without -march=native, so a build machine's CPU is not baked in;
 # no OpenMP and MSVC's static runtime, so no runtime library has to ship beside the server.
