@@ -924,22 +924,23 @@ mod tests {
     /// Stands in for the Vulkan `llama-server`: leaves a mark when run, then prints `listing`.
     #[cfg(unix)]
     fn vulkan_server(dir: &Path, listing: &str, exit: u8) -> PathBuf {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::PermissionsExt;
         let folder = dir.join(Build::Vulkan.files().folder);
         std::fs::create_dir_all(&folder).expect("folder");
         let server = folder.join("llama-server");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&server)
-            .expect("server");
-        writeln!(
-            file,
-            "#!/bin/sh\ntouch \"$0.ran\"\ncat <<'EOF'\n{listing}\nEOF\nexit {exit}"
-        )
-        .expect("script");
+        // A child writes the script so concurrent test launches cannot inherit a writable fd.
+        let script =
+            format!("#!/bin/sh\ntouch \"$0.ran\"\ncat <<'EOF'\n{listing}\nEOF\nexit {exit}\n");
+        let status = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(r#"set -C; printf '%s' "$1" > "$2""#)
+            .arg("sh")
+            .arg(&script)
+            .arg(&server)
+            .status()
+            .expect("writer");
+        assert!(status.success(), "writer: {status}");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("mode");
         server
     }
 
