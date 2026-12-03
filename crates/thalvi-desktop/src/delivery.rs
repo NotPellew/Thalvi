@@ -1937,6 +1937,57 @@ mod tests {
         assert!(!written.contains("secret"));
     }
 
+    #[tokio::test]
+    async fn a_refused_field_draft_records_its_host_call_outcome_without_any_text() {
+        let root = std::env::temp_dir().join(format!("thalvi-draft-metric-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &root,
+        )
+        .unwrap();
+        let delivery = Delivery::new(
+            FakeHost::default()
+                .failing(
+                    "field_draft",
+                    HostError::Unsupported("No input method.".to_owned()),
+                )
+                .drafting(Arc::new(FakeDraft::default())),
+        );
+        let config = DesktopConfig::from_json_str(r#"{"live_words": "field"}"#).unwrap();
+        let bound = delivery.bind(&config, &recorder).await;
+        assert!(bound.draft().is_none());
+        recorder.finish().await;
+
+        let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let events: Vec<(String, String)> = written
+            .lines()
+            .map(|line| {
+                let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                (
+                    line["call"].as_str().unwrap().to_owned(),
+                    line["outcome"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            events,
+            [
+                ("capture_target".to_owned(), "ok".to_owned()),
+                ("field_draft".to_owned(), "unsupported".to_owned()),
+            ]
+        );
+        assert!(
+            !written.contains("input method"),
+            "the reason stays out of the metrics: {written}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_portal_paste_closes_the_input_session_15_s_after_the_last_one() {
         let delivery = Delivery::new(FakeHost::default().portal());

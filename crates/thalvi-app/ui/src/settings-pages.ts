@@ -2546,21 +2546,21 @@ function liveWords({ settings, apply, backend, live, fieldWords }: PageContext):
   live.refresh = () => {
     before();
     void backend.getFieldWords().then(
-      (state) => { say(problem, state.kind === "offered" ? state.problem ?? "" : state.kind === "not_offered" ? state.reason : ""); },
+      (state) => { say(problem, state.kind === "offered" ? (state.problem ?? "") : state.reason); },
       (error: unknown) => { say(problem, errorText(error)); },
     );
   };
   const group = uid("live-words");
   const choices = LIVE_WORDS.map(([choice, label]) => {
-    const input = el("input", { type: "radio", name: group, value: choice });
+    const input = el("input", { type: "radio", name: group, value: choice, id: uid("r") });
     input.checked = choice === settings.live_words;
     input.disabled = choice === "field" && !offered;
     input.addEventListener("change", () => {
-      if (input.checked) apply((next) => {
+      if (input.checked) void apply((next) => {
         next.live_words = choice;
       });
     });
-    return el("label", { class: "lk", "data-choice": choice }, input, label);
+    return el("label", { class: "phrase", for: input.id, "data-choice": choice }, input, label);
   });
   return [
     row("Live words while dictating", [
