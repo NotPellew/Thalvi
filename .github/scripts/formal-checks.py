@@ -7,9 +7,9 @@ when SCOPE is all (or unset) and none otherwise. Any other event, including
 an unset one, runs every skill.
 """
 import argparse
+import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -51,98 +51,16 @@ def discover(root):
     return skills
 
 
-def covers(skill):
-    globs = []
-    for line in (skill / 'SKILL.md').read_text(errors='replace').splitlines():
-        if not line.startswith('Covers:'):
-            continue
-        for token in line[len('Covers:'):].split():
-            if len(token) >= 2 and token[0] == token[-1] and token[0] in "'\"":
-                token = token[1:-1]
-            if token:
-                globs.append(token)
-    return globs
-
-
-def _atom_quantifier(parts, quantifier):
-    if not parts:
-        raise ValueError('quantifier without atom')
-    parts[-1] = '(?:' + parts[-1] + ')' + quantifier
-
-
-def compile_glob(pattern):
-    """GitHub path filter: `?` and `+` quantify the preceding atom, `*` skips `/`, `**` does not."""
-    parts = []
-    index, size = 0, len(pattern)
-    while index < size:
-        if pattern.startswith('/**/', index):
-            # `/**/` matches `/` itself, so `docs/**/*.md` matches `docs/README.md`.
-            parts.append('(?:/.*)?/')
-            index += 4
-            continue
-        if index == 0 and pattern.startswith('**/'):
-            parts.append('(?:.*/)?')
-            index += 3
-            continue
-        if pattern.startswith('**', index):
-            parts.append('.*')
-            index += 2
-            continue
-        char = pattern[index]
-        if char == '*':
-            parts.append('[^/]*')
-            index += 1
-            continue
-        if char == '[':
-            end = pattern.find(']', index + 1)
-            if end == -1:
-                raise ValueError('unclosed class')
-            body = pattern[index + 1:end]
-            if not body or not re.fullmatch(r'[A-Za-z0-9-]+', body):
-                raise ValueError('bad class')
-            parts.append('[' + body + ']')
-            index = end + 1
-            continue
-        if char == '\\':
-            if index + 1 >= size:
-                raise ValueError('trailing escape')
-            parts.append(re.escape(pattern[index + 1]))
-            index += 2
-            continue
-        if char in '?+':
-            _atom_quantifier(parts, char)
-            index += 1
-            continue
-        parts.append(re.escape(char))
-        index += 1
+def matches(root, skill, paths):
+    source = skill / 'source.json'
     try:
-        return re.compile(''.join(parts))
-    except re.error as error:
-        raise ValueError(str(error)) from error
-
-
-def path_included(path, patterns):
-    """Last matching pattern wins. A pattern is included unless a later `!` pattern matches it."""
-    included = False
-    for raw in patterns:
-        negate = raw.startswith('!')
-        body = raw[1:] if negate else raw
-        if body == '':
-            raise ValueError('empty pattern')
-        if compile_glob(body).fullmatch(path) is not None:
-            included = not negate
-    return included
-
-
-def matches(skill, paths):
-    globs = covers(skill)
-    if not globs:
-        return False
-    try:
-        return any(path_included(path, globs) for path in paths)
-    except ValueError:
-        # An unreadable Covers line would otherwise drop the skill on a real change.
-        return True
+        files = json.loads(source.read_text(encoding='utf-8'))['files']
+        if not isinstance(files, dict) or not files:
+            raise ValueError('source.json files must be a non-empty object')
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f'INVALID {source.relative_to(root)}: {error}') from error
+    prefix = skill.relative_to(root).as_posix() + '/'
+    return bool(paths.intersection(files)) or any(path.startswith(prefix) for path in paths)
 
 
 def changed_files(root, base, head):
@@ -151,7 +69,7 @@ def changed_files(root, base, head):
     result = git(root, 'diff', '--name-only', '--no-renames', '-z', f'{base}...{head}', '--')
     if result.returncode != 0:
         return None
-    return [name.decode() for name in result.stdout.split(b'\0') if name]
+    return {os.fsdecode(name) for name in result.stdout.split(b'\0') if name}
 
 
 def choose(root, event, scope, base, head):
@@ -160,7 +78,7 @@ def choose(root, event, scope, base, head):
         files = changed_files(root, base, head)
         if files is None:
             return skills, 'unusable'
-        return [skill for skill in skills if matches(skill, files)], 'diff'
+        return [skill for skill in skills if matches(root, skill, files)], 'diff'
     if event in HEAVY and scope not in ('', 'all'):
         return [], 'scoped'
     # Local, heavy at scope all, and any event this script does not know: run every skill.
@@ -213,13 +131,17 @@ def main():
     parser.add_argument('--plan', action='store_true', help='print skills=<names> and run nothing')
     args = parser.parse_args()
     root = args.root.resolve()
-    chosen, reason = choose(
-        root,
-        os.environ.get('EVENT', ''),
-        os.environ.get('SCOPE', ''),
-        os.environ.get('BASE', ''),
-        os.environ.get('HEAD', ''),
-    )
+    try:
+        chosen, reason = choose(
+            root,
+            os.environ.get('EVENT', ''),
+            os.environ.get('SCOPE', ''),
+            os.environ.get('BASE', ''),
+            os.environ.get('HEAD', ''),
+        )
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
     if reason == 'unusable':
         print('formal checks: PR comparison is unusable, so every formal skill runs', file=sys.stderr)
     if args.plan:

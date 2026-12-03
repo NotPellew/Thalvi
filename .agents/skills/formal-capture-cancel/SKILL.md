@@ -1,6 +1,6 @@
 ---
 name: formal-capture-cancel
-description: Check that desktop cancellation, pause, and quit prevent a capture from entering delivery. Use on any change to crates/thalvi-app/src/runner.rs or crates/thalvi-desktop/src/engine.rs, recognizer.rs, delivery.rs, realtime.rs, openai_live.rs, or local.rs (connect, loading); update the source-mapped TLA+ model before rerunning when code changes.
+description: Check that desktop cancellation, pause, and quit prevent a capture from entering delivery. Use on changes to the files listed in source.json next to this skill. Update the source-mapped TLA+ model before rerunning when covered code changes.
 ---
 
 # Formal capture cancellation
@@ -104,7 +104,7 @@ The listener repair for #776 calls a `LearnFields` callback from `Runner::run` a
 its a11y connection; it adds no await, control receive, queue step or write to `Requests::ended`
 before the final empty receive, so the mapped actions and both bounds are unchanged.
 
-Covers: crates/thalvi-app/src/runner.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs '.agents/skills/formal-capture-cancel/**'
+Covers: crates/thalvi-app/src/runner.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs '.agents/skills/formal-capture-cancel/**'
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
 switching happens after capture; notices, metrics and endpoint payload changes
