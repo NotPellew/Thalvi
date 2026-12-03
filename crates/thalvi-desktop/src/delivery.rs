@@ -463,7 +463,7 @@ where
     }
 
     /// Records the host's input calls drained after a `deliver` as host-call metrics, and asks
-    /// for the session to be released [`RELEASE_AFTER`] after the last paste that made any.
+    /// for the session to be released `RELEASE_AFTER` after the last paste that made any.
     pub fn drain_input_calls(&self, recorder: &Recorder) {
         let calls = self.host.take_input_calls();
         let metrics = recorder.metrics();
@@ -480,7 +480,7 @@ where
         }
     }
 
-    /// Asks the host to close its input session [`RELEASE_AFTER`] from now, instead of after an
+    /// Asks the host to close its input session `RELEASE_AFTER` from now, instead of after an
     /// earlier paste that made input calls.
     fn release_later(&self, metrics: Metrics) {
         let host = Arc::clone(&self.host);
