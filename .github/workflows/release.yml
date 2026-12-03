@@ -42,19 +42,7 @@ jobs:
           TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "thalvi-app") | .version')
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The app version $version in Cargo.toml is not X.Y.Z"; exit 1; }
-          if [[ -n $TAG ]]; then
-            [[ "$TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::$TAG is not a desktop-vX.Y.Z tag"; exit 1; }
-            [ "$version" = "${BASH_REMATCH[1]}" ] || { echo "::error::$TAG does not match the app version $version in Cargo.toml"; exit 1; }
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          else
-            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Development builds come from main, not $GITHUB_REF; to release, give a desktop-vX.Y.Z tag"; exit 1; }
-            version="$version-dev.$GITHUB_RUN_NUMBER"
-            TAG="desktop-v$version"
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          .github/scripts/release-version "$version"
       # main only receives commits through PRs whose required checks passed. A release also needs a full green heavy run
       # on its commit; only those run the `verified` job, and the tag itself is ignored.
       - id: commit

@@ -162,11 +162,13 @@ gate_release() {
   step npm ci --ignore-scripts --prefix crates/thalvi-app/ui
   step "${SHELLCHECK[@]}" .github/scripts/updater-feed .github/scripts/updater-feed.test.sh \
     .github/scripts/newer-version .github/scripts/newer-version.test.sh \
+    .github/scripts/release-version .github/scripts/release-version.test.sh \
     .github/scripts/release-no-update-fixture .github/scripts/release-no-update-fixture.test.sh \
     .github/scripts/update-ab
   step .github/scripts/release-no-update-fixture.test.sh
   step .github/scripts/updater-feed.test.sh
   step .github/scripts/newer-version.test.sh
+  step .github/scripts/release-version.test.sh
 }
 
 # The hash checks need Python pinned in .python-version, standard library only. Each formal skill a run
