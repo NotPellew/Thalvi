@@ -56,7 +56,7 @@ Branches, CI, checks and releases.
 - **PRs run what changed; `main` runs everything.** A PR runs the steps its paths affect, and anything unmapped
   runs all, except Markdown outside `crates/` and `speech/`, which runs no unit; `heavy.yml` runs every gate plus mutants on `main`, nightly and on request. Why: PRs get a fast answer,
   and a slip past detection is caught on `main` with the commits since `verified`. Rejected: mutants on every PR.
-- **Local checks run in three stages.** Editing runs the closest check; before pushing, each component `changed origin/main HEAD` names runs `gates` once, with `TESTS`, and only `all` (an unmapped diff) builds a package locally; PR CI and `main` are unchanged (13 Nov 2026).
+- **Local checks run in three stages.** Editing runs the closest check; before pushing, `.github/scripts/gates changed origin/main HEAD` runs each component `changed` names once, with `TESTS`, and only `all` (an unmapped diff) builds a package locally; PR CI and `main` are unchanged (13 Nov 2026; `gates changed` runs them since #939, 3 Dec 2026).
   Why: in 54 PR server jobs the AppImage took a median 135 s of a 261 s gate (53%), and a branch ran the full gate 2.3 times on average.
   Rejected: nextest, sccache or a shared target (no measurement points at them), a second path mapping, dropping the package from CI.
 - **Packages build beside the checks.** `package-linux` and `package-windows` build the AppImage and the NSIS installer in parallel with lint and tests, and installed-app smoke waits for the installer (29 Nov 2026).

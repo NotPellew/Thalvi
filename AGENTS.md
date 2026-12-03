@@ -21,9 +21,12 @@ directing you.
   every commit and the PR title. Run `git config core.hooksPath .githooks` once
   per clone.
 - Never commit secrets, model weights, datasets, audio or camera captures,
-  logs, plans or scratch notes, or PR screenshots. A committed secret is
-  rotated; deleting the file does not fix it.
-- Tests and CI never call Meta's model APIs or any other paid service.
+  logs, plans or scratch notes, or PR screenshots (`.github/scripts/test-hygiene`
+  rejects common artifact extensions outside its allowlist).
+  A committed secret is rotated; deleting the file does not fix it.
+- Tests and CI never call Meta's model APIs or any other paid service
+  (`.github/scripts/test-hygiene` rejects known paid-model API URLs in tests and
+  workflows).
 - If a rule here fights the task, say so and get the developer's sign-off
   before breaking it.
 
@@ -61,7 +64,8 @@ directing you.
   behavior with a row or an assertion that fails without it, and adds a test
   only when none covers it. Never sleep
   for a fixed time: drive time with a paused or fake clock, or wait for an
-  observable event under a bounded timeout.
+  observable event under a bounded timeout (`.github/scripts/test-hygiene`
+  checks Rust and TypeScript tests).
 - Rust lint exceptions use a narrow `#[expect(..., reason = "...")]` for a
   specific invariant or platform requirement, never to make a gate pass. Do not
   add `#[allow(...)]` shims; review an exception when its surrounding code changes.
@@ -75,9 +79,10 @@ directing you.
   interface; shared logic has no `cfg` (`.github/scripts/rust-layout` checks
   it). Every host implements every method; what a desktop can't do returns a
   typed reason the user sees, never a no-op.
-- Rust: `crates/` is flat, directory name = crate name. Dependency versions
-  and lints are set at the workspace root. `lib.rs` only declares and
-  re-exports modules. No `mod.rs`.
+- Rust layout — flat `crates/` with the directory name as the crate name, lints
+  and dependency versions set at the workspace root, `lib.rs` only declaring
+  and re-exporting modules, no `mod.rs` — is enforced by
+  `.github/scripts/rust-layout` and the workspace lints.
 - Prefer a lint or a CI check over a new rule in this file.
 - Before calling work done, run the gates and use the change end to end the
   way the user would. Report what you ran and what you could not verify.
@@ -109,7 +114,9 @@ can't break and doesn't slow down the next change.
 
 CI runs these as required checks on `main`. `.github/scripts/gates <component>`
 runs a component's checks exactly as CI does and stops at the first failure;
-`all` runs every gate this OS can run and says which it skipped. The script
+`all` runs every gate this OS can run and says which it skipped; `changed
+[BASE [HEAD]]` runs the gates for the units `.github/scripts/changed BASE HEAD`
+prints (`GATES_DRY_RUN=1` prints the plan instead of running). The script
 names its components and, above each gate, the toolchains and system packages
 that gate needs and does not install. CI jobs call the script after their
 toolchain setup, so a new check goes in the script, and a new component adds
@@ -140,17 +147,12 @@ Locally, run checks in three stages; none replaces a required CI result.
   workspace tests, docs, mutation testing or packaging. `cargo lint` needs the
   desktop UI built first (`npm ci`, then `npm run build`, each with
   `--prefix crates/thalvi-app/ui`).
-- **Before pushing,** with the work committed: `.github/scripts/changed origin/main HEAD`
-  prints the affected units. Run each distinct gate once:
-  - `desktop`, `app`, `desktop-ui`: one `TESTS="<packages>" .github/scripts/gates server`
-    (on Windows, `gates desktop-windows`), where `<packages>` is `-p thalvi-desktop` and
-    `-p thalvi-app` for those of `desktop` and `app` printed, or `none`. `desktop-ui` also runs
-    `.github/scripts/gates desktop-ui`.
-  - `speech`: `.github/scripts/gates speech`. `issues`: `.github/scripts/gates issue-sync`.
-    `none`: no gate.
-  - `all`: `.github/scripts/gates all`, unnarrowed. Only this case builds the AppImage or NSIS
-    package locally (`package-linux`, `package-windows`).
-  - A gate this OS can't run is reported as skipped, never passed.
+- **Before pushing,** with the work committed: `.github/scripts/gates changed origin/main HEAD`
+  runs each distinct gate the change affects once, as CI would (`desktop` and
+  `app` narrow the server gate's `TESTS` to the changed crates, `desktop-ui`
+  also runs the `desktop-ui` gate, and so on). Only an `all` change builds the
+  AppImage or NSIS package locally (`package-linux`, `package-windows`).
+  A gate this OS can't run is reported as skipped, never passed.
 - **After pushing:** PR CI runs the steps the changed paths affect, and
   `.github/workflows/heavy.yml` runs every gate on `main`, with Settings
   exploration, the GNOME AppImage check, a short run of each fuzz target and mutation testing.
