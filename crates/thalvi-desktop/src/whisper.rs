@@ -3421,6 +3421,35 @@ mod tests {
             );
         }
 
+        /// Use the rig's recorded speech.wav from the #723 reproduction as whisper-language-switch.wav.
+        #[tokio::test]
+        #[ignore = "needs THALVI_WHISPER_HELPERS, THALVI_WHISPER_MODELS and THALVI_WHISPER_FIXTURES: cargo test -p thalvi-desktop --lib whisper::tests::real -- --ignored"]
+        async fn the_real_helper_keeps_both_sentences_in_a_language_switch_without_extra_words() {
+            let files = Files::from_env();
+            let scratch = Scratch::new("real-language-switch");
+            let recognizer = WhisperRecognizer::new(
+                WhisperBackend::Cpu,
+                &files.helpers,
+                files.store(&scratch),
+                Recorder::disabled().metrics(),
+                &no_words(),
+            );
+            let result = dictate(&recognizer, &files.frames("whisper-language-switch.wav")).await;
+            let Ok(RecognizerEvent::Final(spoken)) = result else {
+                panic!("expected a final transcript, received {result:?}");
+            };
+            let expected = "okay quick note bitte schick den quartalsbericht bis freitagnachmittag an das ganze team \
+                und erinnere alle daran dass das treffen auf dienstag verschoben wurde";
+            assert!(
+                spoken
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .eq(expected.split_whitespace()),
+                "{spoken}"
+            );
+        }
+
         /// The owner's clip says "Qwen. Qwen 3.8.": the list spells its name right, and neither five
         /// seconds of digital silence nor of room noise may come back as list words.
         #[tokio::test]
