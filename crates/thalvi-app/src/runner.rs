@@ -43,7 +43,7 @@ use tokio::task::{JoinHandle, LocalSet};
 use crate::announcement::Announcements;
 use crate::status::{
     Failure, FailureKind, LighterModel, Mode, STARTING_NOTICE, Status, View, WAKE_DOWNLOAD_NOTICE,
-    load_notice,
+    WordsWhere, load_notice,
 };
 use crate::update::Stop;
 
@@ -512,7 +512,7 @@ impl Publisher {
                     loading: None,
                     wake_words: true,
                     rebuilding: false,
-                    words_in_field: false,
+                    words_where: WordsWhere::default(),
                     offer: None,
                 },
                 requested_apply: 0,
@@ -768,9 +768,13 @@ impl Publisher {
                                 partial.as_deref().unwrap_or_default()
                             ));
                         }
-                        state.view.words_in_field = draft.showing();
+                        state.view.words_where = if draft.showing() {
+                            WordsWhere::Field
+                        } else {
+                            WordsWhere::Overlay
+                        };
                     }
-                    None => state.view.words_in_field = false,
+                    None => state.view.words_where = WordsWhere::Overlay,
                 }
             }),
             Feedback::KeyRefused(refusal) => publisher.refused(refusal),

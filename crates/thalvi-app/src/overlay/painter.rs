@@ -209,7 +209,7 @@ mod tests {
     }
 
     fn submit_preview(text: &str) -> Status {
-        use crate::status::{Mode, View as StatusView};
+        use crate::status::{Mode, View as StatusView, WordsWhere};
         use thalvi_desktop::engine::{EngineState, SubmitPreview};
 
         StatusView {
@@ -227,7 +227,7 @@ mod tests {
             wake_words: true,
             rebuilding: false,
             offer: None,
-            words_in_field: false,
+            words_where: WordsWhere::default(),
         }
         .status()
     }

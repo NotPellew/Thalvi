@@ -88,7 +88,7 @@ pub fn draft(
             move || {
                 work(
                     &target, &problem, &calls, &focused, &asked, &woken, &showing,
-                )
+                );
             }
         });
     if let Ok(worker) = worker {
@@ -210,23 +210,33 @@ fn record(
 }
 
 /// The connection thread's state.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag names a distinct protocol state: pending and current activation, a busy seat, a lost connection"
-)]
 struct State {
     seat: Option<WlSeat>,
     manager: Option<mgr::ZwpInputMethodManagerV2>,
     input: Option<im::ZwpInputMethodV2>,
-    /// The activation the next `done` applies.
-    pending_active: bool,
-    /// Whether the input method is active now, after the last `done`.
-    active: bool,
-    /// The serial of the last `done`, which `commit` waits for.
+    /// The activation the events so far describe.
+    activation: Activation,
+    /// The serial of the last `done`, which `commit` carries.
     serial: u32,
-    unavailable: bool,
-    lost: bool,
+    /// The connection and the input-method seat.
+    link: Link,
     showing: Arc<AtomicBool>,
+}
+
+/// The input method's activation: off, armed by an `activate` awaiting its `done`, or on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activation {
+    Off,
+    Pending,
+    On,
+}
+
+/// The Wayland connection and the input-method seat: open, held by another input method, or gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Open,
+    Busy,
+    Lost,
 }
 
 impl State {
@@ -237,11 +247,9 @@ impl State {
                 .bind::<mgr::ZwpInputMethodManagerV2, Self, ()>(handle, 1..=1, ())
                 .ok(),
             input: None,
-            pending_active: false,
-            active: false,
+            activation: Activation::Off,
             serial: 0,
-            unavailable: false,
-            lost: false,
+            link: Link::Open,
             showing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -293,22 +301,23 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            im::Event::Activate => state.pending_active = true,
+            im::Event::Activate => state.activation = Activation::Pending,
             im::Event::Deactivate => {
-                state.pending_active = false;
-                state.active = false;
+                state.activation = Activation::Off;
                 state.showing.store(false, Ordering::SeqCst);
             }
             im::Event::Done => {
                 state.serial += 1;
-                state.active = state.pending_active;
-                if !state.active {
+                if state.activation == Activation::Pending {
+                    state.activation = Activation::On;
+                }
+                if state.activation != Activation::On {
                     state.showing.store(false, Ordering::SeqCst);
                 }
             }
             im::Event::Unavailable => {
-                state.unavailable = true;
-                state.active = false;
+                state.link = Link::Busy;
+                state.activation = Activation::Off;
                 state.showing.store(false, Ordering::SeqCst);
             }
             _ => {}
@@ -340,7 +349,7 @@ fn work(
     let mut state = State::new(&globals, &queue.handle());
     state.showing = Arc::clone(showing);
     if queue.roundtrip(&mut state).is_err() {
-        state.lost = true;
+        state.link = Link::Lost;
     }
     let (Some(seat), Some(manager)) = (state.seat.clone(), state.manager.clone()) else {
         record(calls, "field_draft", "no_protocol", started.elapsed());
@@ -371,13 +380,13 @@ fn work(
             return;
         }
         handle(&conn, &mut queue, &mut state, target, focused, command);
-        if state.lost {
+        if state.link == Link::Lost {
             break;
         }
         if opened.is_none() {
-            if state.unavailable {
+            if state.link == Link::Busy {
                 opened = Some(("busy", Some(BUSY)));
-            } else if state.active {
+            } else if state.activation == Activation::On {
                 opened = Some(("active", None));
                 *problem.lock().unwrap_or_else(PoisonError::into_inner) = None;
             } else if Instant::now() >= deadline {
@@ -391,7 +400,7 @@ fn work(
             }
         }
     }
-    if state.lost && opened.is_none() {
+    if state.link == Link::Lost && opened.is_none() {
         record(calls, "field_draft", "failed", started.elapsed());
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
     }
@@ -435,12 +444,12 @@ fn next(
             Err(TryRecvError::Disconnected) => return None,
         }
         if conn.flush().is_err() {
-            state.lost = true;
+            state.link = Link::Lost;
             return commands.try_recv().ok();
         }
         let Some(guard) = conn.prepare_read() else {
             if queue.dispatch_pending(state).is_err() {
-                state.lost = true;
+                state.link = Link::Lost;
                 return commands.try_recv().ok();
             }
             continue;
@@ -468,7 +477,7 @@ fn next(
             }
             Some((false, true)) => {
                 if guard.read().is_err() || queue.dispatch_pending(state).is_err() {
-                    state.lost = true;
+                    state.link = Link::Lost;
                     return commands.try_recv().ok();
                 }
             }
@@ -495,22 +504,25 @@ fn handle(
         Command::Stop => {}
         Command::Show(text) => {
             // `next` already coalesced the shows queued together, so only this text is sent.
-            if state.active
-                && !state.lost
+            if state.activation == Activation::On
+                && state.link != Link::Lost
                 && let Some(input) = state.input.clone()
             {
                 let end = i32::try_from(text.len()).unwrap_or(i32::MAX);
                 input.set_preedit_string(text, end, end);
+                let answer = state.serial.wrapping_add(1);
                 input.commit(state.serial);
-                wait_done(conn, queue, state, state.serial, FLUSH_TIME);
-                state.showing.store(!state.lost, Ordering::SeqCst);
+                wait_done(conn, queue, state, answer, FLUSH_TIME);
+                state
+                    .showing
+                    .store(state.link != Link::Lost, Ordering::SeqCst);
             }
         }
         Command::Clear(reply) => {
-            let result = if state.active && !state.lost {
+            let result = if state.activation == Activation::On && state.link != Link::Lost {
                 clear_preedit(conn, queue, state);
                 Ok(())
-            } else if state.lost {
+            } else if state.link == Link::Lost {
                 Err(HostError::MaybePartial(
                     "The desktop's connection was lost. Check the window before trying again."
                         .to_owned(),
@@ -522,7 +534,7 @@ fn handle(
             let _ = reply.send(result);
         }
         Command::Commit { text, reply } => {
-            let (outcome, result) = if state.lost {
+            let (outcome, result) = if state.link == Link::Lost {
                 (
                     "failed",
                     Err(HostError::MaybePartial(
@@ -530,7 +542,7 @@ fn handle(
                             .to_owned(),
                     )),
                 )
-            } else if !state.active {
+            } else if state.activation != Activation::On {
                 (
                     "not_active",
                     Err(HostError::NothingTyped(
@@ -549,10 +561,11 @@ fn handle(
                 match input {
                     Some(input) => {
                         input.commit_string(text);
+                        let answer = state.serial.wrapping_add(1);
                         input.commit(state.serial);
-                        wait_done(conn, queue, state, state.serial, FLUSH_TIME);
+                        wait_done(conn, queue, state, answer, FLUSH_TIME);
                         state.showing.store(false, Ordering::SeqCst);
-                        if state.lost {
+                        if state.link == Link::Lost {
                             (
                                 "failed",
                                 Err(HostError::MaybePartial(
@@ -581,8 +594,9 @@ fn handle(
 fn clear_preedit(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State) {
     if let Some(input) = state.input.clone() {
         input.set_preedit_string(String::new(), 0, 0);
+        let answer = state.serial.wrapping_add(1);
         input.commit(state.serial);
-        wait_done(conn, queue, state, state.serial, FLUSH_TIME);
+        wait_done(conn, queue, state, answer, FLUSH_TIME);
     }
     state.showing.store(false, Ordering::SeqCst);
 }
@@ -594,7 +608,7 @@ fn stop(
     state: &mut State,
     input: &im::ZwpInputMethodV2,
 ) {
-    if state.active && !state.lost {
+    if state.activation == Activation::On && state.link != Link::Lost {
         clear_preedit(conn, queue, state);
     }
     input.destroy();
@@ -610,18 +624,18 @@ fn wait_done(
     wait: Duration,
 ) {
     let deadline = Instant::now() + wait;
-    while state.serial < serial && !state.lost {
+    while state.serial < serial && state.link != Link::Lost {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
         }
         if conn.flush().is_err() {
-            state.lost = true;
+            state.link = Link::Lost;
             return;
         }
         let Some(guard) = conn.prepare_read() else {
             if queue.dispatch_pending(state).is_err() {
-                state.lost = true;
+                state.link = Link::Lost;
             }
             continue;
         };
@@ -640,7 +654,7 @@ fn wait_done(
                     .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
                 {
                     if guard.read().is_err() || queue.dispatch_pending(state).is_err() {
-                        state.lost = true;
+                        state.link = Link::Lost;
                     }
                 } else {
                     drop(guard);
@@ -648,7 +662,7 @@ fn wait_done(
             }
             Err(_) => {
                 drop(guard);
-                state.lost = true;
+                state.link = Link::Lost;
             }
         }
     }

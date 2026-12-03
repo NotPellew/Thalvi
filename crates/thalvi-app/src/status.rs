@@ -294,12 +294,18 @@ pub enum Mode {
     Failed(Failure),
 }
 
+/// Where the capture's live words show right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordsWhere {
+    /// In the overlay.
+    #[default]
+    Overlay,
+    /// In the text field, so the overlay omits them.
+    Field,
+}
+
 /// Everything the status is derived from.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is a separate UI switch: copy-only desktop, wake words, a queued rebuild, words in the field"
-)]
 pub struct View {
     pub mode: Mode,
     pub engine: EngineState,
@@ -314,8 +320,8 @@ pub struct View {
     pub wake_words: bool,
     /// A settings change that rebuilds the engine is queued or running; holds status at Loading until listening resumes.
     pub rebuilding: bool,
-    /// The capture's live words are showing in the text field, so the overlay omits them.
-    pub words_in_field: bool,
+    /// Where the capture's live words show, so the overlay can omit them from the field.
+    pub words_where: WordsWhere,
     /// A lighter model offered after the failure in `mode`.
     pub offer: Option<LighterModel>,
 }
@@ -401,7 +407,7 @@ impl View {
                 committed: committed.clone(),
                 partial: partial.clone(),
                 notice: notice.clone(),
-                words_in_field: self.words_in_field,
+                words_in_field: self.words_where == WordsWhere::Field,
             },
             EngineState::PendingEnding {
                 route,
@@ -477,7 +483,7 @@ mod tests {
             loading: None,
             wake_words: true,
             rebuilding: false,
-            words_in_field: false,
+            words_where: WordsWhere::default(),
             offer: None,
         }
     }
