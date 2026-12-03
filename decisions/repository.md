@@ -8,7 +8,9 @@ Branches, CI, checks and releases.
   the iteration), a force-push block on all branches (more friction).
 - **Work lands on `main`; a tag releases it.** PRs target `main`, the only long-lived branch, and only a tag on `main`
   publishes a release. Run by hand on `main` and approved, the release workflow publishes an `X.Y.Z-dev.N` prerelease, never
-  Latest, for the Development update choice. Why: GitHub closes issues natively, and few dev builds get tested. Rejected: a
+  Latest, for the Development update choice; when the matching `desktop-vX.Y.Z` tag is already a strict ancestor of the built
+  commit, the build is `X.Y.(Z+1)-dev.N`, so it still sorts newer than that stable and the Development feed names it (#935).
+  Why: GitHub closes issues natively, and few dev builds get tested. Rejected: a
   second integration branch (a workflow faked issue closing for it), a version commit per dev build, a build per push.
 - **Code owners, no required approval.** The `main` ruleset requires no approving review, only the
   required checks and the code-owner review: a PR that changes a path in `.github/CODEOWNERS` (tooling,

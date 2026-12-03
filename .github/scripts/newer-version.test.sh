@@ -22,6 +22,8 @@ check 1.0.0 0.9.9 0
 check 0.1.3 0.1.3 1
 check 0.1.3 0.1.3-dev.9 0
 check 0.1.3-dev.9 0.1.3 1
+check 0.1.4-dev.219 0.1.4 1
+check 0.1.5-dev.219 0.1.4 0
 check 0.1.3-dev.10 0.1.3-dev.9 0
 check 0.1.3-dev.9 0.1.3-dev.10 1
 check 0.1.3-dev.9 0.1.3-dev.9 1
