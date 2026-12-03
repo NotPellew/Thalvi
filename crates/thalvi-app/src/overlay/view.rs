@@ -493,7 +493,7 @@ pub(super) fn copies_text(route: CaptureRoute, copies: bool) -> bool {
 
 /// The action, its target, and whole seconds rounded up.
 /// The committed words with the space that parts them from the partial, when both have words.
-pub(super) fn spaced(committed: &str, partial: &str) -> String {
+pub(crate) fn spaced(committed: &str, partial: &str) -> String {
     if committed.is_empty() || partial.is_empty() {
         committed.to_owned()
     } else {

@@ -22,6 +22,7 @@ use thalvi_desktop::theme::Style;
 
 use crate::status::{Failure, FailureKind, LastError, Status};
 use painter::Painter;
+pub(crate) use view::spaced;
 pub use view::{Sample, View};
 
 /// Draws preview frames with one painter, restyling it when the look or palette changes.

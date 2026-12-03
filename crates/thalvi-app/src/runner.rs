@@ -763,9 +763,10 @@ impl Publisher {
                             committed, partial, ..
                         } = engine
                         {
+                            let partial = partial.as_deref().unwrap_or_default();
                             draft.show(&format!(
-                                "{committed}{}",
-                                partial.as_deref().unwrap_or_default()
+                                "{}{partial}",
+                                crate::overlay::spaced(committed, partial)
                             ));
                         }
                         state.view.words_where = if draft.showing() {
@@ -2682,7 +2683,7 @@ mod tests {
             notice: None,
         };
         draft.set_showing(true);
-        sink(Feedback::State(&capturing("hello ", Some("wor"))));
+        sink(Feedback::State(&capturing("hello", Some("wor"))));
         sink(Feedback::State(&capturing("hello world", None)));
         assert_eq!(
             draft.shown(),
@@ -2701,8 +2702,11 @@ mod tests {
         );
 
         draft.set_showing(false);
-        sink(Feedback::State(&capturing("hello world", Some("!"))));
-        assert_eq!(draft.shown(), ["hello wor", "hello world", "hello world!"]);
+        sink(Feedback::State(&capturing("hello world", Some("again"))));
+        assert_eq!(
+            draft.shown(),
+            ["hello wor", "hello world", "hello world again"]
+        );
         assert!(
             matches!(
                 &*status.borrow(),
