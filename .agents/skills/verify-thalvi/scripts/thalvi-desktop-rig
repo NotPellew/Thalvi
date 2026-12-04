@@ -17,8 +17,8 @@ up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...]
                            cached NAME or NAME.* files from $BASE/models into the run, stopping if any is missing;
                            --mic gives a Hyprland run the private microphone a --gnome run always has; --offline puts every sandbox
                            of the run in a network namespace with only loopback; --software is only for a --gnome run
-                           and draws it without a GPU node; THALVI_RIG_STARTUP_TIMEOUT sets the Hyprland startup deadline
-                           in seconds (default 60)
+                           and draws it without a GPU node; THALVI_RIG_STARTUP_TIMEOUT sets the startup deadline
+                           of a Hyprland or GNOME run in seconds (default 60)
 bind R SRC DST             ro-bind the directory SRC at DST in every later sandbox of this run
 app-start R BIN [--config F] [--env K=V]... [--tag NAME] [--trace] [--hosted] [--nvidia] [--whisper DIR]
                            start BIN (a thalvi-desktop binary) in its own sandbox; stdout/stderr go to R/out/app-NAME.log;
@@ -187,10 +187,53 @@ context.objects = [
 EOF
 }
 
+# Launches the sandbox supervisor and waits for its last marker, R/out/inner.display, which it writes after
+# R/out/ready.at (the /proc/uptime of that moment). The host owns the deadline, so it can stop a blocked
+# compositor probe as well as a slow one; a marker stamped after the deadline (up was paused) is too late.
+# On failure it stops the holder, tails the startup logs, and reports the current stage.
+start_supervised() {
+  local r=$1 startup_timeout=$2 desktop=$3; shift 3
+  local uptime deadline pid reason stage log
+  local -a logs
+  read -r uptime _ < /proc/uptime
+  deadline=$(( 10#${uptime/./} + 100 * 10#$startup_timeout ))
+  launch_held "$r/supervisor.out" "$r/compositor.pid" "$@"
+  read -r pid < "$r/compositor.pid"
+  while :; do
+    read -r uptime _ < /proc/uptime
+    if [ -s "$r/out/inner.display" ]; then
+      read -r uptime < "$r/out/ready.at"
+      (( 10#${uptime/./} < deadline )) && break
+    fi
+    if (( 10#${uptime/./} >= deadline )); then
+      reason='timed out waiting for'
+    elif ! kill -0 "$pid" 2>/dev/null; then
+      reason='compositors exited early while waiting for'
+    else
+      sleep 0.1
+      continue
+    fi
+    kill "$pid" 2>/dev/null || true
+    stage=$(tail -n 1 "$r/out/supervisor.log" 2>/dev/null) || stage='the sandbox supervisor'
+    if [ "$desktop" = gnome ]; then
+      logs=("$r/supervisor.out" "$r"/out/*.log)
+    else
+      logs=("$r/out/hyprland.log" "$r/out/kwin.log" "$r/supervisor.out")
+    fi
+    for log in "${logs[@]}"; do
+      [ -f "$log" ] || continue
+      [ "$desktop" != gnome ] || echo "--- ${log#"$r/"}" >&2
+      tail -n 20 "$log" >&2 || true
+      [ "$desktop" = gnome ] || break
+    done
+    die "$reason $stage (see $r/out)"
+  done
+}
+
 # up --gnome: a headless GNOME Shell with a private session bus, a private system bus serving a stand-in logind,
 # a virtual keyboard (the seat has none otherwise) and the private PipeWire of write_mic_files.
 cmd_up_gnome() {
-  local r=$1 size=$2
+  local r=$1 size=$2 startup_timeout=$3
   touch "$r/gnome"
   mkdir -p "$r/x11"
   chmod 1777 "$r/x11"
@@ -215,27 +258,41 @@ bus_config() {
 <apparmor mode="disabled"/></busconfig>
 CONF
 }
+# The host owns the startup deadline, so the waits below never time out themselves; only the shell's exit ends them.
+stage() { echo "$1" >> /tmp/out/supervisor.log; }
+shell=
+wait_until() {
+  while :; do
+    [ -z "$shell" ] || kill -0 "$shell" 2>/dev/null || exit 1
+    "$@" && return
+    sleep 0.1
+  done
+}
+stage 'the private buses'
 bus_config session "$RUN/bus"
 bus_config system /run/dbus/system_bus_socket
 dbus-daemon --config-file=/home/rig/dbus-session.conf --nofork --nopidfile > /tmp/out/dbus.log 2>&1 &
 dbus-daemon --config-file=/home/rig/dbus-system.conf --nofork --nopidfile > /tmp/out/dbus-system.log 2>&1 &
-for _ in $(seq 50); do [ -S /run/dbus/system_bus_socket ] && break; sleep 0.1; done
+wait_until test -S /run/dbus/system_bus_socket
 DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket /tmp/thalvi-gnome-rig.py logind > /tmp/out/logind.log 2>&1 &
+stage 'PipeWire'
 export PIPEWIRE_CORE=rig-pipewire PIPEWIRE_REMOTE=rig-pipewire
 pipewire > /tmp/out/pipewire.log 2>&1 &
-for _ in $(seq 50); do [ -S "$RUN/rig-pipewire" ] && [ -p /home/rig/mic.fifo ] && break; sleep 0.1; done
+mic_ready() { [ -S "$RUN/rig-pipewire" ] && [ -p /home/rig/mic.fifo ]; }
+wait_until mic_ready
 wireplumber > /tmp/out/wireplumber.log 2>&1 &
 /tmp/thalvi-gnome-rig.py mic /home/rig/mic.fifo /home/rig/mic-queue > /tmp/out/mic.log 2>&1 &
 # A keyfile settings backend is shared by every process; the shell would otherwise start in its overview.
 mkdir -p /home/rig/.config/glib-2.0/settings
 printf '[org/gnome/shell]\nstart-in-overview=false\n[org/gnome/desktop/interface]\nenable-animations=false\n' > /home/rig/.config/glib-2.0/settings/keyfile
 export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile
+stage 'the GNOME Shell start-up message'
 gnome-shell --headless --wayland --virtual-monitor "${RIG_W}x${RIG_H}" --wayland-display rig-gnome > /tmp/out/gnome-shell.log 2>&1 &
-for _ in $(seq 150); do grep -q 'GNOME Shell started' /tmp/out/gnome-shell.log && break; sleep 0.1; done
-grep -q 'GNOME Shell started' /tmp/out/gnome-shell.log || { echo "gnome-shell did not start" >> /tmp/out/supervisor.log; exit 1; }
+shell=$!
+wait_until grep -q 'GNOME Shell started' /tmp/out/gnome-shell.log
+stage 'the virtual keyboard'
 /tmp/thalvi-gnome-rig.py input > /tmp/out/input.log 2>&1 &
-for _ in $(seq 100); do [ -S "$RUN/rig-input.sock" ] && break; sleep 0.1; done
-[ -S "$RUN/rig-input.sock" ] || { echo "no virtual keyboard" >> /tmp/out/supervisor.log; exit 1; }
+wait_until test -S "$RUN/rig-input.sock"
 # The real xdg-desktop-portal and its GNOME backend, when installed, so portal clients in the run get the
 # real org.freedesktop.portal.Desktop. The backend owns org.freedesktop.impl.portal.desktop.gnome, the
 # name the helper used to take for Screenshot/Introspect; the helper now uses the other names gnome-shell
@@ -247,41 +304,30 @@ if [ -x /usr/libexec/xdg-desktop-portal ] && [ -x /usr/libexec/xdg-desktop-porta
   /usr/libexec/xdg-desktop-portal > /tmp/out/xdg-desktop-portal.log 2>&1 &
   unset DBUS_SYSTEM_BUS_ADDRESS
   name_owned() { gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1" 2>/dev/null | grep -q '(true,)'; }
-  for _ in $(seq 150); do
-    name_owned org.freedesktop.portal.Desktop && name_owned org.freedesktop.impl.portal.desktop.gnome && break
-    sleep 0.1
-  done
-  if name_owned org.freedesktop.portal.Desktop && name_owned org.freedesktop.impl.portal.desktop.gnome; then
-    echo "portal up" >> /tmp/out/supervisor.log
-    echo ready > /tmp/out/portal.ready
-  else
-    echo "xdg-desktop-portal did not come up" >> /tmp/out/supervisor.log
-    exit 1
-  fi
+  portal_ready() { name_owned org.freedesktop.portal.Desktop && name_owned org.freedesktop.impl.portal.desktop.gnome; }
+  stage 'xdg-desktop-portal and its GNOME backend'
+  wait_until portal_ready
+  echo ready > /tmp/out/portal.ready
 fi
 sed -n 's/.*Using public X11 display :\([0-9]*\),.*/\1/p' /tmp/out/gnome-shell.log > /tmp/out/x11.number
 (cd "$RUN" && ls .mutter-Xwaylandauth.* | head -1) > /tmp/out/x11.auth
 export DISPLAY="unix:/tmp/.X11-unix/X$(cat /tmp/out/x11.number)" XAUTHORITY="$RUN/$(cat /tmp/out/x11.auth)"
 # Commands run through the exec socket share this namespace and environment: the bus can attribute their
 # PID (xdg-desktop-portal refuses callers it cannot), and portal clients see the same display.
+stage 'the exec socket'
 /tmp/thalvi-gnome-rig.py execd > /tmp/out/execd.log 2>&1 &
-for _ in $(seq 50); do [ -S "$RUN/rig-exec.sock" ] && break; sleep 0.1; done
-[ -S "$RUN/rig-exec.sock" ] || { echo "no exec socket" >> /tmp/out/supervisor.log; exit 1; }
+wait_until test -S "$RUN/rig-exec.sock"
+read -r ready_at _ < /proc/uptime
+echo "$ready_at" > /tmp/out/ready.at
 echo rig-gnome > /tmp/out/inner.display
-echo ready >> /tmp/out/supervisor.log
+stage ready
 wait
 EOF
   chmod +x "$r/supervisor.sh"
   local -a args
   mapfile -d '' args < <(sandbox_args "$r")
-  launch_held "$r/supervisor.out" "$r/compositor.pid" bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
+  start_supervised "$r" "$startup_timeout" gnome bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
     --bind "$r/supervisor.sh" /tmp/supervisor.sh /tmp/supervisor.sh
-  for _ in $(seq 300); do
-    [ -s "$r/out/inner.display" ] && break
-    kill -0 "$(cat "$r/compositor.pid")" 2>/dev/null || { cat "$r/supervisor.out" "$r/out"/*.log >&2; die "GNOME Shell exited early (see $r/out)"; }
-    sleep 0.1
-  done
-  [ -s "$r/out/inner.display" ] || { tail -5 "$r/out"/*.log >&2; die "GNOME Shell did not come up (see $r/out)"; }
   cp "$r/out/inner.display" "$r/inner.display"; cp "$r/out/x11.number" "$r/x11.number"; cp "$r/out/x11.auth" "$r/x11.auth"
   echo "RUN_DIR=$r"
 }
@@ -344,7 +390,7 @@ cmd_up() {
   done
   [ "$software" = 0 ] || [ "$gnome" = 1 ] || die "up: --software is only for a --gnome run"
   local startup_timeout=${THALVI_RIG_STARTUP_TIMEOUT:-60}
-  if [[ $gnome == 0 && ! $startup_timeout =~ ^0*[1-9][0-9]{0,8}$ ]]; then
+  if [[ ! $startup_timeout =~ ^0*[1-9][0-9]{0,8}$ ]]; then
     die "up: THALVI_RIG_STARTUP_TIMEOUT must be a positive number of whole seconds"
   fi
   mkdir -p "$BASE"
@@ -376,7 +422,7 @@ cmd_up() {
   [ "$offline" = 0 ] || touch "$r/offline"
   [ "$software" = 0 ] || touch "$r/software"
   [ "$gnome" = 0 ] && [ "$mic" = 0 ] || write_mic_files "$r"
-  [ "$gnome" = 0 ] || { cmd_up_gnome "$r" "$size"; return; }
+  [ "$gnome" = 0 ] || { cmd_up_gnome "$r" "$size" "$startup_timeout"; return; }
   [ -e "$r/mic" ] || printf 'pcm.!default { type null }\nctl.!default { type null }\n' > "$r/home/alsa.conf"
   cat > "$r/hypr.conf" <<EOF
 monitor=,${size}@60,0x0,1
@@ -458,36 +504,8 @@ EOF
   chmod +x "$r/supervisor.sh"
   local -a args
   mapfile -d '' args < <(sandbox_args "$r")
-  # The host owns the deadline, so it can stop a blocked compositor probe as well as a slow one.
-  local uptime deadline pid reason stage log
-  read -r uptime _ < /proc/uptime
-  deadline=$(( 10#${uptime/./} + 100 * 10#$startup_timeout ))
-  launch_held "$r/supervisor.out" "$r/compositor.pid" bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" --bind "$r/hypr.conf" /home/rig/hypr.conf \
-    --bind "$r/supervisor.sh" /tmp/supervisor.sh /tmp/supervisor.sh
-  read -r pid < "$r/compositor.pid"
-  while :; do
-    read -r uptime _ < /proc/uptime
-    if [ -s "$r/out/inner.display" ]; then
-      read -r uptime < "$r/out/ready.at"
-      (( 10#${uptime/./} < deadline )) && break
-    fi
-    if (( 10#${uptime/./} >= deadline )); then
-      reason='timed out waiting for'
-    elif ! kill -0 "$pid" 2>/dev/null; then
-      reason='compositors exited early while waiting for'
-    else
-      sleep 0.1
-      continue
-    fi
-    kill "$pid" 2>/dev/null || true
-    stage=$(tail -n 1 "$r/out/supervisor.log" 2>/dev/null) || stage='the sandbox supervisor'
-    for log in "$r/out/hyprland.log" "$r/out/kwin.log" "$r/supervisor.out"; do
-      [ -f "$log" ] || continue
-      tail -n 20 "$log" >&2 || true
-      break
-    done
-    die "$reason $stage (see $r/out)"
-  done
+  start_supervised "$r" "$startup_timeout" hyprland bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
+    --bind "$r/hypr.conf" /home/rig/hypr.conf --bind "$r/supervisor.sh" /tmp/supervisor.sh /tmp/supervisor.sh
   cp "$r/out/outer.display" "$r/outer.display"; cp "$r/out/inner.display" "$r/inner.display"; cp "$r/out/inner.sig" "$r/inner.sig"
   echo "RUN_DIR=$r"
 }
