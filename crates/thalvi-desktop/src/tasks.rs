@@ -123,6 +123,7 @@ fn spoken_url(text: &str) -> Option<Task> {
     let host = parsed.host_str()?;
     let plain_host = authority.is_ascii()
         && !authority.contains('%')
+        && authority.contains('.')
         && host.contains('.')
         && host.split('.').all(|label| {
             let bytes = label.as_bytes();
@@ -250,6 +251,8 @@ mod tests {
             ("open https://exämple.com", None),
             ("open ftp://example.com", None),
             ("open localhost", None),
+            ("open 2130706433", None),
+            ("open 0x7f000001", None),
             (
                 "Open google.com.",
                 Some(("https://google.com/", "google.com")),
