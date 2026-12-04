@@ -80,6 +80,19 @@ impl UserError for TerminalLines {
     }
 }
 
+/// Why the dictation was held back instead of written into a field that lost focus mid-capture:
+/// the field showed the words as preedit, and the protocol cannot say whether it kept them as
+/// plain text, so nothing is inserted into it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("The field may already contain part of this dictation. Check it before pasting.")]
+struct FieldMayHoldWords;
+
+impl UserError for FieldMayHoldWords {
+    fn headline(&self) -> String {
+        "Copied — check the text field".to_owned()
+    }
+}
+
 /// What delivering a capture came to.
 pub struct Finished {
     /// The text reached its destination; otherwise it is kept on the clipboard when possible.
@@ -298,8 +311,7 @@ where
         }
     }
 
-    /// Clears the bound capture's draft, if any, off the capture loop; a failure is only logged,
-    /// since the paste path proceeds either way.
+    /// Clears the bound capture's draft, if any, off the capture loop.
     async fn clear_draft(&self, bound: &Bound<H::Target>) {
         if let Some(draft) = bound.draft() {
             let draft = Arc::clone(draft);
@@ -385,9 +397,7 @@ where
         }
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
-        // A showing draft takes the text straight into the field when the route, the window and
-        // the text allow it; every other case clears the draft and pastes as before.
-        if bound.draft().is_some() {
+        if let Some(draft) = bound.draft() {
             if let Some(finished) = self
                 .commit_in_field(recorder, bound, text, enter, learn, &mut armed)
                 .await
@@ -395,6 +405,10 @@ where
                 return finished;
             }
             self.clear_draft(bound).await;
+            // The input-method worker can learn that focus was lost while clearing the preedit.
+            if draft.state() == DraftState::MaybeInField {
+                return self.keep(recorder, text, &FieldMayHoldWords).await;
+            }
         }
         let result = match (&bound.result, PasteText::new(text)) {
             (Ok(target), Ok(pasted)) => {
@@ -1571,6 +1585,84 @@ mod tests {
             assert!(
                 finished.is_some_and(|finished| finished.delivered == pasted),
                 "{label}: not delivered as expected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_field_that_lost_focus_mid_capture_is_never_written_into_again() {
+        // Focus left the field while the draft was showing in it and then came back (or the
+        // capture ended while away): the field may already hold the shown words as plain
+        // text, so delivery holds the final text instead of inserting it a second time.
+        // High risk: #950
+        let cases = [
+            (
+                "a paste after focus left and returned",
+                CaptureRoute::Paste,
+                "the whole dictation",
+                false,
+            ),
+            (
+                "a write after focus left and returned",
+                CaptureRoute::Write,
+                "the whole dictation",
+                false,
+            ),
+            (
+                "a submit after focus left and returned",
+                CaptureRoute::Submit,
+                "the whole dictation",
+                false,
+            ),
+            (
+                "multi-line text after focus left and returned",
+                CaptureRoute::Paste,
+                "one\ntwo",
+                false,
+            ),
+            (
+                "focus loss observed while clearing for Submit",
+                CaptureRoute::Submit,
+                "the whole dictation",
+                true,
+            ),
+        ];
+        for (label, route, text, during_clear) in cases {
+            let draft = FakeDraft::default();
+            if during_clear {
+                draft.set_state(DraftState::Showing);
+                draft.state_on_clear(DraftState::MaybeInField);
+            } else {
+                draft.set_state(DraftState::MaybeInField);
+            }
+            let (finished, seen) =
+                drafted(FakeHost::default(), &draft, accepted(route, text)).await;
+            let finished = finished.unwrap();
+            assert_eq!(
+                draft.commits(),
+                Vec::<String>::new(),
+                "{label}: nothing is committed into the field again"
+            );
+            assert!(
+                !seen.iter().any(|call| call.starts_with("deliver")),
+                "{label}: nothing is pasted into the field again: {seen:?}"
+            );
+            assert_eq!(draft.clears(), 1, "{label}: the draft is cleared once");
+            assert!(
+                seen.iter().any(|call| call.starts_with("copy")),
+                "{label}: the held text went to the clipboard: {seen:?}"
+            );
+            assert!(!finished.delivered, "{label}: not delivered into the field");
+            assert_eq!(
+                finished.headline, "Copied — check the text field",
+                "{label}: the overlay says why the words were held"
+            );
+            assert!(
+                finished
+                    .notice
+                    .contains("Captured text is on the clipboard"),
+                "{label}: the notice says where the text went: {}",
+                finished.notice
             );
         }
     }

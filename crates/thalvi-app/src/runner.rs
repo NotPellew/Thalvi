@@ -778,7 +778,9 @@ impl Publisher {
                         // rest of the capture.
                         state.view.words_where = match draft.state() {
                             DraftState::Opening | DraftState::Showing => WordsWhere::Field,
-                            DraftState::Unavailable => WordsWhere::Overlay,
+                            DraftState::Unavailable | DraftState::MaybeInField => {
+                                WordsWhere::Overlay
+                            }
                         };
                     }
                     None => state.view.words_where = WordsWhere::Overlay,
@@ -2731,9 +2733,21 @@ mod tests {
             "the fallback sticks for the remainder of the capture"
         );
 
+        draft.set_state(DraftState::MaybeInField);
+        let after_refocus = "hello world again now today";
+        sink(Feedback::State(&capturing(after_refocus, None)));
+        assert_eq!(
+            draft.shown().last().map(String::as_str),
+            Some(after_refocus)
+        );
+        assert!(
+            !words_in_field(&status.borrow()),
+            "after focus left and returned, the overlay shows the words"
+        );
+
         publisher.draft(None);
         sink(Feedback::State(&capturing("more", None)));
-        assert_eq!(draft.shown().len(), 4, "no draft, no words to a field");
+        assert_eq!(draft.shown().len(), 5, "no draft, no words to a field");
         assert!(matches!(
             &*status.borrow(),
             Status::Capturing {
