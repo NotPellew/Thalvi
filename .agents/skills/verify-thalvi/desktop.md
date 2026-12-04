@@ -26,13 +26,9 @@ with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); a VM 
 
 ## Build the commit
 
-Build in the change's own worktree, never in a checkout someone else uses. On
-a machine with `dev-job`, reuse its managed `CARGO_TARGET_DIR` across build
-steps, copy the executable and library into retained artifacts before finishing
-the job, and run compositors in a separate `--no-slot` managed command that
-stays alive through teardown. Do not wrap `up` alone: it backgrounds processes
-that the runner stops when the command exits. Keep the rig's runtime directory
-short (the default `/var/tmp/thalvi-rig` works); Wayland sockets have a path limit.
+Build in the change's own worktree, never in a checkout someone else uses. Keep
+the rig's runtime directory short (the default `/var/tmp/thalvi-rig` works);
+Wayland sockets have a path limit.
 
 ```sh
 cd <worktree>   # at the commit to verify
