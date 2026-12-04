@@ -24,7 +24,7 @@ directing you.
   logs, plans or scratch notes, or PR screenshots (`.github/scripts/test-hygiene`
   rejects common artifact extensions outside its allowlist).
   A committed secret is rotated; deleting the file does not fix it.
-- Tests and CI never call Meta's model APIs or any other paid service
+- Tests and CI never call a paid service
   (`.github/scripts/test-hygiene` rejects known paid-model API URLs in tests and
   workflows).
 - If a rule here fights the task, say so and get the developer's sign-off
@@ -158,7 +158,7 @@ Locally, run checks in three stages; none replaces a required CI result.
   exploration, the GNOME AppImage check, a short run of each fuzz target and mutation testing.
 
 Fuzz targets live in `fuzz/fuzz_targets/`, a nightly-only workspace of its own; run one with
-`cargo fuzz run <target> -- -max_total_time=300` from `fuzz/`, under `dev-job`.
+`cargo fuzz run <target> -- -max_total_time=300` from `fuzz/`.
 Before a release, `.github/scripts/break-it` runs long property tests, every fuzz target and
 optionally mutants for hours (`--help`). Only a person, or an agent explicitly asked to, starts
 `break-it cloud`: it rents a paid Docker cloud sandbox.
@@ -190,7 +190,7 @@ only `--in-diff` against the base with no desktop session and a throwaway
   tests, with why it changed; `.github/scripts/changed-tests origin/main HEAD`
   lists them, and the `tests-explained` check fails on one left out.
 - Label every issue `area:desktop`, plus `windows`
-  when Windows behaviour is involved. `ready` marks an issue the dispatcher
+  when Windows behaviour is involved. `ready` marks an issue an agent
   can take; `ci-regression` marks the one the heavy tier files.
 - When opening an issue, use the matching form in `.github/ISSUE_TEMPLATE/`.
   For CLI-created issues, use its field labels as Markdown headings. Blank
