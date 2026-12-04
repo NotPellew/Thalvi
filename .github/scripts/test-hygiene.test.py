@@ -9,6 +9,13 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name("test-hygiene")
 UI = "crates/thalvi-app/ui/src"
+# Built by concatenation so this test file's own text never holds a contiguous paid URL,
+# which the check scans for in tracked test files.
+OPENAI = "https://api." + "openai.com"
+ANTHROPIC = "wss://api." + "anthropic.com"
+LLAMA = "https://api." + "llama.com"
+GRAPH = "https://graph." + "facebook.com"
+FAKE_HOST = "https://fakeapi." + "openai.com"
 
 
 def run_check(files: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -80,6 +87,92 @@ class TestHygiene(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(finding, result.stdout)
+
+    def test_fixed_sleeps_are_rejected_unless_paused_or_polling(self):
+        for files, finding in (
+            ({"crates/a.rs": rust("std::thread::sleep(Duration::from_millis(50));")}, "sleeps for a fixed time"),
+            ({"crates/a.rs": rust("loop { if ready() { break; } std::thread::sleep(Duration::from_millis(10)); }")}, None),
+            ({"crates/a.rs": rust("while !ready() { tokio::time::sleep(Duration::from_millis(5)).await; }")}, None),
+            ({"crates/a.rs": rust("tokio::time::sleep(Duration::from_secs(1)).await;")}, "sleeps for a fixed time"),
+            ({"crates/a.rs": "#[tokio::test]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, "sleeps for a fixed time"),
+            ({"crates/a.rs": "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, None),
+            ({"crates/a.rs": "#[tokio::test]\nasync fn t() { tokio::time::pause(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, None),
+            ({"crates/a.rs": "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::resume(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"}, "sleeps for a fixed time"),
+            ({"crates/a.rs": "use std::thread::sleep;\n" + rust("sleep(Duration::from_millis(10));")}, "sleeps for a fixed time"),
+            ({"crates/a.rs": "use tokio::time::sleep;\n#[tokio::test(start_paused = true)]\nasync fn t() { sleep(Duration::from_secs(1)).await; }\n"}, None),
+            ({"crates/a.rs": "mod virtual_time { use tokio::time::sleep;\n"
+              "#[tokio::test(start_paused = true)]\nasync fn t() { sleep(Duration::from_secs(1)).await; } }\n"
+              "fn blocking_retry() { use std::thread::sleep; sleep(Duration::from_millis(10)); }\n"}, None),
+            ({"crates/a.rs": "use tokio::time::sleep;\n"
+              "#[tokio::test(start_paused = true)]\nasync fn t() { use std::thread::sleep; sleep(Duration::from_millis(10)); }\n"}, "sleeps for a fixed time"),
+            ({"crates/a.rs": rust("// std::thread::sleep(Duration::from_secs(9));")}, None),
+            ({"crates/a.rs": rust('let s = "std::thread::sleep(Duration::from_secs(9))";')}, None),
+            ({f"{UI}/a.test.ts": 'it("slow", async () => { await new Promise((r) => setTimeout(r, 250)); });\n'}, "fixed setTimeout(250ms)"),
+            ({f"{UI}/a.test.ts": 'it("yield", async () => { await new Promise((r) => setTimeout(r, 0)); });\n'}, None),
+            ({f"{UI}/a.test.ts": 'it("fake", async () => { vi.useFakeTimers(); await new Promise((r) => setTimeout(r, 250)); });\n'}, None),
+            ({f"{UI}/a.test.ts": 'it("real", () => { setTimeout(() => send(a, b), 500); });\n'}, "fixed setTimeout(500ms)"),
+            ({f"{UI}/a.test.ts": 'it("fake", () => { vi.useFakeTimers(); setTimeout(run, 250); });\n'
+              'it("real", () => { setTimeout(run, 500); });\n'}, "fixed setTimeout(500ms)"),
+            ({f"{UI}/a.test.ts": 'it("real", () => { vi.useFakeTimers(); vi.useRealTimers(); setTimeout(run, 500); });\n'}, "fixed setTimeout(500ms)"),
+            ({f"{UI}/a.test.ts": 'it("polls", async () => { const deadline = Date.now() + 500; '
+              'while (!ready() && Date.now() < deadline) { await new Promise((r) => setTimeout(r, 5)); } });\n'}, None),
+            ({f"{UI}/a.test.ts": 'it("polls", async () => { const deadline = Date.now() + 500; '
+              'while ((!ready() || pending()) && (Date.now() < deadline)) { await new Promise((r) => setTimeout(r, 5)); } });\n'}, None),
+            ({f"{UI}/a.test.ts": 'it("exceeds the deadline", async () => { const deadline = Date.now() + 500; '
+              'while (!ready() || Date.now() < deadline) { await new Promise((r) => setTimeout(r, 5)); } });\n'}, "fixed setTimeout(5ms)"),
+            ({f"{UI}/a.test.ts": 'it("unbounded", async () => { while (!ready()) { '
+              'await new Promise((r) => setTimeout(r, 5)); } });\n'}, "fixed setTimeout(5ms)"),
+            ({f"{UI}/a.test.ts": 'beforeEach(() => vi.useFakeTimers()); afterEach(() => vi.useRealTimers());\n'
+              'it("uses the hook clock", () => { setTimeout(run, 100); });\n'}, None),
+            ({f"{UI}/a.test.ts": 'describe("clock", () => { beforeEach(() => vi.useFakeTimers()); '
+              'it("inherits the clock", () => { setTimeout(run, 100); }); });\n'
+              'it("still uses a real clock", () => { setTimeout(run, 250); });\n'}, "fixed setTimeout(250ms)"),
+            ({f"{UI}/a.test.ts": 'describe.each(["slow", "fast"])("%s clock", () => { beforeEach(() => vi.useFakeTimers()); '
+              'it("inherits the clock", () => { setTimeout(run, 100); }); });\n'
+              'describe("real clock", () => { it("uses real time", () => { setTimeout(run, 250); }); });\n'}, "fixed setTimeout(250ms)"),
+            ({f"{UI}/a.test.ts": 'it("c", async () => { /* setTimeout(r, 500) */ run(); });\n'}, None),
+        ):
+            with self.subTest(files=files):
+                result = run_check(files)
+                if finding is None:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(finding, result.stdout)
+
+                    self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+
+    def test_forbidden_artifacts_and_paid_api_urls_are_rejected(self):
+        for files, finding in (
+            ({"model.onnx": "fake"}, "forbidden tracked artifact (.onnx)"),
+            ({"shots/pr.png": "fake"}, "forbidden tracked artifact (.png)"),
+            ({"logs/run.log": "fake"}, "forbidden tracked artifact (.log)"),
+            ({"caps/clip.webm": "fake"}, "forbidden tracked artifact (.webm)"),
+            ({"crates/thalvi-app/icons/icon.png": "fake"}, None),
+            ({".github/scripts/e2e/fixtures/dictation-feed.wav": "fake"}, None),
+            ({"crates/a.rs": rust(f'let _ = "{OPENAI}/v1/audio";')}, "embeds a paid API URL"),
+            ({"crates/a.rs": rust(f'let _ = "{ANTHROPIC}/v1/messages";')}, "embeds a paid API URL"),
+            ({"crates/tests/helper.rs": f'fn h() {{ let _ = "{GRAPH}/v1/me"; }}\n'}, "live paid API URL"),
+            ({".github/workflows/ci.yml": f"run: curl {LLAMA}/v1/chat\n"}, "live paid API URL"),
+            ({".github/workflows/ci.yml": f"run: |\n  curl -H 'X-Test-Case: run #1' {OPENAI}/v1/models\n"}, "live paid API URL"),
+            ({"crates/a.rs": rust(f'let _ = "{OPENAI}.evil.example/v1";')}, None),
+            ({"crates/a.rs": rust(f'let _ = "{FAKE_HOST}/v1";')}, None),
+            ({"crates/a.rs": rust('let _ = "http://127.0.0.1:8080/v1/audio";')}, None),
+            ({"crates/a.rs": rust(f"// see {ANTHROPIC}/v1\nlet x = 1;")}, None),
+            ({".github/workflows/ci.yml": f"# see {OPENAI}/docs\nrun: echo hi\n"}, None),
+        ):
+            with self.subTest(files=files):
+                result = run_check(files)
+                if finding is None:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(finding, result.stdout)
+
+    def test_a_paid_url_in_a_rust_test_is_reported_once(self):
+        result = run_check({"crates/tests/x.rs": rust(f'let _ = "{OPENAI}/v1/audio";')})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.count("crates/tests/x.rs:3:"), 1, result.stdout)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Check the Rust layout rules of AGENTS.md: OS cfg only selects OS modules, every module starts with `//!`, `lib.rs` only declares."""
+"""Check the Rust layout rules: flat workspace crates named after their directory, workspace lints and
+package metadata inherited from the root, dependency versions defined only at the workspace root
+(version-free local path specs are fine), OS cfg only selects OS modules, every module starts with
+`//!`, `lib.rs` only declares."""
 import re
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 OS_MODULES = {'linux', 'windows', 'gnome', 'hyprland'}
@@ -21,6 +26,13 @@ LIB_FIX = (
     'lib.rs holds more than module declarations and re-exports: move this into its own module file, '
     'declare it with `mod name;` and re-export what callers need with `pub use`'
 )
+CRATE_NESTED_FIX = 'crates/ must be flat: move the crate directly under crates/<crate-name>'
+CRATE_NAME_FIX = 'crate directory name must equal [package].name in its Cargo.toml'
+WORKSPACE_LINTS_FIX = 'set `[lints] workspace = true` so lints are managed at the workspace root'
+WORKSPACE_PKG_FIX = 'inherit package metadata from the workspace root (`<field>.workspace = true`)'
+WORKSPACE_DEP_FIX = 'define dependency versions in the workspace root Cargo.toml and reference them with `workspace = true`'
+DEP_SECTIONS = ('dependencies', 'dev-dependencies', 'build-dependencies')
+PKG_WORKSPACE_FIELDS = ('edition', 'version', 'publish', 'license')
 
 SOURCE_START = re.compile(r'//|/\*|(?<!\w)b?r(#*)"|"|\'')
 STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.S)
@@ -131,9 +143,76 @@ def check_lib(masked: str) -> list[int]:
     return lines
 
 
+def check_dep_table(name: str, table: dict[str, object], problems: list[str]) -> None:
+    """Every dependency must inherit its version from the workspace root; a version-free path spec is fine."""
+    for dep, spec in sorted(table.items()):
+        if isinstance(spec, str):
+            problems.append(f'{name}: dependency {dep} sets a version directly: {WORKSPACE_DEP_FIX}')
+        elif isinstance(spec, dict):
+            if 'version' in spec:
+                problems.append(f'{name}: dependency {dep} sets version: {WORKSPACE_DEP_FIX}')
+            elif not spec.get('workspace') and 'path' not in spec:
+                problems.append(f'{name}: dependency {dep} does not inherit from workspace: {WORKSPACE_DEP_FIX}')
+
+
+def crate_manifests(root: Path) -> list[Path]:
+    result = subprocess.run(
+        ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'crates'],
+        cwd=root, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        return sorted((root / 'crates').rglob('Cargo.toml'))
+    return sorted({
+        root / name.decode() for name in result.stdout.split(b'\0')
+        if name.endswith(b'/Cargo.toml') and (root / name.decode()).is_file()
+    })
+
+
+def check_manifests(root: Path) -> list[str]:
+    """The crates/ layout and workspace-inheritance rules, from each member's Cargo.toml."""
+    problems: list[str] = []
+    for manifest in crate_manifests(root):
+        rel = manifest.relative_to(root)
+        name = rel.as_posix()
+        if len(rel.parts) != 3:
+            problems.append(f'{name}:1: {CRATE_NESTED_FIX}')
+            continue
+        crate_dir = rel.parts[1]
+        try:
+            data = tomllib.loads(manifest.read_text(encoding='utf-8'))
+        except tomllib.TOMLDecodeError as error:
+            problems.append(f'{name}:1: invalid TOML ({error})')
+            continue
+        pkg = data.get('package')
+        if isinstance(pkg, dict):
+            if pkg.get('name') != crate_dir:
+                problems.append(f'{name}:1: package.name={pkg.get("name")!r} != directory {crate_dir!r}: {CRATE_NAME_FIX}')
+            for field in PKG_WORKSPACE_FIELDS:
+                value = pkg.get(field)
+                if not (isinstance(value, dict) and value.get('workspace') is True):
+                    problems.append(f'{name}:1: package.{field} must use workspace = true: {WORKSPACE_PKG_FIX}')
+        lints = data.get('lints')
+        if not (isinstance(lints, dict) and lints.get('workspace') is True):
+            problems.append(f'{name}:1: {WORKSPACE_LINTS_FIX}')
+        for section in DEP_SECTIONS:
+            table = data.get(section)
+            if isinstance(table, dict):
+                check_dep_table(name, table, problems)
+        targets = data.get('target')
+        if isinstance(targets, dict):
+            for cfg_table in targets.values():
+                if not isinstance(cfg_table, dict):
+                    continue
+                for section in DEP_SECTIONS:
+                    table = cfg_table.get(section)
+                    if isinstance(table, dict):
+                        check_dep_table(name, table, problems)
+    return problems
+
+
 def main() -> int:
     root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
-    problems: list[str] = []
+    problems: list[str] = check_manifests(root)
     for file in sorted(root.glob('crates/*/src/**/*.rs')):
         rel = file.relative_to(root)
         name = rel.as_posix()

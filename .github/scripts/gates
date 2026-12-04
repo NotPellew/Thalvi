@@ -34,8 +34,7 @@ node_checks() {
   in_dir "$dir" npm run build
 }
 
-# TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects:
-# CI sets it from `changed`, and AGENTS.md says when to set it locally.
+# TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects.
 tests() {
   local packages=${TESTS:-$1}
   if [[ $packages == none ]]; then
@@ -223,10 +222,67 @@ run_all() {
   echo "PASSED ${runnable[*]}"
 }
 
-usage() {
-  echo "usage: gates <component>" >&2
-  echo "components: ${components[*]} all" >&2
+# Runs one planned row: the command itself, or under GATES_DRY_RUN=1 just "PLAN <label>".
+plan() {
+  local label=$1
+  shift
+  if [[ ${GATES_DRY_RUN:-0} == 1 ]]; then
+    printf 'PLAN %s\n' "$label"
+  else
+    "$@"
+  fi
 }
+
+# Runs the gates for the units `changed BASE HEAD` prints: the server gate (desktop-windows on
+# Windows) narrowed with TESTS for desktop/app, plus the desktop-ui, speech and issue-sync gates;
+# `all` falls back to the full suite and `none` runs nothing.
+run_changed() {
+  local base=${1:-origin/main} head=${2:-HEAD} units server_gate pkgs=""
+  units=$(.github/scripts/changed "$base" "$head")
+  echo "Changed units: $units"
+  if [[ $units == none ]]; then
+    echo "PASSED (no gates affected)"
+    return 0
+  fi
+  if [[ $units == all ]]; then
+    TESTS='' plan "gates all" run_all
+    return 0
+  fi
+  case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*) server_gate=desktop-windows ;;
+    *) server_gate=server ;;
+  esac
+  if [[ " $units " == *" desktop "* || " $units " == *" app "* || " $units " == *" desktop-ui "* ]]; then
+    [[ " $units " == *" desktop "* ]] && pkgs+="-p thalvi-desktop "
+    [[ " $units " == *" app "* ]] && pkgs+="-p thalvi-app "
+    pkgs=${pkgs% }
+    pkgs=${pkgs:-none}
+    TESTS="$pkgs" plan "TESTS='$pkgs' gates $server_gate" run_component "$server_gate"
+  fi
+  if [[ " $units " == *" desktop-ui "* ]]; then
+    plan "gates desktop-ui" run_component desktop-ui
+  fi
+  if [[ " $units " == *" speech "* ]]; then
+    plan "gates speech" run_component speech
+  fi
+  if [[ " $units " == *" issues "* ]]; then
+    plan "gates issue-sync" run_component issue-sync
+  fi
+}
+
+usage() {
+  echo "usage: gates <component|all|changed [BASE [HEAD]]>" >&2
+  echo "components: ${components[*]} all changed" >&2
+}
+
+if [[ ${1:-} == changed ]]; then
+  if [[ $# -gt 3 ]]; then
+    usage
+    exit 2
+  fi
+  run_changed "${2:-origin/main}" "${3:-HEAD}"
+  exit 0
+fi
 
 if [[ $# -ne 1 ]]; then
   usage
