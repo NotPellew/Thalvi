@@ -77,6 +77,9 @@ pub struct DesktopConfig {
     /// Phrases the task ending runs, in file order.
     pub scripts: Vec<Script>,
     pub overlay: OverlayConfig,
+    /// Where the live words show while dictating. `Overlay` unless the user picks the text field,
+    /// so the file keeps the choice only when it is `field`.
+    pub live_words: LiveWords,
     /// The input device to open; `None` is the system default.
     pub microphone: Option<String>,
     pub look: Look,
@@ -125,6 +128,8 @@ struct RawDesktopConfig {
     scripts: Vec<RawScript>,
     #[serde(default)]
     overlay: OverlayConfig,
+    #[serde(default)]
+    live_words: LiveWords,
     #[serde(default)]
     microphone: Option<String>,
     #[serde(default)]
@@ -177,6 +182,44 @@ impl TryFrom<String> for Look {
             "holo" => Ok(Self::Holo),
             "gunmetal" => Ok(Self::Gunmetal),
             _ => Err("look must be plain, gunmetal, holo or neon.".to_owned()),
+        }
+    }
+}
+
+/// Where the live words show while dictating; `Overlay` unless the user picks the text field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", rename_all = "lowercase")]
+pub enum LiveWords {
+    #[default]
+    Overlay,
+    Field,
+}
+
+impl LiveWords {
+    /// The name the config file, the settings form and the metrics use.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Overlay => "overlay",
+            Self::Field => "field",
+        }
+    }
+
+    /// Whether this is the default, which the file does not store.
+    #[must_use]
+    pub const fn is_overlay(&self) -> bool {
+        matches!(self, Self::Overlay)
+    }
+}
+
+impl TryFrom<String> for LiveWords {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        match name.as_str() {
+            "overlay" => Ok(Self::Overlay),
+            "field" => Ok(Self::Field),
+            _ => Err("live_words must be overlay or field.".to_owned()),
         }
     }
 }
@@ -338,6 +381,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         apps,
         scripts,
         overlay: raw.overlay,
+        live_words: raw.live_words,
         microphone,
         look: raw.look,
         update_channel: raw.update_channel,
@@ -544,6 +588,8 @@ struct FileForm<'a> {
     apps: BTreeMap<&'a str, FileApp<'a>>,
     scripts: Vec<FileScript<'a>>,
     overlay: &'a OverlayConfig,
+    #[serde(skip_serializing_if = "LiveWords::is_overlay")]
+    live_words: LiveWords,
     microphone: Option<&'a str>,
     look: Look,
     update_channel: UpdateChannel,
@@ -647,6 +693,7 @@ impl DesktopConfig {
                 .collect(),
             scripts,
             overlay: &self.overlay,
+            live_words: self.live_words,
             microphone: self.microphone.as_deref(),
             look: self.look,
             update_channel: self.update_channel,
@@ -701,6 +748,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "apps",
     "scripts",
     "overlay",
+    "live_words",
     "microphone",
     "look",
     "update_channel",
@@ -1030,6 +1078,32 @@ mod tests {
         assert_eq!(written["gnome_paste"], serde_json::json!(true));
         assert_eq!(parse(&written.to_string()).unwrap(), on);
         assert!(parse(r#"{"gnome_paste": "yes"}"#).is_err());
+    }
+
+    #[test]
+    fn live_words_defaults_to_overlay_accepts_field_and_is_stored_only_when_field() {
+        let config = parse("{}").unwrap();
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(
+            written.get("live_words").is_none(),
+            "overlay is not written: {written}"
+        );
+        for (json, expected) in [
+            (r#"{"live_words": "overlay"}"#, serde_json::Value::Null),
+            (r#"{"live_words": "field"}"#, serde_json::json!("field")),
+        ] {
+            let config = parse(json).unwrap();
+            let written = serde_json::to_value(&config).unwrap();
+            assert_eq!(written["live_words"], expected, "{json}: {written}");
+            assert_eq!(parse(&written.to_string()).unwrap(), config, "{json}");
+        }
+        for json in [r#"{"live_words": "window"}"#, r#"{"live_words": "Field"}"#] {
+            let error = parse(json).unwrap_err().to_string();
+            assert!(
+                error.contains("live_words must be overlay or field."),
+                "{json}: {error}"
+            );
+        }
     }
 
     #[test]

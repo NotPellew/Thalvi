@@ -18,7 +18,7 @@ use thalvi_desktop::feed::Feed;
 use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
-use thalvi_desktop::host::{App, AppMatchLimit, Delivered, Host, HostError, PasteText, WebUrl, WindowApp};
+use thalvi_desktop::host::{App, AppMatchLimit, Delivered, DraftLimit, FieldDraft, FieldWords, Host, HostError, PasteText, WebUrl, WindowApp};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::{
@@ -54,6 +54,13 @@ impl Host for RecordingHost {
     fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
         self.called(if on { "learn_fields:true" } else { "learn_fields:false" });
         Ok(())
+    }
+    fn field_draft(&self, _target: &String) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
+        self.called("field_draft");
+        Err(DraftLimit::Unsupported("This replay offers no text-field draft."))
+    }
+    fn field_words(&self) -> FieldWords {
+        FieldWords::NotOffered { reason: "This replay offers no text-field draft." }
     }
     fn writing_target(&self, target: &String) -> Result<WindowApp, AppMatchLimit> {
         Ok(WindowApp::new(target.clone(), ""))
@@ -385,7 +392,7 @@ async fn closing_capture_local(cancel: bool) {
     let host = RecordingHost::default();
     let delivery = Delivery::new(host.clone());
     let recorder = Recorder::disabled();
-    let bound = delivery.bind(&recorder).await;
+    let bound = delivery.bind(&config, &recorder).await;
     let history = Arc::new(History::at(
         std::env::temp_dir().join(format!("formal-cancel-history-{cancel}.json")),
     ));

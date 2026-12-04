@@ -7,6 +7,7 @@ import type {
   Draft,
   DraftOutcome,
   Ending,
+  FieldWordsState,
   HistoryEntry,
   HistoryOutcome,
   KeyBind,
@@ -17,6 +18,7 @@ import type {
   ScriptSettings,
   AppSettings,
   LiveEntry,
+  LiveWords,
   Look,
   OnDeviceEntry,
   OpenAiEntry,
@@ -75,6 +77,8 @@ export interface PageContext {
   menuEntry: SwitchRead;
   /** Whether this desktop offers the paste-keys switch, or why that could not be read. */
   pasteKeys: PasteKeysRead;
+  /** Whether this desktop can show live words in the text field, or why that could not be read. */
+  fieldWords: FieldWordsRead;
   /** Shows a look on this window at once, before the desktop has saved it. */
   showLook: (look: Look) => void;
   /** Shows the page with this id. */
@@ -111,6 +115,9 @@ export type SwitchRead = SwitchState | { kind: "unreadable"; message: string };
 
 /** The paste-keys switch as read, or why it could not be. */
 export type PasteKeysRead = PasteKeysState | { kind: "unreadable"; message: string };
+
+/** Where live words can show in the text field as read, or why that could not be. */
+export type FieldWordsRead = FieldWordsState | { kind: "unreadable"; message: string };
 
 export interface Page {
   id: string;
@@ -2523,6 +2530,46 @@ function overlay({ settings, controls, apply }: PageContext): HTMLElement[] {
   ];
 }
 
+const LIVE_WORDS: readonly (readonly [LiveWords, string])[] = [
+  ["overlay", "In the overlay"],
+  ["field", "In the text field"],
+];
+
+/** Where the live words show while dictating; the field choice only where the desktop offers it. */
+function liveWords({ settings, apply, backend, live, fieldWords }: PageContext): HTMLElement[] {
+  const problem = note();
+  const offered = fieldWords.kind === "offered";
+  const reason = offered ? fieldWords.problem ?? "" : fieldWords.kind === "not_offered" ? fieldWords.reason : fieldWords.message;
+  say(problem, reason);
+  // A draft's problem arrives during a dictation, after the page was built.
+  const before = live.refresh;
+  live.refresh = () => {
+    before();
+    void backend.getFieldWords().then(
+      (state) => { say(problem, state.kind === "offered" ? (state.problem ?? "") : state.reason); },
+      (error: unknown) => { say(problem, errorText(error)); },
+    );
+  };
+  const group = uid("live-words");
+  const choices = LIVE_WORDS.map(([choice, label]) => {
+    const input = el("input", { type: "radio", name: group, value: choice, id: uid("r") });
+    input.checked = choice === settings.live_words;
+    input.disabled = choice === "field" && !offered;
+    input.addEventListener("change", () => {
+      if (input.checked) void apply((next) => {
+        next.live_words = choice;
+      });
+    });
+    return el("label", { class: "phrase", for: input.id, "data-choice": choice }, input, label);
+  });
+  return [
+    row("Live words while dictating", [
+      "Where the words show while you dictate.",
+      "Where the field can't take them, they show here.",
+    ], el("div", { class: "stack wide" }, ...choices, problem)),
+  ];
+}
+
 function look(context: PageContext): HTMLElement[] {
   const { settings, controls, apply, showLook } = context;
   const applied = el("small", { class: "applied", role: "status" });
@@ -2561,7 +2608,7 @@ function sounds({ settings, controls, apply }: PageContext): HTMLElement[] {
 }
 
 function overlayAndSounds(context: PageContext): HTMLElement[] {
-  return [...overlay(context), ...look(context), ...sounds(context)];
+  return [...overlay(context), ...liveWords(context), ...look(context), ...sounds(context)];
 }
 
 function appsTable({ settings, controls, apply }: PageContext, onApps: () => void): HTMLElement {

@@ -1066,6 +1066,7 @@ mod tests {
             committed: "hello".to_owned(),
             partial: None,
             notice: None,
+            words_in_field: false,
         }
     }
 

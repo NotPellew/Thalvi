@@ -450,6 +450,7 @@ mod tests {
                     committed: "secret words".to_owned(),
                     partial: Some("more".to_owned()),
                     notice: None,
+                    words_in_field: false,
                 },
                 Icon::Capturing,
                 "Thalvi: capturing",

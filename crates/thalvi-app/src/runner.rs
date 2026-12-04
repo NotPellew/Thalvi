@@ -28,7 +28,7 @@ use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, FieldDraft, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
@@ -43,7 +43,7 @@ use tokio::task::{JoinHandle, LocalSet};
 use crate::announcement::Announcements;
 use crate::status::{
     Failure, FailureKind, LighterModel, Mode, STARTING_NOTICE, Status, View, WAKE_DOWNLOAD_NOTICE,
-    load_notice,
+    WordsWhere, load_notice,
 };
 use crate::update::Stop;
 
@@ -484,6 +484,9 @@ pub(crate) struct Publisher {
     load_failure: Mutex<Option<Failure>>,
     /// What each published status change says to a screen reader.
     announcements: Announcements,
+    /// The draft of the capture in progress, whose words go to the text field; `None` between
+    /// captures.
+    draft: Mutex<Option<Arc<dyn FieldDraft>>>,
 }
 
 impl Publisher {
@@ -509,6 +512,7 @@ impl Publisher {
                     loading: None,
                     wake_words: true,
                     rebuilding: false,
+                    words_where: WordsWhere::default(),
                     offer: None,
                 },
                 requested_apply: 0,
@@ -520,7 +524,13 @@ impl Publisher {
             rebuilding: watch::channel(false).0,
             load_failure: Mutex::new(None),
             announcements: Announcements::new(announcer),
+            draft: Mutex::new(None),
         })
+    }
+
+    /// Gives the publisher the capture's draft handle, or drops it when the capture ends.
+    fn draft(self: &Arc<Self>, handle: Option<Arc<dyn FieldDraft>>) {
+        *self.draft.lock().unwrap_or_else(PoisonError::into_inner) = handle;
     }
 
     fn mutate<R>(&self, change: impl FnOnce(&mut PublisherState) -> R) -> R {
@@ -742,6 +752,31 @@ impl Publisher {
                     state.announced_finishing = false;
                 }
                 state.view.engine = engine.clone();
+                let draft = publisher
+                    .draft
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                match draft {
+                    Some(draft) => {
+                        if let EngineState::Capturing {
+                            committed, partial, ..
+                        } = engine
+                        {
+                            let partial = partial.as_deref().unwrap_or_default();
+                            draft.show(&format!(
+                                "{}{partial}",
+                                crate::overlay::spaced(committed, partial)
+                            ));
+                        }
+                        state.view.words_where = if draft.showing() {
+                            WordsWhere::Field
+                        } else {
+                            WordsWhere::Overlay
+                        };
+                    }
+                    None => state.view.words_where = WordsWhere::Overlay,
+                }
             }),
             Feedback::KeyRefused(refusal) => publisher.refused(refusal),
             Feedback::StreamingHoldReleased => {
@@ -1805,8 +1840,11 @@ impl<S: Rig> Runner<S> {
             let Some(session) = self.session.as_ref() else {
                 return Flow::Continue;
             };
-            self.delivery.bind(session.engine.recorder()).await
+            self.delivery
+                .bind(&self.config, session.engine.recorder())
+                .await
         };
+        self.publisher.draft(bound.draft().cloned());
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
             *self
@@ -1842,6 +1880,7 @@ impl<S: Rig> Runner<S> {
                 ..
             }) = session.as_mut()
             else {
+                publisher.draft(None);
                 return Flow::Continue;
             };
             requests.hold_problem = hold_problem.take();
@@ -1919,6 +1958,12 @@ impl<S: Rig> Runner<S> {
                 }
             }
         };
+        // The capture is over: its draft is dropped with the publisher's handle and the bound
+        // window, cleared without blocking, and never committed.
+        self.publisher.draft(None);
+        if let Some(session) = self.session.as_ref() {
+            self.delivery.drain_input_calls(session.engine.recorder());
+        }
         if let Some(config) = requests.pending.take() {
             self.pending = Some(config);
         }
@@ -2275,6 +2320,7 @@ pub(crate) fn needs_rebuild(old: &DesktopConfig, new: &DesktopConfig) -> bool {
 fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
     *old == DesktopConfig {
         look: old.look,
+        live_words: old.live_words,
         recordings: old.recordings,
         history: old.history,
         update_channel: old.update_channel,
@@ -2524,6 +2570,7 @@ mod tests {
     use super::*;
     use crate::overlay::Visibility;
     use crate::tray::title;
+    use thalvi_desktop::host::{DraftLimit, FieldWords};
 
     #[test]
     fn stopped_is_not_reported_until_background_writes_finish() {
@@ -2619,6 +2666,68 @@ mod tests {
         publisher.finish_apply(seq);
         assert!(queued.has_changed().unwrap(), "the rebuild finished");
         assert!(!*queued.borrow(), "the rebuild is done");
+    }
+
+    #[test]
+    fn a_capturing_state_with_a_draft_shows_its_words_in_the_field_and_hides_them_from_the_overlay_while_showing()
+     {
+        let (out, status) = watch::channel(Status::Paused);
+        let publisher = Publisher::new(out, EndingPauses::default());
+        publisher.mode(Mode::Idle);
+        let draft = Arc::new(TestDraft::default());
+        publisher.draft(Some(Arc::clone(&draft) as Arc<dyn FieldDraft>));
+        let sink = publisher.status_sink();
+        let capturing = |committed: &str, partial: Option<&str>| EngineState::Capturing {
+            committed: committed.to_owned(),
+            partial: partial.map(str::to_owned),
+            notice: None,
+        };
+        draft.set_showing(true);
+        sink(Feedback::State(&capturing("hello", Some("wor"))));
+        sink(Feedback::State(&capturing("hello world", None)));
+        assert_eq!(
+            draft.shown(),
+            ["hello wor", "hello world"],
+            "every published state's draft words go to the field in order"
+        );
+        assert!(
+            matches!(
+                &*status.borrow(),
+                Status::Capturing {
+                    words_in_field: true,
+                    ..
+                }
+            ),
+            "the overlay omits the words while they show in the field"
+        );
+
+        draft.set_showing(false);
+        sink(Feedback::State(&capturing("hello world", Some("again"))));
+        assert_eq!(
+            draft.shown(),
+            ["hello wor", "hello world", "hello world again"]
+        );
+        assert!(
+            matches!(
+                &*status.borrow(),
+                Status::Capturing {
+                    words_in_field: false,
+                    ..
+                }
+            ),
+            "the overlay shows the words again when the field is not showing them"
+        );
+
+        publisher.draft(None);
+        sink(Feedback::State(&capturing("more", None)));
+        assert_eq!(draft.shown().len(), 3, "no draft, no words to a field");
+        assert!(matches!(
+            &*status.borrow(),
+            Status::Capturing {
+                words_in_field: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -3776,6 +3885,7 @@ mod tests {
         pub(super) Arc<Mutex<Vec<String>>>,
         Arc<Mutex<Option<TestProbe>>>,
         Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
+        Arc<Mutex<Option<Arc<dyn FieldDraft>>>>,
     );
 
     impl TestHost {
@@ -3796,6 +3906,7 @@ mod tests {
                     gate: Arc::new(Mutex::new(None)),
                 }))),
                 Arc::new(Mutex::new(None)),
+                Arc::new(Mutex::new(None)),
             )
         }
 
@@ -3807,6 +3918,7 @@ mod tests {
                     source,
                     gate: Arc::new(Mutex::new(Some(gate))),
                 }))),
+                Arc::new(Mutex::new(None)),
                 Arc::new(Mutex::new(None)),
             )
         }
@@ -3836,6 +3948,20 @@ mod tests {
                 "learn_fields:false"
             });
             Ok(())
+        }
+
+        fn field_draft(&self, _: &String) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
+            self.called("field_draft");
+            Ok(self
+                .4
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Arc::new(TestDraft::default())))
+        }
+
+        fn field_words(&self) -> FieldWords {
+            FieldWords::Offered { problem: None }
         }
 
         fn watch_field(
@@ -3941,6 +4067,50 @@ mod tests {
         }
     }
 
+    /// A draft double that records the words it was told to show and commit.
+    #[derive(Default)]
+    struct TestDraft {
+        shown: Mutex<Vec<String>>,
+        commits: Mutex<Vec<String>>,
+        showing: std::sync::atomic::AtomicBool,
+    }
+
+    impl TestDraft {
+        fn set_showing(&self, showing: bool) {
+            self.showing
+                .store(showing, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn shown(&self) -> Vec<String> {
+            self.shown.lock().unwrap().clone()
+        }
+
+        fn commits(&self) -> Vec<String> {
+            self.commits.lock().unwrap().clone()
+        }
+    }
+
+    impl FieldDraft for TestDraft {
+        fn show(&self, text: &str) {
+            self.shown.lock().unwrap().push(text.to_owned());
+        }
+
+        fn showing(&self) -> bool {
+            self.showing.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn clear(&self) -> Result<(), HostError> {
+            self.set_showing(false);
+            Ok(())
+        }
+
+        fn commit(&self, text: &str) -> Result<(), HostError> {
+            self.commits.lock().unwrap().push(text.to_owned());
+            self.set_showing(false);
+            Ok(())
+        }
+    }
+
     fn request(route: CaptureRoute, text: &str) -> CaptureOutcome {
         CaptureOutcome::Accepted(thalvi_desktop::capture::CaptureRequest {
             route,
@@ -3971,7 +4141,7 @@ mod tests {
         let history = Arc::new(History::at(dir.join("history.json")));
         let drafts = Arc::new(Drafts::default());
         let config = DesktopConfig::from_json_str("{}").unwrap();
-        let bound = delivery.bind(&recorder).await;
+        let bound = delivery.bind(&config, &recorder).await;
         let (_input, state) = HoldInput::new();
         let mut key = Presses::new(state);
         let learning = Arc::new(Learning::default());
@@ -4026,7 +4196,12 @@ mod tests {
         let learning = Arc::new(Learning::default());
         let (enabled, enabled_rx) = watch::channel(true);
         let mut cancel = None;
-        let bound = delivery.bind(&Recorder::disabled()).await;
+        let bound = delivery
+            .bind(
+                &DesktopConfig::from_json_str("{}").unwrap(),
+                &Recorder::disabled(),
+            )
+            .await;
         let (_input, state) = HoldInput::new();
         let mut key = Presses::new(state);
         let finished = Settling {
@@ -4507,7 +4682,10 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             let mut watch = GatedWatch::new(&dir, at_probe);
-            let bound = watch.delivery.bind(&watch.recorder).await;
+            let bound = watch
+                .delivery
+                .bind(&watch.runner.config, &watch.recorder)
+                .await;
             let outcome = request(CaptureRoute::Paste, "Cyber X2");
             let finished = Settling {
                 delivery: &watch.delivery,
@@ -5468,6 +5646,7 @@ mod tests {
         feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
         host_calls: Arc<Mutex<Vec<&'static str>>>,
         texts: Arc<Mutex<Vec<String>>>,
+        draft: Arc<Mutex<Option<Arc<dyn FieldDraft>>>>,
         status: watch::Receiver<Status>,
         audio: watch::Receiver<AudioStatus>,
         feeding: watch::Receiver<bool>,
@@ -5550,11 +5729,13 @@ mod tests {
             };
             let host_calls = Arc::new(Mutex::new(Vec::new()));
             let texts = Arc::new(Mutex::new(Vec::new()));
+            let draft = Arc::new(Mutex::new(None));
             let host = TestHost(
                 Arc::clone(&host_calls),
                 Arc::clone(&texts),
                 Arc::new(Mutex::new(None)),
                 Arc::new(Mutex::new(None)),
+                Arc::clone(&draft),
             );
             let status = link.status_updates();
             let audio = link.audio_updates();
@@ -5576,6 +5757,7 @@ mod tests {
                 feed,
                 host_calls,
                 texts,
+                draft,
                 status,
                 audio,
                 feeding,
@@ -6033,6 +6215,85 @@ mod tests {
                 })
                 .await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_capture_with_a_field_draft_drops_the_draft_without_committing_or_pasting()
+    {
+        use thalvi_desktop::recognizer::RecognizerEvent;
+        use thalvi_desktop::wake::WakeEvent;
+
+        LocalSet::new()
+            .run_until(async {
+                let draft = Arc::new(TestDraft::default());
+                let weak = Arc::downgrade(&draft);
+                draft.set_showing(true);
+                let mut script = FedRun::configured(
+                    false,
+                    false,
+                    FedOptions {
+                        config: DesktopConfig::from_json_str(
+                            r#"{"ending_pause":{"paste":0},"history":{"enabled":false},"live_words":"field"}"#,
+                        )
+                        .unwrap(),
+                        ..FedOptions::default()
+                    },
+                );
+                *script.draft.lock().unwrap() = Some(Arc::clone(&draft) as Arc<dyn FieldDraft>);
+                yield_until("listening never started", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                script.server.ready();
+                script.wake.fire(WakeEvent::Capture);
+                let (feed, mut ended) = Feed::new(spoken_clip());
+                script.link.send(Control::Feed(feed));
+                feed_started(&mut ended, &script.feeding)
+                    .await
+                    .unwrap_or_else(|end| panic!("the file was refused: {end:?}"));
+                capture_started(&mut script).await;
+                assert!(
+                    script.host_calls.lock().unwrap().contains(&"field_draft"),
+                    "live words in the field opened a draft at bind"
+                );
+                // The host's own slot is scaffolding, not a production handle.
+                *script.draft.lock().unwrap() = None;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Partial("hel".to_owned())));
+                pump_until("the partial never reached the field", || !draft.shown().is_empty()).await;
+                assert!(
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Capturing { words_in_field: true, .. }
+                    ),
+                    "the words are in the field, so the overlay does not repeat them"
+                );
+
+                script.link.send(Control::Cancel);
+                status_until(&mut script.status, "the capture never ended", |status| {
+                    matches!(status, Status::Listening)
+                })
+                .await;
+                assert_eq!(draft.commits(), Vec::<String>::new(), "a cancelled capture never commits");
+                assert!(
+                    !script.host_calls.lock().unwrap().contains(&"deliver"),
+                    "nothing was pasted: {:?}",
+                    script.host_calls.lock().unwrap()
+                );
+                assert!(script.pasted().is_empty(), "nothing was delivered at all");
+                pump_until("the capture kept a draft handle after it ended", || {
+                    Arc::strong_count(&draft) == 1
+                })
+                .await;
+                drop(draft);
+                assert!(
+                    weak.upgrade().is_none(),
+                    "dropping the last handle ends the draft, which clears the field"
+                );
+                script.stop().await;
+            })
+            .await;
     }
 
     /// Starts a file's capture and fails it with a recognizer that cannot keep up.
