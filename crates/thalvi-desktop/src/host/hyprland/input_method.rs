@@ -59,6 +59,9 @@ struct Flags {
     showing: AtomicBool,
     /// The field has turned out not to take this capture's words.
     unavailable: AtomicBool,
+    /// The field showed this capture's words as preedit and then lost focus, so it may already
+    /// hold them as plain text.
+    maybe_in_field: AtomicBool,
 }
 
 /// The draft handle: the thread's command channel, the pipe that wakes it, and its flags.
@@ -126,7 +129,9 @@ impl FieldDraft for Draft {
     }
 
     fn state(&self) -> DraftState {
-        if self.flags.unavailable.load(Ordering::SeqCst) {
+        if self.flags.maybe_in_field.load(Ordering::SeqCst) {
+            DraftState::MaybeInField
+        } else if self.flags.unavailable.load(Ordering::SeqCst) {
             DraftState::Unavailable
         } else if self.flags.showing.load(Ordering::SeqCst) {
             DraftState::Showing
@@ -230,6 +235,8 @@ struct State {
     synced: u32,
     /// The latest words asked for while the input method was not active, shown once it is.
     pending: Option<String>,
+    /// A preedit was sent to the field while the input method was active.
+    sent_preedit: bool,
     /// The connection and the input-method seat.
     link: Link,
     flags: Arc<Flags>,
@@ -264,6 +271,7 @@ impl State {
             sync_sent: 0,
             synced: 0,
             pending: None,
+            sent_preedit: false,
             link: Link::Open,
             flags: Arc::new(Flags::default()),
         }
@@ -273,6 +281,10 @@ impl State {
     /// the rest of the capture.
     fn refuse(&mut self) {
         self.pending = None;
+        // Deactivation and connection loss do not say whether the client kept its preedit.
+        if self.sent_preedit {
+            self.flags.maybe_in_field.store(true, Ordering::SeqCst);
+        }
         self.flags.unavailable.store(true, Ordering::SeqCst);
     }
 
@@ -344,7 +356,12 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            im::Event::Activate => state.activation = Activation::Pending,
+            im::Event::Activate => {
+                if state.activation == Activation::On && state.sent_preedit {
+                    state.refuse();
+                }
+                state.activation = Activation::Pending;
+            }
             im::Event::Deactivate => {
                 if state.activation == Activation::On {
                     // Focus left the field: this capture falls back to the overlay for good.
@@ -600,6 +617,9 @@ fn handle(
                 && let Some(input) = state.input.clone()
             {
                 let end = i32::try_from(text.len()).unwrap_or(i32::MAX);
+                if !text.is_empty() {
+                    state.sent_preedit = true;
+                }
                 input.set_preedit_string(text, end, end);
                 input.commit(state.serial);
                 flush_through(conn, queue, state, FLUSH_TIME);
@@ -612,16 +632,19 @@ fn handle(
             }
         }
         Command::Clear(reply) => {
-            let result = if state.activation == Activation::On && state.link != Link::Lost {
-                clear_preedit(conn, queue, state);
-                Ok(())
-            } else if state.link == Link::Lost {
+            if state.sent_preedit
+                && !state.flags.unavailable.load(Ordering::SeqCst)
+                && !focused(target)
+            {
+                state.refuse();
+            }
+            let result = if state.link == Link::Lost {
                 Err(HostError::MaybePartial(
                     "The desktop's connection was lost. Check the window before trying again."
                         .to_owned(),
                 ))
             } else {
-                // Nothing is showing in the field, so there is nothing to clear.
+                clear_if_active(conn, queue, state);
                 Ok(())
             };
             let _ = reply.send(result);
@@ -645,6 +668,7 @@ fn handle(
                     )),
                 )
             } else if !focused(target) {
+                state.refuse();
                 (
                     "refused",
                     Err(HostError::NothingTyped(
@@ -695,16 +719,24 @@ fn clear_preedit(conn: &Connection, queue: &mut EventQueue<State>, state: &mut S
     state.flags.showing.store(false, Ordering::SeqCst);
 }
 
-/// Clears the preedit, destroys the input method and ends; a crash leaves no text behind.
+/// Clears only while the original activation can still take requests.
+fn clear_if_active(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State) {
+    if state.activation == Activation::On
+        && state.link == Link::Open
+        && !state.flags.unavailable.load(Ordering::SeqCst)
+    {
+        clear_preedit(conn, queue, state);
+    }
+}
+
+/// Clears the preedit, destroys the input method and ends.
 fn stop(
     conn: &Connection,
     queue: &mut EventQueue<State>,
     state: &mut State,
     input: &im::ZwpInputMethodV2,
 ) {
-    if state.activation == Activation::On && state.link != Link::Lost {
-        clear_preedit(conn, queue, state);
-    }
+    clear_if_active(conn, queue, state);
     input.destroy();
     let _ = conn.flush();
 }
