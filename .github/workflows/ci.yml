@@ -260,7 +260,7 @@ jobs:
         run: |
           image=$(find package -name '*.AppImage' -print -quit)
           test -n "$image"
-          .github/scripts/e2e/gnome/appimage-smoke "$image.missing" "$PWD/gnome-smoke"
+          .github/scripts/e2e/gnome/appimage-smoke "$image" "$PWD/gnome-smoke"
       - if: needs.changes.outputs.bundle != 'false'
         name: Check spoken endings through generated speech on GNOME
         env:
