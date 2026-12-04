@@ -153,6 +153,9 @@ pub enum DraftState {
     /// The field has turned out not to take the words; they show in the overlay for the rest of
     /// the capture.
     Unavailable,
+    /// The field showed this capture's words as preedit and then lost focus, so it may already
+    /// hold them as plain text; nothing may be inserted into it again for this capture.
+    MaybeInField,
 }
 
 /// One capture's draft of live words, shown in the focused text field through the desktop's input

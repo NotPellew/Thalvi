@@ -126,6 +126,7 @@ struct FakeDraftState {
     commits: Vec<String>,
     clears: usize,
     draft_state: DraftState,
+    state_after_clear: Option<DraftState>,
     commit_error: Option<HostError>,
 }
 
@@ -136,6 +137,14 @@ impl FakeDraft {
             .lock()
             .expect("the fake draft's lock")
             .draft_state = state;
+    }
+
+    /// Publishes a new state when a clear finishes processing desktop events.
+    pub fn state_on_clear(&self, state: DraftState) {
+        self.state
+            .lock()
+            .expect("the fake draft's lock")
+            .state_after_clear = Some(state);
     }
 
     /// Makes `commit` fail with `error`.
@@ -189,7 +198,11 @@ impl FieldDraft for FakeDraft {
     fn clear(&self) -> Result<(), HostError> {
         let mut state = self.state.lock().expect("the fake draft's lock");
         state.clears += 1;
-        state.draft_state = DraftState::Unavailable;
+        if let Some(after) = state.state_after_clear.take() {
+            state.draft_state = after;
+        } else if state.draft_state != DraftState::MaybeInField {
+            state.draft_state = DraftState::Unavailable;
+        }
         Ok(())
     }
 

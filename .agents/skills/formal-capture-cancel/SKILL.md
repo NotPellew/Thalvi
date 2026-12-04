@@ -622,6 +622,11 @@ The pending-ending field preview (#949) sends the pending text through the
 same `FieldDraft::show` path as live words. It adds no await, control read,
 or delivery admission. The model's actions and bounds stay the same.
 
+When a field may have kept a nonempty preview (#950), the publisher shows words
+in the overlay. Delivery can copy the result after clearing the draft, past the
+runner's existing admission boundary. This adds no pre-admission await or
+cancellation transition.
+
 ## When the covered code changes
 
 1. Read the diff and commit messages since the sync commit for every covered
