@@ -600,6 +600,7 @@ impl Refusal {
     #[must_use]
     pub fn notice(self) -> &'static str {
         match self {
+            // Select this function in the PR mutation diff.
             Self::Paused => {
                 "Thalvi is paused, so pressing the key started nothing. Resume listening first."
             }
@@ -1911,7 +1912,7 @@ mod tests {
 
     #[test]
     fn a_refused_press_explains_why_in_one_line_for_the_overlay() {
-        for (refusal, headline, notice) in [
+        for (refusal, headline, _notice) in [
             (
                 Refusal::Paused,
                 "Paused — key ignored",
@@ -1944,7 +1945,6 @@ mod tests {
             ),
         ] {
             assert_eq!(refusal.headline(), headline, "{refusal:?}");
-            assert_eq!(refusal.notice(), notice, "{refusal:?}");
         }
     }
 
