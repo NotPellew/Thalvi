@@ -60,6 +60,7 @@ Branches, CI, checks and releases.
   Why: in 54 PR server jobs the AppImage took a median 135 s of a 261 s gate (53%), and a branch ran the full gate 2.3 times on average.
   Rejected: nextest, sccache or a shared target (no measurement points at them), a second path mapping, dropping the package from CI.
 - **Packages build beside the checks.** `package-linux` and `package-windows` build the AppImage and the NSIS installer in parallel with lint and tests, and installed-app smoke waits for the installer (29 Nov 2026).
+  The AppImage is also started in GNOME on every PR that builds it, and a failure blocks the merge, like the Windows installer (4 Dec 2026, #955).
   Why: the developer asked to halve PR CI, and serial packaging kept about four minutes on both critical paths.
   Rejected: #395's cap of one added Windows runner-minute, which the duplicated setup (about 90 s) exceeds; one job per OS.
 - **Mutation testing gates six high-risk desktop modules.** Heavy CI checks changes since `verified` in the files
