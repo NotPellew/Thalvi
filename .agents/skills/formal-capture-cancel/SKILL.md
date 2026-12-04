@@ -603,6 +603,16 @@ Shortest trace of the fixed bug, kept to read the model:
 Cancel enqueued after step 4 reached the same bug; the CPU replay uses that
 order. Step 7 now finds `ended` set by step 5 and admits nothing.
 
+Live words in the text field (#777) gives `Bound` an optional draft handle that
+`Delivery::bind` opens when the setting says `field`. `Runner::capture` hands the handle
+to the publisher at bind and drops it when the capture ends, and `Publisher::status_sink`
+sends each published capture's words to it; these are synchronous runner-local updates
+with no control receive and no write to `Requests::ended`. In `Delivery::finish` a
+cancelled capture still returns before any draft work, and `Delivery::paste_in` commits
+through the draft or clears it only after admission, as host actions beside `deliver`, so
+the draft adds no await, queue step or cancellation write before the final empty receive.
+Model actions and bounds are unchanged.
+
 ## When the covered code changes
 
 1. Read the diff and commit messages since the sync commit for every covered

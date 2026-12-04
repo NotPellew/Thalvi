@@ -547,6 +547,8 @@ pub fn settings_json(config: &DesktopConfig) -> Result<Value, String> {
         );
         // The file keeps this switch only when it is on; the form always shows it.
         settings.insert("gnome_paste".to_owned(), config.gnome_paste.into());
+        // The file keeps the choice only when it is the field; the form always shows it.
+        settings.insert("live_words".to_owned(), config.live_words.name().into());
     }
     Ok(settings)
 }
@@ -794,6 +796,7 @@ mod tests {
         assert_eq!(settings["microphone"], Value::Null);
         assert_eq!(settings["look"], json!("plain"));
         assert_eq!(settings["overlay"], json!({"show": true, "draft": true}));
+        assert_eq!(settings["live_words"], json!("overlay"));
     }
 
     #[test]
@@ -803,10 +806,14 @@ mod tests {
         settings["overlay"]["draft"] = json!(false);
         settings["microphone"] = json!("USB Mic");
         settings["look"] = json!("holo");
+        settings["live_words"] = json!("field");
         settings["recordings"] = json!({"metrics": true, "text": false, "audio": true});
 
         let saved = store.save(settings, &store_defaults()).unwrap();
         let reloaded = store.load().unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap();
+        assert_eq!(written["live_words"], json!("field"), "field is stored");
         let leftovers: Vec<_> = std::fs::read_dir(store.path.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -816,6 +823,10 @@ mod tests {
         assert!(!saved.overlay.draft);
         assert_eq!(saved.microphone.as_deref(), Some("USB Mic"));
         assert_eq!(saved.look, Look::Holo);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["live_words"],
+            json!("field")
+        );
         assert_eq!(reloaded, saved);
         assert!(
             !serde_json::to_string(&saved).unwrap().contains("themes"),
@@ -850,6 +861,11 @@ mod tests {
         };
         store.save(settings.clone(), &store_defaults()).unwrap();
         assert_eq!(file().get("keys"), None, "the defaults are not stored");
+        assert_eq!(
+            file().get("live_words"),
+            None,
+            "the overlay default is not stored"
+        );
 
         settings["keys"] = json!([
             {"action": "dictate", "mode": "toggle", "key": "F8"},

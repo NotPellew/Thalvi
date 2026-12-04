@@ -227,8 +227,8 @@ mod tests {
         outcome: &CaptureOutcome,
     ) -> (Option<Draft>, Delivery<FakeHost>) {
         let delivery = Delivery::new(host);
-        let bound = delivery.bind(&Recorder::disabled()).await;
         let config = DesktopConfig::from_json_str("{}").unwrap();
+        let bound = delivery.bind(&config, &Recorder::disabled()).await;
         let finished = delivery
             .finish(outcome, &bound, &config, &Recorder::disabled())
             .await;

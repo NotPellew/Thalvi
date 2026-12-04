@@ -16,6 +16,7 @@ mod windows;
 
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -106,6 +107,64 @@ pub struct InputCall {
     pub name: &'static str,
     pub outcome: &'static str,
     pub latency: Duration,
+}
+
+/// Why desktops other than Hyprland cannot show live words in the text field.
+pub const FIELD_WORDS_HYPRLAND_ONLY: &str = "Words show in the text field only on Hyprland.";
+
+/// Whether this desktop can show the live words in the text field while dictating, and how that
+/// is going.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FieldWords {
+    /// This desktop cannot; `reason` says so in plain words.
+    NotOffered {
+        /// Why not, as Settings shows it.
+        reason: &'static str,
+    },
+    /// It can; `problem` is the last reason a draft could not take the field, in plain words,
+    /// cleared when a later draft becomes active or the setting is switched to the field again.
+    Offered { problem: Option<String> },
+}
+
+impl Default for FieldWords {
+    fn default() -> Self {
+        Self::NotOffered {
+            reason: FIELD_WORDS_HYPRLAND_ONLY,
+        }
+    }
+}
+
+/// Why a desktop cannot open a draft of live words in the text field at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftLimit {
+    /// This desktop cannot, as `reason` says.
+    Unsupported(&'static str),
+}
+
+/// One capture's draft of live words, shown in the focused text field through the desktop's input
+/// method. Dropping the last handle clears the preedit, destroys the input method and ends its
+/// thread, without blocking.
+pub trait FieldDraft: Send + Sync {
+    /// Shows `text` as the field's preedit. Returns at once; only the latest text is sent.
+    fn show(&self, text: &str);
+
+    /// Whether the words are showing in the field: the input method is active and the last
+    /// preedit was sent. Never blocks.
+    fn showing(&self) -> bool;
+
+    /// Clears the preedit, waiting up to 250 ms for it to be flushed.
+    ///
+    /// # Errors
+    /// Why the preedit could not be cleared.
+    fn clear(&self) -> Result<(), HostError>;
+
+    /// Commits `text` into the field, waiting up to 250 ms for it to be flushed.
+    ///
+    /// # Errors
+    /// [`HostError::NothingTyped`] when the input method is not active, so the caller pastes
+    /// instead, or the bound window no longer has focus.
+    fn commit(&self, text: &str) -> Result<(), HostError>;
 }
 
 /// What became of the clipboard after a paste reached the window.
@@ -401,6 +460,19 @@ pub trait Host: Send + Sync {
     /// # Errors
     /// Why this desktop cannot read that app's field.
     fn watch_field(&self, target: &Self::Target) -> Result<Box<dyn FieldProbe>, FieldLimit>;
+
+    /// Opens a draft of live words in `target`'s text field for one capture, resolving where live
+    /// words show once per capture, here where the bound window is known. Returns at once and
+    /// does no I/O on the caller; later outcomes reach [`Host::field_words`] and
+    /// [`Host::take_input_calls`].
+    ///
+    /// # Errors
+    /// Why this desktop cannot open a draft at all.
+    fn field_draft(&self, target: &Self::Target) -> Result<Arc<dyn FieldDraft>, DraftLimit>;
+
+    /// Whether this desktop can show live words in the text field, with the last problem in plain
+    /// words.
+    fn field_words(&self) -> FieldWords;
 
     /// Starts the field listener when learning turns on, and stops it when learning turns off.
     /// Call whenever the switch changes and once at start with its current value. Do no I/O on

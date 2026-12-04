@@ -781,6 +781,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::get_menu_entry,
             commands::set_menu_entry,
             commands::get_paste_keys_switch,
+            commands::get_field_words,
             commands::validate_speech_model_folder,
             commands::list_wake_models,
             commands::validate_wake_model_choices,

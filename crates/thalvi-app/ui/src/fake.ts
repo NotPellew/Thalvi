@@ -94,6 +94,7 @@ const SETTINGS: Settings = {
   apps: { slack: { classes: ["Slack"], executables: ["slack.exe"], input_keys: [] } },
   scripts: [{ phrase: "open the docs", action: "open_url", destination: "https://example.com/docs", label: "docs" }],
   overlay: { show: true, draft: true },
+  live_words: "overlay",
   microphone: null,
   look: "plain",
   update_channel: "stable",
@@ -441,6 +442,12 @@ export function fakeBackend(params: URLSearchParams): Backend {
         params.has("gnome")
           ? { kind: "offered", problem: params.has("gnome-problem") ? text("GNOME refused Thalvi's request to press keys.") : null }
           : { kind: "not_offered" },
+      ),
+    getFieldWords: () =>
+      Promise.resolve(
+        params.has("hyprland")
+          ? { kind: "offered", problem: params.has("hyprland-problem") ? text("Another input method is running, so words show in the overlay.") : null }
+          : { kind: "not_offered", reason: text("Words show in the text field only on Hyprland.") },
       ),
     setMenuEntry: (on) => {
       menuEntry = on;

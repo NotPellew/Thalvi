@@ -8,15 +8,15 @@ mod xwayland;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall,
-    OverlayEvent, OverlayFrame, PasteKeys, PasteText, RequestServer, Restored, WebUrl, WindowApp,
-    channel,
+    App, AppMatchLimit, Delivered, DraftLimit, FIELD_WORDS_HYPRLAND_ONLY, FieldDraft, FieldWords,
+    HoldReport, HoldSource, Host, HostError, InputCall, OverlayEvent, OverlayFrame, PasteKeys,
+    PasteText, RequestServer, Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -328,6 +328,22 @@ impl Host for Desktop {
             Self::Gnome(_) => Err(FieldLimit::Desktop(
                 "Learning from corrections isn't available on this desktop yet.",
             )),
+        }
+    }
+
+    fn field_draft(&self, target: &Target) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
+        match (self, target) {
+            (Self::Hyprland(host), Target::Window(window)) => host.field_draft(window),
+            _ => Err(DraftLimit::Unsupported(FIELD_WORDS_HYPRLAND_ONLY)),
+        }
+    }
+
+    fn field_words(&self) -> FieldWords {
+        match self {
+            Self::Hyprland(host) => host.field_words(),
+            Self::Gnome(_) => FieldWords::NotOffered {
+                reason: FIELD_WORDS_HYPRLAND_ONLY,
+            },
         }
     }
 
