@@ -142,6 +142,19 @@ pub enum DraftLimit {
     Unsupported(&'static str),
 }
 
+/// Where one capture's field draft stands right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DraftState {
+    /// The input method is still opening, so the field may still take the words.
+    #[default]
+    Opening,
+    /// The words are showing in the field as its preedit.
+    Showing,
+    /// The field has turned out not to take the words; they show in the overlay for the rest of
+    /// the capture.
+    Unavailable,
+}
+
 /// One capture's draft of live words, shown in the focused text field through the desktop's input
 /// method. Dropping the last handle clears the preedit, destroys the input method and ends its
 /// thread, without blocking.
@@ -149,9 +162,9 @@ pub trait FieldDraft: Send + Sync {
     /// Shows `text` as the field's preedit. Returns at once; only the latest text is sent.
     fn show(&self, text: &str);
 
-    /// Whether the words are showing in the field: the input method is active and the last
-    /// preedit was sent. Never blocks.
-    fn showing(&self) -> bool;
+    /// Where the draft stands: still opening, showing in the field, or known not to take it.
+    /// Never blocks.
+    fn state(&self) -> DraftState;
 
     /// Clears the preedit, waiting up to 250 ms for it to be flushed.
     ///

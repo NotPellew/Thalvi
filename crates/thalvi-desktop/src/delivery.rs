@@ -11,7 +11,9 @@ use tokio::task::JoinHandle;
 use crate::capture::CaptureRoute;
 use crate::config::{DesktopConfig, LiveWords};
 use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, FieldDraft, Host, HostError, PasteText, Restored, WindowApp};
+use crate::host::{
+    Delivered, DraftState, FieldDraft, Host, HostError, PasteText, Restored, WindowApp,
+};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
@@ -311,12 +313,12 @@ where
 
     /// Whether the bound capture's showing draft can take `text` into the field: a paste or a
     /// write, not a submit, in a bound window that is not a terminal, one line of at most
-    /// [`MAX_COMMIT_BYTES`] bytes.
+    /// [`MAX_COMMIT_BYTES`] bytes. Only a preedit that really showed in the field counts.
     fn draft_fits(&self, bound: &Bound<H::Target>, text: &str, enter: bool) -> bool {
         match (bound.draft(), bound.result.as_ref()) {
             (Some(draft), Ok(target)) => {
                 !enter
-                    && draft.showing()
+                    && draft.state() == DraftState::Showing
                     && !self.host.is_terminal(target)
                     && !text.contains('\n')
                     && text.len() <= MAX_COMMIT_BYTES
@@ -1450,7 +1452,7 @@ mod tests {
     async fn a_one_line_paste_with_a_showing_draft_commits_into_the_field_and_never_touches_the_clipboard()
      {
         let draft = FakeDraft::default();
-        draft.showing(true);
+        draft.set_state(DraftState::Showing);
         let (finished, seen) = drafted(
             FakeHost::default(),
             &draft,
@@ -1479,7 +1481,7 @@ mod tests {
                 FakeHost::default(),
                 CaptureRoute::Paste,
                 "one\ntwo",
-                true,
+                DraftState::Showing,
                 None,
                 true,
             ),
@@ -1488,7 +1490,7 @@ mod tests {
                 FakeHost::default().terminal(),
                 CaptureRoute::Paste,
                 "one\ntwo",
-                true,
+                DraftState::Showing,
                 None,
                 false,
             ),
@@ -1497,7 +1499,7 @@ mod tests {
                 FakeHost::default(),
                 CaptureRoute::Submit,
                 "hi",
-                true,
+                DraftState::Showing,
                 None,
                 true,
             ),
@@ -1506,16 +1508,25 @@ mod tests {
                 FakeHost::default(),
                 CaptureRoute::Paste,
                 &"x".repeat(4_001),
-                true,
+                DraftState::Showing,
                 None,
                 true,
             ),
             (
-                "not showing",
+                "still opening",
                 FakeHost::default(),
                 CaptureRoute::Paste,
                 "hi",
-                false,
+                DraftState::Opening,
+                None,
+                true,
+            ),
+            (
+                "the field refused the words",
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                "hi",
+                DraftState::Unavailable,
                 None,
                 true,
             ),
@@ -1524,16 +1535,16 @@ mod tests {
                 FakeHost::default(),
                 CaptureRoute::Paste,
                 "hi",
-                true,
+                DraftState::Showing,
                 Some(HostError::NothingTyped(
                     "The input method is not active.".to_owned(),
                 )),
                 true,
             ),
         ];
-        for (label, host, route, text, showing, commit_error, pasted) in cases {
+        for (label, host, route, text, state, commit_error, pasted) in cases {
             let draft = FakeDraft::default();
-            draft.showing(showing);
+            draft.set_state(state);
             let failing = commit_error.is_some();
             if let Some(error) = commit_error {
                 draft.failing_commit(error);
@@ -1567,7 +1578,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_capture_with_a_draft_never_commits_nor_pastes() {
         let draft = FakeDraft::default();
-        draft.showing(true);
+        draft.set_state(DraftState::Showing);
         let (finished, seen) = drafted(
             FakeHost::default(),
             &draft,
@@ -1588,7 +1599,8 @@ mod tests {
     #[tokio::test]
     async fn a_busy_seat_reports_its_problem_and_the_capture_pastes_in_the_overlay_as_today() {
         let problem = "Another input method is running, so words show in the overlay.".to_owned();
-        let draft = FakeDraft::default(); // not showing: the seat is busy
+        let draft = FakeDraft::default();
+        draft.set_state(DraftState::Unavailable); // the seat is busy, so the field refuses the words
         let host = FakeHost::default()
             .drafting(Arc::new(draft.clone()))
             .field_words(FieldWords::Offered {

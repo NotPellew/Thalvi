@@ -20,7 +20,7 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
 };
 
 use super::Window;
-use crate::host::{FieldDraft, HostError, InputCall};
+use crate::host::{DraftState, FieldDraft, HostError, InputCall};
 
 /// How long a preedit, clear or commit waits to be flushed to the field.
 const FLUSH_TIME: Duration = Duration::from_millis(250);
@@ -52,12 +52,21 @@ enum Command {
     Stop,
 }
 
+/// The draft's published state, shared between the handle and the connection thread.
+#[derive(Default)]
+struct Flags {
+    /// The last preedit was sent while the input method was active.
+    showing: AtomicBool,
+    /// The field has turned out not to take this capture's words.
+    unavailable: AtomicBool,
+}
+
 /// The draft handle: the thread's command channel, the pipe that wakes it, and its flags.
 struct Draft {
     commands: Mutex<Sender<Command>>,
     wake: OwnedFd,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    showing: Arc<AtomicBool>,
+    flags: Arc<Flags>,
     calls: Arc<Mutex<Vec<InputCall>>>,
 }
 
@@ -73,23 +82,18 @@ pub fn draft(
     let Ok((woken, wake)) = pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC) else {
         record(&calls, "field_draft", "failed", Duration::ZERO);
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
-        return Arc::new(Unreachable {
-            showing: Arc::new(AtomicBool::new(false)),
-            calls,
-        });
+        return Arc::new(Unreachable { calls });
     };
-    let showing = Arc::new(AtomicBool::new(false));
+    let flags = Arc::new(Flags::default());
     let worker = std::thread::Builder::new()
         .name("thalvi-input-method".to_owned())
         .spawn({
-            let showing = Arc::clone(&showing);
+            let flags = Arc::clone(&flags);
             let target = target.clone();
             let problem = Arc::clone(problem);
             let calls = Arc::clone(&calls);
             move || {
-                work(
-                    &target, &problem, &calls, &focused, &asked, &woken, &showing,
-                );
+                work(&target, &problem, &calls, &focused, &asked, &woken, &flags);
             }
         });
     if let Ok(worker) = worker {
@@ -97,16 +101,13 @@ pub fn draft(
             commands: Mutex::new(commands),
             wake,
             worker: Mutex::new(Some(worker)),
-            showing,
+            flags,
             calls,
         })
     } else {
         record(&calls, "field_draft", "failed", Duration::ZERO);
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
-        Arc::new(Unreachable {
-            showing: Arc::new(AtomicBool::new(false)),
-            calls,
-        })
+        Arc::new(Unreachable { calls })
     }
 }
 
@@ -124,8 +125,14 @@ impl FieldDraft for Draft {
         self.send(Command::Show(text.to_owned()));
     }
 
-    fn showing(&self) -> bool {
-        self.showing.load(Ordering::SeqCst)
+    fn state(&self) -> DraftState {
+        if self.flags.unavailable.load(Ordering::SeqCst) {
+            DraftState::Unavailable
+        } else if self.flags.showing.load(Ordering::SeqCst) {
+            DraftState::Showing
+        } else {
+            DraftState::Opening
+        }
     }
 
     fn clear(&self) -> Result<(), HostError> {
@@ -168,17 +175,16 @@ impl Drop for Draft {
     }
 }
 
-/// A draft whose thread could not start: nothing shows, and nothing commits.
+/// A draft whose thread could not start: the field cannot take the words, and nothing commits.
 struct Unreachable {
-    showing: Arc<AtomicBool>,
     calls: Arc<Mutex<Vec<InputCall>>>,
 }
 
 impl FieldDraft for Unreachable {
     fn show(&self, _text: &str) {}
 
-    fn showing(&self) -> bool {
-        self.showing.load(Ordering::SeqCst)
+    fn state(&self) -> DraftState {
+        DraftState::Unavailable
     }
 
     fn clear(&self) -> Result<(), HostError> {
@@ -226,7 +232,7 @@ struct State {
     pending: Option<String>,
     /// The connection and the input-method seat.
     link: Link,
-    showing: Arc<AtomicBool>,
+    flags: Arc<Flags>,
 }
 
 /// The input method's activation: off, armed by an `activate` awaiting its `done`, or on.
@@ -259,8 +265,21 @@ impl State {
             synced: 0,
             pending: None,
             link: Link::Open,
-            showing: Arc::new(AtomicBool::new(false)),
+            flags: Arc::new(Flags::default()),
         }
+    }
+
+    /// The field has turned out not to take this capture's words: the overlay shows them for
+    /// the rest of the capture.
+    fn refuse(&mut self) {
+        self.pending = None;
+        self.flags.unavailable.store(true, Ordering::SeqCst);
+    }
+
+    /// The desktop's connection is gone, so the field cannot take the words.
+    fn lose(&mut self) {
+        self.link = Link::Lost;
+        self.refuse();
     }
 }
 
@@ -327,8 +346,12 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
         match event {
             im::Event::Activate => state.activation = Activation::Pending,
             im::Event::Deactivate => {
+                if state.activation == Activation::On {
+                    // Focus left the field: this capture falls back to the overlay for good.
+                    state.refuse();
+                }
                 state.activation = Activation::Off;
-                state.showing.store(false, Ordering::SeqCst);
+                state.flags.showing.store(false, Ordering::SeqCst);
             }
             im::Event::Done => {
                 state.serial += 1;
@@ -336,13 +359,14 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
                     state.activation = Activation::On;
                 }
                 if state.activation != Activation::On {
-                    state.showing.store(false, Ordering::SeqCst);
+                    state.flags.showing.store(false, Ordering::SeqCst);
                 }
             }
             im::Event::Unavailable => {
                 state.link = Link::Busy;
                 state.activation = Activation::Off;
-                state.showing.store(false, Ordering::SeqCst);
+                state.flags.showing.store(false, Ordering::SeqCst);
+                state.refuse();
             }
             _ => {}
         }
@@ -357,27 +381,30 @@ fn work(
     focused: &dyn Fn(&Window) -> bool,
     commands: &Receiver<Command>,
     woken: &OwnedFd,
-    showing: &Arc<AtomicBool>,
+    flags: &Arc<Flags>,
 ) {
     let started = Instant::now();
     let Ok(conn) = Connection::connect_to_env() else {
         record(calls, "field_draft", "failed", started.elapsed());
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
+        flags.unavailable.store(true, Ordering::SeqCst);
         return;
     };
     let Ok((globals, mut queue)) = registry_queue_init::<State>(&conn) else {
         record(calls, "field_draft", "failed", started.elapsed());
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(FAILED.to_owned());
+        flags.unavailable.store(true, Ordering::SeqCst);
         return;
     };
     let mut state = State::new(&globals, &queue.handle());
-    state.showing = Arc::clone(showing);
+    state.flags = Arc::clone(flags);
     if queue.roundtrip(&mut state).is_err() {
-        state.link = Link::Lost;
+        state.lose();
     }
     let (Some(seat), Some(manager)) = (state.seat.clone(), state.manager.clone()) else {
         record(calls, "field_draft", "no_protocol", started.elapsed());
         *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(NO_PROTOCOL.to_owned());
+        state.refuse();
         return;
     };
     let input = manager.get_input_method(&seat, &queue.handle(), ());
@@ -432,6 +459,7 @@ fn work(
                 }
             } else if Instant::now() >= deadline {
                 opened = Some(("no_field", None));
+                state.refuse();
             }
             if let Some((outcome, problem_text)) = opened {
                 record(calls, "field_draft", outcome, started.elapsed());
@@ -496,12 +524,12 @@ fn next(
             Err(TryRecvError::Disconnected) => return Next::Closed,
         }
         if conn.flush().is_err() {
-            state.link = Link::Lost;
+            state.lose();
             return Next::Events;
         }
         let Some(guard) = conn.prepare_read() else {
             if queue.dispatch_pending(state).is_err() {
-                state.link = Link::Lost;
+                state.lose();
                 return Next::Events;
             }
             if wait.is_some() {
@@ -532,7 +560,7 @@ fn next(
             }
             Some((false, true)) => {
                 if guard.read().is_err() || queue.dispatch_pending(state).is_err() {
-                    state.link = Link::Lost;
+                    state.lose();
                     return Next::Events;
                 }
                 if wait.is_some() {
@@ -565,8 +593,7 @@ fn handle(
     command: Command,
 ) {
     match command {
-        Command::Stop => {}
-        Command::Show(text) => {
+        Command::Show(text) if !state.flags.unavailable.load(Ordering::SeqCst) => {
             // `next` already coalesced the shows queued together, so only this text is sent.
             if state.activation == Activation::On
                 && state.link != Link::Lost
@@ -576,9 +603,10 @@ fn handle(
                 input.set_preedit_string(text, end, end);
                 input.commit(state.serial);
                 flush_through(conn, queue, state, FLUSH_TIME);
-                state
-                    .showing
-                    .store(state.link != Link::Lost, Ordering::SeqCst);
+                state.flags.showing.store(
+                    state.link == Link::Open && state.activation == Activation::On,
+                    Ordering::SeqCst,
+                );
             } else {
                 state.pending = Some(text);
             }
@@ -607,7 +635,9 @@ fn handle(
                             .to_owned(),
                     )),
                 )
-            } else if state.activation != Activation::On {
+            } else if state.activation != Activation::On
+                || state.flags.unavailable.load(Ordering::SeqCst)
+            {
                 (
                     "not_active",
                     Err(HostError::NothingTyped(
@@ -628,7 +658,7 @@ fn handle(
                         input.commit_string(text);
                         input.commit(state.serial);
                         flush_through(conn, queue, state, FLUSH_TIME);
-                        state.showing.store(false, Ordering::SeqCst);
+                        state.flags.showing.store(false, Ordering::SeqCst);
                         if state.link == Link::Lost {
                             (
                                 "failed",
@@ -651,6 +681,7 @@ fn handle(
             };
             let _ = reply.send((outcome, result));
         }
+        Command::Stop | Command::Show(_) => {}
     }
 }
 
@@ -661,7 +692,7 @@ fn clear_preedit(conn: &Connection, queue: &mut EventQueue<State>, state: &mut S
         input.commit(state.serial);
         flush_through(conn, queue, state, FLUSH_TIME);
     }
-    state.showing.store(false, Ordering::SeqCst);
+    state.flags.showing.store(false, Ordering::SeqCst);
 }
 
 /// Clears the preedit, destroys the input method and ends; a crash leaves no text behind.
@@ -696,12 +727,12 @@ fn flush_through(
             return;
         }
         if conn.flush().is_err() {
-            state.link = Link::Lost;
+            state.lose();
             return;
         }
         let Some(guard) = conn.prepare_read() else {
             if queue.dispatch_pending(state).is_err() {
-                state.link = Link::Lost;
+                state.lose();
             }
             continue;
         };
@@ -720,7 +751,7 @@ fn flush_through(
                     .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
                 {
                     if guard.read().is_err() || queue.dispatch_pending(state).is_err() {
-                        state.link = Link::Lost;
+                        state.lose();
                     }
                 } else {
                     drop(guard);
@@ -728,7 +759,7 @@ fn flush_through(
             }
             Err(_) => {
                 drop(guard);
-                state.link = Link::Lost;
+                state.lose();
             }
         }
     }
