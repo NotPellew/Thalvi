@@ -3512,6 +3512,8 @@ mod tests {
             (r#"{"update_channel": "development"}"#, false),
             (r#"{"history": {"enabled": false}}"#, false),
             (r#"{"look": "neon"}"#, false),
+            // Live words move between the overlay and the field per capture at bind.
+            (r#"{"live_words": "field"}"#, false),
             (
                 r#"{"history": {"limit": 5}, "recordings": {"audio": true}}"#,
                 false,
