@@ -175,7 +175,10 @@ only `--in-diff` against the base with no desktop session and a throwaway
 - Branches: `<type>/<slug>`, three hyphenated words or fewer, cut from
   `main`.
 - A release bumps the version on `main` through a PR (`chore(desktop):
-  release X.Y.Z`), then tags `desktop-vX.Y.Z` on `main`.
+  release X.Y.Z`) that merges after the owner's review. Once Heavy passes on
+  that merge commit, including its `verified` job, the release agent creates
+  and pushes `desktop-vX.Y.Z` on that commit. The owner approves publishing
+  in the `release` environment.
 - The PR title becomes the merge commit's subject. The body states the
   problem, then the fix. PRs target `main`. `Closes #N` closes the issue
   when the PR merges. The Issues workflow reopens those issues when a merged
