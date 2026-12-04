@@ -618,6 +618,10 @@ opening, showing or unavailable state. This adds no await or control read.
 The host can commit only a showing draft after the existing delivery
 admission. The model's actions and bounds stay the same.
 
+The pending-ending field preview (#949) sends the pending text through the
+same `FieldDraft::show` path as live words. It adds no await, control read,
+or delivery admission. The model's actions and bounds stay the same.
+
 ## When the covered code changes
 
 1. Read the diff and commit messages since the sync commit for every covered

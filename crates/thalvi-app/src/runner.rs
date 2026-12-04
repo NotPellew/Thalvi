@@ -760,15 +760,18 @@ impl Publisher {
                     .clone();
                 match draft {
                     Some(draft) => {
-                        if let EngineState::Capturing {
-                            committed, partial, ..
-                        } = engine
-                        {
-                            let partial = partial.as_deref().unwrap_or_default();
-                            draft.show(&format!(
-                                "{}{partial}",
-                                crate::overlay::spaced(committed, partial)
-                            ));
+                        match engine {
+                            EngineState::Capturing {
+                                committed, partial, ..
+                            } => {
+                                let partial = partial.as_deref().unwrap_or_default();
+                                draft.show(&format!(
+                                    "{}{partial}",
+                                    crate::overlay::spaced(committed, partial)
+                                ));
+                            }
+                            EngineState::PendingEnding { text, .. } => draft.show(text),
+                            _ => {}
                         }
                         // While the field may still take the words, the overlay stays
                         // pill-only; only a field that has refused them shows them, for the
@@ -2738,6 +2741,32 @@ mod tests {
                 ..
             }
         ));
+
+        let draft = Arc::new(TestDraft::default());
+        draft.set_state(DraftState::Showing);
+        publisher.draft(Some(Arc::clone(&draft) as Arc<dyn FieldDraft>));
+        sink(Feedback::State(&capturing(
+            "last month finish dictation",
+            None,
+        )));
+        assert_eq!(draft.shown(), ["last month finish dictation"]);
+        sink(Feedback::State(&EngineState::PendingEnding {
+            route: CaptureRoute::Paste,
+            text: "last month".to_owned(),
+            waiting_for_quiet: false,
+            preview: None,
+        }));
+        assert_eq!(
+            draft.shown().last().map(String::as_str),
+            Some("last month"),
+            "once the ending is heard, the field shows the pending text"
+        );
+        sink(Feedback::State(&capturing("last month", Some("now"))));
+        assert_eq!(
+            draft.shown().last().map(String::as_str),
+            Some("last month now"),
+            "speech resumed during the ending takes the preview back to the live words"
+        );
     }
 
     #[test]
