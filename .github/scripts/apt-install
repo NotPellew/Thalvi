@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Install CI packages with bounded downloads. Tested by apt-install.test.sh.
+set -euo pipefail
+
+run_apt() {
+  local limit=$1 command=$2
+  shift 2
+  local status=0 reason
+  timeout --kill-after=15s "${limit}s" apt-get \
+    -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 \
+    "$command" "$@" || status=$?
+  case $status in
+    0) return ;;
+    124|137) reason='timed out' ;;
+    *) reason="failed with exit $status" ;;
+  esac
+  printf '::error::apt-get %s %s (limit %ss). The Ubuntu package mirror may be stalled. Rerun the job.\n' \
+    "$command" "$reason" "$limit" >&2
+  exit "$status"
+}
+
+update() {
+  run_apt 180 update -o APT::Update::Error-Mode=any
+}
+
+install() {
+  run_apt 420 install -y --no-install-recommends "$@"
+}
+
+case ${1:-} in
+  update) if (( $# == 1 )); then update; exit; fi ;;
+  install) if (( $# >= 2 )); then shift; install "$@"; exit; fi ;;
+  ?*) update; install "$@"; exit ;;
+esac
+echo 'usage: apt-install [install] PACKAGE... | apt-install update' >&2
+exit 2

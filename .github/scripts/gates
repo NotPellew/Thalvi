@@ -143,7 +143,8 @@ gate_issue_sync() {
   step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
     .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
     .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
-    .github/scripts/capped .github/scripts/capped.test.sh
+    .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh
+  step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
   step .github/scripts/commit-msg.test.sh
   step .github/scripts/break-it.test.sh
