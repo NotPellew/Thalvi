@@ -20,6 +20,7 @@ out=$2
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
+source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
 expected=${expected%$'\n'}
@@ -101,41 +102,6 @@ save_models() {
   [[ -d $models ]] || return 0
   mkdir -p "$cache"
   cp -a "$models"/. "$cache/"
-}
-
-unmount_image() {
-  local how=not-mounted gone=yes
-  if [[ -n $mount_dir ]] && mountpoint -q "$mount_dir"; then
-    if fusermount3 -u "$mount_dir" 2>"$out/unmount.err"; then
-      how=detached
-    else
-      if [[ -n $mount_pid ]]; then
-        kill "$mount_pid" 2>/dev/null || true
-        wait "$mount_pid" 2>/dev/null || true
-      fi
-      if fusermount3 -u "$mount_dir" 2>>"$out/unmount.err"; then
-        how=detached-after-wait
-      elif fusermount3 -uz "$mount_dir" 2>>"$out/unmount.err"; then
-        how=lazy
-      else
-        how=failed
-      fi
-    fi
-  fi
-  if [[ -n $mount_pid ]]; then
-    kill "$mount_pid" 2>/dev/null || true
-    wait "$mount_pid" 2>/dev/null || true
-  fi
-  # The mount process can detach while teardown runs, so the final mount check decides.
-  if [[ -n $mount_dir ]] && mountpoint -q "$mount_dir"; then
-    gone=no
-    how=still-mounted
-    printf 'teardown: the AppImage mount is still mounted at %s\n' "$mount_dir" >&2
-  elif [[ -n $mount_dir && -d $mount_dir ]]; then
-    rmdir "$mount_dir" 2>/dev/null || true
-  fi
-  printf 'unmount=%s\nmount_gone=%s\n' "$how" "$gone" > "$out/teardown-mount.txt"
-  [[ $gone == yes ]]
 }
 
 cleanup() {

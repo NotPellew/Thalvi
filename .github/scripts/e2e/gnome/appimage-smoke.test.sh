@@ -1,29 +1,61 @@
 #!/usr/bin/env bash
-# Exercises GNOME AppImage teardown with deterministic unmount outcomes.
+# Exercises the GNOME AppImage teardown shared by both entry points.
 set -euo pipefail
 
-smoke=$(dirname "$0")/appimage-smoke
-source <(sed -n '/^unmount_image() {/,/^}/p' "$smoke")
+dir=$(dirname "$0")
+source "$dir/unmount-appimage"
+
+for entry in appimage-smoke spoken-endings; do
+  if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/$entry" ||
+     ! grep -Fxq '  unmount_image || rc=1' "$dir/$entry"; then
+    echo "$entry does not use shared unmount teardown" >&2
+    exit 1
+  fi
+done
 
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
 mount_dir=$out/mount
 mount_pid=
+attempts=0
+
+cleanup_fixture() {
+  if [[ -n $mount_pid ]]; then
+    kill "$mount_pid" 2>/dev/null || true
+    wait "$mount_pid" 2>/dev/null || true
+  fi
+  rm -rf "$out"
+}
+trap cleanup_fixture EXIT
 
 mountpoint() { [[ $1 == -q && -d $2 ]]; }
 fusermount3() {
+  attempts=$((attempts + 1))
   case $scenario in
     normal) rmdir "$2" ;;
+    busy_first_attempt)
+      if (( attempts == 1 )) || kill -0 "$mount_pid" 2>/dev/null; then
+        echo 'mock fusermount3: target is busy' >&2
+        return 1
+      fi
+      rmdir "$2"
+      ;;
     detached_during_error)
       if [[ -d $2 ]]; then rmdir "$2"; fi
+      echo 'mock fusermount3: detached while the call failed' >&2
       return 1
       ;;
-    still_mounted) return 1 ;;
+    still_mounted)
+      echo 'mock fusermount3: target is busy' >&2
+      return 1
+      ;;
   esac
 }
 
-while read -r scenario expected_status expected_method expected_gone; do
+while read -r scenario expected_status expected_method expected_gone expected_evidence; do
+  attempts=0
   mkdir "$mount_dir"
+  sleep infinity &
+  mount_pid=$!
   status=0
   unmount_image 2>"$out/stderr" || status=$?
   printf '%s: exit=%s\n' "$scenario" "$status"
@@ -36,8 +68,20 @@ while read -r scenario expected_status expected_method expected_gone; do
     [[ -d $mount_dir ]]
     grep -Fq "$mount_dir" "$out/stderr"
   fi
+  if [[ $expected_evidence == - ]]; then
+    [[ ! -s $out/unmount.err ]]
+  else
+    grep -Fq "$expected_evidence" "$out/unmount.err"
+  fi
+  [[ ! -d $mount_dir ]] || rmdir "$mount_dir"
+  if kill -0 "$mount_pid" 2>/dev/null; then
+    echo "$scenario left the mount process running" >&2
+    exit 1
+  fi
+  mount_pid=
 done <<'CASES'
-normal 0 detached yes
-detached_during_error 0 failed yes
-still_mounted 1 still-mounted no
+normal 0 detached yes -
+busy_first_attempt 0 detached-after-wait yes target is busy
+detached_during_error 0 failed yes detached while the call failed
+still_mounted 1 still-mounted no target is busy
 CASES
