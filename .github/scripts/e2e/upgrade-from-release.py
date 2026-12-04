@@ -348,7 +348,8 @@ def suite(out, current):
             return
         rig = ROOT / ".agents/skills/verify-thalvi/scripts/thalvi-desktop-rig"
         env = os.environ | {"THALVI_RIG_BASE": str(work / "rig")}
-        run_path = subprocess.check_output([rig, "up", "--gnome", "--software", "--size", "1280x800"],
+        # Saving the Development channel can start a live self-update during the settings round trip.
+        run_path = subprocess.check_output([rig, "up", "--gnome", "--software", "--offline", "--size", "1280x800"],
                                            env=env, text=True)
         run = Path(next(line.removeprefix("RUN_DIR=") for line in run_path.splitlines()
                         if line.startswith("RUN_DIR=")))
