@@ -613,6 +613,11 @@ through the draft or clears it only after admission, as host actions beside `del
 the draft adds no await, queue step or cancellation write before the final empty receive.
 Model actions and bounds are unchanged.
 
+The field-draft flash fix (#947) routes the overlay using the draft's
+opening, showing or unavailable state. This adds no await or control read.
+The host can commit only a showing draft after the existing delivery
+admission. The model's actions and bounds stay the same.
+
 ## When the covered code changes
 
 1. Read the diff and commit messages since the sync commit for every covered

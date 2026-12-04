@@ -9,8 +9,8 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, Delivered, DraftLimit, FieldDraft, FieldWords, Host, HostError, InputCall,
-    PasteKeys, PasteText, Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, Delivered, DraftLimit, DraftState, FieldDraft, FieldWords, Host, HostError,
+    InputCall, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -113,8 +113,8 @@ impl FieldProbe for FakeProbe {
     }
 }
 
-/// A draft double: it records what it was told to show, commit and clear, and can be told to show
-/// its words, fail a commit or drop.
+/// A draft double: it records what it was told to show, commit and clear, and can be told where
+/// it stands, fail a commit or drop.
 #[derive(Clone, Default)]
 pub struct FakeDraft {
     state: Arc<Mutex<FakeDraftState>>,
@@ -125,14 +125,17 @@ struct FakeDraftState {
     shown: Vec<String>,
     commits: Vec<String>,
     clears: usize,
-    showing: bool,
+    draft_state: DraftState,
     commit_error: Option<HostError>,
 }
 
 impl FakeDraft {
-    /// Makes the draft's words show in the field.
-    pub fn showing(&self, showing: bool) {
-        self.state.lock().expect("the fake draft's lock").showing = showing;
+    /// Tells the draft where it stands: still opening, showing in the field, or refused.
+    pub fn set_state(&self, state: DraftState) {
+        self.state
+            .lock()
+            .expect("the fake draft's lock")
+            .draft_state = state;
     }
 
     /// Makes `commit` fail with `error`.
@@ -176,21 +179,24 @@ impl FieldDraft for FakeDraft {
             .push(text.to_owned());
     }
 
-    fn showing(&self) -> bool {
-        self.state.lock().expect("the fake draft's lock").showing
+    fn state(&self) -> DraftState {
+        self.state
+            .lock()
+            .expect("the fake draft's lock")
+            .draft_state
     }
 
     fn clear(&self) -> Result<(), HostError> {
         let mut state = self.state.lock().expect("the fake draft's lock");
         state.clears += 1;
-        state.showing = false;
+        state.draft_state = DraftState::Unavailable;
         Ok(())
     }
 
     fn commit(&self, text: &str) -> Result<(), HostError> {
         let mut state = self.state.lock().expect("the fake draft's lock");
         state.commits.push(text.to_owned());
-        state.showing = false;
+        state.draft_state = DraftState::Unavailable;
         match &state.commit_error {
             Some(error) => Err(error.clone()),
             None => Ok(()),

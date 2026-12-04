@@ -28,7 +28,8 @@ use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, FieldDraft, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, DraftState, FieldDraft, HoldReport, Host, HostError, StatusAnnouncer, WindowApp,
+    status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
@@ -769,10 +770,12 @@ impl Publisher {
                                 crate::overlay::spaced(committed, partial)
                             ));
                         }
-                        state.view.words_where = if draft.showing() {
-                            WordsWhere::Field
-                        } else {
-                            WordsWhere::Overlay
+                        // While the field may still take the words, the overlay stays
+                        // pill-only; only a field that has refused them shows them, for the
+                        // rest of the capture.
+                        state.view.words_where = match draft.state() {
+                            DraftState::Opening | DraftState::Showing => WordsWhere::Field,
+                            DraftState::Unavailable => WordsWhere::Overlay,
                         };
                     }
                     None => state.view.words_where = WordsWhere::Overlay,
@@ -2570,7 +2573,7 @@ mod tests {
     use super::*;
     use crate::overlay::Visibility;
     use crate::tray::title;
-    use thalvi_desktop::host::{DraftLimit, FieldWords};
+    use thalvi_desktop::host::{DraftLimit, DraftState, FieldWords};
 
     #[test]
     fn stopped_is_not_reported_until_background_writes_finish() {
@@ -2669,8 +2672,7 @@ mod tests {
     }
 
     #[test]
-    fn a_capturing_state_with_a_draft_shows_its_words_in_the_field_and_hides_them_from_the_overlay_while_showing()
-     {
+    fn a_field_draft_keeps_the_overlay_pill_only_until_the_field_refuses_the_words() {
         let (out, status) = watch::channel(Status::Paused);
         let publisher = Publisher::new(out, EndingPauses::default());
         publisher.mode(Mode::Idle);
@@ -2682,45 +2684,53 @@ mod tests {
             partial: partial.map(str::to_owned),
             notice: None,
         };
-        draft.set_showing(true);
+        let words_in_field = |status: &Status| match status {
+            Status::Capturing { words_in_field, .. } => *words_in_field,
+            other => panic!("expected a capturing status, got {other:?}"),
+        };
+
+        // While the draft is still opening, the overlay is already pill-only.
         sink(Feedback::State(&capturing("hello", Some("wor"))));
-        sink(Feedback::State(&capturing("hello world", None)));
         assert_eq!(
             draft.shown(),
-            ["hello wor", "hello world"],
+            ["hello wor"],
             "every published state's draft words go to the field in order"
         );
         assert!(
-            matches!(
-                &*status.borrow(),
-                Status::Capturing {
-                    words_in_field: true,
-                    ..
-                }
-            ),
+            words_in_field(&status.borrow()),
+            "while the draft is opening, the overlay shows no draft line"
+        );
+
+        draft.set_state(DraftState::Showing);
+        sink(Feedback::State(&capturing("hello world", None)));
+        assert_eq!(draft.shown(), ["hello wor", "hello world"]);
+        assert!(
+            words_in_field(&status.borrow()),
             "the overlay omits the words while they show in the field"
         );
 
-        draft.set_showing(false);
+        draft.set_state(DraftState::Unavailable);
         sink(Feedback::State(&capturing("hello world", Some("again"))));
         assert_eq!(
             draft.shown(),
             ["hello wor", "hello world", "hello world again"]
         );
         assert!(
-            matches!(
-                &*status.borrow(),
-                Status::Capturing {
-                    words_in_field: false,
-                    ..
-                }
-            ),
-            "the overlay shows the words again when the field is not showing them"
+            !words_in_field(&status.borrow()),
+            "once the field has refused the words, the overlay shows them"
+        );
+        sink(Feedback::State(&capturing(
+            "hello world again",
+            Some("now"),
+        )));
+        assert!(
+            !words_in_field(&status.borrow()),
+            "the fallback sticks for the remainder of the capture"
         );
 
         publisher.draft(None);
         sink(Feedback::State(&capturing("more", None)));
-        assert_eq!(draft.shown().len(), 3, "no draft, no words to a field");
+        assert_eq!(draft.shown().len(), 4, "no draft, no words to a field");
         assert!(matches!(
             &*status.borrow(),
             Status::Capturing {
@@ -4072,13 +4082,12 @@ mod tests {
     struct TestDraft {
         shown: Mutex<Vec<String>>,
         commits: Mutex<Vec<String>>,
-        showing: std::sync::atomic::AtomicBool,
+        state: Mutex<DraftState>,
     }
 
     impl TestDraft {
-        fn set_showing(&self, showing: bool) {
-            self.showing
-                .store(showing, std::sync::atomic::Ordering::SeqCst);
+        fn set_state(&self, state: DraftState) {
+            *self.state.lock().unwrap() = state;
         }
 
         fn shown(&self) -> Vec<String> {
@@ -4095,18 +4104,18 @@ mod tests {
             self.shown.lock().unwrap().push(text.to_owned());
         }
 
-        fn showing(&self) -> bool {
-            self.showing.load(std::sync::atomic::Ordering::SeqCst)
+        fn state(&self) -> DraftState {
+            *self.state.lock().unwrap()
         }
 
         fn clear(&self) -> Result<(), HostError> {
-            self.set_showing(false);
+            self.set_state(DraftState::Unavailable);
             Ok(())
         }
 
         fn commit(&self, text: &str) -> Result<(), HostError> {
             self.commits.lock().unwrap().push(text.to_owned());
-            self.set_showing(false);
+            self.set_state(DraftState::Unavailable);
             Ok(())
         }
     }
@@ -6227,7 +6236,6 @@ mod tests {
             .run_until(async {
                 let draft = Arc::new(TestDraft::default());
                 let weak = Arc::downgrade(&draft);
-                draft.set_showing(true);
                 let mut script = FedRun::configured(
                     false,
                     false,
@@ -6256,12 +6264,23 @@ mod tests {
                     script.host_calls.lock().unwrap().contains(&"field_draft"),
                     "live words in the field opened a draft at bind"
                 );
+                assert!(
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Capturing { words_in_field: true, .. }
+                    ),
+                    "the first capturing frame is already pill-only while the draft opens"
+                );
                 // The host's own slot is scaffolding, not a production handle.
                 *script.draft.lock().unwrap() = None;
+                draft.set_state(DraftState::Showing);
                 script
                     .server
-                    .emit(Ok(RecognizerEvent::Partial("hel".to_owned())));
-                pump_until("the partial never reached the field", || !draft.shown().is_empty()).await;
+                    .emit(Ok(RecognizerEvent::Partial("hello".to_owned())));
+                pump_until("the partial never reached the field", || {
+                    draft.shown().iter().any(|words| words.contains("hello"))
+                })
+                .await;
                 assert!(
                     matches!(
                         &*script.status.borrow(),
