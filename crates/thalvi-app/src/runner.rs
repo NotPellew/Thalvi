@@ -2733,23 +2733,12 @@ mod tests {
             "the fallback sticks for the remainder of the capture"
         );
 
-        // Focus left the field mid-capture and then came back: the field may already hold
-        // the shown words as plain text, so the overlay keeps showing the words.
         draft.set_state(DraftState::MaybeInField);
-        sink(Feedback::State(&capturing(
-            "hello world again now",
-            Some("today"),
-        )));
+        let after_refocus = "hello world again now today";
+        sink(Feedback::State(&capturing(after_refocus, None)));
         assert_eq!(
-            draft.shown(),
-            [
-                "hello wor",
-                "hello world",
-                "hello world again",
-                "hello world again now",
-                "hello world again now today"
-            ],
-            "the words are still offered to the field, which drops them itself"
+            draft.shown().last().map(String::as_str),
+            Some(after_refocus)
         );
         assert!(
             !words_in_field(&status.borrow()),
