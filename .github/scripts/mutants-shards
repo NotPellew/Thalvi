@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Emits a capped round-robin shard matrix for a mutant count.
+set -euo pipefail
+
+if [[ $# -ne 1 ]] || [[ ! $1 =~ ^[0-9]+$ ]]; then
+  echo "usage: $0 MUTANT_COUNT" >&2
+  exit 2
+fi
+
+per_shard=5
+max_shards=8
+
+count=$((10#$1))
+shards=$(( (count + per_shard - 1) / per_shard ))
+if (( shards > max_shards )); then
+  shards=$max_shards
+fi
+matrix="["
+sep=""
+for (( i = 0; i < shards; i++ )); do
+  matrix+="$sep$i"
+  sep=","
+done
+matrix+="]"
+
+printf 'mutants=%s\nshards=%s\nmatrix=%s\n' "$count" "$shards" "$matrix"

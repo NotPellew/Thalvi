@@ -153,9 +153,12 @@ Locally, run checks in three stages; none replaces a required CI result.
   also runs the `desktop-ui` gate, and so on). Only an `all` change builds the
   AppImage or NSIS package locally (`package-linux`, `package-windows`).
   A gate this OS can't run is reported as skipped, never passed.
-- **After pushing:** PR CI runs the steps the changed paths affect, and
+- **After pushing:** PR CI runs the steps the changed paths affect, and a PR whose diff
+  touches a file in `examine_globs` also runs `cargo mutants` over its own diff, sharded,
+  with `ci-ok` waiting for the shards, so a survivor or timeout blocks the merge.
   `.github/workflows/heavy.yml` runs every gate on `main`, with Settings
-  exploration, the GNOME AppImage check, a short run of each fuzz target and mutation testing.
+  exploration, the GNOME AppImage check, a short run of each fuzz target and its own
+  mutation testing since `verified`.
 
 Fuzz targets live in `fuzz/fuzz_targets/`, a nightly-only workspace of its own; run one with
 `cargo fuzz run <target> -- -max_total_time=300` from `fuzz/`.
