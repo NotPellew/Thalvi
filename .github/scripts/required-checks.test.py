@@ -3,11 +3,14 @@
 requires. It must wait for every other job of its workflow, so a job added later can't
 merge while it fails."""
 
+import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
+SCRIPTS = Path(__file__).resolve().parent
 # Each workflow's -ok job and the jobs it does not wait for, with the reason.
 OK_JOBS = {
     # A failed detection makes every job run everything, so it fails nothing itself.
@@ -38,6 +41,31 @@ class OkJobs(unittest.TestCase):
                     set(found) - {ok} - exempt,
                 )
                 self.assertIn("    if: ${{ always() }}\n", found[ok])
+
+
+class MutantsShards(unittest.TestCase):
+    """mutants-shards turns a planned mutant count into a capped shard count and matrix."""
+
+    def test_count_becomes_a_capped_shard_matrix(self) -> None:
+        # 5 mutants per shard, capped at 8 shards: past 40 mutants the per-shard target is
+        # exceeded but the cap holds and the matrix still names every shard index.
+        cases = {0: 0, 1: 1, 5: 1, 6: 2, 39: 8, 40: 8, 41: 8, 200: 8}
+        for count, shards in cases.items():
+            with self.subTest(count=count):
+                done = subprocess.run(
+                    [str(SCRIPTS / "mutants-shards"), str(count)],
+                    check=True, capture_output=True, text=True,
+                )
+                fields = dict(line.split("=", 1) for line in done.stdout.splitlines())
+                self.assertEqual(fields["mutants"], str(count))
+                self.assertEqual(fields["shards"], str(shards))
+                self.assertEqual(json.loads(fields["matrix"]), list(range(shards)))
+
+    def test_rejects_a_non_count(self) -> None:
+        done = subprocess.run(
+            [str(SCRIPTS / "mutants-shards"), "many"], capture_output=True, text=True,
+        )
+        self.assertEqual(done.returncode, 2)
 
 
 if __name__ == "__main__":

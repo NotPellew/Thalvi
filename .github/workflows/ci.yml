@@ -118,7 +118,7 @@ jobs:
           path: target/tmp/models
           key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/wake_parity.rs') }}
       - if: needs.changes.outputs.server != 'false'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
+        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
       - if: needs.changes.outputs.server != 'false'
         # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
         run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -157,7 +157,7 @@ jobs:
           shared-key: linux-package
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.bundle != 'false'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
+        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -177,6 +177,101 @@ jobs:
           name: desktop-linux
           path: target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
+          retention-days: 7
+
+  gnome-appimage:
+    name: gnome-appimage
+    needs: [changes, package-linux]
+    if: ${{ !cancelled() && needs.package-linux.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: needs.changes.outputs.bundle == 'false'
+        run: echo 'The app is unchanged, so there is no AppImage to try.'
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Record the runner
+        run: |
+          mkdir -p gnome-smoke
+          cat /etc/os-release | tee gnome-smoke/os-release
+          printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" | tee gnome-smoke/runner-image
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Update Ubuntu package indexes
+        run: |
+          printf '%s\n' https://archive.ubuntu.com/ubuntu/ | sudo tee /etc/apt/apt-mirrors.txt
+          sudo .github/scripts/apt-install update 2>&1 | tee gnome-smoke/apt-update.log
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Install GNOME smoke prerequisites
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+            .github/scripts/apt-install install \
+            bubblewrap dbus-x11 ffmpeg fuse3 gir1.2-gtk-3.0 gnome-shell \
+            jq libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri \
+            libgtk-3-0t64 libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi python3-venv \
+            tesseract-ocr wireplumber wl-clipboard x11-utils xdotool xwayland
+          gnome-shell --version | tee gnome-smoke/gnome-version
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Check user namespaces and FUSE
+        run: |
+          if ! bwrap --unshare-user --ro-bind / / true 2>gnome-smoke/userns-before; then
+            cat gnome-smoke/userns-before
+            grep -qiE 'permission denied|operation not permitted' gnome-smoke/userns-before
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --unshare-user --ro-bind / / true
+          fi
+          if [[ ! -e /dev/fuse ]]; then sudo modprobe fuse; fi
+          test -c /dev/fuse
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-linux
+          path: package
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: nemotron_160ms
+      # Piper's en_US-kristin-medium is public domain (LibriVox, trained from scratch); its MODEL_CARD
+      # is at rhasspy/piper-voices v1.0.0. The voice is downloaded at run time, never committed.
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: voice-cache
+          key: kristin-medium
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Install the speech synthesizer
+        run: |
+          python3 -m venv voice-venv
+          voice-venv/bin/pip install piper-tts==1.8.0
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Run the mounted AppImage in software GNOME
+        env:
+          THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
+        run: |
+          image=$(find package -name '*.AppImage' -print -quit)
+          test -n "$image"
+          .github/scripts/e2e/gnome/appimage-smoke "$image" "$PWD/gnome-smoke"
+      - if: needs.changes.outputs.bundle != 'false'
+        name: Check spoken endings through generated speech on GNOME
+        env:
+          THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
+          THALVI_VOICE_CACHE: ${{ github.workspace }}/voice-cache
+          PIPER: ${{ github.workspace }}/voice-venv/bin/piper
+        run: |
+          image=$(find package -name '*.AppImage' -print -quit)
+          test -n "$image"
+          .github/scripts/e2e/gnome/spoken-endings "$image" "$PWD/gnome-smoke/spoken-endings"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && needs.changes.outputs.bundle != 'false'
+        with:
+          name: gnome-appimage
+          path: gnome-smoke
           retention-days: 7
 
   desktop-windows:
@@ -366,7 +461,7 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - run: sudo .github/scripts/apt-install minisign
       - run: .github/scripts/gates release
 
   formal:
@@ -402,7 +497,7 @@ jobs:
         run: |
           cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
       - if: contains(steps.plan.outputs.skills, 'formal-hold-keys')
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
+        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
       - if: steps.plan.outputs.skills != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -437,12 +532,155 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       - run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts=HEAD .'
 
+  # Heavy's 27-30 Nov measurements (#862): 30-66 s per mutant, 305 s for a cached baseline build.
+  # Five mutants take 2.5-5.5 min, close to the slowest PR jobs (5-6 min), plus the first build.
+  # Above 40 mutants the 8-shard cap preserves runner slots for other jobs and shards grow
+  # to cover the full diff.
+  mutants-plan:
+    name: mutants-plan
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.diff.outputs.head }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      # The head SHA, not the default merge ref, so the plan and every shard see one snapshot.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git diff "$BASE...$HEAD" -- '*.rs' > "$RUNNER_TEMP/pr.diff"
+          if [[ -s "$RUNNER_TEMP/pr.diff" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+            echo "No Rust changed in $BASE...$HEAD, so there are no mutants to plan."
+          fi
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+      # Tool setup only for a Rust diff: a PR with no Rust pays just the checkout and the diff.
+      - if: steps.diff.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+      - if: steps.diff.outputs.rust == 'true'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@27.1.0
+      - id: plan
+        env:
+          RUST: ${{ steps.diff.outputs.rust }}
+        run: |
+          set -euo pipefail
+          count=0
+          if [[ $RUST == true ]]; then
+            cargo mutants --list --no-times --colors never --in-diff "$RUNNER_TEMP/pr.diff" \
+              > "$RUNNER_TEMP/mutants.txt"
+            count=$(wc -l < "$RUNNER_TEMP/mutants.txt" | tr -d ' ')
+          fi
+          outputs=$(.github/scripts/mutants-shards "$count")
+          printf '%s\n' "$outputs" >> "$GITHUB_OUTPUT"
+          shards=$(sed -n 's/^shards=//p' <<< "$outputs")
+          echo "Planned $count mutants of this PR's Rust diff over $shards shard(s)." \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      # The shards download this, so the plan count and their round-robin selection see the same
+      # exact diff (and the same head, checked out from the `head` output).
+      - if: steps.plan.outputs.shards != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-plan
+          path: |
+            ${{ runner.temp }}/pr.diff
+            ${{ runner.temp }}/mutants.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  mutants:
+    name: mutants (${{ matrix.shard }})
+    needs: mutants-plan
+    if: ${{ github.event_name == 'pull_request' && needs.mutants-plan.outputs.shards != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.matrix || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.mutants-plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutants-plan
+          path: ${{ runner.temp }}/mutants-plan
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          shared-key: linux
+          save-if: false
+      # The per-package build reruns ort-sys's build script; its download from cdn.pyke.io drops on parallel shards.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
+      - run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
+      - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
+      - timeout-minutes: 60
+        run: |
+          # Bound mutations that allocate indefinitely. The separate server job checks the baseline.
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
+          echo "Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} of ${{ needs.mutants-plan.outputs.mutants }} planned mutants." | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          # Round-robin, so one file's slow survivors don't all land on one shard and overrun the step.
+          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/mutants-plan/pr.diff" --baseline skip --shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} --sharding round-robin || status=$?
+          {
+            for outcome in missed timeout; do
+              if [[ -s mutants.out/$outcome.txt ]]; then
+                echo "### Shard ${{ matrix.shard }}: $(wc -l < "mutants.out/$outcome.txt") $outcome"
+                sed 's/^/- /' "mutants.out/$outcome.txt"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0) ;;
+            2) echo "::error::Some mutants survived; they are listed in the step summary."; exit "$status" ;;
+            3) echo "::error::Some mutants timed out; they are listed in the step summary."; exit "$status" ;;
+            *) echo "::error::cargo mutants exited with $status, so this shard's results can't be trusted."; exit "$status" ;;
+          esac
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out/
+          retention-days: 7
+
   # The one check of this workflow that branch protection requires. It runs even when
   # a job it waits for failed or was cancelled, and passes only when each of them passed
   # or was skipped by its own condition. A new job goes in `needs`, not in the protection.
   ci-ok:
     name: ci-ok
-    needs: [server, package-linux, desktop-windows, package-windows, desktop-windows-smoke, desktop-ui, speech, issues, release, formal, dependencies, secrets]
+    needs: [server, package-linux, gnome-appimage, desktop-windows, package-windows, desktop-windows-smoke, desktop-ui, speech, issues, release, formal, dependencies, secrets, mutants-plan, mutants]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
