@@ -54,10 +54,11 @@ jobs:
           sha=$(git rev-parse HEAD)
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
           if [[ $PRERELEASE == false ]]; then
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/heavy.yml/runs?head_sha=$sha&branch=main&status=success&per_page=100" --jq '.workflow_runs[].id')
+            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/heavy.yml/runs?head_sha=$sha&branch=main&status=success&per_page=100" --jq '.workflow_runs[].id')
             green=
             for run in $runs; do
-              if [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '[.jobs[] | select(.name == "verified" and .conclusion == "success")] | length') -gt 0 ]]; then
+              if verified=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name == "verified" and .conclusion == "success") | .name') && [[ -n $verified ]]; then
                 green=$run
                 break
               fi
