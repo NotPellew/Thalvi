@@ -19,9 +19,7 @@ permissions:
   contents: read
 
 jobs:
-  # Its outputs are 'true', 'false', or for tests cargo package arguments or `none`; the jobs below
-  # run a step unless an output says 'false', so a failed detection runs everything. A job with nothing
-  # to run still reports under its name, so required checks stay satisfied.
+  # Jobs run unless change detection explicitly says false, so failed detection runs everything.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -33,6 +31,7 @@ jobs:
       tests: ${{ steps.units.outputs.tests }}
       windows_tests: ${{ steps.units.outputs.windows_tests }}
       desktop_ui: ${{ steps.units.outputs.desktop_ui }}
+      playwright_version: ${{ steps.playwright.outputs.version }}
       speech: ${{ steps.units.outputs.speech }}
       issues: ${{ steps.units.outputs.issues }}
     steps:
@@ -83,6 +82,13 @@ jobs:
           speech=$speech
           issues=$issues
           EOF
+      - name: Read the locked Playwright version
+        id: playwright
+        if: ${{ !cancelled() && steps.units.outputs.desktop_ui != 'false' }}
+        run: |
+          version=$(jq -er '.packages["node_modules/playwright-core"].version
+            | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' crates/thalvi-app/ui/package-lock.json)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   server:
     name: server
@@ -303,28 +309,20 @@ jobs:
   desktop-ui:
     name: desktop-ui
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.desktop_ui != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.changes.outputs.playwright_version }}-resolute
+      options: --user 1001
     steps:
-      - if: needs.changes.outputs.desktop_ui == 'false'
-        run: echo 'No change affects this job, so its steps are skipped.'
-      - if: needs.changes.outputs.desktop_ui != 'false'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: needs.changes.outputs.desktop_ui != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - if: needs.changes.outputs.desktop_ui != 'false'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('crates/thalvi-app/ui/package-lock.json') }}
-      - if: needs.changes.outputs.desktop_ui != 'false'
-        run: npm ci --prefix crates/thalvi-app/ui && npm exec --prefix crates/thalvi-app/ui -- playwright-core install-deps webkit
-      - if: needs.changes.outputs.desktop_ui != 'false'
+      - name: Run desktop UI gate
         run: .github/scripts/gates desktop-ui
 
   speech:
