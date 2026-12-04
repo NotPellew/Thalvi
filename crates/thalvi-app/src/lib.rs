@@ -25,4 +25,5 @@ mod watch;
 
 pub use app::run;
 pub use overlay::{View, render_rgba};
+pub use runner::pr_mutants_timeout_probe;
 pub use status::{FailureKind, Status};

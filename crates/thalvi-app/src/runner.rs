@@ -2546,8 +2546,22 @@ async fn follow(
 #[cfg(test)]
 mod controls;
 
+/// Counts down to a lower bound and returns the number of steps taken.
+pub fn pr_mutants_timeout_probe(mut remaining: u32, floor: u32) -> u32 {
+    let mut processed = 0u32;
+    while remaining > floor {
+        remaining = remaining.saturating_sub(1);
+        processed = processed.saturating_add(1);
+    }
+    processed
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn countdown_takes_one_step_per_item() {
+        assert_eq!(super::pr_mutants_timeout_probe(2, 0), 2);
+    }
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
