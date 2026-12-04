@@ -891,12 +891,23 @@ mod tests {
     async fn only_a_paste_with_learning_on_arms_and_resolves_a_field_probe() {
         let source = FakeFieldSource::default();
         source.text("before cyber x2 after");
+        let draft = FakeDraft::default();
+        draft.set_state(DraftState::Showing);
         let cases = [
             (
                 "paste with the switch on",
                 accepted(CaptureRoute::Paste, "cyber x2"),
                 FakeHost::default().watching(FakeProbe::new(source.clone())),
                 r#"{"stt":{"learn_from_corrections":true}}"#,
+                true,
+            ),
+            (
+                "paste committed directly into the field",
+                accepted(CaptureRoute::Paste, "cyber x2"),
+                FakeHost::default()
+                    .drafting(Arc::new(draft.clone()))
+                    .watching(FakeProbe::new(source.clone())),
+                r#"{"live_words":"field","stt":{"learn_from_corrections":true}}"#,
                 true,
             ),
             (
@@ -926,12 +937,7 @@ mod tests {
         for (label, outcome, host, json, watches) in cases {
             let delivery = Delivery::new(host.clone());
             let config = DesktopConfig::from_json_str(json).unwrap();
-            let bound = delivery
-                .bind(
-                    &DesktopConfig::from_json_str("{}").unwrap(),
-                    &Recorder::disabled(),
-                )
-                .await;
+            let bound = delivery.bind(&config, &Recorder::disabled()).await;
             let finished = delivery
                 .finish(&outcome, &bound, &config, &Recorder::disabled())
                 .await
@@ -943,6 +949,8 @@ mod tests {
             );
             assert_eq!(finished.field.is_some(), watches, "{label}");
         }
+
+        assert_eq!(draft.commits(), ["cyber x2"]);
 
         let limit = FakeHost::default().watching(FakeProbe::unavailable(
             crate::learn::FieldLimit::NoAccessibility,
