@@ -5235,7 +5235,7 @@ dependencies = [
 
 [[package]]
 name = "thalvi-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cosmic-text",
  "dirs 7.0.0",
@@ -5260,7 +5260,7 @@ dependencies = [
 
 [[package]]
 name = "thalvi-asr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures-util",
  "serde_json",
@@ -5270,7 +5270,7 @@ dependencies = [
 
 [[package]]
 name = "thalvi-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "accesskit",
  "accesskit_unix",
