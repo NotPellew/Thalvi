@@ -460,6 +460,13 @@ apply actions and their locking are unchanged.
 corrects the notice's grammar in `Ignored::notice`. The startup and save
 paths keep the operations and writer ordering described above.
 
+
+Unknown startup keys (#988) are reported from the same load that produces the
+effective config. They add no write. Unreadable values still get a backup
+before the app serves requests. The tray report reads the startup diagnostics
+and the current config. Save writers, locks, temporary names and apply steps
+still match the model.
+
 ## Scope
 
 Three writers that each save once: a Settings save on the main thread, and an
