@@ -78,11 +78,10 @@ from the original settings.
 ## Settings
 
 Run `show overlay` on the test-owned app, then capture its fully rendered
-Settings window. Use that build's visible controls: the installed 0.1.3
-release tested here has **Save**, while the current source uses autosave.
-Select another look, save if required, and require both the changed window
-and `look` in the test config. Quit, wait for its PID to exit, restart with
-the same config path, reopen Settings and capture the persisted choice.
+Settings window. Select another look and use the build's save control if
+present. Check that the window and `look` in the test config reflect the change.
+Quit, wait for its PID to exit, restart with the same config path, reopen
+Settings and capture the persisted choice.
 
 For native screenshots and coordinate input, set process DPI awareness before
 obtaining screen bounds or coordinates (`user32!SetProcessDPIAware` sufficed
