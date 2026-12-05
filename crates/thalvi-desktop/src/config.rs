@@ -63,7 +63,8 @@ impl fmt::Display for IgnoredSetting {
 }
 
 /// What the desktop app is configured to do. Every setting is optional in the file and has
-/// the default shown in `Default` of its type; unknown settings are rejected.
+/// the default shown in `Default` of its type; unknown top-level keys are dropped quietly at
+/// start and left out by the next save.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "RawDesktopConfig")]
 pub struct DesktopConfig {
@@ -662,13 +663,21 @@ impl DesktopConfig {
     }
 }
 
+/// The settings in effect and the top-level keys skipped at startup.
+#[derive(Debug)]
+pub struct LoadedConfig {
+    pub config: DesktopConfig,
+    pub unreadable: Vec<IgnoredSetting>,
+    pub unknown: Vec<String>,
+}
+
 impl DesktopConfig {
-    /// Reads the config at `path` and the top-level settings it could not use, with their reasons.
+    /// Reads the config at `path`, reporting unreadable settings and unknown top-level keys.
     ///
     /// # Errors
     /// Fails when the file cannot be read, is not a JSON object, or the desktop's default keys
     /// cannot be bound.
-    pub fn load(path: &Path) -> Result<(Self, Vec<IgnoredSetting>), ConfigError> {
+    pub fn load(path: &Path) -> Result<LoadedConfig, ConfigError> {
         let json = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_owned(),
             source,
@@ -748,14 +757,19 @@ impl<'de> Deserialize<'de> for TopEntries {
     }
 }
 
-/// The top-level settings whose value repeats a key, with the reason to show.
+/// The known top-level settings whose value repeats a key, with the reason to show. A key the
+/// config does not define is dropped quietly instead, even when repeated.
 fn repeated_settings(raw: &TopEntries) -> Vec<(String, String)> {
     let mut tainted: Vec<(String, String)> = raw
         .repeated
         .iter()
+        .filter(|key| TOP_LEVEL_KEYS.contains(&key.as_str()))
         .map(|key| (key.clone(), format!("duplicate field `{key}`")))
         .collect();
     for (key, value) in &raw.entries {
+        if !TOP_LEVEL_KEYS.contains(&key.as_str()) {
+            continue;
+        }
         if let Some(field) = duplicate_field(value.get())
             && !tainted.iter().any(|(name, _)| name == key)
         {
@@ -867,7 +881,7 @@ fn load_with(
     json: &str,
     defaults: &KeyDefaults,
     check: impl Fn(&[KeyBind]) -> Result<(), HostError>,
-) -> Result<(DesktopConfig, Vec<IgnoredSetting>), ConfigError> {
+) -> Result<LoadedConfig, ConfigError> {
     let invalid = |source| ConfigError::InvalidFile {
         path: path.to_owned(),
         source,
@@ -907,17 +921,6 @@ fn load_with(
             )),
         }
     }
-    for (position, key) in top.keys().enumerate() {
-        if !TOP_LEVEL_KEYS.contains(&key.as_str()) && !tainted.iter().any(|(name, _)| name == key) {
-            ignored.push((
-                position,
-                IgnoredSetting {
-                    key: key.clone(),
-                    reason: "Thalvi has no such setting.".to_owned(),
-                },
-            ));
-        }
-    }
     ignored.sort_by_key(|(position, _)| *position);
 
     let built = |kept: &serde_json::Map<String, serde_json::Value>| {
@@ -955,10 +958,16 @@ fn load_with(
             });
         }
     }
-    Ok((
+    let unknown = raw
+        .entries
+        .into_iter()
+        .filter_map(|(key, _)| (!TOP_LEVEL_KEYS.contains(&key.as_str())).then_some(key))
+        .collect();
+    Ok(LoadedConfig {
         config,
-        ignored.into_iter().map(|(_, setting)| setting).collect(),
-    ))
+        unreadable: ignored.into_iter().map(|(_, setting)| setting).collect(),
+        unknown,
+    })
 }
 
 #[derive(Deserialize)]
@@ -2048,7 +2057,7 @@ mod tests {
         let path = dir.join("config.json");
         std::fs::write(&path, r#"{"ending_pause": {"task": 2}}"#).unwrap();
 
-        let (loaded, _) = DesktopConfig::load(&path).unwrap();
+        let loaded = DesktopConfig::load(&path).unwrap().config;
         let missing = DesktopConfig::load(&dir.join("missing.json")).unwrap_err();
         let broken_path = dir.join("broken.json");
         std::fs::write(&broken_path, "{1: 2}").unwrap();
@@ -2093,10 +2102,17 @@ mod tests {
                 &["update_channel: update_channel must be"][..],
             ),
             (
+                // High risk: #988 — an unknown key is dropped quietly, not named as ignored.
                 "an unknown top-level key",
                 r#""colour": "blue""#,
                 "colour",
-                &["colour: Thalvi has no such setting."][..],
+                &[][..],
+            ),
+            (
+                "a repeated unknown top-level key",
+                r#""colour": "blue", "colour": "red""#,
+                "colour",
+                &[][..],
             ),
             (
                 "a duplicated key in a setting",
@@ -2127,10 +2143,19 @@ mod tests {
                 "{{\"microphone\": \"USB Mic\", \"look\": \"neon\", \"start_at_login\": true, {bad}}}"
             );
             std::fs::write(&path, &json).unwrap();
-            let (config, ignored) = DesktopConfig::load(&path)
+            let LoadedConfig {
+                config,
+                unreadable: ignored,
+                unknown,
+            } = DesktopConfig::load(&path)
                 .unwrap_or_else(|error| panic!("{case} should start: {error}"));
             assert_eq!(config, defaults, "{case}: only {key} should be defaulted");
             assert_eq!(ignored.len(), reasons.len(), "{case}: {ignored:?}");
+            let expected_unknown = match key {
+                "colour" => &["colour"][..],
+                _ => &[][..],
+            };
+            assert_eq!(unknown, expected_unknown, "{case}");
             for (reason, expected) in ignored.iter().zip(reasons) {
                 assert!(reason.to_string().contains(expected), "{case}: {reason}");
             }
@@ -2154,7 +2179,11 @@ mod tests {
                 })
         };
         let json = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "Alt+KeyA"}], "microphone": "USB Mic"}"#;
-        let (config, ignored) = load_with(path, json, &HYPRLAND(), refuses_other)
+        let LoadedConfig {
+            config,
+            unreadable: ignored,
+            ..
+        } = load_with(path, json, &HYPRLAND(), refuses_other)
             .unwrap_or_else(|error| panic!("unbindable keys should start: {error}"));
         assert_eq!(config.keys, default_keys(&HYPRLAND()));
         assert_eq!(config.microphone.as_deref(), Some("USB Mic"));

@@ -158,17 +158,21 @@ impl Report {
 
     /// The text for the clipboard.
     #[must_use]
-    pub fn text(&self) -> String {
-        let mut text = format!("Error: {}\n", self.message);
+    pub fn text(&self, unknown_settings: &[String]) -> String {
+        let mut text = String::new();
+        if !self.message.is_empty() {
+            let _ = writeln!(text, "Error: {}\n", self.message);
+        }
         if !self.causes.is_empty() {
-            text.push_str("\nTechnical cause:\n");
+            text.push_str("Technical cause:\n");
             for cause in &self.causes {
                 let _ = writeln!(text, "- {cause}");
             }
+            text.push('\n');
         }
         let _ = write!(
             text,
-            "\nTime: {}\nThalvi: {}\nSystem: {}{}{}\n\nSettings:\n",
+            "Time: {}\nThalvi: {}\nSystem: {}{}{}\n\nSettings:\n",
             self.at.strftime("%Y-%m-%d %H:%M:%S UTC"),
             self.version,
             self.system.os,
@@ -181,6 +185,13 @@ impl Report {
         );
         for (name, value) in &self.settings {
             let _ = writeln!(text, "- {name}: {value}");
+        }
+        for key in unknown_settings {
+            let _ = writeln!(
+                text,
+                "- Not a Thalvi setting (removed on save): {}",
+                key.escape_debug()
+            );
         }
         text
     }
@@ -265,8 +276,19 @@ mod tests {
                 system(desktop),
                 &config(json),
             );
-            assert_eq!(report.text(), expected, "{json}");
+            assert_eq!(report.text(&[]), expected, "{json}");
+            assert_eq!(
+                report.text(&["live_words".to_owned()]),
+                format!("{expected}- Not a Thalvi setting (removed on save): live_words\n"),
+                "{json}",
+            );
         }
+        let details = Report::new("", &[], "1.2.3", system("Hyprland"), &config("{}"))
+            .text(&["live_words".to_owned(), "old\nsetting".to_owned()]);
+        assert!(details.starts_with("Time: "), "{details}");
+        assert!(details.ends_with(
+            "- Not a Thalvi setting (removed on save): live_words\n- Not a Thalvi setting (removed on save): old\\nsetting\n"
+        ), "{details}");
     }
 
     #[test]
@@ -274,7 +296,7 @@ mod tests {
         let config = config(
             r#"{"writing": {"url": "https://example.com/v1/url-secret", "model": "m", "api_key": "sk-secret-key"}, "stt": {"entries": [{"kind": "realtime", "id": "r", "name": "Office", "active": true, "address": "ws://127.0.0.1:9", "model": "m", "api_key": "sk-secret-key"}]}}"#,
         );
-        let report = Report::new("Failed.", &[], "1.2.3", system("GNOME"), &config).text();
+        let report = Report::new("Failed.", &[], "1.2.3", system("GNOME"), &config).text(&[]);
         for secret in ["sk-secret-key", "url-secret", "example.com"] {
             assert!(!report.contains(secret), "{secret} in {report}");
         }

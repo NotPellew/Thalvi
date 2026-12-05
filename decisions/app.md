@@ -8,7 +8,10 @@ The running app: looks, settings, history and recordings, controls, errors and l
 - **The overlay shows on the monitor under the pointer.** One kept surface per monitor; each show asks Hyprland which monitor has focus and draws at the top of that monitor's usable area at its scale, with a failed query falling back to the surface with no output that Hyprland places itself.
   Why: the user looks where they point, and destroying a layer surface makes Hyprland move keyboard focus (#814). GNOME keeps the primary monitor: `XWayland` keeps the pointer where it last left an X11 window, and a Mutter-placed X11 window ignored the pointer (headless GNOME, two monitors, measured).
   Rejected: destroying and remaking the surface on each show, putting focus back after hiding, changing `float_switch_override_focus` at runtime, following the overlay while it shows (it would jump mid-sentence), a GNOME Shell extension (a second thing to install).
-- **A bad setting starts at its default.** A top-level key in `desktop.json` that cannot be read is ignored at start, named in a dialog at start and the tray's Copy details with its reason and the copy of the original; the file is not rewritten until a save. Why: one bad value must not stop dictation or lose the other settings, and the next save must not destroy the original. Rejected: keeping raw values in memory and restoring them on save (#761's first version).
+- **A bad setting starts at its default.** An unreadable value gets a calm dialog and a backup. Unknown top-level keys stay quiet and appear only in the tray's Copy details.
+  The next save leaves unknown keys out. Copy details names unreadable values with their reasons and the backup path.
+  Why: a bad value must leave the rest of the user's setup usable. A dialog about a key Thalvi retired looked like a user error (#988).
+  Rejected: keeping raw values in memory and restoring them on save (#761's first version).
 - **Opt-in recordings.** Metrics, dictation text and mic audio (with ~2 s before each wake) are each
   written locally by settings switches, applied between captures. Why: to judge changes and
   misrecognitions on real use. Off by default: they are personal data.

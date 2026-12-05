@@ -41,7 +41,7 @@ use crate::overlay::{FailureSink, Overlay};
 use crate::runner::{AudioStatus, Control, EngineLink, Restart};
 use serde_json::Value;
 
-use crate::settings::Store;
+use crate::settings::{StartedSettings, Store};
 use crate::startup::{self, APP_NAME, LOGIN_ARG, Registration};
 use crate::status::{Failure, FailureKind, LastError, Status};
 use crate::tray::{self, CopyItem, Tray};
@@ -295,8 +295,10 @@ pub struct AppState {
     pub learning: Arc<Learning>,
     /// Delivers for the engine thread and copies for the commands, so both record the same metrics.
     pub delivery: Arc<Delivery<Desktop>>,
-    /// The latest failure shown, for "Copy last error" in the tray and `copy-error`.
+    /// The latest failure shown, for the tray report and `copy-error`.
     last_error: LastError,
+    /// The unknown top-level keys found on startup, for the tray report.
+    unknown_settings: Vec<String>,
     /// Set once the engine's first status is in; the tray menu and the commands update it.
     tray: OnceLock<Tray>,
     host: Arc<Desktop>,
@@ -329,7 +331,8 @@ struct Started {
     state: AppState,
     first_start: bool,
     cleaned: Option<String>,
-    ignored: Option<String>,
+    /// The dialog's title and body for what the file could not use, when anything could not.
+    ignored: Option<(String, String)>,
     inbox: Inbox,
     /// What the last update came to, and how long the restart took.
     arrival: Option<(Arrival, Duration)>,
@@ -344,7 +347,13 @@ impl AppState {
         whisper_helpers: std::path::PathBuf,
     ) -> Result<Started, String> {
         let store = Store::new(config)?;
-        let (config, first_start, cleaned, ignored) = store.start()?;
+        let StartedSettings {
+            config,
+            first_start,
+            cleaned,
+            ignored,
+            unknown: unknown_settings,
+        } = store.start()?;
         let marker = Marker::take(&store.sibling(Marker::FILE));
         let arrival = marker.as_ref().map(|marker| marker.arrival(running));
         let (updates, inbox) = update::channel(Snapshot::start(
@@ -400,6 +409,7 @@ impl AppState {
             learning,
             delivery,
             last_error: LastError::default(),
+            unknown_settings,
             tray: OnceLock::new(),
             host: Arc::clone(&host),
             overlay_shown: AtomicBool::new(config.overlay.show),
@@ -418,7 +428,7 @@ impl AppState {
             state,
             first_start,
             cleaned: cleaned.and_then(|cleaned| cleaned.notice()),
-            ignored: ignored.map(|ignored| ignored.notice()),
+            ignored: ignored.map(|ignored| (ignored.title().to_owned(), ignored.notice())),
             inbox,
             arrival,
         })
@@ -857,10 +867,10 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     let learning = Arc::clone(&state.learning);
     let handle = app.clone();
     app.manage(state);
-    if let Some(notice) = &ignored {
+    if let Some((headline, notice)) = &ignored {
         note_failure(
             &app.state::<AppState>().last_error,
-            "⚠ Some settings were ignored",
+            headline.clone(),
             notice.clone(),
         );
     }
@@ -882,10 +892,10 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
             .kind(MessageDialogKind::Info)
             .show(drop);
     }
-    if let Some(notice) = ignored {
+    if let Some((title, notice)) = ignored {
         app.dialog()
             .message(notice)
-            .title("Thalvi ignored some settings")
+            .title(title)
             .kind(MessageDialogKind::Info)
             .show(drop);
     }
@@ -1113,6 +1123,7 @@ fn follow_engine(app: &AppHandle) -> tauri::Result<()> {
         &status.borrow(),
         state.link.audio().paused,
         &state.updates.snapshot(),
+        state.last_error.get().is_some() || !state.unknown_settings.is_empty(),
     )?;
     let _ = state.tray.set(tray);
     if let Some(failure) = state.overlay.failure() {
@@ -1229,17 +1240,20 @@ fn reveal_settings(app: &AppHandle) {
     }
 }
 
-/// Copies the last error's report; a failure shows on the tray item and in the log.
+/// Copies the tray report. A clipboard failure shows on the tray item and in the log.
 ///
 /// # Errors
 /// Why there is nothing to copy, or why the clipboard refused it.
 async fn copy_last_error(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let failure = state
-        .last_error
-        .get()
-        .ok_or("Thalvi has shown no error to copy.")?;
-    let copied = commands::copy(app, &state, &failure.notice, &failure.causes).await;
+    let failure = state.last_error.get();
+    if failure.is_none() && state.unknown_settings.is_empty() {
+        return Err("Thalvi has no details to copy.".to_owned());
+    }
+    let (message, causes) = failure.as_ref().map_or(("", &[][..]), |failure| {
+        (failure.notice.as_str(), failure.causes.as_slice())
+    });
+    let copied = commands::copy(app, &state, message, causes, &state.unknown_settings).await;
     let item = match &copied {
         Ok(()) => CopyItem::Ready,
         Err(reason) => {
@@ -1746,7 +1760,7 @@ mod tests {
             .unwrap();
             save_over(&saves, crate::commands::settings_patch(&patch)).unwrap();
 
-            let (file, _) = DesktopConfig::load(&path).unwrap();
+            let file = DesktopConfig::load(&path).unwrap().config;
             let _ = std::fs::remove_dir_all(&dir);
             assert!(
                 holds(&saves.config()),
