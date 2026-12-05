@@ -80,19 +80,34 @@ plan() {
 }
 
 case $(uname -s) in
-  MINGW* | MSYS* | CYGWIN*) server_gate=desktop-windows ;;
-  *) server_gate=server ;;
+  MINGW* | MSYS* | CYGWIN*)
+    server_gate=desktop-windows
+    fuzz_plan=''
+    all_plan='PLAN gates desktop-windows PLAN gates package-windows'
+    ;;
+  Linux)
+    server_gate=server
+    fuzz_plan='PLAN gates fuzz-build'
+    all_plan='PLAN gates server PLAN gates package-linux PLAN gates desktop-ui PLAN gates fuzz-build PLAN gates speech PLAN gates issue-sync PLAN gates release PLAN gates formal'
+    ;;
+  *)
+    server_gate=server
+    fuzz_plan=''
+    all_plan=''
+    ;;
 esac
 
-plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate" crates/thalvi-desktop/src/config.rs
+plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/config.rs
 plan "PLAN TESTS='-p thalvi-app' gates $server_gate" crates/thalvi-app/src/update.rs
 plan "PLAN TESTS='-p thalvi-app' gates $server_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
 plan 'PLAN gates speech' speech/asr/app.py
 plan 'PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
 plan 'PLAN gates issue-sync' .github/scripts/mutants-local
-plan 'PLAN gates all' Cargo.toml
+if [[ -n $all_plan ]]; then
+  plan "$all_plan" Cargo.toml
+fi
 plan '' README.md
-plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate PLAN gates speech" crates/thalvi-desktop/src/a.rs speech/asr/app.py
+plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate PLAN gates speech${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/a.rs speech/asr/app.py
 
 # A real (non-dry) dispatch over a change with no affected units runs no gate and passes.
 git switch -q --detach main

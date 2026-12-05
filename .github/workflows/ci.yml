@@ -34,6 +34,7 @@ jobs:
       playwright_version: ${{ steps.playwright.outputs.version }}
       speech: ${{ steps.units.outputs.speech }}
       issues: ${{ steps.units.outputs.issues }}
+      fuzz_build: ${{ steps.units.outputs.fuzz_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +53,7 @@ jobs:
           fi
           echo "Changed units: $units"
           server=false windows=false bundle=false tests=none windows_tests=none
-          desktop_ui=false speech=false issues=false
+          desktop_ui=false speech=false issues=false fuzz_build=false
           has() { [[ " $units " == *" $1 "* ]]; }
           if [[ $SCOPE == thalvi-app || $SCOPE == thalvi-asr || $SCOPE == thalvi-desktop ]]; then
             server=true tests="-p $SCOPE"
@@ -64,13 +65,14 @@ jobs:
             exit 1
           elif [[ $units == all ]]; then
             server=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"
-            desktop_ui=true speech=true issues=true
+            desktop_ui=true speech=true issues=true fuzz_build=true
           else
             # The same packages as main's cached build: a narrower set unifies other features and rebuilds dependencies.
             if has app; then server=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"; fi
             if has desktop-ui; then desktop_ui=true; fi
             if has speech; then speech=true; fi
             if has issues; then issues=true; fi
+            if has desktop; then fuzz_build=true; fi
           fi
           tee -a "$GITHUB_OUTPUT" <<EOF
           server=$server
@@ -81,6 +83,7 @@ jobs:
           desktop_ui=$desktop_ui
           speech=$speech
           issues=$issues
+          fuzz_build=$fuzz_build
           EOF
       - name: Read the locked Playwright version
         id: playwright
@@ -450,6 +453,45 @@ jobs:
       - if: needs.changes.outputs.issues != 'false'
         run: .github/scripts/gates issue-sync
 
+  # Heavy builds the targets in its own fuzz job.
+  fuzz-build:
+    name: fuzz-build
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - if: needs.changes.outputs.fuzz_build == 'false'
+        run: echo 'No change affects the fuzz targets, so their build is skipped.'
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        name: install the nightly in fuzz/rust-toolchain.toml
+        run: rustup toolchain install
+        working-directory: fuzz
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          shared-key: fuzz
+          save-if: false
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-fuzz@0.13.2
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        run: sudo .github/scripts/apt-install libasound2-dev libgtk-3-dev libxkbcommon-dev
+      - if: needs.changes.outputs.fuzz_build != 'false'
+        run: .github/scripts/gates fuzz-build
+
   release:
     name: release
     runs-on: ubuntu-latest
@@ -680,7 +722,7 @@ jobs:
   # or was skipped by its own condition. A new job goes in `needs`, not in the protection.
   ci-ok:
     name: ci-ok
-    needs: [server, package-linux, gnome-appimage, desktop-windows, package-windows, desktop-windows-smoke, desktop-ui, speech, issues, release, formal, dependencies, secrets, mutants-plan, mutants]
+    needs: [server, package-linux, gnome-appimage, desktop-windows, package-windows, desktop-windows-smoke, desktop-ui, speech, issues, fuzz-build, release, formal, dependencies, secrets, mutants-plan, mutants]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
