@@ -83,15 +83,23 @@ class RetiredReportedKeys(unittest.TestCase):
              {"live_words"}, ["wake.capture.threshold=0.4, wanted 0.6"]),
         ]:
             with self.subTest(removed=removed, lost=lost):
-                retired = upgrade.reported_retirements(release, after)
+                differences, retired = upgrade.compare_settings(release, after)
                 self.assertEqual(set(retired), removed)
-                self.assertEqual(upgrade.differences(after, upgrade.cleaned(release, retired)), lost)
+                self.assertEqual(differences, lost)
 
-    def test_an_on_disk_retired_key_stays_in_the_file_until_the_next_save(self):
-        on_disk = {"live_words": "field", "microphone": "USB Mic"}
-        legacy = {"wake.conversation": "decisions/wake-and-capture.md: one wake head"}
-        self.assertEqual(upgrade.cleaned(on_disk, {}), on_disk)
-        self.assertEqual(upgrade.cleaned(on_disk, legacy), on_disk)
+    def test_start_requires_the_original_file_bytes_including_retired_keys(self):
+        on_disk = b'{"live_words":"field","microphone":"USB Mic"}\n'
+        with tempfile.TemporaryDirectory() as scratch:
+            before = Path(scratch) / "release-desktop.json"
+            after = Path(scratch) / "desktop.json"
+            before.write_bytes(on_disk)
+            after.write_bytes(on_disk)
+            upgrade.require_unchanged_config(before, after)
+            for changed in (b'{"microphone":"USB Mic"}\n', b'{ "live_words":"field","microphone":"USB Mic"}\n'):
+                with self.subTest(changed=changed):
+                    after.write_bytes(changed)
+                    with self.assertRaisesRegex(RuntimeError, r"changed desktop\.json on upgrade"):
+                        upgrade.require_unchanged_config(before, after)
 
 
 if __name__ == "__main__":

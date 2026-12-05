@@ -26,7 +26,6 @@ pub struct Store {
 pub struct StartedSettings {
     pub config: DesktopConfig,
     pub first_start: bool,
-    pub cleaned: Option<Cleaned>,
     pub ignored: Option<Ignored>,
     pub unknown: Vec<String>,
 }
@@ -90,25 +89,18 @@ impl Store {
         ))
     }
 
-    /// The config to start with, whether this is the first start, what was taken out of a file
-    /// 0.1.3 wrote, and what the file could not use. A first start writes the defaults as a save
-    /// with nothing changed would. A path given on the command line must exist, so a missing one is
-    /// an error before it can be a first start.
+    /// The config to start with, whether this is the first start, and what the file could not use.
+    /// A first start writes the defaults as a save with nothing changed would. A path given on the
+    /// command line must exist, so a missing one is an error before it can be a first start.
     ///
     /// # Errors
-    /// Why the file cannot be read or is not valid, or why the defaults, the cleaned file or its
-    /// backup cannot be written.
+    /// Why the file cannot be read or is invalid, or why the defaults or a backup cannot be written.
     pub fn start(&self) -> Result<StartedSettings, String> {
         let first_start = !self.path.exists();
         let original = if first_start {
             None
         } else {
             std::fs::read_to_string(&self.path).ok()
-        };
-        let cleaned = if first_start {
-            None
-        } else {
-            self.clean_0_1_3()?
         };
         let LoadedConfig {
             config,
@@ -132,69 +124,9 @@ impl Store {
         Ok(StartedSettings {
             config,
             first_start,
-            cleaned,
             ignored,
             unknown,
         })
-    }
-
-    /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
-    /// `wake.conversation`, Discord commands, `themes`, and the older `stt` fields 0.1.3 read and
-    /// ignored without writing the file again. Anything else stays for
-    /// [`Store::load`] to name, as does a file that cannot be read or parsed. Before it removes
-    /// anything it keeps the file unchanged beside it as `desktop.json.0.1.3`, or, when an earlier
-    /// copy exists, under a name taken from its contents, so no other file's copy is overwritten.
-    /// 0.1.6 deletes this step (#849).
-    fn clean_0_1_3(&self) -> Result<Option<Cleaned>, String> {
-        let Ok(original) = std::fs::read_to_string(&self.path) else {
-            return Ok(None);
-        };
-        let Ok(mut file) = serde_json::from_str::<Value>(&original) else {
-            return Ok(None);
-        };
-        let Some(top) = file.as_object_mut() else {
-            return Ok(None);
-        };
-        let conversation = top
-            .get_mut("wake")
-            .and_then(Value::as_object_mut)
-            .and_then(|wake| wake.remove("conversation"))
-            .is_some();
-        let mut discord = Vec::new();
-        if let Some(scripts) = top.get_mut("scripts").and_then(Value::as_array_mut) {
-            scripts.retain(|script| {
-                let is_discord =
-                    script.get("action").and_then(Value::as_str) == Some("discord_message");
-                if is_discord {
-                    let phrase = script.get("phrase").and_then(Value::as_str);
-                    discord.push(phrase.unwrap_or_default().to_owned());
-                }
-                !is_discord
-            });
-        }
-        let themes = top.remove("themes").is_some();
-        let stt = top
-            .get_mut("stt")
-            .and_then(Value::as_object_mut)
-            .is_some_and(clean_pre_0_1_3_stt);
-        if !(conversation || themes || stt) && discord.is_empty() {
-            return Ok(None);
-        }
-        let saved = |path: &Path, error: std::io::Error| {
-            format!(
-                "The settings could not be saved to {}: {error}",
-                path.display()
-            )
-        };
-        let backup = self.backup(BACKUP_0_1_3, &original)?;
-        let json = serde_json::to_string_pretty(&file)
-            .map_err(|error| format!("The settings could not be written: {error}"))?;
-        write_atomically(&self.path, &json).map_err(|error| saved(&self.path, error))?;
-        Ok(Some(Cleaned {
-            discord,
-            themes,
-            backup,
-        }))
     }
 
     /// The config in effect, as tests read it back from the file.
@@ -267,29 +199,6 @@ impl Store {
     }
 }
 
-/// Removes from `stt` what 0.1.3 read and ignored: `merge`, `secondary`, the `extra` and
-/// `final_pass` flags of entries, and entries of kind `extra` or `second_pass`. Whether any was there.
-fn clean_pre_0_1_3_stt(stt: &mut serde_json::Map<String, Value>) -> bool {
-    let mut removed = stt.remove("merge").is_some() | stt.remove("secondary").is_some();
-    if let Some(entries) = stt.get_mut("entries").and_then(Value::as_array_mut) {
-        let before = entries.len();
-        entries.retain(|entry| {
-            !matches!(
-                entry.get("kind").and_then(Value::as_str),
-                Some("extra" | "second_pass")
-            )
-        });
-        removed |= entries.len() != before;
-        for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
-            removed |= entry.remove("extra").is_some() | entry.remove("final_pass").is_some();
-        }
-    }
-    removed
-}
-
-/// The name the file 0.1.3 wrote is kept under, beside the config, once a start cleans it.
-const BACKUP_0_1_3: &str = "desktop.json.0.1.3";
-
 /// The name the original file is kept under when a start ignores one of its settings.
 const BACKUP_IGNORED: &str = "desktop.json.ignored";
 
@@ -334,50 +243,6 @@ impl Ignored {
             self.backup.display()
         ));
         lines.join("\n")
-    }
-}
-
-/// What a start took out of a file 0.1.3 wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cleaned {
-    /// The phrases of the Discord commands removed, in file order.
-    pub discord: Vec<String>,
-    /// Whether the custom look colours were removed.
-    pub themes: bool,
-    /// Where the file is kept as 0.1.3 left it.
-    pub backup: PathBuf,
-}
-
-impl Cleaned {
-    /// What the user is told: nothing when only what Thalvi kept for itself was removed.
-    #[must_use]
-    pub fn notice(&self) -> Option<String> {
-        let mut said = Vec::new();
-        if !self.discord.is_empty() {
-            let phrases = self
-                .discord
-                .iter()
-                .map(|phrase| format!("\u{201c}{phrase}\u{201d}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            said.push(format!(
-                "Thalvi no longer sends Discord messages, so these commands were removed: {phrases}."
-            ));
-        }
-        if self.themes {
-            said.push(
-                "Looks can no longer be customized, so your custom look colours were removed."
-                    .to_owned(),
-            );
-        }
-        if said.is_empty() {
-            return None;
-        }
-        said.push(format!(
-            "Your settings as they were are kept in {}.",
-            self.backup.display()
-        ));
-        Some(said.join("\n\n"))
     }
 }
 
@@ -1052,14 +917,11 @@ mod tests {
         let StartedSettings {
             config: loaded,
             first_start: first,
-            cleaned,
             ..
         } = store.start().unwrap();
         assert!(!first);
         assert_eq!(loaded.keys[0].key.to_string(), "F8");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
-        assert_eq!(cleaned, None);
-        assert!(!dir.join("nested").join("desktop.json.0.1.3").exists());
 
         let required = Store {
             path: dir.join("missing.json"),
@@ -1070,173 +932,6 @@ mod tests {
             "a path given on the command line must exist"
         );
         assert!(!dir.join("missing.json").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_start_cleans_a_file_0_1_3_wrote_once() {
-        let (store, dir) = store("from-0-1-3");
-        let path = store.path.clone();
-        std::fs::create_dir_all(dir.join("nested")).unwrap();
-        let backup = store.sibling("desktop.json.0.1.3");
-        let removed = |discord: &[&str], themes: bool| Cleaned {
-            discord: discord.iter().map(|phrase| (*phrase).to_owned()).collect(),
-            themes,
-            backup: backup.clone(),
-        };
-        let docs = json!({"phrase": "open docs", "action": "open_url", "destination": "https://docs.example.com/"});
-        let discord = |phrase: &str| json!({"phrase": phrase, "action": "discord_message", "destination": "https://discord.com/channels/1/2"});
-        let written_by_0_1_3 = include_str!("fixtures/desktop-0.1.3.json");
-        let mut all_cleaned: Value = serde_json::from_str(written_by_0_1_3).unwrap();
-        all_cleaned["wake"]
-            .as_object_mut()
-            .unwrap()
-            .remove("conversation");
-        all_cleaned.as_object_mut().unwrap().remove("themes");
-        let scripts = all_cleaned["scripts"].as_array_mut().unwrap();
-        scripts.retain(|script| script["action"] != "discord_message");
-        let device = json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
-        let server = json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
-        for (case, original, cleaned, expected) in [
-            (
-                "the conversation head",
-                json!({"wake": {"capture": {"model": "hey_mycroft"}, "conversation": {"model": "hey_mycroft"}}, "microphone": "USB Mic"}).to_string(),
-                json!({"wake": {"capture": {"model": "hey_mycroft"}}, "microphone": "USB Mic"}),
-                removed(&[], false),
-            ),
-            (
-                "Discord commands",
-                json!({"scripts": [discord("message team"), docs, discord("message me")]}).to_string(),
-                json!({"scripts": [docs]}),
-                removed(&["message team", "message me"], false),
-            ),
-            (
-                "custom look colours",
-                json!({"look": "holo", "themes": {"version": 1, "holo": {"colors": {"dark": {"accent": "#ff0000"}}}}}).to_string(),
-                json!({"look": "holo"}),
-                removed(&[], true),
-            ),
-            (
-                "the merge switch before 0.1.3",
-                json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"], "merge": false}}).to_string(),
-                json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"]}}),
-                removed(&[], false),
-            ),
-            (
-                "the second pass before 0.1.3",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, {"kind": "extra", "id": "x", "name": "X", "active": true, "address": "http://127.0.0.1:9/v1", "model": "m", "api_key": "old-extra-key"}, {"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de", "final_pass": true, "extra": false}, {"kind": "second_pass", "id": "y", "name": "Why", "active": false, "address": "http://127.0.0.1:9/v1", "model": "m"}], "phrases": ["Thalvi", "Kubernetes"], "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}).to_string(),
-                json!({"stt": {"entries": [device, server], "phrases": ["Thalvi", "Kubernetes"]}}),
-                removed(&[], false),
-            ),
-            (
-                "the file 0.1.3 writes with every option set",
-                written_by_0_1_3.to_owned(),
-                all_cleaned,
-                removed(&["message team", "message me"], true),
-            ),
-        ] {
-            let _ = std::fs::remove_file(&backup);
-            std::fs::write(&path, &original).unwrap();
-            let StartedSettings { config: loaded, cleaned: removed, ignored, .. } = store.start().unwrap();
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cleaned, "{case}");
-            assert_eq!((removed, ignored), (Some(expected), None), "{case}");
-            assert_eq!(std::fs::read_to_string(&backup).unwrap(), original, "{case}");
-            assert_eq!(loaded, store.load().unwrap(), "{case}");
-        }
-        assert_eq!(removed(&[], false).notice(), None, "nothing the user made");
-        assert_eq!(
-            removed(&["message team", "message me"], true).notice(),
-            Some(format!(
-                "Thalvi no longer sends Discord messages, so these commands were removed: \u{201c}message team\u{201d}, \u{201c}message me\u{201d}.\n\nLooks can no longer be customized, so your custom look colours were removed.\n\nYour settings as they were are kept in {}.",
-                backup.display()
-            ))
-        );
-
-        std::fs::write(&path, r#"{"themes": {}}"#).unwrap();
-        let second = store.start().unwrap().cleaned;
-        let kept = std::fs::read_to_string(&backup).unwrap();
-        assert_eq!(kept, written_by_0_1_3, "an existing backup is kept");
-        let second = second.unwrap().backup;
-        assert_ne!(second, backup);
-        assert_eq!(
-            std::fs::read_to_string(&second).unwrap(),
-            r#"{"themes": {}}"#,
-            "and this file is kept beside it"
-        );
-        std::fs::write(&path, r#"{"themes": {"version": 1}}"#).unwrap();
-        let third = store.start().unwrap().cleaned.unwrap().backup;
-        assert_ne!(third, second, "each file 0.1.3 wrote gets its own copy");
-        assert_eq!(
-            std::fs::read_to_string(&second).unwrap(),
-            r#"{"themes": {}}"#
-        );
-        assert_eq!(std::fs::read_to_string(&backup).unwrap(), written_by_0_1_3);
-        let again = store.start().unwrap().cleaned;
-        assert_eq!(again, None, "a cleaned file is left as it is");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_start_cleans_each_pre_0_1_3_flag_on_its_own() {
-        let (store, dir) = store("from-0-1-3-single-flags");
-        std::fs::create_dir_all(dir.join("nested")).unwrap();
-        let path = store.path.clone();
-        let backup = store.sibling("desktop.json.0.1.3");
-        let removed = || Cleaned {
-            discord: Vec::new(),
-            themes: false,
-            backup: backup.clone(),
-        };
-        let device = || json!({"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3"});
-        let server = || json!({"kind": "open_ai", "id": "chat", "name": "Chat audio", "active": true, "address": "http://127.0.0.1:9/v1", "model": "audio-model", "api_key": "oa-key", "request": "chat", "language": "de"});
-        let kept = || json!({"stt": {"entries": [device(), server()]}});
-        for (case, original, cleaned) in [
-            (
-                "the merge and second-pass switches together",
-                json!({"stt": {"entries": [device(), server()], "merge": true, "secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k", "api": "meta"}}}),
-                kept(),
-            ),
-            (
-                "only an extra flag on an entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true}, server()]}}),
-                kept(),
-            ),
-            (
-                "only a final-pass flag on an entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "final_pass": true}, server()]}}),
-                kept(),
-            ),
-            (
-                "both flags on one entry",
-                json!({"stt": {"entries": [{"kind": "on_device", "id": "dev", "name": "On this computer", "active": false, "model": "parakeet_tdt_v3", "extra": true, "final_pass": true}, server()]}}),
-                kept(),
-            ),
-        ] {
-            let original = original.to_string();
-            let _ = std::fs::remove_file(&backup);
-            std::fs::write(&path, &original).unwrap();
-            let StartedSettings {
-                config: loaded,
-                cleaned: cleaned_flag,
-                ignored,
-                ..
-            } = store.start().unwrap();
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&text).unwrap(),
-                cleaned,
-                "{case}"
-            );
-            assert_eq!((cleaned_flag, ignored), (Some(removed()), None), "{case}");
-            assert_eq!(
-                std::fs::read_to_string(&backup).unwrap(),
-                original,
-                "{case}"
-            );
-            assert_eq!(loaded, store.load().unwrap(), "{case}");
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
