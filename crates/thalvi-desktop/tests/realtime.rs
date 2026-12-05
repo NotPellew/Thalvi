@@ -23,6 +23,25 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 const WAIT: Duration = Duration::from_secs(5);
 const KEY: &str = "sk-direct-secret";
 
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("../../thalvi-asr/fixtures/wire-format.json")).unwrap()
+}
+
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), shape(item)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(shape).collect()),
+        Value::String(_) => json!("string"),
+        Value::Number(_) => json!("number"),
+        Value::Bool(_) => json!("bool"),
+        Value::Null => json!("null"),
+    }
+}
+
 fn recognizer(address: &str, phrases: &[&str]) -> RealtimeRecognizer {
     let list = WordList::new(phrases.iter().map(ToString::to_string).collect()).expect("list");
     RealtimeRecognizer::new(
@@ -81,28 +100,26 @@ fn refusing() -> (tokio::net::TcpSocket, String) {
 
 #[tokio::test]
 async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_events() {
+    let wire = fixture();
+    let server = &wire["serverToClient"];
+    let client = &wire["clientToServer"];
+    let handshake = text(&server["handshake"]);
+    let events =
+        ["speechStart", "transcript", "speechComplete", "error"].map(|name| text(&server[name]));
     let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let address = serve(move |mut socket| async move {
         let init: Value =
             serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         seen_tx.send(init).unwrap();
-        socket
-            .send(text(&json!({"sessionId": "s", "phraseBoosting": true})))
-            .await
-            .unwrap();
+        socket.send(handshake).await.unwrap();
         let phrases = socket.next().await.unwrap().unwrap();
         seen_tx
             .send(serde_json::from_str(phrases.to_text().unwrap()).unwrap())
             .unwrap();
         let audio = socket.next().await.unwrap().unwrap().into_data();
         seen_tx.send(json!({"audio_bytes": audio.len()})).unwrap();
-        for frame in [
-            json!({"type": "speechStart", "turnId": "1"}),
-            json!({"type": "transcript", "transcript": "hel"}),
-            json!({"type": "speechComplete", "turnId": "1", "transcript": "hello"}),
-            json!({"type": "error", "message": "The model went away."}),
-        ] {
-            socket.send(text(&frame)).await.unwrap();
+        for event in events {
+            socket.send(event).await.unwrap();
         }
         let end = socket.next().await.unwrap().unwrap();
         seen_tx
@@ -125,13 +142,30 @@ async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_ev
             .await
             .expect("event")
     };
-    assert_eq!(next().await, Ok(RecognizerEvent::Partial("hel".into())));
-    assert_eq!(next().await, Ok(RecognizerEvent::Final("hello".into())));
+    assert_eq!(
+        next().await,
+        Ok(RecognizerEvent::Partial(
+            server["transcript"]["transcript"]
+                .as_str()
+                .expect("transcript")
+                .into()
+        ))
+    );
+    assert_eq!(
+        next().await,
+        Ok(RecognizerEvent::Final(
+            server["speechComplete"]["transcript"]
+                .as_str()
+                .expect("transcript")
+                .into()
+        ))
+    );
     let failed = next().await.unwrap_err();
     assert_eq!(
         failed.to_string(),
         format!(
-            "The speech server \"Cybrex2\" at {address} reported a problem: The model went away."
+            "The speech server \"Cybrex2\" at {address} reported a problem: {}",
+            server["error"]["message"].as_str().expect("message")
         ),
         "the entry is named"
     );
@@ -139,20 +173,34 @@ async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_ev
 
     let init = seen.recv().await.unwrap();
     assert_eq!(
+        shape(&init),
+        shape(&client["sessionRequest"]),
+        "the session request has the fixture's shape"
+    );
+    assert_eq!(
         init["authorization"]["accessToken"],
         format!("Bearer {KEY}")
     );
     assert_eq!(init["model"], "nemotron");
     assert_eq!(init["audioEncoding"], "PCM_24KHZ");
+    assert_eq!(init["mode"], "ENDPOINTING");
+    let phrases = seen.recv().await.unwrap();
     assert_eq!(
-        seen.recv().await.unwrap(),
-        json!({"type": "phrases", "phrases": ["Cybrex2", "Thalvi"]})
+        shape(&phrases),
+        shape(&client["phrases"]),
+        "the word list message has the fixture's shape"
     );
+    assert_eq!(phrases["type"], client["phrases"]["type"]);
+    assert_eq!(phrases["phrases"], json!(["Cybrex2", "Thalvi"]));
     assert_eq!(
         seen.recv().await.unwrap(),
         json!({"audio_bytes": UPSAMPLED_SAMPLES * 2})
     );
-    assert_eq!(seen.recv().await.unwrap(), json!({"type": "endStream"}));
+    assert_eq!(
+        seen.recv().await.unwrap(),
+        client["endStream"],
+        "the end-of-stream message matches the fixture"
+    );
 }
 
 #[tokio::test]
@@ -183,7 +231,9 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
         reason: "Not allowed.".into(),
     }))])
     .await;
-    let rejects = answers(vec![text(&json!({"type": "error", "message": "Bad key."}))]).await;
+    let wire = fixture();
+    let handshake_error = &wire["serverToClient"]["handshakeError"];
+    let rejects = answers(vec![text(handshake_error)]).await;
     let babbles = answers(vec![text(&json!({"hello": true}))]).await;
     let not_json = answers(vec![Message::text("welcome")]).await;
     let binary = answers(vec![Message::binary(vec![1, 2])]).await;
@@ -241,7 +291,9 @@ async fn a_failed_entry_says_which_one_and_never_shows_its_key() {
         errors[2].1
     );
     assert!(
-        matches!(&errors[3].1, RecognizerError::Reported { message, .. } if message == "Bad key.")
+        matches!(&errors[3].1, RecognizerError::Reported { message, .. } if message == handshake_error["message"].as_str().expect("message")),
+        "the refusal is the recognizer's own words: {:?}",
+        errors[3].1
     );
     for (_, error) in &errors[4..7] {
         assert!(

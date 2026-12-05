@@ -1,0 +1,21 @@
+{
+  "clientToServer": {
+    "sessionRequest": {
+      "authorization": { "accessToken": "Bearer test-placeholder-token" },
+      "audioEncoding": "PCM_24KHZ",
+      "model": "nemotron-labs-unified-asr-0.6b",
+      "mode": "ENDPOINTING"
+    },
+    "phrases": { "type": "phrases", "phrases": [" Cybrex2 ", "Thalvi"] },
+    "endStream": { "type": "endStream" }
+  },
+  "serverToClient": {
+    "handshake": { "sessionId": "example-session-id", "phraseBoosting": true },
+    "handshakeError": { "type": "error", "message": "The session did not start with a JSON handshake." },
+    "speechStart": { "type": "speechStart", "turnId": "turn-0", "audioProcessedMs": 160 },
+    "transcript": { "type": "transcript", "turnId": "turn-0", "transcript": "Hello" },
+    "speechEnd": { "type": "speechEnd", "turnId": "turn-0", "audioProcessedMs": 640 },
+    "speechComplete": { "type": "speechComplete", "turnId": "turn-0", "transcript": "Hello there." },
+    "error": { "type": "error", "message": "Speech recognition failed on the recognizer." }
+  }
+}

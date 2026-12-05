@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,15 +23,37 @@ from thalvi_asr import (
     phrases_error,
 )
 
-HELLO = {
-    "authorization": {"accessToken": "Bearer x"},
-    "audioEncoding": "PCM_24KHZ",
-    "model": "m",
-    "mode": "ENDPOINTING",
-}
+FIXTURE = json.loads(
+    (Path(__file__).resolve().parents[2] / "crates/thalvi-asr/fixtures/wire-format.json").read_text(encoding="utf-8")
+)
+CLIENT = FIXTURE["clientToServer"]
+SERVER = FIXTURE["serverToClient"]
+HELLO = CLIENT["sessionRequest"]
 # 24 kHz bytes that make exactly one 0.16 s model step.
 ONE_STEP = np.zeros(STEP_SAMPLES * INPUT_RATE // MODEL_RATE, "<i2").tobytes()
 WAIT_S = 5
+
+
+def shape(value: object) -> object:
+    """Keep JSON keys and value types, including every array item's type."""
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, dict):
+        return {key: shape(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [shape(item) for item in value]
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (int, float)):
+        return "number"
+    return "null"
+
+
+def check_shape(message: dict, example: dict) -> None:
+    """The server sent the fixture example's exact type string, key sets and value types."""
+    if "type" in example:
+        assert message["type"] == example["type"]
+    assert shape(message) == shape(example)
 
 
 class FakeStream:
@@ -131,11 +154,13 @@ def test_audio_becomes_live_text_and_end_stream_returns_the_last_words_as_final(
         await socket.send(json.dumps(HELLO))
         hello = json.loads(await socket.recv())
         await socket.send(ONE_STEP * 2)
-        await socket.send(json.dumps({"type": "endStream"}))
+        await socket.send(json.dumps(CLIENT["endStream"]))
         return [hello, *await received(socket)]
 
     hello, *events = asyncio.run(session(model, script))
-    assert "sessionId" in hello
+    check_shape(hello, SERVER["handshake"])
+    for event in events:
+        check_shape(event, SERVER[event["type"]])
     assert [(e["type"], e.get("transcript")) for e in events] == [
         ("speechStart", None),
         ("transcript", "Paste"),
@@ -177,7 +202,9 @@ def test_a_bad_start_is_refused_in_plain_words(first, message):
         await socket.send(first)
         return await received(socket)
 
-    assert asyncio.run(session(model, script)) == [{"type": "error", "message": message}]
+    messages = asyncio.run(session(model, script))
+    assert messages == [{"type": "error", "message": message}]
+    check_shape(messages[0], SERVER["handshakeError"])
     assert model.streams == []
 
 
@@ -188,9 +215,9 @@ def test_half_a_sample_is_refused_in_plain_words():
         await socket.send(b"\x00")
         return await received(socket)
 
-    assert asyncio.run(session(FakeModel([]), script)) == [
-        {"type": "error", "message": "Audio must be whole 16-bit samples."}
-    ]
+    messages = asyncio.run(session(FakeModel([]), script))
+    assert messages == [{"type": "error", "message": "Audio must be whole 16-bit samples."}]
+    check_shape(messages[0], SERVER["error"])
 
 
 @pytest.mark.parametrize(
@@ -215,13 +242,15 @@ def test_a_word_list_sent_before_the_audio_reaches_the_stream():
     async def script(socket):
         await socket.send(json.dumps(HELLO))
         hello = json.loads(await socket.recv())
-        await socket.send(json.dumps({"type": "phrases", "phrases": [" Cybrex2 ", "Thalvi"]}))
+        await socket.send(json.dumps(CLIENT["phrases"]))
         await socket.send(ONE_STEP)
-        await socket.send(json.dumps({"type": "endStream"}))
+        await socket.send(json.dumps(CLIENT["endStream"]))
         await received(socket)
         return hello
 
-    assert asyncio.run(session(model, script))["phraseBoosting"] is True
+    hello = asyncio.run(session(model, script))
+    assert hello["phraseBoosting"] is True
+    check_shape(hello, SERVER["handshake"])
     assert model.streams[0].phrases == ("Cybrex2", "Thalvi")
 
 
@@ -241,4 +270,6 @@ def test_a_late_or_bad_word_list_is_refused_in_plain_words(before, phrases, mess
         await socket.send(json.dumps({"type": "phrases", "phrases": phrases}))
         return [event for event in await received(socket) if event["type"] == "error"]
 
-    assert asyncio.run(session(FakeModel([]), script)) == [{"type": "error", "message": message}]
+    messages = asyncio.run(session(FakeModel([]), script))
+    assert messages == [{"type": "error", "message": message}]
+    check_shape(messages[0], SERVER["error"])

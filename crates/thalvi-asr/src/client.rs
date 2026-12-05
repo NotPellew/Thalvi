@@ -261,42 +261,55 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
 #[cfg(test)]
 mod tests {
     use super::{Error, Event, parse_event};
+    use serde_json::Value;
 
     #[test]
     fn parses_events_and_ignores_progress_frames() {
-        let cases: Vec<(&str, Option<Event>)> = vec![
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/wire-format.json")).unwrap();
+        let server = &fixture["serverToClient"];
+        let cases = [
+            ("speechStart", Event::SpeechStart),
+            ("speechEnd", Event::SpeechEnd),
             (
-                r#"{"type":"speechStart","turnId":"1","audioProcessedMs":120}"#,
-                Some(Event::SpeechStart),
+                "transcript",
+                Event::Partial {
+                    text: server["transcript"]["transcript"].as_str().unwrap().into(),
+                },
             ),
             (
-                r#"{"type":"speechEnd","turnId":"1","audioProcessedMs":640}"#,
-                Some(Event::SpeechEnd),
+                "speechComplete",
+                Event::SpeechComplete {
+                    text: server["speechComplete"]["transcript"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                },
             ),
             (
-                r#"{"type":"transcript","transcript":"hel","final":false}"#,
-                Some(Event::Partial {
-                    text: "hel".to_string(),
-                }),
+                "error",
+                Event::Error {
+                    message: server["error"]["message"].as_str().unwrap().into(),
+                },
             ),
-            (
-                r#"{"type":"speechComplete","turnId":"1","transcript":"hello"}"#,
-                Some(Event::SpeechComplete {
-                    text: "hello".to_string(),
-                }),
-            ),
-            (
-                r#"{"type":"error","message":"boom"}"#,
-                Some(Event::Error {
-                    message: "boom".to_string(),
-                }),
-            ),
-            (r#"{"type":"audioProgress"}"#, None),
         ];
-        for (frame, expected) in cases {
-            let parsed = parse_event(frame).map(|result| result.unwrap());
-            assert_eq!(parsed, expected);
+        for (name, expected) in cases {
+            let frame = server.get(name).unwrap().to_string();
+            assert_eq!(
+                parse_event(&frame).map(Result::unwrap),
+                Some(expected),
+                "{name}"
+            );
         }
+        assert_eq!(
+            parse_event(r#"{"type":"transcript","transcript":"hel","final":false}"#)
+                .map(Result::unwrap),
+            Some(Event::Partial { text: "hel".into() })
+        );
+        assert_eq!(
+            parse_event(r#"{"type":"audioProgress"}"#).map(Result::unwrap),
+            None
+        );
         assert!(
             matches!(parse_event("{oops"), Some(Err(Error::Protocol(_)))),
             "a frame that is not JSON is a protocol error, not an ignored frame"
