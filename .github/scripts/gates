@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 SHELLCHECK=(pipx run --spec shellcheck-py==0.11.0.1 shellcheck)
-components=(server package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal)
+components=(docs server package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal)
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -164,6 +164,12 @@ gate_issue_sync() {
   step python3 .github/scripts/changed-tests.test.py
 }
 
+# Needs Python pinned in .python-version.
+gate_docs() {
+  step python3 .github/scripts/agent-docs
+  step python3 .github/scripts/agent-docs.test.py
+}
+
 # Needs Node pinned in .node-version, Python, minisign, jq and pipx.
 gate_release() {
   step .github/scripts/release-no-update-fixture .github/workflows/release.yml
@@ -202,6 +208,7 @@ run_component() {
     issue-sync) gate_issue_sync ;;
     release) gate_release ;;
     formal) gate_formal ;;
+    docs) gate_docs ;;
   esac
 }
 
@@ -209,12 +216,12 @@ run_all() {
   local runnable skipped reason component
   case $(uname -s) in
     Linux)
-      runnable=(server package-linux desktop-ui fuzz-build speech issue-sync release formal)
+      runnable=(docs server package-linux desktop-ui fuzz-build speech issue-sync release formal)
       skipped=(desktop-windows package-windows)
       reason="needs Windows"
       ;;
     MINGW* | MSYS* | CYGWIN*)
-      runnable=(desktop-windows package-windows)
+      runnable=(docs desktop-windows package-windows)
       skipped=(server package-linux desktop-ui fuzz-build speech issue-sync release formal)
       reason="CI runs it on Linux"
       ;;
@@ -250,21 +257,17 @@ plan() {
 }
 
 # Runs the gates for the units `changed BASE HEAD` prints: the server gate (desktop-windows on
-# Windows) narrowed with TESTS for desktop/app, plus the desktop-ui, speech and issue-sync gates, and
-# on Linux the fuzz-build gate for desktop changes; `all` falls back to the full suite and `none`
-# runs nothing.
+# Windows) narrowed with TESTS for desktop/app, plus desktop-ui, speech, issue-sync, and on
+# Linux fuzz-build for desktop changes. `all` runs the full suite. Docs always runs.
 run_changed() {
   local base=${1:-origin/main} head=${2:-HEAD} units platform server_gate pkgs=""
   units=$(.github/scripts/changed "$base" "$head")
   echo "Changed units: $units"
-  if [[ $units == none ]]; then
-    echo "PASSED (no gates affected)"
-    return 0
-  fi
   if [[ $units == all ]]; then
     TESTS='' run_all
     return 0
   fi
+  plan "gates docs" run_component docs
   platform=$(uname -s)
   case $platform in
     MINGW* | MSYS* | CYGWIN*) server_gate=desktop-windows ;;

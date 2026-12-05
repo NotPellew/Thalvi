@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Check agent document sizes and the marked routing table in AGENTS.md."""
+
+import glob
+import re
+import sys
+from pathlib import Path, PurePosixPath
+
+AGENTS_CAP = 12_000
+DECISION_CAP = 8_000
+
+START_MARKER = "<!-- agent-docs-routing-table -->"
+END_MARKER = "<!-- /agent-docs-routing-table -->"
+HEADER = ("area", "code", "decisions")
+DECISION_LINK = re.compile(r"\[[^\[\]]+\]\((decisions/[\w.-]+\.md)\)")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+TABLE_SEPARATOR = re.compile(r":?-+:?")
+
+
+def check_caps(root: Path, errors: list[str]) -> None:
+    caps = [("AGENTS.md", AGENTS_CAP)]
+    decisions_dir = root / "decisions"
+    if decisions_dir.is_dir():
+        caps.extend((f"decisions/{path.name}", DECISION_CAP) for path in sorted(decisions_dir.glob("*.md")))
+    else:
+        errors.append("decisions/ is missing, so no decisions file can be capped")
+    for name, cap in caps:
+        path = root / name
+        if not path.is_file():
+            errors.append(f"{name} is missing")
+            continue
+        size = path.stat().st_size
+        if size > cap:
+            errors.append(f"{name} is {size} bytes, over the {cap}-byte cap")
+
+
+def split_row(line: str) -> list[str] | None:
+    """A routing row's cells, or None when the line is not a well-formed three-cell row."""
+    if not line.startswith("|") or not line.endswith("|"):
+        return None
+    cells = [cell.strip() for cell in line[1:-1].split("|")]
+    if len(cells) != len(HEADER) or any(not cell for cell in cells):
+        return None
+    return cells
+
+
+def inside_code_fence(lines: list[str]) -> bool:
+    fence = ""
+    for line in lines:
+        match = FENCE.fullmatch(line)
+        if match is None:
+            continue
+        marker, info = match.groups()
+        if fence:
+            if marker.startswith(fence) and not info.strip():
+                fence = ""
+        elif marker[0] == "~" or "`" not in info:
+            fence = marker
+    return bool(fence)
+
+
+def check_routing(root: Path, errors: list[str]) -> None:
+    agents = root / "AGENTS.md"
+    if not agents.is_file():
+        return  # check_caps already reported the missing file
+    lines = agents.read_text(encoding="utf-8").splitlines()
+    if START_MARKER not in lines or END_MARKER not in lines:
+        errors.append(f"AGENTS.md has no routing table between the {START_MARKER} and {END_MARKER} markers")
+        return
+    start = lines.index(START_MARKER)
+    end = lines.index(END_MARKER)
+    if end < start:
+        errors.append(f"AGENTS.md's {END_MARKER} marker comes before its {START_MARKER} marker")
+        return
+    if inside_code_fence(lines[:start]):
+        errors.append("AGENTS.md's routing table is inside a code fence")
+        return
+    body = lines[start + 1 : end]
+    if not body:
+        errors.append("AGENTS.md's routing table has no header row")
+        return
+    header = split_row(body[0])
+    if header is None or tuple(cell.lower() for cell in header) != HEADER:
+        errors.append(f"AGENTS.md's routing table header must be '| Area | Code | Decisions |', got {body[0]!r}")
+        return
+    separator = split_row(body[1]) if len(body) > 1 else None
+    if separator is None or not all(TABLE_SEPARATOR.fullmatch(cell) for cell in separator):
+        errors.append("AGENTS.md's routing table has no separator row after the header")
+        return
+    rows = body[2:]
+    if not rows:
+        errors.append("AGENTS.md's routing table has no rows")
+        return
+    seen: dict[str, str] = {}
+    for line in rows:
+        cells = split_row(line)
+        if cells is None:
+            errors.append(f"routing row is not '| Area | Code | Decisions |': {line!r}")
+            continue
+        area, code, decisions = cells
+        for entry in (part.strip() for part in code.split(",")):
+            if not entry or PurePosixPath(entry).is_absolute() or ".." in PurePosixPath(entry).parts:
+                errors.append(f"routing row for {area!r} has a code entry that is not repo-relative: {entry!r}")
+                continue
+            pattern = f"{entry}/**/*" if (root / entry).is_dir() else entry
+            matches = glob.iglob(pattern, root_dir=root, recursive=True, include_hidden=True)
+            if not any((root / path).is_file() for path in matches):
+                errors.append(f"routing row for {area!r} names a path that matches no file: {entry}")
+        link = DECISION_LINK.fullmatch(decisions)
+        if link is None:
+            errors.append(f"routing row for {area!r} must link one decisions/*.md file, got {decisions!r}")
+            continue
+        target = link[1]
+        if not (root / target).is_file():
+            errors.append(f"routing row for {area!r} links a missing file: {target}")
+        elif target in seen:
+            errors.append(f"decisions file {target} has more than one routing row ({seen[target]!r} and {area!r})")
+        else:
+            seen[target] = area
+    for path in sorted((root / "decisions").glob("*.md")):
+        name = path.relative_to(root).as_posix()
+        if path.is_file() and name not in seen:
+            errors.append(f"{name} has no routing row in AGENTS.md")
+
+
+def main() -> int:
+    root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
+    errors: list[str] = []
+    check_caps(root, errors)
+    check_routing(root, errors)
+    for error in errors:
+        print(f"agent-docs: {error}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
