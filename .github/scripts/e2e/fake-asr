@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""A scripted realtime recognizer for e2e tests: the real Server of speech/asr/thalvi_asr.py
+serving a model that answers only once it has actually heard the fixture's audio.
+
+Run inside the compositor's sandbox (same offline network namespace as the app, loopback only):
+
+    python3 .github/scripts/e2e/fake-asr --port 8012 --wav dictation-feed.wav \
+        --transcript "The blue umbrella." --ready /tmp/out/fake-asr.ready
+
+The scripted stream counts the 16 kHz samples it is fed and emits its partial halfway through the
+fixture's duration and its final at the end of it (or when the stream ends after sound), so a
+capture that never played sound gets no transcript. --ready is written once the socket listens.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+import wave
+from pathlib import Path
+
+# The rig stages thalvi_asr.py beside this script. Outside the rig, use the repository copy.
+sys.path.append(str(Path(__file__).resolve().parents[3] / "speech" / "asr"))
+
+import numpy as np  # noqa: E402
+from websockets.asyncio.server import serve  # noqa: E402
+
+from thalvi_asr import MODEL_RATE, Server, Step  # noqa: E402
+
+log = logging.getLogger("fake-asr")
+
+
+class ScriptedStream:
+    """Answers the fixture transcript in step with the audio actually received."""
+
+    def __init__(self, transcript: str, audio_samples: int) -> None:
+        self.transcript = transcript
+        self.audio_samples = audio_samples
+        self.received = 0
+        self.heard_sound = False
+        self.partial_sent = False
+        self.final_sent = False
+        words = transcript.split()
+        self.partial = " ".join(words[: max(1, len(words) // 2)])
+
+    def step(self, samples: np.ndarray, last: bool) -> Step:
+        self.received += samples.size
+        self.heard_sound |= bool(np.any(np.abs(samples) > 0.01))
+        if self.final_sent or not self.heard_sound:
+            return Step("", "")
+        if last or self.received >= self.audio_samples:
+            self.final_sent = True
+            return Step("", self.transcript)
+        if not self.partial_sent and self.received >= self.audio_samples // 2:
+            self.partial_sent = True
+            return Step(self.partial, "")
+        return Step("", "")
+
+
+class ScriptedModel:
+    def __init__(self, transcript: str, audio_samples: int) -> None:
+        self.transcript = transcript
+        self.audio_samples = audio_samples
+    def open(self, phrases: tuple[str, ...]) -> ScriptedStream:
+        return ScriptedStream(self.transcript, self.audio_samples)
+
+
+def wav_samples(path: str) -> int:
+    with wave.open(path, "rb") as wav:
+        rate = wav.getframerate()
+        frames = wav.getnframes()
+    return frames * MODEL_RATE // rate
+
+
+async def run(model: ScriptedModel, host: str, port: int, ready: str) -> None:
+    server = Server(model)
+    async with serve(server.handle, host, port, max_size=1 << 20) as running:
+        Path(ready).write_text(f"ws://{host}:{port}\n", encoding="utf-8")
+        log.info("listening on ws://%s:%d, fixture %d samples", host, port, model.audio_samples)
+        await running.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--wav", required=True, help="the fixture whose audio the script answers")
+    parser.add_argument("--transcript", required=True)
+    parser.add_argument("--ready", required=True, help="file to write once the socket listens")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    model = ScriptedModel(args.transcript, wav_samples(args.wav))
+    asyncio.run(run(model, args.host, args.port, args.ready))
+
+
+if __name__ == "__main__":
+    main()

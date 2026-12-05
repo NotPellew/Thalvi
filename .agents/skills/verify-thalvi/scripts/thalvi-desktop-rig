@@ -17,8 +17,13 @@ up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...]
                            cached NAME or NAME.* files from $BASE/models into the run, stopping if any is missing;
                            --mic gives a Hyprland run the private microphone a --gnome run always has; --offline puts every sandbox
                            of the run in a network namespace with only loopback; --software is only for a --gnome run
-                           and draws it without a GPU node; THALVI_RIG_STARTUP_TIMEOUT sets the startup deadline
-                           of a Hyprland or GNOME run in seconds (default 60)
+                           and draws it without a GPU node; a host with no render node at all (only a primary node,
+                           like a GitHub-hosted runner's Hyper-V card) needs vgem: set THALVI_RIG_VGEM to its card
+                           node and the device is bound at its own path and at its advertised render path with
+                           LIBGL_ALWAYS_SOFTWARE=1; THALVI_RIG_APPIMAGES, when set to a host directory, is bound
+                           read-only at /tmp/appimages after the /tmp tmpfs, so AppImage FUSE mounts created under
+                           it on the host appear there in every sandbox of the run; THALVI_RIG_STARTUP_TIMEOUT sets
+                           the startup deadline of a Hyprland or GNOME run in seconds (default 60)
 bind R SRC DST             ro-bind the directory SRC at DST in every later sandbox of this run
 app-start R BIN [--config F] [--env K=V]... [--tag NAME] [--trace] [--hosted] [--nvidia] [--whisper DIR]
                            start BIN (a thalvi-desktop binary) in its own sandbox; stdout/stderr go to R/out/app-NAME.log;
@@ -50,13 +55,22 @@ EOF
 
 die() { echo "thalvi-desktop-rig: $*" >&2; exit 1; }
 
-# The first render node that is not NVIDIA's: Mesa's EGL works in the sandbox, NVIDIA's needs its device nodes.
+# The device nodes and the DRM sysfs class the render-node choice reads. Both are overridable for
+# thalvi-desktop-rig.test.sh, which fakes a host's DRM layout under a temporary directory.
+DRI=${THALVI_RIG_DRI:-/dev/dri}
+DRM_CLASS=${THALVI_RIG_DRM_CLASS:-/sys/class/drm}
+
+# The render node the sandbox sees: the first real render node that is not NVIDIA's (Mesa's EGL works in the
+# sandbox, NVIDIA's needs its device nodes). A host with no render node at all — a GitHub-hosted runner's
+# Hyper-V card — has no route here: load vgem and set THALVI_RIG_VGEM to its primary node instead.
 render_node() {
-  local n
-  for n in /sys/class/drm/renderD*; do
-    [ "$(cat "$n/device/vendor")" = 0x10de ] || { echo "/dev/dri/$(basename "$n")"; return; }
+  local n vendor
+  for n in "$DRM_CLASS"/renderD*; do
+    vendor=$(cat "$n/device/vendor" 2>/dev/null || true)
+    [ -n "$vendor" ] || continue
+    [ "$vendor" = 0x10de ] || { echo "$DRI/$(basename "$n")"; return; }
   done
-  die "no non-NVIDIA render node under /sys/class/drm"
+  die "no non-NVIDIA render node under $DRM_CLASS; on a primary-node-only host, modprobe vgem and set THALVI_RIG_VGEM to its card node"
 }
 
 # The host device that backs the sandbox's render node. A virtio GPU without 3D (bit 0 of its virtio features) has no
@@ -64,7 +78,7 @@ render_node() {
 # render node's place. THALVI_RIG_RENDER=software|hardware overrides the detection.
 render_source() {
   local node=$1 dev c
-  dev=/sys/class/drm/${node##*/}/device
+  dev=$DRM_CLASS/${node##*/}/device
   case ${THALVI_RIG_RENDER:-auto} in
     hardware) echo "$node"; return ;;
     software) ;;
@@ -74,8 +88,8 @@ render_source() {
   esac
   for c in "$dev"/drm/card[0-9]*; do
     [ -e "$c" ] || continue
-    [ -r "/dev/dri/${c##*/}" ] && [ -w "/dev/dri/${c##*/}" ] || die "software rendering needs /dev/dri/${c##*/}: join the video group"
-    echo "/dev/dri/${c##*/}"
+    [ -r "$DRI/${c##*/}" ] && [ -w "$DRI/${c##*/}" ] || die "software rendering needs $DRI/${c##*/}: join the video group"
+    echo "$DRI/${c##*/}"
     return
   done
   die "software rendering needs a primary node next to $node"
@@ -87,11 +101,27 @@ sandbox_args() {
   local r=$1 node src dst
   printf '%s\0' --unshare-pid --unshare-ipc --die-with-parent --new-session --clearenv \
     --ro-bind / / --tmpfs /home --tmpfs /tmp --tmpfs /run/user --dev /dev --proc /proc
+  # THALVI_RIG_APPIMAGES: a disposable host directory bound read-only at /tmp/appimages after the tmpfs, so
+  # AppImage FUSE mounts created under it on the host (TMPDIR) appear at /tmp/appimages/... in every sandbox of
+  # the run, the compositor's included, through the bind's slave propagation. The host's /tmp stays out.
+  [ -z "${THALVI_RIG_APPIMAGES:-}" ] || printf '%s\0' --ro-bind "$THALVI_RIG_APPIMAGES" /tmp/appimages
   # A software GNOME run has no DRM node: Mesa's surfaceless renderer draws without /dev/dri.
   if [ -e "$r/software" ]; then
     printf '%s\0' \
       --setenv __EGL_VENDOR_LIBRARY_FILENAMES /usr/share/glvnd/egl_vendor.d/50_mesa.json \
       --setenv LIBGL_ALWAYS_SOFTWARE 1
+  elif [ -n "${THALVI_RIG_VGEM:-}" ]; then
+    # A primary-node-only host (a GitHub-hosted runner) loads vgem and points THALVI_RIG_VGEM at its card node:
+    # the device is bound at its own path and at the render path the kernel advertises for it, and Mesa draws in
+    # software (LIBGL_ALWAYS_SOFTWARE), which a render node alone refuses for dumb buffers.
+    printf '%s\0' --dev-bind "$THALVI_RIG_VGEM" "$THALVI_RIG_VGEM" \
+      --setenv __EGL_VENDOR_LIBRARY_FILENAMES /usr/share/glvnd/egl_vendor.d/50_mesa.json \
+      --setenv LIBGL_ALWAYS_SOFTWARE 1
+    local advertised
+    for advertised in "$DRM_CLASS/${THALVI_RIG_VGEM##*/}"/device/drm/renderD*; do
+      [ -e "$advertised" ] || continue
+      printf '%s\0' --dev-bind "$THALVI_RIG_VGEM" "/dev/dri/${advertised##*/}"
+    done
   else
     node=$(render_node)
     printf '%s\0' \
@@ -393,6 +423,9 @@ cmd_up() {
   if [[ ! $startup_timeout =~ ^0*[1-9][0-9]{0,8}$ ]]; then
     die "up: THALVI_RIG_STARTUP_TIMEOUT must be a positive number of whole seconds"
   fi
+  if [ -n "${THALVI_RIG_APPIMAGES:-}" ] && [ ! -d "$THALVI_RIG_APPIMAGES" ]; then
+    die "up: THALVI_RIG_APPIMAGES must be an existing host directory to bind at /tmp/appimages"
+  fi
   mkdir -p "$BASE"
   prune "$BASE"
   local -a names=() model_files=()
@@ -409,7 +442,10 @@ cmd_up() {
       model_files+=("${matches[@]}")
     fi
   done
-  if [ "$software" = 0 ]; then
+  if [ -n "${THALVI_RIG_VGEM:-}" ]; then
+    [ -e "$THALVI_RIG_VGEM" ] && [ -r "$THALVI_RIG_VGEM" ] && [ -w "$THALVI_RIG_VGEM" ] ||
+      die "cannot open $THALVI_RIG_VGEM for software rendering"
+  elif [ "$software" = 0 ]; then
     local node
     node=$(render_node)
     render_source "$node" > /dev/null  # dies here, in the main shell, on a bad THALVI_RIG_RENDER or an unusable primary node
@@ -447,6 +483,9 @@ animations {
   enabled = false
 }
 EOF
+  if [ "${THALVI_RIG_HYPRLAND_LOGS:-0}" = 1 ]; then
+    printf '\ndebug:disable_logs = false\ndebug:enable_stdout_logs = true\n' >> "$r/hypr.conf"
+  fi
   # The supervisor runs inside the sandbox: private bus, outer kwin, inner Hyprland, then waits.
   cat > "$r/supervisor.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -480,7 +519,7 @@ until WAYLAND_DISPLAY=$outer wayland-info 2>/dev/null | grep -q "interface: 'wl_
 done
 unset HYPRLAND_INSTANCE_SIGNATURE
 echo 'the Hyprland display and IPC sockets' >> /tmp/out/supervisor.log
-WAYLAND_DISPLAY=$outer Hyprland --i-am-really-stupid --config /home/rig/hypr.conf > /tmp/out/hyprland.log 2>&1 &
+WAYLAND_DISPLAY=$outer stdbuf -oL -eL Hyprland --i-am-really-stupid --config /home/rig/hypr.conf > /tmp/out/hyprland.log 2>&1 &
 while :; do
   sig=$(ls "$RUN/hypr" 2>/dev/null | head -1 || true)
   inner=$(cd "$RUN" && ls wayland-* 2>/dev/null | grep -v '\.lock$' | head -1 || true)

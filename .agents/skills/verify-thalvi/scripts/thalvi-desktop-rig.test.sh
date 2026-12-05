@@ -30,6 +30,7 @@ monotonic_ms() {
 }
 
 # The sandbox stub: runs the supervisor outside bwrap with its sandbox paths pointed into the run directory.
+# The supervisor invocation's bwrap arguments are recorded in $run/bwrap-args, null-separated per argument.
 stub_bwrap() {
   cat > "$1/bwrap" <<'STUB'
 #!/usr/bin/env bash
@@ -39,6 +40,7 @@ if [ "${!#}" != /tmp/supervisor.sh ]; then
   exit
 fi
 run=${LOG%/*}
+{ printf '%s\0' "$@"; printf '\0\0'; } >> "$run/bwrap-args"
 printf '%s\n' "$PPID" > "${0%/*}/compositor.pid"
 if [ "$RIG_TEST_PAUSE" = 1 ]; then
   up_pid=$(ps -o ppid= -p "$PPID" | tr -d ' ')
@@ -64,21 +66,19 @@ exec bash "$run/fixture-supervisor.sh"
 STUB
 }
 
-test_hyprland_startup() {
-  local monitor_delay=$1 deadline=$2 pause=${3:-0} fixture stub start elapsed rc=0
-  fixture=$(mktemp -d "$scratch/case.XXXXXX")
-  stub=$fixture/stubs
-  mkdir "$stub"
-  export THALVI_RIG_BASE=$fixture/base
-  mkdir "$THALVI_RIG_BASE"
-  stubs+=("$stub")
-  stub_bwrap "$stub"
-  cat > "$stub/fixture" <<'STUB'
+# The compositor stubs: a fake cat answers the DRM vendor reads (RIG_TEST_NO_RENDER=1 makes render-node reads
+# fail, RIG_TEST_CARD_VENDOR answers primary-node reads), the rest stands in for the compositors.
+write_hyprland_fixture() {
+  cat > "$1/fixture" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 case ${0##*/} in
   cat)
-    case ${1:-} in /sys/class/drm/renderD*/device/vendor) echo 0x1002 ;; *) exec /bin/cat "$@" ;; esac ;;
+    case ${1:-} in
+      */renderD*/device/vendor) [ "${RIG_TEST_NO_RENDER:-0}" = 1 ] && exit 1; echo 0x1002 ;;
+      */card*/device/vendor) [ -n "${RIG_TEST_CARD_VENDOR:-}" ] && echo "$RIG_TEST_CARD_VENDOR" || exit 1 ;;
+      *) exec /bin/cat "$@" ;;
+    esac ;;
   dbus-daemon) ;;
   wayland-info) echo "interface: 'wl_output'" ;;
   kwin_wayland) cd "$RUN"; exec python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("rig-outer")' ;;
@@ -107,7 +107,20 @@ signal.pause()' ;;
     fi ;;
 esac
 STUB
-  chmod +x "$stub/bwrap" "$stub/fixture"
+  chmod +x "$1/fixture"
+}
+
+test_hyprland_startup() {
+  local monitor_delay=$1 deadline=$2 pause=${3:-0} fixture stub start elapsed rc=0
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  export THALVI_RIG_BASE=$fixture/base
+  mkdir "$THALVI_RIG_BASE"
+  stubs+=("$stub")
+  stub_bwrap "$stub"
+  write_hyprland_fixture "$stub"
+  chmod +x "$stub/bwrap"
   local command
   for command in cat dbus-daemon kwin_wayland wayland-info Hyprland hyprctl; do
     ln -s fixture "$stub/$command"
@@ -231,10 +244,100 @@ STUB
   fi
 }
 
+# The render-node choice, run against a faked DRM layout (THALVI_RIG_DRM_CLASS/THALVI_RIG_DRI): a host with a
+# render node keeps today's behavior (the render node is bound at its own path); a primary-node-only host (a
+# GitHub-hosted runner's Hyper-V card) has no route without vgem and `up` says so; with THALVI_RIG_VGEM at the
+# vgem card node, the device is bound at its own path and at its advertised render path, in software.
+test_render_node_choice() {
+  local mode=$1 fixture stub rc=0 run args
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  export THALVI_RIG_BASE=$fixture/base
+  mkdir "$THALVI_RIG_BASE"
+  stubs+=("$stub")
+  stub_bwrap "$stub"
+  write_hyprland_fixture "$stub"
+  chmod +x "$stub/bwrap"
+  local command
+  for command in cat dbus-daemon kwin_wayland wayland-info Hyprland hyprctl; do
+    ln -s fixture "$stub/$command"
+  done
+  local drm=$fixture/drm dev=$fixture/dev
+  mkdir -p "$drm" "$dev"
+  local -a env=(PATH="$stub:$PATH" THALVI_RIG_DRI="$dev" THALVI_RIG_DRM_CLASS="$drm" \
+    THALVI_RIG_STARTUP_TIMEOUT=60 RIG_TEST_MONITOR_DELAY=0 RIG_TEST_PAUSE=1)
+  case $mode in
+    render-node)
+      mkdir -p "$drm/renderD128/device"
+      echo 0x1002 > "$drm/renderD128/device/vendor"
+      touch "$dev/renderD128"
+      env+=(THALVI_RIG_RENDER=hardware)
+      ;;
+    vgem)
+      mkdir -p "$drm/card2/device/drm/renderD129"
+      echo 0x1b36 > "$drm/card2/device/vendor"
+      touch "$dev/card2"
+      chmod 666 "$dev/card2"
+      env+=(THALVI_RIG_VGEM="$dev/card2")
+      ;;
+    primary-only)
+      mkdir -p "$drm/card1/device"
+      echo 0x1414 > "$drm/card1/device/vendor"
+      touch "$dev/card1"
+      chmod 666 "$dev/card1"
+      env+=(RIG_TEST_NO_RENDER=1 RIG_TEST_CARD_VENDOR=0x1414)
+      ;;
+  esac
+  env "${env[@]}" timeout --kill-after=1s 30s "$rig" up \
+    > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
+  run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+  if [ "$mode" = primary-only ]; then
+    if [ "$rc" != 0 ] && grep -Fq 'no non-NVIDIA render node' "$THALVI_RIG_BASE/stderr" &&
+        grep -Fq 'THALVI_RIG_VGEM' "$THALVI_RIG_BASE/stderr"; then
+      pass 'render-node choice (primary-only): up refuses a render-node-less host and names the vgem route'
+    else
+      cat "$THALVI_RIG_BASE/stderr" >&2
+      fail "render-node choice (primary-only): expected the vgem refusal (exit $rc)"
+    fi
+    return
+  fi
+  if [ "$rc" != 0 ] || [ -z "$run" ] || [ ! -s "$run/bwrap-args" ]; then
+    cat "$THALVI_RIG_BASE/stderr" >&2
+    fail "render-node choice ($mode): up did not reach the sandboxed supervisor (exit $rc)"
+    return
+  fi
+  args=$(tr '\0' ' ' < "$run/bwrap-args")
+  case $mode in
+    render-node)
+      if [[ "$args" == *"--dev-bind $dev/renderD128 $dev/renderD128 "* ]] &&
+          [[ "$args" == *"--setenv WLR_RENDER_DRM_DEVICE $dev/renderD128 "* ]]; then
+        pass "render-node choice (render-node): the sandbox binds $dev/renderD128 at its own path"
+      else
+        printf '%s\n' "$args" >&2
+        fail "render-node choice (render-node): expected --dev-bind $dev/renderD128 at its own path and WLR_RENDER_DRM_DEVICE"
+      fi
+      ;;
+    vgem)
+      if [[ "$args" == *"--dev-bind $dev/card2 $dev/card2 "* ]] &&
+          [[ "$args" == *"--dev-bind $dev/card2 /dev/dri/renderD129 "* ]] &&
+          [[ "$args" == *"--setenv LIBGL_ALWAYS_SOFTWARE 1 "* ]]; then
+        pass 'render-node choice (vgem): the vgem device is bound at its card path and its advertised render path, in software'
+      else
+        printf '%s\n' "$args" >&2
+        fail "render-node choice (vgem): expected --dev-bind $dev/card2 at $dev/card2 and /dev/dri/renderD129 plus LIBGL_ALWAYS_SOFTWARE=1"
+      fi
+      ;;
+  esac
+}
+
 test_hyprland_startup 11000 60
 test_hyprland_startup never 3
 test_hyprland_startup 4000 3 1
 test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
+test_render_node_choice render-node
+test_render_node_choice vgem
+test_render_node_choice primary-only
 exit "$status"
