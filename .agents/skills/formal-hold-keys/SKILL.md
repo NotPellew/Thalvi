@@ -29,29 +29,7 @@ Four properties, each checked on the real code:
   belonged to an earlier press, never opens a hold. Breaking this opens the microphone, with a
   cue and the overlay, while the user types `@`.
 
-**Current result: PASS.** All four properties hold on the real code. Until #326,
-`FreeKeyStartsCapture` was broken:
-
-1. The write key goes down: `HoldInput::key` starts a write hold, and the engine takes it.
-2. The hold key goes down: the "one hold at a time" check ignores it.
-3. The write key comes up: the write hold ends.
-4. The hold key comes up while no hold is open: the code took it for a release that overtook its
-   own press and stored an early-release credit for the hold key.
-5. Within `OVERTAKEN_PRESS` (1 s) the hold key goes down again: the change counted the press and
-   set its `Cutoff` at once, without setting the hold. `take` returned `None` and `take_lost` 1,
-   so the engine refused it as `Refusal::TooQuick`.
-
-The fix records each row's own phase (`KeyPhase`: up, down, or up with a release that overtook a
-press) on every event, before the "one hold at a time" check, so an ignored press is still a
-press whose release is its own, and a release can only be an overtake while that key is up. The
-early-release credit came with 3ad1240, and the second key with 1913ec5.
-
-Modes then generalised the rule (#654): every press of a Toggle, Start or Stop row is recorded
-at once, with its own `Order` so a Stop key can cut the audio where it was pressed, and releases
-of those rows do nothing. A Hold row keeps the ruled phase, one Hold at a time, and a release
-that follows its key. The engine refuses a Stop press with nothing running and a Hold or Start
-press during a capture; the harness sees those presses reach `take`, which is the input's
-promise.
+**Current result: PASS.** All four properties hold on the real code.
 
 ## Covers
 
@@ -60,18 +38,6 @@ whole-file hash of `hold.rs`. Matching hashes establish synchronization only, no
 model fits.
 
 Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
-
-Changes since `6baf0f0e` alter hook routing and its tests (`251fd063`, `27430c3b`); `HoldInput`,
-`Presses`, their bounds and the AltGr event harness remain unchanged. The merged history also
-contains the already represented AltGr addition `51c26f40` and key-validation/message changes
-`0baa95a4`, `c056fa4c`. Hook routing itself remains outside this proof.
-
-The write-only `KeyState.kind`, `.mode` and `.since` were dropped (#805): no property or harness patch reads them. Each row's own phase and each `Impulse` still carry the action, mode and chord-wait order the properties check; the mutation patches follow the shorter `step`.
-
-`Cutoff` kept a release time for the final-pass deadline (#586). The one-recognizer change (#727)
-removes that deadline, so `released_at` and the stored `Instant` are gone: `Cutoff` records only the
-release's `Order`, set by the same first release, and `precedes` compares it as before. `Cutoff::at`
-sets the order a Stop or Toggle press ends a capture.
 
 | Code | In the harness |
 | --- | --- |
@@ -178,9 +144,8 @@ to make a run pass.
    commit; for an uncommitted change, keep the previous commit; the next
    maintenance pass reads from it. Do not write which commit a hash describes; `source.json` is that record. If the sync
    commit is missing from history (a rebase), read from the last commit that changed `source.json`.
-5. Run the check and `--self-test`. A fix for the finding must turn
-   `FreeKeyStartsCapture` to `HOLDS` without breaking the other three; update the
-   finding text here and add its mutation.
+5. Run the check and `--self-test`. After a fix, every property must report
+   `HOLDS`. Add a `MUTATIONS` entry that reproduces the original failure.
 
 To prove this recipe, in a throwaway worktree make a release while the key is
 up leave the phase `Up` instead of `Overtaken(Instant::now())` in

@@ -17,16 +17,12 @@ directing you.
 - Every commit message and PR title follows Conventional Commits:
   `type(scope): summary`, the summary not starting with a capital letter.
   Types: `feat fix docs refactor test chore ci build perf`. Scopes: `desktop ci
-  deps docs`. The commit-msg hook checks this, and CI runs it on
-  every commit and the PR title. Run `git config core.hooksPath .githooks` once
+  deps docs`. Run `git config core.hooksPath .githooks` once
   per clone.
 - Never commit secrets, model weights, datasets, audio or camera captures,
-  logs, plans or scratch notes, or PR screenshots (`.github/scripts/test-hygiene`
-  rejects common artifact extensions outside its allowlist).
+  logs, plans or scratch notes, or PR screenshots.
   A committed secret is rotated; deleting the file does not fix it.
-- Tests and CI never call a paid service
-  (`.github/scripts/test-hygiene` rejects known paid-model API URLs in tests and
-  workflows).
+- Tests and CI never call a paid service.
 - If a rule here fights the task, say so and get the developer's sign-off
   before breaking it.
 
@@ -64,8 +60,7 @@ directing you.
   behavior with a row or an assertion that fails without it, and adds a test
   only when none covers it. Never sleep
   for a fixed time: drive time with a paused or fake clock, or wait for an
-  observable event under a bounded timeout (`.github/scripts/test-hygiene`
-  checks Rust and TypeScript tests).
+  observable event under a bounded timeout.
 - Rust lint exceptions use a narrow `#[expect(..., reason = "...")]` for a
   specific invariant or platform requirement, never to make a gate pass. Do not
   add `#[allow(...)]` shims; review an exception when its surrounding code changes.
@@ -76,20 +71,15 @@ directing you.
   contract, and every module starts with a `//!` line saying what it owns,
   so `grep -rm1 '^//!'` maps the code.
 - Desktop OS code lives in `#[cfg(target_os)]` modules behind the desktop host
-  interface; shared logic has no `cfg` (`.github/scripts/rust-layout` checks
-  it). Every host implements every method; what a desktop can't do returns a
-  typed reason the user sees, never a no-op.
+  interface; shared logic has no `cfg`. Every host implements every method;
+  what a desktop can't do returns a typed reason the user sees, never a no-op.
 - Rust layout — flat `crates/` with the directory name as the crate name, lints
   and dependency versions set at the workspace root, `lib.rs` only declaring
-  and re-exporting modules, no `mod.rs` — is enforced by
-  `.github/scripts/rust-layout` and the workspace lints.
+  and re-exporting modules, no `mod.rs`.
 - Prefer a lint or a CI check over a new rule in this file.
-- Before calling work done, run the gates and use the change end to end the
-  way the user would. Report what you ran and what you could not verify.
-  The `verify-thalvi` skill (`.agents/skills/verify-thalvi/`) runs the real
-  desktop app for this, in a sandboxed nested Hyprland or GNOME or a Windows
-  test account. A desktop PR names each
-  desktop it was used on; CI and fixtures are not use.
+- Before calling work done, run the gates. Report what you ran and what you
+  could not verify.
+- Use the real app with [verify-thalvi](.agents/skills/verify-thalvi/SKILL.md) when a change alters what the user sees or does at the desktop. For changes with no visible effect that unit tests prove at their interface, record the skipped rig check under Platforms.
 
 ## Keep it lean (YAGNI)
 
@@ -112,22 +102,14 @@ can't break and doesn't slow down the next change.
 
 ## Gates
 
-CI runs these as required checks on `main`. `.github/scripts/gates <component>`
-runs a component's checks exactly as CI does and stops at the first failure;
-`all` runs every gate this OS can run and says which it skipped; `changed
-[BASE [HEAD]]` runs the gates for the units `.github/scripts/changed BASE HEAD`
-prints (`GATES_DRY_RUN=1` prints the plan instead of running). The script
-names its components and, above each gate, the toolchains and system packages
-that gate needs and does not install. CI jobs call the script after their
-toolchain setup, so a new check goes in the script, and a new component adds
-its case and pinned toolchain there and its CI job; one that ships on Windows
-also runs its gate on `windows-2025-vs2026`. npm is the package manager; lockfiles
-are committed.
+Use [gates](.github/scripts/gates) for component checks and their prerequisites.
+Set `GATES_DRY_RUN=1` to see the plan. Add new checks to the script and new
+components to [CI](.github/workflows/ci.yml) with pinned toolchains and a
+`windows-2025-vs2026` job for components that ship on Windows. Use npm and
+commit lockfiles.
 
-The `main` ruleset requires only `ci-ok` and `commits-ok`. Each waits for every
-other job of its workflow and fails when one failed, so a new job goes in its
-workflow's `-ok` `needs`, never in the ruleset;
-`.github/scripts/required-checks.test.py` fails when one is missing.
+The `main` ruleset requires only `ci-ok` and `commits-ok`. Add new jobs to
+their workflow's `-ok` `needs`. See [required-checks.test.py](.github/scripts/required-checks.test.py).
 
 The `desktop-windows` gate's tests use the real clipboard of the session they run in, and put
 back what it held; they need a desktop session, which `windows-2025-vs2026` runners have.
@@ -147,18 +129,10 @@ Locally, run checks in three stages; none replaces a required CI result.
   workspace tests, docs, mutation testing or packaging. `cargo lint` needs the
   desktop UI built first (`npm ci`, then `npm run build`, each with
   `--prefix crates/thalvi-app/ui`).
-- **Before pushing,** with the work committed: `.github/scripts/gates changed origin/main HEAD`
-  runs each distinct gate the change affects once, as CI would (`desktop` and
-  `app` narrow the server gate's `TESTS` to the changed crates, `desktop-ui`
-  also runs the `desktop-ui` gate, and so on). Only an `all` change builds the
-  AppImage or NSIS package locally (`package-linux`, `package-windows`).
-  A gate this OS can't run is reported as skipped, never passed.
-- **After pushing:** PR CI runs the steps the changed paths affect, and a PR whose diff
-  touches a file in `examine_globs` also runs `cargo mutants` over its own diff, sharded,
-  with `ci-ok` waiting for the shards, so a survivor or timeout blocks the merge.
-  `.github/workflows/heavy.yml` runs every gate on `main`, with Settings
-  exploration, the GNOME AppImage check, a short run of each fuzz target and its own
-  mutation testing since `verified`.
+- **Before pushing:** run `.github/scripts/gates changed origin/main HEAD` on
+  the committed change. Report gates this OS can't run as skipped.
+- **After pushing:** check [PR CI](.github/workflows/ci.yml). See
+  [Heavy CI](.github/workflows/heavy.yml) for checks on `main`.
 
 Fuzz targets live in `fuzz/fuzz_targets/`, a nightly-only workspace of its own; run one with
 `cargo fuzz run <target> -- -max_total_time=300` from `fuzz/`.
@@ -191,8 +165,7 @@ real clipboard, input or settings.
   created through CLI tools; preserve its headings and remove instructional
   comments.
 - A PR that edits or deletes an existing test names each one under Changed
-  tests, with why it changed; `.github/scripts/changed-tests origin/main HEAD`
-  lists them, and the `tests-explained` check fails on one left out.
+  tests, with why it changed.
 - Label every issue `area:desktop`, plus `windows`
   when Windows behaviour is involved. `ready` marks an issue an agent
   can take; `ci-regression` marks the one the heavy tier files.
