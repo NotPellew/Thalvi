@@ -2594,9 +2594,9 @@ describe("writing", () => {
     const restore = (): HTMLButtonElement => button("Restore default prompt");
     const saved = { url: endpoint.url, model: endpoint.model, has_key: true };
 
-    it("shows the default, applies an edit with the endpoint, and restores the default", async () => {
+    it.each(["with focus on Restore", "after focus moves"] as const)("shows the default, applies an edit with the endpoint, and restores the default %s", async (focus) => {
       const stub = await open({ ...SETTINGS, writing: saved });
-      goTo("recognition");
+      goTo("chat");
       expect(area().value).toBe(fallback);
       expect(restore().disabled).toBe(true);
 
@@ -2608,10 +2608,23 @@ describe("writing", () => {
       expect(restore().disabled).toBe(false);
       expect(sent(stub).writing).toEqual({ ...saved, prompt: "Write short emails.\nNo greeting." });
 
+      const saving = deferred();
+      const save = stub.backend.saveSettings.getMockImplementation();
+      stub.backend.saveSettings.mockImplementationOnce(async (patch) => {
+        await saving.promise;
+        await save?.(patch);
+      });
+      restore().focus();
       restore().click();
+      await settle();
+      expect(restore().disabled).toBe(false);
+      const expectedFocus = focus === "after focus moves" ? button("Chat model") : area();
+      if (focus === "after focus moves") expectedFocus.focus();
+      saving.resolve();
       await settle();
       expect(area().value).toBe(fallback);
       expect(restore().disabled).toBe(true);
+      expect(document.activeElement).toBe(expectedFocus);
       expect(stub.applied()[1]?.writing).toEqual(saved);
     });
 

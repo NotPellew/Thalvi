@@ -2141,7 +2141,11 @@ function speech(context: PageContext): SpeechRows {
   clearWritingKey.hidden = writing?.has_key !== true;
   const writingKeyField = { node: el("div", { class: "stack" }, writingKey.node, clearWritingKey, clearProblem), field: writingKey.field };
   const showPromptState = (): void => {
-    restorePrompt.disabled = promptArea.value.trim() === defaultPrompt.trim();
+    const atDefault = promptArea.value.trim() === defaultPrompt.trim();
+    // A focused button that becomes disabled drops focus to the body; hand it to the prompt.
+    const hadFocus = document.activeElement === restorePrompt;
+    restorePrompt.disabled = atDefault;
+    if (hadFocus && atDefault) promptArea.focus();
   };
   showPromptState();
 
