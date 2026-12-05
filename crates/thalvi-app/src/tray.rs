@@ -222,11 +222,11 @@ pub fn can_cancel(status: &Status) -> bool {
     )
 }
 
-/// What the "copy last error" menu item offers.
+/// What the "Copy details" menu item offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CopyItem {
     /// Nothing has failed yet.
-    NoError,
+    NoDetails,
     Ready,
     /// The last copy failed, for this reason; clicking tries again.
     Failed(String),
@@ -235,14 +235,14 @@ pub enum CopyItem {
 impl CopyItem {
     fn text(&self) -> String {
         match self {
-            Self::NoError => "No error to copy".to_owned(),
-            Self::Ready => "Copy last error".to_owned(),
+            Self::NoDetails => "No details to copy".to_owned(),
+            Self::Ready => "Copy details".to_owned(),
             Self::Failed(reason) => format!("Could not copy: {reason}"),
         }
     }
 
     fn enabled(&self) -> bool {
-        !matches!(self, Self::NoError)
+        !matches!(self, Self::NoDetails)
     }
 }
 
@@ -284,6 +284,7 @@ impl Tray {
         status: &Status,
         paused: bool,
         updates: &Snapshot,
+        has_details: bool,
     ) -> tauri::Result<Self> {
         let remark = updates.remark();
         let said = headline(&title(status), remark.as_deref());
@@ -297,11 +298,16 @@ impl Tray {
             can_cancel(status),
             None::<&str>,
         )?;
+        let copy_details = if has_details {
+            CopyItem::Ready
+        } else {
+            CopyItem::NoDetails
+        };
         let copy_error = MenuItem::with_id(
             app,
             COPY_ERROR,
-            CopyItem::NoError.text(),
-            CopyItem::NoError.enabled(),
+            copy_details.text(),
+            copy_details.enabled(),
             None::<&str>,
         )?;
         let lighter = MenuItem::with_id(
@@ -635,8 +641,8 @@ mod tests {
             "Use Parakeet TDT v3 (lighter)"
         );
         for (item, text, enabled) in [
-            (CopyItem::NoError, "No error to copy", false),
-            (CopyItem::Ready, "Copy last error", true),
+            (CopyItem::NoDetails, "No details to copy", false),
+            (CopyItem::Ready, "Copy details", true),
             (
                 CopyItem::Failed("wl-copy is not installed.".to_owned()),
                 "Could not copy: wl-copy is not installed.",

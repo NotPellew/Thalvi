@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use thalvi_desktop::config::{ConfigError, DesktopConfig, IgnoredSetting};
+use thalvi_desktop::config::{ConfigError, DesktopConfig, IgnoredSetting, LoadedConfig};
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::hold::KeyBind;
 use thalvi_desktop::host::{Desktop, HostError};
@@ -19,6 +19,16 @@ pub struct Store {
     path: PathBuf,
     /// Whether the file must exist: a path given on the command line does.
     required: bool,
+}
+
+/// The effective configuration and diagnostics from starting with a saved file.
+#[derive(Debug)]
+pub struct StartedSettings {
+    pub config: DesktopConfig,
+    pub first_start: bool,
+    pub cleaned: Option<Cleaned>,
+    pub ignored: Option<Ignored>,
+    pub unknown: Vec<String>,
 }
 
 impl Store {
@@ -88,7 +98,7 @@ impl Store {
     /// # Errors
     /// Why the file cannot be read or is not valid, or why the defaults, the cleaned file or its
     /// backup cannot be written.
-    pub fn start(&self) -> Result<(DesktopConfig, bool, Option<Cleaned>, Option<Ignored>), String> {
+    pub fn start(&self) -> Result<StartedSettings, String> {
         let first_start = !self.path.exists();
         let original = if first_start {
             None
@@ -100,7 +110,11 @@ impl Store {
         } else {
             self.clean_0_1_3()?
         };
-        let (config, reasons) = self.load_lenient()?;
+        let LoadedConfig {
+            config,
+            unreadable: reasons,
+            unknown,
+        } = self.load_lenient()?;
         let ignored = if reasons.is_empty() {
             None
         } else {
@@ -115,7 +129,13 @@ impl Store {
         if first_start {
             self.write(&config)?;
         }
-        Ok((config, first_start, cleaned, ignored))
+        Ok(StartedSettings {
+            config,
+            first_start,
+            cleaned,
+            ignored,
+            unknown,
+        })
     }
 
     /// Reads a file 0.1.3 wrote and removes what 0.1.3 could write and this version refuses:
@@ -183,15 +203,18 @@ impl Store {
     /// Fails when the file cannot be read or is not valid.
     #[cfg(test)]
     pub(crate) fn load(&self) -> Result<DesktopConfig, String> {
-        self.load_lenient().map(|(config, _)| config)
+        self.load_lenient().map(|loaded| loaded.config)
     }
 
-    /// The config in effect and the top-level settings the file could not use.
-    fn load_lenient(&self) -> Result<(DesktopConfig, Vec<IgnoredSetting>), String> {
+    fn load_lenient(&self) -> Result<LoadedConfig, String> {
         if self.required || self.path.exists() {
             DesktopConfig::load(&self.path)
         } else {
-            DesktopConfig::from_json_str("{}").map(|config| (config, Vec::new()))
+            DesktopConfig::from_json_str("{}").map(|config| LoadedConfig {
+                config,
+                unreadable: Vec::new(),
+                unknown: Vec::new(),
+            })
         }
         .map_err(|error| error.to_string())
     }
@@ -278,22 +301,36 @@ pub struct Ignored {
 }
 
 impl Ignored {
-    /// One notice naming every ignored setting and the copy of the original.
+    /// The dialog's title: one calm line, with no warning glyph.
+    #[must_use]
+    pub fn title(&self) -> &'static str {
+        if self.reasons.len() == 1 {
+            "A setting couldn't be read"
+        } else {
+            "Some settings couldn't be read"
+        }
+    }
+
+    /// One calm notice naming every ignored setting and the copy of the original.
     #[must_use]
     pub fn notice(&self) -> String {
         let count = self.reasons.len();
         let mut lines = vec![format!(
-            "⚠ {count} setting{} in desktop.json {}:",
-            if count == 1 { "" } else { "s" },
+            "Thalvi couldn't read {} in desktop.json, so it uses {} for now:",
             if count == 1 {
-                "was ignored and uses its default"
+                "this setting"
             } else {
-                "were ignored and use their defaults"
-            }
+                "these settings"
+            },
+            if count == 1 {
+                "the default"
+            } else {
+                "their defaults"
+            },
         )];
         lines.extend(self.reasons.iter().map(ToString::to_string));
         lines.push(format!(
-            "The original file is kept as {}.",
+            "Your original file is kept at {}.",
             self.backup.display()
         ));
         lines.join("\n")
@@ -982,7 +1019,11 @@ mod tests {
             required: false,
         };
 
-        let (config, first, _, _) = store.start().unwrap();
+        let StartedSettings {
+            config,
+            first_start: first,
+            ..
+        } = store.start().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let file: Value = serde_json::from_str(&text).unwrap();
         assert!(first, "no file yet");
@@ -997,14 +1038,23 @@ mod tests {
         );
         assert!(!text.contains("\"prompt\""), "{text}");
 
-        let (again, first, _, _) = store.start().unwrap();
+        let StartedSettings {
+            config: again,
+            first_start: first,
+            ..
+        } = store.start().unwrap();
         assert!(!first, "the written file ends the first start");
         assert_eq!(again, config);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
         let saved = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "F8"}]}"#;
         std::fs::write(&path, saved).unwrap();
-        let (loaded, first, cleaned, _) = store.start().unwrap();
+        let StartedSettings {
+            config: loaded,
+            first_start: first,
+            cleaned,
+            ..
+        } = store.start().unwrap();
         assert!(!first);
         assert_eq!(loaded.keys[0].key.to_string(), "F8");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
@@ -1087,7 +1137,7 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(&backup);
             std::fs::write(&path, &original).unwrap();
-            let (loaded, _, removed, ignored) = store.start().unwrap();
+            let StartedSettings { config: loaded, cleaned: removed, ignored, .. } = store.start().unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cleaned, "{case}");
             assert_eq!((removed, ignored), (Some(expected), None), "{case}");
@@ -1104,7 +1154,7 @@ mod tests {
         );
 
         std::fs::write(&path, r#"{"themes": {}}"#).unwrap();
-        let (_, _, second, _) = store.start().unwrap();
+        let second = store.start().unwrap().cleaned;
         let kept = std::fs::read_to_string(&backup).unwrap();
         assert_eq!(kept, written_by_0_1_3, "an existing backup is kept");
         let second = second.unwrap().backup;
@@ -1115,14 +1165,14 @@ mod tests {
             "and this file is kept beside it"
         );
         std::fs::write(&path, r#"{"themes": {"version": 1}}"#).unwrap();
-        let third = store.start().unwrap().2.unwrap().backup;
+        let third = store.start().unwrap().cleaned.unwrap().backup;
         assert_ne!(third, second, "each file 0.1.3 wrote gets its own copy");
         assert_eq!(
             std::fs::read_to_string(&second).unwrap(),
             r#"{"themes": {}}"#
         );
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), written_by_0_1_3);
-        let (_, _, again, _) = store.start().unwrap();
+        let again = store.start().unwrap().cleaned;
         assert_eq!(again, None, "a cleaned file is left as it is");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1167,7 +1217,12 @@ mod tests {
             let original = original.to_string();
             let _ = std::fs::remove_file(&backup);
             std::fs::write(&path, &original).unwrap();
-            let (loaded, _, cleaned_flag, ignored) = store.start().unwrap();
+            let StartedSettings {
+                config: loaded,
+                cleaned: cleaned_flag,
+                ignored,
+                ..
+            } = store.start().unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&text).unwrap(),
@@ -1192,12 +1247,16 @@ mod tests {
         let backup = store.sibling("desktop.json.ignored");
         store.start().unwrap();
         std::fs::write(&backup, "someone else's copy").unwrap();
-        let (_, _, _, ignored) = store.start().unwrap();
+        let StartedSettings { ignored, .. } = store.start().unwrap();
         let named = ignored.expect("a bad key must be reported").backup;
         std::fs::write(&named, original).unwrap();
 
         let from_backup = Store::new(Some(named.clone())).unwrap();
-        let (restored, _, _, ignored) = from_backup
+        let StartedSettings {
+            config: restored,
+            ignored,
+            ..
+        } = from_backup
             .start()
             .unwrap_or_else(|error| panic!("a content-named backup should start: {error}"));
         let kept = ignored.expect("a bad key must be reported").backup;
@@ -1231,7 +1290,7 @@ mod tests {
         let path = store.sibling("desktop.json.ignored.tmp");
         std::fs::write(&path, original).unwrap();
         let from_temporary = Store::new(Some(path.clone())).unwrap();
-        let (_, _, _, ignored) = from_temporary.start().unwrap_or_else(|error| {
+        let StartedSettings { ignored, .. } = from_temporary.start().unwrap_or_else(|error| {
             panic!("a config at a backup's temp name should start: {error}")
         });
         let kept = ignored.expect("a bad key must be reported").backup;
@@ -1251,12 +1310,14 @@ mod tests {
         std::fs::write(&occupied.path, original).unwrap();
         let primary = occupied.sibling("desktop.json.ignored");
         std::fs::write(&primary, "first recovery copy").unwrap();
-        let (_, _, _, ignored) = occupied.start().unwrap_or_else(|error| panic!("{error}"));
+        let StartedSettings { ignored, .. } =
+            occupied.start().unwrap_or_else(|error| panic!("{error}"));
         let derived = ignored.expect("a bad key must be reported").backup;
         assert_eq!(std::fs::read_to_string(&derived).unwrap(), original);
         std::fs::write(&derived, "second recovery copy").unwrap();
         for _ in 0..2 {
-            let (_, _, _, ignored) = occupied.start().unwrap_or_else(|error| panic!("{error}"));
+            let StartedSettings { ignored, .. } =
+                occupied.start().unwrap_or_else(|error| panic!("{error}"));
             let kept = ignored.expect("a bad key must be reported").backup;
             assert_ne!(kept, primary, "an existing backup must survive");
             assert_ne!(kept, derived, "an existing backup must survive");
@@ -1278,7 +1339,8 @@ mod tests {
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         let duplicated = r#"{"ending_pause": {"paste": 9, "paste": 2}, "microphone": "USB Mic"}"#;
         std::fs::write(&store.path, duplicated).unwrap();
-        let (_, _, _, ignored) = store.start().unwrap_or_else(|error| panic!("{error}"));
+        let StartedSettings { ignored, .. } =
+            store.start().unwrap_or_else(|error| panic!("{error}"));
         let ignored = ignored.expect("a duplicated key must be reported");
         assert_eq!(ignored.reasons.len(), 1, "{:?}", ignored.reasons);
         assert_eq!(ignored.reasons[0].key, "ending_pause");
@@ -1303,9 +1365,15 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, original).unwrap();
 
-        let (config, _, _, ignored) = store
+        let StartedSettings {
+            config,
+            ignored,
+            unknown,
+            ..
+        } = store
             .start()
             .unwrap_or_else(|error| panic!("a bad pause should start: {error}"));
+        assert_eq!(unknown, Vec::<String>::new());
         let ignored = ignored.expect("a bad key must be reported");
         assert_eq!(ignored.backup, backup);
         assert_eq!(ignored.reasons.len(), 1, "{:?}", ignored.reasons);
@@ -1319,7 +1387,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
 
         // A backup that already holds the original is reused, not copied again under a new name.
-        let (_, _, _, ignored) = store.start().unwrap();
+        let StartedSettings { ignored, .. } = store.start().unwrap();
         let ignored = ignored.expect("the bad key is still there");
         assert_eq!(
             ignored.backup, backup,
@@ -1332,7 +1400,7 @@ mod tests {
 
         let someone_elses = "someone else's copy";
         std::fs::write(&backup, someone_elses).unwrap();
-        let (_, _, _, ignored) = store
+        let StartedSettings { ignored, .. } = store
             .start()
             .unwrap_or_else(|error| panic!("a bad pause should still start: {error}"));
         let ignored = ignored.expect("the bad key is still there");
@@ -1350,61 +1418,83 @@ mod tests {
         a_duplicate_key_is_backed_up();
         let _ = std::fs::remove_dir_all(&dir);
 
-        let (refusing, refused_dir) = self::store("lenient-backup-refused");
-        std::fs::create_dir_all(refusing.path.parent().unwrap()).unwrap();
-        std::fs::write(&refusing.path, original).unwrap();
-        std::fs::create_dir_all(refusing.sibling("desktop.json.ignored")).unwrap();
-        let mut refused_contents = DefaultHasher::new();
-        original.hash(&mut refused_contents);
-        let derived = refusing.sibling(&format!(
-            "desktop.json.ignored-{:016x}",
-            refused_contents.finish()
-        ));
-        std::fs::create_dir_all(derived).unwrap();
-        let refused = refusing.start().unwrap_err();
-        assert!(
-            refused.contains("desktop.json.ignored") && refused.contains("could not be saved"),
-            "{refused}"
-        );
-        assert_eq!(std::fs::read_to_string(&refusing.path).unwrap(), original);
-        let _ = std::fs::remove_dir_all(&refused_dir);
+        a_start_with_an_obstructed_backup(original);
+    }
+
+    fn a_start_with_an_obstructed_backup(unreadable: &str) {
+        // High risk: #988 — unknown-only files can start even when a backup would fail.
+        let unknown = r#"{"live_words": "field", "microphone": "USB Mic"}"#;
+        for (case, original, needs_backup) in [
+            ("lenient-backup-refused", unreadable, true),
+            ("lenient-quiet-refused", unknown, false),
+        ] {
+            let (store, dir) = self::store(case);
+            std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+            std::fs::write(&store.path, original).unwrap();
+            std::fs::create_dir_all(store.sibling("desktop.json.ignored")).unwrap();
+            let mut contents = DefaultHasher::new();
+            original.hash(&mut contents);
+            let derived =
+                store.sibling(&format!("desktop.json.ignored-{:016x}", contents.finish()));
+            std::fs::create_dir_all(derived).unwrap();
+
+            if needs_backup {
+                let refused = store.start().unwrap_err();
+                assert!(
+                    refused.contains("desktop.json.ignored")
+                        && refused.contains("could not be saved"),
+                    "{refused}"
+                );
+            } else {
+                let started = store
+                    .start()
+                    .unwrap_or_else(|error| panic!("an unknown-only file must start: {error}"));
+                assert!(
+                    started.ignored.is_none(),
+                    "unknown keys do not trigger a notice"
+                );
+                assert_eq!(started.unknown, ["live_words"]);
+                assert_eq!(started.config.microphone.as_deref(), Some("USB Mic"));
+            }
+            assert_eq!(std::fs::read_to_string(&store.path).unwrap(), original);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
     fn a_lenient_start_lets_the_next_save_drop_the_bad_key_from_the_file() {
         // High risk: #986 — lenient startup must preserve the user's other settings.
-        let singular = "⚠ 1 setting in desktop.json was ignored and uses its default:";
-        for (case, ignored_settings, bad_key, notice_part, first_line, saved_microphone) in [
+        // High risk: #988 — a retired key is dropped quietly: no notice, no backup, no ⚠.
+        let singular =
+            "Thalvi couldn't read this setting in desktop.json, so it uses the default for now:";
+        // (case, settings the file holds, name for the test dir, notice expected: key, reason part, first line)
+        for (case, ignored_settings, bad_key, expected_notice, saved_microphone) in [
             (
                 "a bad pause",
                 r#""ending_pause": {"paste": 9}"#,
                 "ending_pause",
-                "paste pause",
-                singular,
+                Some(("ending_pause", "paste pause", singular)),
                 "Another Mic",
             ),
             (
                 "a bad pause and retired live words",
                 r#""ending_pause": {"paste": 9}, "live_words": "field""#,
                 "ending_pause",
-                "paste pause",
-                "⚠ 2 settings in desktop.json were ignored and use their defaults:",
+                Some(("ending_pause", "paste pause", singular)),
                 "Another Mic",
             ),
             (
                 "the legacy field choice",
                 r#""live_words": "field""#,
                 "live_words",
-                "no such setting",
-                singular,
+                None,
                 "USB Mic",
             ),
             (
                 "the legacy overlay choice",
                 r#""live_words": "overlay""#,
                 "live_words",
-                "no such setting",
-                singular,
+                None,
                 "USB Mic",
             ),
         ] {
@@ -1414,7 +1504,12 @@ mod tests {
             std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
             std::fs::write(&store.path, &original).unwrap();
 
-            let (config, _, _, ignored) = store
+            let StartedSettings {
+                config,
+                ignored,
+                unknown,
+                ..
+            } = store
                 .start()
                 .unwrap_or_else(|error| panic!("{case} should start: {error}"));
             assert_eq!(config.microphone.as_deref(), Some("USB Mic"), "{case}");
@@ -1422,13 +1517,15 @@ mod tests {
             assert_eq!(
                 std::fs::read(&store.path).unwrap(),
                 original.as_bytes(),
-                "{case}"
+                "{case}: start leaves desktop.json byte-for-byte unchanged"
             );
-            let notice = ignored.expect("a bad key must be reported").notice();
-            assert_eq!(notice.lines().next(), Some(first_line), "{case}");
-            assert!(notice.contains(bad_key), "{case}: {notice}");
-            assert!(notice.contains(notice_part), "{case}: {notice}");
-            assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
+            let expected_unknown = if ignored_settings.contains("live_words") {
+                &["live_words"][..]
+            } else {
+                &[][..]
+            };
+            assert_eq!(unknown, expected_unknown, "{case}");
+            assert_startup_notice(&store, case, &original, expected_notice, ignored);
 
             let mut settings = settings_json(&config).unwrap();
             settings["microphone"] = json!(saved_microphone);
@@ -1440,20 +1537,108 @@ mod tests {
             assert_eq!(saved["microphone"], saved_microphone, "{case}");
             assert_eq!(saved["look"], "gunmetal", "{case}");
 
-            let (reloaded, _, _, reloaded_ignored) = store
+            let StartedSettings {
+                config: reloaded,
+                ignored: reloaded_ignored,
+                unknown: reloaded_unknown,
+                ..
+            } = store
                 .start()
                 .unwrap_or_else(|error| panic!("{case} saved file should start: {error}"));
             assert!(reloaded_ignored.is_none(), "{case}");
+            assert!(reloaded_unknown.is_empty(), "{case}");
             assert_eq!(
                 reloaded.microphone.as_deref(),
                 Some(saved_microphone),
                 "{case}"
             );
             assert_eq!(reloaded.look, Look::Gunmetal, "{case}");
+            if expected_notice.is_some() {
+                assert_eq!(
+                    std::fs::read_to_string(store.sibling("desktop.json.ignored")).unwrap(),
+                    original,
+                    "{case}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn assert_startup_notice(
+        store: &Store,
+        case: &str,
+        original: &str,
+        expected_notice: Option<(&str, &str, &str)>,
+        ignored: Option<Ignored>,
+    ) {
+        match (expected_notice, ignored) {
+            (Some((key, reason_part, first_line)), Some(ignored)) => {
+                let notice = ignored.notice();
+                assert!(!notice.contains('⚠'), "{case}: {notice}");
+                assert_eq!(notice.lines().next(), Some(first_line), "{case}");
+                assert!(notice.contains(key), "{case}: {notice}");
+                assert!(notice.contains(reason_part), "{case}: {notice}");
+                assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
+                assert!(
+                    !notice.contains("live_words"),
+                    "{case}: a retired key is not in the notice: {notice}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&ignored.backup).unwrap(),
+                    original,
+                    "{case}"
+                );
+            }
+            (None, None) => {
+                assert!(
+                    !store.sibling("desktop.json.ignored").exists(),
+                    "{case}: a retired key writes no backup"
+                );
+            }
+            (expected, got) => panic!("{case}: {expected:?} vs {got:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_settings_notice_is_calm_for_one_and_for_two_settings() {
+        // High risk: #988 — the issue's exact title and body, with no warning glyph and the
+        // backup path, for one and for two unreadable settings.
+        for (case, bad, keys, title, first_line) in [
+            (
+                "one bad setting",
+                r#""ending_pause": {"paste": 9}"#,
+                &["ending_pause"][..],
+                "A setting couldn't be read",
+                "Thalvi couldn't read this setting in desktop.json, so it uses the default for now:",
+            ),
+            (
+                "two bad settings",
+                r#""ending_pause": {"paste": 9}, "history": {"limit": 0}"#,
+                &["ending_pause", "history"][..],
+                "Some settings couldn't be read",
+                "Thalvi couldn't read these settings in desktop.json, so it uses their defaults for now:",
+            ),
+        ] {
+            let original = format!(r#"{{"microphone": "USB Mic", {bad}}}"#);
+            let (store, dir) = store(&format!("notice-{}", case.replace(' ', "-")));
+            std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+            std::fs::write(&store.path, &original).unwrap();
+            let StartedSettings { ignored, .. } = store
+                .start()
+                .unwrap_or_else(|error| panic!("{case} should start: {error}"));
+            let ignored = ignored.expect("{case}: unreadable values are reported");
+            assert_eq!(ignored.title(), title, "{case}");
+            let notice = ignored.notice();
+            assert!(!notice.contains('⚠'), "{case}: {notice}");
+            assert_eq!(notice.lines().next(), Some(first_line), "{case}");
+            for key in keys {
+                assert!(notice.contains(key), "{case}: {notice}");
+            }
+            assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
             assert_eq!(
-                std::fs::read_to_string(store.sibling("desktop.json.ignored")).unwrap(),
+                std::fs::read_to_string(&ignored.backup).unwrap(),
                 original,
-                "{case}"
+                "{case}: the original is backed up"
             );
             let _ = std::fs::remove_dir_all(&dir);
         }

@@ -173,10 +173,10 @@ pub async fn copy_report(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    copy(&app, &state, &message, &causes).await
+    copy(&app, &state, &message, &causes, &[]).await
 }
 
-/// Copies the report for an error to the clipboard through the desktop.
+/// Copies a diagnostic report to the clipboard through the desktop.
 ///
 /// # Errors
 /// Why the clipboard could not be written, in plain words.
@@ -185,6 +185,7 @@ pub async fn copy(
     state: &AppState,
     message: &str,
     causes: &[String],
+    unknown_settings: &[String],
 ) -> Result<(), String> {
     let report = Report::new(
         message,
@@ -193,9 +194,10 @@ pub async fn copy(
         System::current(),
         &state.config(),
     );
+    let text = report.text(unknown_settings);
     let host = state.host();
     tauri::async_runtime::spawn_blocking(move || {
-        host.copy(&report.text()).map_err(|error| error.to_string())
+        host.copy(&text).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("The report could not be copied: {error}"))?
