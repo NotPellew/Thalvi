@@ -54,8 +54,9 @@ Branches, CI, checks and releases.
   34 s to 14 s, for a cold build 145 s to 167 s at 4 jobs, paid only on a cache miss. Rejected: a list of chosen
   crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
 - **PRs run what changed; `main` runs everything.** A PR runs the steps its paths affect, and anything unmapped
-  runs all, except Markdown outside `crates/` and `speech/`, which runs no unit; `heavy.yml` runs every gate plus mutants on `main`, nightly and on request. Why: PRs get a fast answer,
-  and a slip past detection is caught on `main` with the commits since `verified`. Rejected: mutants on every PR.
+  runs all, except Markdown outside `crates/` and `speech/`, which runs no unit. PR CI shards mutants on the diff of files in `examine_globs`.
+  Why: mutants failed after merge in 24 of 60 Heavy runs (30 Nov–4 Dec), while only 36% of PRs since 16 Nov touched those files.
+  Rejected: Heavy-only mutation testing misses the PR merge gate. Heavy still runs every gate plus mutants since `verified`.
 - **Local checks run in three stages.** Editing runs the closest check; before pushing, `.github/scripts/gates changed origin/main HEAD` runs each component `changed` names once, with `TESTS`, and only `all` (an unmapped diff) builds a package locally; PR CI and `main` are unchanged (13 Nov 2026; `gates changed` runs them since #939, 3 Dec 2026).
   Why: in 54 PR server jobs the AppImage took a median 135 s of a 261 s gate (53%), and a branch ran the full gate 2.3 times on average.
   Rejected: nextest, sccache or a shared target (no measurement points at them), a second path mapping, dropping the package from CI.
@@ -63,8 +64,8 @@ Branches, CI, checks and releases.
   The AppImage is also started in GNOME on every PR that builds it, and a failure blocks the merge, like the Windows installer (4 Dec 2026, #955).
   Why: the developer asked to halve PR CI, and serial packaging kept about four minutes on both critical paths.
   Rejected: #395's cap of one added Windows runner-minute, which the duplicated setup (about 90 s) exceeds; one job per OS.
-- **Mutation testing gates six high-risk desktop modules.** Heavy CI checks changes since `verified` in the files
-  under `examine_globs` and fails on survivors (20 Nov 2026, #601).
+- **Mutation testing gates six high-risk desktop modules.** PR and Heavy CI fail on survivors and timeouts in the files
+  under `examine_globs` (20 Nov 2026, #601; PR shards 4 Dec 2026, #862).
   Why: a curated scope keeps the gate focused on desktop state, capture, delivery and settings.
   Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default.
 - **Property tests only where event order is the rule.** The hold hook and runner controls across captures,
