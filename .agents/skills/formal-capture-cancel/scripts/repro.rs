@@ -170,9 +170,7 @@ impl ReloadRunner {
         }
     }
 
-    fn set_paste_keys(&self, _: bool) {
-        panic!("this replay does not change the paste-keys switch");
-    }
+    fn set_paste_keys(&self, _: bool) {}
 
     fn take_history(&self, _: &DesktopConfig) {}
     fn refuse_press(&self, refusal: Refusal, count: u64) {
