@@ -25,7 +25,7 @@ Preconditions:
 
 - Baseline from [README.md](README.md); a fresh config (Wake sound on).
 
-- **Open a page.** `$H ctl $R show overlay`. Reply `{"ok":true,"took_effect":true}`; the screenshot shows the **Overlay & sounds** heading and its rows. The reply alone does not prove the page rendered.
+- **Open a page.** `$H ctl $R show overlay`. Reply `{"ok":true,"took_effect":true}`; the screenshot shows the **Overlay & sounds** heading, with **Show the overlay** and **Show the draft** as the two rows in the Overlay group.
 - **Reach a switch.** Focus Settings, then `$H sh $R wtype -k Tab` eleven times: search box, seven sidebar buttons, **Show the overlay**, **Show the draft**, the **Look** group (one stop). One more Tab focuses **Wake sound**; confirm its ring in a screenshot.
 - **Change it.** `$H sh $R wtype -k space`. The switch turns off and **Applied.** appears under it within a frame.
 - **Read it back.** `$H ctl $R settings get` shows `settings.cues.wake: false`, and `$R/home/.config/thalvi/desktop.json` has `cues.wake: false`. Read only that key.

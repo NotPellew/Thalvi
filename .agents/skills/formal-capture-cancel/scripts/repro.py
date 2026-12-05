@@ -22,9 +22,12 @@ def main():
     tracked = subprocess.check_output(['git', 'ls-files', '-z', 'crates'], cwd=ROOT).decode().split('\0')
     mapped = json.loads((SKILL / 'source.json').read_text())['files']
     for relative in sorted(set(filter(None, tracked)) | set(mapped)):
+        source = ROOT / relative
+        if not source.exists():
+            continue
         target = snapshot / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / relative, target)
+        shutil.copyfile(source, target)
     runner = (ROOT / 'crates/thalvi-app/src/runner.rs').read_text()
     pieces = [
         runner[runner.index('#[derive(Debug)]\npub enum Control'):runner.index('/// The saved microphone choice')],

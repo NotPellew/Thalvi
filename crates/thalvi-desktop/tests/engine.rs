@@ -2922,13 +2922,13 @@ async fn listening_stops_with_a_plain_error_when_the_microphone_or_the_wake_mode
 }
 
 /// A capture that says "live words paste that" at 1000 and is delivered at 3500.
-async fn live_words(rig: &mut Rig) {
+async fn say_the_line(rig: &mut Rig) {
     rig.open().await;
-    live_words_after_open(rig).await;
+    say_the_line_after_open(rig).await;
 }
 
-/// The rest of [`live_words`], for a capture the test opened itself.
-async fn live_words_after_open(rig: &mut Rig) {
+/// The rest of [`say_the_line`], for a capture the test opened itself.
+async fn say_the_line_after_open(rig: &mut Rig) {
     rig.feed_until(1000, Kind::Quiet).await;
     rig.finals("live words paste that").await;
     rig.feed_until(3499, Kind::Quiet).await;
@@ -2960,7 +2960,7 @@ async fn the_recognizer_text_is_delivered_without_asking_a_configured_chat_model
                 chat(Chat::After(0, says!("merged words paste that"))).await;
             let (mut rig, engine, frames) = Rig::new(&with_writing(&chat_url));
             let task = capture_task(engine, frames);
-            live_words(&mut rig).await;
+            say_the_line(&mut rig).await;
             assert_eq!(
                 finished(task).await,
                 accepted(CaptureRoute::Paste, "live words"),
@@ -3074,7 +3074,7 @@ async fn every_model_call_records_its_latency_and_outcome_apart_from_what_the_us
             let recorder = Recorder::in_dir(all, &dir).unwrap();
             let (mut rig, engine, frames) = Rig::recording(&cleaning(&chat_url), recorder);
             let task = capture_task(engine, frames);
-            live_words(&mut rig).await;
+            say_the_line(&mut rig).await;
             assert_eq!(
                 finished(task).await,
                 accepted(CaptureRoute::Paste, "Polished words")
@@ -3717,7 +3717,7 @@ async fn files_of(name: &str, kinds: RecordKinds) -> Vec<String> {
     let dir = record_dir(name);
     let (mut rig, engine, frames) = Rig::recording("{}", Recorder::in_dir(kinds, &dir).unwrap());
     let task = capture_task(engine, frames);
-    live_words(&mut rig).await;
+    say_the_line(&mut rig).await;
     finished(task).await;
     files_under(&dir)
 }
@@ -3811,7 +3811,7 @@ async fn a_wake_that_delivers_nothing_is_one_line_naming_the_reason_and_the_fold
                 (
                     "delivered",
                     SLOW_PASTE,
-                    |rig| Box::pin(live_words(rig)),
+                    |rig| Box::pin(say_the_line(rig)),
                     "",
                     "accepted (paste): live words",
                 ),

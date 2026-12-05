@@ -603,29 +603,12 @@ Shortest trace of the fixed bug, kept to read the model:
 Cancel enqueued after step 4 reached the same bug; the CPU replay uses that
 order. Step 7 now finds `ended` set by step 5 and admits nothing.
 
-Live words in the text field (#777) gives `Bound` an optional draft handle that
-`Delivery::bind` opens when the setting says `field`. `Runner::capture` hands the handle
-to the publisher at bind and drops it when the capture ends, and `Publisher::status_sink`
-sends each published capture's words to it; these are synchronous runner-local updates
-with no control receive and no write to `Requests::ended`. In `Delivery::finish` a
-cancelled capture still returns before any draft work, and `Delivery::paste_in` commits
-through the draft or clears it only after admission, as host actions beside `deliver`, so
-the draft adds no await, queue step or cancellation write before the final empty receive.
-Model actions and bounds are unchanged.
-
-The field-draft flash fix (#947) routes the overlay using the draft's
-opening, showing or unavailable state. This adds no await or control read.
-The host can commit only a showing draft after the existing delivery
-admission. The model's actions and bounds stay the same.
-
-The pending-ending field preview (#949) sends the pending text through the
-same `FieldDraft::show` path as live words. It adds no await, control read,
-or delivery admission. The model's actions and bounds stay the same.
-
-When a field may have kept a nonempty preview (#950), the publisher shows words
-in the overlay. Delivery can copy the result after clearing the draft, past the
-runner's existing admission boundary. This adds no pre-admission await or
-cancellation transition.
+Removing the field preview (#984) leaves `Delivery::bind` binding the window
+and `Publisher::status_sink` publishing the words to the overlay. Paste routes
+use the bound window after the final empty receive. A cancelled capture still
+returns from `Delivery::finish` before host work. Removing the synchronous draft
+updates before admission and the host draft operations after it leaves the
+model's actions and bounds unchanged.
 
 ## When the covered code changes
 

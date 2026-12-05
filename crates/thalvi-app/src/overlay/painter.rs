@@ -181,7 +181,6 @@ mod tests {
             committed: "hello".to_owned(),
             partial: None,
             notice: None,
-            words_in_field: false,
         }
     }
 
@@ -209,7 +208,7 @@ mod tests {
     }
 
     fn submit_preview(text: &str) -> Status {
-        use crate::status::{Mode, View as StatusView, WordsWhere};
+        use crate::status::{Mode, View as StatusView};
         use thalvi_desktop::engine::{EngineState, SubmitPreview};
 
         StatusView {
@@ -227,7 +226,6 @@ mod tests {
             wake_words: true,
             rebuilding: false,
             offer: None,
-            words_where: WordsWhere::default(),
         }
         .status()
     }
@@ -288,7 +286,6 @@ mod tests {
             committed: w.committed.clone(),
             partial,
             notice,
-            words_in_field: false,
         };
         vec![
             ("paused", Status::Paused),
@@ -801,7 +798,6 @@ mod tests {
                     committed: committed.to_owned(),
                     partial: None,
                     notice: None,
-                    words_in_field: false,
                 };
                 painter.draw(&view(&status, false), 0.0).bgra.clone()
             };
@@ -935,7 +931,6 @@ mod tests {
                     committed: committed.to_owned(),
                     partial: None,
                     notice: None,
-                    words_in_field: false,
                 });
                 painter.draw(&shown, shown.clock).bgra.clone()
             };

@@ -514,11 +514,6 @@ fn draft(view: &View) -> Option<Draft> {
             ..words(notice, "", false)
         }),
         _ if !view.show_draft && !view.status.requires_final_preview() => None,
-        // The words are in the text field, so the card does not repeat them.
-        Status::Capturing {
-            words_in_field: true,
-            ..
-        } => None,
         Status::Capturing {
             committed, partial, ..
         } => Some(words(
@@ -923,14 +918,6 @@ mod tests {
             committed: "hello".to_owned(),
             partial: Some("wor".to_owned()),
             notice: notice.map(str::to_owned),
-            words_in_field: false,
-        };
-        let in_field = |notice: Option<&str>| Status::Capturing {
-            target: None,
-            committed: "hello".to_owned(),
-            partial: Some("wor".to_owned()),
-            notice: notice.map(str::to_owned),
-            words_in_field: true,
         };
         let pending = |waiting_for_quiet| Status::Pending {
             target: None,
@@ -956,12 +943,6 @@ mod tests {
                 capturing(None),
                 true,
                 Some(("hello", "wor", false, true, None)),
-            ),
-            (in_field(None), true, None),
-            (
-                in_field(Some("Speak up")),
-                true,
-                Some(("Speak up", "", true, false, None)),
             ),
             (
                 pending(false),
@@ -1171,7 +1152,6 @@ mod tests {
             committed: String::new(),
             partial: None,
             notice: None,
-            words_in_field: false,
         }
     }
 

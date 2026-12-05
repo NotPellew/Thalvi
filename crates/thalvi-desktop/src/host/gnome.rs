@@ -9,14 +9,13 @@ use self::toolkit::{Gtk, Toolkit};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, Delivered, DraftLimit, FIELD_WORDS_HYPRLAND_ONLY, FieldDraft, FieldWords,
-    HoldReport, HoldSource, Host, HostError, InputCall, PasteKeys, PasteText, Restored, WebUrl,
-    WindowApp,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall, PasteKeys,
+    PasteText, Restored, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -449,16 +448,6 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         Err(FieldLimit::Desktop(
             "Learning from corrections isn't available on this desktop yet.",
         ))
-    }
-
-    fn field_draft(&self, _target: &Target) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
-        Err(DraftLimit::Unsupported(FIELD_WORDS_HYPRLAND_ONLY))
-    }
-
-    fn field_words(&self) -> FieldWords {
-        FieldWords::NotOffered {
-            reason: FIELD_WORDS_HYPRLAND_ONLY,
-        }
     }
 
     fn writing_target(&self, _target: &Target) -> Result<WindowApp, AppMatchLimit> {

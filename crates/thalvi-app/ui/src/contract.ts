@@ -68,8 +68,6 @@ export type SecondaryApi = "openai" | "meta";
 /** How a live OpenAI-compatible entry sends each capture. */
 export type OpenAiRequest = "transcriptions" | "chat";
 export type Look = "plain" | "gunmetal" | "holo" | "neon";
-/** Where the live words show while dictating: the overlay (the default) or the text field. */
-export type LiveWords = "overlay" | "field";
 /** An overlay state the renderer can draw a preview for. */
 export type OverlayPreviewState = "live" | "quiet" | "working" | "pending" | "done" | "failed";
 export const OVERLAY_PREVIEW_STATES: readonly OverlayPreviewState[] = ["live", "quiet", "working", "pending", "done", "failed"];
@@ -215,8 +213,6 @@ export interface Settings {
   apps: Record<string, AppSettings>;
   scripts: ScriptSettings[];
   overlay: { show: boolean; draft: boolean };
-  /** Where the live words show while dictating; the row is offered only where the desktop can. */
-  live_words: LiveWords;
   microphone: string | null;
   look: Look;
   update_channel: UpdateChannel;
@@ -423,8 +419,6 @@ export interface Backend {
   getMenuEntry(): Promise<SwitchState>;
   /** Whether this desktop offers the paste-keys switch, with the last problem in plain words. */
   getPasteKeysSwitch(): Promise<PasteKeysState>;
-  /** Whether this desktop can show live words in the text field, with the last problem in plain words. */
-  getFieldWords(): Promise<FieldWordsState>;
   /** Adds or removes the app menu entry; rejects with the plain reason it could not. */
   setMenuEntry(on: boolean): Promise<void>;
   /** Puts the line that starts Thalvi at login on the clipboard, when the state carries one. */
@@ -498,11 +492,6 @@ export type SwitchState =
 /** Whether the desktop offers the switch that makes Thalvi press the paste keys itself, and the last problem in plain words. */
 export type PasteKeysState =
   | { kind: "not_offered" }
-  | { kind: "offered"; problem: string | null };
-
-/** Whether the desktop can show live words in the text field, and the last problem in plain words. */
-export type FieldWordsState =
-  | { kind: "not_offered"; reason: string }
   | { kind: "offered"; problem: string | null };
 
 export function errorText(error: unknown): string {
