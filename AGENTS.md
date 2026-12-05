@@ -159,8 +159,7 @@ real clipboard, input or settings.
   when the PR merges. The Issues workflow reopens those issues when a merged
   `Reverts #N` PR takes the change out. Use `Refs #N` when a PR only touches
   one.
-- A PR merges once the required checks pass. One that changes a path in
-  `.github/CODEOWNERS` also waits for the owner's review.
+- A PR merges once the required checks pass.
 - Use `.github/pull_request_template.md` for every PR body, including PRs
   created through CLI tools; preserve its headings and remove instructional
   comments.

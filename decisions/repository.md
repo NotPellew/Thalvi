@@ -12,14 +12,9 @@ Branches, CI, checks and releases.
   commit, the build is `X.Y.(Z+1)-dev.N`, so it still sorts newer than that stable and the Development feed names it (#935).
   Why: GitHub closes issues natively, and few dev builds get tested. Rejected: a
   second integration branch (a workflow faked issue closing for it), a version commit per dev build, a build per push.
-- **Code owners, no required approval.** The `main` ruleset requires no approving review, only the
-  required checks and the code-owner review: a PR that changes a path in `.github/CODEOWNERS` (tooling,
-  agent rules, decisions, the updater and installer, toolchain settings, dependencies) waits for the owner's review, and any other
-  merges on green CI. The owner bypasses the ruleset to merge their own PRs. Why: the owner approves
-  what agents build when an issue is marked `ready`, so a second check at merge only repeats it; T3 Code,
-  OpenCode and Hex gate only their protected paths this way. Rejected: the `hold` workflow, which
-  approved a fix-only PR as GitHub Actions and held every other agent PR (about 700 lines to keep in step with
-  the ruleset), the `owner-ok` label, a pending status (agent runs wait on it).
+- **No review gate.** PRs merge on the required checks alone. Why: agents open PRs as the owner,
+  who can't approve their own PR. The owner judges work by trying it in a build and by the
+  `ready` mark on issues. Rejected: code-owner review (`.github/CODEOWNERS`, removed 2026-12-05).
 - **One required check per workflow.** The ruleset requires only `ci-ok` and `commits-ok`, which wait
   for every other job of their workflow; a test fails when a job is missing from their `needs`. Why: each
   renamed or added job needed an owner edit of the ruleset. A branch from before a new job can merge
