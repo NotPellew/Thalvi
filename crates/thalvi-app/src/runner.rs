@@ -6191,6 +6191,51 @@ mod tests {
         Quit,
     }
 
+    async fn cancel_feed(
+        mut script: FedRun,
+        ended: oneshot::Receiver<FeedEnd>,
+        label: &str,
+        after_partial: bool,
+    ) {
+        use thalvi_desktop::recognizer::RecognizerEvent;
+        if after_partial {
+            script
+                .server
+                .emit(Ok(RecognizerEvent::Partial("hello".to_owned())));
+            status_until(
+                &mut script.status,
+                "the live partial did not show",
+                |status| matches!(status, Status::Capturing { partial, .. } if partial.as_deref() == Some("hello")),
+            )
+            .await;
+        }
+        script.link.send(Control::Cancel);
+        let end = tokio::time::timeout(Duration::from_secs(3), ended)
+            .await
+            .expect("cancel: the file kept playing")
+            .expect("cancel: the file lost its reply");
+        assert_eq!(end, FeedEnd::Cancelled, "{label}");
+        pump_until(
+            &format!("{label}: the microphone error did not return"),
+            || script.missing_mic(),
+        )
+        .await;
+        let texts = Arc::clone(&script.texts);
+        let host_calls = Arc::clone(&script.host_calls);
+        script.stop().await;
+        assert!(
+            texts.lock().unwrap().is_empty(),
+            "{label}: nothing was pasted"
+        );
+        let host_calls = host_calls.lock().unwrap();
+        assert!(
+            !host_calls
+                .iter()
+                .any(|call| matches!(*call, "deliver" | "copy")),
+            "{label}: nothing was typed or copied: {host_calls:?}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn scripted_feed_reaches_delivery_without_a_microphone_unless_it_is_stopped() {
         for stop in [
@@ -6233,38 +6278,13 @@ mod tests {
                     match stop {
                         FeedStop::Deliver => pasted_twice(script, ended, label).await,
                         FeedStop::Cancel | FeedStop::CancelAfterPartial => {
-                            use thalvi_desktop::recognizer::RecognizerEvent;
-                            if matches!(stop, FeedStop::CancelAfterPartial) {
-                                script
-                                    .server
-                                    .emit(Ok(RecognizerEvent::Partial("hello".to_owned())));
-                                status_until(
-                                    &mut script.status,
-                                    "the live partial did not show",
-                                    |status| matches!(status, Status::Capturing { partial, .. } if partial.as_deref() == Some("hello")),
-                                )
-                                .await;
-                            }
-                            script.link.send(Control::Cancel);
-                            let end = tokio::time::timeout(Duration::from_secs(3), ended)
-                                .await
-                                .expect("cancel: the file kept playing")
-                                .expect("cancel: the file lost its reply");
-                            assert_eq!(end, FeedEnd::Cancelled, "{label}");
-                            pump_until(
-                                &format!("{label}: the microphone error did not return"),
-                                || script.missing_mic(),
+                            cancel_feed(
+                                script,
+                                ended,
+                                label,
+                                matches!(stop, FeedStop::CancelAfterPartial),
                             )
                             .await;
-                            let texts = Arc::clone(&script.texts);
-                            let host_calls = Arc::clone(&script.host_calls);
-                            script.stop().await;
-                            assert!(texts.lock().unwrap().is_empty(), "{label}: nothing was pasted");
-                            let host_calls = host_calls.lock().unwrap();
-                            assert!(
-                                !host_calls.iter().any(|call| matches!(*call, "deliver" | "copy")),
-                                "{label}: nothing was typed or copied: {host_calls:?}"
-                            );
                         }
                         FeedStop::Pause => {
                             script.link.send(Control::SetListening(false));
