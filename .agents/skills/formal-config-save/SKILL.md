@@ -206,6 +206,13 @@ callback to `EngineLink::start`, so the engine can open or close the a11y listen
 changes. No config read, file write, temporary name or switch save is added, so the writers and the
 three invariants are unchanged.
 
+Removing the field preview (#984) drops the live-words form field: `settings_json` no longer
+adds it, the form never sends it, and a file that still holds the removed key is reported by the
+existing lenient load and dropped at the next save. `Store::start`, `Store::save`, `Store::check`,
+`prepare`, `merged` and `commands::save` keep their locks, writes and apply steps, and `app.rs`
+only loses one read-only command from its handler list, so the model actions, writers and three
+invariants are unchanged.
+
 The experimental Whisper entry (#481) adds no writer:
 `commands.rs` lists the Whisper models, words their device line and downloads their files into the model
 store, `app.rs` passes the packaged helper folder into `AppState::start`, and `agent.rs` names the model in
