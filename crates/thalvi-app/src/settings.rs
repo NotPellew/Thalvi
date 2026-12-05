@@ -283,9 +283,13 @@ impl Ignored {
     pub fn notice(&self) -> String {
         let count = self.reasons.len();
         let mut lines = vec![format!(
-            "⚠ {count} setting{} in desktop.json {} ignored and use their defaults:",
+            "⚠ {count} setting{} in desktop.json {}:",
             if count == 1 { "" } else { "s" },
-            if count == 1 { "was" } else { "were" }
+            if count == 1 {
+                "was ignored and uses its default"
+            } else {
+                "were ignored and use their defaults"
+            }
         )];
         lines.extend(self.reasons.iter().map(ToString::to_string));
         lines.push(format!(
@@ -1368,59 +1372,84 @@ mod tests {
 
     #[test]
     fn a_lenient_start_lets_the_next_save_drop_the_bad_key_from_the_file() {
-        // High risk: #984 — both legacy live_words values load with every other setting and are
-        // dropped from the file at the next save.
-        for (case, original, bad_key, notice_part, saved_path, saved_expected) in [
+        // High risk: #986 — lenient startup must preserve the user's other settings.
+        let singular = "⚠ 1 setting in desktop.json was ignored and uses its default:";
+        for (case, ignored_settings, bad_key, notice_part, first_line, saved_microphone) in [
             (
                 "a bad pause",
-                r#"{"ending_pause": {"paste": 9}, "microphone": "USB Mic"}"#,
+                r#""ending_pause": {"paste": 9}"#,
                 "ending_pause",
                 "paste pause",
-                "/ending_pause/paste",
-                Some(json!(0.7)),
+                singular,
+                "Another Mic",
+            ),
+            (
+                "a bad pause and retired live words",
+                r#""ending_pause": {"paste": 9}, "live_words": "field""#,
+                "ending_pause",
+                "paste pause",
+                "⚠ 2 settings in desktop.json were ignored and use their defaults:",
+                "Another Mic",
             ),
             (
                 "the legacy field choice",
-                r#"{"live_words": "field", "microphone": "USB Mic"}"#,
+                r#""live_words": "field""#,
                 "live_words",
                 "no such setting",
-                "/live_words",
-                None,
+                singular,
+                "USB Mic",
             ),
             (
                 "the legacy overlay choice",
-                r#"{"live_words": "overlay", "microphone": "USB Mic"}"#,
+                r#""live_words": "overlay""#,
                 "live_words",
                 "no such setting",
-                "/live_words",
-                None,
+                singular,
+                "USB Mic",
             ),
         ] {
+            let original =
+                format!(r#"{{"microphone": "USB Mic", "look": "gunmetal", {ignored_settings}}}"#);
             let (store, dir) = store(&format!("lenient-save-{bad_key}"));
             std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
-            std::fs::write(&store.path, original).unwrap();
+            std::fs::write(&store.path, &original).unwrap();
 
             let (config, _, _, ignored) = store
                 .start()
                 .unwrap_or_else(|error| panic!("{case} should start: {error}"));
             assert_eq!(config.microphone.as_deref(), Some("USB Mic"), "{case}");
-            let ignored = ignored.expect("a bad key must be reported");
-            let notice = ignored.notice();
+            assert_eq!(config.look, Look::Gunmetal, "{case}");
+            assert_eq!(
+                std::fs::read(&store.path).unwrap(),
+                original.as_bytes(),
+                "{case}"
+            );
+            let notice = ignored.expect("a bad key must be reported").notice();
+            assert_eq!(notice.lines().next(), Some(first_line), "{case}");
             assert!(notice.contains(bad_key), "{case}: {notice}");
             assert!(notice.contains(notice_part), "{case}: {notice}");
             assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
-            let mut settings = settings_json(&config).unwrap();
-            settings["microphone"] = json!("Another Mic");
-            store.save(settings, &config).unwrap();
 
+            let mut settings = settings_json(&config).unwrap();
+            settings["microphone"] = json!(saved_microphone);
+            store.save(settings, &config).unwrap();
             let saved = std::fs::read_to_string(&store.path).unwrap();
             let saved: Value = serde_json::from_str(&saved).unwrap();
+            assert_eq!(saved["ending_pause"]["paste"], json!(0.7), "{case}");
+            assert!(saved.get("live_words").is_none(), "{case}");
+            assert_eq!(saved["microphone"], saved_microphone, "{case}");
+            assert_eq!(saved["look"], "gunmetal", "{case}");
+
+            let (reloaded, _, _, reloaded_ignored) = store
+                .start()
+                .unwrap_or_else(|error| panic!("{case} saved file should start: {error}"));
+            assert!(reloaded_ignored.is_none(), "{case}");
             assert_eq!(
-                saved.pointer(saved_path).cloned(),
-                saved_expected,
-                "{case}: {saved}"
+                reloaded.microphone.as_deref(),
+                Some(saved_microphone),
+                "{case}"
             );
-            assert_eq!(saved["microphone"], json!("Another Mic"), "{case}: {saved}");
+            assert_eq!(reloaded.look, Look::Gunmetal, "{case}");
             assert_eq!(
                 std::fs::read_to_string(store.sibling("desktop.json.ignored")).unwrap(),
                 original,

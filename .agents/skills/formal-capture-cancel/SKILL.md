@@ -610,6 +610,12 @@ returns from `Delivery::finish` before host work. Removing the synchronous draft
 updates before admission and the host draft operations after it leaves the
 model's actions and bounds unchanged.
 
+#986 removes the runner's post-capture `drain_input_calls` (`Runner::capture`)
+and makes the drain private to `Delivery`. `Delivery` records input metrics
+after every `deliver` and after the scheduled `release_keys`. Cancellation
+still returns before delivery, so the model keeps the same actions, boundaries
+and bounds.
+
 ## When the covered code changes
 
 1. Read the diff and commit messages since the sync commit for every covered

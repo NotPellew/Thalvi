@@ -24,6 +24,8 @@ def main():
     for relative in sorted(set(filter(None, tracked)) | set(mapped)):
         source = ROOT / relative
         if not source.exists():
+            if relative in mapped:
+                raise RuntimeError(f'source.json lists {relative}, but that file does not exist')
             continue
         target = snapshot / relative
         target.parent.mkdir(parents=True, exist_ok=True)

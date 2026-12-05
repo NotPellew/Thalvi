@@ -1919,9 +1919,6 @@ impl<S: Rig> Runner<S> {
                 }
             }
         };
-        if let Some(session) = self.session.as_ref() {
-            self.delivery.drain_input_calls(session.engine.recorder());
-        }
         if let Some(config) = requests.pending.take() {
             self.pending = Some(config);
         }
@@ -6189,8 +6186,54 @@ mod tests {
     enum FeedStop {
         Deliver,
         Cancel,
+        CancelAfterPartial,
         Pause,
         Quit,
+    }
+
+    async fn cancel_feed(
+        mut script: FedRun,
+        ended: oneshot::Receiver<FeedEnd>,
+        label: &str,
+        after_partial: bool,
+    ) {
+        use thalvi_desktop::recognizer::RecognizerEvent;
+        if after_partial {
+            script
+                .server
+                .emit(Ok(RecognizerEvent::Partial("hello".to_owned())));
+            status_until(
+                &mut script.status,
+                "the live partial did not show",
+                |status| matches!(status, Status::Capturing { partial, .. } if partial.as_deref() == Some("hello")),
+            )
+            .await;
+        }
+        script.link.send(Control::Cancel);
+        let end = tokio::time::timeout(Duration::from_secs(3), ended)
+            .await
+            .expect("cancel: the file kept playing")
+            .expect("cancel: the file lost its reply");
+        assert_eq!(end, FeedEnd::Cancelled, "{label}");
+        pump_until(
+            &format!("{label}: the microphone error did not return"),
+            || script.missing_mic(),
+        )
+        .await;
+        let texts = Arc::clone(&script.texts);
+        let host_calls = Arc::clone(&script.host_calls);
+        script.stop().await;
+        assert!(
+            texts.lock().unwrap().is_empty(),
+            "{label}: nothing was pasted"
+        );
+        let host_calls = host_calls.lock().unwrap();
+        assert!(
+            !host_calls
+                .iter()
+                .any(|call| matches!(*call, "deliver" | "copy")),
+            "{label}: nothing was typed or copied: {host_calls:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -6198,12 +6241,14 @@ mod tests {
         for stop in [
             FeedStop::Deliver,
             FeedStop::Cancel,
+            FeedStop::CancelAfterPartial,
             FeedStop::Pause,
             FeedStop::Quit,
         ] {
             let label = match stop {
                 FeedStop::Deliver => "deliver",
                 FeedStop::Cancel => "cancel",
+                FeedStop::CancelAfterPartial => "cancel after a partial",
                 FeedStop::Pause => "pause",
                 FeedStop::Quit => "quit",
             };
@@ -6232,20 +6277,14 @@ mod tests {
                     capture_started(&mut script).await;
                     match stop {
                         FeedStop::Deliver => pasted_twice(script, ended, label).await,
-                        FeedStop::Cancel => {
-                            script.link.send(Control::Cancel);
-                            let end = tokio::time::timeout(Duration::from_secs(3), ended)
-                                .await
-                                .expect("cancel: the file kept playing")
-                                .expect("cancel: the file lost its reply");
-                            assert_eq!(end, FeedEnd::Cancelled, "{label}");
-                            assert!(script.pasted().is_empty(), "{label}");
-                            pump_until(
-                                &format!("{label}: the microphone error did not return"),
-                                || script.missing_mic(),
+                        FeedStop::Cancel | FeedStop::CancelAfterPartial => {
+                            cancel_feed(
+                                script,
+                                ended,
+                                label,
+                                matches!(stop, FeedStop::CancelAfterPartial),
                             )
                             .await;
-                            script.stop().await;
                         }
                         FeedStop::Pause => {
                             script.link.send(Control::SetListening(false));

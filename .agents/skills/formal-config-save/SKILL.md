@@ -456,6 +456,10 @@ Dictation style (#770) round-trips through the existing writing settings
 serialization and merge-patch path. `agent.rs` adds a test only. The save and
 apply actions and their locking are unchanged.
 
+#986 adds startup and save checks for legacy `live_words` settings. #987
+corrects the notice's grammar in `Ignored::notice`. The startup and save
+paths keep the operations and writer ordering described above.
+
 ## Scope
 
 Three writers that each save once: a Settings save on the main thread, and an
