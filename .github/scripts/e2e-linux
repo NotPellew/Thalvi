@@ -434,25 +434,32 @@ timeout 12 "$rig" ctl "$run" show recognition > "$out/show-recognition.json"
 jq -e '.took_effect == true' "$out/show-recognition.json" > /dev/null
 settings_mapped() {
   "$rig" hypr "$run" clients -j 2>/dev/null | jq -e \
-    '[.[] | select(.mapped == true and (((.class // "") + " " + (.title // "")) | ascii_downcase | contains("thalvi")))] | length > 0' > /dev/null
+    'first(.[] | select(.mapped and (((.class // "") + " " + (.title // "")) | ascii_downcase | contains("thalvi"))) | {at, size})' \
+    > "$out/settings-window.json"
 }
 await 25 "the Settings window to be mapped" settings_mapped
 recognition_rendered() {
-  timeout 10 "$rig" shot "$run" recognition > /dev/null &&
-    cp "$run/out/recognition.png" "$out/recognition.png" &&
-    timeout 10 "$check" page-image "$out/recognition.png" > "$out/recognition-ocr.txt" 2>&1
-}
-await 35 "Recognition page text to render" recognition_rendered || { cat "$out/recognition-ocr.txt" >&2; exit 1; }
-python3 - "$out/recognition.png" <<'PY'
+  settings_mapped && timeout 10 "$rig" shot "$run" recognition > /dev/null || return 1
+  # Reading the whole tiled desktop can hide the labels of an otherwise rendered window from OCR.
+  python3 - "$run/out/recognition.png" "$out/recognition.png" "$out/settings-window.json" <<'PY' || return 1
+import json
 import sys
 
 from PIL import Image
 
+with open(sys.argv[3], encoding="utf-8") as geometry:
+    window = json.load(geometry)
+x, y = window["at"]
+width, height = window["size"]
 with Image.open(sys.argv[1]) as image:
-    if all(low == high for low, high in image.convert("RGB").getextrema()):
+    page = image.crop((x, y, x + width, y + height)).convert("RGB")
+    page.save(sys.argv[2])
+    if all(low == high for low, high in page.getextrema()):
         raise SystemExit("the Recognition screenshot has only one color")
-print("the Recognition screenshot has more than one color")
 PY
+  timeout 10 "$check" page-image "$out/recognition.png" > "$out/recognition-ocr.txt" 2>&1
+}
+await 35 "Recognition page text to render" recognition_rendered || { cat "$out/recognition-ocr.txt" >&2; exit 1; }
 cat "$out/recognition-ocr.txt"
 
 save_run_diagnostics
