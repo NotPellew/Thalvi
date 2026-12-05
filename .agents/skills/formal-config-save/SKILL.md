@@ -89,7 +89,8 @@ and keeps TLC's output there, outside the checkout. Each counterexample prints
 as numbered steps naming the writer (Settings save, agent settings change, login
 switch) and the action from the table. Exit 0 prints `PASS`; exit 1 prints
 `COUNTEREXAMPLE <invariant>` for each broken one, then `FAIL`; exit 2 prints
-`BLOCKED` for source drift, a tool error or a timeout. The current result is exit 0; the traces above are historical fixed bugs. Never turn a failure into a pass.
+`BLOCKED` for source drift, a tool error or a timeout. The current result is
+exit 0. Never turn a failure into a pass.
 
 After changing the verification, check that the invariants can pass and fail:
 
@@ -170,7 +171,7 @@ A pass holds only for the bounds and assumptions under Scope. For a failure,
 replay each numbered step against the function the table maps its action to.
 A step the code cannot take is a modeling error: fix the model from the code
 and say what was wrong. If every step is possible, it is a bug: report the
-steps in the code's words, with the harm. The traces above describe the fixed bugs, not the faithful current output.
+steps in the code's words, with the harm.
 
 ## When the covered code changes
 
@@ -191,8 +192,8 @@ steps in the code's words, with the harm. The traces above describe the fixed bu
    For an uncommitted change, keep the previous commit; the next maintenance pass
    reads from it. Do not write which commit a hash describes; `source.json` is that record. If the sync
    commit is missing from history (a rebase), read from the last commit that changed `source.json`.
-5. Run the check and `--self-test`. When a fix lands, the faithful run must pass;
-   update the finding above and keep a mutation that reverts the fix.
+5. Run the check and `--self-test`. After a fix, the faithful run must pass and
+   a regression mutation must reproduce the broken invariant.
 
 To prove the recipe in a throwaway worktree, in `SyncedConfig::remember`
 (`crates/thalvi-app/src/app.rs`) move `let mut config = self.config();` before

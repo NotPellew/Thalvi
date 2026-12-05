@@ -144,9 +144,8 @@ to make a run pass.
    commit; for an uncommitted change, keep the previous commit; the next
    maintenance pass reads from it. Do not write which commit a hash describes; `source.json` is that record. If the sync
    commit is missing from history (a rebase), read from the last commit that changed `source.json`.
-5. Run the check and `--self-test`. A fix for the finding must turn
-   `FreeKeyStartsCapture` to `HOLDS` without breaking the other three; update the
-   finding text here and add its mutation.
+5. Run the check and `--self-test`. After a fix, every property must report
+   `HOLDS`. Add a `MUTATIONS` entry that reproduces the original failure.
 
 To prove this recipe, in a throwaway worktree make a release while the key is
 up leave the phase `Up` instead of `Overtaken(Instant::now())` in
