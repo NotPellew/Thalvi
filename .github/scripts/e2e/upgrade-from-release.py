@@ -115,6 +115,16 @@ CLEANUP = {
     "themes": "decisions/wake-and-capture.md: looks can no longer be customized",
 }
 
+# 0.1.5 reports live_words even when its file elides the default. Startup leaves the old file alone.
+RETIRED_SETTINGS = {
+    "live_words": "#984: live dictation now stays in the overlay",
+}
+
+
+def reported_retirements(before, after):
+    """The retired fields present only in the release's settings report."""
+    return {key: source for key, source in RETIRED_SETTINGS.items() if key in before and key not in after}
+
 
 def settings_for(config):
     """The values the release that wrote `config` can store, and what a start may clean from it."""
@@ -184,16 +194,17 @@ def subset(actual, expected):
 
 
 def cleaned(settings, cleanup):
-    """What a start may take out of a file or a settings form."""
+    """What a start may take out of a file or a settings form, keyed by the cleanup entries."""
     result = json.loads(json.dumps(settings))
-    if not cleanup:
-        return result
-    if "wake" in result:
+    if "wake.conversation" in cleanup and "wake" in result:
         result["wake"].pop("conversation", None)
-    result.pop("themes", None)
-    if "scripts" in result:
+    if "themes" in cleanup:
+        result.pop("themes", None)
+    if "scripts[action=discord_message]" in cleanup and "scripts" in result:
         result["scripts"] = [script for script in result["scripts"]
                              if script.get("action") != "discord_message"]
+    if "live_words" in cleanup:
+        result.pop("live_words", None)
     return result
 
 
@@ -267,7 +278,7 @@ def drive(old, current, out, tag=""):
     desktop = UpgradeDesktop(old, out)
     try:
         desktop.start("release")
-        settings, cleanup = settings_for(json.loads(desktop.config.read_text(encoding="utf-8")))
+        settings, file_cleanup = settings_for(json.loads(desktop.config.read_text(encoding="utf-8")))
         for key, value in settings.items():
             # The Windows installer owns the app-menu entry, so the app refuses this switch there.
             if WINDOWS and key == "show_in_menu":
@@ -281,27 +292,29 @@ def drive(old, current, out, tag=""):
         write_json(out / "release-settings.json", before)
         shutil.copy2(desktop.config, out / "release-desktop.json")
         desktop.stop("release", tag)
-        write_json(out / "cleanup-keys.json", cleanup)
-        for key, source in cleanup.items():
-            print(f"CLEANUP_KEY {key}: {source}", flush=True)
-
         desktop.swap(current)
         desktop.start("current")
         after = desktop.get()
         write_json(out / "current-settings.json", after)
-        lost = differences(after, cleaned(before, cleanup))
+        cleanup = file_cleanup | reported_retirements(before, after)
+        write_json(out / "cleanup-keys.json", cleanup)
+        for key, source in cleanup.items():
+            print(f"CLEANUP_KEY {key}: {source}", flush=True)
+
+        expected = cleaned(before, cleanup)
+        lost = differences(after, expected)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
         file_before = json.loads((out / "release-desktop.json").read_text(encoding="utf-8"))
         file_after = json.loads(desktop.config.read_text(encoding="utf-8"))
-        require(file_after == cleaned(file_before, cleanup), "The current package changed desktop.json beyond the documented cleanup")
+        require(file_after == cleaned(file_before, file_cleanup), "The current package changed desktop.json beyond the documented cleanup")
         receipt = {
-            "extra_keys_in_current": sorted(set(after) - set(cleaned(before, cleanup))),
+            "extra_keys_in_current": sorted(set(after) - set(expected)),
             "cleanup": cleanup,
             "settings_kept": not lost,
             "file_only_changed_by_cleanup": True,
-            "backup_expected": bool(cleanup),
+            "backup_expected": bool(file_cleanup),
         }
-        if cleanup:
+        if file_cleanup:
             backup = desktop.config.with_name(BACKUP)
             require(backup.exists() and backup.read_text(encoding="utf-8") ==
                     (out / "release-desktop.json").read_text(encoding="utf-8"),
