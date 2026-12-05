@@ -121,9 +121,9 @@ RETIRED_SETTINGS = {
 }
 
 
-def reported_retirements(report):
-    """The retired fields the old package still reports in its settings."""
-    return {key: source for key, source in RETIRED_SETTINGS.items() if key in report}
+def reported_retirements(before, after):
+    """The retired fields present only in the release's settings report."""
+    return {key: source for key, source in RETIRED_SETTINGS.items() if key in before and key not in after}
 
 
 def settings_for(config):
@@ -292,15 +292,15 @@ def drive(old, current, out, tag=""):
         write_json(out / "release-settings.json", before)
         shutil.copy2(desktop.config, out / "release-desktop.json")
         desktop.stop("release", tag)
-        cleanup = file_cleanup | reported_retirements(before)
-        write_json(out / "cleanup-keys.json", cleanup)
-        for key, source in cleanup.items():
-            print(f"CLEANUP_KEY {key}: {source}", flush=True)
-
         desktop.swap(current)
         desktop.start("current")
         after = desktop.get()
         write_json(out / "current-settings.json", after)
+        cleanup = file_cleanup | reported_retirements(before, after)
+        write_json(out / "cleanup-keys.json", cleanup)
+        for key, source in cleanup.items():
+            print(f"CLEANUP_KEY {key}: {source}", flush=True)
+
         expected = cleaned(before, cleanup)
         lost = differences(after, expected)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))

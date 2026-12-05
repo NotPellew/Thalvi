@@ -73,17 +73,19 @@ class RetiredReportedKeys(unittest.TestCase):
     def test_only_live_words_may_disappear_from_the_settings_report(self):
         current = {"microphone": "USB Mic", "wake": {"capture": {"threshold": 0.6}}}
         before = current | {"live_words": "overlay"}
-        retired = upgrade.reported_retirements(before)
-        self.assertEqual(set(retired), {"live_words"})
-        self.assertEqual(upgrade.reported_retirements(current), {})
-        expected = upgrade.cleaned(before, retired)
-        for after, lost in [
-            (current, []),
-            ({"wake": current["wake"]}, ["microphone"]),
-            (current | {"wake": {"capture": {"threshold": 0.4}}}, ["wake.capture.threshold=0.4, wanted 0.6"]),
+        for release, after, removed, lost in [
+            (before, current, {"live_words"}, []),
+            (before, before, set(), []),
+            (before, current | {"live_words": "field"}, set(), ["live_words='field', wanted 'overlay'"]),
+            (current, current, set(), []),
+            (before, {"wake": current["wake"]}, {"live_words"}, ["microphone"]),
+            (before, current | {"wake": {"capture": {"threshold": 0.4}}},
+             {"live_words"}, ["wake.capture.threshold=0.4, wanted 0.6"]),
         ]:
-            with self.subTest(lost=lost):
-                self.assertEqual(upgrade.differences(after, expected), lost)
+            with self.subTest(removed=removed, lost=lost):
+                retired = upgrade.reported_retirements(release, after)
+                self.assertEqual(set(retired), removed)
+                self.assertEqual(upgrade.differences(after, upgrade.cleaned(release, retired)), lost)
 
     def test_an_on_disk_retired_key_stays_in_the_file_until_the_next_save(self):
         on_disk = {"live_words": "field", "microphone": "USB Mic"}
