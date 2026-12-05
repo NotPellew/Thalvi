@@ -50,6 +50,9 @@ cat > "$bin/cargo" << 'EOF'
   echo "home-entry-count: $(ls -A "$HOME" | wc -l)"
   printf 'runner: %s\n' "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER:-}"
 } >> "$CARGO_LOG"
+if [[ -n ${CARGO_INTERRUPT_GROUP:-} ]]; then
+  kill -INT -- "-$CARGO_INTERRUPT_GROUP"
+fi
 exit "${CARGO_EXIT:-0}"
 EOF
 cat > "$bin/rustc" << 'EOF'
@@ -83,14 +86,14 @@ check_isolated_env() {
   block=$(awk '/^args: /{ n++ } n == '"$2"' ' "$CARGO_LOG" 2>/dev/null || true)
   for v in WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR \
     XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
-    [[ $block == *"$v=<unset>"* ]] || fail "$label: $v is not unset"
+    grep -Fxq "$v=<unset>" <<< "$block" || fail "$label: $v is not unset"
   done
   home=$(sed -n 's/^HOME=//p' <<< "$block")
   [[ -n $home && $home != "$caller_home" ]] || fail "$label: HOME is not a new folder (got '$home')"
   [[ $(sed -n 's/^home-entry-count: //p' <<< "$block") == 0 ]] || fail "$label: the temp HOME is not empty"
   [[ ! -e $home ]] || fail "$label: the temp HOME $home was not removed"
-  [[ $block == *"CARGO_HOME=$caller_home/cargo-home"* ]] || fail "$label: CARGO_HOME not pinned to the caller's"
-  [[ $block == *"RUSTUP_HOME=$caller_home/rustup-home"* ]] || fail "$label: RUSTUP_HOME not pinned to the caller's"
+  grep -Fxq "CARGO_HOME=$caller_home/cargo-home" <<< "$block" || fail "$label: CARGO_HOME not pinned to the caller's"
+  grep -Fxq "RUSTUP_HOME=$caller_home/rustup-home" <<< "$block" || fail "$label: RUSTUP_HOME not pinned to the caller's"
 }
 
 # 1. Default base origin/main, extra runner as in CI, exit 0.
@@ -124,7 +127,14 @@ else
   fail "explicit base: exited $?"
 fi
 
-# 4. Non-Linux is refused with the reason.
+# With its own process group, fake Cargo can send the same interrupt as Ctrl+C.
+interrupted=0
+setsid --wait bash -c 'export CARGO_INTERRUPT_GROUP=$$; exec "$@"' bash "$script" > "$scratch/interrupt" 2>&1 ||
+  interrupted=$?
+[[ $interrupted == 130 ]] || fail "interrupt: exited $interrupted instead of 130"
+check_isolated_env 'interrupt' 4
+
+# Non-Linux is refused with the reason.
 mkdir "$scratch/darwin"
 printf '#!/usr/bin/env bash\necho Darwin\n' > "$scratch/darwin/uname"
 chmod +x "$scratch/darwin/uname"
@@ -134,7 +144,7 @@ elif [[ $got != *'only on Linux'* ]]; then
   fail "non-Linux: expected the Linux-only reason, got '$got'"
 fi
 
-# 5. An unknown base is refused.
+# An unknown base is refused.
 if got=$("$script" missing-ref 2>&1); then
   fail 'unknown base: exited 0'
 elif [[ $got != *'missing-ref'* ]]; then
