@@ -166,9 +166,10 @@ Before a release, `.github/scripts/break-it` runs long property tests, every fuz
 optionally mutants for hours (`--help`). Only a person, or an agent explicitly asked to, starts
 `break-it cloud`: it rents a paid Docker cloud sandbox.
 
-Run mutation testing locally only when an issue explicitly asks for it, and
-only `--in-diff` against the base with no desktop session and a throwaway
-`HOME`, since it runs tests against deliberately broken code.
+Run local mutation testing only through `.github/scripts/mutants-local` and
+only when an issue asks for it. The script clears desktop session variables
+and uses a temporary `HOME` because deliberately broken code could reach the
+real clipboard, input or settings.
 
 ## Git and PRs
 

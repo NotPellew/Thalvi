@@ -40,6 +40,8 @@ check app crates/thalvi-app/src/update.rs
 check 'app desktop-ui' crates/thalvi-app/ui/src/main.ts
 check speech speech/asr/app.py speech/nemotron-asr.sh
 check issues .github/scripts/issue-refs.test.sh
+check issues .github/scripts/mutants-local.test.sh
+check issues .github/scripts/mutants-isolated
 check 'desktop app desktop-ui' crates/thalvi-desktop/src/a.rs crates/thalvi-app/src/b.rs crates/thalvi-app/ui/src/c.ts
 check none README.md decisions/app.md .agents/skills/verify-thalvi/SKILL.md .github/pull_request_template.md
 check speech speech/README.md
@@ -87,6 +89,7 @@ plan "PLAN TESTS='-p thalvi-app' gates $server_gate" crates/thalvi-app/src/updat
 plan "PLAN TESTS='-p thalvi-app' gates $server_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
 plan 'PLAN gates speech' speech/asr/app.py
 plan 'PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
+plan 'PLAN gates issue-sync' .github/scripts/mutants-local
 plan 'PLAN gates all' Cargo.toml
 plan '' README.md
 plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate PLAN gates speech" crates/thalvi-desktop/src/a.rs speech/asr/app.py

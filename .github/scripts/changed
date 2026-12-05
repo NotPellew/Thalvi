@@ -24,7 +24,7 @@ while IFS= read -r file; do
     crates/thalvi-app/ui/*) units+=(app desktop-ui) ;;
     crates/thalvi-app/src/*) units+=(app) ;;
     speech/*) units+=(speech) ;;
-    .github/scripts/issue-refs*) units+=(issues) ;;
+    .github/scripts/issue-refs* | .github/scripts/mutants-local* | .github/scripts/mutants-isolated) units+=(issues) ;;
     *.md)
       if [[ $file == crates/* ]]; then
         echo all
