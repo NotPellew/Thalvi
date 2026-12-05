@@ -191,6 +191,11 @@ run_inner() {
   bwrap "${args[@]}" "${extra[@]}" "$@"
 }
 
+run_hypr() {
+  local r=$1; shift
+  run_inner "$r" timeout 8 hyprctl "$@"
+}
+
 # The files of a run with a microphone: a PipeWire source on a pipe that a feeder writes, and a speaker that discards.
 # An ALSA file plugin or a null PCM is not clocked, so audio would run at CPU speed; PipeWire's graph is the clock.
 write_mic_files() {
@@ -612,7 +617,7 @@ exec > >(while IFS= read -r line; do t=\$EPOCHREALTIME; f=\${t#*[.,]}; printf "%
 exec env GDK_BACKEND=wayland ${plain[*]} ${wrap[*]} /home/rig/app-bin
 EOF
     chmod +x "$r/home/app-run.sh"
-    run_inner "$r" hyprctl dispatch exec /home/rig/app-run.sh > /dev/null
+    run_hypr "$r" dispatch exec /home/rig/app-run.sh > /dev/null
     : > "$r/app.pid"
     touch "$r/app.hosted"
   else
@@ -627,7 +632,7 @@ EOF
 cmd_app_stop() {
   local r=$1
   # Only a process of the compositor's PID namespace can signal the hosted app, so Hyprland runs the pkill.
-  [ ! -e "$r/app.hosted" ] || { run_inner "$r" hyprctl dispatch exec "pkill -x app-bin" > /dev/null; rm -f "$r/app.hosted"; sleep 2; }
+  [ ! -e "$r/app.hosted" ] || { run_hypr "$r" dispatch exec "pkill -x app-bin" > /dev/null; rm -f "$r/app.hosted"; sleep 2; }
   [ -s "$r/app.pid" ] || return 0
   local pid; pid=$(cat "$r/app.pid")
   kill "$pid" 2>/dev/null || true
@@ -641,12 +646,13 @@ cmd_victim() {
   local r=$1
   not_gnome "$r" victim
   : > "$r/out/typed.txt"
-  run_inner "$r" hyprctl dispatch exec "foot -T victim sh -c 'stty raw -echo; exec cat >> /tmp/out/typed.txt'"
+  run_hypr "$r" dispatch exec "foot -T victim sh -c 'stty raw -echo; exec cat >> /tmp/out/typed.txt'"
 }
 
 cmd_down() {
   local r=$1
-  cmd_app_stop "$r"
+  # A hosted app shares the compositor's PID namespace and stops with it.
+  [ -e "$r/app.hosted" ] || cmd_app_stop "$r"
   if [ -s "$r/compositor.pid" ]; then
     local pid; pid=$(cat "$r/compositor.pid")
     kill "$pid" 2>/dev/null || true
@@ -726,7 +732,7 @@ main() {
     ctl) local r=$1 bin libs; shift; bin=$(cat "$r/app.bin" 2>/dev/null || true); [ -n "$bin" ] || die "ctl: no app.bin (app-start records it)"
       mapfile -d '' libs < <(lib_binds "$bin" /tmp)
       run_inner "$r" --ro-bind "$bin" /tmp/thalvi-desktop "${libs[@]}" /tmp/thalvi-desktop "$@" ;;
-    hypr) local r=$1; shift; not_gnome "$r" hypr; run_inner "$r" hyprctl "$@" ;;
+    hypr) local r=$1; shift; not_gnome "$r" hypr; run_hypr "$r" "$@" ;;
     shot)
       local r=$1
       if [ -e "$r/gnome" ]; then run_inner "$r" /tmp/thalvi-gnome-rig.py shot "/tmp/out/$2.png" > /dev/null; else run_inner "$r" grim "/tmp/out/$2.png"; fi

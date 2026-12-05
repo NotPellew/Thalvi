@@ -71,17 +71,14 @@ await() {
 # The on-device Nemotron plus the default wake head: the app fetches the wake files at start even
 # with wake disabled, so the offline run needs them cached too.
 models_ready() {
-  local dir=$1 size file
-  while read -r size file; do
-    [[ $(stat -c %s "$dir/$file" 2>/dev/null) == "$size" ]] || return 1
-  done <<'EOF'
-8952 nemotron_160ms.tokens.txt
-652916849 nemotron_160ms.encoder.int8.onnx
-7257753 nemotron_160ms.decoder.int8.onnx
-1735862 nemotron_160ms.joiner.int8.onnx
-1087958 melspectrogram.onnx
-1326578 embedding_model.onnx
-395406 hey_thalvi_v0.0.14.onnx
+  (cd "$1" && sha256sum --check --status) 2>/dev/null <<'EOF'
+dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff  nemotron_160ms.tokens.txt
+71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209  nemotron_160ms.encoder.int8.onnx
+0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98  nemotron_160ms.decoder.int8.onnx
+a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23  nemotron_160ms.joiner.int8.onnx
+ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f  melspectrogram.onnx
+70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f  embedding_model.onnx
+2462290e29875bc9458c866387ddf7a6f75168849aae9f45cfc587d2f07ad29e  hey_thalvi_v0.0.14.onnx
 EOF
 }
 
@@ -185,11 +182,15 @@ ffmpeg -v error -ss 1.30 -i "$wav_src" -af 'atrim=duration=1.35,apad=pad_dur=0.8
 # The on-device model: copied in and the run goes offline when the cache holds it, otherwise the app
 # downloads it once and the cache is saved back.
 model_src=${THALVI_MODEL_CACHE:-}
-if [[ -z $model_src || ! -d $model_src ]] || ! models_ready "$model_src"; then
+cached=no
+if [[ -n $model_src ]] && models_ready "$model_src"; then
+  cached=yes
+else
   model_src=${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models
+  if models_ready "$model_src"; then cached=yes; fi
 fi
 up_args=(up --mic --size 1280x720)
-if models_ready "$model_src"; then
+if [[ $cached == yes ]]; then
   up_args+=(--offline)
 fi
 printf 'model_src=%s\n' "$model_src" > "$out/models.txt"
@@ -198,7 +199,7 @@ up=$(THALVI_RIG_HYPRLAND_LOGS=1 "$rig" "${up_args[@]}" 2> "$out/up.stderr")
 printf '%s\n' "$up" > "$out/rig-up"
 run=$(printf '%s\n' "$up" | sed -n 's/^RUN_DIR=//p')
 [[ -n $run && -d $run ]]
-if models_ready "$model_src"; then
+if [[ $cached == yes ]]; then
   copy_models "$model_src" "$run/home/.local/share/thalvi/models"
   printf 'model_src=%s\nmodels_copied=yes\n' "$model_src" > "$out/models.txt"
 fi
@@ -278,8 +279,14 @@ hypr_exec() {
 # Verifies the app PID and its mounted executable from inside the compositor's PID namespace.
 await_app_exe() {
   local exe=$1 tag=$2
-  hypr_exec "probe-$tag" \
-    'pid=$(pgrep -x thalvi-desktop | head -1); [ -n "$pid" ] && { echo "pid=$pid"; readlink "/proc/$pid/exe"; } > /tmp/out/probe-'"$tag"'.txt'
+  hypr_exec "probe-$tag" "for link in /proc/[0-9]*/exe; do
+  actual=\$(readlink \"\$link\") || continue
+  [[ \$actual == '$exe' ]] || continue
+  pid=\${link%/exe}
+  printf 'pid=%s\\n%s\\n' \"\${pid##*/}\" \"\$actual\" > /tmp/out/probe-$tag.tmp
+  mv /tmp/out/probe-$tag.tmp /tmp/out/probe-$tag.txt
+  break
+done"
   await 15 "the app $tag PID and executable in the compositor PID namespace" test -s "$run/out/probe-$tag.txt"
   cp "$run/out/probe-$tag.txt" "$out/executable-proof-$tag.txt"
   [[ $(sed -n '2p' "$out/executable-proof-$tag.txt") == "$exe" ]]
@@ -335,7 +342,7 @@ restart_binds_ready() {
 
 victim_focused() {
   "$rig" hypr "$run" activewindow -j 2>/dev/null | jq -e \
-    '((.class // "") | ascii_downcase | contains("foot"))' > /dev/null
+    '.class == "foot" and .title == "victim"' > /dev/null
 }
 
 played() { grep -q "played $1" "$run/out/mic.log" 2>/dev/null; }
@@ -352,8 +359,8 @@ capturing() { timeout 8 "$rig" ctl "$run" state 2>/dev/null | jq -e '.state == "
 # transcript to be typed into the victim terminal.
 dictation() {
   local tag=$1
-  "$rig" victim "$run"
   await 20 "the victim terminal to take focus" victim_focused
+  : > "$run/out/typed.txt"
   await 600 "the recognizer to be ready" recognizer_ready
   "$rig" hypr "$run" binds -j > "$out/binds-$tag.json"
   local press release queued
@@ -398,6 +405,7 @@ exe_second=$mount_at/usr/bin/thalvi-desktop
 start_app second "$on_device_config"
 await 60 "the restarted app to replace the stale F9/F10 binds" restart_binds_ready
 jq -e --arg exe "$exe_first" '[.[] | select(.arg | contains($exe))] | length == 0' "$out/binds-after.json" > /dev/null
+"$rig" victim "$run"
 dictation second-ondevice
 
 # dictation through the loopback realtime fake: the real thalvi_asr Server with a scripted model,
