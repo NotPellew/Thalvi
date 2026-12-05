@@ -870,6 +870,12 @@ mod tests {
                 false,
                 Line::Notice("Speak up".to_owned()),
             ),
+            // High risk: #986 — with the draft on, a notice still hides the words while capturing.
+            (
+                capturing(Some("Speak up")),
+                true,
+                Line::Notice("Speak up".to_owned()),
+            ),
             (capturing(None), false, Line::None),
             (capturing(None), true, words("hello", "wor", true)),
             (pending.clone(), true, words("hello", "", false)),

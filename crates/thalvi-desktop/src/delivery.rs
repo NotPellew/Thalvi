@@ -334,7 +334,7 @@ where
 
     /// Records the host's input calls drained after a `deliver` as host-call metrics, and asks
     /// for the session to be released `RELEASE_AFTER` after the last paste that made any.
-    pub fn drain_input_calls(&self, recorder: &Recorder) {
+    fn drain_input_calls(&self, recorder: &Recorder) {
         let calls = self.host.take_input_calls();
         let metrics = recorder.metrics();
         for call in &calls {
@@ -881,12 +881,20 @@ mod tests {
 
     #[tokio::test]
     async fn paste_and_submit_hand_the_host_the_text_with_line_breaks_kept_and_normalized() {
+        let long = "x".repeat(4_001);
+        let long_call = format!("deliver:the editor:{long:?}:enter=false");
         for (route, text, expected) in [
             (
                 CaptureRoute::Paste,
                 "café 👋 --help $(x)",
                 "deliver:the editor:\"café 👋 --help $(x)\":enter=false",
             ),
+            (
+                CaptureRoute::Paste,
+                "one\ntwo",
+                "deliver:the editor:\"one\\ntwo\":enter=false",
+            ),
+            (CaptureRoute::Paste, long.as_str(), long_call.as_str()),
             (
                 CaptureRoute::Write,
                 "Hi Anna,\r\n\r\n\tSorry\rBob",
@@ -1617,50 +1625,61 @@ mod tests {
 
     #[tokio::test]
     async fn portal_calls_record_their_name_outcome_and_latency_and_never_text() {
-        let root =
-            std::env::temp_dir().join(format!("thalvi-delivery-portal-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let recorder = Recorder::in_dir(
-            RecordKinds {
-                metrics: true,
-                text: false,
-                audio: false,
-            },
-            &root,
-        )
-        .unwrap();
-        let delivery = Delivery::new(FakeHost::default().portal());
-        let config = DesktopConfig::from_json_str(CONFIG).unwrap();
-        let bound = delivery.bind(&recorder).await;
-        delivery
-            .finish(
-                &accepted(CaptureRoute::Paste, "secret words"),
-                &bound,
-                &config,
-                &recorder,
+        for (case, outcome, expected) in [
+            (
+                "delivered",
+                accepted(CaptureRoute::Paste, "secret words"),
+                &[("portal_keys", "ok", true)][..],
+            ),
+            (
+                "cancelled",
+                CaptureOutcome::Cancelled {
+                    dictated: Some("secret words".to_owned()),
+                },
+                &[][..],
+            ),
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "thalvi-delivery-portal-{}-{case}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let recorder = Recorder::in_dir(
+                RecordKinds {
+                    metrics: true,
+                    text: false,
+                    audio: false,
+                },
+                &root,
             )
-            .await;
-        recorder.finish().await;
+            .unwrap();
+            let delivery = Delivery::new(FakeHost::default().portal());
+            let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+            let bound = delivery.bind(&recorder).await;
+            delivery.finish(&outcome, &bound, &config, &recorder).await;
+            recorder.finish().await;
 
-        let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
-        let portal_events: Vec<(String, String, bool)> = written
-            .lines()
-            .filter(|line| line.contains("desktop_host_call") && line.contains("portal_"))
-            .map(|line| {
-                let line: serde_json::Value = serde_json::from_str(line).unwrap();
-                (
-                    line["call"].as_str().unwrap().to_owned(),
-                    line["outcome"].as_str().unwrap().to_owned(),
-                    line["duration_ms"].is_number(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            portal_events,
-            [("portal_keys".to_owned(), "ok".to_owned(), true)]
-        );
-        assert!(!written.contains("secret"));
+            let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            let portal_events: Vec<(String, String, bool)> = written
+                .lines()
+                .filter(|line| line.contains("desktop_host_call") && line.contains("portal_"))
+                .map(|line| {
+                    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                    (
+                        line["call"].as_str().unwrap().to_owned(),
+                        line["outcome"].as_str().unwrap().to_owned(),
+                        line["duration_ms"].is_number(),
+                    )
+                })
+                .collect();
+            let expected: Vec<(String, String, bool)> = expected
+                .iter()
+                .map(|&(call, outcome, timed)| (call.to_owned(), outcome.to_owned(), timed))
+                .collect();
+            assert_eq!(portal_events, expected, "{case}");
+            assert!(!written.contains("secret"), "{case}");
+        }
     }
 
     /// A warn-level subscriber that keeps every event's message, installed once per test run.

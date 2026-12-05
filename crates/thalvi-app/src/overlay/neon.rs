@@ -938,6 +938,12 @@ mod tests {
                 false,
                 Some(("Speak up", "", true, false, None)),
             ),
+            // High risk: #986 — with the draft on, a notice still hides the words while capturing.
+            (
+                capturing(Some("Speak up")),
+                true,
+                Some(("Speak up", "", true, false, None)),
+            ),
             (capturing(None), false, None),
             (
                 capturing(None),
