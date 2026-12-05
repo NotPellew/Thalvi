@@ -90,4 +90,4 @@ Branches, CI, checks and releases.
 - **Selective lint enforcement.** Vardli and Thalvi share one Rust lint set: pedantic except `missing_errors_doc` and
   `must_use_candidate`; production unwrap, expect, panic, todo and unimplemented denied; narrow reasoned expectations.
   Why: catch mistakes without forcing artificial error paths, fragmented functions or docs that restate a signature.
-  Rejected: all nursery lints, a blanket indexing ban (Vardli has one; #508 decides), lower hard complexity caps, suppression to pass a gate.
+  Rejected: all nursery lints, an indexing lint (#508: 200 of 218 sites are code-guaranteed; the external ones get checks at entry, #1001), lower hard complexity caps, suppression to pass a gate.
