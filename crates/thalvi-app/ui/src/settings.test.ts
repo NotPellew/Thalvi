@@ -223,7 +223,7 @@ describe("pages", () => {
         id: "overlay",
         title: "Overlay & sounds",
         groups: {
-          Overlay: ["show the overlay", "show the draft", "live words while dictating"],
+          Overlay: ["show the overlay", "show the draft"],
           Look: ["look"],
           Sounds: ["wake sound", "ending heard sound", "cancelled sound", "accepted sound", "error sound"],
         },
@@ -833,55 +833,6 @@ describe("the wake word picker", () => {
       .toBe("GNOME refused Thalvi's request to press keys.");
   });
 
-  it("offers where the live words show while dictating, and saves the choice", async () => {
-    const stub = await open();
-    goTo("overlay");
-    expect(stub.backend.getFieldWords).toHaveBeenCalledTimes(1);
-    const row = rowOf("Live words while dictating");
-    const overlayChoice = row.querySelector<HTMLInputElement>('input[value="overlay"]');
-    const fieldChoice = row.querySelector<HTMLInputElement>('input[value="field"]');
-    if (!overlayChoice || !fieldChoice) throw new Error("no live-words radios");
-    expect(overlayChoice.checked).toBe(true);
-    expect(fieldChoice.checked).toBe(false);
-    // The default stub offers no field drafts, so the choice is disabled with the reason.
-    expect(fieldChoice.disabled).toBe(true);
-    expect(row.textContent).toContain("Words show in the text field only on Hyprland.");
-
-    stub.backend.getFieldWords.mockResolvedValue({ kind: "offered", problem: null });
-    document.body.innerHTML = '<div id="settings"></div>';
-    root = document.getElementById("settings") as HTMLElement;
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("overlay");
-    const offeredField = rowOf("Live words while dictating").querySelector<HTMLInputElement>('input[value="field"]');
-    if (!offeredField) throw new Error("no field radio");
-    expect(offeredField.disabled).toBe(false);
-    flip(offeredField);
-    await settle();
-    expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ live_words: "field" }]);
-    expect(sent(stub).live_words).toBe("field");
-  });
-
-  it("shows the last field-draft problem under the live-words choice, also after a dictation", async () => {
-    const stub = await open();
-    stub.backend.getFieldWords.mockResolvedValue({ kind: "offered", problem: null });
-    document.body.innerHTML = '<div id="settings"></div>';
-    root = document.getElementById("settings") as HTMLElement;
-    mountSettings(root, stub.backend);
-    await settle();
-    goTo("overlay");
-    expect(rowOf("Live words while dictating").querySelector(".note:not([hidden])")).toBeNull();
-
-    stub.backend.getFieldWords.mockResolvedValue({
-      kind: "offered",
-      problem: "Another input method is running, so words show in the overlay.",
-    });
-    stub.emit({ state: "capturing", target: null, committed: "", partial: null, notice: null });
-    stub.emit({ state: "listening" });
-    await settle();
-    expect(rowOf("Live words while dictating").querySelector(".note:not([hidden])")?.textContent)
-      .toBe("Another input method is running, so words show in the overlay.");
-  });
 
   const badge = (label: string): string => rowOf(label).querySelector(".badge")?.textContent ?? "";
   const problem = (label: string): string =>

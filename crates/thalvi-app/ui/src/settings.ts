@@ -14,7 +14,6 @@ import {
   DURING_CAPTURE,
   type Page,
   type PageContext,
-  type FieldWordsRead,
   type PasteKeysRead,
   type SwitchRead,
 } from "./settings-pages.ts";
@@ -31,7 +30,7 @@ interface Typing {
   end: number | null;
 }
 
-type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys" | "fieldWords">;
+type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
 
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
@@ -296,7 +295,6 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     const startAtLogin = await backend.getStartAtLogin().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const menuEntry = await backend.getMenuEntry().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const pasteKeys = await backend.getPasteKeysSwitch().catch((error: unknown): PasteKeysRead => ({ kind: "unreadable", message: errorText(error) }));
-    const fieldWords = await backend.getFieldWords().catch((error: unknown): FieldWordsRead => ({ kind: "unreadable", message: errorText(error) }));
     const loadedAudio = await backend.getAudio().catch(() => ({
       selected: loaded.microphone,
       active: null,
@@ -305,7 +303,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }));
     if (request !== loadRequest) return;
     audio = loadedAudio;
-    const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys, fieldWords };
+    const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys };
     if (settings !== null && pageInputs !== null && modelSwitchedOnly(settings, loaded) && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
       // Pages keep their controls and any open draft through a model-only reload.
       settings.stt.entries = loaded.stt.entries;

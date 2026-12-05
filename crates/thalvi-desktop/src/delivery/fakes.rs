@@ -9,8 +9,8 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, Delivered, DraftLimit, DraftState, FieldDraft, FieldWords, Host, HostError,
-    InputCall, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, Delivered, Host, HostError, InputCall, PasteKeys, PasteText, Restored,
+    WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -113,110 +113,6 @@ impl FieldProbe for FakeProbe {
     }
 }
 
-/// A draft double: it records what it was told to show, commit and clear, and can be told where
-/// it stands, fail a commit or drop.
-#[derive(Clone, Default)]
-pub struct FakeDraft {
-    state: Arc<Mutex<FakeDraftState>>,
-}
-
-#[derive(Default)]
-struct FakeDraftState {
-    shown: Vec<String>,
-    commits: Vec<String>,
-    clears: usize,
-    draft_state: DraftState,
-    state_after_clear: Option<DraftState>,
-    commit_error: Option<HostError>,
-}
-
-impl FakeDraft {
-    /// Tells the draft where it stands: still opening, showing in the field, or refused.
-    pub fn set_state(&self, state: DraftState) {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .draft_state = state;
-    }
-
-    /// Publishes a new state when a clear finishes processing desktop events.
-    pub fn state_on_clear(&self, state: DraftState) {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .state_after_clear = Some(state);
-    }
-
-    /// Makes `commit` fail with `error`.
-    pub fn failing_commit(&self, error: HostError) {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .commit_error = Some(error);
-    }
-
-    /// Every text `show` was called with, in order.
-    pub fn shown(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .shown
-            .clone()
-    }
-
-    /// Every text `commit` was called with, in order.
-    pub fn commits(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .commits
-            .clone()
-    }
-
-    /// How often `clear` was called.
-    pub fn clears(&self) -> usize {
-        self.state.lock().expect("the fake draft's lock").clears
-    }
-}
-
-impl FieldDraft for FakeDraft {
-    fn show(&self, text: &str) {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .shown
-            .push(text.to_owned());
-    }
-
-    fn state(&self) -> DraftState {
-        self.state
-            .lock()
-            .expect("the fake draft's lock")
-            .draft_state
-    }
-
-    fn clear(&self) -> Result<(), HostError> {
-        let mut state = self.state.lock().expect("the fake draft's lock");
-        state.clears += 1;
-        if let Some(after) = state.state_after_clear.take() {
-            state.draft_state = after;
-        } else if state.draft_state != DraftState::MaybeInField {
-            state.draft_state = DraftState::Unavailable;
-        }
-        Ok(())
-    }
-
-    fn commit(&self, text: &str) -> Result<(), HostError> {
-        let mut state = self.state.lock().expect("the fake draft's lock");
-        state.commits.push(text.to_owned());
-        state.draft_state = DraftState::Unavailable;
-        match &state.commit_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
-    }
-}
-
 #[derive(Clone)]
 enum Behavior {
     Fail(HostError),
@@ -237,8 +133,6 @@ pub struct FakeHost {
     input_calls: Arc<Mutex<Vec<InputCall>>>,
     probe: Arc<Mutex<Option<FakeProbe>>>,
     boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
-    draft: Arc<Mutex<Option<Arc<dyn FieldDraft>>>>,
-    field_words: FieldWords,
 }
 
 impl FakeHost {
@@ -291,20 +185,6 @@ impl FakeHost {
         self
     }
 
-    /// Opens `draft` in the text field when live words are set to the field.
-    #[must_use]
-    pub fn drafting(self, draft: Arc<dyn FieldDraft>) -> Self {
-        *self.draft.lock().expect("the fake host's lock") = Some(draft);
-        self
-    }
-
-    /// Reports `words` for the live-words switch.
-    #[must_use]
-    pub fn field_words(mut self, words: FieldWords) -> Self {
-        self.field_words = words;
-        self
-    }
-
     #[must_use]
     pub fn panicking(mut self, method: &'static str) -> Self {
         self.behavior.insert(method, Behavior::Panic);
@@ -350,21 +230,6 @@ impl Host for FakeHost {
     fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
         self.record("learn_fields", format!("learn_fields:{on}"))
             .map_err(|_| FieldLimit::Desktop("The fake host refused the field listener."))
-    }
-
-    fn field_draft(&self, _target: &FakeWindow) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
-        self.record("field_draft", "field_draft".to_owned())
-            .map_err(|_| DraftLimit::Unsupported("The fake host refused the draft."))?;
-        Ok(self
-            .draft
-            .lock()
-            .expect("the fake host's lock")
-            .clone()
-            .unwrap_or_else(|| Arc::new(FakeDraft::default())))
-    }
-
-    fn field_words(&self) -> FieldWords {
-        self.field_words.clone()
     }
 
     fn watch_field(&self, _target: &FakeWindow) -> Result<Box<dyn FieldProbe>, FieldLimit> {

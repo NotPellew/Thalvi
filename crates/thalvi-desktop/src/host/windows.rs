@@ -12,9 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, Delivered, DraftLimit, FIELD_WORDS_HYPRLAND_ONLY, FieldDraft, FieldWords,
-    HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier, PasteText, RequestServer,
-    Restored, ShellCheck, WebUrl, WindowApp,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
+    PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -591,16 +590,6 @@ impl<A: Win32> Host for Windows<A> {
     fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
         field::listen(on);
         Ok(())
-    }
-
-    fn field_draft(&self, _target: &Target) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
-        Err(DraftLimit::Unsupported(FIELD_WORDS_HYPRLAND_ONLY))
-    }
-
-    fn field_words(&self) -> FieldWords {
-        FieldWords::NotOffered {
-            reason: FIELD_WORDS_HYPRLAND_ONLY,
-        }
     }
 
     fn capture_target(&self) -> Result<Target, HostError> {

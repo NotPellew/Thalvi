@@ -3,7 +3,6 @@
 mod clipboard;
 mod field;
 mod hold_binds;
-mod input_method;
 
 use std::fmt;
 use std::path::Path;
@@ -16,10 +15,10 @@ use xkbcommon::xkb::{self, Keycode, Keysym};
 use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
-    App, AppMatchLimit, Delivered, DraftLimit, FieldDraft, FieldWords, HoldReport, HoldSource,
-    Host, HostError, InputCall, MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl,
-    WindowApp,
+    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall,
+    MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
 };
+
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
 use hold_binds::{Events, Installed};
@@ -53,10 +52,6 @@ pub struct Hyprland<R = SystemRunner> {
     selection: Arc<Selection>,
     /// The clipboard restore waiting on the last paste that reached a window.
     pending: Mutex<Option<Pending>>,
-    /// The last reason a field draft could not take the input-method seat, shown in Settings.
-    field_problem: Arc<Mutex<Option<String>>>,
-    /// The input-method calls made since the last drain, each with its outcome and latency.
-    calls: Arc<Mutex<Vec<InputCall>>>,
 }
 
 /// What a paste replaced on the clipboard, waiting to be put back.
@@ -81,8 +76,6 @@ impl Hyprland {
             run: SystemRunner,
             selection: Arc::new(Selection::wayland()),
             pending: Mutex::new(None),
-            field_problem: Arc::new(Mutex::new(None)),
-            calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -472,29 +465,6 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         Ok(())
     }
 
-    fn field_draft(&self, target: &Window) -> Result<Arc<dyn FieldDraft>, DraftLimit> {
-        Ok(input_method::draft(
-            target,
-            &self.field_problem,
-            Arc::clone(&self.calls),
-            |window| {
-                Hyprland::system()
-                    .active()
-                    .is_ok_and(|active| active == *window)
-            },
-        ))
-    }
-
-    fn field_words(&self) -> FieldWords {
-        FieldWords::Offered {
-            problem: self
-                .field_problem
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        }
-    }
-
     fn writing_target(&self, target: &Window) -> Result<WindowApp, AppMatchLimit> {
         Ok(WindowApp::new(target.class.clone(), target.title.clone()))
     }
@@ -620,7 +590,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
     }
 
     fn take_input_calls(&self) -> Vec<InputCall> {
-        std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
+        Vec::new()
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
@@ -766,8 +736,6 @@ mod tests {
             run: FakeRunner::new(reply),
             selection: Arc::new(Selection::of(clipboard)),
             pending: Mutex::new(None),
-            field_problem: Arc::new(Mutex::new(None)),
-            calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1728,7 +1696,7 @@ mod tests {
             ));
             let recorder = Recorder::disabled();
             let config = DesktopConfig::from_json_str("{}").unwrap();
-            let bound = delivery.bind(&config, &recorder).await;
+            let bound = delivery.bind(&recorder).await;
             let paste = CaptureOutcome::Accepted(CaptureRequest {
                 route: CaptureRoute::Paste,
                 text: "hi".to_owned(),
@@ -1782,7 +1750,7 @@ mod tests {
         )
         .unwrap();
         let config = DesktopConfig::from_json_str("{}").unwrap();
-        let bound = delivery.bind(&config, &recorder).await;
+        let bound = delivery.bind(&recorder).await;
         let paste = CaptureOutcome::Accepted(CaptureRequest {
             route: CaptureRoute::Paste,
             text: "SECRET-hi".to_owned(),
@@ -1864,7 +1832,7 @@ mod tests {
         let delivery = Arc::new(Delivery::new(host));
         let recorder = Recorder::disabled();
         let config = DesktopConfig::from_json_str("{}").unwrap();
-        let bound = delivery.bind(&config, &recorder).await;
+        let bound = delivery.bind(&recorder).await;
         let first = CaptureOutcome::Accepted(CaptureRequest {
             route: CaptureRoute::Paste,
             text: "one".to_owned(),

@@ -235,7 +235,6 @@ impl View {
         let mut view = Self::new(false);
         let status = match state {
             Sample::Live => Status::Capturing {
-                words_in_field: false,
                 target: None,
                 committed: "Hello from Thalvi".to_owned(),
                 partial: None,
@@ -401,18 +400,8 @@ impl View {
             | Status::Loading { notice, .. } => Line::Notice(notice.clone()),
             Status::Starting { loading: true, .. } => Line::Notice(load_notice(Step::Reading)),
             Status::Capturing {
-                committed,
-                partial,
-                words_in_field,
-                ..
-            } => {
-                // The words are in the text field, so the overlay does not repeat them.
-                if *words_in_field {
-                    Line::None
-                } else {
-                    words(committed, partial.as_deref().unwrap_or_default(), true)
-                }
-            }
+                committed, partial, ..
+            } => words(committed, partial.as_deref().unwrap_or_default(), true),
             Status::Pending { text, .. } => words(text, "", false),
             Status::Writing { text, .. } => words(text, "", true),
             Status::Failed { headline, .. } => Line::Notice(headline.clone()),
@@ -852,14 +841,6 @@ mod tests {
     #[test]
     fn the_line_shows_a_notice_always_and_the_words_only_with_the_draft_on() {
         let capturing = |notice: Option<&str>| Status::Capturing {
-            words_in_field: false,
-            target: None,
-            committed: "hello".to_owned(),
-            partial: Some("wor".to_owned()),
-            notice: notice.map(str::to_owned),
-        };
-        let in_field = |notice: Option<&str>| Status::Capturing {
-            words_in_field: true,
             target: None,
             committed: "hello".to_owned(),
             partial: Some("wor".to_owned()),
@@ -891,13 +872,6 @@ mod tests {
             ),
             (capturing(None), false, Line::None),
             (capturing(None), true, words("hello", "wor", true)),
-            // While the words show in the text field, the overlay omits them but keeps the notice.
-            (in_field(None), true, Line::None),
-            (
-                in_field(Some("Speak up")),
-                true,
-                Line::Notice("Speak up".to_owned()),
-            ),
             (pending.clone(), true, words("hello", "", false)),
             (pending, false, Line::None),
             (writing.clone(), true, words("hello", "", true)),
@@ -929,7 +903,6 @@ mod tests {
             final_confirmation: None,
         };
         let capturing = Status::Capturing {
-            words_in_field: false,
             target: None,
             committed: "hello".to_owned(),
             partial: Some("wor".to_owned()),

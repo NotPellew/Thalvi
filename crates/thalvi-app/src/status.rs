@@ -47,9 +47,6 @@ pub enum Status {
         partial: Option<String>,
         /// What the user should know while the capture goes on; none holds dictated words.
         notice: Option<String>,
-        /// The live words are showing in the text field, so the overlay does not repeat them.
-        #[serde(skip)]
-        words_in_field: bool,
     },
     Pending {
         target: Option<String>,
@@ -294,16 +291,6 @@ pub enum Mode {
     Failed(Failure),
 }
 
-/// Where the capture's live words show right now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WordsWhere {
-    /// In the overlay.
-    #[default]
-    Overlay,
-    /// In the text field, so the overlay omits them.
-    Field,
-}
-
 /// Everything the status is derived from.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -320,8 +307,6 @@ pub struct View {
     pub wake_words: bool,
     /// A settings change that rebuilds the engine is queued or running; holds status at Loading until listening resumes.
     pub rebuilding: bool,
-    /// Where the capture's live words show, so the overlay can omit them from the field.
-    pub words_where: WordsWhere,
     /// A lighter model offered after the failure in `mode`.
     pub offer: Option<LighterModel>,
 }
@@ -407,7 +392,6 @@ impl View {
                 committed: committed.clone(),
                 partial: partial.clone(),
                 notice: notice.clone(),
-                words_in_field: self.words_where == WordsWhere::Field,
             },
             EngineState::PendingEnding {
                 route,
@@ -483,7 +467,6 @@ mod tests {
             loading: None,
             wake_words: true,
             rebuilding: false,
-            words_where: WordsWhere::default(),
             offer: None,
         }
     }
@@ -562,7 +545,6 @@ mod tests {
             (
                 capturing(),
                 Status::Capturing {
-                    words_in_field: false,
                     target: Some(kitty()),
                     committed: "hello".to_owned(),
                     partial: Some("wor".to_owned()),
@@ -576,7 +558,6 @@ mod tests {
                     notice: Some("Heard \u{201c}paste that\u{201d}.".to_owned()),
                 },
                 Status::Capturing {
-                    words_in_field: false,
                     target: Some(kitty()),
                     committed: "hello".to_owned(),
                     partial: None,
@@ -732,7 +713,6 @@ mod tests {
                 failed,
                 capturing(),
                 Status::Capturing {
-                    words_in_field: false,
                     target: Some(kitty()),
                     committed: "hello".to_owned(),
                     partial: Some("wor".to_owned()),
@@ -913,7 +893,6 @@ mod tests {
                 Mode::Idle,
                 capturing(),
                 Status::Capturing {
-                    words_in_field: false,
                     target: Some(kitty()),
                     committed: "hello".to_owned(),
                     partial: Some("wor".to_owned()),
@@ -951,7 +930,6 @@ mod tests {
             ),
             (
                 Status::Capturing {
-                    words_in_field: false,
                     target: Some(kitty()),
                     committed: "a".to_owned(),
                     partial: None,
@@ -961,7 +939,6 @@ mod tests {
             ),
             (
                 Status::Capturing {
-                    words_in_field: false,
                     target: None,
                     committed: "a".to_owned(),
                     partial: None,

@@ -43,8 +43,6 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 # The fallback for a compositor without ext-data-control-v1.
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
-# zwp_input_method_v2, which shows the live words in the text field.
-wayland-protocols-misc = { workspace = true, features = ["client"] }
 x11rb.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
