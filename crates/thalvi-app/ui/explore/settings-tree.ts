@@ -43,10 +43,13 @@ try {
         for (const details of section.querySelectorAll("details")) details.open = true;
         return Array.from(section.querySelectorAll(":scope > .grp"), (group) => ({
           heading: group.querySelector<HTMLElement>(":scope > h4[data-group]")?.innerText.trim() ?? null,
-          rows: Array.from(group.querySelectorAll(".row"))
+          rows: Array.from(group.querySelectorAll<HTMLElement>(".row, .add-recognizer > button"))
             .filter((row) => row.checkVisibility() && row.closest(".editor") === null)
             .map((row) => {
-              const label = row.querySelector<HTMLElement>(":scope > .what > :is(label, span)")?.innerText.trim();
+              const labelNode = row instanceof HTMLButtonElement
+                ? row
+                : row.querySelector<HTMLElement>(":scope > .what > :is(label, span)");
+              const label = labelNode?.innerText.trim();
               if (!label) throw new Error("A rendered Settings row has no label");
               const hints = Array.from(row.querySelectorAll<HTMLElement>(":scope > .what > small"))
                 .filter((hint) => hint.checkVisibility())

@@ -13,7 +13,13 @@ BATCH_SIZE = 10
 
 
 def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    def unique_keys(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError(f"{path.name} contains duplicate JSON keys")
+        return value
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
 
 
 def write_json(path, data):
