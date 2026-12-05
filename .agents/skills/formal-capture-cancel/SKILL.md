@@ -611,10 +611,10 @@ updates before admission and the host draft operations after it leaves the
 model's actions and bounds unchanged.
 
 #986 removes the runner's post-capture `drain_input_calls` (`Runner::capture`)
-and changes only tests in `delivery.rs`. The drain is a metrics side effect, not
-a modeled action: `Delivery` already drains after every `deliver` and after the
-scheduled `release_keys`, and a cancelled capture reaches no host call, so no
-action, boundary or bound changes — only the hashes moved.
+and makes the drain private to `Delivery`. `Delivery` records input metrics
+after every `deliver` and after the scheduled `release_keys`. Cancellation
+still returns before delivery, so the model keeps the same actions, boundaries
+and bounds.
 
 ## When the covered code changes
 

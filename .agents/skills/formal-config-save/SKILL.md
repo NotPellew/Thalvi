@@ -456,10 +456,9 @@ Dictation style (#770) round-trips through the existing writing settings
 serialization and merge-patch path. `agent.rs` adds a test only. The save and
 apply actions and their locking are unchanged.
 
-#986 strengthens only the legacy `live_words` rows in `settings.rs`'s tests: a
-lenient start still reads, backs up and never rewrites the file, and the next
-save drops the bad key exactly as before. No covered function changed, so the
-model is unchanged and only the hash moved.
+#986 adds startup and save checks for legacy `live_words` settings. #987
+corrects the notice's grammar in `Ignored::notice`. The startup and save
+paths keep the operations and writer ordering described above.
 
 ## Scope
 
