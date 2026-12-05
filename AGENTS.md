@@ -145,7 +145,8 @@ Locally, run checks in three stages; none replaces a required CI result.
 - **Before pushing:** run `.github/scripts/gates changed origin/main HEAD` on
   the committed change. Report gates this OS can't run as skipped.
 - **After pushing:** check [PR CI](.github/workflows/ci.yml). See
-  [Heavy CI](.github/workflows/heavy.yml) for checks on `main`.
+  [Heavy CI](.github/workflows/heavy.yml) for checks on `main`, including the
+  GNOME AppImage smoke and Hyprland AppImage end-to-end checks.
 
 Fuzz targets live in `fuzz/fuzz_targets/`, a nightly-only workspace of its own; run one with
 `cargo fuzz run <target> -- -max_total_time=300` from `fuzz/`.

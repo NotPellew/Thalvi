@@ -1,0 +1,466 @@
+#!/usr/bin/env bash
+# End-to-end Linux AppImage check on a nested Hyprland, for the Heavy `end to end (hyprland)` job.
+#
+#   .github/scripts/e2e-linux APPIMAGE OUT_DIR
+#
+# Starts the verify-thalvi Hyprland rig with a microphone, then holds three tests, each with a fresh
+# FUSE mount of the AppImage and a fresh app started with `app-start --hosted` from that mount:
+#
+#   restart   the app's F9/F10 press and release binds are read from `hyprctl binds -j`; the app is
+#             SIGKILLed and the mount torn down; a second mount and app must rebind all four binds to
+#             the second mount's executable, leave none naming the first, and report no hold-key
+#             notice; a dictation through the new F9 binds then types the fixture transcript.
+#   dictation the same dictation through the F9 binds, once with the on-device Nemotron model (at the
+#             end of restart) and once with a realtime entry pointing at a scripted fake: the real
+#             Server of speech/asr/thalvi_asr.py, started via Hyprland exec in the compositor's own
+#             (offline) network namespace, answering only after it has actually heard the fixture.
+#   settings  `ctl show recognition` must map the real Settings window; a screenshot must hold more
+#             than one color (Pillow) and show the Recognition page (OCR).
+#
+# The AppImage is mounted outside the sandbox with TMPDIR inside a disposable host directory that the
+# rig binds read-only at /tmp/appimages (THALVI_RIG_APPIMAGES), so each FUSE mount appears in every
+# sandbox of the run, the compositor's included, without exposing the host's /tmp. OUT_DIR keeps the
+# app and rig logs, typed.txt, screenshots, the binds before and after the restart, isolation.txt,
+# the renderer line, and the mount/unmount proof, also on failure. The run is --offline once the
+# model cache (THALVI_MODEL_CACHE, as in gnome-appimage) holds the on-device model; no paid service
+# is called. Every wait polls an observable event under a bounded timeout.
+set -euo pipefail
+
+[[ $# -eq 2 && -f $1 ]] || { echo "usage: e2e-linux APPIMAGE OUT_DIR" >&2; exit 2; }
+image=$1
+out=$2
+root=$(cd "$(dirname "$0")/../.." && pwd)
+rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
+check=$root/.github/scripts/e2e/gnome/check
+fake_asr=$root/.github/scripts/e2e/fake-asr
+source "$root/.github/scripts/e2e/gnome/unmount-appimage"
+wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
+expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
+expected=${expected%$'\n'}
+fake_port=8912
+# The interpreter that runs the fake recognizer inside the sandbox; the default is the system python3,
+# which CI provides with numpy and websockets.
+fake_python=${THALVI_E2E_PYTHON:-python3}
+
+# The disposable narrow parent on /tmp: local fusermount3 refuses a TMPDIR under /var/tmp. Only its
+# appimages subdirectory is bound into the sandbox, never the host's /tmp.
+probe=$(mktemp -d /tmp/t568.XXXXXX)
+appimages=$probe/appimages
+run=
+mount_pid=
+mount_dir=
+mount_at=
+cur_tag=
+
+mkdir -p "$out" "$appimages"
+export THALVI_RIG_BASE=$probe/rig
+export THALVI_RIG_APPIMAGES=$appimages
+
+await() {
+  local deadline=$((SECONDS + $1)) label=$2
+  shift 2
+  until "$@"; do
+    if (( SECONDS >= deadline )); then
+      echo "Timed out waiting for $label" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+# The on-device Nemotron plus the default wake head: the app fetches the wake files at start even
+# with wake disabled, so the offline run needs them cached too.
+models_ready() {
+  (cd "$1" && sha256sum --check --status) 2>/dev/null <<'EOF'
+dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff  nemotron_160ms.tokens.txt
+71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209  nemotron_160ms.encoder.int8.onnx
+0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98  nemotron_160ms.decoder.int8.onnx
+a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23  nemotron_160ms.joiner.int8.onnx
+ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f  melspectrogram.onnx
+70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f  embedding_model.onnx
+2462290e29875bc9458c866387ddf7a6f75168849aae9f45cfc587d2f07ad29e  hey_thalvi_v0.0.14.onnx
+EOF
+}
+
+copy_models() {
+  local src=$1 dst=$2
+  mkdir -p "$dst"
+  (
+    shopt -s nullglob
+    local directory
+    local files=("$src"/nemotron_160ms.* "$src"/melspectrogram.onnx "$src"/embedding_model.onnx \
+      "$src"/hey_thalvi*.onnx "$src"/hey_mycroft*.onnx)
+    cp -a "${files[@]}" "$dst/"
+    for directory in openwakeword; do
+      if [[ -d $src/$directory ]]; then
+        cp -a "$src/$directory" "$dst/"
+      fi
+    done
+  )
+}
+
+save_models() {
+  local cache=${THALVI_MODEL_CACHE:-} models
+  [[ -n $cache && -n $run ]] || return 0
+  models=$run/home/.local/share/thalvi/models
+  [[ -d $models ]] || return 0
+  mkdir -p "$cache"
+  cp -a "$models"/. "$cache/"
+}
+
+# Every log the run produced, so a failed step still leaves its app, compositor and supervisor diagnostics.
+save_run_diagnostics() {
+  [[ -n $run && -d $run/out ]] || return 0
+  mkdir -p "$out/run"
+  cp -a "$run/out/." "$out/run/" 2>/dev/null || true
+  [[ -f $run/supervisor.out ]] && cp -a "$run/supervisor.out" "$out/run/" || true
+  local crash
+  for crash in "$run/home/.cache/hyprland"/hyprlandCrashReport*.txt; do
+    [[ -f $crash ]] && cp "$crash" "$out/run/" || true
+  done
+}
+
+cleanup() {
+  local rc=$? holder=
+  trap - EXIT ERR
+  trap '' TERM INT
+  set +e
+  if [[ -z $run ]]; then
+    local candidate
+    for candidate in "$THALVI_RIG_BASE"/run-*; do
+      [[ -d $candidate ]] && run=$candidate && break
+    done
+  fi
+  if [[ -n $run && -d $run ]]; then
+    save_run_diagnostics
+    [[ ! -s $run/compositor.pid ]] || holder=$(cat "$run/compositor.pid")
+    timeout 8 "$rig" ctl "$run" quit > /dev/null 2>&1 || true
+    "$rig" down "$run" > "$out/down.txt" 2>&1 || rc=1
+    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
+      echo "the compositor holder is still running" >> "$out/down.txt"
+      rc=1
+    fi
+    save_run_diagnostics
+    save_models
+  fi
+  if unmount_image; then
+    rm -rf "$probe"
+  else
+    rc=1
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'printf "e2e-linux failed at line %s (exit %s). Last command was %s\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+drm_report() {
+  local d n
+  for d in /sys/class/drm/*/; do
+    n=${d%/}; n=${n##*/}
+    printf '%s vendor=%s device=%s' "$n" "$(cat "$d/device/vendor" 2>/dev/null)" "$(cat "$d/device/device" 2>/dev/null)"
+    [[ -d $d/device/drm ]] && printf ' drm=[%s]' "$(ls "$d/device/drm" | tr '\n' ' ')"
+    printf '\n'
+  done
+}
+{
+  cat /etc/os-release
+  Hyprland --version
+  id
+  ls -l /dev/dri 2>&1
+  drm_report
+} > "$out/environment.txt"
+
+cp "$image" "$probe/Thalvi.AppImage"
+chmod +x "$probe/Thalvi.AppImage"
+image=$probe/Thalvi.AppImage
+sha256sum "$image" > "$out/package.sha256"
+# The source also says the wake phrase and "paste that". A hold dictates every word it hears.
+ffmpeg -v error -ss 1.30 -i "$wav_src" -af 'atrim=duration=1.35,apad=pad_dur=0.8' "$probe/dictation-feed.wav"
+
+# The on-device model: copied in and the run goes offline when the cache holds it, otherwise the app
+# downloads it once and the cache is saved back.
+model_src=${THALVI_MODEL_CACHE:-}
+cached=no
+if [[ -n $model_src ]] && models_ready "$model_src"; then
+  cached=yes
+else
+  model_src=${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models
+  if models_ready "$model_src"; then cached=yes; fi
+fi
+up_args=(up --mic --size 1280x720)
+if [[ $cached == yes ]]; then
+  up_args+=(--offline)
+fi
+printf 'model_src=%s\n' "$model_src" > "$out/models.txt"
+
+up=$(THALVI_RIG_HYPRLAND_LOGS=1 "$rig" "${up_args[@]}" 2> "$out/up.stderr")
+printf '%s\n' "$up" > "$out/rig-up"
+run=$(printf '%s\n' "$up" | sed -n 's/^RUN_DIR=//p')
+[[ -n $run && -d $run ]]
+if [[ $cached == yes ]]; then
+  copy_models "$model_src" "$run/home/.local/share/thalvi/models"
+  printf 'model_src=%s\nmodels_copied=yes\n' "$model_src" > "$out/models.txt"
+fi
+
+"$rig" proof "$run" > /dev/null
+cp "$run/out/isolation.txt" "$out/isolation.txt"
+"$rig" hypr "$run" monitors -j > "$out/monitors.json"
+python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); sys.exit(not (isinstance(m, list) and m))' "$out/monitors.json"
+
+grep -i 'Renderer:' "$run/out/hyprland.log" > "$out/renderer.txt" || true
+if [[ -n ${THALVI_RIG_VGEM:-} ]]; then
+  # The hosted-runner route (vgem) must draw in software.
+  grep -qiE 'llvmpipe|softpipe|swrast' "$out/renderer.txt" ||
+    { echo 'Hyprland did not report Mesa software rendering (see renderer.txt)' >&2; exit 1; }
+fi
+
+# --- mount / app helpers ---------------------------------------------------------------------------
+
+mounted() {
+  mount_dir=$(awk '/^\//{ print; exit }' "$probe/mount-$cur_tag.out")
+  [[ -n $mount_dir && -x $mount_dir/AppRun ]] && mountpoint -q "$mount_dir"
+}
+
+# Mounts the AppImage through FUSE on the host, with TMPDIR inside the directory the sandbox holds at
+# /tmp/appimages, so the mount appears there in every sandbox of the run, the compositor's included.
+mount_image() {
+  cur_tag=$1
+  TMPDIR=$appimages "$image" --appimage-mount > "$probe/mount-$cur_tag.out" 2> "$probe/mount-$cur_tag.err" &
+  mount_pid=$!
+  await 20 "the FUSE AppImage mount $cur_tag" mounted || { cat "$probe/mount-$cur_tag.err" >&2; exit 1; }
+  mount_at=/tmp/appimages/${mount_dir##*/}
+  "$rig" sh "$run" findmnt -rn -M "$mount_at" -o TARGET,SOURCE,FSTYPE,OPTIONS > "$out/sandbox-mount-$cur_tag.txt"
+  grep -E 'fuse\.[^ ]+ ro,' "$out/sandbox-mount-$cur_tag.txt" > /dev/null
+}
+
+# Tears the current mount down and waits until the sandbox sees it gone; the /tmp/appimages bind stays.
+unmount_image_tag() {
+  local tag=$1
+  unmount_image || { echo "the $tag mount could not be detached" >&2; exit 1; }
+  [[ -f $out/teardown-mount.txt ]] && mv "$out/teardown-mount.txt" "$out/unmount-$tag.txt"
+  hypr_exec "unmounted-$tag" "deadline=\$((SECONDS + 12))
+while mountpoint -q '$mount_at' || [[ -e '$mount_at/usr/bin/thalvi-desktop' ]]; do
+  (( SECONDS < deadline )) || exit 1
+  sleep 0.1
+done
+findmnt -rn -M /tmp/appimages -o TARGET,SOURCE,FSTYPE,OPTIONS > /tmp/out/unmounted-$tag.txt"
+  await 15 "the $tag unmount to reach the compositor" test -s "$run/out/unmounted-$tag.txt"
+  cp "$run/out/unmounted-$tag.txt" "$out/appimages-bind-$tag.txt"
+  grep -Fq "$appimages" "$out/appimages-bind-$tag.txt"
+  mount_dir=
+  mount_pid=
+}
+
+start_app() {
+  local tag=$1 config=$2
+  {
+    printf '#!/usr/bin/env bash\nexport APPDIR=%q APPIMAGE=%q ARGV0=%q\n' "$mount_at" "$image" "$image"
+    # shellcheck disable=SC2016  # AppRun's shell expands APPDIR when the package starts
+    printf 'exec "$APPDIR/AppRun" "$@"\n'
+  } > "$probe/launch-$tag"
+  chmod +x "$probe/launch-$tag"
+  "$rig" app-start "$run" "$probe/launch-$tag" --config "$config" --tag "$tag" --hosted
+  app_up() { timeout 8 "$rig" ctl "$run" status 2>/dev/null | jq -e '.class | type == "string"' > /dev/null; }
+  await 120 "the app $tag to answer its socket" app_up
+  await_app_exe "$mount_at/usr/bin/thalvi-desktop" "$tag"
+}
+
+# Runs BODY in the compositor's own PID namespace (via Hyprland exec) and stores its /tmp/out file.
+hypr_exec() {
+  local name=$1 body=$2
+  printf '#!/usr/bin/env bash\n%s\n' "$body" > "$run/home/$name.sh"
+  chmod +x "$run/home/$name.sh"
+  rm -f "$run/out/$name.txt"
+  "$rig" hypr "$run" dispatch exec "/home/rig/$name.sh" > /dev/null
+}
+
+# Verifies the app PID and its mounted executable from inside the compositor's PID namespace.
+await_app_exe() {
+  local exe=$1 tag=$2
+  hypr_exec "probe-$tag" "for link in /proc/[0-9]*/exe; do
+  actual=\$(readlink \"\$link\") || continue
+  [[ \$actual == '$exe' ]] || continue
+  pid=\${link%/exe}
+  printf 'pid=%s\\n%s\\n' \"\${pid##*/}\" \"\$actual\" > /tmp/out/probe-$tag.tmp
+  mv /tmp/out/probe-$tag.tmp /tmp/out/probe-$tag.txt
+  break
+done"
+  await 15 "the app $tag PID and executable in the compositor PID namespace" test -s "$run/out/probe-$tag.txt"
+  cp "$run/out/probe-$tag.txt" "$out/executable-proof-$tag.txt"
+  [[ $(sed -n '2p' "$out/executable-proof-$tag.txt") == "$exe" ]]
+}
+
+kill_app() {
+  local tag=$1 pid
+  pid=$(sed -n 's/^pid=//p' "$out/executable-proof-$tag.txt")
+  [[ $pid =~ ^[1-9][0-9]*$ ]]
+  hypr_exec "gone-$tag" "kill -KILL '$pid' || exit 1
+deadline=\$((SECONDS + 25))
+while kill -0 '$pid' 2>/dev/null; do
+  (( SECONDS < deadline )) || exit 1
+  sleep 0.1
+done
+echo gone > /tmp/out/gone-$tag.txt"
+  await 30 "the $tag app to be gone after SIGKILL" test -s "$run/out/gone-$tag.txt"
+}
+
+# --- binds -----------------------------------------------------------------------------------------
+
+binds_ready() {
+  "$rig" hypr "$run" binds -j > "$2" 2>/dev/null || return 1
+  check_four_binds "$2" "$1"
+}
+
+wait_binds() {  # wait_binds EXE OUT_JSON
+  await 60 "the four hold binds naming $1" binds_ready "$1" "$2"
+}
+
+check_four_binds() {
+  jq -e --arg exe "'$2'" '
+    [.[] | select(.key == "F9" or .key == "F10") | [.key, .modmask, .release, .dispatcher, .arg]]
+    | sort == ([
+        ["F9", 0, false, "exec", ($exe + " key 0 down")],
+        ["F9", 0, true,  "exec", ($exe + " key 0 up")],
+        ["F10", 0, false, "exec", ($exe + " key 1 down")],
+        ["F10", 0, true,  "exec", ($exe + " key 1 up")]
+      ] | sort)
+  ' "$1" > /dev/null
+}
+
+restart_binds_ready() {
+  timeout 8 "$rig" ctl "$run" state > "$out/state-after-restart.json" 2>/dev/null || return 1
+  if grep -Fq 'binds this Thalvi did not add' "$out/state-after-restart.json" "$run/out/app-second.log"; then
+    echo 'the restarted app refused to replace stale F9/F10 binds' >&2
+    exit 1
+  fi
+  binds_ready "$exe_second" "$out/binds-after.json"
+}
+
+# --- dictation -------------------------------------------------------------------------------------
+
+victim_focused() {
+  "$rig" hypr "$run" activewindow -j 2>/dev/null | jq -e \
+    '.class == "foot" and .title == "victim"' > /dev/null
+}
+
+played() { grep -q "played $1" "$run/out/mic.log" 2>/dev/null; }
+
+typed_matches() {
+  [[ -s $run/out/typed.txt ]] &&
+    "$check" transcript "$expected" "$(cat "$run/out/typed.txt")" > /dev/null 2>&1
+}
+
+recognizer_ready() { timeout 8 "$rig" ctl "$run" state 2>/dev/null | jq -e '.recognizer.status == "ready"' > /dev/null; }
+capturing() { timeout 8 "$rig" ctl "$run" state 2>/dev/null | jq -e '.state == "capturing"' > /dev/null; }
+
+# Holds F9 through its exact binds (press command, fixture audio, release command) and waits for the
+# transcript to be typed into the victim terminal.
+dictation() {
+  local tag=$1
+  await 20 "the victim terminal to take focus" victim_focused
+  : > "$run/out/typed.txt"
+  await 600 "the recognizer to be ready" recognizer_ready
+  "$rig" hypr "$run" binds -j > "$out/binds-$tag.json"
+  local press release queued
+  press=$(jq -r '.[] | select(.key == "F9" and .release == false and .dispatcher == "exec") | .arg' "$out/binds-$tag.json")
+  release=$(jq -r '.[] | select(.key == "F9" and .release == true and .dispatcher == "exec") | .arg' "$out/binds-$tag.json")
+  [[ -n $press && -n $release ]]
+  printf 'press: %s\nrelease: %s\n' "$press" "$release" > "$out/f9-$tag.txt"
+  "$rig" hypr "$run" dispatch exec "$press" > /dev/null
+  await 15 "F9 to start capture ($tag)" capturing
+  queued=$("$rig" say "$run" "$probe/dictation-feed.wav")
+  queued=${queued#QUEUED=}
+  await 30 "the fixture to play ($queued)" played "$queued"
+  "$rig" hypr "$run" dispatch exec "$release" > /dev/null
+  await 90 "the transcript to be typed into the victim" typed_matches
+  "$check" transcript "$expected" "$(cat "$run/out/typed.txt")"
+  cp "$run/out/typed.txt" "$out/typed-$tag.txt"
+}
+
+# --- the three tests ---------------------------------------------------------------------------------
+
+on_device_config=$probe/desktop-ondevice.json
+printf '%s\n' '{"wake":{"enabled":false},"recordings":{"metrics":true},"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]}}' > "$on_device_config"
+
+realtime_config=$probe/desktop-realtime.json
+printf '%s\n' "{\"wake\":{\"enabled\":false},\"stt\":{\"entries\":[{\"kind\":\"realtime\",\"id\":\"fake\",\"name\":\"Fake\",\"active\":true,\"address\":\"ws://127.0.0.1:$fake_port\",\"model\":\"fake\"}]}}" > "$realtime_config"
+
+idle_config=$probe/desktop-idle.json
+printf '%s\n' '{"wake":{"enabled":false},"stt":{"entries":[{"kind":"realtime","id":"rig","name":"Rig","active":true,"address":"ws://127.0.0.1:1","model":"fake"}]}}' > "$idle_config"
+
+# restart: two mounts and apps, the first SIGKILLed; the second must own all four binds cleanly.
+mount_image first
+start_app first "$on_device_config"
+wait_binds "$mount_at/usr/bin/thalvi-desktop" "$out/binds-before.json"
+exe_first=$mount_at/usr/bin/thalvi-desktop
+kill_app first
+unmount_image_tag first
+"$rig" hypr "$run" binds -j > "$out/binds-stale.json"
+check_four_binds "$out/binds-stale.json" "$exe_first"
+mount_image second
+exe_second=$mount_at/usr/bin/thalvi-desktop
+[[ $exe_second != "$exe_first" ]]
+start_app second "$on_device_config"
+await 60 "the restarted app to replace the stale F9/F10 binds" restart_binds_ready
+jq -e --arg exe "$exe_first" '[.[] | select(.arg | contains($exe))] | length == 0' "$out/binds-after.json" > /dev/null
+"$rig" victim "$run"
+dictation second-ondevice
+
+# dictation through the loopback realtime fake: the real thalvi_asr Server with a scripted model,
+# started via Hyprland exec in the compositor's own offline network namespace. The sandbox tmpfs's
+# /home, so the fake and thalvi_asr.py are staged into the run's home, bound at /home/rig there.
+mkdir -p "$run/home/e2e"
+cp "$fake_asr" "$root/speech/asr/thalvi_asr.py" "$run/home/e2e/"
+cp "$probe/dictation-feed.wav" "$run/home/e2e/"
+hypr_exec start-fake-asr \
+  "exec '$fake_python' /home/rig/e2e/fake-asr --port $fake_port --wav /home/rig/e2e/dictation-feed.wav --transcript '$expected' --ready /tmp/out/fake-asr.ready > /tmp/out/fake-asr.log 2>&1"
+await 20 "the scripted realtime server to listen" test -s "$run/out/fake-asr.ready"
+cp "$run/out/fake-asr.ready" "$out/fake-asr.ready"
+kill_app second
+unmount_image_tag second
+mount_image third
+start_app third "$realtime_config"
+dictation third-realtime
+cp "$run/out/fake-asr.log" "$out/fake-asr.log" 2>/dev/null || true
+kill_app third
+unmount_image_tag third
+
+# settings: the real mapped Recognition window, checked by color count and OCR.
+mount_image fourth
+start_app fourth "$idle_config"
+timeout 12 "$rig" ctl "$run" show recognition > "$out/show-recognition.json"
+jq -e '.took_effect == true' "$out/show-recognition.json" > /dev/null
+settings_mapped() {
+  "$rig" hypr "$run" clients -j 2>/dev/null | jq -e \
+    'first(.[] | select(.mapped and (((.class // "") + " " + (.title // "")) | ascii_downcase | contains("thalvi"))) | {at, size})' \
+    > "$out/settings-window.json"
+}
+await 25 "the Settings window to be mapped" settings_mapped
+recognition_rendered() {
+  settings_mapped && timeout 10 "$rig" shot "$run" recognition > /dev/null || return 1
+  # Reading the whole tiled desktop can hide the labels of an otherwise rendered window from OCR.
+  python3 - "$run/out/recognition.png" "$out/recognition.png" "$out/settings-window.json" <<'PY' || return 1
+import json
+import sys
+
+from PIL import Image
+
+with open(sys.argv[3], encoding="utf-8") as geometry:
+    window = json.load(geometry)
+x, y = window["at"]
+width, height = window["size"]
+with Image.open(sys.argv[1]) as image:
+    page = image.crop((x, y, x + width, y + height)).convert("RGB")
+    page.save(sys.argv[2])
+    if all(low == high for low, high in page.getextrema()):
+        raise SystemExit("the Recognition screenshot has only one color")
+PY
+  timeout 10 "$check" page-image "$out/recognition.png" > "$out/recognition-ocr.txt" 2>&1
+}
+await 35 "Recognition page text to render" recognition_rendered || { cat "$out/recognition-ocr.txt" >&2; exit 1; }
+cat "$out/recognition-ocr.txt"
+
+save_run_diagnostics
+echo "e2e-linux passed"

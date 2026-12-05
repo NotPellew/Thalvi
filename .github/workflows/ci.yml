@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       scope:
-        description: A crate or desktop-ui to narrow the run to; all runs everything
+        description: A crate, desktop-ui, or the Linux package for e2e-linux
         type: string
         default: all
 
@@ -60,6 +60,8 @@ jobs:
             if [[ $SCOPE == thalvi-app || $SCOPE == thalvi-desktop ]]; then windows=true windows_tests="-p $SCOPE"; fi
           elif [[ $SCOPE == desktop-ui ]]; then
             desktop_ui=true
+          elif [[ $SCOPE == e2e-linux ]]; then
+            bundle=true
           elif [[ $SCOPE != all ]]; then
             echo "::error::Unknown scope $SCOPE"
             exit 1
@@ -96,7 +98,7 @@ jobs:
   server:
     name: server
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -185,7 +187,7 @@ jobs:
   gnome-appimage:
     name: gnome-appimage
     needs: [changes, package-linux]
-    if: ${{ !cancelled() && needs.package-linux.result == 'success' }}
+    if: ${{ !cancelled() && needs.package-linux.result == 'success' && inputs.scope != 'e2e-linux' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     defaults:
@@ -280,7 +282,7 @@ jobs:
   desktop-windows:
     name: desktop-windows
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
     steps:
@@ -318,7 +320,7 @@ jobs:
   package-windows:
     name: package-windows
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
     steps:
@@ -426,7 +428,7 @@ jobs:
   speech:
     name: speech
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -442,7 +444,7 @@ jobs:
   issues:
     name: issues
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -494,6 +496,7 @@ jobs:
 
   docs:
     name: docs
+    if: inputs.scope != 'e2e-linux'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -507,6 +510,7 @@ jobs:
 
   release:
     name: release
+    if: inputs.scope != 'e2e-linux'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -521,6 +525,7 @@ jobs:
 
   formal:
     name: formal
+    if: inputs.scope != 'e2e-linux'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -564,6 +569,7 @@ jobs:
 
   dependencies:
     name: dependencies
+    if: inputs.scope != 'e2e-linux'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -575,6 +581,7 @@ jobs:
 
   secrets:
     name: secrets
+    if: inputs.scope != 'e2e-linux'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

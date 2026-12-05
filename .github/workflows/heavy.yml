@@ -10,10 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Run all checks, one crate, Settings, or the packaged update checks
+        description: Run all checks, one crate, Settings, the packaged update checks, or the Hyprland AppImage e2e
         type: choice
         default: all
-        options: [all, thalvi-app, thalvi-asr, thalvi-desktop, desktop-ui, update-ab]
+        # e2e-linux runs only the end to end (hyprland) job and the ci it needs, building the same-run
+        # desktop-linux package; verified and report stay unchanged for the scoped run.
+        options: [all, thalvi-app, thalvi-asr, thalvi-desktop, desktop-ui, update-ab, e2e-linux]
 
 run-name: ${{ inputs.scope && inputs.scope != 'all' && format('Heavy, scoped to {0} (verified unchanged)', inputs.scope) || github.event.head_commit.message || 'Heavy' }}
 
@@ -68,7 +70,7 @@ jobs:
   ci:
     name: ci
     needs: start
-    if: needs.start.outputs.superseded == 'false' && inputs.scope != 'update-ab'
+    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') != 'update-ab'
     uses: ./.github/workflows/ci.yml
     with:
       scope: ${{ inputs.scope || 'all' }}
@@ -76,7 +78,7 @@ jobs:
   mutants:
     name: mutants (${{ matrix.shard }})
     needs: start
-    if: needs.start.outputs.superseded == 'false' && !contains(fromJSON('["desktop-ui", "update-ab"]'), inputs.scope || 'all')
+    if: needs.start.outputs.superseded == 'false' && !contains(fromJSON('["desktop-ui", "update-ab", "e2e-linux"]'), inputs.scope || 'all')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -375,9 +377,95 @@ jobs:
           path: upgrade-evidence
           retention-days: 7
 
+  # #568: the real Linux AppImage end to end on a nested Hyprland drawn in Mesa software on the
+  # GitHub-hosted runner. A hosted runner has only a primary DRM node (Hyper-V), so the job loads vgem,
+  # lets udev settle, grants the runner rw on the vgem card node and exports THALVI_RIG_VGEM: the rig
+  # binds that device at its own path and at its advertised render path with LIBGL_ALWAYS_SOFTWARE=1.
+  # The AppImage comes from this run's ci job (desktop-linux), so the e2e-linux scope builds it once.
+  e2e-linux:
+    name: end to end (hyprland)
+    needs: [start, ci]
+    if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "e2e-linux"]'), inputs.scope || 'all')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-linux
+          path: package
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: nemotron_160ms-${{ hashFiles('crates/thalvi-desktop/src/models.rs') }}
+          restore-keys: nemotron_160ms
+      - name: Update Ubuntu package indexes
+        run: |
+          printf '%s\n' https://archive.ubuntu.com/ubuntu/ | sudo tee /etc/apt/apt-mirrors.txt
+          sudo .github/scripts/apt-install update
+      - name: Install the Hyprland rig's packages
+        run: |
+          mkdir -p e2e-evidence
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+            .github/scripts/apt-install install \
+            acl bubblewrap dbus-x11 ffmpeg foot fuse3 hyprland jq kwin-wayland grim wtype wayland-utils \
+            libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri libgtk-3-0t64 \
+            libwebkit2gtk-4.1-0 libxdo3 pipewire pipewire-alsa python3-numpy python3-pil python3-websockets tesseract-ocr wireplumber
+          Hyprland --version | tee e2e-evidence/hyprland-version
+      - name: Check user namespaces, FUSE and vgem
+        run: |
+          mkdir -p e2e-evidence
+          if ! bwrap --unshare-user --ro-bind / / true 2>e2e-evidence/userns-before; then
+            cat e2e-evidence/userns-before
+            grep -qiE 'permission denied|operation not permitted' e2e-evidence/userns-before
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --unshare-user --ro-bind / / true
+          fi
+          if [[ ! -e /dev/fuse ]]; then sudo modprobe fuse; fi
+          test -c /dev/fuse
+          uname -r | tee e2e-evidence/kernel
+          if ! sudo modprobe vgem 2>&1 | tee e2e-evidence/vgem; then
+            module_package="linux-modules-extra-$(uname -r)"
+            apt-cache show "$module_package" > e2e-evidence/modules-package
+            sudo .github/scripts/apt-install "$module_package"
+            sudo modprobe vgem 2>&1 | tee -a e2e-evidence/vgem
+          fi
+          # The card node appears once udev has settled; without the settle the node can still be missing.
+          sudo udevadm settle --timeout=15
+          for card in /sys/class/drm/card*; do
+            [[ $(readlink -f "$card/device") == */vgem ]] || continue
+            dev=/dev/dri/${card##*/}
+            test -c "$dev" || continue
+            sudo setfacl -m "u:$(id -u):rw,m::rw" "$dev"
+            getfacl -p "$dev" | tee e2e-evidence/vgem-acl
+            test -r "$dev"
+            test -w "$dev"
+            echo "THALVI_RIG_VGEM=$dev" | tee -a "$GITHUB_ENV" e2e-evidence/vgem-card
+            break
+          done
+          test -s e2e-evidence/vgem-card
+      - name: Run the AppImage end to end on Hyprland
+        env:
+          THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
+        run: |
+          image=$(find package -name '*.AppImage' -print -quit)
+          test -n "$image"
+          .github/scripts/e2e-linux "$image" "$PWD/e2e-evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-linux
+          path: e2e-evidence
+          retention-days: 7
+
   verified:
     name: verified
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release]
+    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: >-
       github.ref == 'refs/heads/main' &&
       (inputs.scope || 'all') == 'all' &&
@@ -386,7 +474,8 @@ jobs:
       needs.explore.result == 'success' &&
       needs.fuzz.result == 'success' &&
       needs.update-ab.result == 'success' &&
-      needs.upgrade-from-release.result == 'success'
+      needs.upgrade-from-release.result == 'success' &&
+      needs.e2e-linux.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -413,7 +502,7 @@ jobs:
 
   report:
     name: report
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release]
+    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 5

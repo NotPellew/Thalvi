@@ -19,7 +19,8 @@ H=.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 
 Needs `bwrap`, `kwin_wayland`, `Hyprland`, `hyprctl`, `wayland-info`, `grim`, `wtype`, python3
 with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); a VM whose GPU has no
-3D works in software (see A VM without GPU acceleration). Run
+3D works in software, and a host with no render node at all works through vgem with
+`THALVI_RIG_VGEM` (see A VM without GPU acceleration). Run
 `$H help` for the commands. A GNOME run (below) instead needs `gnome-shell`,
 `pipewire`, `wireplumber`, `ffmpeg`, `xdpyinfo`, python3 with `gi` and GTK 3, and
 `wl-clipboard` for tests.
@@ -289,6 +290,15 @@ display session of its own.
   GPU, so `ctl models` shows `Will run on the CPU: no usable GPU` for a model that could use one.
   A check of GPU recognition (`--nvidia`) needs a machine with the GPU.
 - On a machine with a GPU nothing changes; the mode is chosen only for such a virtio GPU.
+
+A host with no render node at all — a GitHub-hosted runner's Hyper-V `card1` — cannot use that route:
+Masquerading the Hyper-V primary node as a render node left Hyprland without a working backend. The
+supported route there is `vgem`: `modprobe vgem` (from `linux-modules-extra` when the running kernel
+does not ship it), `udevadm settle`, grant the user rw on the vgem card node (e.g. `setfacl`), and set
+`THALVI_RIG_VGEM=/dev/dri/cardN`. `up` then binds that device at its own card path and at the render
+path the kernel advertises for it (`/dev/dri/renderD*` under its `device/drm`), with
+`LIBGL_ALWAYS_SOFTWARE=1`, so Mesa draws in software and both compositors and `grim` work. A host with
+a render node keeps using that render node.
 
 ## GNOME
 
