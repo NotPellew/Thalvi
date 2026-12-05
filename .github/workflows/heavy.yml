@@ -402,7 +402,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: model-cache
-          key: nemotron_160ms
+          key: nemotron_160ms-${{ hashFiles('crates/thalvi-desktop/src/models.rs') }}
+          restore-keys: nemotron_160ms
       - name: Update Ubuntu package indexes
         run: |
           printf '%s\n' https://archive.ubuntu.com/ubuntu/ | sudo tee /etc/apt/apt-mirrors.txt
@@ -414,7 +415,7 @@ jobs:
             .github/scripts/apt-install install \
             acl bubblewrap dbus-x11 ffmpeg foot fuse3 hyprland jq kwin-wayland grim wtype wayland-utils \
             libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri libgtk-3-0t64 \
-            libwebkit2gtk-4.1-0 libxdo3 pipewire python3-numpy python3-pil python3-websockets tesseract-ocr wireplumber
+            libwebkit2gtk-4.1-0 libxdo3 pipewire pipewire-alsa python3-numpy python3-pil python3-websockets tesseract-ocr wireplumber
           Hyprland --version | tee e2e-evidence/hyprland-version
       - name: Check user namespaces, FUSE and vgem
         run: |

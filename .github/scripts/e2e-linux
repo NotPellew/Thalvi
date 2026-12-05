@@ -71,12 +71,18 @@ await() {
 # The on-device Nemotron plus the default wake head: the app fetches the wake files at start even
 # with wake disabled, so the offline run needs them cached too.
 models_ready() {
-  local dir=$1 file
-  for file in nemotron_160ms.{tokens.txt,encoder.int8.onnx,decoder.int8.onnx,joiner.int8.onnx} \
-    melspectrogram.onnx embedding_model.onnx; do
-    [[ -s $dir/$file ]] || return 1
-  done
-  compgen -G "$dir/hey_thalvi*.onnx" > /dev/null
+  local dir=$1 size file
+  while read -r size file; do
+    [[ $(stat -c %s "$dir/$file" 2>/dev/null) == "$size" ]] || return 1
+  done <<'EOF'
+8952 nemotron_160ms.tokens.txt
+652916849 nemotron_160ms.encoder.int8.onnx
+7257753 nemotron_160ms.decoder.int8.onnx
+1735862 nemotron_160ms.joiner.int8.onnx
+1087958 melspectrogram.onnx
+1326578 embedding_model.onnx
+395406 hey_thalvi_v0.0.14.onnx
+EOF
 }
 
 copy_models() {
@@ -118,7 +124,7 @@ save_run_diagnostics() {
 }
 
 cleanup() {
-  local rc=$?
+  local rc=$? holder=
   trap - EXIT ERR
   trap '' TERM INT
   set +e
@@ -129,13 +135,22 @@ cleanup() {
     done
   fi
   if [[ -n $run && -d $run ]]; then
+    save_run_diagnostics
+    [[ ! -s $run/compositor.pid ]] || holder=$(cat "$run/compositor.pid")
     timeout 8 "$rig" ctl "$run" quit > /dev/null 2>&1 || true
-    "$rig" down "$run" > "$out/down.txt" 2>&1 || true
+    "$rig" down "$run" > "$out/down.txt" 2>&1 || rc=1
+    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
+      echo "the compositor holder is still running" >> "$out/down.txt"
+      rc=1
+    fi
     save_run_diagnostics
     save_models
   fi
-  unmount_image || true
-  rm -rf "$probe"
+  if unmount_image; then
+    rm -rf "$probe"
+  else
+    rc=1
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -219,18 +234,22 @@ mount_image() {
   grep -E 'fuse\.[^ ]+ ro,' "$out/sandbox-mount-$cur_tag.txt" > /dev/null
 }
 
-sandbox_mount_gone() {
-  ! "$rig" sh "$run" findmnt -rn -M "$mount_at" > /dev/null 2>&1
-}
-
 # Tears the current mount down and waits until the sandbox sees it gone; the /tmp/appimages bind stays.
 unmount_image_tag() {
   local tag=$1
   unmount_image || { echo "the $tag mount could not be detached" >&2; exit 1; }
   [[ -f $out/teardown-mount.txt ]] && mv "$out/teardown-mount.txt" "$out/unmount-$tag.txt"
-  await 15 "the $tag unmount to reach the sandbox" sandbox_mount_gone
-  "$rig" sh "$run" findmnt -rn -M /tmp/appimages -o TARGET,SOURCE,FSTYPE,OPTIONS > "$out/appimages-bind-$tag.txt"
-  grep -q "$appimages" "$out/appimages-bind-$tag.txt"
+  hypr_exec "unmounted-$tag" "deadline=\$((SECONDS + 12))
+while mountpoint -q '$mount_at' || [[ -e '$mount_at/usr/bin/thalvi-desktop' ]]; do
+  (( SECONDS < deadline )) || exit 1
+  sleep 0.1
+done
+findmnt -rn -M /tmp/appimages -o TARGET,SOURCE,FSTYPE,OPTIONS > /tmp/out/unmounted-$tag.txt"
+  await 15 "the $tag unmount to reach the compositor" test -s "$run/out/unmounted-$tag.txt"
+  cp "$run/out/unmounted-$tag.txt" "$out/appimages-bind-$tag.txt"
+  grep -Fq "$appimages" "$out/appimages-bind-$tag.txt"
+  mount_dir=
+  mount_pid=
 }
 
 start_app() {
@@ -267,44 +286,49 @@ await_app_exe() {
 }
 
 kill_app() {
-  local tag=$1
-  hypr_exec "kill-$tag" 'pkill -9 -x thalvi-desktop || true'
-  await 30 "the $tag app to be gone after SIGKILL" app_gone "$tag"
-}
-
-app_gone() {
-  local tag=$1
-  # Check the previous probe's answer first: re-dispatching would delete it before it is read.
-  [[ $(cat "$run/out/gone-$tag.txt" 2>/dev/null) == gone ]] && return 0
-  hypr_exec "gone-$tag" 'pgrep -x thalvi-desktop > /tmp/out/gone-'"$tag"'.txt 2>&1 || echo gone > /tmp/out/gone-'"$tag"'.txt'
-  return 1
+  local tag=$1 pid
+  pid=$(sed -n 's/^pid=//p' "$out/executable-proof-$tag.txt")
+  [[ $pid =~ ^[1-9][0-9]*$ ]]
+  hypr_exec "gone-$tag" "kill -KILL '$pid' || exit 1
+deadline=\$((SECONDS + 25))
+while kill -0 '$pid' 2>/dev/null; do
+  (( SECONDS < deadline )) || exit 1
+  sleep 0.1
+done
+echo gone > /tmp/out/gone-$tag.txt"
+  await 30 "the $tag app to be gone after SIGKILL" test -s "$run/out/gone-$tag.txt"
 }
 
 # --- binds -----------------------------------------------------------------------------------------
 
-bind_rows() {  # bind_rows BINDS_JSON EXE: the F9/F10 exec binds whose command names EXE
-  jq -r --arg exe "$2" \
-    '.[] | select(.dispatcher == "exec" and (.key == "F9" or .key == "F10") and (.arg | contains($exe))) | "\(.key)\t\(.release)\t\(.arg)"' "$1"
-}
-
 binds_ready() {
   "$rig" hypr "$run" binds -j > "$2" 2>/dev/null || return 1
-  [[ $(bind_rows "$2" "$1" | wc -l) -eq 4 ]]
+  check_four_binds "$2" "$1"
 }
 
 wait_binds() {  # wait_binds EXE OUT_JSON
   await 60 "the four hold binds naming $1" binds_ready "$1" "$2"
 }
 
-check_four_binds() {  # check_four_binds BINDS_JSON EXE: exactly F9/F10 press and release, all naming EXE
-  jq -e --arg exe "$2" '
-    [.[] | select(.dispatcher == "exec" and (.key == "F9" or .key == "F10") and (.arg | contains($exe)))]
-    | length == 4
-    and any(.key == "F9" and .release == false)
-    and any(.key == "F9" and .release == true)
-    and any(.key == "F10" and .release == false)
-    and any(.key == "F10" and .release == true)
+check_four_binds() {
+  jq -e --arg exe "'$2'" '
+    [.[] | select(.key == "F9" or .key == "F10") | [.key, .modmask, .release, .dispatcher, .arg]]
+    | sort == ([
+        ["F9", 0, false, "exec", ($exe + " key 0 down")],
+        ["F9", 0, true,  "exec", ($exe + " key 0 up")],
+        ["F10", 0, false, "exec", ($exe + " key 1 down")],
+        ["F10", 0, true,  "exec", ($exe + " key 1 up")]
+      ] | sort)
   ' "$1" > /dev/null
+}
+
+restart_binds_ready() {
+  timeout 8 "$rig" ctl "$run" state > "$out/state-after-restart.json" 2>/dev/null || return 1
+  if grep -Fq 'binds this Thalvi did not add' "$out/state-after-restart.json" "$run/out/app-second.log"; then
+    echo 'the restarted app refused to replace stale F9/F10 binds' >&2
+    exit 1
+  fi
+  binds_ready "$exe_second" "$out/binds-after.json"
 }
 
 # --- dictation -------------------------------------------------------------------------------------
@@ -363,22 +387,17 @@ printf '%s\n' '{"wake":{"enabled":false},"stt":{"entries":[{"kind":"realtime","i
 mount_image first
 start_app first "$on_device_config"
 wait_binds "$mount_at/usr/bin/thalvi-desktop" "$out/binds-before.json"
-check_four_binds "$out/binds-before.json" "$mount_at/usr/bin/thalvi-desktop"
 exe_first=$mount_at/usr/bin/thalvi-desktop
 kill_app first
 unmount_image_tag first
+"$rig" hypr "$run" binds -j > "$out/binds-stale.json"
+check_four_binds "$out/binds-stale.json" "$exe_first"
 mount_image second
-start_app second "$on_device_config"
-wait_binds "$mount_at/usr/bin/thalvi-desktop" "$out/binds-after.json"
 exe_second=$mount_at/usr/bin/thalvi-desktop
-check_four_binds "$out/binds-after.json" "$exe_second"
+[[ $exe_second != "$exe_first" ]]
+start_app second "$on_device_config"
+await 60 "the restarted app to replace the stale F9/F10 binds" restart_binds_ready
 jq -e --arg exe "$exe_first" '[.[] | select(.arg | contains($exe))] | length == 0' "$out/binds-after.json" > /dev/null
-timeout 12 "$rig" ctl "$run" state > "$out/state-after-restart.json"
-jq -e '.ok == true' "$out/state-after-restart.json" > /dev/null
-if grep -q 'did not add' "$out/state-after-restart.json" "$run/out/app-second.log"; then
-  echo 'the restarted app reports a hold-key problem it should have replaced' >&2
-  exit 1
-fi
 dictation second-ondevice
 
 # dictation through the loopback realtime fake: the real thalvi_asr Server with a scripted model,

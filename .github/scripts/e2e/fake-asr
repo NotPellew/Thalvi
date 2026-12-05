@@ -30,16 +30,18 @@ from websockets.asyncio.server import serve  # noqa: E402
 from thalvi_asr import MODEL_RATE, Server, Step  # noqa: E402
 
 log = logging.getLogger("fake-asr")
+VOICE_FLOOR = 0.01
 
 
 class ScriptedStream:
     """Answers the fixture transcript in step with the audio actually received."""
 
-    def __init__(self, transcript: str, audio_samples: int) -> None:
+    def __init__(self, transcript: str, audio_samples: int, voice_samples: int) -> None:
         self.transcript = transcript
         self.audio_samples = audio_samples
+        self.voice_samples = voice_samples
         self.received = 0
-        self.heard_sound = False
+        self.voiced = 0
         self.partial_sent = False
         self.final_sent = False
         words = transcript.split()
@@ -47,8 +49,8 @@ class ScriptedStream:
 
     def step(self, samples: np.ndarray, last: bool) -> Step:
         self.received += samples.size
-        self.heard_sound |= bool(np.any(np.abs(samples) > 0.01))
-        if self.final_sent or not self.heard_sound:
+        self.voiced += int(np.count_nonzero(np.abs(samples) > VOICE_FLOOR))
+        if self.final_sent or self.voiced < self.voice_samples:
             return Step("", "")
         if last or self.received >= self.audio_samples:
             self.final_sent = True
@@ -60,18 +62,26 @@ class ScriptedStream:
 
 
 class ScriptedModel:
-    def __init__(self, transcript: str, audio_samples: int) -> None:
+    def __init__(self, transcript: str, audio_samples: int, voice_samples: int) -> None:
         self.transcript = transcript
         self.audio_samples = audio_samples
+        self.voice_samples = voice_samples
+
     def open(self, phrases: tuple[str, ...]) -> ScriptedStream:
-        return ScriptedStream(self.transcript, self.audio_samples)
+        return ScriptedStream(self.transcript, self.audio_samples, self.voice_samples)
 
 
-def wav_samples(path: str) -> int:
+def wav_samples(path: str) -> tuple[int, int]:
     with wave.open(path, "rb") as wav:
-        rate = wav.getframerate()
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (MODEL_RATE, 1, 2):
+            raise ValueError("expected a mono 16 kHz, 16-bit fixture")
         frames = wav.getnframes()
-    return frames * MODEL_RATE // rate
+        samples = np.frombuffer(wav.readframes(frames), dtype="<i2").astype(np.float32) / 32768
+    voiced = int(np.count_nonzero(np.abs(samples) > VOICE_FLOOR))
+    if not voiced:
+        raise ValueError("the fixture contains no speech-level audio")
+    # The virtual microphone and server resampling can change the number of above-floor samples.
+    return frames, max(1, voiced // 2)
 
 
 async def run(model: ScriptedModel, host: str, port: int, ready: str) -> None:
@@ -91,7 +101,7 @@ def main() -> None:
     parser.add_argument("--ready", required=True, help="file to write once the socket listens")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    model = ScriptedModel(args.transcript, wav_samples(args.wav))
+    model = ScriptedModel(args.transcript, *wav_samples(args.wav))
     asyncio.run(run(model, args.host, args.port, args.ready))
 
 
