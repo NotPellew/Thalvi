@@ -522,6 +522,23 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
       { kind: "wait", ms: 5000 },
     ],
   },
+  {
+    issue: 973,
+    title: "restoring the default writing prompt keeps keyboard focus",
+    steps: [
+      { kind: "click", name: "Chat model" },
+      { kind: "focus", name: "Writing endpoint address" },
+      { kind: "type", text: "http://127.0.0.1:9/v1" },
+      { kind: "key", key: "Tab" },
+      { kind: "focus", name: "Writing model" },
+      { kind: "type", text: "writer" },
+      { kind: "key", key: "Tab" },
+      { kind: "focus", name: "Writing prompt" },
+      { kind: "type", text: "abc" },
+      { kind: "key", key: "Tab" },
+      { kind: "click", name: "Restore default prompt" },
+    ],
+  },
 ];
 
 function replayLine(seed: number, path: string | undefined): string {

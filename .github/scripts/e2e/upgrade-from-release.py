@@ -31,6 +31,11 @@ QUIT_WAIT = 10
 # The published Windows release can stay alive after its engine logs `Stopped.` (#923).
 IMMUTABLE_RELEASE = "desktop-v0.1.4"
 
+# The published release reports live_words even when desktop.json elides the default.
+RETIRED_SETTINGS = {
+    "live_words": "#984: live dictation now stays in the overlay",
+}
+
 # Values the latest published release can store. Settings needs a real folder to save a folder model.
 SETTINGS = {
     "wake": {
@@ -129,6 +134,17 @@ def differences(actual, expected, at=""):
     if isinstance(expected, float) and isinstance(actual, (int, float)):
         return [] if math.isclose(actual, expected, abs_tol=1e-5) else [f"{at}={actual!r}, wanted {expected!r}"]
     return [] if actual == expected else [f"{at}={actual!r}, wanted {expected!r}"]
+
+
+def compare_settings(before, after):
+    """Compare the reports, allowing only known retired keys to disappear."""
+    retired = {key: source for key, source in RETIRED_SETTINGS.items() if key in before and key not in after}
+    expected = {key: value for key, value in before.items() if key not in retired}
+    return differences(after, expected), retired
+
+
+def require_unchanged_config(before, after):
+    require(before.read_bytes() == after.read_bytes(), "The current package changed desktop.json on upgrade")
 
 
 def subset(actual, expected):
@@ -238,13 +254,13 @@ def drive(old, current, out, tag=""):
         desktop.start("current")
         after = desktop.get()
         write_json(out / "current-settings.json", after)
-        lost = differences(after, before)
+        lost, retired = compare_settings(before, after)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
-        require(desktop.config.read_bytes() == (out / "release-desktop.json").read_bytes(),
-                "The current package changed desktop.json on upgrade")
+        require_unchanged_config(out / "release-desktop.json", desktop.config)
         receipt = {
             "extra_keys_in_current": sorted(set(after) - set(before)),
             "cleanup": {},
+            "retired_settings": retired,
             "settings_kept": not lost,
             "file_unchanged": True,
         }
