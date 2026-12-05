@@ -1,0 +1,25 @@
+# shellcheck shell=bash
+# Run a mutation command without the caller's display, D-Bus or XDG environment.
+run_isolated() {
+  local os host temp_home status=0
+  os=$(uname -s) || return
+  if [[ $os != Linux ]]; then
+    echo "Local mutation testing runs only on Linux (found $os)." >&2
+    return 2
+  fi
+  host=$(rustc -vV | sed -n 's/^host: //p' | tr a-z- A-Z_) || return
+  if [[ -z $host ]]; then
+    echo "Local mutation testing could not determine the Rust host target." >&2
+    return 2
+  fi
+  temp_home=$(mktemp -d) || return
+  env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+    -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME \
+    HOME="$temp_home" \
+    CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+    "CARGO_TARGET_${host}_RUNNER=$PWD/.github/scripts/capped" \
+    "$@" || status=$?
+  rm -rf "$temp_home"
+  return "$status"
+}

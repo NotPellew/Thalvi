@@ -5,6 +5,9 @@
 # only: CI never calls paid services.
 set -uo pipefail
 
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mutants-isolated"
+
 REPO_URL=${BREAK_IT_REPO:-https://github.com/NotPellew/Thalvi.git}
 MAX_HOURS=8
 # Docker Sandboxes bill about $0.07 per vCPU-hour (xl, 16 vCPU: $1.12/h).
@@ -306,11 +309,9 @@ stage_mutants() {
   config=$WORK/mutants.toml
   awk '/^examine_globs = \[/ { skip = 1 } !skip { print } skip && /^\]/ { skip = 0 }' .cargo/mutants.toml > "$config"
   (
-    # As in Heavy: bound mutants that allocate forever. Each copy builds into its own target directory.
-    host=$(rustc -vV | sed -n 's/^host: //p' | tr a-z- A-Z_)
-    export "CARGO_TARGET_${host}_RUNNER=$PWD/.github/scripts/capped"
+    # Each copy builds into its own target directory.
     unset CARGO_TARGET_DIR
-    timeout -s INT --kill-after=120 "$seconds" cargo mutants --config "$config" --jobs "$jobs" --timeout 600 \
+    run_isolated timeout -s INT --kill-after=120 "$seconds" cargo mutants --config "$config" --jobs "$jobs" --timeout 600 \
       --gitignore false --colors never --output "$OUT"
   ) > "$WORK/mutants.log" 2>&1
   status=$?
