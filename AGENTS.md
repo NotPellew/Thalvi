@@ -2,9 +2,20 @@
 
 Thalvi is a desktop voice accessory: it hears you at your computer and delivers
 the words to the window you are using, and remembers nothing beyond its
-settings. The goals are solid engineering, good UX, and a lean codebase. Decisions in force live in
-[decisions/](decisions/), one file per area; read the areas your change touches before
-writing code.
+settings. The goals are solid engineering, good UX, and a lean codebase.
+Before editing, read the decisions for the code areas your change touches.
+
+<!-- agent-docs-routing-table -->
+| Area | Code | Decisions |
+| --- | --- | --- |
+| App and settings | crates/thalvi-app | [app.md](decisions/app.md) |
+| Delivery and actions | crates/thalvi-desktop/src/delivery* | [delivery.md](decisions/delivery.md) |
+| Product and platforms | crates/thalvi-desktop/src/host*, crates/thalvi-app/ui | [product.md](decisions/product.md) |
+| Recognition | crates/thalvi-desktop/src/recognizer*, crates/thalvi-desktop/src/engine, crates/thalvi-desktop/src/models.rs, crates/thalvi-asr, speech/asr | [recognition.md](decisions/recognition.md) |
+| Repository | .github, decisions, Cargo.toml | [repository.md](decisions/repository.md) |
+| Wake and capture | crates/thalvi-desktop/src/wake*, crates/thalvi-desktop/src/capture.rs, crates/thalvi-desktop/src/hold.rs, crates/thalvi-desktop/src/cues.rs | [wake-and-capture.md](decisions/wake-and-capture.md) |
+| Writing | crates/thalvi-desktop/src/chat*, crates/thalvi-desktop/src/replacements.rs, crates/thalvi-desktop/src/numbers.rs | [writing.md](decisions/writing.md) |
+<!-- /agent-docs-routing-table -->
 
 Here, *the user* is the person using Thalvi, and *the developer* is the person
 directing you.
@@ -107,6 +118,11 @@ Set `GATES_DRY_RUN=1` to see the plan. Add new checks to the script and new
 components to [CI](.github/workflows/ci.yml) with pinned toolchains and a
 `windows-2025-vs2026` job for components that ship on Windows. Use npm and
 commit lockfiles.
+
+PR CI scopes build and test jobs by changed paths. The `docs`, `release`, `formal`,
+`dependencies` and `secrets` jobs also run for Markdown-only PRs.
+Only `main` saves Rust build caches. Packaging runs alongside lint and tests.
+Run `.github/scripts/gates docs` to check agent document sizes and routing paths.
 
 The `main` ruleset requires only `ci-ok` and `commits-ok`. Add new jobs to
 their workflow's `-ok` `needs`. See [required-checks.test.py](.github/scripts/required-checks.test.py).

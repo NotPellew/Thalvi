@@ -2,17 +2,23 @@
 set -euo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/changed"
-gates="$(cd "$(dirname "$0")" && pwd)/gates"
+scripts=$(dirname "$script")
 repo=$(mktemp -d)
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
 git init -q
 git config user.email test@example.com
 git config user.name test
-# gates cds into its repo root from its own location, so the fixture carries both scripts.
-mkdir -p .github/scripts
-cp "$script" .github/scripts/changed
-cp "$gates" .github/scripts/gates
+mkdir -p .github/scripts decisions
+cp "$scripts"/{changed,gates,agent-docs,agent-docs.test.py} .github/scripts/
+touch decisions/repository.md
+cat > AGENTS.md <<'EOF'
+<!-- agent-docs-routing-table -->
+| Area | Code | Decisions |
+| --- | --- | --- |
+| Repository | .github/scripts/gates | [Repository](decisions/repository.md) |
+<!-- /agent-docs-routing-table -->
+EOF
 git add -A
 git commit -q -m base
 status=0
@@ -83,12 +89,12 @@ case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
     server_gate=desktop-windows
     fuzz_plan=''
-    all_plan='PLAN gates desktop-windows PLAN gates package-windows'
+    all_plan='PLAN gates docs PLAN gates desktop-windows PLAN gates package-windows'
     ;;
   Linux)
     server_gate=server
     fuzz_plan='PLAN gates fuzz-build'
-    all_plan='PLAN gates server PLAN gates package-linux PLAN gates desktop-ui PLAN gates fuzz-build PLAN gates speech PLAN gates issue-sync PLAN gates release PLAN gates formal'
+    all_plan='PLAN gates docs PLAN gates server PLAN gates package-linux PLAN gates desktop-ui PLAN gates fuzz-build PLAN gates speech PLAN gates issue-sync PLAN gates release PLAN gates formal'
     ;;
   *)
     server_gate=server
@@ -97,19 +103,19 @@ case $(uname -s) in
     ;;
 esac
 
-plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/config.rs
-plan "PLAN TESTS='-p thalvi-app' gates $server_gate" crates/thalvi-app/src/update.rs
-plan "PLAN TESTS='-p thalvi-app' gates $server_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
-plan 'PLAN gates speech' speech/asr/app.py
-plan 'PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
-plan 'PLAN gates issue-sync' .github/scripts/mutants-local
+plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/config.rs
+plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $server_gate" crates/thalvi-app/src/update.rs
+plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $server_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
+plan 'PLAN gates docs PLAN gates speech' speech/asr/app.py
+plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
+plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/mutants-local
 if [[ -n $all_plan ]]; then
   plan "$all_plan" Cargo.toml
 fi
-plan '' README.md
-plan "PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate PLAN gates speech${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/a.rs speech/asr/app.py
+plan 'PLAN gates docs' README.md
+plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $server_gate PLAN gates speech${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/a.rs speech/asr/app.py
 
-# A real (non-dry) dispatch over a change with no affected units runs no gate and passes.
+# A real Markdown-only dispatch still checks the agent docs.
 git switch -q --detach main
 echo note > README.md
 git add -A
@@ -117,8 +123,18 @@ git commit -q --allow-empty -m change
 if ! out=$(.github/scripts/gates changed HEAD~1 HEAD 2>&1); then
   printf 'FAIL real dispatch over no affected units failed: %q\n' "$out" >&2
   status=1
-elif [[ $out != *"Changed units: none"* || $out != *"PASSED (no gates affected)"* || $out == *PLAN* ]]; then
+elif [[ $out != *"Changed units: none"* || $out != *"agent-docs.test.py"* || $out == *PLAN* ]]; then
   printf 'FAIL real dispatch over no affected units: %q\n' "$out" >&2
+  status=1
+fi
+
+sed 's@| .github/scripts/gates |@| missing/path |@' AGENTS.md > edited.md
+mv edited.md AGENTS.md
+git add AGENTS.md
+git commit -q -m 'break the routing path'
+if out=$(.github/scripts/gates changed HEAD~1 HEAD 2>&1) ||
+  [[ $out != *"Changed units: none"* || $out != *"matches no file: missing/path"* ]]; then
+  printf 'FAIL Markdown-only dispatch let a broken route through: %q\n' "$out" >&2
   status=1
 fi
 
