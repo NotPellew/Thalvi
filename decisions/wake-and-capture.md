@@ -3,9 +3,8 @@
 Starting and ending a capture: wake words, hold keys, cues and silence.
 
 - **One wake head, endings select the capture route.** One capture head; a capture whose whole text is an `open_url`/`focus_app` phrase or `open <host>` runs as a task with no ending.
-  0.1.4's start takes out what 0.1.3 kept and it refuses (`wake.conversation`, Discord commands, `themes`, and the older `stt.merge`, `stt.secondary`, entry `extra`/`final_pass` flags and `extra`/`second_pass` entries 0.1.3 ignored), keeps that file as `desktop.json.0.1.3` (never overwriting a copy) and names what the user lost in a box start does not wait for; 0.1.6 deletes this step (#849).
   Why: conversations and Discord left Thalvi, a ready command needs no ending, and an update must not stop Thalvi starting.
-  Rejected: keeping a saved conversation head nothing reads, refusing a 0.1.3 file, a box that holds up start, the overlay's 5 s headline (too short to name a backup).
+  Rejected: keeping a saved conversation head nothing reads.
 - **Wake context.** Every wake head takes 16 embedding frames. Why: this
   supports first-frame inference with upstream startup and reset history.
   Rejected: accepting longer contexts that need additional warm-up history.

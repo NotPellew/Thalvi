@@ -5,6 +5,7 @@ Regression tests: python3 .github/scripts/e2e/upgrade-from-release.test.py
 """
 
 import argparse
+from copy import deepcopy
 import hashlib
 import importlib.util
 import json
@@ -26,17 +27,14 @@ WINDOWS = update.WINDOWS
 REPO = os.environ.get("GH_REPO", "NotPellew/Thalvi")
 ASSET = "*x64-setup.exe" if WINDOWS else "*amd64.AppImage"
 FOLDER_MODEL = "thalvi-upgrade-model"
-BACKUP = "desktop.json.0.1.3"
 QUIT_WAIT = 10
 # The published Windows release can stay alive after its engine logs `Stopped.` (#923).
 IMMUTABLE_RELEASE = "desktop-v0.1.4"
 
-# The values 0.1.3 wrote with every option set, from its own fixture. The folder model gets a real
-# folder in this profile, because Settings checks that a folder model's files exist before saving.
+# Values the latest published release can store. Settings needs a real folder to save a folder model.
 SETTINGS = {
     "wake": {
         "capture": {"model": "hey_jarvis", "threshold": 0.6},
-        "conversation": {"model": "/models/my_head.onnx", "threshold": 0.4},
         "enabled": False,
     },
     "cues": {"wake": False, "provisional": False, "cancelled": True, "accepted": False, "error": True},
@@ -72,20 +70,10 @@ SETTINGS = {
     "scripts": [
         {"phrase": "open docs", "action": "open_url", "destination": "https://docs.example.com/", "label": "Docs"},
         {"phrase": "go to editor", "action": "focus_app", "destination": "editor", "label": "go to editor"},
-        {"phrase": "message team", "action": "discord_message",
-         "destination": "https://discord.com/channels/123/456", "label": "Team chat"},
-        {"phrase": "message me", "action": "discord_message",
-         "destination": "https://discord.com/channels/@me/789", "label": "message me"},
     ],
     "overlay": {"show": False, "draft": False},
     "microphone": "USB Mic",
     "look": "holo",
-    "themes": {
-        "gunmetal": {"colors": {"dark": {"accent": "#ffffff"}}},
-        "holo": {"border": {"width": 2}, "colors": {"dark": {"accent": "#ff0000"}},
-                 "spacing": {"scale": 1.2}, "surface": {"opacity": 0.8}, "suspended": True},
-        "version": 1,
-    },
     "update_channel": "development",
     "recordings": {"metrics": True, "text": True, "audio": True},
     "history": {"enabled": False, "limit": 50},
@@ -106,28 +94,6 @@ SETTINGS = {
         "clean_dictation": True, "numbers_as_digits": False,
     },
 }
-
-# What the current version may take out of a file the last release wrote, from
-# decisions/wake-and-capture.md ("One wake head, endings select the capture route").
-CLEANUP = {
-    "wake.conversation": "decisions/wake-and-capture.md: one wake head",
-    "scripts[action=discord_message]": "decisions/wake-and-capture.md: Discord commands left Thalvi",
-    "themes": "decisions/wake-and-capture.md: looks can no longer be customized",
-}
-
-
-def settings_for(config):
-    """The values the release that wrote `config` can store, and what a start may clean from it."""
-    legacy = "conversation" in config.get("wake", {})
-    settings = json.loads(json.dumps(SETTINGS))
-    cleanup = dict(CLEANUP) if legacy else {}
-    if not legacy:
-        settings["wake"].pop("conversation", None)
-        settings.pop("themes", None)
-        settings["scripts"] = [script for script in settings["scripts"]
-                               if script["action"] != "discord_message"]
-    return settings, cleanup
-
 
 def require(condition, message):
     if not condition:
@@ -181,20 +147,6 @@ def subset(actual, expected):
     if isinstance(expected, float):
         return isinstance(actual, (int, float)) and math.isclose(actual, expected, abs_tol=1e-5)
     return actual == expected
-
-
-def cleaned(settings, cleanup):
-    """What a start may take out of a file or a settings form."""
-    result = json.loads(json.dumps(settings))
-    if not cleanup:
-        return result
-    if "wake" in result:
-        result["wake"].pop("conversation", None)
-    result.pop("themes", None)
-    if "scripts" in result:
-        result["scripts"] = [script for script in result["scripts"]
-                             if script.get("action") != "discord_message"]
-    return result
 
 
 class UpgradeDesktop(update.Desktop):
@@ -262,12 +214,12 @@ def drive(old, current, out, tag=""):
     model.mkdir(parents=True, exist_ok=True)
     for name in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"):
         (model / name).write_bytes(b"")
-    SETTINGS["stt"]["entries"][1]["model"] = str(model)
+    settings = deepcopy(SETTINGS)
+    settings["stt"]["entries"][1]["model"] = str(model)
 
     desktop = UpgradeDesktop(old, out)
     try:
         desktop.start("release")
-        settings, cleanup = settings_for(json.loads(desktop.config.read_text(encoding="utf-8")))
         for key, value in settings.items():
             # The Windows installer owns the app-menu entry, so the app refuses this switch there.
             if WINDOWS and key == "show_in_menu":
@@ -281,32 +233,21 @@ def drive(old, current, out, tag=""):
         write_json(out / "release-settings.json", before)
         shutil.copy2(desktop.config, out / "release-desktop.json")
         desktop.stop("release", tag)
-        write_json(out / "cleanup-keys.json", cleanup)
-        for key, source in cleanup.items():
-            print(f"CLEANUP_KEY {key}: {source}", flush=True)
 
         desktop.swap(current)
         desktop.start("current")
         after = desktop.get()
         write_json(out / "current-settings.json", after)
-        lost = differences(after, cleaned(before, cleanup))
+        lost = differences(after, before)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
-        file_before = json.loads((out / "release-desktop.json").read_text(encoding="utf-8"))
-        file_after = json.loads(desktop.config.read_text(encoding="utf-8"))
-        require(file_after == cleaned(file_before, cleanup), "The current package changed desktop.json beyond the documented cleanup")
+        require(desktop.config.read_bytes() == (out / "release-desktop.json").read_bytes(),
+                "The current package changed desktop.json on upgrade")
         receipt = {
-            "extra_keys_in_current": sorted(set(after) - set(cleaned(before, cleanup))),
-            "cleanup": cleanup,
+            "extra_keys_in_current": sorted(set(after) - set(before)),
+            "cleanup": {},
             "settings_kept": not lost,
-            "file_only_changed_by_cleanup": True,
-            "backup_expected": bool(cleanup),
+            "file_unchanged": True,
         }
-        if cleanup:
-            backup = desktop.config.with_name(BACKUP)
-            require(backup.exists() and backup.read_text(encoding="utf-8") ==
-                    (out / "release-desktop.json").read_text(encoding="utf-8"),
-                    "The original settings file was not kept as " + BACKUP)
-            receipt["backup_kept"] = True
         # The current package must quit cleanly within the same budget before this reports success.
         receipt["current_exit_code"] = desktop.stop("current")
         write_json(out / "upgrade-receipt.json", receipt)
