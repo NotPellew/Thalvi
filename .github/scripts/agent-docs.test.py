@@ -100,12 +100,25 @@ class RoutingTable(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("routing table", done.stderr + done.stdout)
 
-    def test_malformed_row_fails(self) -> None:
-        table = TABLE.replace("| App | src/app.rs | [app](decisions/app.md) |", "| App | src/app |")
-        files = {**BASE_FILES, "AGENTS.md": f"# AGENTS\n\n{table}"}
+    def test_broken_table_markup_fails(self) -> None:
+        cases = {
+            "malformed row": TABLE.replace("| App | src/app.rs | [app](decisions/app.md) |", "| App | src/app |"),
+            "malformed separator": TABLE.replace("| --- |", "| -:- |", 1),
+            "blank before separator": TABLE.replace("| --- |", "\n| --- |", 1),
+            "blank between rows": TABLE.replace("| App |", "\n| App |", 1),
+            "code fence": "```markdown\n" + TABLE + "```\n",
+        }
+        for case, table in cases.items():
+            with self.subTest(case=case):
+                files = {**BASE_FILES, "AGENTS.md": f"# AGENTS\n\n{table}"}
+                done = run_tree(files)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("routing", done.stderr)
+
+    def test_closed_code_fence_before_routing_is_allowed(self) -> None:
+        files = {**BASE_FILES, "AGENTS.md": "# AGENTS\n\n```markdown\nexample\n```\n\n" + TABLE}
         done = run_tree(files)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("| App | src/app |", done.stderr + done.stdout)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_decisions_file_without_a_row_fails(self) -> None:
         files = {**BASE_FILES, "decisions/extra.md": "# Extra\n"}

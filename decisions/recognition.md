@@ -37,7 +37,7 @@ Turning speech into text: on-device models, speech servers and the word list.
   `webgpu_dawn.dll` + `dxcompiler.dll` beside it on Windows (shipped in NSIS). Why: one way to provide it.
   Rejected: a system or bundled dynamic ONNX Runtime (a version and a file per OS).
 - **WebGPU for on-device recognition, discrete GPUs and AMD Strix Halo.** Linux and Windows run Nemotron Unified's fp16 encoder on
-  discrete GPUs and AMD Strix Halo (`0x1002:0x1586`, Radeon 8050S/8060S) with one intra-op thread and `session.intra_op.allow_spinning=0`, else on the CPU with the reason in Settings, also until its 1.3 GB are downloaded; queued encoder steps coalesce into one pass, queued tail frames fuse with end-of-input, and the tiny decoder/joiner stay on the CPU.
+  discrete GPUs and AMD Strix Halo (`0x1002:0x1586`, Radeon 8050S/8060S) with one intra-op thread and `session.intra_op.allow_spinning=0`, else on the CPU with the reason in Settings, also until its 1.3 GB are downloaded; queued encoder steps coalesce into one pass, queued tail frames fuse with end-of-input, mid-pause endpoint checks reuse the last encoded right context on CPU, and the tiny decoder/joiner stay on the CPU.
   Why: WebGPU cut encoder lag, many spinning threads cost the shared TDP, and the decoder/joiner run faster on CPU.
   Rejected: CUDA (NVIDIA only), DirectML (corrupt fp16 on Radeon), ordinary integrated GPUs.
 - **Model files checked once, on download.** A pinned model file must match its SHA-256 as it is

@@ -12,7 +12,9 @@ DECISION_CAP = 8_000
 START_MARKER = "<!-- agent-docs-routing-table -->"
 END_MARKER = "<!-- /agent-docs-routing-table -->"
 HEADER = ("area", "code", "decisions")
-DECISION_LINK = re.compile(r"\[[^\]]+\]\((decisions/[^/()]+\.md)\)")
+DECISION_LINK = re.compile(r"\[[^\[\]]+\]\((decisions/[\w.-]+\.md)\)")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+TABLE_SEPARATOR = re.compile(r":?-+:?")
 
 
 def check_caps(root: Path, errors: list[str]) -> None:
@@ -42,6 +44,21 @@ def split_row(line: str) -> list[str] | None:
     return cells
 
 
+def inside_code_fence(lines: list[str]) -> bool:
+    fence = ""
+    for line in lines:
+        match = FENCE.fullmatch(line)
+        if match is None:
+            continue
+        marker, info = match.groups()
+        if fence:
+            if marker.startswith(fence) and not info.strip():
+                fence = ""
+        elif marker[0] == "~" or "`" not in info:
+            fence = marker
+    return bool(fence)
+
+
 def check_routing(root: Path, errors: list[str]) -> None:
     agents = root / "AGENTS.md"
     if not agents.is_file():
@@ -55,7 +72,10 @@ def check_routing(root: Path, errors: list[str]) -> None:
     if end < start:
         errors.append(f"AGENTS.md's {END_MARKER} marker comes before its {START_MARKER} marker")
         return
-    body = [line for line in lines[start + 1 : end] if line.strip()]
+    if inside_code_fence(lines[:start]):
+        errors.append("AGENTS.md's routing table is inside a code fence")
+        return
+    body = lines[start + 1 : end]
     if not body:
         errors.append("AGENTS.md's routing table has no header row")
         return
@@ -64,7 +84,7 @@ def check_routing(root: Path, errors: list[str]) -> None:
         errors.append(f"AGENTS.md's routing table header must be '| Area | Code | Decisions |', got {body[0]!r}")
         return
     separator = split_row(body[1]) if len(body) > 1 else None
-    if separator is None or not all(set(cell) <= set("-:") and "-" in cell for cell in separator):
+    if separator is None or not all(TABLE_SEPARATOR.fullmatch(cell) for cell in separator):
         errors.append("AGENTS.md's routing table has no separator row after the header")
         return
     rows = body[2:]
