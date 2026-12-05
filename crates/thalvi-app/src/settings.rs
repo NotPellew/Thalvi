@@ -283,9 +283,13 @@ impl Ignored {
     pub fn notice(&self) -> String {
         let count = self.reasons.len();
         let mut lines = vec![format!(
-            "⚠ {count} setting{} in desktop.json {} ignored and use their defaults:",
+            "⚠ {count} setting{} in desktop.json {}:",
             if count == 1 { "" } else { "s" },
-            if count == 1 { "was" } else { "were" }
+            if count == 1 {
+                "was ignored and uses its default"
+            } else {
+                "were ignored and use their defaults"
+            }
         )];
         lines.extend(self.reasons.iter().map(ToString::to_string));
         lines.push(format!(
@@ -1369,10 +1373,12 @@ mod tests {
     #[test]
     fn a_lenient_start_lets_the_next_save_drop_the_bad_key_from_the_file() {
         // High risk: #986 — lenient startup must preserve the user's other settings.
+        let singular = "⚠ 1 setting in desktop.json was ignored and uses its default:";
         for (
             case,
             original,
             bad_key,
+            first_line,
             notice_part,
             saved_path,
             saved_expected,
@@ -1383,6 +1389,18 @@ mod tests {
                 "a bad pause",
                 r#"{"ending_pause": {"paste": 9}, "microphone": "USB Mic"}"#,
                 "ending_pause",
+                singular,
+                "paste pause",
+                "/ending_pause/paste",
+                Some(json!(0.7)),
+                "Another Mic",
+                None,
+            ),
+            (
+                "a bad pause and retired live words",
+                r#"{"ending_pause": {"paste": 9}, "live_words": "field", "microphone": "USB Mic"}"#,
+                "ending_pause",
+                "⚠ 2 settings in desktop.json were ignored and use their defaults:",
                 "paste pause",
                 "/ending_pause/paste",
                 Some(json!(0.7)),
@@ -1393,6 +1411,7 @@ mod tests {
                 "the legacy field choice",
                 r#"{"live_words": "field", "microphone": "USB Mic", "look": "gunmetal"}"#,
                 "live_words",
+                singular,
                 "no such setting",
                 "/live_words",
                 None,
@@ -1403,6 +1422,7 @@ mod tests {
                 "the legacy overlay choice",
                 r#"{"live_words": "overlay", "microphone": "USB Mic", "look": "gunmetal"}"#,
                 "live_words",
+                singular,
                 "no such setting",
                 "/live_words",
                 None,
@@ -1428,6 +1448,7 @@ mod tests {
             );
             let ignored = ignored.expect("a bad key must be reported");
             let notice = ignored.notice();
+            assert_eq!(notice.lines().next(), Some(first_line), "{case}");
             assert!(notice.contains(bad_key), "{case}: {notice}");
             assert!(notice.contains(notice_part), "{case}: {notice}");
             assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
