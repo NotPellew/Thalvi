@@ -2049,15 +2049,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn load_reads_a_file_and_names_one_it_cannot_read_or_understand() {
-        let dir = std::env::temp_dir().join(format!("thalvi-config-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-        std::fs::write(&path, r#"{"ending_pause": {"task": 2}}"#).unwrap();
+    fn assert_loading_and_file_errors(dir: &Path, path: &Path) {
+        std::fs::write(path, r#"{"ending_pause": {"task": 2}}"#).unwrap();
 
-        let loaded = DesktopConfig::load(&path).unwrap().config;
+        let loaded = DesktopConfig::load(path).unwrap().config;
         let missing = DesktopConfig::load(&dir.join("missing.json")).unwrap_err();
         let broken_path = dir.join("broken.json");
         std::fs::write(&broken_path, "{1: 2}").unwrap();
@@ -2077,6 +2072,15 @@ mod tests {
                 broken_path.display()
             )
         );
+    }
+
+    #[test]
+    fn load_reads_a_file_and_names_one_it_cannot_read_or_understand() {
+        let dir = std::env::temp_dir().join(format!("thalvi-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        assert_loading_and_file_errors(&dir, &path);
 
         let defaults = DesktopConfig::from_json_str(
             r#"{"microphone": "USB Mic", "look": "neon", "start_at_login": true}"#,

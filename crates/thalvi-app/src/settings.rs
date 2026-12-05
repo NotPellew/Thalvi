@@ -1154,9 +1154,7 @@ mod tests {
         );
 
         std::fs::write(&path, r#"{"themes": {}}"#).unwrap();
-        let StartedSettings {
-            cleaned: second, ..
-        } = store.start().unwrap();
+        let second = store.start().unwrap().cleaned;
         let kept = std::fs::read_to_string(&backup).unwrap();
         assert_eq!(kept, written_by_0_1_3, "an existing backup is kept");
         let second = second.unwrap().backup;
@@ -1174,7 +1172,7 @@ mod tests {
             r#"{"themes": {}}"#
         );
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), written_by_0_1_3);
-        let StartedSettings { cleaned: again, .. } = store.start().unwrap();
+        let again = store.start().unwrap().cleaned;
         assert_eq!(again, None, "a cleaned file is left as it is");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1375,7 +1373,7 @@ mod tests {
         } = store
             .start()
             .unwrap_or_else(|error| panic!("a bad pause should start: {error}"));
-        assert!(unknown.is_empty());
+        assert_eq!(unknown, Vec::<String>::new());
         let ignored = ignored.expect("a bad key must be reported");
         assert_eq!(ignored.backup, backup);
         assert_eq!(ignored.reasons.len(), 1, "{:?}", ignored.reasons);
@@ -1420,59 +1418,47 @@ mod tests {
         a_duplicate_key_is_backed_up();
         let _ = std::fs::remove_dir_all(&dir);
 
-        let (refusing, refused_dir) = self::store("lenient-backup-refused");
-        std::fs::create_dir_all(refusing.path.parent().unwrap()).unwrap();
-        std::fs::write(&refusing.path, original).unwrap();
-        std::fs::create_dir_all(refusing.sibling("desktop.json.ignored")).unwrap();
-        let mut refused_contents = DefaultHasher::new();
-        original.hash(&mut refused_contents);
-        let derived = refusing.sibling(&format!(
-            "desktop.json.ignored-{:016x}",
-            refused_contents.finish()
-        ));
-        std::fs::create_dir_all(derived).unwrap();
-        let refused = refusing.start().unwrap_err();
-        assert!(
-            refused.contains("desktop.json.ignored") && refused.contains("could not be saved"),
-            "{refused}"
-        );
-        assert_eq!(std::fs::read_to_string(&refusing.path).unwrap(), original);
-        let _ = std::fs::remove_dir_all(&refused_dir);
+        a_start_with_an_obstructed_backup(original);
+    }
 
-        // High risk: #988 — a file whose only problem is an unknown key starts even when both
-        // backup candidates are obstructed, because no backup is written for it.
-        let (quiet, quiet_dir) = self::store("lenient-quiet-refused");
-        std::fs::create_dir_all(quiet.path.parent().unwrap()).unwrap();
-        let only_unknown = r#"{"live_words": "field", "microphone": "USB Mic"}"#;
-        std::fs::write(&quiet.path, only_unknown).unwrap();
-        std::fs::create_dir_all(quiet.sibling("desktop.json.ignored")).unwrap();
-        let mut quiet_contents = DefaultHasher::new();
-        only_unknown.hash(&mut quiet_contents);
-        let quiet_derived = quiet.sibling(&format!(
-            "desktop.json.ignored-{:016x}",
-            quiet_contents.finish()
-        ));
-        std::fs::create_dir_all(quiet_derived).unwrap();
-        let StartedSettings {
-            config,
-            ignored,
-            unknown,
-            ..
-        } = quiet
-            .start()
-            .unwrap_or_else(|error| panic!("an unknown-only file must start: {error}"));
-        assert!(
-            ignored.is_none(),
-            "an unknown key is not reported as ignored"
-        );
-        assert_eq!(unknown, ["live_words"]);
-        assert_eq!(config.microphone.as_deref(), Some("USB Mic"));
-        assert_eq!(
-            std::fs::read_to_string(&quiet.path).unwrap(),
-            only_unknown,
-            "start leaves the file unchanged"
-        );
-        let _ = std::fs::remove_dir_all(&quiet_dir);
+    fn a_start_with_an_obstructed_backup(unreadable: &str) {
+        // High risk: #988 — unknown-only files can start even when a backup would fail.
+        let unknown = r#"{"live_words": "field", "microphone": "USB Mic"}"#;
+        for (case, original, needs_backup) in [
+            ("lenient-backup-refused", unreadable, true),
+            ("lenient-quiet-refused", unknown, false),
+        ] {
+            let (store, dir) = self::store(case);
+            std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+            std::fs::write(&store.path, original).unwrap();
+            std::fs::create_dir_all(store.sibling("desktop.json.ignored")).unwrap();
+            let mut contents = DefaultHasher::new();
+            original.hash(&mut contents);
+            let derived =
+                store.sibling(&format!("desktop.json.ignored-{:016x}", contents.finish()));
+            std::fs::create_dir_all(derived).unwrap();
+
+            if needs_backup {
+                let refused = store.start().unwrap_err();
+                assert!(
+                    refused.contains("desktop.json.ignored")
+                        && refused.contains("could not be saved"),
+                    "{refused}"
+                );
+            } else {
+                let started = store
+                    .start()
+                    .unwrap_or_else(|error| panic!("an unknown-only file must start: {error}"));
+                assert!(
+                    started.ignored.is_none(),
+                    "unknown keys do not trigger a notice"
+                );
+                assert_eq!(started.unknown, ["live_words"]);
+                assert_eq!(started.config.microphone.as_deref(), Some("USB Mic"));
+            }
+            assert_eq!(std::fs::read_to_string(&store.path).unwrap(), original);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
@@ -1539,32 +1525,7 @@ mod tests {
                 &[][..]
             };
             assert_eq!(unknown, expected_unknown, "{case}");
-            match (expected_notice, ignored) {
-                (Some((key, reason_part, first_line)), Some(ignored)) => {
-                    let notice = ignored.notice();
-                    assert!(!notice.contains('⚠'), "{case}: {notice}");
-                    assert_eq!(notice.lines().next(), Some(first_line), "{case}");
-                    assert!(notice.contains(key), "{case}: {notice}");
-                    assert!(notice.contains(reason_part), "{case}: {notice}");
-                    assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
-                    assert!(
-                        !notice.contains("live_words"),
-                        "{case}: a retired key is not in the notice: {notice}"
-                    );
-                    assert_eq!(
-                        std::fs::read_to_string(&ignored.backup).unwrap(),
-                        original,
-                        "{case}"
-                    );
-                }
-                (None, None) => {
-                    assert!(
-                        !store.sibling("desktop.json.ignored").exists(),
-                        "{case}: a retired key writes no backup"
-                    );
-                }
-                (expected, got) => panic!("{case}: {expected:?} vs {got:?}"),
-            }
+            assert_startup_notice(&store, case, &original, expected_notice, ignored);
 
             let mut settings = settings_json(&config).unwrap();
             settings["microphone"] = json!(saved_microphone);
@@ -1600,6 +1561,41 @@ mod tests {
                 );
             }
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn assert_startup_notice(
+        store: &Store,
+        case: &str,
+        original: &str,
+        expected_notice: Option<(&str, &str, &str)>,
+        ignored: Option<Ignored>,
+    ) {
+        match (expected_notice, ignored) {
+            (Some((key, reason_part, first_line)), Some(ignored)) => {
+                let notice = ignored.notice();
+                assert!(!notice.contains('⚠'), "{case}: {notice}");
+                assert_eq!(notice.lines().next(), Some(first_line), "{case}");
+                assert!(notice.contains(key), "{case}: {notice}");
+                assert!(notice.contains(reason_part), "{case}: {notice}");
+                assert!(notice.contains("desktop.json.ignored"), "{case}: {notice}");
+                assert!(
+                    !notice.contains("live_words"),
+                    "{case}: a retired key is not in the notice: {notice}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&ignored.backup).unwrap(),
+                    original,
+                    "{case}"
+                );
+            }
+            (None, None) => {
+                assert!(
+                    !store.sibling("desktop.json.ignored").exists(),
+                    "{case}: a retired key writes no backup"
+                );
+            }
+            (expected, got) => panic!("{case}: {expected:?} vs {got:?}"),
         }
     }
 
