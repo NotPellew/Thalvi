@@ -137,13 +137,6 @@ const OPEN_AI_REQUESTS: readonly (readonly [OpenAiRequest, string])[] = [
 const SPEECH_MODEL = "nemotron_160ms";
 /** Like the config, a speech model name with a path separator is a folder of the user's own. */
 const isModelFolder = (name: string): boolean => /[\\/]/.test(name);
-const CUES: readonly (readonly [keyof Settings["cues"], string, string])[] = [
-  ["wake", "Wake", "Thalvi heard the wake phrase and is listening."],
-  ["provisional", "Ending heard", "An ending phrase was heard; the countdown began."],
-  ["cancelled", "Cancelled", "The capture was cancelled."],
-  ["accepted", "Accepted", "The capture was delivered."],
-  ["error", "Error", "Something failed."],
-];
 const WAKE_MODELS: readonly (readonly [string, string])[] = [
   ["hey_thalvi", "Hey Thalvi"],
   ["hey_mycroft", "Hey Mycroft"],
@@ -193,10 +186,6 @@ export function row(label: string, hint: string | readonly string[] | null, cont
   result.dataset["label"] = label.toLowerCase();
   if (field.node.classList.contains("wide")) result.classList.add("wide");
   return result;
-}
-
-function group(title: string): HTMLElement {
-  return el("h4", { "data-group": "" }, title);
 }
 
 /** Open disclosures, for the life of this window. Keyed by page, group and entry, not by the node a rebuild replaces. */
@@ -306,13 +295,13 @@ interface WakeHead {
 }
 
 /** The dictation wake picker: catalog phrases with download badges, or a custom `.onnx` file. */
-function wakeHeads(context: PageContext): HTMLElement[] {
+function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLElement } {
   const { settings, controls, backend, live, apply } = context;
   const infos = new Map<string, WakeModelInfo>();
   const downloading = new Set<string>();
   const heads: WakeHead[] = [];
 
-  function head(title: string): HTMLElement[] {
+  function head(): { model: HTMLElement; threshold: HTMLElement } {
     const name = "dictation";
     const picker = el("select", { id: uid("f") });
     const badge = el("span", { class: "badge" });
@@ -473,14 +462,13 @@ function wakeHeads(context: PageContext): HTMLElement[] {
     );
     const shown = settings.wake.capture.threshold;
     const start = defaultThreshold(model());
-    return [
-      group(title),
-      row(`Wake model (${name})`, "A built-in phrase, or your own .onnx file.", field),
-      details(`listening/${title}/threshold`, `Details${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
-    ];
+    return {
+      model: row(`Wake model (${name})`, "A built-in phrase, or your own .onnx file.", field),
+      threshold: details("listening/Dictation wake word/threshold", `Details${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
+    };
   }
 
-  const nodes = head("Dictation wake word");
+  const nodes = head();
   function refresh(): void {
     backend.listWakeModels().then(
       (models) => {
@@ -788,7 +776,6 @@ function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: P
     next.gnome_paste = wanted;
   }));
   return [
-    group("Paste"),
     row("Paste into the focused window (at your own risk)", [
       "GNOME doesn't tell Thalvi which window is focused.",
       "Text goes to whatever has focus when the pause ends, and multi-line text can run in a terminal.",
@@ -832,7 +819,6 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.getStatus().then(follow, () => undefined);
   show();
   return [
-    group("Wake words"),
     row("Wake words", "Off: only keybinds start a dictation.", {
       node: el("span", { class: "stack" }, toggle.node, state),
       field: input,
@@ -995,11 +981,11 @@ function keybindRow(
 }
 
 /** The list of keybinds: each row's action, mode and key, adding a row, and the desktop's defaults. */
-function keybinds(context: PageContext): HTMLElement[] {
+function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement[] } {
   const { holdKeyUnavailable, settings, apply, keyDefaults } = context;
   if (holdKeyUnavailable !== null) {
     const why = (): HTMLElement => unavailable({ kind: "unavailable", reason: holdKeyUnavailable, line: null });
-    return [group("Keys"), row("Keys", null, why())];
+    return { rows: [row("Keys", null, why())], add: [] };
   }
   const list = el("div", { class: "keys" });
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
@@ -1057,14 +1043,19 @@ function keybinds(context: PageContext): HTMLElement[] {
     );
   }, "quiet");
   render();
-  return [
-    group("Keys"),
-    list,
-    row("Add a keybind", "Any number of keys can work one action.", el("span", { class: "stack" }, add, restore, applied, problem)),
-  ];
+  return {
+    rows: [list],
+    add: [row("Add a keybind", "Any number of keys can work one action.", el("span", { class: "stack" }, add, restore, applied, problem))],
+  };
 }
 
-function commands(context: PageContext): HTMLElement[] {
+function commands(context: PageContext): {
+  endings: HTMLElement[];
+  quiet: HTMLElement;
+  appNames: HTMLDataListElement;
+  apps: HTMLElement;
+  scripts: HTMLElement;
+} {
   const { settings, controls, apply, live } = context;
   const pause = (key: "paste" | "submit" | "task", label: string): HTMLElement =>
     row(
@@ -1082,7 +1073,7 @@ function commands(context: PageContext): HTMLElement[] {
     pause("task", "Quiet before running a task"),
   ];
   const pauses = settings.ending_pause;
-  const endings = group("Endings");
+  const endingsRow = row("Ending phrases", "Say one to finish. Every action needs one.", endingsTable(context));
   const parakeetHint = el("p", { class: "note ok" }, "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”.");
   /** The hint depends on the live model, so a switch saved elsewhere updates it in place. */
   const parakeetLive = (): boolean => {
@@ -1094,23 +1085,22 @@ function commands(context: PageContext): HTMLElement[] {
   live.refresh = () => {
     beforeRefresh();
     if (parakeetLive()) {
-      if (endings.nextElementSibling !== parakeetHint) endings.after(parakeetHint);
+      if (endingsRow.previousElementSibling !== parakeetHint) endingsRow.before(parakeetHint);
     } else {
       parakeetHint.remove();
     }
   };
-  return [
-    endings,
-    ...(withHint ? [parakeetHint] : []),
-    row("Ending phrases", "Say one to finish. Every action needs one.", endingsTable(context)),
-    group("Quiet before acting"),
-    details(
-      "commands/quiet/timings",
-      `Details${changedSummary([["paste", pauses.paste, 0.7], ["paste and Enter", pauses.submit, 2.5], ["task", pauses.task, 2.5]])}`,
-      timings,
-    ),
-    ...tasks(context),
-  ];
+  const quiet = details(
+    "commands/quiet/timings",
+    `Details${changedSummary([["paste", pauses.paste, 0.7], ["paste and Enter", pauses.submit, 2.5], ["task", pauses.task, 2.5]])}`,
+    timings,
+  );
+  const taskRows = tasks(context);
+  return {
+    endings: withHint ? [parakeetHint, endingsRow] : [endingsRow],
+    quiet,
+    ...taskRows,
+  };
 }
 
 function formatSize(bytes: number): string {
@@ -1214,8 +1204,13 @@ function blankEntry(kind: SpeechEntry["kind"], name: string): LiveEntry {
 
 /** The rows of the Recognition and Chat model pages, built together because the chat model rows follow the recognition ones. */
 interface SpeechRows {
-  recognition: HTMLElement[];
-  chat: HTMLElement[];
+  recognition: {
+    recognizer: HTMLElement[];
+    words: HTMLElement;
+    replacements: HTMLElement;
+    learning: HTMLElement;
+  };
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -2099,10 +2094,9 @@ function speech(context: PageContext): SpeechRows {
     }
   });
   void refreshChat();
-  const localRows = [
-    row("Local chat runtime", "A usable GPU, otherwise the CPU.", chatBuild),
-    row("Local chat model", "Downloads only to this computer.", el("div", { class: "stack wide" }, chatDetails, el("span", { class: "trow" }, installChat, removeChat), chatProgress, chatState, chatProblem)),
-  ];
+  const localRuntime = row("Local chat runtime", "A usable GPU, otherwise the CPU.", chatBuild);
+  const localModel = row("Local chat model", "Downloads only to this computer.", el("div", { class: "stack wide" }, chatDetails, el("span", { class: "trow" }, installChat, removeChat), chatProgress, chatState, chatProblem));
+  const localRows = [localRuntime, localModel];
   const manualRows: HTMLElement[] = [];
   function syncChatSource(): void {
     const local = settings.writing?.local === true;
@@ -2394,44 +2388,56 @@ function speech(context: PageContext): SpeechRows {
   manualRows.push(writingDetails);
   syncChatSource();
   return {
-    recognition: [
-      el("div", { class: "grp" }, head, nextDictation, summaryActions, choiceList, el("div", { class: "trow add-recognizer" }, addRecognizer), listApplied),
-      el("div", { class: "grp" }, wordRow, row("Replacements", "Fix words after recognition.", replacementsTable(context)), learned.switchRow),
-    ],
-    chat: [
-      group("Writing"),
-      row("Chat model source", "Writing uses this.", source),
-      ...localRows,
-      ...manualRows,
-      row("Dictation style", "For paste and submit. Works offline.", dictationStyle),
-      row(
-        "Write numbers as digits",
-        "“fifteen” becomes “15”.",
-        numbers,
-      ),
-      row("Spoken formatting", "Say “new line” or “open quote”.", spokenFormatting),
-      row("Spoken symbols", "Say “comma”, “at sign”, or “underscore”.", spokenSymbols),
-      row(
-        "Clean up dictation",
-        "Tidies each dictation before it is pasted.",
-        cleanupField,
-      ),
-      row(
-        "Writing prompt",
-        "Sent with every dictation. Blank is not allowed.",
-        writingPromptField,
-      ),
-      row(
-        "Opening phrases",
-        "A matching start uses its prompt.",
-        openingsField,
-      ),
-      row(
-        "App styles",
-        "A prompt for the app you write into.",
-        appStylesField,
-      ),
-    ],
+    recognition: {
+      recognizer: [head, nextDictation, summaryActions, choiceList, el("div", { class: "trow add-recognizer" }, addRecognizer), listApplied],
+      words: wordRow,
+      replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
+      learning: learned.switchRow,
+    },
+    chat: {
+      source: [row("Chat model source", "Writing uses this.", source)],
+      localRuntime: [localRuntime],
+      localModel: [localModel],
+      endpoint: manualRows,
+      style: [row("Dictation style", "For paste and submit. Works offline.", dictationStyle)],
+      numbers: [
+        row(
+          "Write numbers as digits",
+          "“fifteen” becomes “15”.",
+          numbers,
+        ),
+      ],
+      spokenFormatting: [row("Spoken formatting", "Say “new line” or “open quote”.", spokenFormatting)],
+      spokenSymbols: [row("Spoken symbols", "Say “comma”, “at sign”, or “underscore”.", spokenSymbols)],
+      cleanup: [
+        row(
+          "Clean up dictation",
+          "Tidies each dictation before it is pasted.",
+          cleanupField,
+        ),
+      ],
+      prompt: [
+        row(
+          "Writing prompt",
+          "Sent with every dictation. Blank is not allowed.",
+          writingPromptField,
+        ),
+      ],
+      openings: [
+        row(
+          "Opening phrases",
+          "A matching start uses its prompt.",
+          openingsField,
+        ),
+      ],
+      appStyles: [
+        row(
+          "App styles",
+          "A prompt for the app you write into.",
+          appStylesField,
+        ),
+      ],
+    },
   };
 }
 
@@ -2441,7 +2447,7 @@ function openMicrophoneName(audio: AudioStatus): string {
   return audio.active;
 }
 
-function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): HTMLElement[] {
+function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { note: HTMLElement[]; listening: HTMLElement[]; active: HTMLElement[]; level: HTMLElement[]; device: HTMLElement[] } {
   const names = Array.isArray(microphones) ? microphones : [];
   const chosen = settings.microphone;
   const options: (readonly [string, string])[] = [
@@ -2488,43 +2494,47 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
   live.listening = (on) => {
     listeningInput.checked = on;
   };
-  const rows = [
-    group("Right now"),
-    row("Listening", "Turns the microphone on or off now.", {
-      node: el("span", { class: "stack" }, listening.node, problem),
-      field: listeningInput,
-    }),
-    row("Active microphone", "The device actually open now.", {
-      node: active,
-      field: el("span", { id: uid("f") }),
-    }),
-    row("Level", "Moves while Thalvi is listening or capturing.", {
-      node: el("span", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "1" }, meter),
-      field: el("span", { id: uid("f") }),
-    }),
-    group("Device"),
-    chosenDevice,
-  ];
-  if (!Array.isArray(microphones)) {
-    rows.unshift(el("p", { class: "note", role: "alert" }, `Microphones could not be listed: ${microphones.error}`));
-  }
-  return rows;
+  return {
+    note: Array.isArray(microphones) ? [] : [el("p", { class: "note", role: "alert" }, `Microphones could not be listed: ${microphones.error}`)],
+    listening: [
+      row("Listening", "Turns the microphone on or off now.", {
+        node: el("span", { class: "stack" }, listening.node, problem),
+        field: listeningInput,
+      }),
+    ],
+    active: [
+      row("Active microphone", "The device actually open now.", {
+        node: active,
+        field: el("span", { id: uid("f") }),
+      }),
+    ],
+    level: [
+      row("Level", "Moves while Thalvi is listening or capturing.", {
+        node: el("span", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "1" }, meter),
+        field: el("span", { id: uid("f") }),
+      }),
+    ],
+    device: [chosenDevice],
+  };
 }
 
-function overlay({ settings, controls, apply }: PageContext): HTMLElement[] {
-  return [
-    group("Overlay"),
-    row("Show the overlay", "Final pass always previews Submit.",
-      controls.toggle(settings.overlay.show, (value) =>
-        apply((next) => {
-          next.overlay.show = value;
-        }), true)),
-    row("Show the draft", "The text so far, under the pill.",
-      controls.toggle(settings.overlay.draft, (value) =>
-        apply((next) => {
-          next.overlay.draft = value;
-        }), true)),
-  ];
+function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement[]; draft: HTMLElement[] } {
+  return {
+    show: [
+      row("Show the overlay", "Final pass always previews Submit.",
+        controls.toggle(settings.overlay.show, (value) =>
+          apply((next) => {
+            next.overlay.show = value;
+          }), true)),
+    ],
+    draft: [
+      row("Show the draft", "The text so far, under the pill.",
+        controls.toggle(settings.overlay.draft, (value) =>
+          apply((next) => {
+            next.overlay.draft = value;
+          }), true)),
+    ],
+  };
 }
 
 function look(context: PageContext): HTMLElement[] {
@@ -2549,23 +2559,24 @@ function look(context: PageContext): HTMLElement[] {
     );
   });
   return [
-    group("Look"),
     row("Look", "How the overlay and this window look.",
       el("div", { class: "stack wide" }, picker, applied, problem)),
   ];
 }
 
-function sounds({ settings, controls, apply }: PageContext): HTMLElement[] {
-  return [group("Sounds"), ...CUES.map(([key, label, hint]) =>
+function sounds({ settings, controls, apply }: PageContext): Record<keyof Settings["cues"], HTMLElement> {
+  const sound = (key: keyof Settings["cues"], label: string, hint: string): HTMLElement =>
     row(`${label} sound`, hint, controls.toggle(settings.cues[key], (value) =>
       apply((next) => {
         next.cues[key] = value;
-      }))),
-  )];
-}
-
-function overlayAndSounds(context: PageContext): HTMLElement[] {
-  return [...overlay(context), ...look(context), ...sounds(context)];
+      })));
+  return {
+    wake: sound("wake", "Wake", "Thalvi heard the wake phrase and is listening."),
+    provisional: sound("provisional", "Ending heard", "An ending phrase was heard; the countdown began."),
+    cancelled: sound("cancelled", "Cancelled", "The capture was cancelled."),
+    accepted: sound("accepted", "Accepted", "The capture was delivered."),
+    error: sound("error", "Error", "Something failed."),
+  };
 }
 
 function appsTable({ settings, controls, apply }: PageContext, onApps: () => void): HTMLElement {
@@ -2748,25 +2759,22 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
   );
 }
 
-function tasks(context: PageContext): HTMLElement[] {
+function tasks(context: PageContext): { appNames: HTMLDataListElement; apps: HTMLElement; scripts: HTMLElement } {
   const appNames = el("datalist", { id: uid("apps") });
   const refresh = (): void => {
     appNames.replaceChildren(...Object.keys(context.settings.apps).map((name) => el("option", { value: name })));
   };
   refresh();
-  return [
+  return {
     appNames,
-    group("Apps"),
-    row("Apps", "Windows a script can focus.", appsTable(context, refresh)),
-    group("Scripts"),
-    row("Scripts", "Say “do that” after a phrase to run it.", scriptsTable(context, appNames)),
-  ];
+    apps: row("Apps", "Windows a script can focus.", appsTable(context, refresh)),
+    scripts: row("Scripts", "Say “do that” after a phrase to run it.", scriptsTable(context, appNames)),
+  };
 }
 
 function limits({ settings, controls, apply }: PageContext): HTMLElement[] {
   const limits = settings.capture_limits;
   return [
-    group("Capture limits"),
     details(
       "listening/capture-limits/limits",
       `Details${changedSummary([["silence", limits.idle, 60], ["stop after", limits.max, 300]])}`,
@@ -2848,32 +2856,30 @@ function unavailable({ reason, line }: Extract<SwitchState, { kind: "unavailable
   return node;
 }
 
-function startup({ backend, controls, startAtLogin, menuEntry }: PageContext): HTMLElement[] {
-  return [
-    group("Startup"),
-    switchRow(
-      "Start Thalvi when I log in",
-      "Starts the voice app at login.",
-      startAtLogin,
-      controls,
-      { read: () => backend.getStartAtLogin(), set: (on) => backend.setStartAtLogin(on), copy: () => backend.copyLoginLine() },
-    ),
-    switchRow(
-      "Show Thalvi in the app menu",
-      "Starts Thalvi from your desktop's app menu.",
-      menuEntry,
-      controls,
-      { read: () => backend.getMenuEntry(), set: (on) => backend.setMenuEntry(on) },
-    ),
-  ];
+function startup({ backend, controls, startAtLogin, menuEntry }: PageContext): { startAtLogin: HTMLElement[]; menuEntry: HTMLElement[] } {
+  return {
+    startAtLogin: [
+      switchRow(
+        "Start Thalvi when I log in",
+        "Starts the voice app at login.",
+        startAtLogin,
+        controls,
+        { read: () => backend.getStartAtLogin(), set: (on) => backend.setStartAtLogin(on), copy: () => backend.copyLoginLine() },
+      ),
+    ],
+    menuEntry: [
+      switchRow(
+        "Show Thalvi in the app menu",
+        "Starts Thalvi from your desktop's app menu.",
+        menuEntry,
+        controls,
+        { read: () => backend.getMenuEntry(), set: (on) => backend.setMenuEntry(on) },
+      ),
+    ],
+  };
 }
 
-function recordings({ settings, backend, controls, apply }: PageContext): HTMLElement[] {
-  const kinds = [
-    ["Metrics", "metrics", "When each wake, capture and model call happened."],
-    ["Text", "text", "The words you dictated, and what Thalvi did."],
-    ["Audio", "audio", "What the microphone heard during a capture."],
-  ] as const;
+function recordings({ settings, backend, controls, apply }: PageContext): Record<keyof Settings["recordings"] | "folder", HTMLElement> {
   const problem = note();
   const open = button("Open folder", () => {
     say(problem, "");
@@ -2881,21 +2887,21 @@ function recordings({ settings, backend, controls, apply }: PageContext): HTMLEl
       say(problem, errorText(error));
     });
   });
-  return [
-    group("Recordings"),
-    ...kinds.map(([label, kind, hint]) =>
-      row(`${label} recording`, hint,
-        controls.toggle(settings.recordings[kind], (value) =>
-          apply((next) => {
-            next.recordings[kind] = value;
-          }))),
-    ),
-    group("Folder"),
-    row("Recordings folder", "Everything is stored on this computer.", {
+  const recording = (kind: keyof Settings["recordings"], label: string, hint: string): HTMLElement =>
+    row(`${label} recording`, hint,
+      controls.toggle(settings.recordings[kind], (value) =>
+        apply((next) => {
+          next.recordings[kind] = value;
+        })));
+  return {
+    metrics: recording("metrics", "Metrics", "When each wake, capture and model call happened."),
+    text: recording("text", "Text", "The words you dictated, and what Thalvi did."),
+    audio: recording("audio", "Audio", "What the microphone heard during a capture."),
+    folder: row("Recordings folder", "Everything is stored on this computer.", {
       node: el("span", { class: "stack" }, open, problem),
       field: open,
     }),
-  ];
+  };
 }
 
 function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: string) => Promise<void>): [HTMLElement, HTMLButtonElement] {
@@ -2952,7 +2958,7 @@ function startingText(draft: Draft): string {
 }
 
 /** The last dictation: editable, with Copy, Reset and Discard. Editing sends and copies nothing. */
-function lastDictation({ backend, live }: PageContext): { nodes: HTMLElement[]; refresh: () => void } {
+function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; refresh: () => void } {
   let current: Draft | null = null;
   const empty = el("p", { class: "note ok", tabindex: "-1" }, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it.");
   const outcome = el("p", { class: "note ok" });
@@ -3046,8 +3052,7 @@ function lastDictation({ backend, live }: PageContext): { nodes: HTMLElement[]; 
   refresh();
 
   return {
-    nodes: [
-      group("Last dictation"),
+    row: [
       row("Last dictation", "Fix it, then copy it. Editing sends nothing.",
         { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
     ],
@@ -3055,7 +3060,7 @@ function lastDictation({ backend, live }: PageContext): { nodes: HTMLElement[]; 
   };
 }
 
-function history(context: PageContext): HTMLElement[] {
+function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement[]; entries: HTMLElement[]; recent: HTMLElement[]; clear: HTMLElement[] } {
   const { settings, backend, controls, live, apply } = context;
   const last = lastDictation(context);
   const list = el("div", { class: "entries" });
@@ -3098,27 +3103,32 @@ function history(context: PageContext): HTMLElement[] {
   backend.onLearningChanged(refresh);
   refresh();
 
-  return [
-    ...last.nodes,
-    group("Keeping"),
-    row("Keep a history", "What you dictate and where it went.",
-      controls.toggle(settings.history.enabled, (value) =>
-        apply((next) => {
-          next.history.enabled = value;
-        }))),
-    row("Entries to keep", "The oldest go first past this number, 1 to 1000.",
-      controls.number(settings.history.limit, { min: 1, max: 1000, step: 1 }, (value) =>
-        apply((next) => {
-          next.history.limit = value;
-        }))),
-    group("Kept so far"),
-    row("Recent dictations", "Newest first. Deleting takes effect at once.", el("div", { class: "stack wide" }, problem, list)),
-    row("Clear history", "Deletes every entry, and a damaged file.",
-      confirmed("Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", () => {
-        change(backend.clearHistory());
-      })[0]),
-    ...recordings(context),
-  ];
+  return {
+    last: last.row,
+    keep: [
+      row("Keep a history", "What you dictate and where it went.",
+        controls.toggle(settings.history.enabled, (value) =>
+          apply((next) => {
+            next.history.enabled = value;
+          }))),
+    ],
+    entries: [
+      row("Entries to keep", "The oldest go first past this number, 1 to 1000.",
+        controls.number(settings.history.limit, { min: 1, max: 1000, step: 1 }, (value) =>
+          apply((next) => {
+            next.history.limit = value;
+          }))),
+    ],
+    recent: [
+      row("Recent dictations", "Newest first. Deleting takes effect at once.", el("div", { class: "stack wide" }, problem, list)),
+    ],
+    clear: [
+      row("Clear history", "Deletes every entry, and a damaged file.",
+        confirmed("Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", () => {
+          change(backend.clearHistory());
+        })[0]),
+    ],
+  };
 }
 
 function about({ backend }: PageContext): HTMLElement[] {
@@ -3132,7 +3142,6 @@ function about({ backend }: PageContext): HTMLElement[] {
       version.textContent = errorText(error);
     });
   return [
-    group("About"),
     row("Version", null, { node: version, field: el("span", { id: uid("f") }) }),
   ];
 }
@@ -3169,7 +3178,7 @@ function updateText(update: UpdateState, version: string): string {
   }
 }
 
-function updates({ settings, backend, controls, live, apply }: PageContext): HTMLElement[] {
+function updates({ settings, backend, controls, live, apply }: PageContext): { channel: HTMLElement[]; check: HTMLElement[] } {
   let installed = "";
   let latest: UpdateState = { phase: { state: "idle" }, notes: null, notice: null };
   const status = el("output", { class: "note ok", role: "status" });
@@ -3231,61 +3240,156 @@ function updates({ settings, backend, controls, live, apply }: PageContext): HTM
       next.update_channel = value;
     }).then(showSwitchNote),
   );
-  return [
-    group("Updates"),
-    row("Update channel", "Stable, or Development for test builds.",
-      { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
-    row("Check for updates", "Checks once a day and installs while idle.",
-      { node: el("span", { class: "stack" }, status, notice, el("span", { class: "num" }, check, notes), problem), field: check }),
-  ];
+  return {
+    channel: [
+      row("Update channel", "Stable, or Development for test builds.",
+        { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
+    ],
+    check: [
+      row("Check for updates", "Checks once a day and installs while idle.",
+        { node: el("span", { class: "stack" }, status, notice, el("span", { class: "num" }, check, notes), problem), field: check }),
+    ],
+  };
 }
 
-function app(context: PageContext): HTMLElement[] {
-  return [...startup(context), ...updates(context), ...about(context)];
-}
+/** A group box with an optional heading, or a standalone datalist. */
+type LayoutItem = { heading: string | null; rows: readonly (HTMLElement | HTMLElement[])[] } | HTMLDataListElement;
 
-function listening(context: PageContext): HTMLElement[] {
-  return [...microphone(context), ...wakeSwitch(context), ...pasteKeysRow(context), ...wakeHeads(context), ...keybinds(context), ...limits(context)];
-}
-
-const PAGES: readonly (readonly [string, string, (context: PageContext, speech: SpeechRows) => HTMLElement[]])[] = [
-  ["listening", "Listening", listening],
-  ["recognition", "Recognition", (_, { recognition }) => recognition],
-  ["commands", "Commands", commands],
-  ["chat", "Chat model", (_, { chat }) => chat],
-  ["overlay", "Overlay & sounds", overlayAndSounds],
-  ["history", "History & recordings", history],
-  ["app", "App", app],
-];
-
-/** Wraps each group heading and the rows after it in a box the looks can frame. */
-function grouped(nodes: HTMLElement[]): HTMLElement[] {
-  const result: HTMLElement[] = [];
-  let current: HTMLElement | null = null;
-  for (const node of nodes) {
-    if (node instanceof HTMLDataListElement) {
-      result.push(node);
+function layoutNodes(items: readonly LayoutItem[]): HTMLElement[] {
+  const nodes: HTMLElement[] = [];
+  for (const item of items) {
+    if (item instanceof HTMLDataListElement) {
+      nodes.push(item);
       continue;
     }
-    if (node.classList.contains("grp")) {
-      result.push(node);
-      current = null;
-      continue;
-    }
-    if (node.hasAttribute("data-group")) current = null;
-    if (current === null) {
-      current = el("div", { class: "grp" });
-      result.push(current);
-    }
-    current.append(node);
+    const { heading } = item;
+    const rows = item.rows.flat();
+    if (rows.length === 0) continue;
+    const box = el("div", { class: "grp" });
+    if (heading !== null) box.append(el("h4", { "data-group": "" }, heading));
+    box.append(...rows);
+    nodes.push(box);
   }
-  return result;
+  return nodes;
 }
 
 export function buildPages(context: PageContext): Page[] {
-  const rows = speech(context);
-  return PAGES.map(([id, title, build]) => {
-    const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, el("h3", { id: `page-${id}` }, title), ...grouped(build(context, rows)));
+  // Recognition and Chat share live state, and builders wrap live handlers in construction order.
+  const speechRows = speech(context);
+  const mic = microphone(context);
+  const wake = wakeSwitch(context);
+  const paste = pasteKeysRow(context);
+  const wakeHead = wakeHeads(context);
+  const keys = keybinds(context);
+  const captureLimits = limits(context);
+  const cmds = commands(context);
+  const overlayRows = overlay(context);
+  const lookRow = look(context);
+  const cueRows = sounds(context);
+  const hist = history(context);
+  const rec = recordings(context);
+  const start = startup(context);
+  const upd = updates(context);
+  const aboutRow = about(context);
+
+  const PAGES: readonly (readonly [id: string, title: string, items: readonly LayoutItem[]])[] = [
+    ["listening", "Listening", [
+      { heading: null, rows: [mic.note] },
+      { heading: "Right now", rows: [
+        mic.listening,
+        mic.active,
+        mic.level,
+      ] },
+      { heading: "Device", rows: [mic.device] },
+      { heading: "Wake words", rows: [wake] },
+      { heading: "Paste", rows: [paste] },
+      { heading: "Dictation wake word", rows: [
+        wakeHead.model,
+        wakeHead.threshold,
+      ] },
+      { heading: "Keys", rows: [
+        keys.rows,
+        keys.add,
+      ] },
+      { heading: "Capture limits", rows: [captureLimits] },
+    ]],
+    ["recognition", "Recognition", [
+      { heading: null, rows: [speechRows.recognition.recognizer] },
+      { heading: null, rows: [
+        speechRows.recognition.words,
+        speechRows.recognition.replacements,
+        speechRows.recognition.learning,
+      ] },
+    ]],
+    ["commands", "Commands", [
+      { heading: "Endings", rows: [cmds.endings] },
+      { heading: "Quiet before acting", rows: [cmds.quiet] },
+      cmds.appNames,
+      { heading: "Apps", rows: [cmds.apps] },
+      { heading: "Scripts", rows: [cmds.scripts] },
+    ]],
+    ["chat", "Chat model", [
+      { heading: "Writing", rows: [
+        speechRows.chat.source,
+        speechRows.chat.localRuntime,
+        speechRows.chat.localModel,
+        speechRows.chat.endpoint,
+        speechRows.chat.style,
+        speechRows.chat.numbers,
+        speechRows.chat.spokenFormatting,
+        speechRows.chat.spokenSymbols,
+        speechRows.chat.cleanup,
+        speechRows.chat.prompt,
+        speechRows.chat.openings,
+        speechRows.chat.appStyles,
+      ] },
+    ]],
+    ["overlay", "Overlay & sounds", [
+      { heading: "Overlay", rows: [
+        overlayRows.show,
+        overlayRows.draft,
+      ] },
+      { heading: "Look", rows: [lookRow] },
+      { heading: "Sounds", rows: [
+        cueRows.wake,
+        cueRows.provisional,
+        cueRows.cancelled,
+        cueRows.accepted,
+        cueRows.error,
+      ] },
+    ]],
+    ["history", "History & recordings", [
+      { heading: "Last dictation", rows: [hist.last] },
+      { heading: "Keeping", rows: [
+        hist.keep,
+        hist.entries,
+      ] },
+      { heading: "Kept so far", rows: [
+        hist.recent,
+        hist.clear,
+      ] },
+      { heading: "Recordings", rows: [
+        rec.metrics,
+        rec.text,
+        rec.audio,
+      ] },
+      { heading: "Folder", rows: [rec.folder] },
+    ]],
+    ["app", "App", [
+      { heading: "Startup", rows: [
+        start.startAtLogin,
+        start.menuEntry,
+      ] },
+      { heading: "Updates", rows: [
+        upd.channel,
+        upd.check,
+      ] },
+      { heading: "About", rows: [aboutRow] },
+    ]],
+  ];
+
+  return PAGES.map(([id, title, items]) => {
+    const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, el("h3", { id: `page-${id}` }, title), ...layoutNodes(items));
     return { id, title, node };
   });
 }
