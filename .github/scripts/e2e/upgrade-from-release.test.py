@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the process-exit contract used by the upgrade fixture."""
+"""Exercise the settings and process-exit checks used by the upgrade fixture."""
 
 import importlib.util
 import json
@@ -67,6 +67,29 @@ class UpgradeStop(unittest.TestCase):
                     self.assertEqual(app.wait.call_count, int(ack))
                 self.assertTrue(all(call.kwargs == {"timeout": 10} for call in app.wait.call_args_list))
                 desktop.cli.assert_called_once_with("quit")
+
+
+class RetiredReportedKeys(unittest.TestCase):
+    def test_only_live_words_may_disappear_from_the_settings_report(self):
+        current = {"microphone": "USB Mic", "wake": {"capture": {"threshold": 0.6}}}
+        before = current | {"live_words": "overlay"}
+        retired = upgrade.reported_retirements(before)
+        self.assertEqual(set(retired), {"live_words"})
+        self.assertEqual(upgrade.reported_retirements(current), {})
+        expected = upgrade.cleaned(before, retired)
+        for after, lost in [
+            (current, []),
+            ({"wake": current["wake"]}, ["microphone"]),
+            (current | {"wake": {"capture": {"threshold": 0.4}}}, ["wake.capture.threshold=0.4, wanted 0.6"]),
+        ]:
+            with self.subTest(lost=lost):
+                self.assertEqual(upgrade.differences(after, expected), lost)
+
+    def test_an_on_disk_retired_key_stays_in_the_file_until_the_next_save(self):
+        on_disk = {"live_words": "field", "microphone": "USB Mic"}
+        legacy = {"wake.conversation": "decisions/wake-and-capture.md: one wake head"}
+        self.assertEqual(upgrade.cleaned(on_disk, {}), on_disk)
+        self.assertEqual(upgrade.cleaned(on_disk, legacy), on_disk)
 
 
 if __name__ == "__main__":
