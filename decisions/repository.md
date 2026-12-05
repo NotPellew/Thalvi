@@ -76,10 +76,10 @@ Branches, CI, checks and releases.
   under a paused page clock, with a fixed seed in `gates desktop-ui` and a random one in the heavy run.
   Why: the prototype found #454, #531 and #533–#536 on its own at about 22 actions a second, and every shrunk trace replayed 3 of 3.
   Rejected: Bombadil 0.7.10, which takes no seed and whose shrinker replayed #454 in 0 of 3 tries.
-- **Fuzz targets for code that reads outside input.** `fuzz/` is a cargo-fuzz workspace of its own on a pinned nightly, one
-  target per entry point (spoken commands, spoken numbers, the settings file, recognizer frames), line-based text input so
-  seeds are real inputs from tests; Heavy runs each for 60 s. Why: properties check rules someone wrote down,
-  not malformed input. Rejected: a member of the root workspace (nightly for `cargo lint`), `arbitrary` structs (seeds unreadable).
+- **Fuzz targets for outside input.** `fuzz/` uses a pinned nightly and line-based text seeds for spoken commands, spoken numbers,
+  settings and recognizer frames. Desktop or full PR CI builds the targets on Linux. Heavy runs each for 60 s.
+  Why: catch build failures before merge and exercise malformed input. Rejected: the root workspace (nightly for `cargo lint`),
+  `arbitrary` structs (unreadable seeds).
 - **Pre-release break-it run on a rented sandbox.** `break-it cloud` runs the long stages (1,000,000 property cases, every fuzz
   target, optionally all mutants) on a Docker cloud sandbox, 16 vCPU at about $1.12/h, started by hand.
   Why: hours of fuzzing on the main PC competed with training and interactive work. Rejected: CI (no paid services), the

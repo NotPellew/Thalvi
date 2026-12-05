@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 SHELLCHECK=(pipx run --spec shellcheck-py==0.11.0.1 shellcheck)
-components=(server package-linux desktop-windows package-windows desktop-ui speech issue-sync release formal)
+components=(server package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal)
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -130,6 +130,13 @@ gate_desktop_ui() {
   in_dir crates/thalvi-app/ui npm run explore
 }
 
+# Needs the nightly pinned in fuzz/rust-toolchain.toml, cargo-fuzz 0.13.2, and
+# libasound2-dev libgtk-3-dev libxkbcommon-dev. The install-action binary defaults to musl,
+# which has no sanitizers, so select GNU explicitly.
+gate_fuzz_build() {
+  in_dir fuzz cargo fuzz build --target x86_64-unknown-linux-gnu
+}
+
 # Needs pipx and uv (Python pinned in speech/asr/.python-version).
 gate_speech() {
   step "${SHELLCHECK[@]}" speech/nemotron-asr.sh
@@ -190,6 +197,7 @@ run_component() {
     desktop-windows) gate_desktop_windows ;;
     package-windows) gate_package_windows ;;
     desktop-ui) gate_desktop_ui ;;
+    fuzz-build) gate_fuzz_build ;;
     speech) gate_speech ;;
     issue-sync) gate_issue_sync ;;
     release) gate_release ;;
@@ -201,13 +209,13 @@ run_all() {
   local runnable skipped reason component
   case $(uname -s) in
     Linux)
-      runnable=(server package-linux desktop-ui speech issue-sync release formal)
+      runnable=(server package-linux desktop-ui fuzz-build speech issue-sync release formal)
       skipped=(desktop-windows package-windows)
       reason="needs Windows"
       ;;
     MINGW* | MSYS* | CYGWIN*)
       runnable=(desktop-windows package-windows)
-      skipped=(server package-linux desktop-ui speech issue-sync release formal)
+      skipped=(server package-linux desktop-ui fuzz-build speech issue-sync release formal)
       reason="CI runs it on Linux"
       ;;
     *)
@@ -215,6 +223,10 @@ run_all() {
       exit 1
       ;;
   esac
+  if [[ ${GATES_DRY_RUN:-0} == 1 ]]; then
+    printf 'PLAN gates %s\n' "${runnable[@]}"
+    return 0
+  fi
   for component in "${runnable[@]}"; do
     printf '\n##### gates %s\n' "$component"
     run_component "$component"
@@ -238,10 +250,11 @@ plan() {
 }
 
 # Runs the gates for the units `changed BASE HEAD` prints: the server gate (desktop-windows on
-# Windows) narrowed with TESTS for desktop/app, plus the desktop-ui, speech and issue-sync gates;
-# `all` falls back to the full suite and `none` runs nothing.
+# Windows) narrowed with TESTS for desktop/app, plus the desktop-ui, speech and issue-sync gates, and
+# on Linux the fuzz-build gate for desktop changes; `all` falls back to the full suite and `none`
+# runs nothing.
 run_changed() {
-  local base=${1:-origin/main} head=${2:-HEAD} units server_gate pkgs=""
+  local base=${1:-origin/main} head=${2:-HEAD} units platform server_gate pkgs=""
   units=$(.github/scripts/changed "$base" "$head")
   echo "Changed units: $units"
   if [[ $units == none ]]; then
@@ -249,10 +262,11 @@ run_changed() {
     return 0
   fi
   if [[ $units == all ]]; then
-    TESTS='' plan "gates all" run_all
+    TESTS='' run_all
     return 0
   fi
-  case $(uname -s) in
+  platform=$(uname -s)
+  case $platform in
     MINGW* | MSYS* | CYGWIN*) server_gate=desktop-windows ;;
     *) server_gate=server ;;
   esac
@@ -271,6 +285,9 @@ run_changed() {
   fi
   if [[ " $units " == *" issues "* ]]; then
     plan "gates issue-sync" run_component issue-sync
+  fi
+  if [[ $platform == Linux && " $units " == *" desktop "* ]]; then
+    plan "gates fuzz-build" run_component fuzz-build
   fi
 }
 
