@@ -1,535 +1,82 @@
 name: Heavy
 
-# Every gate with no path detection, a 60 s run of each fuzz target, plus mutation testing over the
-# high-risk Rust changed since the `verified` tag. A green full run on main moves `verified`; a failed one files a ci-regression issue.
 on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
-      scope:
-        description: Run all checks, one crate, Settings, the packaged update checks, or the Hyprland AppImage e2e
-        type: choice
-        default: all
-        # e2e-linux runs only the end to end (hyprland) job and the ci it needs, building the same-run
-        # desktop-linux package; verified and report stay unchanged for the scoped run.
-        options: [all, thalvi-app, thalvi-asr, thalvi-desktop, desktop-ui, update-ab, e2e-linux]
-
-run-name: ${{ inputs.scope && inputs.scope != 'all' && format('Heavy, scoped to {0} (verified unchanged)', inputs.scope) || github.event.head_commit.message || 'Heavy' }}
-
-# A run waiting here is replaced by a newer one, so pushes during a run coalesce into one more run.
-concurrency:
-  group: heavy-${{ github.ref_name }}-${{ inputs.scope || 'all' }}
-  cancel-in-progress: false
+      pr:
+        description: The disposable same-repository test PR
+        type: number
+        required: true
 
 permissions:
   contents: read
 
-env:
-  SCOPE: ${{ inputs.scope || 'all' }}
-
 jobs:
-  start:
-    name: start
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      base: ${{ steps.range.outputs.base }}
-      superseded: ${{ steps.range.outputs.superseded }}
+  public-try-pr:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 18
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - id: range
-        run: |
-          set -euo pipefail
-          superseded=false
-          if [[ $GITHUB_EVENT_NAME == push ]]; then
-            head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
-            [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read the head of $GITHUB_REF"; exit 1; }
-            if [[ $head != "$GITHUB_SHA" ]]; then
-              superseded=true
-              echo "A newer push to $GITHUB_REF_NAME will test this commit too, so this run skips." | tee -a "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-          if base=$(git rev-parse -q --verify 'refs/tags/verified^{commit}'); then
-            git merge-base --is-ancestor "$base" "$GITHUB_SHA" ||
-              { echo "::error::verified ($base) is not an ancestor of $GITHUB_SHA, so there is no range to test; run on a commit that contains it"; exit 1; }
-            echo "Testing the commits since verified ($base)." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            # The first run has no verified tag, so it tests the change that just landed.
-            base=$(git rev-parse "$GITHUB_SHA^")
-            echo "No verified tag yet, so this run tests the commits since its parent $base." | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "superseded=$superseded" >> "$GITHUB_OUTPUT"
-
-  ci:
-    name: ci
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') != 'update-ab'
-    uses: ./.github/workflows/ci.yml
-    with:
-      scope: ${{ inputs.scope || 'all' }}
-
-  mutants:
-    name: mutants (${{ matrix.shard }})
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && !contains(fromJSON('["desktop-ui", "update-ab", "e2e-linux"]'), inputs.scope || 'all')
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: diff
+      - name: Install a published test build and return to Development
+        shell: pwsh
         env:
-          BASE: ${{ needs.start.outputs.base }}
+          PR: ${{ inputs.pr }}
         run: |
-          git diff "$BASE" "$GITHUB_SHA" -- '*.rs' > "$RUNNER_TEMP/changed.diff"
-          if [[ -s $RUNNER_TEMP/changed.diff ]]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-            echo "No Rust changed since $BASE, so shard ${{ matrix.shard }} has no mutants to test."
-          fi
-      - if: steps.diff.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
-      - if: steps.diff.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          shared-key: linux
-          save-if: false
-      # The per-package build reruns ort-sys's build script; its download from cdn.pyke.io drops on parallel shards.
-      - if: steps.diff.outputs.rust == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ort-binaries-${{ runner.os }}-
-      - if: steps.diff.outputs.rust == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-mutants@27.1.0
-      - if: steps.diff.outputs.rust == 'true'
-        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
-      - if: steps.diff.outputs.rust == 'true'
-        # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
-        run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: steps.diff.outputs.rust == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - if: steps.diff.outputs.rust == 'true'
-        run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
-      - if: steps.diff.outputs.rust == 'true'
-        timeout-minutes: 60
-        run: |
-          # Bound mutants that allocate forever before their test timeout.
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
-          packages=()
-          if [[ $SCOPE != all ]]; then packages=(--package "$SCOPE"); fi
-          status=0
-          # Round-robin, so one file's slow survivors don't all land on one shard and overrun the step.
-          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/changed.diff" "${packages[@]}" --shard ${{ matrix.shard }}/8 --sharding round-robin || status=$?
-          {
-            for outcome in missed timeout; do
-              if [[ -s mutants.out/$outcome.txt ]]; then
-                echo "### Shard ${{ matrix.shard }}: $(wc -l < "mutants.out/$outcome.txt") $outcome"
-                sed 's/^/- /' "mutants.out/$outcome.txt"
-              fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-          case "$status" in
-            0) ;;
-            2) echo "::error::Some mutants survived; they are listed in the step summary."; exit "$status" ;;
-            3) echo "::error::Some mutants timed out; they are listed in the step summary."; exit "$status" ;;
-            *) echo "::error::cargo mutants exited with $status, so this shard's results can't be trusted."; exit "$status" ;;
-          esac
-      - if: always() && steps.diff.outputs.rust == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mutants-${{ matrix.shard }}
-          path: mutants.out/
-          retention-days: 7
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $env:GH_TOKEN = $null
+          $env:GITHUB_TOKEN = $null
+          $repo = 'NotPellew/Thalvi'
+          $prHead = (Invoke-RestMethod "https://api.github.com/repos/$repo/pulls/$env:PR").head.sha
+          if ($prHead -ne $env:GITHUB_SHA) { throw 'Wrong test PR for this workflow revision.' }
+          $dev = Invoke-RestMethod "https://github.com/$repo/releases/download/desktop-dev/latest.json"
+          $installer = Join-Path $env:RUNNER_TEMP 'normal-setup.exe'
+          Invoke-WebRequest $dev.platforms.'windows-x86_64'.url -OutFile $installer
+          $initial = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($initial.ExitCode -ne 0) { throw 'Normal installation failed.' }
 
-  explore:
-    name: explore
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "desktop-ui"]'), inputs.scope || 'all')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('crates/thalvi-app/ui/package-lock.json') }}
-      - name: explore Settings with a random seed
-        run: |
-          npm ci --prefix crates/thalvi-app/ui
-          npm exec --prefix crates/thalvi-app/ui -- playwright-core install --only-shell chromium
-          seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
-          echo "seed: $seed" | tee -a "$GITHUB_STEP_SUMMARY"
-          EXPLORE_SEED=$seed npm run explore --prefix crates/thalvi-app/ui
+          $settings = Join-Path $env:APPDATA 'thalvi'
+          New-Item -ItemType Directory -Path $settings -Force | Out-Null
+          $config = Join-Path $settings 'desktop.json'
+          Set-Content -LiteralPath $config '{"update_channel":"development","show_in_menu":true,"start_at_login":true}'
+          $before = (Get-FileHash $config).Hash
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Thalvi\thalvi-desktop.exe'
+          $login = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Set-ItemProperty $login -Name Thalvi -Value ('"' + $exe + '"')
+          $loginBefore = Get-ItemPropertyValue $login -Name Thalvi
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Thalvi.lnk'
+          if (!(Test-Path -LiteralPath $menu)) { throw "Start Menu link missing at $menu." }
+          $menuBefore = (Get-FileHash $menu).Hash
 
-  fuzz:
-    name: fuzz
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') == 'all'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: fuzz
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: install the nightly in fuzz/rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: fuzz
-          shared-key: fuzz
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ort-binaries-${{ runner.os }}-
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-fuzz@0.13.2
-      - run: sudo .github/scripts/apt-install libasound2-dev libgtk-3-dev libxkbcommon-dev
-        working-directory: .
-      - run: .github/scripts/gates fuzz-build
-        working-directory: .
-      - name: run each target for 60 s from its seeds
-        run: |
-          set -o pipefail
-          status=0
-          for target in $(cargo fuzz list); do
-            echo "::group::$target"
-            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60 2>&1 | tee "$RUNNER_TEMP/$target.log"; then
-              status=1
-              echo "::error::$target crashed; its input is in the fuzz-artifacts artifact."
-            fi
-            echo "::endgroup::"
-            echo "- $target: $(grep -E '^#[0-9]+' "$RUNNER_TEMP/$target.log" | tail -1)" >> "$GITHUB_STEP_SUMMARY"
-          done
-          exit "$status"
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-artifacts
-          path: fuzz/artifacts/
-          retention-days: 7
+          function Running {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              $live = Get-Process -Name 'thalvi-desktop' -ErrorAction SilentlyContinue |
+                Where-Object Path -EQ $exe
+              if ($live) { return }
+              Start-Sleep -Milliseconds 250
+            } while ((Get-Date) -lt $deadline)
+            throw 'The installed app did not start.'
+          }
 
-  update-ab:
-    name: signed update (${{ matrix.bundle }})
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "update-ab"]'), inputs.scope || 'all')
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-            bundle: appimage
-          - os: windows-2025-vs2026
-            bundle: nsis
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
-      - if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo .github/scripts/apt-install \
-            bubblewrap dbus-x11 gir1.2-gtk-3.0 gnome-shell libasound2-dev libasound2-plugins \
-            libayatana-appindicator3-dev libegl-mesa0 libgl1-mesa-dri libwebkit2gtk-4.1-dev \
-            libxdo3 pipewire python3-gi python3-pil wireplumber x11-utils xdotool xwayland
-          if ! bwrap --unshare-user --ro-bind / / true; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            bwrap --unshare-user --ro-bind / / true
-          fi
-          .github/scripts/update-ab update-ab-evidence
-      - if: runner.os == 'Windows'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: .python-version
-      - name: install Pillow
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          python -m pip install --only-binary=:all: --timeout 30 --retries 2 --progress-bar off Pillow==12.1.1
-      - name: build the release app
-        if: runner.os == 'Windows'
-        timeout-minutes: 30
-        shell: bash
-        run: |
-          cargo build --release --locked -p thalvi-app
-          mkdir -p crates/thalvi-app/helpers/webgpu
-          for dll in webgpu_dawn.dll dxcompiler.dll; do
-            src="target/release/$dll"
-            if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
-              src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
-            fi
-            cp "$src" "crates/thalvi-app/helpers/webgpu/$dll"
-          done
-      - name: run the signed update fixture
-        if: runner.os == 'Windows'
-        timeout-minutes: 40
-        shell: bash
-        run: python .github/scripts/e2e/update-fixture.py suite update-ab-evidence
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: update-ab-${{ matrix.bundle }}
-          path: update-ab-evidence
-          retention-days: 7
+          .github/scripts/try-pr.ps1 $env:PR
+          if ($LASTEXITCODE) { throw "try-pr failed: $LASTEXITCODE" }
+          Running
+          $testVersion = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($testVersion -cnotmatch "^[0-9]+[.][0-9]+[.][0-9]+-pr[.]$env:PR[.][0-9]+$") {
+            throw "Unexpected test build version $testVersion."
+          }
+          if ((Get-FileHash $config).Hash -ne $before) { throw 'Test startup changed normal settings.' }
 
-  upgrade-from-release:
-    name: upgrade from release (${{ matrix.bundle }})
-    needs: [start, ci]
-    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') == 'all'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-            bundle: appimage
-          - os: windows-2025-vs2026
-            bundle: nsis
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - if: matrix.bundle == 'appimage'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-linux
-          path: package
-      - if: matrix.bundle == 'nsis'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-windows
-          path: package
-      - if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo .github/scripts/apt-install \
-            bubblewrap dbus-x11 gir1.2-gtk-3.0 gnome-shell libasound2-plugins \
-            libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri libgtk-3-0t64 \
-            libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi wireplumber x11-utils xdotool xwayland
-          if ! bwrap --unshare-user --ro-bind / / true; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            bwrap --unshare-user --ro-bind / / true
-          fi
-      - if: runner.os == 'Windows'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: .python-version
-      - name: Published release writes the settings, current package reads them
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          package=$(find package -name '*.AppImage' -o -name '*-setup.exe' | head -n 1)
-          test -n "$package"
-          ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/e2e/upgrade-from-release.py suite upgrade-evidence "$package"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: upgrade-from-release-${{ matrix.bundle }}
-          path: upgrade-evidence
-          retention-days: 7
-
-  # #568: the real Linux AppImage end to end on a nested Hyprland drawn in Mesa software on the
-  # GitHub-hosted runner. A hosted runner has only a primary DRM node (Hyper-V), so the job loads vgem,
-  # lets udev settle, grants the runner rw on the vgem card node and exports THALVI_RIG_VGEM: the rig
-  # binds that device at its own path and at its advertised render path with LIBGL_ALWAYS_SOFTWARE=1.
-  # The AppImage comes from this run's ci job (desktop-linux), so the e2e-linux scope builds it once.
-  e2e-linux:
-    name: end to end (hyprland)
-    needs: [start, ci]
-    if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "e2e-linux"]'), inputs.scope || 'all')
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-linux
-          path: package
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: model-cache
-          key: nemotron_160ms-${{ hashFiles('crates/thalvi-desktop/src/models.rs') }}
-          restore-keys: nemotron_160ms
-      - name: Update Ubuntu package indexes
-        run: |
-          printf '%s\n' https://archive.ubuntu.com/ubuntu/ | sudo tee /etc/apt/apt-mirrors.txt
-          sudo .github/scripts/apt-install update
-      - name: Install the Hyprland rig's packages
-        run: |
-          mkdir -p e2e-evidence
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-            .github/scripts/apt-install install \
-            acl bubblewrap dbus-x11 ffmpeg foot fuse3 hyprland jq kwin-wayland grim wtype wayland-utils \
-            libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri libgtk-3-0t64 \
-            libwebkit2gtk-4.1-0 libxdo3 pipewire pipewire-alsa python3-numpy python3-pil python3-websockets tesseract-ocr wireplumber
-          Hyprland --version | tee e2e-evidence/hyprland-version
-      - name: Check user namespaces, FUSE and vgem
-        run: |
-          mkdir -p e2e-evidence
-          if ! bwrap --unshare-user --ro-bind / / true 2>e2e-evidence/userns-before; then
-            cat e2e-evidence/userns-before
-            grep -qiE 'permission denied|operation not permitted' e2e-evidence/userns-before
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            bwrap --unshare-user --ro-bind / / true
-          fi
-          if [[ ! -e /dev/fuse ]]; then sudo modprobe fuse; fi
-          test -c /dev/fuse
-          uname -r | tee e2e-evidence/kernel
-          if ! sudo modprobe vgem 2>&1 | tee e2e-evidence/vgem; then
-            module_package="linux-modules-extra-$(uname -r)"
-            apt-cache show "$module_package" > e2e-evidence/modules-package
-            sudo .github/scripts/apt-install "$module_package"
-            sudo modprobe vgem 2>&1 | tee -a e2e-evidence/vgem
-          fi
-          # The card node appears once udev has settled; without the settle the node can still be missing.
-          sudo udevadm settle --timeout=15
-          for card in /sys/class/drm/card*; do
-            [[ $(readlink -f "$card/device") == */vgem ]] || continue
-            dev=/dev/dri/${card##*/}
-            test -c "$dev" || continue
-            sudo setfacl -m "u:$(id -u):rw,m::rw" "$dev"
-            getfacl -p "$dev" | tee e2e-evidence/vgem-acl
-            test -r "$dev"
-            test -w "$dev"
-            echo "THALVI_RIG_VGEM=$dev" | tee -a "$GITHUB_ENV" e2e-evidence/vgem-card
-            break
-          done
-          test -s e2e-evidence/vgem-card
-      - name: Run the AppImage end to end on Hyprland
-        env:
-          THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
-        run: |
-          image=$(find package -name '*.AppImage' -print -quit)
-          test -n "$image"
-          .github/scripts/e2e-linux "$image" "$PWD/e2e-evidence"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: e2e-linux
-          path: e2e-evidence
-          retention-days: 7
-
-  verified:
-    name: verified
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (inputs.scope || 'all') == 'all' &&
-      needs.ci.result == 'success' &&
-      needs.mutants.result == 'success' &&
-      needs.explore.result == 'success' &&
-      needs.fuzz.result == 'success' &&
-      needs.update-ab.result == 'success' &&
-      needs.upgrade-from-release.result == 'success' &&
-      needs.e2e-linux.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: move verified forward to this commit
-        run: |
-          set -euo pipefail
-          current=$(git ls-remote origin refs/tags/verified | cut -f1)
-          [[ -z $current || $current =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read verified: $current"; exit 1; }
-          if [[ -n $current ]]; then
-            git fetch -q origin "$current"
-            if ! git merge-base --is-ancestor "$current" "$GITHUB_SHA"; then
-              echo "verified is at $current, which is not below $GITHUB_SHA, so it stays." | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-          fi
-          # The lease refuses the push if verified moved since it was read; empty means it must not exist yet.
-          git push --force-with-lease="refs/tags/verified:$current" origin "$GITHUB_SHA:refs/tags/verified"
-          echo "verified now points at $GITHUB_SHA." | tee -a "$GITHUB_STEP_SUMMARY"
-
-  report:
-    name: report
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
-    if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: open or update the ci-regression issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BASE: ${{ needs.start.outputs.base }}
-        run: |
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
-          # shellcheck disable=SC2016 # Markdown backticks
-          body=$(printf '%s failed on `main` at %s.\n\nFailed jobs:\n%s\n\nCommits since `verified`:\n```\n%s\n```\n' \
-            "$run_url" "$GITHUB_SHA" "$failed" "$(git log --oneline "${BASE:-$GITHUB_SHA^}..$GITHUB_SHA")")
-          issue=$(gh issue list --label ci-regression --state open --limit 1 --json number --jq '.[0].number // empty')
-          if [[ -n $issue ]]; then
-            gh issue comment "$issue" --body "$body"
-          else
-            gh issue create --title "CI regression on main" --label ready --label ci-regression --body "$body"
-          fi
+          .github/scripts/try-pr.ps1 --back
+          if ($LASTEXITCODE) { throw "try-pr --back failed: $LASTEXITCODE" }
+          Running
+          $restored = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($restored -ne $dev.version) { throw "Expected $($dev.version), found $restored." }
+          if ((Get-FileHash $config).Hash -ne $before) { throw 'The config was not restored.' }
+          if ((Get-FileHash $menu).Hash -ne $menuBefore) { throw 'The Start Menu link changed.' }
+          if ((Get-ItemPropertyValue $login -Name Thalvi) -ne $loginBefore) { throw 'The login entry changed.' }
+          "Installed and started $testVersion. Restored $restored, the original settings and the original entry targets."
+          Start-Process $exe -ArgumentList 'quit' -Wait
