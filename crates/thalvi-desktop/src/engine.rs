@@ -4,27 +4,13 @@
 //! wake detectors never cross a thread and every timer follows the runtime's clock.
 
 pub mod fakes;
+mod outcome;
 mod submit_preview;
-
-use std::collections::VecDeque;
-use std::future::{Future, pending};
-use std::pin::pin;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
-
-use futures_util::future::{FutureExt, LocalBoxFuture};
-use futures_util::stream::{FuturesUnordered, StreamExt};
-use serde_json::{Value, json};
-use tokio::sync::watch;
-use tokio::task::JoinSet;
-use tokio::time::Instant;
 
 use crate::audio::{AudioError, Frames, InputGate};
 use crate::capture::{
-    CaptureFullError, CaptureLimits, CaptureRequest, CaptureRoute, CaptureSession, EndingPauses,
-    EndingSource, Endings, FinalStep, PartialStep, PendingEnding, Promotion, QuietStep,
-    QuietWindow, has_words,
+    CaptureLimits, CaptureRequest, CaptureRoute, CaptureSession, EndingPauses, EndingSource,
+    Endings, FinalStep, PartialStep, PendingEnding, Promotion, QuietStep, QuietWindow, has_words,
 };
 use crate::config::{DesktopConfig, Script};
 use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
@@ -37,7 +23,6 @@ use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
 };
 use crate::replacements::{self, Replacements};
-use crate::report::UserError;
 use crate::secondary::Language;
 use crate::spoken;
 use crate::style::{self, Style};
@@ -46,8 +31,21 @@ use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeEvent, WakeFrame};
 use crate::wake_stats::{Latency, LatencySummary, NearMisses};
 use crate::writing::{self, Destination, Endpoint, Piece, Writing, WritingError};
+use futures_util::future::{FutureExt, LocalBoxFuture};
+use futures_util::stream::{FuturesUnordered, StreamExt};
+pub use outcome::{CaptureError, CaptureOutcome, ListenError};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::future::{Future, pending};
+use std::pin::pin;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 use submit_preview::Presentation;
 pub use submit_preview::{PreviewError, SubmitPreview};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -294,173 +292,6 @@ pub enum Feedback<'a> {
 pub enum EndingListener {
     Parakeet,
     Other,
-}
-
-/// Why a capture failed; `Display` is the plain notice for the user.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum CaptureError {
-    #[error(transparent)]
-    Recognizer(#[from] RecognizerError),
-    #[error(
-        "{} was not ready after {}. Nothing was delivered. {}",
-        speech.subject(),
-        plain_duration(*waited),
-        speech.fix()
-    )]
-    NotReady {
-        waited: Duration,
-        speech: SpeechSource,
-    },
-    #[error(
-        "{} is still downloading ({percent}%). Nothing was delivered. Dictate again once it has finished.",
-        speech.subject()
-    )]
-    ModelDownloading { speech: SpeechSource, percent: u8 },
-    #[error(transparent)]
-    Audio(#[from] AudioError),
-    #[error("Microphone audio stopped. Nothing was delivered.")]
-    MicStopped,
-    #[error("{0} Nothing was pasted.")]
-    Writing(WritingError),
-    #[error("The key was released too quickly to dictate. Nothing was pasted.")]
-    HoldTooShort,
-    #[error("No words were heard while the key was held. Nothing was pasted.")]
-    NothingHeard,
-    #[error("No words heard for {}.", plain_duration(*.0))]
-    NoWords(Duration),
-    #[error("{}", ending_notice(*idle, *listener))]
-    NoEnding {
-        idle: Duration,
-        listener: EndingListener,
-    },
-    #[error("Stopped after {} of silence.", plain_duration(*.0))]
-    HeldSilence(Duration),
-    #[error("Capture stopped after {} without an ending.", plain_duration(*.0))]
-    TooLong(Duration),
-    #[error(transparent)]
-    SubmitPreview(#[from] PreviewError),
-    #[error(transparent)]
-    Full(#[from] CaptureFullError),
-}
-
-impl UserError for CaptureError {
-    fn headline(&self) -> String {
-        match self {
-            Self::Recognizer(error) => return error.headline(),
-            Self::NotReady { speech, .. } if speech.is_on_device() => {
-                "Speech model not ready — Settings"
-            }
-            Self::NotReady { .. } => "Speech server not ready — Settings",
-            Self::ModelDownloading { .. } => "Speech model still downloading",
-            Self::Audio(error) => return error.headline(),
-            Self::Writing(error) => return error.headline(),
-            Self::MicStopped => "Microphone stopped mid-capture",
-            Self::HoldTooShort => "Key released too soon",
-            Self::NothingHeard | Self::NoWords(_) => "No words heard",
-            Self::NoEnding { .. } => "No ending heard",
-            Self::HeldSilence(_) => "Stopped after silence",
-            Self::TooLong(_) => "Capture too long — not delivered",
-            Self::SubmitPreview(_) => "Submit needs review",
-            Self::Full(_) => "Capture full — finish or cancel",
-        }
-        .to_owned()
-    }
-
-    fn kept_notice(&self) -> Option<String> {
-        match self {
-            Self::Audio(error) => error.kept_notice(),
-            _ => None,
-        }
-    }
-}
-
-/// Whole minutes read as minutes, anything else as seconds.
-fn plain_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let (count, unit) = if seconds > 0 && seconds.is_multiple_of(60) {
-        (seconds / 60, "minute")
-    } else {
-        (seconds, "second")
-    };
-    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
-}
-
-/// The ending timeout notice, with the cause and the fix when Parakeet is listening.
-fn ending_notice(idle: Duration, listener: EndingListener) -> String {
-    let notice = format!("Didn't hear an ending for {}.", plain_duration(idle));
-    match listener {
-        EndingListener::Other => notice,
-        EndingListener::Parakeet => format!(
-            "{notice} Parakeet may miss an English ending after other languages; add one in your language in Settings → Endings."
-        ),
-    }
-}
-
-impl CaptureError {
-    /// A short name for the metrics, without any text.
-    #[must_use]
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Recognizer(RecognizerError::Behind { .. }) => "cant_keep_up",
-            Self::Recognizer(_) => "recognizer",
-            Self::NotReady { .. } => "not_ready",
-            Self::ModelDownloading { .. } => "model_downloading",
-            Self::Audio(_) => "audio",
-            Self::MicStopped => "mic_stopped",
-            Self::Writing(_) => "writing",
-            Self::HoldTooShort => "hold_too_short",
-            Self::NothingHeard => "hold_empty",
-            Self::NoWords(_) | Self::NoEnding { .. } => "no_ending",
-            Self::HeldSilence(_) => "held_silence",
-            Self::TooLong(_) => "too_long",
-            Self::SubmitPreview(_) => "submit_preview",
-            Self::Full(_) => "full",
-        }
-    }
-}
-
-/// How a capture ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CaptureOutcome {
-    /// The user ended the capture; nothing has been delivered yet.
-    Accepted(CaptureRequest),
-    /// The user cancelled it, by voice or through [`EngineHandle::cancel`].
-    Cancelled {
-        /// What the user had dictated before cancelling; nothing was delivered.
-        dictated: Option<String>,
-    },
-    Failed {
-        error: CaptureError,
-        /// What the user had dictated so far, for the caller to keep.
-        recoverable_text: Option<String>,
-    },
-}
-
-impl CaptureOutcome {
-    /// A cancelled capture that had dictated `text`.
-    fn cancelled_with(text: String) -> Self {
-        Self::Cancelled {
-            dictated: (!text.is_empty()).then_some(text),
-        }
-    }
-}
-
-/// Why listening stopped; `Display` is the plain notice for the user.
-#[derive(Debug, thiserror::Error)]
-pub enum ListenError {
-    #[error(transparent)]
-    Audio(#[from] AudioError),
-    #[error(transparent)]
-    Wake(#[from] WakeError),
-}
-
-impl UserError for ListenError {
-    fn headline(&self) -> String {
-        match self {
-            Self::Audio(error) => error.headline(),
-            Self::Wake(error) => error.headline(),
-        }
-    }
 }
 
 /// The part of the engine other threads may hold: cancel a capture and watch the state.
