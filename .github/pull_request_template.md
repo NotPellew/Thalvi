@@ -17,6 +17,13 @@ and how (a real session, CI only)? What stayed unverified? Write n/a otherwise. 
 `.github/scripts/changed-tests origin/main HEAD` lists them; CI fails when one is not named.
 Write n/a when there are none. -->
 
+## Guard changes
+
+<!-- Each file that decides what the gates accept (workflows, hooks, checker scripts, lint and
+secret-scan settings, formal models) this PR changes, and why it is safe.
+`.github/scripts/guard-changes origin/main HEAD` lists them; CI fails when one is not named.
+Write n/a when there are none. -->
+
 ## Verification
 
 <!-- Tests and manual checks run, with observed results.

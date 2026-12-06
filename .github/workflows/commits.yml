@@ -62,12 +62,31 @@ jobs:
           printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/body"
           python3 .github/scripts/changed-tests --body "$RUNNER_TEMP/body" "$BASE_SHA" "$HEAD_SHA"
 
+  guards-explained:
+    name: guards-explained
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the PR description names every guard file the PR changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/body"
+          python3 .github/scripts/guard-changes --body "$RUNNER_TEMP/body" "$BASE_SHA" "$HEAD_SHA"
+
   # The one check of this workflow that branch protection requires. It runs even when
   # a job it waits for failed or was cancelled, and passes only when each of them passed
   # or was skipped by its own condition. A new job goes in `needs`, not in the protection.
   commits-ok:
     name: commits-ok
-    needs: [semantic-title, commit-messages, tests-explained]
+    needs: [semantic-title, commit-messages, tests-explained, guards-explained]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
