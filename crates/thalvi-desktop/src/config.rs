@@ -303,8 +303,22 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         .map(|(name, app)| app.validate(&name).map(|app| (name, app)))
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut scripts: Vec<Script> = Vec::new();
-    for script in raw.scripts {
-        let script = script.validate(&apps)?;
+    let mut remaining = raw.scripts.into_iter();
+    while let Some(script) = remaining.next() {
+        let script = match script.validate(&apps) {
+            Ok(script) => script,
+            Err(ScriptProblem::Invalid(reason)) => return Err(reason),
+            Err(ScriptProblem::UnboundApp { destination, label }) => {
+                let other_labels = remaining.filter_map(|script| match script.validate(&apps) {
+                    Err(ScriptProblem::UnboundApp {
+                        destination: other,
+                        label,
+                    }) if other == destination => Some(label),
+                    _ => None,
+                });
+                return Err(unbound_app(&destination, &label, other_labels));
+            }
+        };
         if scripts.iter().any(|known| known.phrase == script.phrase) {
             return Err("Script phrases must be distinct.".to_owned());
         }
@@ -449,44 +463,81 @@ enum RawAction {
     FocusApp,
 }
 
+enum ScriptProblem {
+    Invalid(String),
+    UnboundApp { destination: String, label: String },
+}
+
 impl RawScript {
-    fn validate(self, apps: &BTreeMap<String, App>) -> Result<Script, String> {
-        let phrase = nonempty(&self.phrase, "script phrase")?
+    fn validate(self, apps: &BTreeMap<String, App>) -> Result<Script, ScriptProblem> {
+        let phrase = nonempty(&self.phrase, "script phrase")
+            .map_err(ScriptProblem::Invalid)?
             .to_lowercase()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let destination = nonempty(&self.destination, "script destination")?;
+        let destination =
+            nonempty(&self.destination, "script destination").map_err(ScriptProblem::Invalid)?;
+        let label = self
+            .label
+            .as_deref()
+            .map(|label| nonempty(label, "script label"))
+            .transpose();
         let action = match self.action {
             RawAction::OpenUrl => {
-                let invalid = || {
-                    "A script URL must be an http or https address with a host and no credentials."
-                        .to_owned()
+                let invalid_url = || {
+                    ScriptProblem::Invalid(
+                        "A script URL must be an http or https address with a host and no credentials."
+                            .to_owned(),
+                    )
                 };
-                let parsed = reqwest::Url::parse(&destination).map_err(|_| invalid())?;
+                let parsed = reqwest::Url::parse(&destination).map_err(|_| invalid_url())?;
                 if !parsed.username().is_empty() || parsed.password().is_some() {
-                    return Err(invalid());
+                    return Err(invalid_url());
                 }
-                ScriptAction::OpenUrl(WebUrl::parse(&destination).map_err(|_| invalid())?)
+                ScriptAction::OpenUrl(WebUrl::parse(&destination).map_err(|_| invalid_url())?)
             }
-            RawAction::FocusApp => ScriptAction::FocusApp {
-                app: apps
-                    .get(&destination)
-                    .cloned()
-                    .ok_or_else(|| format!("No app named {destination:?} is configured."))?,
-                name: destination,
+            RawAction::FocusApp => match apps.get(&destination) {
+                Some(app) => ScriptAction::FocusApp {
+                    name: destination,
+                    app: app.clone(),
+                },
+                None => {
+                    let label = label.ok().flatten().unwrap_or(phrase);
+                    return Err(ScriptProblem::UnboundApp { destination, label });
+                }
             },
         };
-        let label = match self.label {
-            Some(label) => nonempty(&label, "script label")?,
-            None => phrase.clone(),
-        };
+        let label = label
+            .map_err(ScriptProblem::Invalid)?
+            .unwrap_or_else(|| phrase.clone());
         Ok(Script {
             phrase,
             action,
             label,
         })
     }
+}
+
+fn unbound_app(
+    destination: &str,
+    label: &str,
+    other_labels: impl Iterator<Item = String>,
+) -> String {
+    let destination = destination.escape_debug();
+    let mut other_names = other_labels
+        .map(|label| format!("{label:?}"))
+        .collect::<Vec<_>>();
+    let Some(last) = other_names.pop() else {
+        return format!(
+            "The script {label:?} still uses {destination}. Remove that script or point it at another app first."
+        );
+    };
+    other_names.insert(0, format!("{label:?}"));
+    let names = other_names.join(", ");
+    format!(
+        "The scripts {names} and {last} still use {destination}. Remove those scripts or point them at another app first."
+    )
 }
 
 fn nonempty(value: &str, label: &str) -> Result<String, String> {
@@ -1821,13 +1872,18 @@ mod tests {
                 "The script \"Discord Desktop\" still uses discord. Remove that script or point it at another app first.",
             ),
             (
-                format!(
-                    r#"{{"apps": {{"t3": {{"classes": ["a"]}}}}, "scripts": [
-                        {{"phrase": "open discord", "action": "focus_app", "destination": "discord", "label": "Discord Desktop"}},
-                        {{"phrase": "open discord again", "action": "focus_app", "destination": "discord", "label": "Open Discord"}}
-                    ]}}"#
-                ),
+                r#"{"apps": {"t3": {"classes": ["a"]}}, "scripts": [
+                    {"phrase": "open discord", "action": "focus_app", "destination": "discord", "label": "Discord Desktop"},
+                    {"phrase": "open discord again", "action": "focus_app", "destination": "discord", "label": "Open Discord"}
+                ]}"#
+                    .to_owned(),
                 "The scripts \"Discord Desktop\" and \"Open Discord\" still use discord. Remove those scripts or point them at another app first.",
+            ),
+            (
+                script(
+                    r#""phrase": "open work chat", "action": "focus_app", "destination": "work  chat", "label": "Work  Chat""#,
+                ),
+                "The script \"Work  Chat\" still uses work  chat. Remove that script or point it at another app first.",
             ),
             (
                 script(r#""phrase": "x", "action": "run", "destination": "x""#),
