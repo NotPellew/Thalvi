@@ -620,7 +620,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
     });
   }
 
-  const add = button("Add", addWord, "quiet");
+  const add = button("Add", addWord, "primary");
   add.setAttribute("aria-label", "Add the word");
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -646,7 +646,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
   const written = el("input", { type: "text", "aria-label": "Written replacement", placeholder: "Written", spellcheck: "false", autocomplete: "off" });
-  const add = el("button", { type: "submit", class: "quiet" }, "Add");
+  const add = el("button", { type: "submit", class: "primary" }, "Add");
   const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, add);
 
   async function change(edit: (rules: PhraseReplacement[]) => PhraseReplacement[]): Promise<boolean> {
@@ -887,11 +887,19 @@ const KEY_MODES: readonly (readonly [KeyMode, string])[] = [
   ["start", "Start"],
   ["stop", "Stop"],
 ];
-const MODE_HINTS: Readonly<Record<KeyMode, string>> = {
-  hold: "Hold it, speak, let go to paste.",
-  toggle: "Press to start, press again to stop and paste.",
-  start: "Press to start.",
-  stop: "Press to stop and paste.",
+const MODE_HINTS: Readonly<Record<KeyBind["action"], Readonly<Record<KeyMode, string>>>> = {
+  dictate: {
+    hold: "Hold it, speak, let go to paste.",
+    toggle: "Press to start, press again to stop and paste.",
+    start: "Press to start dictating.",
+    stop: "Press to stop and paste.",
+  },
+  write: {
+    hold: "Hold to speak. Release to write and paste.",
+    toggle: "Press to speak, again to write and paste.",
+    start: "Press to start a writing instruction.",
+    stop: "Press to write and paste.",
+  },
 };
 
 /** One keybind: its action, mode, key and removal, and the errors that this row's changes were refused with. */
@@ -902,7 +910,7 @@ function keybindRow(
   rebuilt: () => void,
 ): HTMLElement {
   const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(bind.key));
-  const hint = el("small", {}, MODE_HINTS[bind.mode]);
+  const hint = el("small", {}, MODE_HINTS[bind.action][bind.mode]);
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
@@ -918,8 +926,9 @@ function keybindRow(
       edit(row);
     }, explain === undefined ? {} : { explain }).then(() => {
       applied.textContent = APPLIED_TEXT;
-      shown.textContent = keyLabel(settings.keys[index]?.key ?? bind.key);
-      hint.textContent = MODE_HINTS[settings.keys[index]?.mode ?? bind.mode];
+      const saved = settings.keys[index] ?? bind;
+      shown.textContent = keyLabel(saved.key);
+      hint.textContent = MODE_HINTS[saved.action][saved.mode];
     });
   };
   const failed = (error: unknown): void => {
@@ -1221,7 +1230,10 @@ function speech(context: PageContext): SpeechRows {
   let pending: PendingModel | null = null;
   /** The latest step of each speech model download. */
   const steps = new Map<string, SpeechModelProgress>();
-  const nextDictation = el("p", { class: "next-dictation", role: "status" }, "");
+  const nextName = el("strong");
+  const nextModel = el("span");
+  const nextState = el("span");
+  const nextDictation = el("p", { class: "next-dictation", role: "status", hidden: true }, nextName, " ", nextModel, " ", nextState);
   const useServer = button("Use a speech server instead", openSpeechServerSetup);
   const lighterProblem = note();
   const lighterMeter = el("progress", { max: "100", value: "0", "aria-label": "Download of the lighter model", hidden: true });
@@ -1267,7 +1279,8 @@ function speech(context: PageContext): SpeechRows {
       lighterStatus.textContent = "";
       const cancelHadFocus = document.activeElement === cancelLighter;
       cancelLighter.hidden = true;
-      if (cancelHadFocus) lighter.focus();
+      updateSummary();
+      if (cancelHadFocus) (lighter.hidden ? addRecognizerButton : lighter).focus();
     });
   });
   const summaryActions = el("div", { class: "trow recovery", hidden: true }, useServer, lighter, cancelLighter, lighterMeter, lighterStatus, lighterProblem);
@@ -1380,16 +1393,17 @@ function speech(context: PageContext): SpeechRows {
 
   function updateSummary(): void {
     const entry = activeLive();
-    if (entry === undefined) {
-      nextDictation.textContent = "";
-      return;
-    }
+    nextDictation.hidden = entry === undefined;
+    if (entry === undefined) return;
     const how = entry.kind === "on_device" ? modelTitleFor(entry) : ARRIVES[entry.kind];
-    nextDictation.textContent = `Next dictation: ${entry.name} · ${how} · ${statusState(currentStatus)}`;
+    nextName.textContent = `Next dictation: ${entry.name}`;
+    nextModel.textContent = `· ${how}`;
+    nextState.textContent = `· ${statusState(currentStatus)}`;
     const recognizerFailed = currentStatus.state === "failed" && currentStatus.kind === "recognizer";
     const offer = currentStatus.state === "failed" ? (currentStatus.offer ?? null) : null;
     const preparing = entry.kind === "on_device" && (currentStatus.state === "loading" || recognizerFailed);
-    summaryActions.hidden = !(preparing || offer !== null);
+    useServer.hidden = !preparing || entries().some((known) => known.kind !== "on_device");
+    summaryActions.hidden = useServer.hidden && offer === null && switching === null;
     lighter.hidden = offer === null;
     if (offer !== null) {
       const wanted = `Use ${offer.title} (lighter on this computer)`;
@@ -1446,7 +1460,8 @@ function speech(context: PageContext): SpeechRows {
     context.open("providers");
     openEditor(addServer, null);
   }
-  const addRecognizer = el("div", { class: "trow settings-jump" }, button("Add a recognizer", openSpeechServerSetup, "quiet"));
+  const addRecognizerButton = button("Add a recognizer", openSpeechServerSetup, "quiet");
+  const addRecognizer = el("div", { class: "trow settings-jump" }, addRecognizerButton);
   const chooseRecognizer = button("Choose a recognizer", () => {
     context.open("recognition");
     choiceList.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
@@ -2041,7 +2056,7 @@ function speech(context: PageContext): SpeechRows {
       ? confirmed("Remove", `Remove ${entry.name} and its saved key?`, "Yes, remove", "Keep", act, label)
       : [plain, plain];
     node.setAttribute("aria-label", label);
-    const reason = el("small", { class: "supporting", id: uid("r") }, "Choose another recognizer under Speech & fixes first.");
+    const reason = el("small", { class: "supporting", id: uid("r") }, "Choose another recognizer under Speech & spelling first.");
     syncEditor = () => {
       const locked = entries().some((known) => known.id === entry.id && known.active);
       ask.disabled = locked;
@@ -3390,7 +3405,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context);
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Capture & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
+    ["listening", "Listening & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
       { heading: "Right now", rows: [
         mic.banners,
         mic.listening,
@@ -3409,7 +3424,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech & fixes", "Choose a speech recognizer and manage words and corrections.", [
+    ["recognition", "Speech & spelling", "Choose a speech recognizer and manage words and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,

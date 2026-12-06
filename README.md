@@ -48,7 +48,7 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 
 ## Features
 
-### Speech recognition (**Settings → Speech & fixes**)
+### Speech recognition (**Settings → Speech & spelling**)
 
 - **On this computer (default):** runs offline via ONNX Runtime (`Nemotron Streaming` English default; `Nemotron Unified` 25 European languages with optional WebGPU on Linux; `Parakeet TDT` 25 European languages) or an app-managed `whisper.cpp` helper (`Whisper Turbo` CPU or Vulkan GPU, experimental), or your own ONNX model folder.
 - **Streaming & after-you-stop servers:** connect a WebSocket streaming server (such as the self-hosted recognizer below) or any OpenAI-compatible `/v1/audio/transcriptions` or audio chat endpoint.

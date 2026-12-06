@@ -370,7 +370,7 @@ async function play(session: Session, steps: readonly Step[], query: string, log
 const WAKE_DOWNLOADING = { model: "hey_mycroft", status: "Downloading…" } as const;
 const WAKE_READY = { ...WAKE_DOWNLOADING, status: "Ready" } as const;
 const WAKE_START: readonly Step[] = [
-  { kind: "click", name: "Capture & keys" },
+  { kind: "click", name: "Listening & keys" },
   { kind: "selectWake", model: WAKE_DOWNLOADING.model, expect: { wake: WAKE_DOWNLOADING } },
 ];
 
@@ -386,7 +386,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 531,
     title: "Listening, Change…, Space (hold-key recorder)",
     steps: [
-      { kind: "click", name: "Capture & keys" },
+      { kind: "click", name: "Listening & keys" },
       { kind: "click", name: "Change…" },
       { kind: "key", key: "Space" },
     ],
@@ -431,7 +431,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 536,
     title: "speech-model Download, then the refresh when it finishes",
     steps: [
-      { kind: "click", name: "Speech & fixes" },
+      { kind: "click", name: "Speech & spelling" },
       { kind: "click", name: "Download Nemotron Streaming" },
       { kind: "key", key: "Tab" },
       { kind: "wait", ms: 5000 },
@@ -449,7 +449,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 551,
     title: "Listening, Restore default after changing the hold key",
     steps: [
-      { kind: "click", name: "Capture & keys" },
+      { kind: "click", name: "Listening & keys" },
       { kind: "click", name: "Change…" },
       { kind: "type", text: "q" },
       { kind: "click", name: "Restore default" },
@@ -500,7 +500,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "a refused save keeps keyboard focus and gives a reason",
     query: `${PINNED}&fail=save`,
     steps: [
-      { kind: "click", name: "Capture & keys" },
+      { kind: "click", name: "Listening & keys" },
       { kind: "focus", name: "Wake words" },
       { kind: "key", key: "Space", expect: { refusal: "The settings could not be saved: permission denied." } },
     ],
@@ -604,7 +604,7 @@ async function offerLayout(session: Session, size: { width: number; height: numb
   try {
     await page.goto(`${session.base}/settings.html?fake&offer`, { waitUntil: "commit" });
     await page.locator("nav[aria-label='Settings pages'] button").first().waitFor({ state: "visible" });
-    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Speech & fixes", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Speech & spelling", exact: true }).click();
     await page.getByRole("button", { name: "Use Parakeet TDT v3 (lighter on this computer)", exact: true }).waitFor({ state: "visible" });
     await page.clock.runFor(500);
     await settle(page);

@@ -3681,7 +3681,7 @@ mod tests {
             ),
             (
                 SpeechSource::on_device("On this computer", "nemotron_160ms".to_owned()),
-                "The speech model \"On this computer\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & fixes.",
+                "The speech model \"On this computer\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.",
             ),
         ];
         for (speech, expected) in cases {

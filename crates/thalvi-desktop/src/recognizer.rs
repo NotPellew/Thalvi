@@ -94,7 +94,7 @@ impl SpeechSource {
                 "Check that it is running, or fix its address under Settings → Providers."
             }
             Place::OnDevice(_) => {
-                "Wait for it to finish loading, or pick another under Settings → Speech & fixes."
+                "Wait for it to finish loading, or pick another under Settings → Speech & spelling."
             }
         }
     }

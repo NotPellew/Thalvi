@@ -193,7 +193,7 @@ describe("pages", () => {
     expect(shape).toEqual([
       {
         id: "listening",
-        title: "Capture & keys",
+        title: "Listening & keys",
         groups: {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
@@ -203,7 +203,7 @@ describe("pages", () => {
       },
       {
         id: "recognition",
-        title: "Speech & fixes",
+        title: "Speech & spelling",
         groups: {
           Recognizer: ["recognizer · speech model · on this computer"],
           "Word list": ["word list", "replacements", "learn from my corrections"],
@@ -325,8 +325,8 @@ describe("pages", () => {
     if (!picker) throw new Error("no page picker");
     expect(picker.getAttribute("aria-label")).toBe("Settings page");
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
-      ["listening", "Capture & keys"],
-      ["recognition", "Speech & fixes"],
+      ["listening", "Listening & keys"],
+      ["recognition", "Speech & spelling"],
       ["commands", "Paste commands"],
       ["providers", "Providers"],
       ["chat", "Writing & formatting"],
@@ -1803,7 +1803,7 @@ describe("the Recognition page", () => {
     const remove = within(editorEl(), "Remove");
     expect(remove.disabled).toBe(true);
     const reason = document.getElementById(remove.getAttribute("aria-describedby") ?? "");
-    expect(reason?.textContent).toBe("Choose another recognizer under Speech & fixes first.");
+    expect(reason?.textContent).toBe("Choose another recognizer under Speech & spelling first.");
     expect(reason?.closest(".editor")).toBe(editorEl());
     expect(reason?.hidden).toBe(false);
     goTo("recognition");
@@ -2207,6 +2207,7 @@ describe("the next dictation summary and state words", () => {
   describe("the summary's actions while the recognizer is being prepared", () => {
     const LOADING: Status = { state: "loading", notice: "Downloading the speech model — 42%" };
     const FAILED: Status = { state: "failed", notice: "n", headline: "Download failed", causes: [], kind: "recognizer", offer: null };
+    const onlyDevice = (): Settings => ({ ...SETTINGS, stt: stt([device()]) });
     const actions = (): string[] => {
       const row = root.querySelector(".next-dictation + div");
       return row === null || (row as HTMLElement).hidden
@@ -2217,8 +2218,10 @@ describe("the next dictation summary and state words", () => {
     };
 
     it.each([
-      ["on this computer, loading", local, LOADING, ["Use a speech server instead"]],
-      ["on this computer, failed", local, FAILED, ["Use a speech server instead"]],
+      ["on this computer, loading with no saved server", onlyDevice, LOADING, ["Use a speech server instead"]],
+      ["on this computer, failed with no saved server", onlyDevice, FAILED, ["Use a speech server instead"]],
+      ["on this computer, loading with a saved server", local, LOADING, []],
+      ["on this computer, failed with a saved server", local, FAILED, []],
       ["on this computer, listening", local, { state: "listening" }, []],
       ["on this computer, paused", local, { state: "paused" }, []],
       ["a server, loading", several, LOADING, []],
@@ -2234,7 +2237,7 @@ describe("the next dictation summary and state words", () => {
     });
 
     it.each(["Add a recognizer", "Use a speech server instead"])("opens the Providers form from %s with focus in Kind", async (action) => {
-      const stub = await open(local());
+      const stub = await open(onlyDevice());
       goTo("recognition");
       if (action === "Use a speech server instead") stub.emit(LOADING);
       await settle();
@@ -3743,7 +3746,7 @@ describe("live controls", () => {
         { keys: [{ ...DICTATE, action: "write" }, WRITE] },
         { keys: [{ ...DICTATE, action: "write", mode: "toggle" }, WRITE] },
       ]);
-      expect(rowOf("Key 1").textContent).toContain("Press to start, press again to stop and paste.");
+      expect(rowOf("Key 1").textContent).toContain("Press to speak, again to write and paste.");
       expect(Array.from(row.querySelectorAll('[role="alert"]:not([hidden])'), (alert) => alert.textContent)).not.toContain(missingEnd);
       expect(mode?.value).toBe("toggle");
     });

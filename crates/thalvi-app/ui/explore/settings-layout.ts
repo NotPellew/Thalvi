@@ -6,14 +6,14 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The 1000×760 size recorded in #728 checks Speech & fixes only.
+// The 1000×760 size recorded in #728 checks Speech & spelling only.
 const viewports = [
   { width: 400, height: 680, pages: null },
-  { width: 561, height: 680, pages: ["Capture & keys"] },
+  { width: 561, height: 680, pages: ["Listening & keys"] },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
-  { width: 1000, height: 760, pages: ["Speech & fixes"] },
+  { width: 1000, height: 760, pages: ["Speech & spelling"] },
   { width: 1280, height: 900, pages: null },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
@@ -49,7 +49,7 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
 // One list of recognizers: its rows line up on one grid and stay inside the card and the window. WebKitGTK sizes
 // a picker from its unbroken option text where Playwright's WebKit shrinks it, so the model picker gets that width.
 async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
-  const failures = await page.getByRole("region", { name: "Speech & fixes", exact: true }).locator(".choices").evaluate((list) => {
+  const failures = await page.getByRole("region", { name: "Speech & spelling", exact: true }).locator(".choices").evaluate((list) => {
     const problems: string[] = [];
     const card = list.closest(".grp");
     const pages = document.querySelector("main .pages");
@@ -86,7 +86,7 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech & fixes > recognizer list`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech & spelling > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
@@ -224,7 +224,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Speech & fixes") {
+    if (name === "Speech & spelling") {
       await checkRecognizerList(page, pass);
       await page.getByRole("region", { name, exact: true }).locator(".choices select").first().selectOption({ label: "Your own model folder…" });
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();

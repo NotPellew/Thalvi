@@ -185,7 +185,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
   .choice > .detail { grid-column: 2 / -1; grid-row: 2; }
 }
 .next-dictation { margin: var(--fold-margin) 0; font-size: var(--fs-13); overflow-wrap: anywhere; }
-.next-dictation:empty { display: none; }
+.next-dictation > span { display: inline-block; }
 details.entry-details, details.fold { font-size: var(--fs-12); color: var(--mut); }
 .trow.server details.entry-details { flex-basis: 100%; }
 details.entry-details summary, details.fold summary { cursor: pointer; }
