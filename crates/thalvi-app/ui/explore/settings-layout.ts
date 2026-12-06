@@ -196,7 +196,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
-    if (name === "Writing, spoken format & cleanup" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (name === "Writing server, spoken format & cleanup" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
@@ -218,7 +218,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Writing, spoken format & cleanup") {
+    if (name === "Writing server, spoken format & cleanup") {
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

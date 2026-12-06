@@ -215,7 +215,7 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing, spoken format & cleanup",
+        title: "Writing server, spoken format & cleanup",
         groups: {
           "Source & server": ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key"],
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation"],
@@ -233,7 +233,7 @@ describe("pages", () => {
       },
       {
         id: "history",
-        title: "Last dictation & history",
+        title: "Dictation history & privacy",
         groups: {
           "Latest draft": ["last dictation"],
           "History retention": ["keep a history", "entries to keep"],
@@ -290,9 +290,9 @@ describe("pages", () => {
       ["listening", "Mic, wake & shortcuts"],
       ["recognition", "Speech-to-text & fixes"],
       ["commands", "Paste, send & commands"],
-      ["chat", "Writing, spoken format & cleanup"],
+      ["chat", "Writing server, spoken format & cleanup"],
       ["overlay", "Overlay, theme & sounds"],
-      ["history", "Last dictation & history"],
+      ["history", "Dictation history & privacy"],
       ["app", "App & updates"],
     ]);
     expect(picker.value).toBe("recognition");
@@ -2725,7 +2725,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing, spoken format & cleanup") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing server, spoken format & cleanup") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();

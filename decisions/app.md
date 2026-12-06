@@ -18,7 +18,7 @@ The running app: looks, settings, history and recordings, controls, errors and l
   captures (1 to 1000) in one file in the per-user data directory; switching it off stops writes and deletes nothing.
   Why: the user can recover what they dictated; text alone never leaves the computer. Rejected: opt-in like the
   recordings, deleting entries when switched off.
-- **The last dictation is an in-memory draft.** Settings → Last dictation & history holds the latest capture, even a failed or cancelled one, to
+- **The last dictation is an in-memory draft.** Settings → Dictation history & privacy holds the latest capture, even a failed or cancelled one, to
   edit and Copy; a newer capture waits while the draft is edited. Why: fix a dictation without dictating it again;
   Windows refuses to bring the bound window to the front from Settings, so Paste could not work there.
   Rejected: persisting drafts, replacing edits, Paste into the bound window, a self-retrying partial delivery.

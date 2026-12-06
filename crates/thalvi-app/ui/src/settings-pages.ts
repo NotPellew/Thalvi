@@ -3348,7 +3348,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing, spoken format & cleanup", "Writing server, models, prompts and app styles.", [
+    ["chat", "Writing server, spoken format & cleanup", "Writing models, prompts and app styles.", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,
@@ -3382,7 +3382,7 @@ export function buildPages(context: PageContext): Page[] {
         cueRows.error,
       ] },
     ]],
-    ["history", "Last dictation & history", "Recover dictated text and manage recordings and privacy.", [
+    ["history", "Dictation history & privacy", "Recover the last dictation and manage diagnostic recordings.", [
       { heading: "Latest draft", rows: [hist.last] },
       { heading: "History retention", rows: [
         hist.keep,

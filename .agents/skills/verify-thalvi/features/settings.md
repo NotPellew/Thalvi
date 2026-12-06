@@ -9,13 +9,13 @@ Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings
 ## Sub-features
 
 - `settings-open` opens on first start, from the tray or `ctl show [page]`; closing it hides it.
-- `settings-pages` lists **Mic, wake & shortcuts**, **Speech-to-text & fixes**, **Paste, send & commands**, **Writing, spoken format & cleanup**, **Overlay, theme & sounds**, **Last dictation & history**, and **App & updates** in that order. The narrow page picker keeps the same order.
+- `settings-pages` lists **Mic, wake & shortcuts**, **Speech-to-text & fixes**, **Paste, send & commands**, **Writing server, spoken format & cleanup**, **Overlay, theme & sounds**, **Dictation history & privacy**, and **App & updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
 - `settings-persist` the saved value is in `desktop.json` and returns after a restart.
 
 ## How to get to it (user POV)
 
-- Tray **Settings…**; tray **Last dictation…** opens Last dictation & history.
+- Tray **Settings…**; tray **Last dictation…** opens Dictation history & privacy.
 - Starting Thalvi again while it runs opens the window.
 - `thalvi-desktop show overlay` (any page: `listening`, `recognition`, `commands`, `chat`, `overlay`, `history`, `app`).
 

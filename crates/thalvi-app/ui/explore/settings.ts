@@ -383,7 +383,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 532,
     title: "History, delete an entry",
     steps: [
-      { kind: "click", name: "Last dictation & history" },
+      { kind: "click", name: "Dictation history & privacy" },
       { kind: "click", name: "Delete the entry from" },
     ],
   },
@@ -401,7 +401,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 534,
     title: "Discard the last dictation",
     steps: [
-      { kind: "click", name: "Last dictation & history" },
+      { kind: "click", name: "Dictation history & privacy" },
       { kind: "key", key: "Tab" },
       { kind: "click", name: "Discard last dictation" },
       { kind: "type", text: "." },
@@ -540,7 +540,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Writing, spoken format & cleanup" },
+      { kind: "click", name: "Writing server, spoken format & cleanup" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
