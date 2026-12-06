@@ -3677,7 +3677,7 @@ mod tests {
         let cases = [
             (
                 SpeechSource::direct("Office", "ws://127.0.0.1:9".to_owned()),
-                "The speech server \"Office\" at ws://127.0.0.1:9 was not ready after 8 seconds. Nothing was delivered. Check that it is running, or fix its address under Settings → Speech & fixes.",
+                "The speech server \"Office\" at ws://127.0.0.1:9 was not ready after 8 seconds. Nothing was delivered. Check that it is running, or fix its address under Settings → Providers.",
             ),
             (
                 SpeechSource::on_device("On this computer", "nemotron_160ms".to_owned()),

@@ -16,7 +16,7 @@ Spec: none — no runner drives the real app; download, hashing and timeouts are
 ## How to get to it (user POV)
 
 - Settings → **Capture & keys** → **Wake phrase & activation** → **Wake model (dictation)**.
-- Settings → **Speech & fixes** → **On this computer**; Settings → **Writing & format** → **Download chat model**.
+- Settings → **Speech & fixes** → **On this computer**; Settings → **Providers** → **Download chat model**.
 - `thalvi-desktop models` and `thalvi-desktop model-download <wake|speech|chat> NAME`, which show nothing on screen.
 
 ## Driving it with the rig

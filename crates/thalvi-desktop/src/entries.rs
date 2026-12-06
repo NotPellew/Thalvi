@@ -1,4 +1,4 @@
-//! Owns the list of speech servers in Settings → Speech & fixes: their kinds, validation, and the one active live entry.
+//! Owns recognizer entries, their validation, and the choice of the active one.
 
 use std::{fmt, path::PathBuf};
 

@@ -420,7 +420,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 536,
     title: "speech-model Download, then the refresh when it finishes",
     steps: [
-      { kind: "click", name: "Add a recognizer" },
+      { kind: "click", name: "Speech & fixes" },
       { kind: "click", name: "Download Nemotron Streaming" },
       { kind: "key", key: "Tab" },
       { kind: "wait", ms: 5000 },
@@ -456,7 +456,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 579,
     title: "Clear saved key in a speech server's form",
     steps: [
-      { kind: "click", name: "Speech & fixes" },
+      { kind: "click", name: "Providers" },
       { kind: "click", name: "Edit LLM Gateway" },
       { kind: "click", name: "Clear saved key" },
     ],
@@ -527,11 +527,11 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
   },
   {
     issue: 1017,
-    title: "Cancel while search filters out the Add a recognizer opener returns focus to the search",
+    title: "Cancel while search filters out the Add a speech server opener returns focus to the search",
     steps: [
-      { kind: "click", name: "Speech & fixes" },
-      { kind: "click", name: "Add a recognizer" },
-      // Typing "Kind" hides the opening Add a recognizer row; Cancel must not drop focus to the body.
+      { kind: "click", name: "Providers" },
+      { kind: "click", name: "Add a speech server" },
+      // Typing "Kind" hides the opening Add a speech server row; Cancel must not drop focus to the body.
       { kind: "click", name: "Search settings" },
       { kind: "type", text: "Kind" },
       { kind: "click", name: "Cancel" },
@@ -541,13 +541,14 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Writing & format" },
+      { kind: "click", name: "Providers" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
-      { kind: "focus", name: "Writing model" },
+      { kind: "focus", name: "Model on this server" },
       { kind: "type", text: "writer" },
       { kind: "key", key: "Tab" },
+      { kind: "click", name: "Writing" },
       { kind: "focus", name: "Writing prompt" },
       { kind: "type", text: "abc" },
       { kind: "key", key: "Tab" },

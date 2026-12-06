@@ -139,6 +139,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.server .tail { display: flex; align-items: center; gap: var(--inline-gap); margin-left: auto; }
 .trow.server > .applied { flex-basis: 100%; text-align: right; }
 .choices { display: grid; grid-template-columns: auto fit-content(40%) minmax(0, 1fr) auto; column-gap: var(--inline-gap); }
+.server-list { grid-template-columns: minmax(0, 1fr); }
 .choice { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: var(--stack-gap); padding: var(--row-pad-y) var(--field-pad-x); border-bottom: var(--hairline) solid var(--line); }
 .choice[data-on="true"] { background: var(--nav-current-bg); }
 .choice > input[type="radio"] { margin: 0; accent-color: var(--neon); }
@@ -159,6 +160,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .choice a { color: var(--neon); }
 .choice .trow.check { align-self: stretch; }
 .choices > .editor { grid-column: 1 / -1; }
+.server-list:has(+ .add-recognizer[hidden]):not(:has(.editor:not([hidden]) .row:not([hidden]))) { display: none; }
 .trow.add-recognizer { margin-top: var(--stack-gap); }
 @media (max-width: 720px) {
   .choice > .detail { grid-column: 2 / -1; grid-row: 2; }
@@ -211,7 +213,7 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .msg:has(+ .err:not(:empty)) { flex: 1 0 100%; }
 
 .stack.wide > select { width: 100%; min-width: 0; }
-.row.off, details.fold.off { display: none; }
+.row.off, .add-recognizer.off, details.fold.off { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--stack-gap); }
 .chips:empty { display: none; }
 .chip { display: inline-flex; align-items: center; gap: var(--chip-gap); font: var(--fs-13) var(--mono); }

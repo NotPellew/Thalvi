@@ -5,9 +5,9 @@ set -euo pipefail
 dir=$(dirname "$0")
 source "$dir/unmount-appimage"
 
-printf 'Recognition models\n| Adda recognizer |\n' | "$dir/check" page
-if printf 'Recognition models\n| Add a name or term |\n' | "$dir/check" page 2>/dev/null; then
-  echo 'Recognition screenshot passed without the Add a recognizer control' >&2
+printf 'Recognizer\n| Wordlist |\n' | "$dir/check" page
+if printf 'Recognizer\n| Add a name or term |\n' | "$dir/check" page 2>/dev/null; then
+  echo 'Recognition screenshot passed without the Word list' >&2
   exit 1
 fi
 

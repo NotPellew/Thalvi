@@ -49,7 +49,7 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
 // One list of recognizers: its rows line up on one grid and stay inside the card and the window. WebKitGTK sizes
 // a picker from its unbroken option text where Playwright's WebKit shrinks it, so the model picker gets that width.
 async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
-  const failures = await page.locator(".choices").evaluate((list) => {
+  const failures = await page.getByRole("region", { name: "Speech & fixes", exact: true }).locator(".choices").evaluate((list) => {
     const problems: string[] = [];
     const card = list.closest(".grp");
     const pages = document.querySelector("main .pages");
@@ -61,7 +61,6 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     };
     aligned(".choice > input[type=radio]", "radios");
     aligned(".choice > .detail", "row details");
-    aligned(".choice > .tail button", "Edit buttons");
     if (card !== null) {
       const bounds = card.getBoundingClientRect();
       for (const node of card.querySelectorAll("*")) {
@@ -196,29 +195,29 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
-    if (name === "Writing & format" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (name === "Providers" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
     if (name === "Speech & fixes") {
       await checkRecognizerList(page, pass);
-      const editor = page.locator(".choices > .editor");
-      for (const kind of kinds) {
-        await page.getByRole("button", { name: "Add a recognizer", exact: true }).click();
-        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
-        await editor.getByRole("heading").waitFor();
-        await check(page, `${name} > Add a recognizer > ${kind}`, pass);
-        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-      }
-      await page.locator(".choices .tail button").first().click();
-      await editor.getByRole("heading").waitFor();
-      await check(page, `${name} > Edit`, pass);
-      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-      await page.locator(".choices select").first().selectOption({ label: "Your own model folder…" });
+      await page.getByRole("region", { name, exact: true }).locator(".choices select").first().selectOption({ label: "Your own model folder…" });
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Writing & format") {
+    if (name === "Providers") {
+      const editor = page.locator(".choices > .editor:visible");
+      for (const kind of kinds) {
+        await page.getByRole("button", { name: "Add a speech server", exact: true }).click();
+        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
+        await editor.getByRole("heading").waitFor();
+        await check(page, `${name} > Add a speech server > ${kind}`, pass);
+        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+      await page.getByRole("region", { name, exact: true }).locator(".choices .tail button").first().click();
+      await editor.getByRole("heading").waitFor();
+      await check(page, `${name} > Edit`, pass);
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

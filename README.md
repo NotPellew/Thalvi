@@ -48,7 +48,7 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 
 ## Features
 
-### Speech recognition (**Settings → Speech-to-text & fixes**)
+### Speech recognition (**Settings → Speech & fixes**)
 
 - **On this computer (default):** runs offline via ONNX Runtime (`Nemotron Streaming` English default; `Nemotron Unified` 25 European languages with optional WebGPU on Linux; `Parakeet TDT` 25 European languages) or an app-managed `whisper.cpp` helper (`Whisper Turbo` CPU or Vulkan GPU, experimental), or your own ONNX model folder.
 - **Streaming & after-you-stop servers:** connect a WebSocket streaming server (such as the self-hosted recognizer below) or any OpenAI-compatible `/v1/audio/transcriptions` or audio chat endpoint.
@@ -77,14 +77,14 @@ speech/nemotron-asr.sh
 systemctl --user enable --now thalvi-asr
 ```
 
-Add it under **Settings → Speech-to-text & fixes → Add a recognizer**, kind **Streaming server**, with address `ws://127.0.0.1:8012` (or your machine's tailnet IP; keep `HOST` private as it has no auth) and any model name.
+Add it under **Settings → Providers → Add a speech server**, kind **Streaming server**, with address `ws://127.0.0.1:8012` (or your machine's tailnet IP; keep `HOST` private as it has no auth) and any model name.
 
 ## CLI, Hyprland & agent control
 
 `thalvi-desktop` talks to the running app over a private local socket/pipe (commands never start the app or return dictated text) and exits `0` on `"ok": true`:
 
 - **Listening & capture:** `toggle`, `pause`, `resume`, `cancel`, `hold-start`, `hold-end`, `write-start`, `write-end`, `copy-error`
-- **Status & UI:** `status` (Waybar JSON), `state` (JSON phase/overlay/recognizer), `watch [--json]`, `show [page]`, `quit`
+- **Status & UI:** `status` (Waybar JSON), `state` (JSON phase/overlay/recognizer), `watch [--json]`, `show [page]` (for example `show providers` for model setup or `show chat` for Writing), `quit`
 - **Setup & testing:** `models`, `model-download <wake|speech|chat> <name>`, `speech-check '<json>'`, `settings get`, `settings check '<json>'`, `settings set '<json>'`, `metrics summary`, `feed <wav-file>`
 
 See [`integrations/hyprland/`](integrations/hyprland/) for Waybar and `hyprland.conf` binding examples.

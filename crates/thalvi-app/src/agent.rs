@@ -50,10 +50,11 @@ const COMMANDS: [&str; 22] = [
 ];
 
 /// The settings pages `show` opens: the ids the Settings window defines.
-const PAGES: [&str; 7] = [
+const PAGES: [&str; 8] = [
     "listening",
     "recognition",
     "commands",
+    "providers",
     "chat",
     "overlay",
     "history",
@@ -1589,7 +1590,7 @@ mod tests {
     fn clean_dictation_is_refused_without_a_writing_endpoint_and_stored_only_when_on() {
         let bare = Rig::new("clean-bare", "{}");
         let change = json!({"writing": {"clean_dictation": true}});
-        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Writing & format → Source & server first.";
+        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Providers first.";
         assert_eq!(
             bare.ask(&Request::SettingsCheck {
                 settings: change.clone()
@@ -3008,16 +3009,16 @@ mod tests {
             })
         };
         assert_eq!(
-            show(Some("recognition")),
+            show(Some("providers")),
             json!({"ok": true, "took_effect": true})
         );
         assert_eq!(show(None), json!({"ok": true, "took_effect": true}));
-        assert_eq!(*lock(&rig.fake.pages), ["recognition"]);
+        assert_eq!(*lock(&rig.fake.pages), ["providers"]);
         let unknown = show(Some("wake"));
         assert_eq!(
             unknown,
             json!({"ok": false, "took_effect": false,
-                "error": "That is not a settings page. The pages are listening, recognition, commands, chat, overlay, history, app."})
+                "error": "That is not a settings page. The pages are listening, recognition, commands, providers, chat, overlay, history, app."})
         );
         assert_eq!(
             rig.fake.shown.load(Ordering::SeqCst),
