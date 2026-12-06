@@ -365,8 +365,10 @@
 }
 #settings[data-look="plain"] .what > :is(span, label) { font-weight: 500; }
 #settings[data-look="plain"] .what small { font-size: var(--fs-12); }
-/* A row's typing field or picker gets one shared width, so a form's fields line up and the label keeps its side. */
-#settings[data-look="plain"] .ctl > .stack > :is(input:not([type="checkbox"], [type="range"], [type="number"], [type="search"]), select, textarea) {
+/* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
+   Clear button, so a form's fields line up and the label keeps its side. */
+#settings[data-look="plain"] .ctl > .stack > :is(input:not([type="checkbox"], [type="range"], [type="number"], [type="search"]), select, textarea),
+#settings[data-look="plain"] .row[data-label="writing api key"] .ctl > .stack > .stack > input {
   width: var(--control-text-max);
   max-width: 100%;
   box-sizing: border-box;

@@ -559,7 +559,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add phrase-add" }, phrase.node, action.node, add), problem);
 }
 
-/** The word list as chips with a remove button each, and one box whose + (or Enter) adds its word. */
+/** The word list as chips with a remove button each, and one box whose Add (or Enter) adds its word. */
 function wordListTable({ settings, controls, apply }: PageContext): { node: HTMLElement; enable: (on: boolean) => void } {
   const chips = el("div", { class: "chips" });
   const problem = note();
@@ -617,7 +617,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
     });
   }
 
-  const add = button("+", addWord);
+  const add = button("Add", addWord);
   add.setAttribute("aria-label", "Add the word");
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
