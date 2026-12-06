@@ -393,17 +393,22 @@ async function checkOpeningAdd(page: Page, pass: Pass): Promise<void> {
   else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Writing & formatting > Opening phrase field and Add: one row, one height`);
 }
 
-async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
+/** Loads Settings into the page until its shell, its pages and its fonts are in; no layout is checked yet. */
+async function open(page: Page, url: string): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-11-17T12:00:00Z"));
   await page.goto(url);
   const nav = page.getByRole("navigation", { name: "Settings pages" });
-  const buttons = nav.getByRole("button");
-  const picker = nav.getByRole("combobox", { name: "Settings page" });
   // The dev server compiles on first request, and several passes load at once.
   await nav.getByRole("searchbox").waitFor({ timeout: 30000 });
   // The searchbox mounts with the shell before the pages load; wait for a real page button to be attached so a zero-page sweep cannot pass.
   await nav.getByRole("button", { includeHidden: true }).first().waitFor({ state: "attached" });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+async function sweep(page: Page, pass: Pass): Promise<void> {
+  const nav = page.getByRole("navigation", { name: "Settings pages" });
+  const buttons = nav.getByRole("button");
+  const picker = nav.getByRole("combobox", { name: "Settings page" });
   // At the narrow width the grouped sidebar is replaced by the labeled page chooser; reach every page through the real one.
   const narrow = await picker.isVisible();
   // Plain's sidebar keeps each short label on one line; the other looks may wrap one, the same in every state.
@@ -533,6 +538,35 @@ const engines: { name: string; launch: () => Promise<Browser> }[] = [
   { name: "webkit", launch: () => webkit.launch() },
 ];
 
+/** What a page reported while loading: failed and refused requests, error responses, script errors and crashes. */
+function recordLoad(page: Page): string[] {
+  const events: string[] = [];
+  page.on("requestfailed", (request) => events.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ""}`));
+  page.on("response", (response) => { if (response.status() >= 400) events.push(`HTTP ${String(response.status())}: ${response.url()}`); });
+  page.on("console", (message) => { if (message.type() === "error") events.push(`console error: ${message.text()}`); });
+  page.on("pageerror", (error) => events.push(`page error: ${error.message}`));
+  page.on("crash", () => events.push("page crashed"));
+  return events;
+}
+
+/** Resolves once the dev server answers a request with any status, or rejects after `ms`. */
+async function serving(base: string, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    try {
+      await fetch(base);
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw new Error(`the dev server at ${base} stopped answering`, { cause: error });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+// Loading is retried on a fresh page, a bounded number of times: on this shared runner a loopback connection is now and
+// then refused for a fraction of a second while the server keeps listening. Nothing is retried once Settings has loaded.
+const loadAttempts = 3;
+
 const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "silent" });
 try {
   await server.listen();
@@ -540,6 +574,8 @@ try {
   if (base === undefined) throw new Error("Settings dev server has no local URL");
   // Each engine and window size runs on its own page, a few at a time; a pass's lines name it, so their order doesn't matter.
   const browsers = await Promise.all(engines.map(async (engine) => ({ name: engine.name, browser: await engine.launch() })));
+  const failures: unknown[] = [];
+  let passes = 0;
   try {
     const jobs = browsers.flatMap(({ name, browser }) => viewports.map((viewport) => async () => {
       const size = `${String(viewport.width)}×${String(viewport.height)}`;
@@ -549,33 +585,52 @@ try {
         for (const dark of schemes) {
           for (const mode of modes) {
             const pass: Pass = { engine: name, size, look, mode: mode.name, pages: viewport.pages, dark };
-            // A fresh page per pass: WebKit's page process does not last a whole size's worth of passes.
-            const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC", colorScheme: dark ? "dark" : "light" });
-            page.setDefaultTimeout(5000);
-            await page.addInitScript(installStateProbe);
-            try {
-              await sweep(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`, pass);
-            } catch (error) {
-              throw new Error(`Settings layout failed at ${name} ${size} ${look}${dark ? " dark" : ""} ${mode.name}`, { cause: error });
-            } finally {
-              await page.close();
+            const where = `${name} ${size} ${look}${dark ? " dark" : ""} ${mode.name}`;
+            passes += 1;
+            // A failed pass is reported and the sweep goes on, so one failure never hides another pass's result.
+            for (let attempt = 1; ; attempt += 1) {
+              // A fresh page per pass: WebKit's page process does not last a whole size's worth of passes.
+              const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC", colorScheme: dark ? "dark" : "light" });
+              page.setDefaultTimeout(5000);
+              await page.addInitScript(installStateProbe);
+              const events = recordLoad(page);
+              try {
+                try {
+                  await open(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`);
+                } catch (error) {
+                  const why = `${String(error).split("\n")[0] ?? ""}${events.length ? `\n    ${events.join("\n    ")}` : ""}`;
+                  if (attempt >= loadAttempts) {
+                    failures.push(new Error(`Settings did not load at ${where} in ${String(loadAttempts)} attempts; the last: ${why}`, { cause: error }));
+                    break;
+                  }
+                  console.log(`${where}: Settings did not load on attempt ${String(attempt)}, loading it on a fresh page: ${why}`);
+                  await serving(base, 10000);
+                  continue;
+                }
+                await sweep(page, pass);
+              } catch (error) {
+                failures.push(new Error(`Settings layout failed at ${where}`, { cause: error }));
+              } finally {
+                await page.close();
+              }
+              break;
             }
           }
         }
       }
     }));
     const running = new Set<Promise<void>>();
-    const failures: unknown[] = [];
     for (const job of jobs) {
       const run: Promise<void> = job().catch((error: unknown) => { failures.push(error); }).finally(() => { running.delete(run); });
       running.add(run);
       if (running.size >= 4) await Promise.race(running);
     }
     await Promise.all(running);
-    if (failures.length) throw new AggregateError(failures, "Settings layout sweep failed");
   } finally {
     await Promise.all(browsers.map(({ browser }) => browser.close()));
   }
+  console.log(`${String(passes)} passes run`);
+  if (failures.length) throw new AggregateError(failures, "Settings layout sweep failed");
 } finally {
   await server.close();
 }
