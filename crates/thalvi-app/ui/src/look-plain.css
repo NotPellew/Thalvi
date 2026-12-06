@@ -426,12 +426,16 @@
 @media (min-width: 561px) {
   #settings[data-look="plain"] .grp { margin-top: 18px; }
 }
-#settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; text-wrap: balance; }
+#settings[data-look="plain"] nav button { line-height: 1.35; text-wrap: balance; }
+#settings[data-look="plain"] nav button .nav-lead { font-weight: var(--weight-label); color: var(--nav-text); }
+#settings[data-look="plain"] nav button .nav-rest { font-weight: 400; color: var(--mut); }
+#settings[data-look="plain"] nav button[data-nav-wrap="true"] .nav-lead { display: inline-block; width: 100%; }
+#settings[data-look="plain"] nav button:hover .nav-rest { color: var(--nav-text-hover); }
 #settings[data-look="plain"] .items { gap: 14px; }
 #settings[data-look="plain"] .nav-group { gap: 4px; }
 #settings[data-look="plain"] .nav-group-label { letter-spacing: 0.05em; }
+#settings[data-look="plain"] nav button[aria-current="page"] .nav-rest { color: var(--nav-current-text); }
 #settings[data-look="plain"] nav button[aria-current="page"] {
-  font-weight: var(--weight-label);
   background-image: linear-gradient(var(--neon), var(--neon));
   background-repeat: no-repeat;
   background-position: left center;
@@ -528,7 +532,6 @@
 @media (min-width: 1280px) {
   #settings[data-look="plain"] nav { width: 350px; }
   #settings[data-look="plain"] nav button { font-size: 13px; text-wrap: wrap; }
-  #settings[data-look="plain"] nav button[aria-current="page"] { font-weight: 500; }
 }
 /* Wide windows put the primary microphone select on the right like every other control, keeping width for long names. */
 @media (min-width: 561px) {

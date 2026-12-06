@@ -181,6 +181,9 @@ describe("pages", () => {
     expect(Array.from(root.querySelectorAll("nav [data-page]")).map((item) => item.getAttribute("data-page"))).toEqual(
       shape.map((page) => page.id),
     );
+    expect(Array.from(root.querySelectorAll("nav [data-page]"), (item) => item.textContent)).toEqual(
+      shape.map((page) => page.title),
+    );
     expect(shape).toEqual([
       {
         id: "listening",
