@@ -1,10 +1,9 @@
 //! One capture's private state: the live session, its hold release and why the loop stops.
 
-use super::outcome::CaptureError;
 use super::submit_preview::{Presentation, SubmitPreview};
 use super::{
-    Action, EndingListener, EngineState, FINISH_LIMIT, MIC_TIMEOUT, MIC_WATCHDOG, PREVIEW_WAIT,
-    cue_name, millis,
+    Action, CaptureError, EndingListener, EngineState, FINISH_LIMIT, MIC_TIMEOUT, MIC_WATCHDOG,
+    PREVIEW_WAIT, cue_name, millis,
 };
 use crate::audio::AudioError;
 use crate::capture::{CaptureRequest, CaptureRoute, CaptureSession};

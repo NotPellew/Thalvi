@@ -1,11 +1,9 @@
 //! Waits for a wake word or a dictation key and prepares the capture they start.
 
-use super::live::{Started, Woke};
-use super::outcome::ListenError;
 use super::{
     ACTIVITY_PEAK, CuePlayer, Engine, EngineState, FrameSource, HOLD_PREROLL_FRAMES, LEVEL_SPAN,
-    LEVEL_WINDOW, ListenState, WAKE_CLIP_FRAMES, WAKE_FLOOR_FRAMES, WAKE_FLOOR_PEAK, WakeDetector,
-    WakeTrigger, loudness, millis,
+    LEVEL_WINDOW, ListenError, ListenState, Started, WAKE_CLIP_FRAMES, WAKE_FLOOR_FRAMES,
+    WAKE_FLOOR_PEAK, WakeDetector, WakeTrigger, Woke, loudness, millis,
 };
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
 use crate::hold::{KeyMode, Press, Refusal};
