@@ -2,7 +2,7 @@
 // and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -543,6 +543,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
     },
     wordListSupport: (entry) => Promise.resolve(entry.kind !== "realtime"),
     appVersion: () => Promise.resolve(text("0.1.0 (fake)")),
+    buildInfo: () => Promise.resolve({ kind: "release", test: null } satisfies BuildInfo),
     getUpdateState: () => Promise.resolve(structuredClone(update)),
     onUpdate: (listener) => updateListeners.push(listener),
     checkForUpdates: () => {
@@ -556,5 +557,6 @@ export function fakeBackend(params: URLSearchParams): Backend {
       return Promise.resolve();
     },
     openReleaseNotes: () => Promise.resolve(),
+    openBuildPullRequest: () => Promise.resolve(),
   };
 }

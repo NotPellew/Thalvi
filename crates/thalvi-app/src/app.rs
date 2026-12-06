@@ -32,6 +32,7 @@ use thalvi_desktop::wake::HeadModel;
 use tokio::sync::watch;
 
 use crate::agent::{self, Catalog, ModelRow, Running, Switch};
+use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
 use crate::launch::{Launch, relaunch_shows_settings};
@@ -316,6 +317,8 @@ pub struct AppState {
     hold_unavailable: Option<&'static str>,
     /// Asks for update checks and tells what the update is doing.
     pub updates: Updates,
+    /// What kind of build this is; a test build guards the menu and login entries.
+    pub(crate) build: BuildKind,
     /// Set when the engine is about to close for an update, which is not a failure to show.
     restarting: AtomicBool,
     /// Set by the settings window once it wears its look's styles.
@@ -417,6 +420,7 @@ impl AppState {
             hold_watch: Mutex::new(held.watch),
             hold_unavailable: held.unavailable,
             updates,
+            build: build::kind(running),
             restarting: AtomicBool::new(false),
             settings_ready: AtomicBool::new(false),
             settings_wanted: AtomicBool::new(false),
@@ -505,9 +509,10 @@ impl AppState {
         Arc::clone(&self.host)
     }
 
-    /// Puts the startup entry back if the user wants Thalvi to start at login.
+    /// Puts the startup entry back if the user wants Thalvi to start at login. A test build never
+    /// rewrites the entry, so its start leaves it alone.
     fn restore_login(&self, registration: &impl Registration) {
-        let problem = startup::restore(registration, self.config().start_at_login)
+        let problem = startup::restore(registration, self.config().start_at_login, self.build)
             .err()
             .map(|error| error.to_string());
         *self
@@ -525,9 +530,10 @@ impl AppState {
             .clone()
     }
 
-    /// Rewrites the app menu entry if the user wants Thalvi in the menu.
+    /// Rewrites the app menu entry if the user wants Thalvi in the menu. A test build never rewrites
+    /// the entry, so its start leaves it alone.
     fn restore_menu_entry(&self, entry: &impl MenuEntry) {
-        let problem = menu_entry::restore(entry, self.config().show_in_menu).err();
+        let problem = menu_entry::restore(entry, self.config().show_in_menu, self.build).err();
         *self
             .menu_problem
             .lock()
@@ -817,6 +823,8 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::get_update_state,
             commands::check_for_updates,
             commands::open_release_notes,
+            commands::build_info,
+            commands::open_build_pull_request,
         ])
         .setup(move |app| {
             // Tauri turns an error from this hook into a panic, so it is reported here instead.
@@ -1329,11 +1337,15 @@ impl Running for Live {
     fn set_switch(&self, switch: Switch, on: bool) -> Result<(), String> {
         let state = self.0.state::<AppState>();
         match switch {
-            Switch::StartAtLogin => startup::set(&self.0, on, || state.remember_login(on))
-                .map_err(|error| error.to_string()),
-            Switch::ShowInMenu => menu_entry::set(&menu_entry::System::from_env(), on, || {
-                state.remember_menu_entry(on)
-            }),
+            Switch::StartAtLogin => {
+                startup::set(&self.0, on, state.build, || state.remember_login(on))
+                    .map_err(|error| error.to_string())
+            }
+            Switch::ShowInMenu => {
+                menu_entry::set(&menu_entry::System::from_env(), on, state.build, || {
+                    state.remember_menu_entry(on)
+                })
+            }
         }?;
         let _ = self.0.emit(CHANGED_ELSEWHERE_EVENT, ());
         Ok(())

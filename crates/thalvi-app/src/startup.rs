@@ -5,6 +5,7 @@ use std::fmt;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::build::BuildKind;
 use crate::switch::{SwitchState, Unavailable};
 
 #[cfg(target_os = "linux")]
@@ -16,6 +17,9 @@ mod windows;
 use linux as os;
 #[cfg(target_os = "windows")]
 use windows as os;
+
+const TEST_BUILD_REASON: &str =
+    "A test build never changes the login entry; change it in the normal build (`try-pr --back`).";
 
 /// The name of the login entry, which the system's startup list shows.
 pub const APP_NAME: &str = "Thalvi";
@@ -135,14 +139,22 @@ pub fn state(registration: &impl Registration) -> Result<bool, StartupError> {
     registration.is_enabled().map_err(StartupError::Read)
 }
 
-/// What the Settings switch shows: the OS's state, or why this session offers no switch.
+/// What the Settings switch shows: the OS's state, or why this session offers no switch. A test
+/// build never changes the login entry, so it offers no switch for it.
 ///
 /// # Errors
 /// [`StartupError::Read`] when the OS cannot be asked.
 pub fn switch(
     registration: &impl Registration,
     restore_problem: Option<String>,
+    build: BuildKind,
 ) -> Result<SwitchState, StartupError> {
+    if build.test().is_some() {
+        return Ok(SwitchState::Unavailable(Unavailable {
+            reason: TEST_BUILD_REASON.to_owned(),
+            line: None,
+        }));
+    }
     if let Some(unavailable) = registration.unavailable() {
         return Ok(SwitchState::Unavailable(unavailable));
     }
@@ -154,6 +166,7 @@ pub fn switch(
 
 /// Adds or removes the startup entry, checks that the OS holds it as asked, then has `remember`
 /// save the choice as Thalvi's login preference. A change the OS did not take is not remembered.
+/// A test build refuses the change.
 ///
 /// # Errors
 /// [`StartupError::Unavailable`] when the session would never run the entry,
@@ -163,8 +176,12 @@ pub fn switch(
 pub fn set(
     registration: &impl Registration,
     on: bool,
+    build: BuildKind,
     remember: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), StartupError> {
+    if build.test().is_some() {
+        return Err(StartupError::Unavailable(TEST_BUILD_REASON.to_owned()));
+    }
     if let Some(unavailable) = registration.unavailable() {
         return Err(StartupError::Unavailable(unavailable.reason));
     }
@@ -182,19 +199,24 @@ pub fn set(
 
 /// Re-adds the startup entry on start when the user's preference is on: a Windows upgrade removes
 /// it, and an `AppImage` that moved needs its path refreshed. Does nothing when the preference is
-/// off, or when the session would never run the entry; the switch then says why.
+/// off, when the session would never run the entry, or for a test build, which never rewrites the
+/// entry; the switch then says why.
 ///
 /// # Errors
 /// [`StartupError::TurnedOff`] when the user turned Thalvi off in the system's startup list,
 /// otherwise as [`set`].
-pub fn restore(registration: &impl Registration, preferred: bool) -> Result<(), StartupError> {
-    if !preferred || registration.unavailable().is_some() {
+pub fn restore(
+    registration: &impl Registration,
+    preferred: bool,
+    build: BuildKind,
+) -> Result<(), StartupError> {
+    if build.test().is_some() || !preferred || registration.unavailable().is_some() {
         return Ok(());
     }
     if registration.turned_off_by_user() {
         return Err(StartupError::TurnedOff);
     }
-    set(registration, true, || Ok(()))
+    set(registration, true, build, || Ok(()))
 }
 
 #[cfg(test)]
@@ -256,9 +278,9 @@ mod tests {
     fn the_entry_is_off_until_enabled_and_each_change_is_read_back() {
         let os = Fake::default();
         assert_eq!(state(&os), Ok(false));
-        assert_eq!(set(&os, true, || Ok(())), Ok(()));
+        assert_eq!(set(&os, true, BuildKind::Release, || Ok(())), Ok(()));
         assert_eq!(state(&os), Ok(true), "a later read, such as on relaunch");
-        assert_eq!(set(&os, false, || Ok(())), Ok(()));
+        assert_eq!(set(&os, false, BuildKind::Release, || Ok(())), Ok(()));
         assert_eq!(state(&os), Ok(false));
     }
 
@@ -339,7 +361,11 @@ mod tests {
         for (name, os, steps) in rows {
             for (entry, on, changed, read) in steps {
                 os.entry.set(entry);
-                assert_eq!(set(&os, on, || Ok(())), changed, "{name} {on}");
+                assert_eq!(
+                    set(&os, on, BuildKind::Release, || Ok(())),
+                    changed,
+                    "{name} {on}"
+                );
                 assert_eq!(state(&os), read, "{name} {on}");
             }
         }
@@ -369,7 +395,7 @@ mod tests {
             Ok(())
         };
         let os = Fake::default();
-        assert_eq!(set(&os, true, remember), Ok(()));
+        assert_eq!(set(&os, true, BuildKind::Release, remember), Ok(()));
         assert_eq!(remembered.get(), 1);
 
         for os in [
@@ -386,7 +412,7 @@ mod tests {
                 ..Fake::default()
             },
         ] {
-            assert!(set(&os, true, remember).is_err());
+            assert!(set(&os, true, BuildKind::Release, remember).is_err());
         }
         assert_eq!(
             remembered.get(),
@@ -394,7 +420,10 @@ mod tests {
             "a change the OS did not take is not remembered"
         );
 
-        let error = set(&Fake::default(), true, || Err("disk full".to_owned())).unwrap_err();
+        let error = set(&Fake::default(), true, BuildKind::Release, || {
+            Err("disk full".to_owned())
+        })
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             "Thalvi changed its startup entry but could not save that choice, so it may be undone when Thalvi next starts: disk full"
@@ -404,12 +433,12 @@ mod tests {
     #[test]
     fn a_wanted_entry_is_put_back_on_start_and_an_unwanted_one_is_left_alone() {
         let missing = Fake::default();
-        assert_eq!(restore(&missing, true), Ok(()));
+        assert_eq!(restore(&missing, true, BuildKind::Release), Ok(()));
         assert_eq!(state(&missing), Ok(true));
 
         let moved = Fake::default();
         moved.entry.set(true);
-        assert_eq!(restore(&moved, true), Ok(()));
+        assert_eq!(restore(&moved, true, BuildKind::Release), Ok(()));
         assert_eq!(
             moved.enables.get(),
             1,
@@ -419,7 +448,7 @@ mod tests {
         for entry in [false, true] {
             let untouched = Fake::default();
             untouched.entry.set(entry);
-            assert_eq!(restore(&untouched, false), Ok(()));
+            assert_eq!(restore(&untouched, false, BuildKind::Release), Ok(()));
             assert_eq!(
                 (
                     untouched.entry.get(),
@@ -438,7 +467,9 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            restore(&refused, true).unwrap_err().to_string(),
+            restore(&refused, true, BuildKind::Release)
+                .unwrap_err()
+                .to_string(),
             "Thalvi could not be set to start at login: permission denied"
         );
 
@@ -447,7 +478,7 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            restore(&ignored, true),
+            restore(&ignored, true, BuildKind::Release),
             Err(StartupError::NotKept { on: true })
         );
 
@@ -455,9 +486,12 @@ mod tests {
             turned_off_in_system: true,
             ..Fake::default()
         };
-        assert_eq!(restore(&off_in_system, true), Err(StartupError::TurnedOff));
+        assert_eq!(
+            restore(&off_in_system, true, BuildKind::Release),
+            Err(StartupError::TurnedOff)
+        );
         assert_eq!(off_in_system.enables.get(), 0);
-        assert_eq!(restore(&off_in_system, false), Ok(()));
+        assert_eq!(restore(&off_in_system, false, BuildKind::Release), Ok(()));
     }
 
     #[test]
@@ -470,13 +504,57 @@ mod tests {
             unavailable: Some(reason.clone()),
             ..Fake::default()
         };
-        assert_eq!(switch(&os, None), Ok(SwitchState::Unavailable(reason)));
         assert_eq!(
-            set(&os, true, || Ok(())),
+            switch(&os, None, BuildKind::Release),
+            Ok(SwitchState::Unavailable(reason))
+        );
+        assert_eq!(
+            set(&os, true, BuildKind::Release, || Ok(())),
             Err(StartupError::Unavailable("Nothing runs it.".to_owned()))
         );
-        assert_eq!(restore(&os, true), Ok(()));
+        assert_eq!(restore(&os, true, BuildKind::Release), Ok(()));
         assert_eq!((os.enables.get(), os.disables.get()), (0, 0));
+    }
+
+    #[test]
+    fn a_test_build_never_rewrites_the_login_entry_or_changes_its_preference() {
+        let test = BuildKind::Test(crate::build::TestBuild {
+            pr: 1020,
+            commit: "a4c7246",
+        });
+        let remembered = Cell::new(0);
+        let remember = || {
+            remembered.set(remembered.get() + 1);
+            Ok(())
+        };
+
+        let os = Fake::default();
+        for on in [true, false] {
+            assert_eq!(set(&os, on, test, remember), Err(StartupError::Unavailable("A test build never changes the login entry; change it in the normal build (`try-pr --back`).".to_owned())));
+        }
+        assert_eq!(remembered.get(), 0);
+        assert_eq!(
+            (os.enables.get(), os.disables.get(), os.entry.get()),
+            (0, 0, false)
+        );
+
+        let moved = Fake::default();
+        moved.entry.set(true);
+        assert_eq!(restore(&moved, true, test), Ok(()));
+        assert_eq!(moved.enables.get(), 0, "no rewrite on start either");
+
+        let unreadable = Fake {
+            unreadable: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            switch(&unreadable, None, test),
+            Ok(SwitchState::Unavailable(Unavailable {
+                reason: "A test build never changes the login entry; change it in the normal build (`try-pr --back`).".to_owned(),
+                line: None,
+            })),
+            "no switch is offered, and the OS is not even asked"
+        );
     }
 
     #[test]
@@ -484,7 +562,7 @@ mod tests {
         let os = Fake::default();
         let problem = Some("Thalvi could not be set to start at login: busy".to_owned());
         assert_eq!(
-            switch(&os, problem.clone()),
+            switch(&os, problem.clone(), BuildKind::Release),
             Ok(SwitchState::Available {
                 on: false,
                 problem: problem.clone()
@@ -492,7 +570,7 @@ mod tests {
         );
         os.entry.set(true);
         assert_eq!(
-            switch(&os, problem),
+            switch(&os, problem, BuildKind::Release),
             Ok(SwitchState::Available {
                 on: true,
                 problem: None

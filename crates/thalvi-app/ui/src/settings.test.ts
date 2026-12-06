@@ -3868,6 +3868,39 @@ describe("live controls", () => {
     await open();
     expect(rowOf("Version").querySelector("output")?.textContent).toBe("1.2.3");
   });
+
+  it("shows no test-build mark on a normal build", async () => {
+    await open();
+    expect(rowOf("Version").querySelector<HTMLElement>("span.badge")?.hidden).toBe(true);
+    expect(rowOf("Version").querySelector("a")).toBeNull();
+  });
+
+  it("marks a test build of a pull request beside the version, with the PR linked", async () => {
+    const stub = stubBackend();
+    stub.backend.appVersion.mockResolvedValue("0.1.5-pr.1020.12");
+    stub.backend.buildInfo.mockResolvedValue({
+      kind: "test",
+      test: {
+        pr: 1020,
+        commit: "a4c7246",
+        badge: "Test build · PR #1020 · a4c7246",
+        prUrl: "https://github.com/NotPellew/Thalvi/pull/1020",
+      },
+    });
+    mountSettings(root, stub.backend);
+    await settle();
+    const version = rowOf("Version");
+    expect(version.querySelector("output")?.textContent).toBe("0.1.5-pr.1020.12");
+    const link = version.querySelector("a");
+    expect(link?.textContent).toBe("PR #1020");
+    expect(link?.getAttribute("href")).toBe("https://github.com/NotPellew/Thalvi/pull/1020");
+    expect(version.querySelector("span.badge")?.textContent).toBe(" · Test build · PR #1020 · a4c7246");
+    stub.backend.openBuildPullRequest.mockRejectedValueOnce("No browser could be opened.");
+    link?.click();
+    await settle();
+    expect(stub.backend.openBuildPullRequest).toHaveBeenCalledOnce();
+    expect(version.querySelector(".note")?.textContent).toBe("No browser could be opened.");
+  });
 });
 
 describe("updates", () => {
@@ -4013,6 +4046,36 @@ describe("updates", () => {
     choose(control("Update channel", "select"), "stable");
     await settle();
     expect(note()?.textContent).toContain("stays on this build");
+  });
+
+  it("on a test build, says it never updates itself and how to return, and hides the development-build note", async () => {
+    const stub = stubBackend({ ...structuredClone(SETTINGS), update_channel: "stable" });
+    stub.backend.appVersion.mockResolvedValue("0.1.5-pr.1020.12");
+    stub.backend.buildInfo.mockResolvedValue({
+      kind: "test",
+      test: {
+        pr: 1020,
+        commit: "a4c7246",
+        badge: "Test build · PR #1020 · a4c7246",
+        prUrl: "https://github.com/NotPellew/Thalvi/pull/1020",
+      },
+    });
+    mountSettings(root, stub.backend);
+    await settle();
+    const row = rowOf("Check for updates");
+    const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("doesn't update itself"));
+    expect(testNote?.hidden).toBe(false);
+    expect(testNote?.textContent).toBe("This test build doesn't update itself. Run `try-pr --back` to return.");
+
+    stub.update(state({ state: "unsupported", message: "Test build of PR #1020. It doesn't update itself." }));
+    expect(status()?.textContent).toBe("Test build of PR #1020. It doesn't update itself.");
+    const check = inRow("Check for updates");
+    expect(check.disabled).toBe(false);
+    check.click();
+    expect(stub.backend.checkForUpdates).toHaveBeenCalledOnce();
+
+    const stays = Array.from(rowOf("Update channel").querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("stays on this build"));
+    expect(stays === undefined || stays.hidden).toBe(true);
   });
 });
 

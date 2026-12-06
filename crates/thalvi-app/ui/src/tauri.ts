@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DownloadFailure, errorText } from "./contract.ts";
-import type { AudioStatus, Backend, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
+import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
 
 /** The rejection of `download_speech_model`, which carries `{ message, causes }`, as a typed error. */
 function downloadFailure(rejection: unknown): DownloadFailure {
@@ -131,6 +131,7 @@ export function tauriBackend(): Backend {
     checkSpeechEntry: (entry) => invoke<undefined>("check_speech_entry", { entry }),
     wordListSupport: (entry) => invoke<boolean>("word_list_support", { entry }),
     appVersion: getVersion,
+    buildInfo: () => invoke<BuildInfo>("build_info"),
     getUpdateState: () => invoke<UpdateState>("get_update_state"),
     onUpdate: (listener) => {
       void listen<UpdateState>("thalvi://update", (event) => {
@@ -139,5 +140,6 @@ export function tauriBackend(): Backend {
     },
     checkForUpdates: () => invoke<undefined>("check_for_updates"),
     openReleaseNotes: () => invoke<undefined>("open_release_notes"),
+    openBuildPullRequest: () => invoke<undefined>("open_build_pull_request"),
   };
 }

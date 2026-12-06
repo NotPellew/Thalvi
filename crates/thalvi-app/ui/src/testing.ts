@@ -1,7 +1,7 @@
 // Test doubles shared by the page tests.
 
 import { vi } from "vitest";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { applyPatch } from "./fake.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -259,10 +259,12 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     checkSpeechEntry: vi.fn<(entry: SpeechEntry) => Promise<void>>(() => Promise.resolve()),
     wordListSupport: vi.fn<(entry: LiveEntry) => Promise<boolean>>(() => Promise.resolve(true)),
     appVersion: vi.fn(() => Promise.resolve("1.2.3")),
+    buildInfo: vi.fn(() => Promise.resolve<BuildInfo>({ kind: "release", test: null })),
     getUpdateState: vi.fn<() => Promise<UpdateState>>(() => Promise.resolve(structuredClone(updateState))),
     onUpdate: vi.fn((listener: (state: UpdateState) => void) => updateListeners.push(listener)),
     checkForUpdates: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     openReleaseNotes: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    openBuildPullRequest: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   } satisfies Backend;
   return {
     backend,

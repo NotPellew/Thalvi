@@ -70,6 +70,14 @@ bundle() {
     stage_windows_webgpu
     extra=(--config tauri.webgpu.windows.json)
   fi
+  if [[ -n ${THALVI_PR_NUMBER:-} ]]; then
+    local version
+    version=$(cargo metadata --no-deps --format-version 1 --locked |
+      jq -er '.packages[] | select(.name == "thalvi-app") | .version')
+    version="$version-pr.$THALVI_PR_NUMBER.$GITHUB_RUN_NUMBER"
+    local -x THALVI_BUILD="pr:$THALVI_PR_NUMBER:${THALVI_PR_HEAD:0:7}"
+    extra+=(--config "{\"version\":\"$version\"}")
+  fi
   step .github/scripts/whisper-helper crates/thalvi-app/helpers/whisper
   in_dir crates/thalvi-app "${@:2}" npm exec --prefix ui -- tauri build --bundles "$1" \
     --config tauri.whisper.json "${extra[@]}" -- --locked
@@ -177,13 +185,14 @@ gate_docs() {
 gate_release() {
   step .github/scripts/release-no-update-fixture .github/workflows/release.yml
   step .github/scripts/release-gate.test.sh
+  step python3 -B .github/scripts/test-builds.test.py
   step python3 -B .github/scripts/e2e/upgrade-from-release.test.py
   step npm ci --ignore-scripts --prefix crates/thalvi-app/ui
   step "${SHELLCHECK[@]}" .github/scripts/updater-feed .github/scripts/updater-feed.test.sh \
     .github/scripts/newer-version .github/scripts/newer-version.test.sh \
     .github/scripts/release-version .github/scripts/release-version.test.sh .github/scripts/release-gate.test.sh \
     .github/scripts/release-no-update-fixture .github/scripts/release-no-update-fixture.test.sh \
-    .github/scripts/update-ab
+    .github/scripts/update-ab .github/scripts/try-pr
   step .github/scripts/release-no-update-fixture.test.sh
   step .github/scripts/updater-feed.test.sh
   step .github/scripts/newer-version.test.sh

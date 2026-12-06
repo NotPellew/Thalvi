@@ -8,6 +8,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Wry};
 use thalvi_desktop::capture::CaptureRoute;
 
+use crate::build::{self, BuildKind};
 use crate::status::{LighterModel, Status};
 use crate::update::Snapshot;
 
@@ -264,11 +265,18 @@ pub struct Tray {
     update: MenuItem<Wry>,
     /// The state in words and the update's news, which the header and the tooltip put together.
     said: Mutex<(String, Option<String>)>,
+    /// A test build's badge, which the header and the tooltip name first; Linux trays show no
+    /// tooltip, but they show the menu the header is in.
+    badge: Option<String>,
 }
 
-/// The state in words, with the update's news after it when there is some.
-fn headline(title: &str, remark: Option<&str>) -> String {
-    remark.map_or_else(|| title.to_owned(), |remark| format!("{title} — {remark}"))
+/// The state in words, with the test build's badge first and the update's news after it.
+fn headline(title: &str, remark: Option<&str>, badge: Option<&str>) -> String {
+    let mut text = badge.map_or_else(|| title.to_owned(), |badge| format!("{badge} — {title}"));
+    if let Some(remark) = remark {
+        text = format!("{text} — {remark}");
+    }
+    text
 }
 
 /// The tray item that switches to the offered lighter model.
@@ -287,7 +295,11 @@ impl Tray {
         has_details: bool,
     ) -> tauri::Result<Self> {
         let remark = updates.remark();
-        let said = headline(&title(status), remark.as_deref());
+        let badge = match build::kind(&app.package_info().version) {
+            BuildKind::Test(test) => Some(test.badge()),
+            BuildKind::Release | BuildKind::Development => None,
+        };
+        let said = headline(&title(status), remark.as_deref(), badge.as_deref());
         let header = MenuItem::with_id(app, "state", &said, false, None::<&str>)?;
         let update = MenuItem::with_id(app, UPDATE, updates.tray().0, true, None::<&str>)?;
         let toggle = MenuItem::with_id(app, TOGGLE, toggle_text(paused), true, None::<&str>)?;
@@ -354,12 +366,13 @@ impl Tray {
             offering: Mutex::new(false),
             update,
             said: Mutex::new((title(status), remark)),
+            badge,
         })
     }
 
     fn say(&self) {
         let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        let text = headline(&said.0, said.1.as_deref());
+        let text = headline(&said.0, said.1.as_deref(), self.badge.as_deref());
         let _ = self.icon.set_tooltip(Some(&text));
         let _ = self.header.set_text(text);
     }
@@ -628,8 +641,17 @@ mod tests {
                 "Thalvi: listening — updated to 0.2.0",
             ),
         ] {
-            assert_eq!(headline("Thalvi: listening", remark), expected);
+            assert_eq!(headline("Thalvi: listening", remark, None), expected);
         }
+        let badge = "Test build · PR #1020 · a4c7246";
+        assert_eq!(
+            headline("Thalvi: listening", None, Some(badge)),
+            "Test build · PR #1020 · a4c7246 — Thalvi: listening"
+        );
+        assert_eq!(
+            headline("Thalvi: listening", Some("updated to 0.2.0"), Some(badge)),
+            "Test build · PR #1020 · a4c7246 — Thalvi: listening — updated to 0.2.0"
+        );
         for (paused, expected) in [(true, "Resume listening"), (false, "Pause listening")] {
             assert_eq!(toggle_text(paused), expected);
         }
