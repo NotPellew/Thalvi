@@ -1,0 +1,904 @@
+//! Holds every recognizer session to the contract the engine relies on: one table of rows, each run against every session kind on a scripted backend.
+
+mod helper;
+mod live;
+mod local;
+mod openai;
+mod realtime;
+
+use std::any::Any;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use tokio::sync::watch;
+
+use crate::chosen::ChosenSession;
+use crate::frame::{FRAME_SAMPLES, Frame};
+use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
+use crate::whisper::Launcher;
+
+const WAIT: Duration = Duration::from_secs(5);
+const SPEECH: Frame = [100; FRAME_SAMPLES];
+const SILENCE: Frame = [0; FRAME_SAMPLES];
+/// The silence a session that asks for it gets after a release.
+const FLUSH: &str = "ZZZ";
+/// How often a check looks again before it takes an absent event for one that will not come.
+const POLLS: usize = 50;
+/// Enough audio for a GPU Whisper helper to start its first preview.
+const PREVIEW_AUDIO: &str = "SSSSSSSSSSSSS";
+
+type Check = Result<(), String>;
+
+macro_rules! ensure {
+    ($condition:expr, $($say:tt)+) => {
+        if !$condition {
+            return Err(format!($($say)+));
+        }
+    };
+}
+
+fn partial(text: &str) -> RecognizerEvent {
+    RecognizerEvent::Partial(text.to_owned())
+}
+
+fn the_final(text: &str) -> RecognizerEvent {
+    RecognizerEvent::Final(text.to_owned())
+}
+
+/// What a scripted backend does with its answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    No,
+    /// A streaming model stays on its first frame until released; a buffered one holds its reply.
+    Start,
+    /// The backend keeps back the answer to the release (streaming) or to the request (buffered).
+    Answer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Says {
+    Words,
+    Fails,
+}
+
+#[derive(Clone, Copy)]
+struct Plan {
+    says: Says,
+    hold: Hold,
+    /// A buffered backend that can show text before the end does so.
+    preview: bool,
+}
+
+impl Plan {
+    const SAYS: Self = Self {
+        says: Says::Words,
+        hold: Hold::No,
+        preview: false,
+    };
+    const HELD: Self = Self {
+        hold: Hold::Answer,
+        ..Self::SAYS
+    };
+    const HELD_AT_START: Self = Self {
+        hold: Hold::Start,
+        ..Self::SAYS
+    };
+    const FAILS: Self = Self {
+        says: Says::Fails,
+        ..Self::SAYS
+    };
+    const PREVIEWS: Self = Self {
+        preview: true,
+        ..Self::HELD
+    };
+}
+
+/// Holds a backend's answer until the test lets it go.
+struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+    now_open: watch::Sender<bool>,
+}
+
+impl Gate {
+    fn new(open: bool) -> Self {
+        Self {
+            open: Mutex::new(open),
+            changed: Condvar::new(),
+            now_open: watch::channel(open).0,
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+        self.now_open.send_replace(true);
+    }
+
+    /// For a backend on a thread of its own; gives up after [`WAIT`] so a failed test ends.
+    fn wait_blocking(&self) {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.changed
+                .wait_timeout_while(open, WAIT, |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    async fn wait(&self) {
+        let _ = tokio::time::timeout(WAIT, self.now_open.subscribe().wait_for(|open| *open)).await;
+    }
+}
+
+/// What a scripted backend reports about itself, for the checks that look at the backend.
+trait Probe: Send + Sync {
+    /// The frames (streaming) or requests for the final text (buffered) the backend has been handed.
+    fn received(&self) -> usize;
+
+    /// What [`received`](Self::received) reaches when `sent` frames are on their way.
+    fn settled(&self, sent: usize) -> usize;
+
+    /// Whether the backend has what it will answer and waits to be released.
+    fn holding(&self) -> bool;
+
+    fn release(&self);
+
+    /// Whether the backend has noticed that its session let go.
+    fn let_go(&self) -> bool;
+}
+
+/// The counts the scripted backends share.
+struct Counters {
+    received: AtomicUsize,
+    holding: AtomicBool,
+    let_go: AtomicBool,
+    gate: Gate,
+    /// What `received` stays at when the backend stops at its first frame or request.
+    settled: Option<usize>,
+}
+
+impl Counters {
+    fn new(held: bool, settled: Option<usize>) -> Self {
+        Self {
+            received: AtomicUsize::new(0),
+            holding: AtomicBool::new(false),
+            let_go: AtomicBool::new(false),
+            gate: Gate::new(!held),
+            settled,
+        }
+    }
+}
+
+impl Probe for Arc<Counters> {
+    fn received(&self) -> usize {
+        self.received.load(Ordering::SeqCst)
+    }
+
+    fn settled(&self, sent: usize) -> usize {
+        self.settled.unwrap_or(sent)
+    }
+
+    fn holding(&self) -> bool {
+        self.holding.load(Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        self.gate.release();
+    }
+
+    fn let_go(&self) -> bool {
+        self.let_go.load(Ordering::SeqCst)
+    }
+}
+
+/// A scripted speaker for the streaming backends: a loud frame adds the next word to the stretch
+/// it is in, and the first quiet frame after a stretch ends it.
+#[derive(Default)]
+struct Voice {
+    stretch: Vec<&'static str>,
+    said: usize,
+}
+
+impl Voice {
+    const WORDS: [&'static str; 3] = ["one", "two", "three"];
+
+    fn hear(&mut self, loud: bool) -> Vec<RecognizerEvent> {
+        if loud {
+            self.stretch
+                .push(Self::WORDS[self.said % Self::WORDS.len()]);
+            self.said += 1;
+            vec![RecognizerEvent::Partial(self.stretch.join(" "))]
+        } else {
+            self.end()
+        }
+    }
+
+    fn end(&mut self) -> Vec<RecognizerEvent> {
+        if self.stretch.is_empty() {
+            return Vec::new();
+        }
+        let text = self.stretch.join(" ");
+        self.stretch.clear();
+        vec![RecognizerEvent::Final(text)]
+    }
+}
+
+/// Ends a scripted server with its test.
+struct EndsWithTest(tokio::task::JoinHandle<()>);
+
+impl Drop for EndsWithTest {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A session on its scripted backend.
+struct Opened<S> {
+    session: S,
+    probe: Box<dyn Probe>,
+    /// What a buffered backend answers once the capture has ended.
+    answer: Vec<RecognizerEvent>,
+    /// The text a buffered backend shows before the end, when it can.
+    preview: Option<&'static str>,
+    /// Keeps the backend running.
+    _backend: Box<dyn Any>,
+}
+
+/// One session kind: its scripted backend, and how to make it speak, fail and say what it received.
+trait Adapter {
+    type Session: RecognizerSession;
+    type Launcher: Launcher;
+
+    /// Whether the session holds its audio until the capture ends.
+    const BUFFERED: bool;
+    /// Whether a streaming session counts the audio it still owes and answers the end of its input.
+    const TRACKS_BACKLOG: bool;
+
+    fn name(&self) -> String;
+
+    fn open(&self, plan: Plan) -> impl Future<Output = Opened<Self::Session>>;
+}
+
+/// An adapter whose session `ChosenSession` can wrap.
+trait Wrap: Adapter {
+    fn choose(session: Self::Session) -> ChosenSession<Self::Launcher>;
+}
+
+/// `ChosenSession` around the session of `A`, on the same backend.
+struct Chosen<A>(A);
+
+impl<A: Wrap> Adapter for Chosen<A> {
+    type Session = ChosenSession<A::Launcher>;
+    type Launcher = A::Launcher;
+
+    const BUFFERED: bool = A::BUFFERED;
+    const TRACKS_BACKLOG: bool = A::TRACKS_BACKLOG;
+
+    fn name(&self) -> String {
+        format!("ChosenSession around {}", self.0.name())
+    }
+
+    async fn open(&self, plan: Plan) -> Opened<Self::Session> {
+        let opened = self.0.open(plan).await;
+        Opened {
+            session: A::choose(opened.session),
+            probe: opened.probe,
+            answer: opened.answer,
+            preview: opened.preview,
+            _backend: opened._backend,
+        }
+    }
+}
+
+/// How a check waits for the next event.
+#[derive(Clone, Copy)]
+enum Wait {
+    Patient,
+    /// Drops the wait after every turn of the runtime and asks again.
+    Dropping,
+}
+
+async fn next<S: RecognizerSession>(
+    session: &mut S,
+    wait: Wait,
+) -> Result<Result<RecognizerEvent, RecognizerError>, String> {
+    let waiting = async {
+        match wait {
+            Wait::Patient => session.next_event().await,
+            Wait::Dropping => loop {
+                tokio::select! {
+                    biased;
+                    answer = session.next_event() => break answer,
+                    () = tokio::task::yield_now() => {}
+                }
+            },
+        }
+    };
+    tokio::time::timeout(WAIT, waiting)
+        .await
+        .map_err(|_| format!("no event came within {WAIT:?}"))
+}
+
+/// Reads events until `last` says the one just read is the last.
+async fn take_until<S: RecognizerSession>(
+    session: &mut S,
+    wait: Wait,
+    mut last: impl FnMut(&RecognizerEvent) -> bool,
+) -> Result<Vec<RecognizerEvent>, String> {
+    let mut events = Vec::new();
+    loop {
+        match next(session, wait).await? {
+            Ok(event) => {
+                let done = last(&event);
+                events.push(event);
+                if done {
+                    return Ok(events);
+                }
+            }
+            Err(error) => return Err(format!("next_event failed after {events:?}: {error}")),
+        }
+    }
+}
+
+async fn take<S: RecognizerSession>(
+    session: &mut S,
+    wait: Wait,
+    count: usize,
+) -> Result<Vec<RecognizerEvent>, String> {
+    let mut left = count;
+    take_until(session, wait, |_| {
+        left -= 1;
+        left == 0
+    })
+    .await
+}
+
+/// The first answer that comes without the test waiting for one.
+async fn extra<S: RecognizerSession>(
+    session: &mut S,
+) -> Option<Result<RecognizerEvent, RecognizerError>> {
+    for _ in 0..POLLS {
+        tokio::task::yield_now().await;
+        if let Some(answer) = session.next_event().now_or_never() {
+            return Some(answer);
+        }
+    }
+    None
+}
+
+/// Asks for the next event and drops the wait, `times` over.
+async fn drop_waits<S: RecognizerSession>(session: &mut S, times: usize) {
+    for _ in 0..times {
+        drop(session.next_event().now_or_never());
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Polls `ready` until it holds, within [`WAIT`].
+async fn eventually(what: &str, ready: impl Fn() -> bool) -> Check {
+    let polling = async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, polling)
+        .await
+        .map_err(|_| format!("{what} did not happen within {WAIT:?}"))
+}
+
+/// `pattern` as frames: `S` is speech and `Z` silence.
+async fn send<S: RecognizerSession>(session: &mut S, pattern: &str) -> Check {
+    for letter in pattern.chars() {
+        let frame = if letter == 'S' { SPEECH } else { SILENCE };
+        session
+            .send_frame(&frame)
+            .await
+            .map_err(|error| format!("send_frame failed: {error}"))?;
+    }
+    Ok(())
+}
+
+/// What a session answers about itself.
+#[derive(Debug, PartialEq, Eq)]
+struct Answers {
+    buffers_audio: bool,
+    final_wait: Duration,
+    release_limit: Duration,
+    behind: bool,
+    needs_release_silence: bool,
+    language: Option<String>,
+}
+
+impl Answers {
+    fn of<S: RecognizerSession>(session: &S) -> Self {
+        Self {
+            buffers_audio: session.buffers_audio(),
+            final_wait: session.final_wait(),
+            release_limit: session.release_limit(),
+            behind: session.behind(),
+            needs_release_silence: session.needs_release_silence(),
+            language: session.language().map(|language| language.to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Words,
+    Nothing,
+}
+
+/// One capture from open to its answer, with what the session said about itself on the way.
+struct Dictation {
+    events: Vec<RecognizerEvent>,
+    /// What came when the test did not wait for it, after the answer.
+    afterwards: Option<Result<RecognizerEvent, RecognizerError>>,
+    answers: Vec<(&'static str, Answers)>,
+}
+
+/// A streaming capture released by the user, or a buffered one ended, with the backend holding its
+/// answer for a while.
+async fn dictate<A: Adapter>(adapter: &A, said: Said) -> Result<Dictation, String> {
+    let mut opened = adapter.open(Plan::HELD).await;
+    let session = &mut opened.session;
+    let mut answers = vec![("opened", Answers::of(session))];
+    let heard = if said == Said::Words { "SSS" } else { "" };
+    send(session, heard).await?;
+    answers.push(("with its audio sent", Answers::of(session)));
+    let events = if A::BUFFERED {
+        session
+            .finish_audio()
+            .await
+            .map_err(|error| format!("finish_audio failed: {error}"))?;
+        drop_waits(session, 1).await;
+        eventually("the backend's request", || opened.probe.holding()).await?;
+        answers.push(("while the answer is outstanding", Answers::of(session)));
+        opened.probe.release();
+        take_until(session, Wait::Patient, |event| {
+            matches!(event, RecognizerEvent::Final(_))
+        })
+        .await?
+    } else {
+        session.hold_released();
+        if session.needs_release_silence() {
+            send(session, FLUSH).await?;
+        }
+        session.input_ended();
+        if said == Said::Words || A::TRACKS_BACKLOG {
+            eventually("the backend holding its answer", || opened.probe.holding()).await?;
+        }
+        answers.push(("while the answer is outstanding", Answers::of(session)));
+        opened.probe.release();
+        match (A::TRACKS_BACKLOG, said) {
+            (true, _) => {
+                take_until(session, Wait::Patient, |event| {
+                    *event == RecognizerEvent::Ended
+                })
+                .await?
+            }
+            (false, Said::Words) => {
+                take_until(session, Wait::Patient, |event| {
+                    matches!(event, RecognizerEvent::Final(_))
+                })
+                .await?
+            }
+            (false, Said::Nothing) => Vec::new(),
+        }
+    };
+    answers.push(("after the answer", Answers::of(session)));
+    let afterwards = extra(session).await;
+    Ok(Dictation {
+        events,
+        afterwards,
+        answers,
+    })
+}
+
+/// What a session did when its backend failed.
+struct Failed {
+    events: Vec<RecognizerEvent>,
+    error: RecognizerError,
+    afterwards: Option<Result<RecognizerEvent, RecognizerError>>,
+}
+
+async fn fail<A: Adapter>(adapter: &A) -> Result<Failed, String> {
+    let mut opened = adapter.open(Plan::FAILS).await;
+    let session = &mut opened.session;
+    let mut events = Vec::new();
+    let waiting = async {
+        for letter in "SSS".chars() {
+            let frame = if letter == 'S' { SPEECH } else { SILENCE };
+            if let Err(error) = session.send_frame(&frame).await {
+                return error;
+            }
+        }
+        if A::BUFFERED
+            && let Err(error) = session.finish_audio().await
+        {
+            return error;
+        }
+        loop {
+            match session.next_event().await {
+                Ok(event) => events.push(event),
+                Err(error) => return error,
+            }
+        }
+    };
+    let error = tokio::time::timeout(WAIT, waiting)
+        .await
+        .map_err(|_| format!("neither send_frame nor next_event failed within {WAIT:?}"))?;
+    let afterwards = extra(session).await;
+    Ok(Failed {
+        events,
+        error,
+        afterwards,
+    })
+}
+
+/// Row 1 for a buffered session: the wait is dropped before the backend answers and again after it
+/// has the request, and the backend must be asked once.
+async fn buffered_drops<A: Adapter>(adapter: &A) -> Check {
+    let mut opened = adapter.open(Plan::HELD).await;
+    let session = &mut opened.session;
+    send(session, "SSS").await?;
+    session
+        .finish_audio()
+        .await
+        .map_err(|error| format!("finish_audio failed: {error}"))?;
+    drop_waits(session, 20).await;
+    eventually("the backend's request", || opened.probe.received() >= 1).await?;
+    drop_waits(session, 20).await;
+    opened.probe.release();
+    let events = take_until(session, Wait::Dropping, |event| {
+        matches!(event, RecognizerEvent::Final(_))
+    })
+    .await?;
+    ensure!(
+        events == opened.answer,
+        "the events were {events:?}, expected {:?}",
+        opened.answer
+    );
+    let asked = opened.probe.received();
+    ensure!(
+        asked == 1,
+        "the backend received {asked} requests for the final text, expected 1"
+    );
+    let after = extra(session).await;
+    ensure!(
+        !matches!(after, Some(Ok(_))),
+        "an event came after the final: {after:?}"
+    );
+    Ok(())
+}
+
+/// Rows 1 and 5 for a streaming session: two stretches of speech come out once and in order.
+async fn two_stretches<A: Adapter>(adapter: &A, wait: Wait) -> Check {
+    let mut opened = adapter.open(Plan::SAYS).await;
+    let session = &mut opened.session;
+    send(session, "SSZSZ").await?;
+    let events = take(session, wait, 5).await?;
+    let expected = [
+        partial("one"),
+        partial("one two"),
+        the_final("one two"),
+        partial("three"),
+        the_final("three"),
+    ];
+    ensure!(
+        events == expected,
+        "the events were {events:?}, expected {expected:?}"
+    );
+    let after = extra(session).await;
+    ensure!(
+        after.is_none(),
+        "an event came after the last final: {after:?}"
+    );
+    Ok(())
+}
+
+async fn a_dropped_wait_loses_nothing<A: Adapter>(adapter: &A) -> Check {
+    if A::BUFFERED {
+        buffered_drops(adapter).await
+    } else {
+        two_stretches(adapter, Wait::Dropping).await
+    }
+}
+
+async fn the_kind_is_fixed<A: Adapter>(adapter: &A) -> Check {
+    let dictation = dictate(adapter, Said::Words).await?;
+    for (when, answers) in &dictation.answers {
+        ensure!(
+            answers.buffers_audio == A::BUFFERED,
+            "buffers_audio was {} {when}, and the session is {}",
+            answers.buffers_audio,
+            if A::BUFFERED { "buffered" } else { "streaming" }
+        );
+    }
+    Ok(())
+}
+
+async fn a_failure_is_an_error<A: Adapter>(adapter: &A) -> Check {
+    let failed = fail(adapter).await?;
+    ensure!(
+        !failed.events.contains(&RecognizerEvent::Ended),
+        "the session answered Ended before it failed: {:?}",
+        failed.events
+    );
+    ensure!(
+        !matches!(failed.afterwards, Some(Ok(RecognizerEvent::Ended))),
+        "the session answered Ended after it failed"
+    );
+    Ok(())
+}
+
+async fn a_cancel_lets_go<A: Adapter>(adapter: &A) -> Check {
+    let mut opened = adapter
+        .open(if A::BUFFERED {
+            Plan::HELD
+        } else {
+            Plan::HELD_AT_START
+        })
+        .await;
+    let session = &mut opened.session;
+    send(session, "SSS").await?;
+    if A::BUFFERED {
+        session
+            .finish_audio()
+            .await
+            .map_err(|error| format!("finish_audio failed: {error}"))?;
+        drop_waits(session, 1).await;
+    }
+    let settled = opened.probe.settled(3);
+    eventually("the backend's first frame or request", || {
+        opened.probe.received() >= settled
+    })
+    .await?;
+    let before = opened.probe.received();
+    opened.session.cancel().await;
+    if !A::BUFFERED {
+        opened.probe.release();
+    }
+    eventually("the backend noticing the cancel", || opened.probe.let_go()).await?;
+    let after = opened.probe.received();
+    ensure!(
+        after == before,
+        "the backend received {} after the cancel",
+        after.saturating_sub(before)
+    );
+    Ok(())
+}
+
+async fn words_keep_their_order<A: Adapter>(adapter: &A) -> Check {
+    two_stretches(adapter, Wait::Patient).await
+}
+
+async fn a_release_finishes_what_was_said<A: Adapter>(adapter: &A) -> Check {
+    for (said, case, mut expected) in [
+        (
+            Said::Words,
+            "words",
+            vec![
+                partial("one"),
+                partial("one two"),
+                partial("one two three"),
+                the_final("one two three"),
+            ],
+        ),
+        (Said::Nothing, "silence", Vec::new()),
+    ] {
+        if A::TRACKS_BACKLOG {
+            expected.push(RecognizerEvent::Ended);
+        }
+        let dictation = dictate(adapter, said).await?;
+        ensure!(
+            dictation.events == expected,
+            "after a release over {case} the events were {:?}, expected {expected:?}",
+            dictation.events
+        );
+        ensure!(
+            dictation.afterwards.is_none(),
+            "after a release over {case} an event came after the answer: {:?}",
+            dictation.afterwards
+        );
+        for (when, answers) in &dictation.answers {
+            let owed = A::TRACKS_BACKLOG && *when == "while the answer is outstanding";
+            ensure!(
+                answers.behind == owed,
+                "after a release over {case}, behind() was {} {when}, expected {owed}",
+                answers.behind
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn nothing_is_final_before_the_end<A: Adapter>(adapter: &A) -> Check {
+    let mut opened = adapter.open(Plan::PREVIEWS).await;
+    let session = &mut opened.session;
+    send(session, PREVIEW_AUDIO).await?;
+    if let Some(preview) = opened.preview {
+        let shown = take(session, Wait::Patient, 1).await?;
+        ensure!(
+            shown == [partial(preview)],
+            "before the end the events were {shown:?}, expected only the preview {preview:?} as a Partial"
+        );
+    }
+    let early = extra(session).await;
+    ensure!(early.is_none(), "an event came before the end: {early:?}");
+    let asked = opened.probe.received();
+    ensure!(
+        asked == 0,
+        "the backend received {asked} requests for the final text before the end"
+    );
+    Ok(())
+}
+
+async fn one_answer_after_the_end<A: Adapter>(adapter: &A) -> Check {
+    let dictation = dictate(adapter, Said::Words).await?;
+    let finals = dictation
+        .events
+        .iter()
+        .filter(|event| matches!(event, RecognizerEvent::Final(_)))
+        .count();
+    ensure!(
+        finals == 1 && !dictation.events.contains(&RecognizerEvent::Ended),
+        "the answer was {:?}, expected exactly one Final and no Ended",
+        dictation.events
+    );
+    ensure!(
+        !matches!(dictation.afterwards, Some(Ok(_))),
+        "a second event came after the Final: {:?}",
+        dictation.afterwards
+    );
+    let failed = fail(adapter).await?;
+    ensure!(
+        !failed
+            .events
+            .iter()
+            .any(|event| matches!(event, RecognizerEvent::Final(_) | RecognizerEvent::Ended)),
+        "a failed request still gave {:?} before its error {}",
+        failed.events,
+        failed.error
+    );
+    ensure!(
+        !matches!(failed.afterwards, Some(Ok(_))),
+        "a second event came after the error: {:?}",
+        failed.afterwards
+    );
+    Ok(())
+}
+
+async fn chosen_answers_as_the_session_it_wraps<A: Wrap>(adapter: &Chosen<A>) -> Check {
+    let wrapped = dictate(&adapter.0, Said::Words).await?;
+    let chosen = dictate(adapter, Said::Words).await?;
+    for ((when, bare), (_, answers)) in wrapped.answers.iter().zip(&chosen.answers) {
+        ensure!(
+            bare == answers,
+            "{when}: the wrapped session answers {bare:?}, ChosenSession answers {answers:?}"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Applies {
+    Every,
+    Streaming,
+    Buffered,
+}
+
+/// The failures of one adapter's rows.
+struct Report {
+    adapter: String,
+    buffered: bool,
+    failures: Vec<String>,
+}
+
+impl Report {
+    async fn row(&mut self, applies: Applies, name: &str, check: impl Future<Output = Check>) {
+        let applicable = match applies {
+            Applies::Every => true,
+            Applies::Streaming => !self.buffered,
+            Applies::Buffered => self.buffered,
+        };
+        if !applicable {
+            return;
+        }
+        if let Err(why) = check.await {
+            self.failures
+                .push(format!("contract: {name} [{}]\n  {why}", self.adapter));
+        }
+    }
+}
+
+async fn rows<A: Adapter>(adapter: &A) -> Report {
+    let mut report = Report {
+        adapter: adapter.name(),
+        buffered: A::BUFFERED,
+        failures: Vec::new(),
+    };
+    report
+        .row(
+            Applies::Every,
+            "a dropped wait loses nothing",
+            a_dropped_wait_loses_nothing(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Every,
+            "the kind is fixed",
+            the_kind_is_fixed(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Every,
+            "a failure is an error",
+            a_failure_is_an_error(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Every,
+            "a cancel lets go",
+            a_cancel_lets_go(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Streaming,
+            "words keep their order",
+            words_keep_their_order(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Streaming,
+            "a release finishes what was said",
+            a_release_finishes_what_was_said(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Buffered,
+            "nothing is final before the end",
+            nothing_is_final_before_the_end(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Buffered,
+            "one answer after the end",
+            one_answer_after_the_end(adapter),
+        )
+        .await;
+    report
+}
+
+async fn kind<A: Wrap>(adapter: A, failures: &mut Vec<String>) {
+    failures.extend(rows(&adapter).await.failures);
+    let chosen = Chosen(adapter);
+    let mut report = rows(&chosen).await;
+    report
+        .row(
+            Applies::Every,
+            "ChosenSession answers as the session it wraps",
+            chosen_answers_as_the_session_it_wraps(&chosen),
+        )
+        .await;
+    failures.extend(report.failures);
+}
+
+#[tokio::test]
+async fn every_session_keeps_the_contract_the_engine_relies_on() {
+    let mut failures = Vec::new();
+    kind(local::Local, &mut failures).await;
+    kind(realtime::Realtime, &mut failures).await;
+    kind(openai::OpenAi, &mut failures).await;
+    kind(helper::Whisper, &mut failures).await;
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
