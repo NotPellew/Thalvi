@@ -52,6 +52,7 @@ open 0.185, 0.129, 0.130 s; toggle visible in the first frame each time
 - A drop-down or switch saves on change; a text field saves when it loses focus. Fields in a speech-entry editor are drafts until its **Save** (see [recognition.md](recognition.md)).
 - **Writing model setup** on **Writing & formatting** opens **Providers** and focuses the writing address. With a local model selected, it focuses **Local or server** instead. Enter the endpoint address and model in either order. The first field's warning clears when both save.
 - **Active speech server** on **Providers** switches to a saved server, and **Speech & spelling** shows the same choice.
+- **Spoken symbols setup** on **Writing & formatting** opens **Speech & spelling** and focuses the punctuation switch.
 - **Opening phrase setup** on **Writing & formatting** opens **Paste commands** and focuses the new phrase field.
 - **Edit writing prompt** opens the saved prompt and its restore action. Searching for **Writing prompt** also reveals it.
 - Hyprland tiles Settings beside other windows; float and resize it for a size check (desktop.md, Drive), and crop by the window's `at`/`size` from `hypr clients`.

@@ -1226,10 +1226,11 @@ interface SpeechRows {
     words: HTMLElement;
     replacements: HTMLElement;
     learning: HTMLElement;
+    spokenSymbols: HTMLElement;
   };
   speechServers: HTMLElement[];
   openings: HTMLElement;
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openingSetup" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "symbolsSetup" | "cleanup" | "prompt" | "openingSetup" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -2479,6 +2480,10 @@ function speech(context: PageContext): SpeechRows {
     writingDetails.open = true;
     writingUrl.field.focus();
   }, "quiet");
+  const symbolsSetup = button("Spoken symbols setup", () => {
+    context.open("recognition");
+    spokenSymbols.field.focus();
+  }, "quiet");
   const openingSetup = button("Opening phrase setup", () => {
     context.open("commands");
     openingPhrase.field.focus();
@@ -2490,6 +2495,7 @@ function speech(context: PageContext): SpeechRows {
       words: wordRow,
       replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
       learning: learned.switchRow,
+      spokenSymbols: row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols),
     },
     speechServers: [
       serverSelection,
@@ -2513,7 +2519,7 @@ function speech(context: PageContext): SpeechRows {
         ),
       ],
       spokenFormatting: [row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting)],
-      spokenSymbols: [row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols)],
+      symbolsSetup: [el("div", { class: "trow settings-jump" }, symbolsSetup)],
       cleanup: [
         row(
           "Clean up dictation",
@@ -3467,10 +3473,11 @@ export function buildPages(context: PageContext): Page[] {
     ]],
     ["recognition", "Speech & spelling", "Choose a speech recognizer and manage words and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
-      { heading: null, rows: [
+      { heading: "Words & symbols", rows: [
         speechRows.recognition.words,
         speechRows.recognition.replacements,
         speechRows.recognition.learning,
+        speechRows.recognition.spokenSymbols,
       ] },
     ]],
     ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
@@ -3498,8 +3505,8 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.style,
         speechRows.chat.numbers,
         speechRows.chat.spokenFormatting,
-        speechRows.chat.spokenSymbols,
         speechRows.chat.cleanup,
+        speechRows.chat.symbolsSetup,
       ] },
       { heading: "Writing rules", rows: [
         speechRows.chat.prompt,

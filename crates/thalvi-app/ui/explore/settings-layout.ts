@@ -216,6 +216,21 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       if (widest > 760) throw new Error(`${name} has a ${String(Math.round(widest))} px row at desktop width`);
     }
     if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
+    if (pass.size === "400×680" && pass.look === "plain") {
+      const wrapped = await page.getByRole("region", { name, exact: true })
+        .locator(".row:visible").evaluateAll((rows) => rows.flatMap((row) => {
+          const toggle = row.querySelector<HTMLInputElement>(":scope > .ctl input[type=checkbox]");
+          const label = row.querySelector(":scope > .what");
+          const otherControls = row.querySelector(":scope > .ctl :is(input:not([type=checkbox]), select, textarea, button)");
+          if (!toggle?.checkVisibility() || label === null || otherControls !== null) return [];
+          const controlBox = toggle.getBoundingClientRect();
+          const labelBox = label.getBoundingClientRect();
+          return controlBox.left < labelBox.right - 1 || controlBox.top >= labelBox.bottom
+            ? [row.getAttribute("data-label")]
+            : [];
+        }));
+      if (wrapped.length) throw new Error(`${name} has switches below their labels: ${wrapped.join(", ")}`);
+    }
     if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste commands") {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);

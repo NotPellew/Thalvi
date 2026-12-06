@@ -206,7 +206,7 @@ describe("pages", () => {
         title: "Speech & spelling",
         groups: {
           Recognizer: ["recognizer · speech model · on this computer"],
-          "Word list": ["word list", "replacements", "learn from my corrections"],
+          "Words & symbols": ["word list", "replacements", "learn from my corrections", "spoken punctuation & symbols"],
         },
       },
       {
@@ -232,7 +232,7 @@ describe("pages", () => {
         id: "chat",
         title: "Writing & formatting",
         groups: {
-          "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
+          "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "clean up dictation"],
           "Writing rules": ["writing prompt", "app styles"],
         },
       },
@@ -2960,12 +2960,17 @@ describe("writing", () => {
       formatting().click();
       await settle();
       expect(sent(stub).writing).toEqual({ spoken_formatting: true });
+      button("Spoken symbols setup").click();
+      expect(recognition().hidden).toBe(false);
+      expect(document.activeElement).toBe(symbols());
       symbols().click();
       await settle();
       expect(sent(stub).writing).toEqual({ spoken_formatting: true, spoken_symbols: true });
+      goTo("chat");
       formatting().click();
       await settle();
       expect(sent(stub).writing).toEqual({ spoken_symbols: true });
+      goTo("recognition");
       symbols().click();
       await settle();
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ writing: { spoken_symbols: null } });
@@ -2974,7 +2979,7 @@ describe("writing", () => {
 
     it("does not erase a writing setting that changed elsewhere while turning off the last switch it shows", async () => {
       const stub = await open({ ...SETTINGS, writing: { spoken_symbols: true } });
-      goTo("chat");
+      goTo("recognition");
       await stub.backend.saveSettings({ writing: { spoken_formatting: true } });
       symbols().click();
       await settle();
