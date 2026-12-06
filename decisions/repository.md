@@ -56,10 +56,10 @@ Branches, CI, checks and releases.
   PR CI shards its diff; Heavy uses the diff since `verified`.
   Why: a curated scope keeps the gate focused on desktop state, capture, delivery and settings.
   Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default.
-- **Property tests only where event order is the rule.** The hold hook and runner controls across captures,
-  and the Settings window (`crates/thalvi-app/ui/explore`, fast-check over clicks, keys and waits).
-  Why: random controls explore capture, cancellation, settings and shutdown orders beyond the bounded models,
-  and click, key and status orders in Settings beyond handwritten tests. Rejected: properties everywhere.
+- **Property tests only where event order is the rule.** The hold hook, runner controls across captures, one
+  engine capture against an echo recognizer (`tests/capture_order.rs`) and Settings (`crates/thalvi-app/ui/explore`, fast-check).
+  Why: random orders of presses, speech, releases, cancels and clicks find bugs beyond the bounded models and
+  handwritten tests. Rejected: properties everywhere.
 - **Settings exploration uses fast-check and Playwright.** `explore/settings.ts` drives Settings in headless Chromium against `?fake`,
   under a paused page clock, with a fixed seed in `gates desktop-ui` and a random one in the heavy run.
   Why: the prototype found #454, #531 and #533–#536 on its own at about 22 actions a second, and every shrunk trace replayed 3 of 3.
