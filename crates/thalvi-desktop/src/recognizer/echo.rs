@@ -262,13 +262,13 @@ impl RecognizerSession for EchoSession {
         self.answer(Some(RecognizerEvent::Ended), true);
     }
 
-    async fn finish_audio(&mut self) -> Result<(), RecognizerError> {
+    fn finish_audio(&mut self) -> impl Future<Output = Result<(), RecognizerError>> + Send {
         self.log(EchoCall::FinishAudio);
         self.touched = true;
         self.finals.extend(self.voice.end().map(text_of));
         let text = self.finals.join(" ");
         self.answer(Some(RecognizerEvent::Final(text)), false);
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
     fn send_frame(
