@@ -1,5 +1,12 @@
 //! Cleaning dictation and writing text through the writing model.
 
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::time::Instant;
+
 use super::{
     CaptureError, CaptureOutcome, CuePlayer, Engine, EngineState, WakeDetector, millis, until,
 };
@@ -8,11 +15,6 @@ use crate::cues::{Cue, Mic};
 use crate::metrics::Event;
 use crate::recognizer::Recognizer;
 use crate::writing::{self, Destination, Endpoint, Piece, Writing, WritingError};
-use serde_json::{Value, json};
-use std::future::Future;
-use std::time::Duration;
-use tokio::sync::watch;
-use tokio::time::Instant;
 
 /// How a step bounded by cancellation and a deadline ended.
 enum Bounded<T> {

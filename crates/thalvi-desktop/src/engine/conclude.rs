@@ -1,5 +1,10 @@
 //! Settling a capture's outcome: the ending cue, the final text and the submit.
 
+use std::rc::Rc;
+
+use serde_json::json;
+use tokio::time::Instant;
+
 use super::interrupt::interrupts_capture;
 use super::live::{CueEnd, Done, Live, cue_metric, recoverable};
 use super::{CaptureOutcome, CuePlayer, Engine, EngineState, FrameSource, WakeDetector, cue_name};
@@ -10,9 +15,6 @@ use crate::recognizer::{Recognizer, RecognizerSession};
 use crate::replacements;
 use crate::style::{self, Style};
 use crate::writing::Writing;
-use serde_json::json;
-use std::rc::Rc;
-use tokio::time::Instant;
 
 impl<R, W, C> Engine<R, W, C>
 where

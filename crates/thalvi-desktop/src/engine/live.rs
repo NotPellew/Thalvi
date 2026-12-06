@@ -1,5 +1,14 @@
 //! One capture's private state: the live session, its hold release and why the loop stops.
 
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use futures_util::future::LocalBoxFuture;
+use futures_util::stream::FuturesUnordered;
+use serde_json::json;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
 use super::submit_preview::{Presentation, SubmitPreview};
 use super::{
     CaptureError, EndingListener, EngineState, FINISH_LIMIT, MIC_TIMEOUT, MIC_WATCHDOG,
@@ -12,13 +21,6 @@ use crate::frame::{Frame, Order, Queued};
 use crate::hold::{Action, Cutoff, KeyMode};
 use crate::metrics::{Dictation, Event, Metrics};
 use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
-use futures_util::future::LocalBoxFuture;
-use futures_util::stream::FuturesUnordered;
-use serde_json::json;
-use std::collections::VecDeque;
-use std::time::Duration;
-use tokio::sync::watch;
-use tokio::time::Instant;
 
 /// A key press that opened a capture, and how a key ends it.
 pub(super) struct Started {

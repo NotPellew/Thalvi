@@ -1,5 +1,8 @@
 //! Waits for a wake word or a dictation key and prepares the capture they start.
 
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
 use super::live::{Started, Woke};
 use super::{
     ACTIVITY_PEAK, CuePlayer, Engine, EngineState, FrameSource, HOLD_PREROLL_FRAMES, LEVEL_SPAN,
@@ -12,8 +15,6 @@ use crate::metrics::{Dictation, Event};
 use crate::recognizer::Recognizer;
 use crate::wake::{WakeEvent, WakeFrame};
 use crate::wake_stats::{Latency, LatencySummary, NearMisses};
-use serde_json::{Value, json};
-use tokio::time::Instant;
 
 /// A score to three decimals.
 fn round3(score: f32) -> f64 {

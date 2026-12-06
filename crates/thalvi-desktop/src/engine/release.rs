@@ -1,5 +1,9 @@
 //! The dictation key during a capture and the end of a hold.
 
+use futures_util::future::FutureExt;
+use serde_json::json;
+use tokio::time::Instant;
+
 use super::interrupt::interrupts_capture;
 use super::live::{Done, Live, Release, Started};
 use super::{
@@ -12,9 +16,6 @@ use crate::frame::Queued;
 use crate::hold::{Cutoff, KeyMode, Press, Refusal};
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
-use futures_util::future::FutureExt;
-use serde_json::json;
-use tokio::time::Instant;
 
 /// Takes frames published before release, including one that arrived after the last pending poll.
 pub(super) fn take_queued_before(

@@ -1,5 +1,17 @@
 //! A capture's start: the wake cue and the recognizer becoming ready.
 
+use std::collections::VecDeque;
+use std::future::pending;
+use std::pin::pin;
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures_util::future::{FutureExt, LocalBoxFuture};
+use futures_util::stream::FuturesUnordered;
+use serde_json::json;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
 use super::interrupt::{interrupts_capture, take_interrupted_frames};
 use super::live::{
     CueEnd, Done, Heard, Interruption, Live, Ready, Release, Started, Woke, cue_metric,
@@ -18,16 +30,6 @@ use crate::hold::Refusal;
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
 use crate::vad::VadDetector;
-use futures_util::future::{FutureExt, LocalBoxFuture};
-use futures_util::stream::FuturesUnordered;
-use serde_json::json;
-use std::collections::VecDeque;
-use std::future::pending;
-use std::pin::pin;
-use std::rc::Rc;
-use std::time::Duration;
-use tokio::sync::watch;
-use tokio::time::Instant;
 
 /// Whether any of the frames heard after the start cue holds speech.
 fn speaks(frames: &[Queued]) -> bool {

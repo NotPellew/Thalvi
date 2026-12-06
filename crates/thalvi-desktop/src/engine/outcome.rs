@@ -1,5 +1,7 @@
 //! How a capture ends or fails and why listening stops, with the plain notices the user reads.
 
+use std::time::Duration;
+
 use super::EndingListener;
 #[cfg(doc)]
 use super::EngineHandle;
@@ -10,7 +12,6 @@ use crate::recognizer::{RecognizerError, SpeechSource};
 use crate::report::UserError;
 use crate::wake::WakeError;
 use crate::writing::WritingError;
-use std::time::Duration;
 
 /// Why a capture failed; `Display` is the plain notice for the user.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

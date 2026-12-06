@@ -16,6 +16,16 @@ mod start;
 mod submit_preview;
 mod write;
 
+use std::collections::VecDeque;
+use std::future::{Future, pending};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
 use crate::audio::{AudioError, Frames, InputGate};
 use crate::capture::{CaptureLimits, CaptureRoute, EndingPauses, Endings, QuietWindow};
 use crate::config::{DesktopConfig, Script};
@@ -36,15 +46,7 @@ use crate::wake::{WakeEngine, WakeError, WakeFrame};
 use crate::writing::Writing;
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
-use std::collections::VecDeque;
-use std::future::{Future, pending};
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 pub use submit_preview::{PreviewError, SubmitPreview};
-use tokio::sync::watch;
-use tokio::task::JoinSet;
-use tokio::time::Instant;
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(8);
