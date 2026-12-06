@@ -617,6 +617,110 @@
   #settings[data-look="plain"] .row[data-label="apps"] .trow.add input,
   #settings[data-look="plain"] .row[data-label="scripts"] .trow.add > input { max-width: none; }
 }
+@media (min-width: 1200px) {
+  /* Search results stay in one full-width column, so a filtered-out group never leaves an empty
+     half of the page or a half-width card beside it. */
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 20px;
+    row-gap: 18px;
+    align-items: start;
+  }
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > h3 {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    /* Grid margins do not collapse, so drop the normal 14 px under the title: the 18 px row gap is
+       the same gap every other Plain page gets from the title's margin and the first card's margin. */
+    margin-bottom: 0;
+  }
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp { margin-top: 0; }
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp:has(.row[data-label="ending phrases"]) {
+    grid-column: 1;
+    grid-row: 2 / span 4;
+  }
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp:not(:has(.row[data-label="ending phrases"])) {
+    grid-column: 2;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="ending phrases"] {
+    grid-template-columns: minmax(0, 1fr) 9.75em 79px;
+    justify-content: stretch;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.ending > .phrase {
+    max-width: none;
+  }
+  /* A search shows the page as one column, so an ending's phrase takes its own full line with the
+     action and Remove right under it; the full-width phrase never leaves a long gap before them. */
+  #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.ending > .phrase,
+  #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.add.phrase-add > input {
+    grid-column: 1 / -1;
+  }
+  #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.ending .ending-actions > .stack {
+    justify-self: start;
+  }
+  #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.ending select,
+  #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.add.phrase-add > select {
+    justify-self: start;
+    width: 9.75em;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] > .grp:not(:has(.row[data-label="ending phrases"])) > .grp-body > .row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--inline-gap);
+  }
+  #settings[data-look="plain"] section[data-page="commands"] > .grp:not(:has(.row[data-label="ending phrases"])) > .grp-body > .row > .what {
+    flex: 1 0 auto;
+    max-width: none;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] > .grp:not(:has(.row[data-label="ending phrases"])) > .grp-body > .row > .ctl {
+    flex: none;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] > .grp:not(:has(.row[data-label="ending phrases"])) > .grp-body > .row > .ctl > .stack.wide {
+    width: 100%;
+    max-width: none;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="scripts"] .mini :is(input, select) {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="scripts"] .trow.add {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--stack-gap) var(--inline-gap);
+    align-items: center;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="scripts"] .trow.add > input:first-of-type {
+    grid-area: 1 / 1;
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="scripts"] .trow.add > select {
+    grid-area: 1 / 2;
+    min-width: 0;
+    max-width: 100%;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="scripts"] .trow.add > input:last-of-type {
+    grid-area: 2 / 1;
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+  }
+  #settings[data-look="plain"] section[data-page="commands"] .row[data-label="scripts"] .trow.add > button {
+    grid-area: 2 / 2;
+    justify-self: end;
+  }
+}
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }

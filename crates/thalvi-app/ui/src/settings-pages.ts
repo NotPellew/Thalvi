@@ -3371,7 +3371,7 @@ export function buildPages(context: PageContext): Page[] {
         cueRows.error,
       ] },
     ]],
-    ["history", "Draft, history, recordings & privacy", [
+    ["history", "Last dictation, history, recordings & privacy", [
       { heading: "Latest draft", rows: [hist.last] },
       { heading: "History retention", rows: [
         hist.keep,

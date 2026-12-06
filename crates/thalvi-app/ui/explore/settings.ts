@@ -383,7 +383,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 532,
     title: "History, delete an entry",
     steps: [
-      { kind: "click", name: "Draft, history, recordings & privacy" },
+      { kind: "click", name: "Last dictation, history, recordings & privacy" },
       { kind: "click", name: "Delete the entry from" },
     ],
   },
@@ -401,7 +401,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 534,
     title: "Discard the last dictation",
     steps: [
-      { kind: "click", name: "Draft, history, recordings & privacy" },
+      { kind: "click", name: "Last dictation, history, recordings & privacy" },
       { kind: "key", key: "Tab" },
       { kind: "click", name: "Discard last dictation" },
       { kind: "type", text: "." },

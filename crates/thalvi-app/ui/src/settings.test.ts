@@ -233,7 +233,7 @@ describe("pages", () => {
       },
       {
         id: "history",
-        title: "Draft, history, recordings & privacy",
+        title: "Last dictation, history, recordings & privacy",
         groups: {
           "Latest draft": ["last dictation"],
           "History retention": ["keep a history", "entries to keep"],
@@ -292,7 +292,7 @@ describe("pages", () => {
       ["commands", "Finish, paste, send & commands"],
       ["chat", "Writing server, prompts, spoken format & cleanup"],
       ["overlay", "Overlay & sounds"],
-      ["history", "Draft, history, recordings & privacy"],
+      ["history", "Last dictation, history, recordings & privacy"],
       ["app", "App & updates"],
     ]);
     expect(picker.value).toBe("recognition");
