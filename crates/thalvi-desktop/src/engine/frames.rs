@@ -1,9 +1,9 @@
 //! Judging each microphone frame and feeding the recognizer.
 
+use super::live::{Done, Live, Release, Stop, idle_error};
 use super::{
-    CONTINUATION_FRAMES, CaptureError, CuePlayer, Done, Engine, FrameSource,
-    LEADING_SILENCE_FRAMES, Live, RELEASE_SILENCE, Release, Stop, VOICE_FRAMES, WakeDetector,
-    idle_error, loudness,
+    CONTINUATION_FRAMES, CaptureError, CuePlayer, Engine, FrameSource, LEADING_SILENCE_FRAMES,
+    RELEASE_SILENCE, VOICE_FRAMES, WakeDetector, loudness,
 };
 use crate::capture::{CaptureRoute, EndingSource, Promotion, QuietStep};
 use crate::frame::{Frame, Queued};

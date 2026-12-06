@@ -17,14 +17,12 @@ mod submit_preview;
 mod write;
 
 use crate::audio::{AudioError, Frames, InputGate};
-use crate::capture::{
-    CaptureLimits, CaptureRequest, CaptureRoute, EndingPauses, Endings, QuietWindow,
-};
+use crate::capture::{CaptureLimits, CaptureRoute, EndingPauses, Endings, QuietWindow};
 use crate::config::{DesktopConfig, Script};
 use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
-use crate::hold::{Action, KeyMode, KeyState, Presses, Refusal};
+use crate::hold::{KeyState, Presses, Refusal};
 use crate::metrics::{RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
 use crate::recognizer::{Recognizer, SpeechSource};
@@ -35,16 +33,9 @@ use crate::style::Style;
 use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeFrame};
-use crate::writing::{self, Writing, WritingError};
-use futures_util::future::FutureExt;
-use interrupt::{interrupts_capture, take_interrupted_frames};
-use live::{
-    CueEnd, Done, Heard, Interruption, Live, LivePreview, QuietEnding, Ready, Release, Started,
-    Step, Stop, Woke, cue_metric, idle_error, recoverable,
-};
+use crate::writing::Writing;
+use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
-use release::take_queued_before;
-use serde_json::Value;
 use std::collections::VecDeque;
 use std::future::{Future, pending};
 use std::rc::Rc;
@@ -666,10 +657,13 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::live::{Done, Ready};
     use super::*;
+    use crate::capture::CaptureRequest;
     use crate::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake, FrameFeed};
-    use crate::hold::{HoldInput, KeyBind, KeyName, KeyState};
+    use crate::hold::{Action, HoldInput, KeyBind, KeyMode, KeyName, KeyState};
     use crate::recognizer::{FakeControl, FakeRecognizer};
+    use futures_util::future::FutureExt;
 
     fn hotkey_engine(
         status: Box<dyn Fn(Feedback<'_>)>,

@@ -1,20 +1,21 @@
 //! The capture loop and the recognizer's events.
 
-use super::submit_preview::{Presentation, PreviewError};
-use super::{
-    CaptureError, CaptureRequest, CuePlayer, Done, Engine, FrameSource, Interruption, Live,
-    LivePreview, QuietEnding, Release, Started, Step, Value, WakeDetector, idle_error,
-    interrupts_capture, take_interrupted_frames, until,
+use super::interrupt::{interrupts_capture, take_interrupted_frames};
+use super::live::{
+    Done, Interruption, Live, LivePreview, QuietEnding, Release, Started, Step, idle_error,
 };
+use super::submit_preview::{Presentation, PreviewError};
+use super::{CaptureError, CuePlayer, Engine, FrameSource, WakeDetector, until};
 use crate::capture::{
-    CaptureRoute, EndingSource, FinalStep, PartialStep, PendingEnding, QuietWindow, has_words,
+    CaptureRequest, CaptureRoute, EndingSource, FinalStep, PartialStep, PendingEnding, QuietWindow,
+    has_words,
 };
 use crate::cues::{Cue, Mic};
 use crate::frame::Queued;
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerError, RecognizerEvent, RecognizerSession};
 use futures_util::stream::StreamExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 impl<R, W, C> Engine<R, W, C>

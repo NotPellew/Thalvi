@@ -1,11 +1,14 @@
 //! Exercises local writing through a fake child and a real loopback HTTP endpoint.
 
 use super::*;
+use crate::capture::CaptureRequest;
 use crate::chat::{Build, Chat, Files, fakes::FakeLaunch};
 use crate::engine::fakes::{FakeCuePlayer, FakeWake};
 use crate::models::{Asset, ModelKind, ModelStore};
 use crate::recognizer::FakeRecognizer;
+use crate::writing::{self, WritingError};
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
+use serde_json::Value;
 use std::sync::Mutex;
 
 /// The requests the fake child's endpoint was sent.

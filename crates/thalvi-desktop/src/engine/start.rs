@@ -1,10 +1,13 @@
 //! A capture's start: the wake cue and the recognizer becoming ready.
 
+use super::interrupt::{interrupts_capture, take_interrupted_frames};
+use super::live::{
+    CueEnd, Done, Heard, Interruption, Live, Ready, Release, Started, Woke, cue_metric,
+};
+use super::release::take_queued_before;
 use super::{
-    CaptureError, CaptureOutcome, CueEnd, CuePlayer, Done, Engine, EngineState, FrameSource,
-    FutureExt, Heard, Interruption, Live, MIN_HOLD, READY_TIMEOUT, Ready, Release, Started,
-    WakeDetector, Woke, cue_metric, interrupts_capture, take_interrupted_frames,
-    take_queued_before, until,
+    CaptureError, CaptureOutcome, CuePlayer, Engine, EngineState, FrameSource, MIN_HOLD,
+    READY_TIMEOUT, WakeDetector, until,
 };
 #[cfg(doc)]
 use super::{EngineHandle, WakeTrigger};
@@ -15,7 +18,7 @@ use crate::hold::Refusal;
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
 use crate::vad::VadDetector;
-use futures_util::future::LocalBoxFuture;
+use futures_util::future::{FutureExt, LocalBoxFuture};
 use futures_util::stream::FuturesUnordered;
 use serde_json::json;
 use std::collections::VecDeque;

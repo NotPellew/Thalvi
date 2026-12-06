@@ -1,10 +1,9 @@
 //! Settling a capture's outcome: the ending cue, the final text and the submit.
 
-use super::{
-    CaptureOutcome, CaptureRequest, CueEnd, CuePlayer, Done, Engine, EngineState, FrameSource,
-    Live, WakeDetector, cue_metric, cue_name, interrupts_capture, recoverable,
-};
-use crate::capture::{CaptureRoute, QuietWindow, has_words};
+use super::interrupt::interrupts_capture;
+use super::live::{CueEnd, Done, Live, cue_metric, recoverable};
+use super::{CaptureOutcome, CuePlayer, Engine, EngineState, FrameSource, WakeDetector, cue_name};
+use crate::capture::{CaptureRequest, CaptureRoute, QuietWindow, has_words};
 use crate::cues::{Cue, Mic};
 use crate::metrics::{Dictation, Event};
 use crate::recognizer::{Recognizer, RecognizerSession};

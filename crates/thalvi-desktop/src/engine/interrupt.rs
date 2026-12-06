@@ -1,14 +1,13 @@
 //! Recovering the words of a capture whose microphone was interrupted.
 
-use super::{
-    CuePlayer, Done, Engine, FrameSource, FutureExt, Interruption, Live, Release, Stop,
-    WakeDetector, until,
-};
+use super::live::{Done, Interruption, Live, Release, Stop};
+use super::{CuePlayer, Engine, FrameSource, WakeDetector, until};
 use crate::audio::AudioError;
 use crate::capture::has_words;
 use crate::frame::Queued;
 use crate::metrics::{Dictation, Event};
 use crate::recognizer::{Recognizer, RecognizerError, RecognizerEvent, RecognizerSession};
+use futures_util::future::FutureExt;
 use serde_json::json;
 use tokio::time::Instant;
 
