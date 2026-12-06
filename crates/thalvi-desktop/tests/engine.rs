@@ -517,6 +517,11 @@ async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
 
                 if uploads {
                     rig.feed_until(voice_ms, kind).await;
+                    rig.feed_until(voice_ms + 400, Kind::Silence).await;
+                    assert!(
+                        !rig.server.calls().contains(&FakeCall::FinishAudio),
+                        "{case}: no upload inside the 1 s ending pause"
+                    );
                     rig.feed_until(voice_ms + 1_200, Kind::Silence).await;
                 } else {
                     rig.feed_until(1_600, kind).await;
