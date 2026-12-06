@@ -195,7 +195,7 @@ export interface PhraseReplacement {
 
 /** The desktop config file with every field filled. */
 export interface Settings {
-  /** `enabled` is the Wake words switch: off, only the hold keys start a capture. */
+  /** `enabled` is the voice activation switch: off, only the hold keys start a capture. */
   wake: { capture: HeadSettings; enabled: boolean };
   cues: { wake: boolean; provisional: boolean; cancelled: boolean; accepted: boolean; error: boolean };
   ending_pause: { paste: number; submit: number; task: number };

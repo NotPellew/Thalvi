@@ -1,7 +1,7 @@
 [
   {"id": "listening-pause-mic", "goal": "I'm in a quiet library right now; Thalvi should stop using the mic until I say so.", "page": "listening", "row": "Listening"},
   {"id": "listening-pick-device", "goal": "My headset sounds much better than the built-in one; use that instead.", "page": "listening", "row": "Microphone"},
-  {"id": "listening-wake-off", "goal": "It starts recording whenever I say its name during a call; I only want the keyboard shortcut to start it.", "page": "listening", "row": "Wake words"},
+  {"id": "listening-wake-off", "goal": "It starts recording whenever I say its name during a call; I only want the keyboard shortcut to start it.", "page": "listening", "row": "Start dictation by voice"},
   {"id": "listening-change-phrase", "goal": "Change the phrase I say out loud to start recording my voice.", "page": "listening", "row": "Wake model (dictation)"},
   {"id": "listening-stricter-phrase", "goal": "It triggers on something I say that only sounds similar; make it stricter.", "page": "listening", "row": "Threshold (dictation)"},
   {"id": "listening-pause-longer", "goal": "When I pause to think mid-sentence it cuts me off; give me more time after I stop talking.", "page": "listening", "row": "Stop after silence"},
@@ -30,7 +30,7 @@
   {"id": "chat-punctuation", "goal": "Saying punctuation names out loud should type the actual characters.", "page": "chat", "row": "Spoken punctuation & symbols"},
   {"id": "chat-tidy", "goal": "Remove my filler words before the text lands in the window.", "page": "chat", "row": "Clean up dictation"},
   {"id": "chat-standing-instructions", "goal": "Give the rewriter standing instructions for how to phrase things.", "page": "chat", "row": "Writing prompt"},
-  {"id": "chat-start-triggers", "goal": "Certain ways of starting a sentence should trigger their own instructions.", "page": "chat", "row": "Opening phrases"},
+  {"id": "chat-start-triggers", "goal": "Certain ways of starting a sentence should trigger their own instructions.", "page": "commands", "row": "Writing by opening"},
   {"id": "chat-per-program", "goal": "The rewriter should phrase things differently depending on the program I'm in.", "page": "chat", "row": "App styles"},
   {"id": "overlay-hide-pill", "goal": "Turn off the floating indicator that appears on my screen while I dictate.", "page": "overlay", "row": "Show the overlay"},
   {"id": "overlay-hide-in-progress", "goal": "Hide the half-written text bubble while I speak.", "page": "overlay", "row": "Show the draft"},

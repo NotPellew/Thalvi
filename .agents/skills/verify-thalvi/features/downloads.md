@@ -40,7 +40,7 @@ Layout checks).
 
 | Screen (checked when it first appears) | Layout: elements checked | Wait: action → awaited element, normal, limit | Fallback signal |
 |---|---|---|---|
-| Listening & keys (Choose a model) | `switch=Listening`, `combobox=Microphone`, `switch=Wake words`, `combobox=Wake model (dictation)`, `heading=Keys` | none: loaded with Settings | none |
+| Listening & keys (Choose a model) | `switch=Listening`, `combobox=Microphone`, `switch=Start dictation by voice`, `combobox=Wake model (dictation)`, `heading=Keys` | none: loaded with Settings | none |
 | Wake model row (all steps) | none beyond the page | `Down` on the drop-down or `Return` on **Download** → **Downloading…** in the row, 0.1–0.23 s, 1 s | the row stays on **Not downloaded** with no message |
 | Download overlay (Choose a model) | the overlay lies wholly inside the screen at top centre, by screenshot | `Down` on the drop-down → **Downloading the wake word model.** in the overlay, 0.22 s (one run), 1 s | none |
 

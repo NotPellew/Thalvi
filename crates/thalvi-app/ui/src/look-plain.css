@@ -21,7 +21,7 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#f4f5f6, #191a1d);
+  --bg: light-dark(#f4f6f9, #171a20);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
   --brand-pad-bottom: 6px;
@@ -99,11 +99,11 @@
   --control-text-max: 22.75rem;
   --corner-display: none;
   --corner-glow: none;
-  --danger-bg: light-dark(#faf5f4, #302827);
-  --danger-edge: light-dark(#eadbd9, #493836);
-  --danger-hover-bg: light-dark(#f8e1de, #452a27);
+  --danger-bg: light-dark(#fcf0f2, #382a31);
+  --danger-edge: light-dark(#ead5da, #63424e);
+  --danger-hover-bg: light-dark(#f8e1e6, #4a2d39);
   --danger-solid: light-dark(#b3261e, #b0392f);
-  --danger-text: light-dark(#884a43, #d8aaa5);
+  --danger-text: light-dark(#8a384b, #ffbcc9);
   --deep: light-dark(#eceff2, #30333a);
   --edge: none;
   --editor-about-margin-bottom: 6px;
@@ -124,7 +124,7 @@
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
   --fg: light-dark(#22242a, #f3f4f6);
-  --field-bg: var(--surf);
+  --field-bg: light-dark(#fcfdff, #1d222b);
   --field-edge: light-dark(#808995, #747982);
   --field-edge-bottom: var(--field-edge);
   --field-gap: 4px;
@@ -149,15 +149,15 @@
   --fs-13: 13px;
   --fs-body: 14px;
   --fs-narrow: 11px;
-  --fs-page: 24px;
+  --fs-page: 28px;
   --gm-metal-1: transparent;
   --gm-metal-2: transparent;
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
   --group-bezel: 1px;
-  --group-bg: light-dark(#ffffff, #24262a);
+  --group-bg: light-dark(#ffffff, #252b34);
   --group-clip: none;
-  --group-edge: light-dark(#dfe2e6, #3b3e44);
+  --group-edge: light-dark(#dfe2e6, #404a58);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -322,8 +322,8 @@
   --selection: var(--neon);
   --server-kind-basis: 26em;
   --slider-w: 150px;
-  --soft-bg: light-dark(#eef0f3, #363940);
-  --soft-hover-bg: light-dark(#e3e7ec, #424650);
+  --soft-bg: light-dark(#edf1f7, #393f4a);
+  --soft-hover-bg: light-dark(#e1e8f2, #474f5d);
   --stack-gap: 6px;
   --surf: light-dark(#ffffff, #292b30);
   --table-row-inset: 2px;
@@ -358,9 +358,25 @@
   #settings[data-look="plain"] .grp { margin-top: 20px; padding: 14px 18px 10px; }
   #settings[data-look="plain"] section[data-page] { max-width: 728px; }
 }
+@media (min-width: 1220px) {
+  #settings[data-look="plain"][data-searching="false"] section:is([data-page="providers"], [data-page="overlay"]):not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 20px;
+    align-items: start;
+    max-width: 960px;
+  }
+  #settings[data-look="plain"] section:is([data-page="providers"], [data-page="overlay"]) > :is(header, .grp:nth-of-type(n + 3)) {
+    grid-column: 1 / -1;
+  }
+  #settings[data-look="plain"][data-searching="false"] section:is([data-page="providers"], [data-page="overlay"]) > .grp { margin-top: 0; }
+  #settings[data-look="plain"] section[data-page="overlay"] > .grp:nth-of-type(3) { max-width: 728px; }
+  #settings[data-look="plain"] section[data-page="overlay"] .looks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #settings[data-look="plain"] section[data-page="overlay"] .looks .lk { width: auto; }
+}
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-  font: 600 16px/1.3 var(--sans);
+  font: 600 17px/1.3 var(--sans);
   color: var(--h4-color);
 }
 #settings[data-look="plain"] .grp > h4 {
@@ -383,6 +399,27 @@
 }
 #settings[data-look="plain"] main button.destructive { border-color: var(--danger-edge); background: var(--danger-bg); color: var(--danger-text); }
 #settings[data-look="plain"] main button.destructive:not(:disabled, [aria-disabled="true"]):hover { background: var(--danger-hover-bg); }
+#settings[data-look="plain"] main button.destructive.remove-compact {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  min-height: 30px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  font-size: 0;
+}
+#settings[data-look="plain"] main button.destructive.remove-compact:is(:hover, :focus-visible) {
+  border-color: var(--danger-edge);
+  background: var(--danger-hover-bg);
+}
+#settings[data-look="plain"] main button.destructive.remove-compact::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 4.5h11m-9.5 0 .6 9h6.8l.6-9m-6-.1V2.5h4v1.9M7 7v4m2-4v4' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 #settings[data-look="plain"] main button.destructive.confirm { border-color: var(--danger-solid); background: var(--danger-solid); color: var(--primary-text); }
 #settings[data-look="plain"] main button.primary { border-color: var(--primary-edge); background: var(--primary-bg); color: var(--primary-text); }
 #settings[data-look="plain"] main button.primary:not(:disabled, [aria-disabled="true"]):hover { border-color: var(--primary-hover-bg); background: var(--primary-hover-bg); }
@@ -391,6 +428,18 @@
 
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
 #settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
+#settings[data-look="plain"] .lk { text-transform: none; font-size: var(--fs-12); }
+#settings[data-look="plain"] .entries > .note { padding-inline: 0; }
+#settings[data-look="plain"] .app-version > .build-badge { border: 0; padding: 0; }
+#settings[data-look="plain"] .app-version {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+#settings[data-look="plain"] .app-version > .note { flex-basis: 100%; text-align: end; }
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .app-version { justify-content: flex-start; }
+}
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
    same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
 #settings[data-look="plain"] select {
@@ -458,8 +507,8 @@
 @media (max-width: 560px) {
   #settings[data-look="plain"] .page-heading { padding-bottom: 8px; }
   #settings[data-look="plain"] nav .page-picker {
-    border-color: var(--clear);
-    background-color: var(--nav-bg);
+    border-color: var(--line-soft);
+    background-color: var(--soft-bg);
     font-size: 17px;
     font-weight: var(--weight-label);
   }
@@ -589,7 +638,7 @@
   #settings[data-look="plain"] .row[data-label="ending phrases"] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 14em) max-content;
-    column-gap: 8px;
+    column-gap: 10px;
   }
   #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { grid-column: 1 / -1; }
   #settings[data-look="plain"] .row[data-label="ending phrases"] > .ctl { display: contents; }
@@ -646,5 +695,4 @@
   #settings[data-look="plain"] .row[data-label="ending phrases"] .table { gap: 10px; }
   #settings[data-look="plain"] .table .trow.ending { gap: 8px 14px; }
   #settings[data-look="plain"] .table .trow.ending .ending-actions { gap: 10px; }
-  #settings[data-look="plain"] .table .trow.ending .ending-actions button { padding-inline: 10px; }
 }

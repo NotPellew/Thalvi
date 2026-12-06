@@ -531,8 +531,10 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
           void change((endings) => {
             Reflect.deleteProperty(endings, words);
           });
-        }, "destructive");
-        remove.setAttribute("aria-label", `Remove “${words}”`);
+        }, "destructive remove-compact");
+        const label = `Remove “${words}”`;
+        remove.setAttribute("aria-label", label);
+        remove.title = label;
         removes.push([words, remove]);
         return el("div", { class: "trow ending" }, el("span", { class: "phrase" }, `“${words}”`),
           el("div", { class: "ending-actions" }, picker.node, remove));
@@ -792,7 +794,7 @@ function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: P
   ];
 }
 
-/** The Wake words switch: off, Thalvi keeps listening but only keybinds start a capture. */
+/** The voice activation switch: off, Thalvi keeps listening but only keybinds start a capture. */
 function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement[] {
   const state = el("div", { class: "state", role: "status" });
   let paused = false;
@@ -815,7 +817,7 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.getStatus().then(follow, () => undefined);
   show();
   return [
-    row("Wake words", null,
+    row("Start dictation by voice", null,
       { node: toggle.node, field: toggle.field }, state),
   ];
 }
@@ -1208,7 +1210,8 @@ interface SpeechRows {
     learning: HTMLElement;
   };
   speechServers: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
+  openings: HTMLElement;
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openingSetup" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -2433,7 +2436,12 @@ function speech(context: PageContext): SpeechRows {
     writingDetails.open = true;
     writingUrl.field.focus();
   }, "quiet");
+  const openingSetup = button("Opening phrase setup", () => {
+    context.open("commands");
+    openingPhrase.field.focus();
+  }, "quiet");
   return {
+    openings: row("Writing by opening", ["Use a writing prompt for the first words.", "Say “email me” to use that prompt."], openingsField),
     recognition: {
       recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
@@ -2472,13 +2480,7 @@ function speech(context: PageContext): SpeechRows {
       prompt: [details("chat/writing/prompt", "Edit writing prompt", [
         row("Writing prompt", "Standing rules the rewriter follows each time.", writingPromptField),
       ])],
-      openings: [
-        row(
-          "Opening phrases",
-          "Start with “email me” to use its own prompt.",
-          openingsField,
-        ),
-      ],
+      openingSetup: [el("div", { class: "trow settings-jump" }, openingSetup)],
       appStyles: [
         row(
           "App styles",
@@ -3195,7 +3197,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
 
 function about({ backend }: PageContext): HTMLElement[] {
   const version = el("output", { class: "badge" }, "…");
-  const testBuild = el("span", { class: "badge", hidden: true });
+  const testBuild = el("span", { class: "badge build-badge", hidden: true });
   const problem = note();
   backend
     .appVersion()
@@ -3217,7 +3219,7 @@ function about({ backend }: PageContext): HTMLElement[] {
           say(problem, errorText(error));
         });
       });
-      testBuild.append(document.createTextNode(" · Test build · "), link, document.createTextNode(` · ${info.test.commit}`));
+      testBuild.append(document.createTextNode("Test build · "), link, document.createTextNode(` · ${info.test.commit}`));
       testBuild.hidden = false;
     })
     .catch(() => undefined);
@@ -3430,6 +3432,7 @@ export function buildPages(context: PageContext): Page[] {
     ["commands", "Paste & tasks", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: null, rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
+      { heading: null, rows: [speechRows.openings] },
       { heading: "Paste delivery", rows: [paste] },
       cmds.appNames,
       // The row labels name the Apps and Scripts groups.
@@ -3445,7 +3448,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.localModel,
       ] },
     ]],
-    ["chat", "Writing & formatting", "Dictation style, spoken formatting and cleanup. Set prompts for opening phrases and apps.", [
+    ["chat", "Writing & formatting", "Dictation style, spoken formatting and cleanup. Set default and per-app writing prompts.", [
       { heading: "Style & formatting", rows: [
         speechRows.chat.setup,
         speechRows.chat.style,
@@ -3454,10 +3457,10 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.spokenSymbols,
         speechRows.chat.cleanup,
       ] },
-      { heading: "Prompt & openings", rows: [
+      { heading: "Writing rules", rows: [
         speechRows.chat.prompt,
-        speechRows.chat.openings,
         speechRows.chat.appStyles,
+        speechRows.chat.openingSetup,
       ] },
     ]],
     ["overlay", "Overlay & sounds", "The floating indicator, theme and sound cues.", [

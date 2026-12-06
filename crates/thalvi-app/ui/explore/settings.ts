@@ -501,7 +501,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     query: `${PINNED}&fail=save`,
     steps: [
       { kind: "click", name: "Listening & keys" },
-      { kind: "focus", name: "Wake words" },
+      { kind: "focus", name: "Start dictation by voice" },
       { kind: "key", key: "Space", expect: { refusal: "The settings could not be saved: permission denied." } },
     ],
   },

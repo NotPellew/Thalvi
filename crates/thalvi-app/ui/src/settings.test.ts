@@ -196,7 +196,7 @@ describe("pages", () => {
         title: "Listening & keys",
         groups: {
           "Right now": ["listening", "active microphone", "level", "microphone"],
-          "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
+          "Wake phrase & activation": ["wake model (dictation)", "start dictation by voice", "threshold (dictation)"],
           Keys: ["key 1", "key 2", "add a keybind"],
           "Capture limits": ["stop after silence", "stop after"],
         },
@@ -215,6 +215,7 @@ describe("pages", () => {
         groups: {
           "Ending phrases": ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
+          "Writing by opening": ["writing by opening"],
           Apps: ["apps"],
           Scripts: ["scripts"],
         },
@@ -232,7 +233,7 @@ describe("pages", () => {
         title: "Writing & formatting",
         groups: {
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
-          "Prompt & openings": ["writing prompt", "opening phrases", "app styles"],
+          "Writing rules": ["writing prompt", "app styles"],
         },
       },
       {
@@ -905,15 +906,15 @@ describe("the wake word picker", () => {
     const stub = await openCapture({ ...SETTINGS, wake: { ...SETTINGS.wake, enabled: saved } });
     if (paused) stub.emit({ state: "paused" });
     if (refusal !== null) stub.backend.saveSettings.mockRejectedValue(refusal);
-    const input = control("Wake words", "input");
+    const input = control("Start dictation by voice", "input");
     expect(input.checked).toBe(saved);
     if (clicked) flip(input);
     await settle();
 
     expect(input.checked).toBe(after);
     expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual(sent === null ? [] : [{ wake: { enabled: sent } }]);
-    expect(rowOf("Wake words").querySelector(".what > .state[role=status]")?.textContent).toBe(text);
-    expect(rowOf("Wake words").querySelector(".note:not([hidden])")?.textContent ?? "").toBe(notice);
+    expect(rowOf("Start dictation by voice").querySelector(".what > .state[role=status]")?.textContent).toBe(text);
+    expect(rowOf("Start dictation by voice").querySelector(".note:not([hidden])")?.textContent ?? "").toBe(notice);
   });
 
   it("offers the paste-keys row only where the desktop offers the switch", async () => {
@@ -3013,7 +3014,7 @@ describe("writing", () => {
 
   describe("opening phrases", () => {
     const saved = { url: endpoint.url, model: endpoint.model, has_key: true };
-    const rows = (): HTMLElement => rowOf("Opening phrases");
+    const rows = (): HTMLElement => rowOf("Writing by opening");
     const addField = (): HTMLInputElement => rows().querySelector<HTMLInputElement>(".add input") as HTMLInputElement;
     const add = async (phrase: string): Promise<void> => {
       type(addField(), phrase);
@@ -3027,7 +3028,10 @@ describe("writing", () => {
 
     it("adds a rule that starts as a copy of the Writing prompt and applies an edit of it", async () => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, prompt: "Be brief." } });
-      goTo("recognition");
+      goTo("chat");
+      button("Opening phrase setup").click();
+      expect(rows().closest("section")?.hidden).toBe(false);
+      expect(document.activeElement).toBe(addField());
       await add("  Write me an E-mail, ");
       expect(phrases()).toEqual(["“write me an e mail”"]);
       expect(promptOf("write me an e mail").value).toBe("Be brief.");
@@ -3051,7 +3055,7 @@ describe("writing", () => {
         { phrase: "write a message", prompt: "Message." },
       ];
       const stub = await open({ ...SETTINGS, writing: { ...saved, openings } });
-      goTo("chat");
+      goTo("commands");
       expect(phrases()).toEqual(["“write me an email”", "“write a message”"]);
       expect(promptOf("write a message").value).toBe("Message.");
       const removeFirst = rows().querySelector<HTMLElement>('button[aria-label="Remove “write me an email”"]') as HTMLElement;
@@ -3069,7 +3073,7 @@ describe("writing", () => {
 
     it("refuses a phrase that is already there, ignoring case and punctuation, and an empty one", async () => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, openings: [{ phrase: "write me an email", prompt: "Email." }] } });
-      goTo("recognition");
+      goTo("commands");
       await add("Write me an email!");
       expect(notice()).toBe("“write me an email” is already in the list.");
       expect(addField().value).toBe("Write me an email!");
@@ -3082,7 +3086,7 @@ describe("writing", () => {
 
     it("adds no rule while the endpoint is empty", async () => {
       const stub = await open();
-      goTo("chat");
+      goTo("commands");
       await add("write me an email");
       expect(notice()).toBe("Set the writing endpoint first: the address and the model.");
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
@@ -3090,7 +3094,7 @@ describe("writing", () => {
 
     it("shows the app's refusal of a blank rule prompt under it", async () => {
       const withEndpoint = await open({ ...SETTINGS, writing: { ...saved, openings: [{ phrase: "write me an email", prompt: "Email." }] } });
-      goTo("chat");
+      goTo("commands");
       withEndpoint.backend.saveSettings.mockRejectedValue("writing.openings has a blank prompt for “write me an email”.");
       type(promptOf("write me an email"), "  ");
       await settle();
@@ -3345,7 +3349,7 @@ describe("search", () => {
     ["listening", "Stop after silence"],
     ["recognition", "Word list"],
     ["commands", "Scripts"],
-    ["chat", "Opening phrases"],
+    ["commands", "Writing by opening"],
     ["overlay", "Show the draft"],
     ["history", "Recent dictations"],
     ["app", "Update channel"],
@@ -4145,7 +4149,7 @@ describe("live controls", () => {
     const link = version.querySelector("a");
     expect(link?.textContent).toBe("PR #1020");
     expect(link?.getAttribute("href")).toBe("https://github.com/NotPellew/Thalvi/pull/1020");
-    expect(version.querySelector("span.badge")?.textContent).toBe(" · Test build · PR #1020 · a4c7246");
+    expect(version.querySelector("span.badge")?.textContent).toBe("Test build · PR #1020 · a4c7246");
     stub.backend.openBuildPullRequest.mockRejectedValueOnce("No browser could be opened.");
     link?.click();
     await settle();
@@ -4917,18 +4921,18 @@ describe("local chat model", () => {
 });
 
 describe("removing an opening phrase or app style", () => {
-  const lists: { name: string; writing: Partial<WritingSettings>; target: string }[] = [
-    { name: "Opening phrases", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
-    { name: "App styles", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
+  const lists: { name: string; page: string; writing: Partial<WritingSettings>; target: string }[] = [
+    { name: "Writing by opening", page: "commands", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
+    { name: "App styles", page: "chat", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
   ];
   const refusal = "The config file is read-only.";
   const labelOf = (node: Element | null): string | null => node?.getAttribute("aria-label") ?? node?.textContent ?? null;
 
   it.each(lists.flatMap((list) => (["saved", "refused"] as const).flatMap((outcome) => (["stays on Remove", "moves on"] as const).map((focus) => ({ ...list, outcome, focus })))))(
     "$name: a removal that is $outcome while focus $focus leaves focus where it belongs",
-    async ({ name, writing, target, outcome, focus }) => {
+    async ({ name, page, writing, target, outcome, focus }) => {
       const stub = await open({ ...SETTINGS, writing: { url: "https://example.test", model: "test-model", ...writing } });
-      goTo("chat");
+      goTo(page);
       const row = rowOf(name);
       const removes = (): HTMLButtonElement[] => Array.from(row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
       const elsewhere = Array.from(row.querySelectorAll<HTMLElement>("input, button")).find((node) => labelOf(node) === target) as HTMLElement;

@@ -52,7 +52,7 @@ h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weig
 .what { display: flex; flex-direction: column; min-width: 0; max-width: 55%; }
 .what small { color: var(--hint-color); font-size: var(--fs-11); }
 .what > .state { margin-top: 4px; color: var(--mut); font-size: var(--fs-12); overflow-wrap: anywhere; }
-.row[data-label="wake words"] > .what > .state { font-family: var(--mono); }
+.row[data-label="start dictation by voice"] > .what > .state { font-family: var(--mono); }
 .what > .state > .note { margin: 0; }
 /* The status wraps to more than one line; a block box keeps its whole area hit-testable, not just the lines. */
 .what > .state > output { display: block; }
