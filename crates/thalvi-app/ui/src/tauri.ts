@@ -140,5 +140,6 @@ export function tauriBackend(): Backend {
     },
     checkForUpdates: () => invoke<undefined>("check_for_updates"),
     openReleaseNotes: () => invoke<undefined>("open_release_notes"),
+    openBuildPullRequest: () => invoke<undefined>("open_build_pull_request"),
   };
 }

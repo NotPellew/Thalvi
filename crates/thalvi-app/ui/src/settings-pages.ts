@@ -3135,6 +3135,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
 function about({ backend }: PageContext): HTMLElement[] {
   const version = el("output", { class: "badge" }, "…");
   const testBuild = el("span", { class: "badge", hidden: true });
+  const problem = note();
   backend
     .appVersion()
     .then((value) => {
@@ -3147,13 +3148,20 @@ function about({ backend }: PageContext): HTMLElement[] {
     .buildInfo()
     .then((info) => {
       if (info.test === null) return;
-      const link = el("a", { href: info.test.prUrl, target: "_blank", rel: "noreferrer" }, `PR #${String(info.test.pr)}`);
+      const link = el("a", { href: info.test.prUrl }, `PR #${String(info.test.pr)}`);
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        say(problem, "");
+        backend.openBuildPullRequest().catch((error: unknown) => {
+          say(problem, errorText(error));
+        });
+      });
       testBuild.append(document.createTextNode(" · Test build · "), link, document.createTextNode(` · ${info.test.commit}`));
       testBuild.hidden = false;
     })
     .catch(() => undefined);
   return [
-    row("Version", null, { node: el("span", { class: "stack" }, version, testBuild), field: el("span", { id: uid("f") }) }),
+    row("Version", null, { node: el("span", { class: "stack app-version" }, version, testBuild, problem), field: el("span", { id: uid("f") }) }),
   ];
 }
 
@@ -3207,6 +3215,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
         testNote.textContent = "This test build doesn't update itself. Run `try-pr --back` to return.";
       }
       showSwitchNote();
+      show(latest);
     })
     .catch(() => undefined);
   const check = button("Check for updates", () => {
@@ -3237,7 +3246,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     status.textContent = updateText(next, installed);
     status.className = phase.state === "failed" || phase.state === "unsupported" ? "note" : "note ok";
     check.textContent = phase.state === "failed" ? "Retry" : "Check for updates";
-    check.disabled = phase.state === "unsupported";
+    check.disabled = phase.state === "unsupported" && testBuild === null;
     busy(check, phase.state === "checking" || phase.state === "downloading" || phase.state === "installing");
     notes.hidden = next.notes === null;
     const told = next.notice !== null && (phase.state === "idle" || phase.state === "upToDate");
@@ -3266,7 +3275,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   );
   return {
     channel: [
-      row("Update channel", "Stable, or Development for test builds.",
+      row("Update channel", "Stable or Development.",
         { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
     ],
     check: [

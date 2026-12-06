@@ -557,5 +557,6 @@ export function fakeBackend(params: URLSearchParams): Backend {
       return Promise.resolve();
     },
     openReleaseNotes: () => Promise.resolve(),
+    openBuildPullRequest: () => Promise.resolve(),
   };
 }

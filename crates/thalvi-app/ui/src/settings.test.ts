@@ -3894,8 +3894,12 @@ describe("live controls", () => {
     const link = version.querySelector("a");
     expect(link?.textContent).toBe("PR #1020");
     expect(link?.getAttribute("href")).toBe("https://github.com/NotPellew/Thalvi/pull/1020");
-    expect(link?.getAttribute("target")).toBe("_blank");
     expect(version.querySelector("span.badge")?.textContent).toBe(" · Test build · PR #1020 · a4c7246");
+    stub.backend.openBuildPullRequest.mockRejectedValueOnce("No browser could be opened.");
+    link?.click();
+    await settle();
+    expect(stub.backend.openBuildPullRequest).toHaveBeenCalledOnce();
+    expect(version.querySelector(".note")?.textContent).toBe("No browser could be opened.");
   });
 });
 
@@ -4065,7 +4069,10 @@ describe("updates", () => {
 
     stub.update(state({ state: "unsupported", message: "Test build of PR #1020. It doesn't update itself." }));
     expect(status()?.textContent).toBe("Test build of PR #1020. It doesn't update itself.");
-    expect(inRow("Check for updates").disabled).toBe(true);
+    const check = inRow("Check for updates");
+    expect(check.disabled).toBe(false);
+    check.click();
+    expect(stub.backend.checkForUpdates).toHaveBeenCalledOnce();
 
     const stays = Array.from(rowOf("Update channel").querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("stays on this build"));
     expect(stays === undefined || stays.hidden).toBe(true);

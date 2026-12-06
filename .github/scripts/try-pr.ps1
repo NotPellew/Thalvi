@@ -67,8 +67,12 @@ function Get-TestBuild([string]$Pr, [string]$Head) {
         throw
     }
     $asset = "Thalvi-pr$Pr-$($Head.Substring(0, 7))-setup.exe"
-    if ($release.assets.name -ccontains $asset) {
-        return "$releases/download/$tag/$asset"
+    $build = $release.assets | Where-Object { $_.name -ceq $asset -and $_.label -ceq "$asset at $Head" }
+    if ($build) {
+        if ($build.digest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+            throw 'GitHub did not provide the test build checksum.'
+        }
+        return $build
     }
     if ($release.assets.name -cmatch "^Thalvi-pr$Pr-[0-9a-f]{7}-setup[.]exe$") {
         throw "PR #$Pr's test build is for an older commit. Wait for CI or re-add the try label."
@@ -121,13 +125,19 @@ try {
             if (!$_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
             $head = $null
         }
-        $url = Get-TestBuild $choice $head
+        $build = Get-TestBuild $choice $head
+        $url = "$releases/download/$tag/$($build.name)"
     }
 
     $installer = Join-Path ([IO.Path]::GetTempPath()) ('Thalvi-try-' + [guid]::NewGuid() + '-setup.exe')
     Invoke-WebRequest $url -UseBasicParsing -OutFile $installer
-    if ($choice -ne '--back' -and (Get-PrHead $choice) -cne $head) {
-        throw "PR #$choice's test build is for an older commit. Wait for CI or re-add the try label."
+    if ($choice -ne '--back') {
+        if ((Get-PrHead $choice) -cne $head) {
+            throw "PR #$choice's test build is for an older commit. Wait for CI or re-add the try label."
+        }
+        if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $build.digest.Substring(7)) {
+            throw 'The test build did not match its checksum. Try the download again.'
+        }
     }
     Stop-Thalvi
     if ($choice -ne '--back') { Save-Settings }

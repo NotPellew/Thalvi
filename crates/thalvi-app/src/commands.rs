@@ -177,6 +177,17 @@ pub fn build_info(app: AppHandle) -> BuildInfo {
     }
 }
 
+/// Opens the pull request that supplied the running test build.
+#[tauri::command]
+pub async fn open_build_pull_request(state: State<'_, AppState>) -> Result<(), String> {
+    let test = state
+        .build
+        .test()
+        .ok_or("This build has no pull request to open.")?;
+    let url = WebUrl::parse(&test.pr_url()).map_err(|error| error.to_string())?;
+    open_web_page(&state, url).await
+}
+
 /// Opens the release page of the update being fetched or waiting.
 #[tauri::command]
 pub async fn open_release_notes(state: State<'_, AppState>) -> Result<(), String> {
@@ -186,6 +197,10 @@ pub async fn open_release_notes(state: State<'_, AppState>) -> Result<(), String
         .notes
         .ok_or("There are no release notes to open yet.")?;
     let url = WebUrl::parse(&notes).map_err(|error| error.to_string())?;
+    open_web_page(&state, url).await
+}
+
+async fn open_web_page(state: &AppState, url: WebUrl) -> Result<(), String> {
     let host = state.host();
     tauri::async_runtime::spawn_blocking(move || {
         host.open_url(&url).map_err(|error| error.to_string())
@@ -864,12 +879,7 @@ pub async fn open_speech_model_source(
     let model = ListedSpeech::named(&name)
         .ok_or_else(|| format!("{name} is not a speech model Thalvi knows."))?;
     let url = WebUrl::parse(model.source()).map_err(|error| error.to_string())?;
-    let host = state.host();
-    tauri::async_runtime::spawn_blocking(move || {
-        host.open_url(&url).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("The page could not be opened: {error}"))?
+    open_web_page(&state, url).await
 }
 
 #[tauri::command]

@@ -1,4 +1,9 @@
 name: Publish desktop test builds
+run-name: >-
+  ${{ github.event_name == 'pull_request_target' && github.event.action == 'labeled' &&
+  github.event.label.name == 'try' &&
+  format('Try PR #{0} at {1}', github.event.number, github.event.pull_request.head.sha) ||
+  'Publish desktop test builds' }}
 
 on:
   workflow_run:
@@ -21,7 +26,7 @@ jobs:
        github.event.action == 'closed' ||
        github.event.label.name == 'try')
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
