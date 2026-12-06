@@ -13,9 +13,8 @@ from pathlib import Path
 import re
 import sys
 
-CONST = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?const\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:')
+CONST = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:')
 IMPL_TYPE = re.compile(r'(?:dyn\s+|&\s*(?:mut\s+)?)*(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)')
-HASHED_KINDS = ('fn', 'struct', 'enum', 'trait')
 
 
 def load_parser():
