@@ -497,16 +497,16 @@ impl RawScript {
                 }
                 ScriptAction::OpenUrl(WebUrl::parse(&destination).map_err(|_| invalid_url())?)
             }
-            RawAction::FocusApp => match apps.get(&destination) {
-                Some(app) => ScriptAction::FocusApp {
-                    name: destination,
-                    app: app.clone(),
-                },
-                None => {
+            RawAction::FocusApp => {
+                let Some(app) = apps.get(&destination) else {
                     let label = label.ok().flatten().unwrap_or(phrase);
                     return Err(ScriptProblem::UnboundApp { destination, label });
+                };
+                ScriptAction::FocusApp {
+                    name: destination,
+                    app: app.clone(),
                 }
-            },
+            }
         };
         let label = label
             .map_err(ScriptProblem::Invalid)?
@@ -1817,7 +1817,7 @@ mod tests {
         ]
     }
 
-    fn rejected_apps_and_scripts() -> Vec<(String, &'static str)> {
+    fn rejected_apps() -> Vec<(String, &'static str)> {
         vec![
             (
                 r#"{"apps": {"t3": {"classes": ["a"], "keys": []}}}"#.to_owned(),
@@ -1851,6 +1851,11 @@ mod tests {
                 r#"{"apps": {"t3": {"classes": ["a"], "input_keys": ["ctrl", "-"]}}}"#.to_owned(),
                 "Input keys must be modifiers followed by one named key.",
             ),
+        ]
+    }
+
+    fn rejected_scripts() -> Vec<(String, &'static str)> {
+        vec![
             (
                 script(r#""phrase": "x", "action": "open_url", "destination": "ftp://x.com""#),
                 "A script URL must be an http or https address",
@@ -1930,7 +1935,8 @@ mod tests {
     fn invalid_settings_are_rejected_in_plain_words() {
         for (json, expected) in rejected_settings()
             .into_iter()
-            .chain(rejected_apps_and_scripts())
+            .chain(rejected_apps())
+            .chain(rejected_scripts())
         {
             let error = parse(&json).unwrap_err();
             assert!(matches!(error, ConfigError::Invalid(_)), "{json}");
