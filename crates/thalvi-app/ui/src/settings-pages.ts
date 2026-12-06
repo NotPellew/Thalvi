@@ -1065,7 +1065,7 @@ function commands(context: PageContext): {
     );
   const timings = [
     pause("paste", "Quiet before paste", "Pause before paste, not send, 0 to 5 s."),
-    pause("submit", "Quiet before paste and Enter", "Time to cancel before pasting and sending, 0 to 5 s."),
+    pause("submit", "Quiet before paste and Enter", "Pause to cancel before paste and send, 0 to 5 s."),
     pause("task", "Quiet before running a task", "Time to keep talking or cancel, 0 to 5 s."),
   ];
   const pauses = settings.ending_pause;
