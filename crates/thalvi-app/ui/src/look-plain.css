@@ -535,8 +535,8 @@
   #settings[data-look="plain"] .keys .keys-actions > kbd.key { min-width: 5.5em; }
 }
 @media (min-width: 1200px) {
-  #settings[data-look="plain"] .keys .keys-group { gap: 14px; }
-  #settings[data-look="plain"] .keys .trow { column-gap: 24px; }
+  #settings[data-look="plain"] .keys .keys-group { gap: 8px; }
+  #settings[data-look="plain"] .keys .trow { column-gap: 20px; }
 }
 /* Where the label leaves too little room for both groups beside it, the whole keybind moves under its
    label and keeps the card's width instead of spilling back across the text. */
