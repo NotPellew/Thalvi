@@ -1588,7 +1588,7 @@ mod tests {
     fn clean_dictation_is_refused_without_a_writing_endpoint_and_stored_only_when_on() {
         let bare = Rig::new("clean-bare", "{}");
         let change = json!({"writing": {"clean_dictation": true}});
-        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Spoken formatting & writing server → Source & server first.";
+        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Writing server, prompts, spoken format & cleanup → Source & server first.";
         assert_eq!(
             bare.ask(&Request::SettingsCheck {
                 settings: change.clone()

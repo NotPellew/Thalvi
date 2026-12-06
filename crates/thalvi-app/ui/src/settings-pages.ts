@@ -3298,7 +3298,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context);
 
   const PAGES: readonly (readonly [id: string, title: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Mic, wake, keys & limits", [
+    ["listening", "Mic, wake words, shortcuts & limits", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
@@ -3317,7 +3317,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech-to-text & corrections", [
+    ["recognition", "Speech-to-text models & corrections", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3334,7 +3334,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Spoken formatting & writing server", [
+    ["chat", "Writing server, prompts, spoken format & cleanup", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,

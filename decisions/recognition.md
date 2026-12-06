@@ -23,7 +23,7 @@ Turning speech into text: on-device models, speech servers and the word list.
   ASR, OpenAI-compatible buffered transcription and on-device entries; one live entry is active.
   Why: switch recognizers with one click, no config edit or restart. Rejected: one setting per recognizer, a silent fallback, several live entries, first-answer-wins races.
 - **A fresh install recognizes on this computer.** With no `stt.entries` the one active entry is On this computer
-  with Nemotron Streaming; the first start writes the defaults, opens Settings on Speech-to-text & corrections and downloads it.
+  with Nemotron Streaming; the first start writes the defaults, opens Settings on Speech-to-text models & corrections and downloads it.
   Why: the packaged app ships no server. Rejected: a setup wizard, waiting for a click to download.
 - **The self-hosted recognizer computes in fp32.** Why: in fp16 its encoder overflows to NaN, decoded as `⁇`,
   after seconds of digital silence (#220). Rejected: bfloat16 (Turing has none), filling silence with noise, restarts.
