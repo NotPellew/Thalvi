@@ -62,6 +62,69 @@ function pageIcon(id: string): SVGSVGElement {
   return icon;
 }
 
+/**
+ * A picker too narrow for its chosen option shows that option's full name just below it while the pointer is over it or
+ * the keyboard has focused it; a picker can't scroll its text, and a sighted user would otherwise never read the end.
+ */
+function showFullChoices(root: HTMLElement): void {
+  let hint: HTMLElement | null = null;
+  let shown: HTMLSelectElement | null = null;
+  const tooNarrow = (select: HTMLSelectElement): boolean => {
+    const option = select.selectedOptions[0];
+    if (option === undefined) return false;
+    const alone = select.cloneNode(false) as HTMLSelectElement;
+    alone.removeAttribute("id");
+    alone.append(option.cloneNode(true));
+    alone.style.cssText = "position:fixed;left:0;top:0;visibility:hidden;width:auto;min-width:0;max-width:none;flex:none";
+    select.after(alone);
+    const needs = alone.getBoundingClientRect().width;
+    alone.remove();
+    return needs > select.getBoundingClientRect().width + 1;
+  };
+  const hide = (): void => {
+    if (hint !== null) hint.hidden = true;
+    shown = null;
+  };
+  const place = (select: HTMLSelectElement): void => {
+    if (!tooNarrow(select)) {
+      hide();
+      return;
+    }
+    hint ??= root.appendChild(el("div", { class: "full-choice", "aria-hidden": "true" }));
+    hint.textContent = select.selectedOptions[0]?.textContent ?? "";
+    hint.hidden = false;
+    shown = select;
+    const box = select.getBoundingClientRect();
+    const own = hint.getBoundingClientRect();
+    const below = box.bottom + 4;
+    hint.style.left = `${String(Math.max(8, Math.min(box.left, innerWidth - own.width - 8)))}px`;
+    hint.style.top = `${String(below + own.height > innerHeight - 8 ? Math.max(8, box.top - 4 - own.height) : below)}px`;
+  };
+  const target = (event: Event): HTMLSelectElement | null => event.target instanceof HTMLSelectElement ? event.target : null;
+  root.addEventListener("pointerover", (event) => {
+    const select = target(event);
+    if (select !== null) place(select);
+  });
+  root.addEventListener("pointerout", (event) => {
+    if (shown !== null && target(event) === shown && !shown.matches(":focus-visible")) hide();
+  });
+  root.addEventListener("focusin", (event) => {
+    const select = target(event);
+    if (select?.matches(":focus-visible") === true) place(select);
+  });
+  root.addEventListener("focusout", (event) => {
+    const select = target(event);
+    if (select !== null && select === shown && !select.matches(":hover")) hide();
+  });
+  root.addEventListener("change", (event) => {
+    const select = target(event);
+    if (select !== null && select === shown) place(select);
+  });
+  addEventListener("scroll", () => {
+    if (shown !== null) place(shown);
+  }, { capture: true, passive: true });
+}
+
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
   const items = el("div", { class: "items" });
@@ -83,11 +146,14 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   const message = el("span", { class: "msg", role: "status" });
   const failure = banner("error");
   failure.classList.add("err");
+  // A long failure scrolls inside the narrow bar; a tab stop lets the keyboard scroll it.
+  failure.tabIndex = 0;
   const copy = el("button", { type: "button", class: "quiet" }, "Copy");
   const dismiss = el("button", { type: "button", class: "quiet", "aria-label": "Dismiss error" }, "×");
   const bar = el("footer", { class: "bar", hidden: true }, message, failure, copy, dismiss);
   const main = el("main", {}, pagesNode, empty, bar);
   root.append(el("div", { class: "app" }, nav, main));
+  showFullChoices(root);
 
   let pages: Page[] = [];
   let navButtons: HTMLButtonElement[] = [];

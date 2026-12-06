@@ -2310,7 +2310,7 @@ function speech(context: PageContext): SpeechRows {
     void setOpenings((known) => [...known, { phrase, prompt }]).then(() => {
       if ((settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) input.value = "";
     });
-  }, "primary");
+  });
   const openingsField = el(
     "div",
     { class: "stack wide" },

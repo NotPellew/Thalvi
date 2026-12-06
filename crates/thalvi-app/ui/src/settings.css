@@ -107,13 +107,20 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.add.word-add { justify-content: flex-start; }
 .trow.add.phrase-add { justify-content: flex-start; }
 .trow.add.phrase-add input { max-width: none; }
+/* A one-field add row: the field takes the whole row and its Add stays beside it at the field's height, at every width. */
+.trow.add:not(:has(> :nth-child(3))) { flex-wrap: nowrap; align-items: stretch; }
+.trow.add:not(:has(> :nth-child(3))) > input { flex: 1 1 0; min-width: 0; max-width: none; }
+.trow.add:not(:has(> :nth-child(3))) > button { flex: none; height: auto; }
+/* An add row of several fields wraps a field to the next line rather than squeezing it below its placeholder. */
+.trow.add:has(> :nth-child(3)) { flex-wrap: wrap; }
+.trow.add:has(> :nth-child(3)) > input { flex: 1 1 9em; }
 .trow.replacement { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
 .trow.replacement input { min-width: 0; max-width: none; }
 .trow.replacement .phrase { white-space: pre-wrap; overflow-wrap: anywhere; }
 .trow.check input { flex: 1; }
 .card { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-card); padding: var(--card-pad-y) var(--card-pad-x); margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap-y) var(--card-gap-x); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .card legend { font: var(--weight-label) var(--fs-12) var(--mono); color: var(--neon); padding: 0 var(--legend-inset); min-width: 0; overflow-wrap: anywhere; }
-.card summary { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card summary { min-width: 0; overflow-wrap: anywhere; }
 .card button { justify-self: end; align-self: end; grid-column: 2; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .trow[hidden] { display: none; }
 /* The offer's recovery controls: each button keeps its own width, grows for its label, and a reason takes a full line. */
@@ -188,8 +195,15 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .server-list:has(+ .add-recognizer[hidden]):not(:has(.editor:not([hidden]) .row:not([hidden]))) { display: none; }
 .trow:is(.add-recognizer, .settings-jump) { margin-top: var(--stack-gap); }
 #settings[data-searching="true"] .settings-jump { display: none; }
-@media (max-width: 720px) {
+@media (max-width: 999px) {
   .choice > .detail { grid-column: 2 / -1; grid-row: 2; }
+  /* An app's or a script's fields take one column until the window has room for two full-width URLs. */
+  .card { grid-template-columns: minmax(0, 1fr); }
+  .card button { grid-column: 1; }
+}
+/* In a narrow card the picker also takes the radio's column, so its chosen model shows in full. */
+@media (max-width: 699px) {
+  .choice > .detail { grid-column: 1 / -1; }
 }
 .next-dictation { margin: var(--fold-margin) 0; font-size: var(--fs-13); overflow-wrap: anywhere; }
 .next-dictation > span { display: inline-block; }
@@ -199,6 +213,19 @@ details.entry-details summary, details.fold summary { cursor: pointer; }
 details.fold { margin: var(--fold-margin) 0; }
 details.fold .row { padding-left: var(--fold-indent); }
 [data-fold="chat/writing/endpoint"] :is(.stack, input) { max-width: 100%; }
+/* The Writing form's three fields (address, model, key) keep one width in every look and at every size.
+   Below the wide row the label takes its own line, so the field is never squeezed by the length of its hint. */
+[data-fold="chat/writing/endpoint"] > .row .ctl > .stack input:not([type="checkbox"]) { width: var(--control-text-max); box-sizing: border-box; }
+@media (min-width: 561px) and (max-width: 999px) {
+  details[data-fold="chat/writing/endpoint"] > .row { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
+  details[data-fold="chat/writing/endpoint"] > .row > .what { max-width: none; }
+  details[data-fold="chat/writing/endpoint"] > .row > .ctl { flex: none; justify-content: flex-start; }
+  details[data-fold="chat/writing/endpoint"] > .row > .ctl > .stack { align-items: flex-start; }
+}
+@media (min-width: 1000px) {
+  details[data-fold="chat/writing/endpoint"] > .row > .what { flex: 1; }
+  details[data-fold="chat/writing/endpoint"] > .row > .ctl { flex: 0 1 var(--control-text-max); }
+}
 textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .entries { display: flex; flex-direction: column; gap: var(--stack-gap); max-height: var(--entries-max); overflow-y: auto; }
 .entries > .note { padding: var(--entry-note-pad-y) var(--entry-note-pad-x); }
@@ -216,7 +243,7 @@ textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 :is(.entry, .stack.wide) > .trow [role="group"] > button { flex: none; white-space: nowrap; }
 .entry[data-outcome="failed"] .outcome { color: var(--warn); }
 .mini { display: flex; flex-direction: column; gap: var(--mini-gap); font-size: var(--fs-11); color: var(--mut); }
-.mini input, .mini select { font-size: var(--fs-13); color: var(--fg); }
+.mini input, .mini select { font-size: var(--fs-13); color: var(--fg); width: 100%; box-sizing: border-box; }
 .note { margin: var(--note-margin-top) 0 0; color: var(--warn); font-size: var(--fs-12); overflow-wrap: anywhere; }
 .note.ok { color: var(--mut); }
 .note.banner {
@@ -272,6 +299,7 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .msg:empty { display: none; }
 .err { flex: 1; min-width: 0; color: var(--warn); font-size: var(--fs-12); text-align: right; overflow-wrap: anywhere; }
 .err:empty { display: none; }
+.full-choice { position: fixed; z-index: 10; max-width: calc(100vw - 16px); padding: 4px 8px; border: 1px solid var(--bar-edge); background: var(--bar-bg); color: var(--fg); font-size: var(--fs-12); overflow-wrap: anywhere; pointer-events: none; }
 .msg:has(+ .err:not(:empty)) { flex: 1 0 100%; }
 
 .stack.wide > select { width: 100%; min-width: 0; }
@@ -304,6 +332,21 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .preview-cap { color: var(--mut); font: var(--fs-10) var(--mono); text-transform: uppercase; letter-spacing: var(--track-button); }
 .preview-canvas { max-width: 100%; height: auto; border: var(--hairline) solid var(--field-edge); image-rendering: pixelated; }
 
+@media (min-width: 561px) {
+  /* A picker beside its label keeps room for its chosen option; the label yields first. */
+  .row:not(.wide) > .ctl:has(> .stack > select) { flex: 0 0 auto; max-width: 60%; }
+  .row:not(.wide):has(> .ctl > .stack > select) > .what { flex: 1 1 0; }
+}
+/* While the sidebar takes the window's width, a picker row stacks and the server form's short fields go two, then one, to a line. */
+@media (min-width: 561px) and (max-width: 699px) {
+  .row:not(.wide):has(> .ctl > .stack > select) { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
+  .row:not(.wide):has(> .ctl > .stack > select) > .what { flex: none; max-width: none; }
+  .row:not(.wide) > .ctl:has(> .stack > select) { max-width: none; justify-content: flex-start; }
+  .fields > .row.half, .fields > .row.third { grid-column: span 6; }
+}
+@media (min-width: 700px) and (max-width: 999px) {
+  .fields > .row.third { grid-column: span 3; }
+}
 @media (min-width: 561px) and (max-width: 612px) {
   .row[data-label="active microphone"] { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
   .row[data-label="active microphone"] > .what { max-width: none; }
@@ -335,9 +378,6 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   .what { max-width: none; }
   .row[data-label="live recognizer"] > .what { flex: none; }
   .ctl { flex: none; justify-content: flex-start; }
-  .card { grid-template-columns: minmax(0, 1fr); }
-  .card button { grid-column: 1; }
-  .mini input, .mini select { width: 100%; box-sizing: border-box; }
   .looks { flex-wrap: wrap; }
   .trow.pick, .trow.file { flex-wrap: wrap; }
   .trow.pick select { max-width: 100%; }

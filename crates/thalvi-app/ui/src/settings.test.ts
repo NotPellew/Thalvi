@@ -3646,18 +3646,32 @@ describe("live controls", () => {
   });
 
   it("says why there are no keys where the desktop gives the app no way to see them", async () => {
-    const stub = stubBackend();
-    stub.backend.getHoldKeyUnavailable.mockResolvedValue("GNOME Wayland does not tell Thalvi when a key is let go.");
-    mountSettings(root, stub.backend);
-    await settle();
-    const listening = root.querySelector('section[data-page="listening"]');
-    const keys = Array.from(listening?.querySelectorAll(".grp > h4") ?? [])
-      .find((heading) => heading.textContent === "Keys")?.parentElement;
-    expect(keys?.querySelector("button")).toBeNull();
-    expect(keys?.querySelector('[role="status"]')?.textContent)
-      .toBe("GNOME Wayland does not tell Thalvi when a key is let go.");
-    expect(() => rowOf("Keys")).toThrow("no row Keys");
-    expect(() => rowOf("Key 1")).toThrow("no row Key 1");
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = settingsCss + settingsLooksCss;
+    try {
+      const stub = stubBackend();
+      stub.backend.getHoldKeyUnavailable.mockResolvedValue("GNOME Wayland does not tell Thalvi when a key is let go.");
+      mountSettings(root, stub.backend);
+      await settle();
+      const listening = root.querySelector('section[data-page="listening"]');
+      const keys = Array.from(listening?.querySelectorAll(".grp > h4") ?? [])
+        .find((heading) => heading.textContent === "Keys")?.parentElement;
+      if (!(keys instanceof HTMLElement)) throw new Error("no Keys group");
+      expect(keys.querySelector("button")).toBeNull();
+      const notice = keys.querySelector<HTMLElement>('[role="status"]');
+      expect(notice?.textContent).toBe("GNOME Wayland does not tell Thalvi when a key is let go.");
+      // Painted, not only present: the group and its notice are laid out under the one Keys heading.
+      expect(getComputedStyle(keys).display).not.toBe("none");
+      expect(notice?.hidden).toBe(false);
+      expect(keys.querySelectorAll("h4")).toHaveLength(1);
+      expect(() => rowOf("Keys")).toThrow("no row Keys");
+      expect(() => rowOf("Key 1")).toThrow("no row Key 1");
+      // A search filters it like any group without a matching row.
+      typeIn(root.querySelector<HTMLInputElement>('input[type="search"]') as HTMLInputElement, "microphone");
+      expect(getComputedStyle(keys).display).toBe("none");
+    } finally {
+      style.remove();
+    }
   });
 
   describe("keys", () => {

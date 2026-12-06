@@ -24,7 +24,8 @@
   .looks .lk { width: auto; }
 }
 
-.grp:not(:has(.row:not([hidden]), .trow.add-recognizer:not([hidden]))) { display: none; }
+/* A group shows while it has a row to show; outside a search, a group-top notice alone keeps it too (no keys on GNOME). */
+.grp:not(:has(.row:not([hidden]), .trow.add-recognizer:not([hidden]))):is(#settings[data-searching="true"] *, :not(:has(> .grp-body > .banner:not([hidden])))) { display: none; }
 
 /* ---- shared geometry ---- */
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) nav button { position: relative; }
