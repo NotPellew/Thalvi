@@ -377,4 +377,7 @@
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
+  /* The ending rows keep phrase and actions on one line: a 12 px phrase and a slightly slimmer picker. */
+  #settings[data-look="plain"] .table .trow.ending > .phrase { font-size: var(--fs-12); }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions select { width: 9.25em; padding-inline-start: 10px; }
 }

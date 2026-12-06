@@ -133,6 +133,43 @@ async function checkQuietBeforeActingAboveTheFold(page: Page, pass: Pass): Promi
   }
 }
 
+/** At 400×680 in Plain, every default ending row keeps its phrase and actions on one line and shows its action label in full. */
+async function checkEndingRowsInline(page: Page, pass: Pass): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    const rows = Array.from(section?.querySelectorAll<HTMLElement>(".trow.ending") ?? []);
+    if (rows.length !== 7) return `expected the 7 default ending rows, found ${String(rows.length)}`;
+    const canvas = document.createElement("canvas").getContext("2d");
+    if (canvas === null) return "no 2d context to measure picker labels";
+    const problems: string[] = [];
+    for (const row of rows) {
+      const phrase = row.querySelector<HTMLElement>(":scope > .phrase")?.getBoundingClientRect();
+      const actions = row.querySelector<HTMLElement>(".ending-actions")?.getBoundingClientRect();
+      if (phrase === undefined || actions === undefined || actions.top > phrase.bottom - 1) {
+        problems.push(`ending row "${row.querySelector(":scope > .phrase")?.textContent ?? "?"}" wraps its actions under the phrase`);
+      }
+      const picker = row.querySelector<HTMLSelectElement>(".ending-actions select");
+      const option = picker?.selectedOptions[0];
+      if (picker !== null && option !== undefined) {
+        const style = getComputedStyle(picker);
+        canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const text = option.textContent;
+        const label = canvas.measureText(text).width;
+        const room = picker.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+        if (label > room) problems.push(`ending picker "${text}" needs ${String(Math.round(label))} px, has ${String(Math.round(room))} px`);
+      }
+    }
+    return problems.length ? problems.join("; ") : null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Finish, paste, send & commands > ending rows inline`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
 async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-11-17T12:00:00Z"));
   await page.goto(url);
@@ -156,6 +193,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
     if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
     if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Finish, paste, send & commands") {
       await checkQuietBeforeActingAboveTheFold(page, pass);
+      await checkEndingRowsInline(page, pass);
     }
     if (name === "Spoken formatting, cleanup & writing server" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
