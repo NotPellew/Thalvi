@@ -6,7 +6,7 @@
   --app-pad: 0px;
   --app-shadow: none;
   --applied: light-dark(#555555, #a0a0a0);
-  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0L5 6L10 0Z' fill='%23888'/%3E%3C/svg%3E");
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1L5 5L9 1' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   --badge-bg: transparent;
   --badge-edge: var(--line);
   --badge-on-color: var(--neon);
@@ -17,7 +17,7 @@
   --badge-text: var(--fg);
   --bar-bezel: 1px;
   --bar-bg: var(--surf);
-  --bar-edge: var(--line);
+  --bar-edge: var(--line-soft);
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
@@ -46,7 +46,7 @@
   --button-side-bezel: 0px;
   --button-text: var(--fg);
   --card-bg: transparent;
-  --card-edge: var(--line);
+  --card-edge: var(--line-soft);
   --card-gap-x: 10px;
   --card-gap-y: 6px;
   --card-pad-x: 10px;
@@ -92,7 +92,7 @@
   --chip-right: 2px;
   --clear: transparent;
   --code-bg: var(--surf);
-  --code-edge: var(--line);
+  --code-edge: var(--line-soft);
   --code-pad-x: 8px;
   --code-pad-y: 6px;
   --control-motion: 0.15s;
@@ -152,7 +152,7 @@
   --group-bezel: 1px;
   --group-bg: var(--surf);
   --group-clip: none;
-  --group-edge: var(--line);
+  --group-edge: var(--line-soft);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -188,7 +188,8 @@
   --inline-gap: 8px;
   --items-gap: 2px;
   --legend-inset: 6px;
-  --line: light-dark(#c2c2c2, #4a4a4a);
+  --line: light-dark(#b9b9b9, #565656);
+  --line-soft: light-dark(#d6d6d6, #444444);
   --line-height: 1.45;
   --lk-bg: transparent;
   --lk-chamfer: 8px;
@@ -243,9 +244,9 @@
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
   --nav-current-text: var(--fg);
-  --nav-divider-dark: #4a4a4a;
-  --nav-divider-light: #c2c2c2;
-  --nav-edge: var(--line);
+  --nav-divider-dark: #444444;
+  --nav-divider-light: #d6d6d6;
+  --nav-edge: var(--line-soft);
   --nav-gap: 12px;
   --nav-hover-bg: var(--deep);
   --nav-marker-glow: none;
@@ -381,6 +382,45 @@
   background-repeat: no-repeat;
   background-position: right var(--select-arrow-x) center;
 }
+#settings[data-look="plain"] details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 8px 0 0;
+  border-radius: var(--radius-button);
+  color: var(--fg);
+  font: 500 var(--fs-13)/1.34 var(--sans);
+  list-style: none;
+  cursor: pointer;
+}
+#settings[data-look="plain"] details > summary::-webkit-details-marker { display: none; }
+#settings[data-look="plain"] details > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-right: 1.5px solid var(--mut);
+  border-bottom: 1.5px solid var(--mut);
+  transform: translateY(-1px) rotate(-45deg);
+  transition: transform var(--control-motion);
+}
+#settings[data-look="plain"] details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+#settings[data-look="plain"] details > summary:is(:hover, :focus-visible) { background: var(--deep); }
+#settings[data-look="plain"] .row[data-label="wake words"] > .ctl > .stack > [role="status"] {
+  font: 400 var(--fs-12)/var(--line-height) var(--sans);
+  color: var(--mut);
+}
+/* Right-aligning a one-line wake state ties it to the switch; narrower rows keep the readable left edge. */
+@media (min-width: 1000px) {
+  #settings[data-look="plain"] .row[data-label="wake words"] > .ctl > .stack { gap: 4px; }
+  #settings[data-look="plain"] .row[data-label="wake words"] > .ctl > .stack > [role="status"] { text-align: right; }
+}
+#settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--line-soft); }
+#settings[data-look="plain"] .choices > .editor { border-color: var(--line-soft); }
 #settings[data-look="plain"] .grp { border-radius: var(--radius-card); }
 /* Desktop gets a wider gap; the narrow card keeps the closer one for the fold. */
 @media (min-width: 561px) {
@@ -417,6 +457,8 @@
 #settings[data-look="plain"] .keys .keys-group > :is(select, button) { flex: none; }
 #settings[data-look="plain"] .keys .keys-actions > kbd.key { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 #settings[data-look="plain"] .keys .keys-actions > button:last-child:not(:disabled) { color: var(--fg); }
+#settings[data-look="plain"] .ending-actions button.quiet:not(:disabled),
+#settings[data-look="plain"] button.quiet[aria-label^="Remove"]:not(:disabled) { color: var(--fg); }
 #settings[data-look="plain"] .row[data-label="add a keybind"] button.quiet:not(:disabled) { color: var(--fg); }
 #settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why {
   color: var(--fg);
@@ -431,9 +473,9 @@
 #settings[data-look="plain"] .keys kbd.key {
   min-width: 5.5ch;
   padding: 2px 8px;
-  border: var(--hairline) solid var(--line);
-  border-radius: 4px;
-  background: var(--deep);
+  border: var(--hairline) solid var(--field-edge);
+  border-radius: var(--radius-input);
+  background: var(--field-bg);
   font-weight: 600;
   line-height: 1.3;
   text-align: center;
