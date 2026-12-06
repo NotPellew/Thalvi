@@ -19,10 +19,11 @@ use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::RecognizerError;
 use tokio::sync::{oneshot, watch};
 
-use crate::status::{Failure, FailureKind, LighterModel, Mode};
-
 use super::requests::{Requests, drive};
-use super::{Flow, Rig, Runner, Session, pressed, report_refusal, stop_watch};
+use super::rig::{Rig, Session};
+use super::run::{Flow, Runner};
+use super::{pressed, report_refusal, stop_watch};
+use crate::status::{Failure, FailureKind, LighterModel, Mode};
 
 impl<S: Rig> Runner<S> {
     /// Takes one capture from the wake word to its delivery.

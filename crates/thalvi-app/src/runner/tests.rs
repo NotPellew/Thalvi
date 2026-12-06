@@ -1,46 +1,49 @@
 //! The rigs, helpers and tests of the runner.
 
-use super::requests::{Requests, drive};
-use super::rig::load_wake;
-use super::settle::{Settling, delivered, noted, told, undelivered, while_delivering};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use thalvi_desktop::audio::{InputGate, Microphone};
 use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::chosen::{Chosen, Preload};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::{Delivery, Finished};
-use thalvi_desktop::device::Step;
+use thalvi_desktop::device::{Download, Export, Step};
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::{
     CaptureError, CaptureOutcome, CpalCuePlayer, Engine, EngineState, FrameSource, Parts,
     WakeTrigger,
 };
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
-use thalvi_desktop::history::{Capture, Store as History};
+use thalvi_desktop::history::Capture;
+use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{HoldInput, Presses, Refusal};
 use thalvi_desktop::host::{HoldReport, Host, HostError, StatusAnnouncer, WindowApp};
 use thalvi_desktop::learn::Learning;
+use thalvi_desktop::local::{LocalRecognizer, ModelSource};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
-use thalvi_desktop::models::{ListedSpeech, ModelStore};
+use thalvi_desktop::models::{self, CatalogHead, CatalogSpeech, ListedSpeech, ModelStore};
 use thalvi_desktop::wake::{WakeConfig, WakeEngine};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
 
+use super::publisher::load_showing;
+use super::requests::{Requests, drive};
+use super::rig::{Input, Loaded, follow, load_wake};
+use super::run::{Flow, Next, answer_restart, hold_failure, next, reload_wanted};
+use super::settle::{Settling, delivered, noted, told, undelivered, while_delivering};
+use super::*;
+use crate::overlay::Visibility;
 use crate::status::{Failure, FailureKind, Mode, Status, WAKE_DOWNLOAD_NOTICE, load_notice};
+use crate::tray::title;
 use crate::update::Stop;
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
-use std::future::Future;
-use std::rc::Rc;
-use std::time::Duration;
-
-use thalvi_desktop::device::{Download, Export};
-use thalvi_desktop::local::{LocalRecognizer, ModelSource};
-use thalvi_desktop::models::{self, CatalogHead, CatalogSpeech};
 
 fn cpu_files(model: CatalogSpeech) -> Download {
     Download {
@@ -58,10 +61,6 @@ fn gpu_files() -> Download {
         size: assets.size(),
     }
 }
-
-use super::*;
-use crate::overlay::Visibility;
-use crate::tray::title;
 
 #[test]
 fn stopped_is_not_reported_until_background_writes_finish() {

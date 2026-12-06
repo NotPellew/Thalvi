@@ -3,9 +3,10 @@
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::hold::Presses;
 
+use super::pressed;
+use super::rig::Rig;
+use super::run::Runner;
 use crate::status::Mode;
-
-use super::{Rig, Runner, pressed};
 
 impl<S: Rig> Runner<S> {
     /// Brings the stored history within a changed limit now, rather than at the next capture.

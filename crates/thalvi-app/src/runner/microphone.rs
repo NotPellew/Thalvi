@@ -2,10 +2,11 @@
 
 use thalvi_desktop::chosen::Preload;
 
-use crate::status::{Failure, Mode};
-
+use super::AudioStatus;
 use super::requests::Requests;
-use super::{AudioStatus, Input, Rig, Runner, Session};
+use super::rig::{Input, Rig, Session};
+use super::run::Runner;
+use crate::status::{Failure, Mode};
 
 impl<S: Rig> Session<S> {
     fn active_device(&self) -> Option<String> {

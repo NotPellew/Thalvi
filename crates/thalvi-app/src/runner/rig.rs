@@ -22,10 +22,9 @@ use thalvi_desktop::speech_device::SpeechDevices;
 use thalvi_desktop::wake::{WakeConfig, WakeEngine};
 use tokio::sync::watch;
 
-use crate::status::{Failure, FailureKind, Mode, WAKE_DOWNLOAD_NOTICE};
-
 use super::AudioStatus;
 use super::publisher::Publisher;
+use crate::status::{Failure, FailureKind, Mode, WAKE_DOWNLOAD_NOTICE};
 
 /// Loads the wake models, with the status saying so while a file downloads.
 pub(super) async fn load_wake<T>(

@@ -7,9 +7,8 @@ use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::models::ListedSpeech;
 use tokio::sync::mpsc;
 
-use crate::update::Stop;
-
 use super::Control;
+use crate::update::Stop;
 
 /// What the user asked for while a capture ran.
 #[derive(Default)]
