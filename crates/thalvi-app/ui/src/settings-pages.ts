@@ -3342,7 +3342,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context);
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Mic & shortcuts", "Microphone, wake words, keyboard shortcuts and capture limits.", [
+    ["listening", "Capture & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
@@ -3361,7 +3361,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech Recognition", "Speech-to-text models, word lists and corrections.", [
+    ["recognition", "Speech & fixes", "Speech-to-text models, word lists and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3378,7 +3378,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing", "Writing servers, prompts, spoken formatting and cleanup.", [
+    ["chat", "Writing & format", "Writing servers, prompts, spoken formatting and cleanup.", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,

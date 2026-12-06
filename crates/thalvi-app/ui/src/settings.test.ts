@@ -187,7 +187,7 @@ describe("pages", () => {
     expect(shape).toEqual([
       {
         id: "listening",
-        title: "Mic & shortcuts",
+        title: "Capture & keys",
         groups: {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
@@ -197,7 +197,7 @@ describe("pages", () => {
       },
       {
         id: "recognition",
-        title: "Speech Recognition",
+        title: "Speech & fixes",
         groups: {
           Recognizer: ["recognizer · speech model · speech servers · on this computer"],
           "Word list": ["word list", "replacements", "learn from my corrections"],
@@ -215,7 +215,7 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing",
+        title: "Writing & format",
         groups: {
           "Source & server": ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key"],
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
@@ -287,10 +287,10 @@ describe("pages", () => {
     if (!picker) throw new Error("no page picker");
     expect(picker.getAttribute("aria-label")).toBe("Settings page");
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
-      ["listening", "Mic & shortcuts"],
-      ["recognition", "Speech Recognition"],
+      ["listening", "Capture & keys"],
+      ["recognition", "Speech & fixes"],
       ["commands", "Paste commands"],
-      ["chat", "Writing"],
+      ["chat", "Writing & format"],
       ["overlay", "Overlay & sounds"],
       ["history", "History & privacy"],
       ["app", "App updates"],
@@ -2725,7 +2725,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing & format") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();

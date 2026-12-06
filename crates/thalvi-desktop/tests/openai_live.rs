@@ -413,7 +413,7 @@ type FailureRow = (&'static str, Reply, TranscriptionFailure, String);
 
 fn failure_rows() -> Vec<FailureRow> {
     let check =
-        "Nothing was delivered. Check the address and API key under Settings → Speech Recognition.";
+        "Nothing was delivered. Check the address and API key under Settings → Speech & fixes.";
     vec![
         (
             "unauthorized",

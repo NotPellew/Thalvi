@@ -6,14 +6,14 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The 1000×760 size recorded in #728 checks Speech Recognition only.
+// The 1000×760 size recorded in #728 checks Speech & fixes only.
 const viewports = [
   { width: 400, height: 680, pages: null },
-  { width: 561, height: 680, pages: ["Mic & shortcuts"] },
+  { width: 561, height: 680, pages: ["Capture & keys"] },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
-  { width: 1000, height: 760, pages: ["Speech Recognition"] },
+  { width: 1000, height: 760, pages: ["Speech & fixes"] },
   { width: 1280, height: 900, pages: null },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
@@ -80,7 +80,7 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech Recognition > recognizer list`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech & fixes > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
@@ -196,11 +196,11 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
-    if (name === "Writing" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (name === "Writing & format" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Speech Recognition") {
+    if (name === "Speech & fixes") {
       await checkRecognizerList(page, pass);
       const editor = page.locator(".choices > .editor");
       for (const kind of kinds) {
@@ -218,7 +218,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Writing") {
+    if (name === "Writing & format") {
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

@@ -9,7 +9,7 @@ Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings
 ## Sub-features
 
 - `settings-open` opens on first start, from the tray or `ctl show [page]`; closing it hides it.
-- `settings-pages` lists **Mic & shortcuts**, **Speech Recognition**, **Paste commands**, **Writing**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
+- `settings-pages` lists **Capture & keys**, **Speech & fixes**, **Paste commands**, **Writing**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
 - `settings-persist` the saved value is in `desktop.json` and returns after a restart.
 

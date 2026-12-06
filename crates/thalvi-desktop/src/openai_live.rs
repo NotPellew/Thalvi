@@ -58,25 +58,25 @@ fn failure(speech: &SpeechSource, error: &SecondaryError) -> RecognizerError {
         SecondaryError::Timeout => (
             TranscriptionFailure::Timeout,
             format!(
-                "{subject} took too long to transcribe this capture. Nothing was delivered. Check the address and API key under Settings → Speech Recognition."
+                "{subject} took too long to transcribe this capture. Nothing was delivered. Check the address and API key under Settings → Speech & fixes."
             ),
         ),
         SecondaryError::Unreachable => (
             TranscriptionFailure::Unreachable,
             format!(
-                "{subject} could not be reached. Nothing was delivered. Check the address and API key under Settings → Speech Recognition."
+                "{subject} could not be reached. Nothing was delivered. Check the address and API key under Settings → Speech & fixes."
             ),
         ),
         SecondaryError::Status(code) => (
             TranscriptionFailure::HttpStatus,
             format!(
-                "{subject} returned HTTP {code}. Nothing was delivered. Check the address and API key under Settings → Speech Recognition."
+                "{subject} returned HTTP {code}. Nothing was delivered. Check the address and API key under Settings → Speech & fixes."
             ),
         ),
         SecondaryError::BadResponse => (
             TranscriptionFailure::BadReply,
             format!(
-                "{subject} returned an unreadable transcription. Nothing was delivered. Check the address and API key under Settings → Speech Recognition."
+                "{subject} returned an unreadable transcription. Nothing was delivered. Check the address and API key under Settings → Speech & fixes."
             ),
         ),
     };

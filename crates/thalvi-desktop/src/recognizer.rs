@@ -91,10 +91,10 @@ impl SpeechSource {
     pub(crate) fn fix(&self) -> &'static str {
         match self.place {
             Place::Direct(_) => {
-                "Check that it is running, or fix its address under Settings → Speech Recognition."
+                "Check that it is running, or fix its address under Settings → Speech & fixes."
             }
             Place::OnDevice(_) => {
-                "Wait for it to finish loading, or pick another under Settings → Speech Recognition."
+                "Wait for it to finish loading, or pick another under Settings → Speech & fixes."
             }
         }
     }
@@ -198,7 +198,7 @@ pub enum RecognizerError {
     )]
     TimedOut { speech: SpeechSource },
     #[error(
-        "{} sent something Thalvi did not understand. Check that its address under Settings → Speech Recognition is {}.",
+        "{} sent something Thalvi did not understand. Check that its address under Settings → Speech & fixes is {}.",
         speech.subject(),
         speech.expected()
     )]
@@ -829,7 +829,7 @@ mod tests {
             assert_eq!(
                 failure.to_string(),
                 format!(
-                    "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 ({words}). Check that it is running, or fix its address under Settings → Speech Recognition."
+                    "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 ({words}). Check that it is running, or fix its address under Settings → Speech & fixes."
                 )
             );
             assert_eq!(
@@ -844,11 +844,11 @@ mod tests {
         let cases = [
             (
                 SpeechSource::direct("Office", "ws://127.0.0.1:9".to_owned()),
-                "Check that its address under Settings → Speech Recognition is a realtime speech recognizer.",
+                "Check that its address under Settings → Speech & fixes is a realtime speech recognizer.",
             ),
             (
                 SpeechSource::on_device("Offline", "nemotron_160ms".to_owned()),
-                "Check that its address under Settings → Speech Recognition is a speech model.",
+                "Check that its address under Settings → Speech & fixes is a speech model.",
             ),
         ];
         for (speech, expected) in cases {

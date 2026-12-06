@@ -10,13 +10,13 @@ Spec: none — no runner drives the real app; download, hashing and timeouts are
 
 - `downloads-start` a start fetches only the selected wake head, the mel and embedding models, the active on-device speech model.
 - `downloads-wake` under **Wake model (dictation)**, choosing a model starts a download and the row shows **Downloading…**. **Download** retries.
-- `downloads-speech` under **Speech Recognition**, speech model cards show size, **Download**, **Checking files…**, **Downloading… N%** and **Copy report** on failure. A model the drop-down marks **likely too slow here** first shows a warning with **Use anyway** and **Keep current**. **Keep current** restores the drop-down. **Use anyway** downloads and switches as usual. See [Recognition](recognition.md) for the CPU-only run.
+- `downloads-speech` under **Speech & fixes**, speech model cards show size, **Download**, **Checking files…**, **Downloading… N%** and **Copy report** on failure. A model the drop-down marks **likely too slow here** first shows a warning with **Use anyway** and **Keep current**. **Keep current** restores the drop-down. **Use anyway** downloads and switches as usual. See [Recognition](recognition.md) for the CPU-only run.
 - `downloads-failure` a failure names the host and says **Check the internet connection and try again.**, beside the row and in the error bar.
 
 ## How to get to it (user POV)
 
-- Settings → **Mic & shortcuts** → **Wake phrase & activation** → **Wake model (dictation)**.
-- Settings → **Speech Recognition** → **On this computer**; Settings → **Writing** → **Download chat model**.
+- Settings → **Capture & keys** → **Wake phrase & activation** → **Wake model (dictation)**.
+- Settings → **Speech & fixes** → **On this computer**; Settings → **Writing & format** → **Download chat model**.
 - `thalvi-desktop models` and `thalvi-desktop model-download <wake|speech|chat> NAME`, which show nothing on screen.
 
 ## Driving it with the rig
@@ -40,7 +40,7 @@ Layout checks).
 
 | Screen (checked when it first appears) | Layout: elements checked | Wait: action → awaited element, normal, limit | Fallback signal |
 |---|---|---|---|
-| Mic & shortcuts (Choose a model) | `switch=Listening`, `combobox=Microphone`, `switch=Wake words`, `combobox=Wake model (dictation)`, `heading=Keys` | none: loaded with Settings | none |
+| Capture & keys (Choose a model) | `switch=Listening`, `combobox=Microphone`, `switch=Wake words`, `combobox=Wake model (dictation)`, `heading=Keys` | none: loaded with Settings | none |
 | Wake model row (all steps) | none beyond the page | `Down` on the drop-down or `Return` on **Download** → **Downloading…** in the row, 0.1–0.23 s, 1 s | the row stays on **Not downloaded** with no message |
 | Download overlay (Choose a model) | the overlay lies wholly inside the screen at top centre, by screenshot | `Down` on the drop-down → **Downloading the wake word model.** in the overlay, 0.22 s (one run), 1 s | none |
 
