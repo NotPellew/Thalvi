@@ -5,6 +5,16 @@ examine_globs = [
     "crates/thalvi-desktop/src/hold.rs",
     "crates/thalvi-desktop/src/delivery.rs",
     "crates/thalvi-desktop/src/engine.rs",
+    "crates/thalvi-desktop/src/engine/outcome.rs",
+    "crates/thalvi-desktop/src/engine/live.rs",
+    "crates/thalvi-desktop/src/engine/listen.rs",
+    "crates/thalvi-desktop/src/engine/start.rs",
+    "crates/thalvi-desktop/src/engine/drive.rs",
+    "crates/thalvi-desktop/src/engine/release.rs",
+    "crates/thalvi-desktop/src/engine/frames.rs",
+    "crates/thalvi-desktop/src/engine/interrupt.rs",
+    "crates/thalvi-desktop/src/engine/conclude.rs",
+    "crates/thalvi-desktop/src/engine/write.rs",
     "crates/thalvi-desktop/src/engine/streaming.rs",
     "crates/thalvi-app/src/settings.rs",
     "crates/thalvi-app/src/runner.rs",
@@ -20,17 +30,17 @@ exclude_re = [
     # The native output adapter's drop hook calls CueEngine::stop, which is tested with a fake speaker.
     "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace <impl Drop for StopOnDrop>::drop with \\(\\)$",
     # The quiet step fires only with no waiting preview, and a failed one ends the capture through its own branch first; only a preview another thread changes between those two polls reaches this guard.
-    "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace Engine<R, W, C>::quiet_allowed -> Result<\\(\\), Option<Done>> with Ok\\(\\(\\)\\)$",
+    "^crates/thalvi-desktop/src/engine/drive.rs:\\d+:\\d+: replace Engine<R, W, C>::quiet_allowed -> Result<\\(\\), Option<Done>> with Ok\\(\\(\\)\\)$",
     # Equivalent: keeping frames no consumer reads changes memory use, not what a capture delivers or records.
-    "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace Engine<R, W, C>::keeps_sent -> bool with true$",
+    "^crates/thalvi-desktop/src/engine/start.rs:\\d+:\\d+: replace Engine<R, W, C>::keeps_sent -> bool with true$",
     # Equivalent: frame and release orders come from one process-wide counter, so they are equal only after it wraps.
     "^crates/thalvi-desktop/src/hold.rs:\\d+:\\d+: replace < with <= in Cutoff::precedes$",
     # Equivalent: the down branch returns right after the write, and every later key event reconciles the bits before reading them.
     "^crates/thalvi-desktop/src/hold.rs:\\d+:\\d+: replace \\|= with &= in HoldHook::on_modifier$",
     # Equivalent: drive's frames.failure() check above the match intercepts every interrupting frame error first, and both production FrameSources (Frames, and Fed through its microphone) report every error next() returns through failure(), so this arm only ever runs for errors whose guard is false anyway.
-    "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace match guard interrupts_capture\\(&error\\) with false in Engine<R, W, C>::drive$",
+    "^crates/thalvi-desktop/src/engine/drive.rs:\\d+:\\d+: replace match guard interrupts_capture\\(&error\\) with false in Engine<R, W, C>::drive$",
     # Equivalent: a session never reports behind once next_event has delivered Ended (LocalSession marks its backlog ended after every sent frame is finished; server sessions and the fake never report behind), so the guard is always true when this arm runs.
-    "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace match guard !live.session.behind\\(\\) with true in Engine<R, W, C>::drain_interrupted$",
+    "^crates/thalvi-desktop/src/engine/interrupt.rs:\\d+:\\d+: replace match guard !live.session.behind\\(\\) with true in Engine<R, W, C>::drain_interrupted$",
     # Equivalent: in the drain loop the release is always Tail or Behind and no ending can be pending, so publish shows the waiting state, never Capturing.partial; live.partial is read only there, by keep_released_partial (guarded by streaming) and on_final (which clears it), so on_partial on a buffering session changes nothing observable.
-    "^crates/thalvi-desktop/src/engine.rs:\\d+:55: replace match guard streaming with true in Engine<R, W, C>::drain_interrupted$",
+    "^crates/thalvi-desktop/src/engine/interrupt.rs:\\d+:55: replace match guard streaming with true in Engine<R, W, C>::drain_interrupted$",
 ]

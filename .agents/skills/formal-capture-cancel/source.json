@@ -11,38 +11,66 @@
     },
     "crates/thalvi-desktop/src/engine.rs": {
       "items": {
-        "EngineHandle::cancel": "70e79c1c0ae081c64ae5d4c93af36c46af13f9b687da73f537536f1f93a4eec2",
-        "Engine::capture": "f1249551389aac02f151bcefdc4913c276638f0fcf9b8a8e0d3b8f3366b9564d",
-        "Engine::conclude": "ad2dd619c5600143fd5e6fe8a43360c94d774a799c2179cc5ec574f9d12c06b2",
+        "EngineHandle::cancel": "70e79c1c0ae081c64ae5d4c93af36c46af13f9b687da73f537536f1f93a4eec2"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/conclude.rs": {
+      "items": {
+        "Engine::conclude": "9249b6d19141c69dad6195e7dd6289a9663a97e41a24a45b215c428cddd1648d",
         "Engine::end_cue": "2cb629c9de389e01275bf142df89e3742e5fb91417adcfdd18363bafd4a91324",
         "Engine::end_with": "1561f6fdce8f003719ca0f29243d46237f9a52e27841bf128a81be1c882898c4",
-        "Engine::write": "396a447479e6c59946eb49bb13aa737105432a6b475b6af02840a5010c46906b",
-        "Engine::clean": "70736aac7ed854a483269f505504ddd34b6741a4f8a7aa2ef6fb43b07791a469",
-        "Engine::prepare_submit": "4f73d0f02c7bfe93c4eb134c67785451852d61f64c4e72690dc0cbebd13f6148",
-        "bounded": "5f8e7b57415808be14a266a2d13b44a39926e4043b2d485d86f1efe571ed19b3",
-        "Engine::start": "a8e8d1a32fb1052dc26138f368a95e582ae5d1ad0fc09b1aec39952aa778ee35",
-        "download_started": "8f78c2386e533c1605fa850ba3b405a3d673840b43288ef8ca6c4592efad281a",
-        "Engine::drive": "20a1153e466e02347b0efe0f6b05e49160dcd8ef3c9fec07c4e2fa66e480e9e0",
+        "Engine::prepare_submit": "cd922788d7c3adb47ef5c8b6efad77f3319f93948f063fa4c406f8e620fa7089",
+        "Engine::cleans_dictation": "489d41e472ea4e570a4b52fd42fe5ec092bba714eb13fbe5673bc12ff1559a81",
+        "Engine::format_final_text": "80fbe3b45e56e1dd5947d1146e6902b34edbca1ff75f4a04f371d8db342d6774",
+        "Engine::style_text": "89b69bddbac5cd779e0a00997ce8b38d0e9c02e1db122e89f817bf5f765057e6",
+        "Engine::finish_transcript": "4bff41e4759af563cb4f7ba4d49946ad3ca273b295625e9b38528d9cf9af11e6"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/drive.rs": {
+      "items": {
+        "Engine::drive": "a0af9000efee029b027c192f8e27bfa030aba0f7e0304730eafd854d2443bbaf",
         "Engine::on_event": "655923e3dcc9c0885788eb9e6694e4cb76913f998a4f4e6ad7a17a8a04e781b0",
-        "Engine::on_frame": "a58f5158ab15188e071749ae3e9f3b66282e1fcefcda0d65cc2a3dc3d8483370",
         "Engine::on_preview": "731cab3da13280c9aeb59a8c0456da4b2317ebb49b294f3fb6e09fe8f06cfce6",
-        "Engine::on_final": "1bc72d00fe5ad73d13f83f2f50de6596419ea005caf3fed9bad21723d322ffec",
-        "Engine::on_armed": "b7f4c15a8e5039aaa89118c52c5d4ce285697499b35f252e42836eadd7731e7c",
-        "Engine::arm_pending": "0c235d96e6e6969f55179e7a2913ae5300b9a6a629e59973b2009229a8c93c3f",
+        "Engine::on_final": "929a0b797d8db68bc6aa3ac228cd40f67dfa33512770c13611f9985f7033fccc",
+        "Engine::on_armed": "ca213c6ace07141a724d7540ba0d41b64d550a574acbb7f496df25512f33d1de",
+        "Engine::arm_pending": "e30b1bef49f5b07d8c4a039b19f268251bc8a919ec45e99acf8fb5158c80776e",
         "Engine::on_quiet": "45a5c894a8d74a1b2250494678d4d0ea96bdad1790a491475846ef1b54e01cbc",
-        "Engine::hold_done": "e7865bfaee3f1f1a8b3b4607391834a6fac7a5ba43197455187bc3620c289eba",
-        "Engine::cleans_dictation": "ffcf1dc519021b6a5bd4ee91270b32bfcf507f17614e6f29d1c06dcbb5ccea85",
-        "Engine::format_final_text": "9abe16ee9b9108a4486d8030001e8471fd6854c31b0e2d8194338c554e1a0645",
-        "Engine::style_text": "3a28d96057f868a85517480f080802491e9d699a60b7f8c1445b3711a18a8f80",
-        "Engine::finish_transcript": "4bff41e4759af563cb4f7ba4d49946ad3ca273b295625e9b38528d9cf9af11e6",
-        "Engine::start_drive": "9ba8d4d2d859ff88c329ca3f99488fb1414e52af95fd4dd25c34a1feb761f200",
-        "Engine::on_release": "6d72f1df6792bd7172cd01fbb1a6860ff670be17a2fa9eb12df4b12cacf83630",
-        "Engine::interrupt": "a943fdb9d9f59c12c48e1a24a882d046684098d4e3af47525c47cf9e3f23f9ff",
-        "Engine::recover_interruption": "670d0ad6af5c7be6697610ef2a8426fb75a9188df9ca3c0d6b5e28bb6cc9cef6",
+        "Engine::start_drive": "9ba8d4d2d859ff88c329ca3f99488fb1414e52af95fd4dd25c34a1feb761f200"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/frames.rs": {
+      "items": {
+        "Engine::on_frame": "e42519df84002093a15537822ad709112088caf5c29f17b03221ce0484b57df4",
+        "Engine::end_input": "103ca262f3e8305e05a7b3cdc6f4a6b181e0cd53a36c7c0eb5804d2623b2760c"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/interrupt.rs": {
+      "items": {
+        "Engine::interrupt": "b735e7b7b1869054d789fcd2ba21786ba1ee31340a6cc079713c09ff36d3de6e",
+        "Engine::recover_interruption": "a5e1d0747fe32ce559b2b83215798c57cbd7fb3eb38a36927391e748a22096fc",
         "Engine::drain_interrupted_audio": "fdc2ef4256fb48471ad58fcc272991b16b2033755250862263192ab2c4ae8faa",
-        "Engine::end_input": "5199751ec0ddfe7d726ecc8339e04eaf0830d58e5f72990c570601676c94b4c0",
-        "Engine::drain_interrupted": "6367457639b041e246136f584f534efd21ae9b4d2f752f06041322093182238f",
-        "Engine::keep_released_partial": "746964027620cce201d4a8b39a9a3ab90ef4dbda98a9e2db6fe04e7807f8fc1b"
+        "Engine::drain_interrupted": "6367457639b041e246136f584f534efd21ae9b4d2f752f06041322093182238f"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/release.rs": {
+      "items": {
+        "Engine::hold_done": "36c1da483ffc60fe185901e989e6d6653d516d04811e4673914301899e4bba4e",
+        "Engine::on_release": "6d72f1df6792bd7172cd01fbb1a6860ff670be17a2fa9eb12df4b12cacf83630",
+        "Engine::keep_released_partial": "0446cdfc6f86178dfc534e19a72c70cabff86711482dbf1b2089a0c4d555e738"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/start.rs": {
+      "items": {
+        "Engine::capture": "f1249551389aac02f151bcefdc4913c276638f0fcf9b8a8e0d3b8f3366b9564d",
+        "Engine::start": "255695d56e0251d83e1653bacfbb29b4da3a53dc296ba9160952183cd4180b8c",
+        "download_started": "8f78c2386e533c1605fa850ba3b405a3d673840b43288ef8ca6c4592efad281a"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/write.rs": {
+      "items": {
+        "Engine::write": "271c787a35d574b35d283a9ccb754a630ee60049f33ff1f3f84367c1b69924ee",
+        "Engine::clean": "54bf45be3304b6233dfac4fe14d0889a3758eaf0fbb9c3cad48e5f92ea6f44b2",
+        "bounded": "5f8e7b57415808be14a266a2d13b44a39926e4043b2d485d86f1efe571ed19b3"
       }
     },
     "crates/thalvi-desktop/src/recognizer.rs": {
