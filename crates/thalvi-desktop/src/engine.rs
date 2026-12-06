@@ -4,6 +4,7 @@
 //! wake detectors never cross a thread and every timer follows the runtime's clock.
 
 pub mod fakes;
+mod live;
 mod outcome;
 mod submit_preview;
 
@@ -15,9 +16,9 @@ use crate::capture::{
 use crate::config::{DesktopConfig, Script};
 use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
-use crate::frame::{FRAME_SAMPLES, Frame, Order, Queued};
+use crate::frame::{FRAME_SAMPLES, Frame, Queued};
 use crate::hold::{Action, Cutoff, KeyMode, KeyState, Press, Presses, Refusal};
-use crate::metrics::{Dictation, Event, Metrics, RecordKinds, Recorder};
+use crate::metrics::{Dictation, Event, RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
@@ -33,6 +34,10 @@ use crate::wake_stats::{Latency, LatencySummary, NearMisses};
 use crate::writing::{self, Destination, Endpoint, Piece, Writing, WritingError};
 use futures_util::future::{FutureExt, LocalBoxFuture};
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use live::{
+    CueEnd, Done, Heard, Interruption, Live, LivePreview, QuietEnding, Ready, Release, Started,
+    Step, Stop, Woke, cue_metric, idle_error, recoverable,
+};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -431,340 +436,6 @@ pub struct Engine<R, W, C> {
     cleanup_record: Option<(String, String)>,
 }
 
-/// A key press that opened a capture, and how a key ends it.
-struct Started {
-    press: u64,
-    action: Action,
-    mode: KeyMode,
-    at: Instant,
-    /// Where the capture's audio ends: the Hold key's release, or the Stop or Toggle press that
-    /// ended it.
-    end: Cutoff,
-    /// The frames heard since the key went down, when it waited to be told from a chord: the
-    /// capture's first words, said before it could start.
-    heard: Vec<Queued>,
-}
-
-impl Started {
-    /// What the capture delivers.
-    fn route(&self) -> CaptureRoute {
-        match self.action {
-            Action::Dictate => CaptureRoute::Paste,
-            Action::Write => CaptureRoute::Write,
-        }
-    }
-
-    /// Whether the capture lasts while its key is down.
-    fn holds(&self) -> bool {
-        self.mode == KeyMode::Hold
-    }
-}
-
-/// A wake word heard: when, and the folder of its recordings.
-struct Woke {
-    at: Instant,
-    dictation: Dictation,
-}
-
-/// How a cue ended.
-struct CueEnd {
-    cue: Cue,
-    played: bool,
-    took: Duration,
-    /// From the event that called for the cue until it started playing.
-    waited: Duration,
-    result: Result<Option<CueTiming>, CueError>,
-}
-
-fn cue_metric(metrics: &Metrics, event: Event, end: &CueEnd, outcome: &str) {
-    if !end.played {
-        return;
-    }
-    let mut fields = json!({"cue": cue_name(end.cue)});
-    // `duration_ms` is play to drained; these tell our code, the device and the user's wait apart.
-    if let Ok(Some(timing)) = &end.result {
-        if timing.rebuilt {
-            fields["rebuilt"] = json!(true);
-        }
-        fields["start_ms"] = json!(millis(timing.start));
-        fields["output_ms"] = json!(timing.output.map(millis));
-        fields["audible_ms"] = json!(timing.audible().map(millis));
-        fields["perceived_ms"] =
-            json!(timing.audible().map(|audible| millis(end.waited + audible)));
-    }
-    metrics.metric(event, outcome, Some(end.took), fields);
-}
-
-/// One capture in progress, after the recognizer is ready.
-struct Live<S> {
-    session: S,
-    dictation: Dictation,
-    text: CaptureSession,
-    partial: Option<String>,
-    /// Frames the recognizer received, kept only when something will use them.
-    sent: Vec<Frame>,
-    keep_sent: bool,
-    /// Frames withheld while a final-armed ending is pending, until the user is heard continuing.
-    held: VecDeque<Frame>,
-    speech_run: u8,
-    relayed: bool,
-    /// Whether the latest frame was speech.
-    speech: bool,
-    /// Voice frames the non-strict detector heard, and the last one's time, for the whole-clip gate.
-    voiced: u8,
-    voice_at: Option<Instant>,
-    /// Frames held until the whole-clip gate passes, including the silence before the first voice.
-    unsent: Vec<Frame>,
-    last_audio: Instant,
-    started: Instant,
-    /// When the recognizer last returned words.
-    last_words: Instant,
-    heard: Heard,
-    cues: FuturesUnordered<LocalBoxFuture<'static, CueEnd>>,
-    release: Release,
-    /// The release of the hold that opened this capture; frames queued after it are not speech
-    /// of the hold.
-    cutoff: Option<Cutoff>,
-    /// What the hold that opened this capture delivers; none for a wake-word capture.
-    hold_route: Option<CaptureRoute>,
-    /// Shown with the capture until the next words are heard.
-    notice: Option<String>,
-    /// For a live Submit, the overlay's confirmation that the full review text is visible.
-    submit_preview: Option<LivePreview>,
-}
-
-struct Ready<S> {
-    live: Live<S>,
-    backlog: Vec<Queued>,
-    released: Option<Instant>,
-    interrupted: Option<Interruption>,
-}
-
-struct Interruption {
-    error: AudioError,
-    at: Instant,
-}
-
-impl Interruption {
-    fn new(error: AudioError) -> Self {
-        Self {
-            error,
-            at: Instant::now(),
-        }
-    }
-
-    fn failed(self) -> Done {
-        Done::Failed(self.error.into())
-    }
-}
-
-/// What a live Submit waits for from the overlay before the quiet pause can commit.
-struct LivePreview {
-    preview: SubmitPreview,
-    watch: watch::Receiver<Presentation>,
-    deadline: Instant,
-}
-
-impl LivePreview {
-    fn new(now: Instant) -> Self {
-        let preview = SubmitPreview::default();
-        let watch = preview.watch();
-        Self {
-            preview,
-            watch,
-            deadline: now + PREVIEW_WAIT,
-        }
-    }
-
-    fn waiting(&self) -> bool {
-        *self.watch.borrow() == Presentation::Waiting
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.waiting().then_some(self.deadline)
-    }
-}
-
-/// When speech was heard, to time the recognizer's answers to it.
-#[derive(Default)]
-struct Heard {
-    /// The first speech heard, until the recognizer's first words come.
-    first: Option<Instant>,
-    /// Whether the recognizer has returned words in this capture.
-    words_came: bool,
-    /// The latest speech heard since the recognizer's last final result.
-    last: Option<Instant>,
-    /// Whether the microphone heard any speech in this capture.
-    spoke: bool,
-}
-
-/// What the dictation key's release does to a capture.
-#[derive(Clone, Copy)]
-enum Release {
-    /// The key is down and its release ends the capture; or no key opened this capture.
-    Down,
-    /// The key came up at this instant; the last words may still arrive.
-    Tail(Instant),
-    /// The key came up while the recognizer was still hearing the audio from before it: the final
-    /// is waited for, bounded by [`FINISH_LIMIT`].
-    Behind(Instant),
-    /// A wake capture's upload answered. Text may still be waiting for its ending pause, but no
-    /// more words or upload timeout apply.
-    Answered,
-    /// Nothing more comes of the key: the capture is not a hold.
-    Over,
-}
-
-struct QuietEnding {
-    request: Option<CaptureRequest>,
-    without_ending: bool,
-    pause: Option<Duration>,
-}
-
-impl<S: RecognizerSession> Live<S> {
-    /// Whether a dictation key opened this capture, so its release ends it.
-    fn is_hold(&self) -> bool {
-        self.hold_route.is_some()
-    }
-
-    /// Whether a frame queued at `order` came after the key went up and is not the hold's to
-    /// send.
-    fn after_release(&self, order: Order) -> bool {
-        self.is_hold()
-            && self
-                .cutoff
-                .as_ref()
-                .is_some_and(|cutoff| cutoff.precedes(order))
-    }
-
-    /// When a released hold stops waiting for words.
-    fn tail(&self) -> Option<Instant> {
-        match self.release {
-            Release::Tail(at) => Some(
-                at + if self.session.buffers_audio() {
-                    self.session.final_wait()
-                } else {
-                    self.session.release_limit()
-                },
-            ),
-            Release::Behind(at) => Some(at + FINISH_LIMIT),
-            Release::Answered | Release::Down | Release::Over => None,
-        }
-    }
-
-    /// When the hold's key came up, while its last words may still be coming.
-    fn released(&self) -> Option<Instant> {
-        match self.release {
-            Release::Tail(at) | Release::Behind(at) => Some(at),
-            _ => None,
-        }
-    }
-
-    fn extend_release_for_backlog(&mut self) -> bool {
-        if let Release::Tail(at) = self.release
-            && !self.session.buffers_audio()
-            && self.heard.spoke
-            && self.session.behind()
-        {
-            self.release = Release::Behind(at);
-            return true;
-        }
-        false
-    }
-
-    fn mic_watchdog(&self) -> Option<Instant> {
-        let limit = if self.text.pending().is_some() {
-            MIC_WATCHDOG
-        } else {
-            MIC_TIMEOUT
-        };
-        // After release a silent microphone no longer means lost words.
-        let waiting_on_recognizer = self.released().is_some()
-            && (self.session.buffers_audio() || matches!(self.release, Release::Behind(_)));
-        (!waiting_on_recognizer && self.cues.is_empty()).then(|| self.last_audio + limit)
-    }
-
-    /// What the overlay shows while a released hold waits for the recognizer to finish the words
-    /// said before the release.
-    fn waiting(&self) -> Option<EngineState> {
-        if self.text.pending().is_some() {
-            return None;
-        }
-        let route = self.hold_route.unwrap_or(CaptureRoute::Paste);
-        Some(match self.release {
-            Release::Behind(_) => EngineState::Finishing { route },
-            Release::Tail(_) if self.session.buffers_audio() => {
-                EngineState::TranscribingLive { route }
-            }
-            _ => return None,
-        })
-    }
-
-    fn take_quiet_ending(&mut self) -> QuietEnding {
-        let now = Instant::now();
-        let pause = self
-            .text
-            .quiet_since()
-            .map(|since| now.duration_since(since));
-        let without_ending = self.text.pending().is_some_and(|p| p.without_ending);
-        let request = self.text.poll_ready(now);
-        QuietEnding {
-            request,
-            without_ending,
-            pause,
-        }
-    }
-}
-
-/// Why sending audio stopped the capture.
-enum Stop {
-    Cancelled,
-    Failed(CaptureError),
-}
-
-impl From<Stop> for Done {
-    fn from(stop: Stop) -> Self {
-        match stop {
-            Stop::Cancelled => Self::Stopped,
-            Stop::Failed(error) => Self::Failed(error),
-        }
-    }
-}
-
-/// Why the capture loop stopped.
-enum Done {
-    /// [`EngineHandle::cancel`].
-    Stopped,
-    /// The user said "never mind".
-    NeverMind(Option<String>),
-    Accepted(CaptureRequest),
-    /// A submit must be cleaned before its confirmation is shown.
-    Prepare(CaptureRequest),
-    Failed(CaptureError),
-}
-
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one short-lived value per pass of the capture loop"
-)]
-enum Step {
-    Cancel,
-    Event(Result<RecognizerEvent, RecognizerError>),
-    Frame(Result<Queued, AudioError>),
-    Cue(CueEnd),
-    Quiet,
-    Silent,
-    Idle,
-    TooLong,
-    Tail,
-    /// The dictation key changed; false when it can no longer change.
-    Key(bool),
-    /// The overlay reported on a live Submit preview.
-    Preview(Presentation),
-    /// A live Submit preview was not reported shown in time.
-    PreviewTimeout,
-}
-
 /// Whether any of the frames heard after the start cue holds speech.
 fn speaks(frames: &[Queued]) -> bool {
     let mut vad = VadDetector::new();
@@ -897,23 +568,6 @@ fn nothing_delivered(outcome: &CaptureOutcome) -> Option<&'static str> {
     }
 }
 
-/// The capture heard no new words for `idle`: words were heard but never their ending, or none at
-/// all. A hold needs no spoken ending, so it only reports the silence.
-fn idle_error(
-    idle: Duration,
-    text: &CaptureSession,
-    listener: EndingListener,
-    hold: bool,
-) -> CaptureError {
-    if recoverable(text).is_none() {
-        CaptureError::NoWords(idle)
-    } else if hold {
-        CaptureError::HeldSilence(idle)
-    } else {
-        CaptureError::NoEnding { idle, listener }
-    }
-}
-
 /// Which microphone failures still owe words the recognizer has not returned.
 fn interrupts_capture(error: &AudioError) -> bool {
     matches!(
@@ -923,14 +577,6 @@ fn interrupts_capture(error: &AudioError) -> bool {
             | AudioError::Dropped
             | AudioError::StreamFailed(_)
     )
-}
-
-/// What the user dictated, for recovery: the armed ending's text, else everything so far.
-fn recoverable(text: &CaptureSession) -> Option<String> {
-    let kept = text
-        .pending()
-        .map_or_else(|| text.text(), |pending| pending.text.clone());
-    (!kept.is_empty()).then_some(kept)
 }
 
 impl<R, W, C> Engine<R, W, C>
