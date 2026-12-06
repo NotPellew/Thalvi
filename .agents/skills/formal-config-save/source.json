@@ -1,74 +1,66 @@
 {
-  "sync_commit": "dd8f4beb088f8654408df1ad7efd156f34b73e0d",
   "files": {
     "crates/thalvi-app/src/settings.rs": {
-      "sha256": "d7340e65717067739e93168bd0caf182afc60f28c710a14aca1e98349ac70fd9",
-      "functions": [
-        "Store::start",
-        "Store::save",
-        "Store::check",
-        "Store::write",
-        "Store::save_switches",
-        "prepare",
-        "write_atomically",
-        "merged"
-      ]
+      "items": {
+        "Store::start": "d3d0fe7417bf3e6f02288f197420dc8f997856fc455172ff2067c253fc69c065",
+        "Store::save": "02ae7446be4f0e0b9839c9f4879c2a71767932f05eb66fff8aba43ab0f2808e2",
+        "Store::check": "facfad38d751abbd56d57662c5e8a12f1492ac27b849597bc8fc5ab977c1faec",
+        "Store::write": "0de2ec5c4b301e72bc8ff20cb3485f8fec093dd30d55ff5aeaedbadbb23d21c9",
+        "Store::save_switches": "264aed97c805307d9ecbb4dbad8859d1f111589e67c518cdaa132213de50cab0",
+        "prepare": "ad8fe653295d69b7aad0b131ff1e9b6d5f28bb7343ee2cc8a50ae2cc21b08d27",
+        "write_atomically": "a1a702985bb9331561e8f36fbd710fc3a0422933a809621e4698c3b50f3e75ac",
+        "merged": "a5073b01358342df45154ea2d2fe15a09e5d8dc5db876eb269215dc6e01d943b"
+      }
     },
     "crates/thalvi-desktop/src/private.rs": {
-      "sha256": "eed5e489c8cfb8be18a2f3370622eac079c6eac640ff381beb589d3b90575879",
-      "functions": [
-        "write_atomically",
-        "write_new"
-      ]
+      "items": {
+        "write_atomically": "4c31ba147d813095dae2da38411552ae92453e83537a26b8883303a1310dc491",
+        "write_new": "29430480aec0db7b3e9d0c8c8fc177d0f6dcf01e98e7bab9182e3b8346553693"
+      }
     },
     "crates/thalvi-app/src/commands.rs": {
-      "sha256": "2b7fe635462d545fd19a31d09f0ad2d3a562b618dc2fb5b29d4a22a736ab88fa",
-      "functions": [
-        "save_settings",
-        "save",
-        "settings_patch"
-      ]
+      "items": {
+        "save_settings": "3ee72a6b00d8ea3f90818ed3945999d26133fbdad06e2505fdbc9450a1bed762",
+        "save": "39833ad9a2a9f0b63670eb2605b68ea6be4c3795371d1e13e267e716c149b871",
+        "settings_patch": "253af6c6746b29ed40739edbe514a5d362473c71ccb3c18e35ef8e1023c23bf1"
+      }
     },
     "crates/thalvi-app/src/app.rs": {
-      "sha256": "0b59e2554fae874eddd57f4c37d851c79aa00cd1a2ddf8c0ff8cabd6cc6bc454",
-      "functions": [
-        "setup",
-        "AppState::config",
-        "AppState::save_form",
-        "SyncedConfig::save_form",
-        "SyncedConfig::remember",
-        "AppState::remember",
-        "AppState::remember_login",
-        "AppState::remember_menu_entry",
-        "AppState::take_effect",
-        "AppState::apply",
-        "serve_requests",
-        "Live::save",
-        "Live::set_switch",
-        "SyncedConfig::set"
-      ]
+      "items": {
+        "setup": "8d0ebaf20030be082bdbbf2408bce0e3df3f9906a9a5e88790464b229b096237",
+        "AppState::config": "1cb56df697b1de72da1744ae787b2bf26e67bc0b598a0d0d9e8fe3bab105a65a",
+        "AppState::save_form": "86b1fd9dc3fabf94f8edc71a8d78c2dc0b9004e2b2214dd883af83d5a0de13c3",
+        "SyncedConfig::save_form": "87fbaef629012ce7adfc746d93dcb9412281f46d3949f856715ad1ed223e0403",
+        "SyncedConfig::remember": "a5925bfa0ede8d552061a3c39cc60746141a0d9c0a019e146e2f90993db23445",
+        "AppState::remember": "c5f616d289f4a94f77845877194308f271a2a1d3bdae7f1d44b4c85673d6b31a",
+        "AppState::remember_login": "ef5664878402c4712d894ee2bc3b756b463db6bc9d366cf5a060b6f9153524f1",
+        "AppState::remember_menu_entry": "b0e93fd96f3152c8bb91f3db8cb545356bdea540fc4f2dca9f4b12c83fd86e4a",
+        "AppState::take_effect": "ebf5a75fa5a13e1c1959f930d726db551afdb18d902ef059135ffa87f89f9d80",
+        "AppState::apply": "9670312f107a66855bb561a4e98616a5649fc95df5cd1e6252d79b67b51cd071",
+        "serve_requests": "0ccca824b2f2bfba134c9fc215ebc35107b02d1272892311cdfd8954073ffba9",
+        "Live::save": "d4b1996ee5b67b71ff3626034204841e40ec87bc8a7458760c5d7b5acf16e242",
+        "Live::set_switch": "b11503646732cd62b72b93b5b556c5b443aec254c687f5605c90187fcd8a3ae3",
+        "SyncedConfig::set": "b5ad12a4a7858263350717c4507085276684987c76e49060327a2b64f91d76af"
+      }
     },
     "crates/thalvi-app/src/agent.rs": {
-      "sha256": "160f25297b4c260ef4c5b50a38b7f1c1cfe54691f07e1f1c512e1690b703b5c6",
-      "functions": [
-        "plan",
-        "plan_over",
-        "settings_set"
-      ]
+      "items": {
+        "plan": "2076a70bc62f226f9877ae00e7c46fea3fb5a259084a6caf022b78634cd9fc0d",
+        "plan_over": "946ced8770dcf1e63cd8b9c4b5db45bf0b15d38a196cb11815c06dab560cd9e2",
+        "settings_set": "cf1fa769599be039f69f386c5746c28153356aa686a207757129dfd5593dbe52"
+      }
     },
     "crates/thalvi-desktop/src/host/channel.rs": {
-      "sha256": "30d4a75870ffd4714894ca97696057e3e5ae147f38c97bf1c72dda281c175405",
-      "functions": [
-        "accept",
-        "Serving::drop"
-      ]
+      "items": {
+        "accept": "4e3ef95015f903443d7e8aa52c18e4265cc6441e65fe7b05631e6bb2e2a28a36",
+        "Serving::drop": "dc749917fce10325d17ace2ba435f0561b37f92e42784b1cdc46a8268f261af6"
+      }
     },
     "crates/thalvi-desktop/src/host/windows/pipe.rs": {
-      "sha256": "6985515f3e687185868d1b5d4898551c5c43c21316ef063a91d560eca33e8968",
-      "functions": [
-        "accept",
-        "answer"
-      ]
+      "items": {
+        "accept": "4c54e93c008328bf4342fd583686ade5fb0f25025804a6061a21491f66a59c4a",
+        "answer": "db93047689db4a2cd01e0c03146ecc0cbe84e2adfdfd667b51f222db26a0a83b"
+      }
     }
   }
 }

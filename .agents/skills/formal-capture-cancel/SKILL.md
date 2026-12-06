@@ -15,7 +15,7 @@ after the user cancels or pauses.
 
 ## Covers
 
-The sync commit and source hashes are recorded in `source.json`.
+The mapped items and their hashes are recorded in `source.json`.
 
 Covers: crates/thalvi-app/src/runner.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs '.agents/skills/formal-capture-cancel/**'
 
@@ -33,7 +33,7 @@ The two checked invariants have these exact meanings:
   preview, confirmation or writing stage while its recognizer is still loading.
 
 All paths below are repository-relative. [source.json](source.json) records
-whole-file hashes so a changed implementation cannot silently reuse this model.
+item hashes so a changed implementation cannot silently reuse this model.
 Matching hashes establish synchronization only, not correctness of the model.
 
 | Code | Model actions and boundary |
@@ -232,9 +232,12 @@ what was wrong. If every step is possible, report the bug and its harm.
 
 ## When the covered code changes
 
-1. Read the diff and commit messages since the sync commit for every covered
-   file, following moved functions and new writes to cancellation or delivery
-   state. Read the functions even if a hash change looks cosmetic.
+1. Run `python3 .github/scripts/formal-source-hashes.py`; it names each mapped item
+   that changed. Read those items and their diff since the last commit that changed
+   `source.json` (`git log -1 --format=%H -- .agents/skills/formal-capture-cancel/source.json`),
+   following moved functions and new writes to cancellation or delivery state; map a new
+   function that reads or writes that state by adding its name with an empty hash. Read the
+   items even if a hash change looks cosmetic.
 2. Update actions from the code **before** running TLC. Preserve separate await
    boundaries and queue iterations. Do not model `end_with` as one indivisible
    operation. Do not assume that invoking the cancellation callback guarantees
@@ -242,12 +245,9 @@ what was wrong. If every step is possible, report the bug and its harm.
 3. Change the property only if the product promise deliberately changed, with
    evidence from a decision, contract, test or commit. Preserve bounds; report
    any necessary reduction. Never tune the model to hide a counterexample.
-4. Update each affected SHA-256 in `source.json` from the inspected working
-   file (`sha256sum <path>`), and move `sync_commit` to the inspected commit
-   only after confirming the model describes it. During an uncommitted change,
-   keep the prior commit; the next maintenance pass reads from it. Do not write which commit a hash describes; `source.json` is that record. If the sync
-   commit is missing from history (a rebase), read from the last commit that changed `source.json`.
-   Hash updates are not a substitute for step 2.
+4. Only after confirming the model describes the changed items, run
+   `python3 .github/scripts/formal-source-hashes.py --update formal-capture-cancel` and
+   commit `source.json` with the code change. Hash updates are not a substitute for step 2.
 5. Run the full check and negative controls. Replay any new counterexample;
    preserve a real failure. The known failure may be resolved only with code
    evidence and a faithful full-model pass, plus the real-code replay.
@@ -255,8 +255,8 @@ what was wrong. If every step is possible, report the bug and its harm.
 To prove the recipe in a throwaway worktree, change `Requests::take` in
 `crates/thalvi-app/src/runner.rs` from `self.ended |= ends;` to
 `self.ended = ends;`. The check must first report `SOURCE DRIFT`. Read that
-diff, set `ForgetEarlierStop = TRUE` in the scratch config and refresh the
-source hash; the full check must report `COUNTEREXAMPLE NoDeliveryAfterStop`.
+diff, set `ForgetEarlierStop = TRUE` in the scratch config and run the `--update`
+command; the full check must report `COUNTEREXAMPLE NoDeliveryAfterStop`.
 The local `read_queued` accumulator still ORs its decisions; mutating only that
 local accumulator no longer reproduces the fixed delivery bug. Remove the
 scratch worktree and rerun the faithful check. Product files in the working

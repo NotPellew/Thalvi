@@ -2,7 +2,6 @@
 """Model-check concurrent desktop config saves without writing generated files in the checkout."""
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -93,14 +92,13 @@ def java_command():
 def source_check():
     if CACHE.is_relative_to(ROOT):
         raise RuntimeError('XDG_CACHE_HOME must point outside the repository')
-    inventory = json.loads((SKILL / 'source.json').read_text())
-    changed = [p for p, item in inventory['files'].items()
-               if not (ROOT / p).is_file()
-               or hashlib.sha256((ROOT / p).read_bytes()).hexdigest() != item['sha256']]
-    if changed:
-        raise RuntimeError('SOURCE DRIFT: read the skill, update the model from these files, '
-                           'then update source.json: ' + ', '.join(changed))
-    print('Source matches recorded hashes; sync commit ' + inventory['sync_commit'], flush=True)
+    drift = subprocess.run(
+        [sys.executable, str(ROOT / '.github/scripts/formal-source-hashes.py'), '--skill', SKILL.name],
+        capture_output=True, text=True,
+    )
+    if drift.returncode != 0:
+        raise RuntimeError('SOURCE DRIFT: read the skill, update the model from the changed items, '
+                           'then update source.json:\n' + drift.stderr.strip())
 
 
 def run(java, jar, evidence, label, flags=(), invariants=None):

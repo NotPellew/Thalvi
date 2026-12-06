@@ -1,30 +1,28 @@
 {
-  "sync_commit": "eb833fad859caffc8faca25c25ca3a123f99c46e",
   "files": {
     "crates/thalvi-desktop/src/hold.rs": {
-      "sha256": "48a447bfae902e0ce7e47938955a39918ad37b53636a70d4711f9e28db67dcf6",
-      "functions": [
-        "KeyState",
-        "KeyBind",
-        "KeyMode",
-        "Cutoff",
-        "Cutoff::at",
-        "Presses::take",
-        "Presses::take_lost",
-        "Presses::is_over",
-        "HoldInput::key",
-        "HoldInput::set",
-        "HoldInput::set_write",
-        "HoldInput::apply",
-        "HoldInput::press_alone",
-        "HoldInput::confirm_alone",
-        "HoldInput::chord",
-        "HoldInput::release",
-        "HoldInput::change",
-        "HoldInput::step",
-        "OVERTAKEN_PRESS",
-        "ALONE_AFTER"
-      ]
+      "items": {
+        "KeyState": "80145d8fd0d9ac3a7a97fedc30a3f79d2b56e30e5b46c0ade143ece74edbf4c9",
+        "KeyBind": "3f64437b258c044d4c76f60500f6b0fbd87a37ab38033c7f26b05d531b3bc40e",
+        "KeyMode": "f9cc7541875deb6368cafa3d171d75e1e3377ee1b7e34c776fa5625cbd8bd30c",
+        "Cutoff": "4c5fe4e4741c5cdb69a1174424490948fc92f0f2bcee1e643afc0eeb755591a3",
+        "Cutoff::at": "9a9dd69c2f047cfee04b394dbb7b7a6fd5ffd5c64e63d2493d383c30a3a039d8",
+        "Presses::take": "3ef8e6a0485b196e2cb4c4b4172a59059d75ff12d5e750e8eaf05a89272afaa4",
+        "Presses::take_lost": "b307637c8f6d0c8e5b97248881835d224ac06c9684ad3b184758f5ca4785b141",
+        "Presses::is_over": "a774e7d65c10c78d381d0ac9be3d2e97555627803eea69a9256f7ab51d93c3b4",
+        "HoldInput::key": "d8edb0e0f148ae388b462814cf00d8ebf249071d2990599e0bdee6c97668319e",
+        "HoldInput::set": "6e08fd857cb2e3e0fbb4195a0635bf20d673ae236e4660f9341f701e8e96c753",
+        "HoldInput::set_write": "a334aa477b2dd2787127ebfe138bad9538230515f51ed8f6c3033cce2fad4dad",
+        "HoldInput::apply": "f06c83515f5a500f8a8ff3c08b8c3dc1b827f0795ab419a93e1a29ea57998158",
+        "HoldInput::press_alone": "9f903684d3e01e417eeb9ea8a58a15f4de844fdc75eefc2a00d4c58001be0528",
+        "HoldInput::confirm_alone": "cdc69df214c14692cfb664cb64bb5a2e8a6310496e70f5a71bc1c50b558c16cf",
+        "HoldInput::chord": "8aba814f70b5fb5c07c6ce8bcc436c34cb05c5a616751f19781d39a8acbe278e",
+        "HoldInput::release": "34c7d1b410ddd04a70204a7390787c9df84794fc4406d06d30c199e2d46cb316",
+        "HoldInput::change": "ce97cfa4524beec9fa15fcedbd15794f0824edbca09cf07ab0053df2bd0b2001",
+        "HoldInput::step": "a77508982f4de6d100f62a6a9d54a3b35264ae2ec50178b0859c1cbdaad8c3ac",
+        "OVERTAKEN_PRESS": "1739d3713fd5e33bf67424238e699c8c65c9b23dd7666f4765c5e6fd406b63ad",
+        "ALONE_AFTER": "b0dc4bc11b218be3e9fa80b4c92ecbd763202c1b875ec34f3636e48159caad3c"
+      }
     }
   }
 }
