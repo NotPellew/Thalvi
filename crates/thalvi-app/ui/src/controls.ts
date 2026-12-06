@@ -162,12 +162,33 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
   function toggle(value: boolean, commit: Commit<boolean>, atOnce = false): Field {
     const input = el("input", { id: uid("f"), type: "checkbox", role: "switch" });
     input.checked = value;
+    let acknowledged = value;
+    let waiting = 0;
+    let latest = 0;
     const shown = verdict();
     input.addEventListener("change", () => {
       const wanted = input.checked;
-      void attempt(shown, commit(wanted), () => {
-        input.checked = !wanted;
-      }, atOnce);
+      const id = ++latest;
+      // The checked value records intent while the switch paints the last saved value.
+      if (waiting === 0) acknowledged = !wanted;
+      waiting += 1;
+      input.setAttribute("data-pending", String(acknowledged));
+      void attempt(shown, commit(wanted).then(() => {
+        acknowledged = wanted;
+        input.setAttribute("data-pending", String(acknowledged));
+      }), () => {
+        // A superseded refusal cannot overwrite the latest native value or leave a stale failure.
+        if (id !== latest) {
+          shown.problem.hidden = true;
+          shown.problem.textContent = "";
+          return;
+        }
+        shown.applied.textContent = "";
+        input.checked = acknowledged;
+      }, atOnce).finally(() => {
+        waiting -= 1;
+        if (waiting === 0) input.removeAttribute("data-pending");
+      });
     });
     return { node: around(input, shown), field: input };
   }

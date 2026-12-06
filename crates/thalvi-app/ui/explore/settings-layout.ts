@@ -6,13 +6,13 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The 1000×760 size recorded in #728 checks Recognition only.
+// The 1000×760 size recorded in #728 checks Speech-to-text services & corrections only.
 const viewports = [
   { width: 400, height: 680, pages: null },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
-  { width: 1000, height: 760, pages: ["Recognition"] },
+  { width: 1000, height: 760, pages: ["Speech-to-text services & corrections"] },
   { width: 1280, height: 900, pages: null },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
@@ -79,7 +79,7 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Recognition > recognizer list`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech-to-text services & corrections > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
@@ -88,24 +88,80 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
   }
 }
 
+/** At 400×680 the first settings of the opened page must sit above the fold, under the nav's chooser. */
+async function checkFirstSettingsAboveTheFold(page: Page, pass: Pass, name: string): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>("main .pages");
+    if (scroller !== null) scroller.scrollTop = 0;
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    if (section === undefined) return "no page is shown";
+    const row = Array.from(section.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer")).find((node) => node.checkVisibility());
+    if (row === undefined) return "the page has no visible row";
+    const box = row.getBoundingClientRect();
+    const nav = document.querySelector("nav")?.getBoundingClientRect();
+    if (box.top >= window.innerHeight) return `the first settings start at y=${String(Math.round(box.top))}, below the ${String(window.innerHeight)} px fold`;
+    if (nav !== undefined && box.top < nav.bottom - 0.5) return `the first settings start at y=${String(Math.round(box.top))}, under the nav (bottom ${String(Math.round(nav.bottom))})`;
+    return null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${name} > first settings above the fold`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
+/** At 400×680 in Plain, the ordinary endings stay compact enough that the Quiet before acting group sits above the fold. */
+async function checkQuietBeforeActingAboveTheFold(page: Page, pass: Pass): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>("main .pages");
+    if (scroller !== null) scroller.scrollTop = 0;
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    const heading = Array.from(section?.querySelectorAll("h4") ?? []).find((node) => node.textContent === "Quiet before acting");
+    if (heading === undefined) return "no Quiet before acting heading on the shown page";
+    const box = heading.getBoundingClientRect();
+    if (box.bottom > window.innerHeight + 0.5) return `Quiet before acting ends at y=${String(Math.round(box.bottom))}, below the ${String(window.innerHeight)} px fold`;
+    return null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Finish, paste, send & commands > Quiet before acting above the fold`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
 async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-11-17T12:00:00Z"));
   await page.goto(url);
   const nav = page.getByRole("navigation", { name: "Settings pages" });
   const buttons = nav.getByRole("button");
-  await buttons.first().waitFor();
+  const picker = nav.getByRole("combobox", { name: "Settings page" });
+  await nav.getByRole("searchbox").waitFor();
+  // The searchbox mounts with the shell before the pages load; wait for a real page button to be attached so a zero-page sweep cannot pass.
+  await nav.getByRole("button", { includeHidden: true }).first().waitFor({ state: "attached" });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // At the narrow width the grouped sidebar is replaced by the labeled page chooser; reach every page through the real one.
+  const narrow = await picker.isVisible();
+  const names = narrow ? await picker.locator("option").allInnerTexts() : await buttons.allInnerTexts();
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
-  for (const button of await buttons.all()) {
-    const name = (await button.innerText()).trim();
+  for (const rawName of names) {
+    const name = rawName.trim();
     if (pass.pages !== null && !pass.pages.includes(name)) continue;
-    await button.click();
+    if (narrow) await picker.selectOption({ label: name });
+    else await nav.getByRole("button", { name, exact: true }).click();
     await page.getByRole("region", { name, exact: true }).waitFor();
-    if (name === "Chat model" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
+    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Finish, paste, send & commands") {
+      await checkQuietBeforeActingAboveTheFold(page, pass);
+    }
+    if (name === "Spoken formatting, cleanup & writing server" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Recognition") {
+    if (name === "Speech-to-text services & corrections") {
       await checkRecognizerList(page, pass);
       const editor = page.locator(".choices > .editor");
       for (const kind of kinds) {
@@ -123,7 +179,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Chat model") {
+    if (name === "Spoken formatting, cleanup & writing server") {
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

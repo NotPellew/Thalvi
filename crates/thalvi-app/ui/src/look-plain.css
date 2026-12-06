@@ -24,11 +24,11 @@
   --bg: light-dark(#f5f5f5, #1f1f1f);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
-  --brand-pad-bottom: 2px;
+  --brand-pad-bottom: 6px;
   --brand-pad-top: 0px;
   --brand-pad-x: 10px;
   --brand-shadow: none;
-  --brand-size: 12px;
+  --brand-size: 13px;
   --button-1: var(--surf);
   --button-2: var(--surf);
   --button-bezel: 1px;
@@ -85,6 +85,8 @@
   --check-shadow-on: none;
   --check-travel: 16px;
   --check-w: 36px;
+  --choice-on-bg: light-dark(#dfe9f3, #233a4e);
+  --choice-on-edge: var(--neon);
   --chip-gap: 2px;
   --chip-left: 6px;
   --chip-right: 2px;
@@ -102,7 +104,7 @@
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;
   --editor-actions-margin-top: 10px;
-  --editor-bg: var(--surf);
+  --editor-bg: var(--card-bg);
   --editor-h4-margin-top: 12px;
   --editor-pad-bottom: 10px;
   --editor-pad-x: 10px;
@@ -142,30 +144,31 @@
   --fs-13: 13px;
   --fs-body: 14px;
   --fs-narrow: 11px;
+  --fs-page: 22px;
   --gm-metal-1: transparent;
   --gm-metal-2: transparent;
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
-  --group-bezel: 0px;
-  --group-bg: none;
+  --group-bezel: 1px;
+  --group-bg: var(--surf);
   --group-clip: none;
-  --group-edge: transparent;
-  --group-margin-top: 0px;
+  --group-edge: var(--line);
+  --group-margin-top: 12px;
   --group-pad-narrow: 8px;
-  --group-pad-x: 0px;
-  --group-pad-y: 0px;
+  --group-pad-x: 16px;
+  --group-pad-y: 6px;
   --group-shadow: none;
   --h3-color: var(--fg);
-  --h3-margin-bottom: 2px;
+  --h3-margin-bottom: 14px;
   --h3-pad-bottom: 0px;
   --h3-rule: none;
   --h3-shadow: none;
-  --h4-color: var(--mut);
+  --h4-color: var(--fg);
   --h4-family: var(--sans);
-  --h4-margin-bottom: 4px;
-  --h4-margin-top: 16px;
-  --h4-size: 12px;
-  --h4-weight: 400;
+  --h4-margin-bottom: 6px;
+  --h4-margin-top: 2px;
+  --h4-size: 13px;
+  --h4-weight: 600;
   --hairline: 1px;
   --heading-gap: 8px;
   --heading-marker: 0px;
@@ -233,7 +236,7 @@
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --mut: light-dark(#555555, #a0a0a0);
   --nav-bezel: 1px;
-  --nav-bg: none;
+  --nav-bg: var(--surf);
   --nav-button-pad-x: 10px;
   --nav-button-pad-y: 6px;
   --nav-current-bg: var(--deep);
@@ -243,8 +246,8 @@
   --nav-divider-dark: #3a3a3a;
   --nav-divider-light: #d0d0d0;
   --nav-edge: var(--line);
-  --nav-gap: 8px;
-  --nav-hover-bg: var(--surf);
+  --nav-gap: 12px;
+  --nav-hover-bg: var(--deep);
   --nav-marker-glow: none;
   --nav-narrow-pad-y: 8px;
   --nav-pad-right: 10px;
@@ -259,8 +262,8 @@
   --on-accent: light-dark(#ffffff, #1f1f1f);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
-  --pages-pad-x: 22px;
-  --pages-pad-y: 14px;
+  --pages-pad-x: 24px;
+  --pages-pad-y: 20px;
   --phrase-basis: 10em;
   --placeholder: var(--mut);
   --primary-edge: var(--neon);
@@ -297,18 +300,18 @@
   --range-w: 160px;
   --round: 50%;
   --row-gap: 16px;
-  --row-pad-y: 8px;
+  --row-pad-y: 10px;
   --rowline: var(--line);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
   --search-edge: var(--line);
   --search-edge-bottom: var(--line);
-  --search-text: var(--mut);
+  --search-text: var(--fg);
   --select-arrow-pad: 26px;
   --select-arrow-x: 9px;
   --select-narrow-pad: 6px;
-  --selection: light-dark(Highlight, Highlight);
+  --selection: var(--neon);
   --server-kind-basis: 26em;
   --slider-w: 150px;
   --stack-gap: 6px;
@@ -321,12 +324,57 @@
   --thumb-2: var(--neon);
   --thumb-shadow: none;
   --thumb-stripe: transparent;
-  --track-brand: 0;
+  --track-brand: 0.12em;
   --track-button: 0;
   --track-choice: 0;
   --track-page: 0;
   --track-section: 0;
   --warn: light-dark(#a3352b, #d98a80);
-  --weight-label: 400;
+  --weight-label: 600;
   --why-margin-top: 4px;
+}
+
+/* Plain's own shell: a real typographic scale, card-like sections, a clear current page, readable selection. */
+#settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
+#settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
+/* Group headings sit a step below the page title and above the row labels: smaller, letter-spaced, muted. */
+#settings[data-look="plain"] .grp > h4 { font: var(--weight-label) var(--fs-12) var(--sans); letter-spacing: 0.05em; color: var(--mut); }
+#settings[data-look="plain"] .grp { border-radius: var(--radius-card); }
+/* The content column reads a little narrower in Plain, so wide rows keep label and control close. */
+#settings[data-look="plain"] section[data-page] { max-width: 760px; }
+#settings[data-look="plain"] nav button[aria-current="page"] {
+  font-weight: var(--weight-label);
+  background-image: linear-gradient(var(--neon), var(--neon));
+  background-repeat: no-repeat;
+  background-position: left center;
+  background-size: 3px calc(100% - 10px);
+}
+#settings[data-look="plain"] .what > :is(span, label) { font-weight: 500; }
+#settings[data-look="plain"] .what small { font-size: var(--fs-12); }
+/* A row's typing field or picker gets one shared width, so a form's fields line up and the label keeps its side. */
+#settings[data-look="plain"] .ctl > .stack > :is(input:not([type="checkbox"], [type="range"], [type="number"], [type="search"]), select, textarea) {
+  width: var(--control-text-max);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+/* The Keys rows' two pickers share one width, so the keybind rows line up. */
+#settings[data-look="plain"] .keys .trow > .stack > select { width: 9em; max-width: 100%; box-sizing: border-box; }
+/* The selected recognizer row reads as a card-toned accent band, not an inset: accent edge, tinted fill. */
+#settings[data-look="plain"] .choice[data-on="true"] {
+  background: var(--choice-on-bg);
+  box-shadow: inset 3px 0 0 var(--choice-on-edge);
+}
+/* At roomy widths the sidebar gets 230 px, so long page labels wrap to at most two lines. */
+@media (min-width: 1100px) {
+  #settings[data-look="plain"] nav { width: 230px; }
+}
+/* Wide windows put the primary microphone select on the right like every other control, keeping width for long names. */
+@media (min-width: 561px) {
+  #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
+  #settings[data-look="plain"] .row[data-label="microphone"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
+}
+/* The narrow toolbar sits right above the first card instead of 37 px above it. */
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
+  #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
 }

@@ -5,7 +5,16 @@ body { height: 100%; }
 
 nav { flex: none; width: var(--nav-width); border-right: var(--nav-bezel) solid var(--nav-edge); padding: var(--nav-pad-y) var(--nav-pad-x); padding-right: var(--nav-pad-right); display: flex; flex-direction: column; gap: var(--nav-gap); overflow-y: auto; background: var(--nav-bg); }
 .brand { font: var(--weight-label) var(--brand-size) var(--mono); letter-spacing: var(--track-brand); color: var(--brand-color); text-shadow: var(--brand-shadow); padding: var(--brand-pad-top) var(--brand-pad-x) var(--brand-pad-bottom); }
-.items { display: flex; flex-direction: column; gap: var(--items-gap); }
+.items { display: flex; flex-direction: column; gap: var(--nav-gap); }
+.nav-group { display: flex; flex-direction: column; gap: var(--items-gap); }
+.nav-group-label { padding: 0 var(--nav-button-pad-x); font: var(--weight-label) var(--fs-11) var(--sans); letter-spacing: var(--track-section); text-transform: uppercase; color: var(--mut); }
+.nav-group-items { display: flex; flex-direction: column; gap: var(--items-gap); }
+/* The narrow window picks its page from the labeled select instead; the grouped sidebar stays for wide windows. */
+.page-picker { display: none; }
+/* At wide widths the sidebar gets a little more room, so long page labels wrap to at most two lines. */
+@media (min-width: 900px) {
+  nav { width: max(var(--nav-width), 210px); }
+}
 nav button { text-align: left; padding: var(--nav-button-pad-y) var(--nav-button-pad-x); border: 0; border-radius: var(--radius-nav-button); background: none; color: var(--nav-text); font: inherit; cursor: pointer; }
 nav button:hover { background: var(--nav-hover-bg); color: var(--nav-text-hover); }
 nav button[aria-current="page"] { background: var(--nav-current-bg); color: var(--nav-current-text); box-shadow: var(--nav-current-shadow); }
@@ -15,7 +24,8 @@ input, select, textarea, button { font: inherit; color: var(--fg); }
 input:not([type="checkbox"], [type="range"]), select, textarea {
   background: var(--field-bg); border: var(--hairline) solid var(--field-edge); border-radius: var(--radius-input); padding: var(--field-pad-y) var(--field-pad-x); min-width: 0;
 }
-input[type="search"] { width: 100%; color: var(--mut); }
+input[type="search"] { width: 100%; color: var(--fg); }
+input::placeholder, textarea::placeholder { color: var(--placeholder); }
 input[type="number"] { width: var(--field-number-width); font-family: var(--mono); }
 button { background: var(--button-bg); border: var(--hairline) solid var(--button-edge); border-radius: var(--radius-button); padding: var(--button-pad-y) var(--button-pad-x); cursor: pointer; }
 button:hover { border-color: var(--button-hover-edge); background: var(--button-hover-bg); }
@@ -25,17 +35,23 @@ button.quiet { color: var(--button-quiet); }
 
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pages { flex: 1; overflow-y: auto; padding: var(--pages-pad-y) var(--pages-pad-x); }
+/* One comfortably centered content column, shared by every look. */
+section[data-page] { max-width: 860px; margin-inline: auto; }
 section[data-page]:focus { outline: none; }
 h3 { margin: 0 0 var(--h3-margin-bottom); padding-bottom: var(--h3-pad-bottom); font: var(--weight-label) var(--fs-13) var(--mono); letter-spacing: var(--track-page); color: var(--h3-color); text-shadow: var(--h3-shadow); background: var(--h3-rule); }
 h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weight) var(--h4-size) var(--h4-family); color: var(--h4-color); letter-spacing: var(--track-section); }
 
 .grp { position: relative; margin: var(--group-margin-top) 0 0; padding: var(--group-pad-y) var(--group-pad-x); border: var(--group-bezel) solid var(--group-edge); background: var(--group-bg); box-shadow: var(--group-shadow); clip-path: var(--group-clip); }
 .row { display: flex; justify-content: space-between; align-items: center; gap: var(--row-gap); padding: var(--row-pad-y) 0; border-bottom: var(--hairline) solid var(--line); }
+.grp > .row:last-child { border-bottom: 0; }
 .row.wide { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
 .row.wide .what { max-width: none; }
 .what { display: flex; flex-direction: column; min-width: 0; max-width: 55%; }
 .what small { color: var(--hint-color); font-size: var(--fs-11); }
 .ctl { display: flex; justify-content: flex-end; min-width: 0; flex: 1; }
+/* A control wider than the row shrinks instead of running over the label: the stack yields, and the select inside it. */
+.ctl > .stack { min-width: 0; max-width: 100%; }
+.ctl select { min-width: 0; max-width: 100%; }
 .ctl > input[type="text"], .ctl > input:not([type]) { width: 100%; max-width: var(--control-text-max); }
 .num, .slider, .stack { display: inline-flex; align-items: center; gap: var(--inline-gap); }
 .stack { flex-direction: column; align-items: flex-end; }
@@ -45,8 +61,9 @@ kbd.key { font: var(--fs-13) var(--mono); overflow-wrap: anywhere; }
 .slider input { width: var(--slider-w); accent-color: var(--neon); }
 input[type="checkbox"] { appearance: none; width: var(--check-w); height: var(--check-h); margin: 0; border-radius: var(--radius-check); background: var(--check-bg); position: relative; cursor: pointer; transition: background var(--control-motion); }
 input[type="checkbox"]::after { content: ""; position: absolute; left: var(--check-knob-left); top: var(--check-knob-top); width: var(--check-knob-w); height: var(--check-knob-h); border-radius: var(--check-knob-radius); background: var(--check-knob); transition: transform var(--control-motion); }
-input[type="checkbox"]:checked { background: var(--check-bg-on); }
-input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel)); background: var(--check-knob-on); box-shadow: var(--check-knob-on-shadow); }
+/* A switch waiting for its save (data-pending) keeps painting its last acknowledged state; the committed state paints together with its Applied. */
+input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"]) { background: var(--check-bg-on); }
+input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::after { transform: translateX(var(--check-travel)); background: var(--check-knob-on); box-shadow: var(--check-knob-on-shadow); }
 .badge { font: var(--fs-12) var(--mono); border: var(--hairline) solid var(--badge-edge); border-radius: var(--radius-badge); padding: var(--badge-pad-y) var(--badge-pad-x); color: var(--badge-text); background: var(--badge-bg); box-shadow: var(--badge-shadow); }
 .ctl > .badge { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .badge[data-on="true"] { color: var(--badge-on-color); border-color: var(--badge-on-edge); }
@@ -62,6 +79,7 @@ input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel
 .trow.pick > .stack { min-width: 0; max-width: 100%; }
 .trow.pick select { max-width: 100%; min-width: 0; box-sizing: border-box; }
 .trow .phrase { flex: 1; white-space: nowrap; font: var(--fs-13) var(--mono); }
+/* An ending phrase beside its controls when they fit, stacked above them when they don't. */
 .trow.ending { flex-wrap: wrap; }
 .trow.ending > .phrase { flex: 1 0 min(100%, var(--phrase-basis)); white-space: normal; overflow-wrap: anywhere; }
 .ending-actions { display: flex; align-items: center; gap: var(--inline-gap); }
@@ -213,12 +231,19 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 @media (max-width: 560px) {
   .app { flex-direction: column; }
   main { min-height: 0; }
+  /* The search and the page picker begin at the top; the brand stays in the wide sidebar. */
+  .brand { display: none; }
+  /* The picker already names the active page, so the repeated heading steps aside visually while staying in the accessibility tree and the region's name. Search results can span pages, so their headings stay visible. */
+  #settings:not([data-searching="true"]) section[data-page] > h3 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .app > nav, #settings[data-look] .app > nav { width: auto; max-height: 40%; padding: var(--nav-narrow-pad-y) var(--nav-pad-x); border-right: 0; border-bottom: var(--hairline) solid var(--nav-divider-light); }
-  .items { flex-direction: row; flex-wrap: wrap; }
+  .items { display: none; }
+  .page-picker { display: block; width: 100%; }
   .pages { padding: var(--pages-pad-y) var(--pages-pad-narrow); }
   .bar { padding-inline: var(--pages-pad-narrow); }
   .bar .msg, #settings[data-look] .bar .err { flex: 1 0 100%; max-height: var(--feedback-max); overflow-y: auto; overflow-wrap: anywhere; text-align: left; }
   .row { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
+  /* A row whose only control is a switch keeps the switch on its line, right where it fits. */
+  .row:has(> .ctl input[type="checkbox"]):not(:has(> .ctl :is(input:not([type="checkbox"]), select, textarea, button))) { flex-direction: row; align-items: center; flex-wrap: wrap; }
   .what { max-width: none; }
   .row[data-label="live recognizer"] > .what { flex: none; }
   .ctl { flex: none; justify-content: flex-start; }
@@ -234,8 +259,15 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   .fields > .row.half, .fields > .row.third { grid-column: span 6; }
   .table .trow:not(.add) select { flex: 1; }
   .trow.add.phrase-add { flex-wrap: wrap; }
-  .trow.add.phrase-add input { flex-basis: 100%; }
   .trow.add.phrase-add select { flex: 1; }
+  /* At the narrow width a normal ending keeps its phrase on one line, left, with the action
+     picker and Remove right; a long phrase reflows above them and wraps in full, never ellipsized. */
+  .table .trow.ending > .phrase { flex: 1 1 auto; min-width: 0; }
+  .table .trow.ending .ending-actions { flex: 0 1 auto; margin-left: auto; gap: 6px; }
+  .table .trow.ending .ending-actions button { padding-inline: 8px; }
+  .table .trow.ending .ending-actions > .stack { flex: none; min-width: 0; align-items: stretch; }
+  /* The picker keeps a compact width at the narrow width that still shows every action label in full. */
+  .table .trow.ending .ending-actions select { flex: none; width: 9.5em; max-width: 100%; box-sizing: border-box; }
 }
 
 @media (max-width: 560px) and (prefers-color-scheme: dark) {

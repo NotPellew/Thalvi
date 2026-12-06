@@ -356,7 +356,7 @@ async function play(session: Session, steps: readonly Step[], query: string, log
 const WAKE_DOWNLOADING = { model: "hey_mycroft", status: "Downloading…" } as const;
 const WAKE_READY = { ...WAKE_DOWNLOADING, status: "Ready" } as const;
 const WAKE_START: readonly Step[] = [
-  { kind: "click", name: "Listening" },
+  { kind: "click", name: "Mic, wake words, shortcuts & limits" },
   { kind: "selectWake", model: WAKE_DOWNLOADING.model, expect: { wake: WAKE_DOWNLOADING } },
 ];
 
@@ -372,7 +372,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 531,
     title: "Listening, Change…, Space (hold-key recorder)",
     steps: [
-      { kind: "click", name: "Listening" },
+      { kind: "click", name: "Mic, wake words, shortcuts & limits" },
       { kind: "click", name: "Change…" },
       { kind: "key", key: "Space" },
     ],
@@ -381,7 +381,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 532,
     title: "History, delete an entry",
     steps: [
-      { kind: "click", name: "History & recordings" },
+      { kind: "click", name: "Draft, history, recordings & privacy" },
       { kind: "click", name: "Delete the entry from" },
     ],
   },
@@ -389,7 +389,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 533,
     title: "Commands, Remove an app with Space",
     steps: [
-      { kind: "click", name: "Commands" },
+      { kind: "click", name: "Finish, paste, send & commands" },
       { kind: "click", name: "New app name" },
       { kind: "key", key: "Shift+Tab" },
       { kind: "key", key: "Space" },
@@ -399,7 +399,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 534,
     title: "Discard the last dictation",
     steps: [
-      { kind: "click", name: "History & recordings" },
+      { kind: "click", name: "Draft, history, recordings & privacy" },
       { kind: "key", key: "Tab" },
       { kind: "click", name: "Discard last dictation" },
       { kind: "type", text: "." },
@@ -409,7 +409,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 535,
     title: "Check for updates",
     steps: [
-      { kind: "click", name: "App" },
+      { kind: "click", name: "App & updates" },
       { kind: "click", name: "Check for updates" },
     ],
   },
@@ -427,7 +427,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 546,
     title: "Commands, Remove an ending phrase",
     steps: [
-      { kind: "click", name: "Commands" },
+      { kind: "click", name: "Finish, paste, send & commands" },
       { kind: "click", name: "Remove “never mind”" },
     ],
   },
@@ -435,7 +435,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 551,
     title: "Listening, Restore default after changing the hold key",
     steps: [
-      { kind: "click", name: "Listening" },
+      { kind: "click", name: "Mic, wake words, shortcuts & limits" },
       { kind: "click", name: "Change…" },
       { kind: "type", text: "q" },
       { kind: "click", name: "Restore default" },
@@ -445,7 +445,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 552,
     title: "Commands, Remove script 1",
     steps: [
-      { kind: "click", name: "Commands" },
+      { kind: "click", name: "Finish, paste, send & commands" },
       { kind: "click", name: "Remove script 1" },
     ],
   },
@@ -453,7 +453,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 579,
     title: "Clear saved key in a speech server's form",
     steps: [
-      { kind: "click", name: "Recognition" },
+      { kind: "click", name: "Speech-to-text services & corrections" },
       { kind: "click", name: "Edit LLM Gateway" },
       { kind: "click", name: "Clear saved key" },
     ],
@@ -486,7 +486,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "a refused save keeps keyboard focus and gives a reason",
     query: `${PINNED}&fail=save`,
     steps: [
-      { kind: "click", name: "Listening" },
+      { kind: "click", name: "Mic, wake words, shortcuts & limits" },
       { kind: "focus", name: "Wake words" },
       { kind: "key", key: "Space", expect: { refusal: "The settings could not be saved: permission denied." } },
     ],
@@ -523,10 +523,22 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     ],
   },
   {
+    issue: 1017,
+    title: "Cancel while search filters out the Add a recognizer opener returns focus to the search",
+    steps: [
+      { kind: "click", name: "Speech-to-text services & corrections" },
+      { kind: "click", name: "Add a recognizer" },
+      // Typing "Kind" hides the opening Add a recognizer row; Cancel must not drop focus to the body.
+      { kind: "click", name: "Search settings" },
+      { kind: "type", text: "Kind" },
+      { kind: "click", name: "Cancel" },
+    ],
+  },
+  {
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Chat model" },
+      { kind: "click", name: "Spoken formatting, cleanup & writing server" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
@@ -567,7 +579,7 @@ async function offerLayout(session: Session, size: { width: number; height: numb
   try {
     await page.goto(`${session.base}/settings.html?fake&offer`, { waitUntil: "commit" });
     await page.locator("nav[aria-label='Settings pages'] button").first().waitFor({ state: "visible" });
-    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Recognition", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Speech-to-text services & corrections", exact: true }).click();
     await page.getByRole("button", { name: "Use Parakeet TDT v3 (lighter on this computer)", exact: true }).waitFor({ state: "visible" });
     await page.clock.runFor(500);
     await settle(page);
