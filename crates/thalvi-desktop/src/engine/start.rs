@@ -6,6 +6,8 @@ use super::{
     WakeDetector, Woke, cue_metric, cue_name, interrupts_capture, take_interrupted_frames,
     take_queued_before, until,
 };
+#[cfg(doc)]
+use super::{EngineHandle, WakeTrigger};
 use crate::capture::{CaptureRoute, CaptureSession};
 use crate::cues::{Cue, Mic};
 use crate::frame::Queued;

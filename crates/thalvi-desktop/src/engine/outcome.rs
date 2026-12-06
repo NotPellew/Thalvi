@@ -1,5 +1,7 @@
 //! How a capture ends or fails and why listening stops, with the plain notices the user reads.
 
+#[cfg(doc)]
+use super::EngineHandle;
 use super::submit_preview::PreviewError;
 use super::{CaptureRequest, EndingListener, WritingError};
 use crate::audio::AudioError;
