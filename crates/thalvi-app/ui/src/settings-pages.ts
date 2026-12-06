@@ -3223,15 +3223,12 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   const notice = el("p", { class: "note ok", role: "status", hidden: true });
   const problem = note();
   const switchNote = el("p", { class: "note ok", hidden: true });
-  const testNote = el("p", { class: "note", hidden: true });
+  const testNote = el("p", { class: "note ok", hidden: true }, "Run `try-pr --back` to return to your usual build.");
   backend
     .buildInfo()
     .then((info) => {
       testBuild = info.test;
-      if (testBuild !== null) {
-        testNote.hidden = false;
-        testNote.textContent = "This test build doesn't update itself. Run `try-pr --back` to return.";
-      }
+      testNote.hidden = testBuild === null;
       showSwitchNote();
       show(latest);
     })

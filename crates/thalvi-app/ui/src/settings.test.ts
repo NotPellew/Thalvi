@@ -4223,12 +4223,13 @@ describe("updates", () => {
     mountSettings(root, stub.backend);
     await settle();
     const row = rowOf("Check for updates");
-    const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("doesn't update itself"));
+    const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("try-pr --back"));
     expect(testNote?.hidden).toBe(false);
-    expect(testNote?.textContent).toBe("This test build doesn't update itself. Run `try-pr --back` to return.");
+    expect(testNote?.textContent).toBe("Run `try-pr --back` to return to your usual build.");
 
     stub.update(state({ state: "unsupported", message: "Test build of PR #1020. It doesn't update itself." }));
     expect(status()?.textContent).toBe("Test build of PR #1020. It doesn't update itself.");
+    expect(row.textContent.match(/doesn't update itself/g)).toHaveLength(1);
     const check = inRow("Check for updates");
     expect(check.disabled).toBe(false);
     check.click();

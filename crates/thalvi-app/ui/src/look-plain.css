@@ -617,12 +617,8 @@
 }
 @media (min-width: 1200px) {
   #settings[data-look="plain"] .row[data-label="ending phrases"] {
-    grid-template-columns: minmax(0, 1fr) clamp(9.75em, 30%, 14em) 79px;
-  }
-  #settings[data-look="plain"] .trow.add.phrase-add > input {
-    width: 100%;
-    min-width: 0;
-    max-width: var(--control-text-max);
+    grid-template-columns: minmax(0, 20em) 14em 79px;
+    justify-content: start;
   }
 }
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
