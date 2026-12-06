@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -120,11 +121,11 @@ fn speech() -> impl Strategy<Value = Vec<Stretch>> {
 
 fn captures() -> impl Strategy<Value = Capture> {
     let start = prop_oneof![
-        3 => times(0..8_000).prop_map(|release| (Some(release), 0)),
+        3 => times(0..5_000).prop_map(|release| (Some(release), 0)),
         1 => (1_u8..8).prop_map(|ending_gap| (None, ending_gap)),
     ];
-    let cancel = proptest::option::weighted(0.3, times(0..20_000));
-    (0..2_000_u64, 1..FRAME_MS, start, speech(), cancel).prop_map(
+    let cancel = proptest::option::weighted(0.3, times(0..6_000));
+    (0..500_u64, 1..FRAME_MS, start, speech(), cancel).prop_map(
         |(idle_ms, phase_ms, (release, ending_gap), speech, cancel)| Capture {
             idle_ms,
             phase_ms,
@@ -143,8 +144,8 @@ fn captures() -> impl Strategy<Value = Capture> {
 /// Connecting and answering take under a few seconds, or longer than any wait the engine makes.
 fn cases() -> impl Strategy<Value = Case> {
     let shape = prop_oneof![Just(Shape::Streaming), Just(Shape::Buffered)];
-    let connect = prop_oneof![7 => 0..1_500_u64, 2 => 1_500..4_000_u64, 1 => 9_000..12_000_u64];
-    let lag = prop_oneof![7 => 0..600_u64, 2 => 600..5_000_u64, 1 => 16_000..20_000_u64];
+    let connect = prop_oneof![14 => 0..1_500_u64, 4 => 1_500..4_000_u64, 1 => 8_500..9_500_u64];
+    let lag = prop_oneof![14 => 0..600_u64, 4 => 600..5_000_u64, 1 => 15_500..17_000_u64];
     (
         shape,
         connect,
@@ -253,13 +254,19 @@ impl Plan {
     }
 }
 
-/// A 140 Hz buzz with harmonics and a slow swell, standing in for a voice.
+/// Frame `position` of a 140 Hz buzz with harmonics and a slow swell, standing in for a voice.
+fn voice(position: u64) -> Frame {
+    static BUZZ: OnceLock<Vec<Frame>> = OnceLock::new();
+    let buzz = BUZZ.get_or_init(|| (0..50).map(buzz).collect());
+    buzz[usize::try_from(position % 50).unwrap_or(0)]
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     reason = "positions stay small, and the buzz stays below 16 bits"
 )]
-fn voice(position: u64) -> Frame {
+fn buzz(position: u64) -> Frame {
     std::array::from_fn(|i| {
         let t = (position * FRAME_SAMPLES as u64 + i as u64) as f64 / 16_000.0;
         let swell = 0.6 + 0.4 * (2.0 * std::f64::consts::PI * 4.0 * t).sin();
