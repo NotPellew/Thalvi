@@ -1,40 +1,141 @@
 #!/usr/bin/env python3
-"""Check source hashes and git provenance for every source-mapped formal skill."""
+"""Check that every item a formal skill maps still has its recorded hash.
+
+An item's hash covers its own text only, so tests and unrelated functions can't trip the check,
+and moving it changes nothing. The new hash rides in the commit that changes the item.
+"""
 import argparse
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
-import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
-# A caller can point Git at another checkout. Provenance has to read this one.
-REDIRECTS = (
-    'GIT_DIR',
-    'GIT_WORK_TREE',
-    'GIT_INDEX_FILE',
-    'GIT_OBJECT_DIRECTORY',
-    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-)
-SYNC_COMMIT = re.compile(r'[0-9a-fA-F]{40}')
-ZERO = '0' * 40
+CONST = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?const\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:')
+IMPL_TYPE = re.compile(r'(?:dyn\s+|&\s*(?:mut\s+)?)*(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)')
+HASHED_KINDS = ('fn', 'struct', 'enum', 'trait')
 
 
-def git_env():
-    env = os.environ.copy()
-    for name in REDIRECTS:
-        env.pop(name, None)
-    return env
+def load_parser():
+    path = str(Path(__file__).resolve().with_name('changed-tests'))
+    loader = importlib.machinery.SourceFileLoader('changed_tests', path)
+    spec = importlib.util.spec_from_loader('changed_tests', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
-def git(root, *args, binary=False):
-    return subprocess.run(
-        ['git', '-C', str(root), *args],
-        capture_output=True,
-        env=git_env(),
-        text=not binary,
-    )
+PARSER = load_parser()
+
+
+class Problem(Exception):
+    pass
+
+
+def impl_type(header):
+    """The type an impl block is for: `impl<R> Engine<R>` and `impl Tr for Engine` are `Engine`."""
+    rest = header.strip().removeprefix('impl')
+    if rest.startswith('<'):
+        depth = 0
+        for number, char in enumerate(rest):
+            depth += (char == '<') - (char == '>')
+            if depth == 0:
+                rest = rest[number + 1:]
+                break
+    rest = re.split(r'\bwhere\b', rest)[0]
+    if ' for ' in rest:
+        rest = rest.split(' for ', 1)[1]
+    match = IMPL_TYPE.match(rest.strip())
+    return match.group(1) if match else rest.strip()
+
+
+def digest(lines, start, end):
+    """Hash of lines start..end without their common indentation and trailing whitespace."""
+    block = lines[start:end + 1]
+    width = min(PARSER.indent(line) for line in block if line.strip())
+    text = '\n'.join(line[width:].rstrip() if line.strip() else '' for line in block)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def constants(lines, in_code, items, start, end):
+    """Hashes of the non-test consts between start and end, outside every item but inline modules."""
+    found = {}
+    taken = set()
+    for item in items:
+        taken.update(range(item.start, item.end + 1))
+    for number in range(start, end):
+        if number in taken or not in_code[number]:
+            continue
+        match = CONST.match(lines[number].strip())
+        if not match:
+            continue
+        last = PARSER.statement_end(lines, in_code, number, end)
+        first = number
+        while first > start and lines[first - 1].strip().startswith(('//', '#[')):
+            first -= 1
+        found.setdefault(match.group(1), []).append(digest(lines, first, last))
+    for item in items:
+        if item.kind == 'mod' and not item.is_test and item.children:
+            for name, hashes in constants(lines, in_code, item.children, item.start, item.end).items():
+                found.setdefault(name, []).extend(hashes)
+    return found
+
+
+def item_hashes(text):
+    """{name: [hash, ...]} for every non-test item a skill can map; one hash per match."""
+    lines = text.split('\n')
+    in_code = PARSER.code_lines(text)
+    roots = PARSER.parse(lines, in_code, 0, len(lines), False)
+    found = {}
+
+    def add(name, start, end):
+        found.setdefault(name, []).append(digest(lines, start, end))
+
+    def walk(items, owner):
+        for item in items:
+            if item.is_test:
+                continue
+            if item.kind == 'impl':
+                walk(item.children, impl_type(item.name))
+            elif item.kind == 'mod':
+                walk(item.children, owner)
+            elif item.kind == 'fn':
+                add(f'{owner}::{item.name}' if owner else item.name, item.start, item.end)
+            elif item.kind in ('struct', 'enum', 'trait'):
+                add(item.name, item.start, item.end)
+                walk(item.children, item.name)
+
+    walk(roots, None)
+    for name, hashes in constants(lines, in_code, roots, 0, len(lines)).items():
+        found.setdefault(name, []).extend(hashes)
+    return found
+
+
+def drift(label, relative, what):
+    return Problem(f'SOURCE DRIFT {label}: {relative} {what}; follow {label}/SKILL.md “When the covered code changes”.')
+
+
+def parse_file(root, label, relative):
+    """{name: [hash, ...]} for the file; raises Problem when it is missing or unreadable."""
+    path = root / relative
+    if not path.is_file():
+        raise drift(label, relative, 'is missing')
+    try:
+        return item_hashes(path.read_text(encoding='utf-8'))
+    except (PARSER.Unreadable, UnicodeDecodeError) as error:
+        raise Problem(f'INVALID {label}: {relative}: {error}') from error
+
+
+def lookup(found, label, relative, name):
+    """The one hash of the named item; raises Problem when it has none or several."""
+    matches = found.get(name, [])
+    if not matches:
+        raise drift(label, relative, f'{name} is missing')
+    if len(matches) > 1:
+        raise drift(label, relative, f'{name} is ambiguous ({len(matches)} matches)')
+    return matches[0]
 
 
 def covers_errors(root, skill, files):
@@ -58,79 +159,86 @@ def covers_errors(root, skill, files):
     return [f'COVERS DRIFT {skill_md.relative_to(root)}: list the source.json files and the skill directory glob']
 
 
-def provenance_errors(root, skill, inventory):
-    """Errors proving sync_commit is not an ancestor that holds the recorded blobs."""
-    label = skill.relative_to(root).as_posix()
-    sync = inventory.get('sync_commit')
-    if not isinstance(sync, str) or sync == '':
-        return [f'PROVENANCE {label}: missing sync_commit']
-    if not SYNC_COMMIT.fullmatch(sync):
-        return [f'PROVENANCE {label}: malformed sync_commit']
-    if sync.lower() == ZERO:
-        return [f'PROVENANCE {label}: all-zero sync_commit']
-    sync = sync.lower()
-    kind = git(root, 'cat-file', '-t', sync)
-    if kind.returncode != 0 or kind.stdout.strip() != 'commit':
-        return [f'PROVENANCE {label}: sync_commit is not a commit']
-    if git(root, 'merge-base', '--is-ancestor', sync, 'HEAD').returncode != 0:
-        return [f'PROVENANCE {label}: sync_commit is not an ancestor of HEAD']
+def read_inventory(source):
+    inventory = json.loads(source.read_text(encoding='utf-8'))
+    files = inventory['files']
+    if not isinstance(files, dict) or not files:
+        raise ValueError('source.json files must be a non-empty object')
+    for entry in files.values():
+        if not isinstance(entry['items'], dict) or not entry['items']:
+            raise ValueError('source.json items must be a non-empty object')
+    return inventory
+
+
+def check(root, source):
+    """The problems with one skill's recorded items, as messages."""
+    label = source.parent.relative_to(root).as_posix()
+    inventory = read_inventory(source)
     errors = []
     for relative, entry in inventory['files'].items():
-        expected = entry['sha256']
-        blob = git(root, 'cat-file', 'blob', f'{sync}:{relative}', binary=True)
-        if blob.returncode != 0:
-            errors.append(f'PROVENANCE {label}: {relative} is missing at sync_commit')
+        try:
+            found = parse_file(root, label, relative)
+        except Problem as problem:
+            errors.append(str(problem))
             continue
-        actual = hashlib.sha256(blob.stdout).hexdigest()
-        if actual != expected:
-            errors.append(
-                f'PROVENANCE {label}: {relative} blob at sync_commit is {actual}, recorded {expected}'
-            )
-    return errors
+        for name, recorded in entry['items'].items():
+            try:
+                if lookup(found, label, relative, name) != recorded:
+                    errors.append(str(drift(label, relative, f'{name} changed')))
+            except Problem as problem:
+                errors.append(str(problem))
+    return errors + covers_errors(root, source.parent, inventory['files'])
+
+
+def update(root, source):
+    """Rewrite the skill's hashes from the working tree; returns the changed (file, item) pairs."""
+    label = source.parent.relative_to(root).as_posix()
+    inventory = read_inventory(source)
+    changed = []
+    for relative, entry in inventory['files'].items():
+        found = parse_file(root, label, relative)
+        current = {name: lookup(found, label, relative, name) for name in entry['items']}
+        changed += [(relative, name) for name, recorded in entry['items'].items() if current[name] != recorded]
+        entry['items'] = current
+    source.write_text(json.dumps(inventory, indent=2) + '\n', encoding='utf-8')
+    return changed
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2])
-    root = parser.parse_args().root.resolve()
-    skills = sorted((root / '.agents/skills').glob('formal-*/source.json'))
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument('--skill', help='check only this skill')
+    which.add_argument('--update', metavar='SKILL', help="rewrite this skill's hashes from the working tree")
+    args = parser.parse_args()
+    root = args.root.resolve()
+    pattern = f'{args.skill or args.update}/source.json' if args.skill or args.update else 'formal-*/source.json'
+    skills = sorted((root / '.agents/skills').glob(pattern))
     if not skills:
-        print(f'formal source hashes: no formal-*/source.json files under {root}', file=sys.stderr)
+        print(f'formal source hashes: no {pattern} under {root}', file=sys.stderr)
         return 1
 
     failed = False
     for source in skills:
-        skill = source.parent
         try:
-            inventory = json.loads(source.read_text(encoding='utf-8'))
-            files = inventory['files']
-            if not isinstance(files, dict) or not files:
-                raise ValueError('source.json files must be a non-empty object')
-            for relative, entry in files.items():
-                path = root / relative
-                expected = entry['sha256']
-                if not path.is_file():
-                    actual = 'missing'
-                else:
-                    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-                if actual != expected:
-                    print(
-                        f'SOURCE DRIFT {skill.relative_to(root)}: {relative} '
-                        f'(expected {expected}, found {actual}); follow '
-                        f'{(skill / "SKILL.md").relative_to(root)} “When the covered code changes”.',
-                        file=sys.stderr,
-                    )
+            if args.update:
+                for relative, name in update(root, source):
+                    print(f'UPDATED {relative} {name}')
+            else:
+                for error in check(root, source):
+                    print(error, file=sys.stderr)
                     failed = True
-            for error in covers_errors(root, skill, files) + provenance_errors(root, skill, inventory):
-                print(error, file=sys.stderr)
-                failed = True
+        except Problem as problem:
+            print(problem, file=sys.stderr)
+            failed = True
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             print(f'INVALID {source.relative_to(root)}: {error}', file=sys.stderr)
             failed = True
 
     if failed:
         return 1
-    print(f'PASS: source hashes and git provenance match for {len(skills)} formal skills.')
+    if not args.update:
+        print(f'PASS: mapped items match for {len(skills)} formal skills.')
     return 0
 
 

@@ -5,3 +5,8 @@ useDefault = true
 [[allowlists]]
 targetRules = ["generic-api-key"]
 regexes = ['''^LLM_REASONING_EFFORT=$''']
+
+# Item names such as `KeyState` next to a SHA-256 of that item's source look like keys.
+[[allowlists]]
+targetRules = ["generic-api-key"]
+paths = ['''^\.agents/skills/formal-[^/]+/source\.json$''']
