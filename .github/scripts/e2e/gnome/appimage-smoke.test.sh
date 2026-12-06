@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Exercises the GNOME AppImage teardown shared by both entry points.
+# Exercises Recognition screenshot checking and the shared GNOME AppImage teardown.
 set -euo pipefail
 
 dir=$(dirname "$0")
 source "$dir/unmount-appimage"
+
+printf 'Recognition models\n| Adda recognizer |\n' | "$dir/check" page
+if printf 'Recognition models\n| Add a name or term |\n' | "$dir/check" page 2>/dev/null; then
+  echo 'Recognition screenshot passed without the Add a recognizer control' >&2
+  exit 1
+fi
 
 for entry in appimage-smoke spoken-endings; do
   if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/$entry" ||
