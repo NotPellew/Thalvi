@@ -357,9 +357,17 @@
   /* A headingless card's first label keeps the full first line above its control. */
   #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
   #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child.wide > .what { max-width: none; }
+  /* The label itself paints the heading above the frame, in the space an h4 takes. The space is
+     reserved only while that first row is visible, so a search that matches a later row leaves no gap. */
+  #settings[data-look="plain"] .grp:not(:has(> h4)):has(> .grp-body > .row:first-child:not([hidden], .off)) { padding-top: 30px; }
   #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-    margin: 0 0 2px;
-    padding: 0 0 9px;
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    margin: 0;
+    padding: 0;
+    border-bottom: 0;
+    white-space: normal;
   }
 }
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
@@ -409,10 +417,16 @@
 #settings[data-look="plain"] .keys .keys-group > :is(select, button) { flex: none; }
 #settings[data-look="plain"] .keys .keys-actions > kbd.key { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 #settings[data-look="plain"] .keys .keys-actions > button:last-child:not(:disabled) { color: var(--fg); }
+#settings[data-look="plain"] .row[data-label="add a keybind"] button.quiet:not(:disabled) { color: var(--fg); }
 #settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why {
+  color: var(--fg);
   font-size: var(--fs-13);
   font-weight: 500;
   line-height: 1.4;
+}
+@media (max-width: 560px), (min-width: 780px) {
+  #settings[data-look="plain"] .row[data-label="clean up dictation"] > .ctl > .stack { flex-direction: row-reverse; align-items: center; gap: var(--inline-gap); }
+  #settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why { margin: 0; }
 }
 #settings[data-look="plain"] .keys kbd.key {
   min-width: 5.5ch;
@@ -448,6 +462,10 @@
   #settings[data-look="plain"] nav { width: 260px; }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
+}
+@media (min-width: 1200px) {
+  #settings[data-look="plain"] nav { width: 300px; }
+  #settings[data-look="plain"] section[data-page] { max-width: 800px; }
 }
 /* Wide windows put the primary microphone select on the right like every other control, keeping width for long names. */
 @media (min-width: 561px) {
