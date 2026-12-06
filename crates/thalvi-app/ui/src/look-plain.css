@@ -541,7 +541,7 @@
 }
 @media (min-width: 1200px) {
   #settings[data-look="plain"] .keys .keys-group { gap: 8px; }
-  #settings[data-look="plain"] .keys .trow { column-gap: 28px; }
+  #settings[data-look="plain"] .keys .trow { column-gap: 20px; }
 }
 /* Where the label leaves too little room for both groups beside it, the whole keybind moves under its
    label and keeps the card's width instead of spilling back across the text. */
@@ -550,14 +550,20 @@
   #settings[data-look="plain"] .keys > .row > .what { max-width: none; }
   #settings[data-look="plain"] .keys > .row > .ctl { flex: none; justify-content: flex-end; }
 }
-/* Above the narrow width the ending list and its add row share one grid: the phrase column follows the
-   longest phrase (capped for long custom ones), the picker takes the rest, and Remove holds the last column. */
 @media (min-width: 780px) {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] {
+    display: grid;
+    grid-template-columns: minmax(14em, 18em) minmax(0, 15em) 79px;
+    justify-content: center;
+    column-gap: 8px;
+  }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { grid-column: 1 / -1; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .ctl { display: contents; }
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide {
     display: grid;
-    grid-template-columns: minmax(9em, max-content) minmax(9.75em, 1fr) auto;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
     align-items: center;
-    column-gap: 8px;
     row-gap: 8px;
     max-width: none;
   }
@@ -590,8 +596,6 @@
 #settings[data-look="plain"] .table .trow.ending > .phrase,
 #settings[data-look="plain"] .choices .choice > .phrase { font: 500 var(--fs-13)/1.4 var(--sans); color: var(--fg); }
 @media (min-width: 1180px) {
-  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { flex: none; max-width: none; }
-  #settings[data-look="plain"] .row[data-label="ending phrases"] > .ctl { flex: none; justify-content: stretch; }
   #settings[data-look="plain"] .row[data-label="apps"],
   #settings[data-look="plain"] .row[data-label="scripts"] {
     flex-direction: row;
@@ -628,7 +632,7 @@
     box-sizing: border-box;
     padding-inline: 10px var(--select-arrow-pad);
   }
-  #settings[data-look="plain"] .row[data-label="ending phrases"] .table { gap: 8px; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .table { gap: 10px; }
   #settings[data-look="plain"] .table .trow.ending { gap: 8px 14px; }
   #settings[data-look="plain"] .table .trow.ending .ending-actions { gap: 10px; }
   #settings[data-look="plain"] .table .trow.ending .ending-actions button { padding-inline: 10px; }
