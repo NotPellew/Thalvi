@@ -12,9 +12,10 @@ Branches, CI, checks and releases.
   commit, the build is `X.Y.(Z+1)-dev.N`, so it still sorts newer than that stable and the Development feed names it (#935).
   Why: GitHub closes issues natively, and few dev builds get tested. Rejected: a
   second integration branch (a workflow faked issue closing for it), a version commit per dev build, a build per push.
-- **No review gate.** PRs merge on the required checks alone. Why: agents open PRs as the owner,
-  who can't approve their own PR. The owner judges work by trying it in a build and by the
-  `ready` mark on issues. Rejected: code-owner review (`.github/CODEOWNERS`, removed 2026-12-05).
+- **No review gate.** PRs merge on the required checks alone; one that changes a guard file names it
+  under Guard changes (`guards-explained`). Why: agents open PRs as the owner, who can't approve their
+  own PR. The owner judges work by trying it in a build and by the `ready` mark on issues. Rejected:
+  code-owner review (`.github/CODEOWNERS`, removed 2026-12-05) and a lock on guard files.
 - **One required check per workflow.** The ruleset requires only `ci-ok` and `commits-ok`, which wait
   for every other job of their workflow; a test fails when a job is missing from their `needs`. Why: each
   renamed or added job needed an owner edit of the ruleset. A branch from before a new job can merge
