@@ -3361,7 +3361,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech & fixes", "Speech-to-text models, word lists and corrections.", [
+    ["recognition", "Speech & fixes", "Speech recognition, word lists and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
