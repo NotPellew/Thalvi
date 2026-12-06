@@ -187,7 +187,7 @@ describe("pages", () => {
     expect(shape).toEqual([
       {
         id: "listening",
-        title: "Mic, wake, keys & limits",
+        title: "Mic & shortcuts",
         groups: {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
@@ -197,7 +197,7 @@ describe("pages", () => {
       },
       {
         id: "recognition",
-        title: "Speech-to-text & fixes",
+        title: "Speech Recognition",
         groups: {
           Recognizer: ["recognizer · speech model · speech servers · on this computer"],
           "Word list": ["word list", "replacements", "learn from my corrections"],
@@ -205,7 +205,7 @@ describe("pages", () => {
       },
       {
         id: "commands",
-        title: "Paste, send & commands",
+        title: "Paste commands",
         groups: {
           Endings: ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
@@ -215,7 +215,7 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing server, prompts, spoken format & cleanup",
+        title: "Writing",
         groups: {
           "Source & server": ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key"],
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
@@ -224,7 +224,7 @@ describe("pages", () => {
       },
       {
         id: "overlay",
-        title: "Overlay, theme & sounds",
+        title: "Overlay & sounds",
         groups: {
           Overlay: ["show the overlay", "show the draft"],
           Appearance: ["look", "theme"],
@@ -233,7 +233,7 @@ describe("pages", () => {
       },
       {
         id: "history",
-        title: "Last dictation, history & privacy",
+        title: "History & privacy",
         groups: {
           "Latest draft": ["last dictation"],
           "History retention": ["keep a history", "entries to keep"],
@@ -244,7 +244,7 @@ describe("pages", () => {
       },
       {
         id: "app",
-        title: "App & updates",
+        title: "App updates",
         groups: {
           Startup: ["start thalvi when i log in", "show thalvi in the app menu"],
           Updates: ["update channel", "check for updates"],
@@ -287,13 +287,13 @@ describe("pages", () => {
     if (!picker) throw new Error("no page picker");
     expect(picker.getAttribute("aria-label")).toBe("Settings page");
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
-      ["listening", "Mic, wake, keys & limits"],
-      ["recognition", "Speech-to-text & fixes"],
-      ["commands", "Paste, send & commands"],
-      ["chat", "Writing server, prompts, spoken format & cleanup"],
-      ["overlay", "Overlay, theme & sounds"],
-      ["history", "Last dictation, history & privacy"],
-      ["app", "App & updates"],
+      ["listening", "Mic & shortcuts"],
+      ["recognition", "Speech Recognition"],
+      ["commands", "Paste commands"],
+      ["chat", "Writing"],
+      ["overlay", "Overlay & sounds"],
+      ["history", "History & privacy"],
+      ["app", "App updates"],
     ]);
     expect(picker.value).toBe("recognition");
     stub.openPage("app");
@@ -603,7 +603,7 @@ describe("applying a change", () => {
       expect(checkedNames()).toEqual(["Cybrex2"]);
       expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("data-page")).toBe("recognition");
       goTo("app");
-      const appButton = button("App & updates");
+      const appButton = button("App updates");
       appButton.focus();
       expect(document.activeElement).toBe(appButton);
       expect(control("Update channel", "select").value).toBe("stable");
@@ -2725,7 +2725,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing server, prompts, spoken format & cleanup") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();
@@ -3309,11 +3309,11 @@ describe("search", () => {
   it("opens a matching topic when the shorter page title and its rows omit it", async () => {
     await open();
     const search = root.querySelector<HTMLInputElement>(".search") as HTMLInputElement;
-    type(search, "privacy");
+    type(search, "spoken formatting and cleanup");
     const pages = Array.from(root.querySelectorAll<HTMLElement>("section[data-page]:not([hidden])"));
-    expect(pages.map((page) => page.dataset["page"])).toEqual(["history"]);
-    expect(pages[0]?.querySelector("[data-group]:not([hidden])")?.textContent).toBe("Latest draft");
-    expect(pages[0]?.querySelector('[data-label="keep a history"]:not([hidden])')).not.toBeNull();
+    expect(pages.map((page) => page.dataset["page"])).toEqual(["chat"]);
+    expect(pages[0]?.querySelector("[data-group]:not([hidden])")?.textContent).toBe("Source & server");
+    expect(pages[0]?.querySelector('[data-label="clean up dictation"]:not([hidden])')).not.toBeNull();
   });
 
   it.each([

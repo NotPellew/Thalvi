@@ -3342,7 +3342,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context);
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Mic, wake, keys & limits", "Microphone, wake words, keyboard shortcuts and capture limits.", [
+    ["listening", "Mic & shortcuts", "Microphone, wake words, keyboard shortcuts and capture limits.", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
@@ -3361,7 +3361,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech-to-text & fixes", "Recognition models, word lists and corrections.", [
+    ["recognition", "Speech Recognition", "Speech-to-text models, word lists and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3369,7 +3369,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.learning,
       ] },
     ]],
-    ["commands", "Paste, send & commands", "Ending phrases, pauses before acting and voice commands.", [
+    ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: "Endings", rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
       { heading: "Paste delivery", rows: [paste] },
@@ -3378,7 +3378,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing server, prompts, spoken format & cleanup", "Writing models and per-app instructions.", [
+    ["chat", "Writing", "Writing servers, prompts, spoken formatting and cleanup.", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,
@@ -3398,7 +3398,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.appStyles,
       ] },
     ]],
-    ["overlay", "Overlay, theme & sounds", "The dictation overlay, appearance and sound cues.", [
+    ["overlay", "Overlay & sounds", "The floating indicator, theme and sound cues.", [
       { heading: "Overlay", rows: [
         overlayRows.show,
         overlayRows.draft,
@@ -3412,7 +3412,7 @@ export function buildPages(context: PageContext): Page[] {
         cueRows.error,
       ] },
     ]],
-    ["history", "Last dictation, history & privacy", "Recover dictated text and manage diagnostic recordings.", [
+    ["history", "History & privacy", "Recover the last dictation and manage history and recordings.", [
       { heading: "Latest draft", rows: [hist.last] },
       { heading: "History retention", rows: [
         hist.keep,
@@ -3429,7 +3429,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Folder", rows: [rec.folder] },
     ]],
-    ["app", "App & updates", "Start at login, app menu and installed version.", [
+    ["app", "App updates", "Start at login, app menu, updates and version.", [
       { heading: "Startup", rows: [
         start.startAtLogin,
         start.menuEntry,

@@ -412,7 +412,8 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
 type FailureRow = (&'static str, Reply, TranscriptionFailure, String);
 
 fn failure_rows() -> Vec<FailureRow> {
-    let check = "Nothing was delivered. Check the address and API key under Settings → Speech-to-text & fixes.";
+    let check =
+        "Nothing was delivered. Check the address and API key under Settings → Speech Recognition.";
     vec![
         (
             "unauthorized",

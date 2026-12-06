@@ -41,11 +41,11 @@ pub enum WritingSettingsError {
     #[error("writing.apps has a blank prompt.")]
     AppPrompt,
     #[error(
-        "writing.clean_dictation needs a writing endpoint. Set one under Settings → Writing server, prompts, spoken format & cleanup → Source & server first."
+        "writing.clean_dictation needs a writing endpoint. Set one under Settings → Writing → Source & server first."
     )]
     CleanWithoutEndpoint,
     #[error(
-        "writing.{0} needs a writing endpoint. Set one under Settings → Writing server, prompts, spoken format & cleanup → Source & server first."
+        "writing.{0} needs a writing endpoint. Set one under Settings → Writing → Source & server first."
     )]
     NeedsEndpoint(&'static str),
 }
@@ -580,9 +580,7 @@ impl TryFrom<RawWriting> for Writing {
 pub enum WritingError {
     #[error("The writing model's secure connection failed. {0}")]
     Certificate(crate::report::CertificateProblem),
-    #[error(
-        "No writing model is set up. Add one under Settings → Writing server, prompts, spoken format & cleanup → Source & server."
-    )]
+    #[error("No writing model is set up. Add one under Settings → Writing → Source & server.")]
     NotSetUp,
     #[error("The writing model took longer than 15 seconds.")]
     Timeout,
@@ -593,16 +591,12 @@ pub enum WritingError {
     StillThinking,
     #[error("The writing model could not be reached.")]
     Unreachable,
-    #[error(
-        "The chat model is not installed. Download it under Settings → Writing server, prompts, spoken format & cleanup."
-    )]
+    #[error("The chat model is not installed. Download it under Settings → Writing.")]
     NotInstalled,
-    #[error(
-        "The chat model could not start. Check its installation under Settings → Writing server, prompts, spoken format & cleanup."
-    )]
+    #[error("The chat model could not start. Check its installation under Settings → Writing.")]
     StartFailed,
     #[error(
-        "The chat model stopped again. Switch it off and on under Settings → Writing server, prompts, spoken format & cleanup before trying again."
+        "The chat model stopped again. Switch it off and on under Settings → Writing before trying again."
     )]
     Stopped,
     #[error("The writing model failed with status {0}.")]

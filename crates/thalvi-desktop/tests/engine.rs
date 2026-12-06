@@ -6304,7 +6304,7 @@ async fn a_writing_call_that_gives_no_text_pastes_nothing_keeps_the_words_and_sa
             }
             assert_eq!(
                 CaptureError::Writing(NotSetUp).to_string(),
-                "No writing model is set up. Add one under Settings → Writing server, prompts, spoken format & cleanup → Source & server. Nothing was pasted.",
+                "No writing model is set up. Add one under Settings → Writing → Source & server. Nothing was pasted.",
                 "the user is told where to set up writing"
             );
         })

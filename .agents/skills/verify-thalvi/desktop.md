@@ -182,7 +182,7 @@ than treating a responsive Settings window as a ready speech engine.
 ## Settings save and effect notices
 
 A small end-to-end Settings check needs no working speech model. After Doctor,
-open `ctl show overlay` and inspect the Overlay, theme & sounds heading. Use `wtype`
+open `ctl show overlay` and inspect the Overlay & sounds heading. Use `wtype`
 Tab keys until a named sound switch has the visible focus ring; do not rely on
 an unverified tab count. Press Space to toggle it. Wait for its changed switch
 and save/effect notice, then capture a screenshot. Read back that one setting

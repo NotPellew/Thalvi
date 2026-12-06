@@ -40,7 +40,7 @@ impl fmt::Display for AudioError {
             Self::DeviceMissing(name) => {
                 return write!(
                     f,
-                    "The microphone {name:?} is not connected. Plug it in or choose another under Settings → Mic, wake, keys & limits."
+                    "The microphone {name:?} is not connected. Plug it in or choose another under Settings → Mic & shortcuts."
                 );
             }
             Self::PermissionDenied => {
@@ -48,7 +48,7 @@ impl fmt::Display for AudioError {
             }
             Self::Busy => "The microphone is in use by another app.",
             Self::OpenFailed(_) => {
-                "The microphone could not be opened. Check the device and its permission, or choose another under Settings → Mic, wake, keys & limits."
+                "The microphone could not be opened. Check the device and its permission, or choose another under Settings → Mic & shortcuts."
             }
             Self::DeviceLost => "The microphone was disconnected. Capture stopped without delivery.",
             Self::DeviceChanged => {
@@ -179,7 +179,7 @@ mod tests {
     fn notices_are_plain_words_without_backend_detail_and_name_a_missing_microphone() {
         assert_eq!(
             AudioError::DeviceMissing("USB Mic".to_owned()).to_string(),
-            "The microphone \"USB Mic\" is not connected. Plug it in or choose another under Settings → Mic, wake, keys & limits."
+            "The microphone \"USB Mic\" is not connected. Plug it in or choose another under Settings → Mic & shortcuts."
         );
         let detail = cpal::Error::with_message(ErrorKind::BackendError, "snd_pcm_readi EIO");
         for error in [
