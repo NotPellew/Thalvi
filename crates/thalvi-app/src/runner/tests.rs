@@ -1,5 +1,34 @@
 //! The rigs, helpers and tests of the runner.
 
+use std::path::PathBuf;
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+use thalvi_desktop::audio::{InputGate, Microphone};
+use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
+use thalvi_desktop::chosen::{Chosen, Preload};
+use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::delivery::{Delivery, Finished};
+use thalvi_desktop::device::Step;
+use thalvi_desktop::draft::Drafts;
+use thalvi_desktop::engine::{
+    CaptureError, CaptureOutcome, CpalCuePlayer, Engine, EngineState, FrameSource, Parts,
+    WakeTrigger,
+};
+use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
+use thalvi_desktop::history::{Capture, Store as History};
+use thalvi_desktop::hold::{HoldInput, Presses, Refusal};
+use thalvi_desktop::host::{HoldReport, Host, HostError, StatusAnnouncer, WindowApp};
+use thalvi_desktop::learn::Learning;
+use thalvi_desktop::metrics::{Event, Metrics, Recorder};
+use thalvi_desktop::models::{ListedSpeech, ModelStore};
+use thalvi_desktop::wake::{WakeConfig, WakeEngine};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::{JoinHandle, LocalSet};
+
+use crate::status::{Failure, FailureKind, Mode, Status, WAKE_DOWNLOAD_NOTICE, load_notice};
+use crate::update::Stop;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
