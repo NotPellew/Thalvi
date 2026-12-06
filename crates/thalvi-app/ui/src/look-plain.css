@@ -152,7 +152,7 @@
   --group-bezel: 1px;
   --group-bg: var(--surf);
   --group-clip: none;
-  --group-edge: light-dark(#c9d6e5, #405670);
+  --group-edge: light-dark(#bfd0e1, #4c627c);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -212,7 +212,7 @@
   --lk-pad: 6px;
   --lk-plain-accent: light-dark(#265f95, #84bafd);
   --lk-plain-bg: light-dark(#ffffff, #1d2b3b);
-  --lk-plain-border: light-dark(#c9d6e5, #405670);
+  --lk-plain-border: light-dark(#bfd0e1, #4c627c);
   --lk-plain-radius: 6px;
   --lk-text: var(--mut);
   --lk-width: 104px;
@@ -430,6 +430,13 @@
 }
 #settings[data-look="plain"] .what > :is(span, label) { font-weight: 500; }
 #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .page-heading { padding-bottom: 8px; }
+}
+@media (min-width: 780px) {
+  #settings[data-look="plain"] :is(.page-summary, .what small) { font-size: var(--fs-body); }
+  #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
+}
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
    Clear button, so a form's fields line up and the label keeps its side. */
 #settings[data-look="plain"] .ctl > .stack > :is(input:not([type="checkbox"], [type="range"], [type="number"], [type="search"]), select, textarea),
@@ -514,7 +521,7 @@
   #settings[data-look="plain"] section[data-page] { max-width: 840px; }
 }
 @media (min-width: 1280px) {
-  #settings[data-look="plain"] section[data-page] { max-width: 900px; }
+  #settings[data-look="plain"] section[data-page] { max-width: 940px; }
 }
 @media (min-width: 780px) {
   #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
@@ -610,18 +617,19 @@
 @media (min-width: 1200px) {
   /* Search results stay in one full-width column, so a filtered-out group never leaves an empty
      half of the page or a half-width card beside it. */
-  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] {
+  #settings[data-look="plain"]:not([data-searching="true"]) section:is([data-page="commands"], [data-page="chat"]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     column-gap: 20px;
     row-gap: 18px;
     align-items: start;
   }
-  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .page-heading {
+  #settings[data-look="plain"]:not([data-searching="true"]) section:is([data-page="commands"], [data-page="chat"]) > .page-heading {
     grid-column: 1 / -1;
     grid-row: 1;
   }
-  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp { margin-top: 0; }
+  #settings[data-look="plain"]:not([data-searching="true"]) section:is([data-page="commands"], [data-page="chat"]) > .grp { margin-top: 0; }
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="chat"] > .grp:last-child { grid-column: 1 / -1; }
   #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp:has(.row[data-label="ending phrases"]) {
     grid-column: 1;
     grid-row: 2 / span 4;
