@@ -5,7 +5,7 @@
   --app-edge: transparent;
   --app-pad: 0px;
   --app-shadow: none;
-  --applied: light-dark(#555555, #a0a0a0);
+  --applied: var(--ok-solid);
   --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1L5 5L9 1' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   --badge-bg: transparent;
   --badge-edge: var(--line);
@@ -21,7 +21,7 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#eff4f9, #151d29);
+  --bg: light-dark(#f5f5f5, #1f1f1f);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
   --brand-pad-bottom: 6px;
@@ -56,7 +56,7 @@
   --chamfer: 0px;
   --chat-notice-inset: 4px;
   --check-bezel: 1px;
-  --check-bg: light-dark(#637487, #637b95);
+  --check-bg: light-dark(#6f6f6f, #7d7d7d);
   --check-bg-on: var(--neon);
   --check-dot: transparent;
   --check-dot-blur: 1px;
@@ -99,7 +99,7 @@
   --control-text-max: 22.75rem;
   --corner-display: none;
   --corner-glow: none;
-  --deep: light-dark(#e5edf6, #26384d);
+  --deep: light-dark(#ececec, #353535);
   --edge: none;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;
@@ -118,7 +118,7 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: light-dark(#192836, #e5eef7);
+  --fg: light-dark(#222222, #ededed);
   --field-bg: var(--surf);
   --field-edge: light-dark(#78889a, #7088a3);
   --field-edge-bottom: var(--field-edge);
@@ -152,7 +152,7 @@
   --group-bezel: 1px;
   --group-bg: var(--surf);
   --group-clip: none;
-  --group-edge: light-dark(#bfd0e1, #4c627c);
+  --group-edge: light-dark(#d0d0d0, #525252);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -163,7 +163,7 @@
   --h3-pad-bottom: 0px;
   --h3-rule: none;
   --h3-shadow: none;
-  --h4-color: var(--fg);
+  --h4-color: var(--ok-solid);
   --h4-family: var(--sans);
   --h4-margin-bottom: 6px;
   --h4-margin-top: 2px;
@@ -211,8 +211,8 @@
   --lk-on-shadow: none;
   --lk-pad: 6px;
   --lk-plain-accent: light-dark(#265f95, #84bafd);
-  --lk-plain-bg: light-dark(#ffffff, #1d2b3b);
-  --lk-plain-border: light-dark(#bfd0e1, #4c627c);
+  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
+  --lk-plain-border: light-dark(#d0d0d0, #525252);
   --lk-plain-radius: 6px;
   --lk-text: var(--mut);
   --lk-width: 104px;
@@ -235,16 +235,16 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#485665, #a8b8c8);
+  --mut: light-dark(#555555, #adadad);
   --nav-bezel: 1px;
-  --nav-bg: light-dark(#f8fafd, #182536);
+  --nav-bg: light-dark(#fafafa, #252525);
   --nav-button-pad-x: 10px;
   --nav-button-pad-y: 6px;
   --nav-current-bg: light-dark(#dceaf8, #2b4562);
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
   --nav-current-text: light-dark(#174771, #daeaff);
-  --nav-divider: light-dark(#c9d6e5, #405670);
+  --nav-divider: light-dark(#d6d6d6, #444444);
   --nav-edge: var(--line-soft);
   --nav-gap: 12px;
   --nav-hover-bg: var(--deep);
@@ -258,7 +258,7 @@
   --nav-width: 190px;
   --neon: light-dark(#265f95, #84bafd);
   --note-margin-top: 6px;
-  --ok-solid: light-dark(#2f6b46, #7fb894);
+  --ok-solid: light-dark(#256b5c, #76c7b0);
   --on-accent: light-dark(#ffffff, #1f1f1f);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
@@ -315,7 +315,7 @@
   --server-kind-basis: 26em;
   --slider-w: 150px;
   --stack-gap: 6px;
-  --surf: light-dark(#ffffff, #1d2b3b);
+  --surf: light-dark(#ffffff, #2a2a2a);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 4px;
@@ -350,7 +350,7 @@
   font: 700 16px var(--sans);
   line-height: 22px;
   letter-spacing: 0.01em;
-  color: var(--neon);
+  color: var(--h4-color);
 }
 #settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
 /* A headingless card's first row paints the heading, so its label leaves the flow and its space is
