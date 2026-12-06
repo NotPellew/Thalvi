@@ -1812,7 +1812,22 @@ mod tests {
             ),
             (
                 script(r#""phrase": "x", "action": "focus_app", "destination": "nope""#),
-                "No app named \"nope\" is configured.",
+                "The script \"x\" still uses nope. Remove that script or point it at another app first.",
+            ),
+            (
+                script(
+                    r#""phrase": "open discord", "action": "focus_app", "destination": "discord", "label": "Discord Desktop""#,
+                ),
+                "The script \"Discord Desktop\" still uses discord. Remove that script or point it at another app first.",
+            ),
+            (
+                format!(
+                    r#"{{"apps": {{"t3": {{"classes": ["a"]}}}}, "scripts": [
+                        {{"phrase": "open discord", "action": "focus_app", "destination": "discord", "label": "Discord Desktop"}},
+                        {{"phrase": "open discord again", "action": "focus_app", "destination": "discord", "label": "Open Discord"}}
+                    ]}}"#
+                ),
+                "The scripts \"Discord Desktop\" and \"Open Discord\" still use discord. Remove those scripts or point them at another app first.",
             ),
             (
                 script(r#""phrase": "x", "action": "run", "destination": "x""#),
@@ -2140,7 +2155,10 @@ mod tests {
                 "a script naming a defaulted app",
                 r#""apps": {"t3": {}}, "scripts": [{"phrase": "open docs", "action": "focus_app", "destination": "t3"}]"#,
                 "apps",
-                &["apps: apps.t3", "scripts: No app named"][..],
+                &[
+                    "apps: apps.t3",
+                    "scripts: The script \"open docs\" still uses t3. Remove that script or point it at another app first.",
+                ][..],
             ),
         ] {
             let json = format!(
