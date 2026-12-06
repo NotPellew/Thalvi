@@ -375,11 +375,13 @@
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
 /* The Keys rows' two pickers share one width, so the keybind rows line up. */
 #settings[data-look="plain"] .keys .trow > .stack > select { width: 9em; max-width: 100%; box-sizing: border-box; }
+#settings[data-look="plain"] .keys kbd.key { min-width: 5ch; text-align: center; }
 /* The selected recognizer row reads as a card-toned accent band, not an inset: accent edge, tinted fill. */
 #settings[data-look="plain"] .choice[data-on="true"] {
   background: var(--choice-on-bg);
   box-shadow: inset 3px 0 0 var(--choice-on-edge);
 }
+#settings[data-look="plain"] .badge[data-on="true"] { background: var(--choice-on-bg); }
 /* At roomy widths the sidebar gets 230 px, so long page labels wrap to at most two lines. */
 @media (min-width: 1100px) {
   #settings[data-look="plain"] nav { width: 230px; }
