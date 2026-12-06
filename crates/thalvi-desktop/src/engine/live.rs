@@ -2,11 +2,11 @@
 
 use super::submit_preview::{Presentation, SubmitPreview};
 use super::{
-    Action, CaptureError, EndingListener, EngineState, FINISH_LIMIT, KeyMode, MIC_TIMEOUT,
-    MIC_WATCHDOG, PREVIEW_WAIT, cue_name, millis,
+    Action, CaptureError, CaptureRequest, EndingListener, EngineState, FINISH_LIMIT, KeyMode,
+    MIC_TIMEOUT, MIC_WATCHDOG, PREVIEW_WAIT, cue_name, millis,
 };
 use crate::audio::AudioError;
-use crate::capture::{CaptureRequest, CaptureRoute, CaptureSession};
+use crate::capture::{CaptureRoute, CaptureSession};
 use crate::cues::{Cue, CueError, CueTiming};
 use crate::frame::{Frame, Order, Queued};
 use crate::hold::Cutoff;
