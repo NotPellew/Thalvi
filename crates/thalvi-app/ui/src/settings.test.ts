@@ -171,7 +171,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void; reject: (err
 const editorNote = (): string => root.querySelector(".editor > .note:not([hidden])")?.textContent ?? "";
 
 describe("pages", () => {
-  it("offers eight pages in order, each holding its controls under the right group", async () => {
+  it("offers nine pages in order, each holding its controls under the right group", async () => {
     await open();
     const shape = Array.from(root.querySelectorAll<HTMLElement>("section[data-page]")).map((page) => ({
       id: page.dataset["page"],
@@ -206,7 +206,7 @@ describe("pages", () => {
         title: "Speech & spelling",
         groups: {
           Recognizer: ["recognizer · speech model · on this computer"],
-          "Words & symbols": ["word list", "replacements", "learn from my corrections", "spoken punctuation & symbols"],
+          "Words & corrections": ["word list", "replacements", "learn from my corrections"],
         },
       },
       {
@@ -232,9 +232,14 @@ describe("pages", () => {
         id: "chat",
         title: "Writing & formatting",
         groups: {
-          "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "clean up dictation"],
+          "Style & formatting": ["dictation style", "clean up dictation"],
           "Writing rules": ["writing prompt", "app styles"],
         },
+      },
+      {
+        id: "formatting",
+        title: "Spoken formatting",
+        groups: { "Typed text": ["spoken formatting", "spoken punctuation & symbols", "write numbers as digits"] },
       },
       {
         id: "overlay",
@@ -318,7 +323,7 @@ describe("pages", () => {
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
   });
 
-  it("offers a labeled page picker with the eight pages, in DOM order after the search, kept in sync with opening a page", async () => {
+  it("offers a labeled page picker with the nine pages, in DOM order after the search, kept in sync with opening a page", async () => {
     const stub = await open();
     const nav = root.querySelector("nav") as HTMLElement;
     expect(Array.from(nav.children, (child) => child.className)).toEqual(["brand", "search", "page-picker", "items"]);
@@ -331,6 +336,7 @@ describe("pages", () => {
       ["commands", "Paste commands"],
       ["providers", "Providers"],
       ["chat", "Writing & formatting"],
+      ["formatting", "Spoken formatting"],
       ["overlay", "Overlay & sounds"],
       ["history", "History & privacy"],
       ["app", "App updates"],
@@ -2901,7 +2907,7 @@ describe("writing", () => {
 
     it("is on by default and works without a writing endpoint", async () => {
       const stub = await open();
-      goTo("chat");
+      goTo("formatting");
       expect(toggle().checked).toBe(true);
       expect(toggle().disabled).toBe(false);
       toggle().click();
@@ -2915,7 +2921,7 @@ describe("writing", () => {
     it("keeps an explicit off through other edits and clearing the endpoint", async () => {
       const writing = { url: endpoint.url, model: endpoint.model, has_key: true };
       const stub = await open({ ...SETTINGS, writing });
-      goTo("chat");
+      goTo("formatting");
       toggle().click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...writing, numbers_as_digits: false });
@@ -2931,13 +2937,13 @@ describe("writing", () => {
       type(control("Model on this server", "input"), "");
       await settle();
       expect(sent(stub).writing).toEqual({ numbers_as_digits: false });
-      goTo("chat");
+      goTo("formatting");
       expect(toggle().checked).toBe(false);
     });
 
     it("shows an explicit off from the file and turns it back on", async () => {
       const stub = await open({ ...SETTINGS, writing: { ...endpoint, has_key: true, numbers_as_digits: false } });
-      goTo("chat");
+      goTo("formatting");
       expect(toggle().checked).toBe(false);
       toggle().click();
       await settle();
@@ -2953,6 +2959,9 @@ describe("writing", () => {
     it("stores the independent switches only when on and needs no endpoint", async () => {
       const stub = await open();
       goTo("chat");
+      button("Spoken formatting setup").click();
+      expect(formatting().closest("section")?.hidden).toBe(false);
+      expect(document.activeElement).toBe(formatting());
       for (const toggle of [formatting(), symbols()]) {
         expect(toggle.checked).toBe(false);
         expect(toggle.disabled).toBe(false);
@@ -2960,17 +2969,14 @@ describe("writing", () => {
       formatting().click();
       await settle();
       expect(sent(stub).writing).toEqual({ spoken_formatting: true });
-      button("Spoken symbols setup").click();
-      expect(recognition().hidden).toBe(false);
-      expect(document.activeElement).toBe(symbols());
       symbols().click();
       await settle();
       expect(sent(stub).writing).toEqual({ spoken_formatting: true, spoken_symbols: true });
-      goTo("chat");
+      goTo("formatting");
       formatting().click();
       await settle();
       expect(sent(stub).writing).toEqual({ spoken_symbols: true });
-      goTo("recognition");
+      goTo("formatting");
       symbols().click();
       await settle();
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ writing: { spoken_symbols: null } });
@@ -2979,7 +2985,7 @@ describe("writing", () => {
 
     it("does not erase a writing setting that changed elsewhere while turning off the last switch it shows", async () => {
       const stub = await open({ ...SETTINGS, writing: { spoken_symbols: true } });
-      goTo("recognition");
+      goTo("formatting");
       await stub.backend.saveSettings({ writing: { spoken_formatting: true } });
       symbols().click();
       await settle();
@@ -2991,7 +2997,7 @@ describe("writing", () => {
         ...SETTINGS,
         writing: { ...endpoint, has_key: true, spoken_formatting: true, spoken_symbols: true, numbers_as_digits: false },
       });
-      goTo("chat");
+      goTo("formatting");
       expect(formatting().checked).toBe(true);
       expect(symbols().checked).toBe(true);
       goTo("providers");
@@ -3416,7 +3422,7 @@ describe("search", () => {
   });
 
   it.each([
-    ["spoken formatting and cleanup", "chat", "Style & formatting", "clean up dictation"],
+    ["dictation style and cleanup", "chat", "Style & formatting", "clean up dictation"],
     ["model that rewrites", "providers", "Speech servers", "writing api key"],
   ])("opens a page whose subtitle matches %s", async (query, expectedPage, group, row) => {
     await open();

@@ -50,12 +50,13 @@ const COMMANDS: [&str; 22] = [
 ];
 
 /// The settings pages `show` opens: the ids the Settings window defines.
-const PAGES: [&str; 8] = [
+const PAGES: [&str; 9] = [
     "listening",
     "recognition",
     "commands",
     "providers",
     "chat",
+    "formatting",
     "overlay",
     "history",
     "app",
@@ -3012,17 +3013,21 @@ mod tests {
             show(Some("providers")),
             json!({"ok": true, "took_effect": true})
         );
+        assert_eq!(
+            show(Some("formatting")),
+            json!({"ok": true, "took_effect": true})
+        );
         assert_eq!(show(None), json!({"ok": true, "took_effect": true}));
-        assert_eq!(*lock(&rig.fake.pages), ["providers"]);
+        assert_eq!(*lock(&rig.fake.pages), ["providers", "formatting"]);
         let unknown = show(Some("wake"));
         assert_eq!(
             unknown,
             json!({"ok": false, "took_effect": false,
-                "error": "That is not a settings page. The pages are listening, recognition, commands, providers, chat, overlay, history, app."})
+                "error": "That is not a settings page. The pages are listening, recognition, commands, providers, chat, formatting, overlay, history, app."})
         );
         assert_eq!(
             rig.fake.shown.load(Ordering::SeqCst),
-            2,
+            3,
             "the unknown page opened nothing"
         );
 

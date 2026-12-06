@@ -96,7 +96,7 @@
   --code-pad-x: 8px;
   --code-pad-y: 6px;
   --control-motion: 0.15s;
-  --control-text-max: 22.75rem;
+  --control-text-max: 21rem;
   --corner-display: none;
   --corner-glow: none;
   --danger-bg: light-dark(#fcf0f2, #382a31);
@@ -155,9 +155,9 @@
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
   --group-bezel: 1px;
-  --group-bg: light-dark(#ffffff, #252b34);
+  --group-bg: light-dark(#ffffff, #2b323d);
   --group-clip: none;
-  --group-edge: light-dark(#dfe2e6, #404a58);
+  --group-edge: light-dark(#dfe2e6, #495566);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -240,7 +240,7 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#525760, #c2c6cd);
+  --mut: light-dark(#525760, #ccd2db);
   --nav-bezel: 1px;
   --nav-bg: light-dark(#fafbfc, #20252d);
   --nav-button-pad-x: 8px;
@@ -357,16 +357,26 @@
 @media (min-width: 561px) {
   #settings[data-look="plain"] .grp { margin-top: 22px; }
   #settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) { padding: 2px 18px 8px; }
-  #settings[data-look="plain"] section[data-page] { max-width: 728px; }
+  #settings[data-look="plain"] section[data-page] { max-width: 760px; }
 }
 #settings[data-look="plain"] .grp > h4,
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
   font: 600 15px/1.35 var(--sans);
   color: var(--h4-color);
 }
 #settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: var(--row-pad-y); }
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row.wide:first-child > .what > span { margin-bottom: 4px; }
+#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) {
+  --title-space: 26px;
+  margin-top: calc(16px + var(--title-space));
+}
+#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: calc(-1 * var(--title-space));
+}
+@media (min-width: 561px) {
+  #settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) { margin-top: calc(22px + var(--title-space)); }
+}
 #settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
 #settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
   border-color: var(--soft-bg);
@@ -382,7 +392,7 @@
 #settings[data-look="plain"] main button.destructive.remove-compact {
   display: inline-grid;
   place-items: center;
-  width: 32px;
+  width: 36px;
   min-height: 30px;
   padding: 0;
   border-color: var(--clear);
@@ -410,15 +420,12 @@
 #settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
 #settings[data-look="plain"] .lk { text-transform: none; font-size: var(--fs-12); }
 #settings[data-look="plain"] .entries > .note { padding-inline: 0; }
-#settings[data-look="plain"] .app-version > .build-badge { border: 0; padding: 0; }
-#settings[data-look="plain"] .app-version {
-  flex-flow: row wrap;
-  align-items: center;
-  justify-content: flex-end;
-}
+#settings[data-look="plain"] .app-version > .build-badge { border: 0; padding: 0; text-align: end; }
+#settings[data-look="plain"] .app-version { align-items: flex-end; }
 #settings[data-look="plain"] .app-version > .note { flex-basis: 100%; text-align: end; }
 @media (max-width: 560px) {
-  #settings[data-look="plain"] .app-version { justify-content: flex-start; }
+  #settings[data-look="plain"] .app-version { align-items: flex-start; }
+  #settings[data-look="plain"] .app-version > .build-badge { text-align: start; }
 }
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
    same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
@@ -484,9 +491,31 @@
   background-size: 3px calc(100% - 10px);
 }
 #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
+#settings[data-look="plain"] .settings-jump > button::after {
+  content: "";
+  display: inline-block;
+  vertical-align: 0.1em;
+  width: 0.4em;
+  height: 0.4em;
+  margin-inline: 8px 2px;
+  border-inline-end: 1.5px solid currentColor;
+  border-block-start: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+#settings[data-look="plain"] .note.banner[data-tone="info"] {
+  border-color: var(--clear);
+  border-inline-start-color: var(--group-edge);
+  border-inline-start-width: 3px;
+  background: var(--deep);
+}
+@media (min-width: 1000px) {
+  #settings[data-look="plain"] .grp { --row-pad-y: 12px; }
+}
 #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
 @media (max-width: 560px) {
   #settings[data-look="plain"] .page-heading { padding-bottom: 8px; }
+  #settings[data-look="plain"] .next-dictation > .next-detail { display: block; }
+  #settings[data-look="plain"] .next-separator { display: none; }
   #settings[data-look="plain"] .row:has(> .ctl input[type="checkbox"]):not(:has(> .ctl :is(input:not([type="checkbox"]), select, textarea, button))) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) fit-content(42%);
@@ -505,7 +534,7 @@
     .choice :is(.device, .facts), .grp-body :is(.note, .applied)
   ) { font-size: var(--fs-body); }
   #settings[data-look="plain"] .page-summary { font-size: 15px; }
-  #settings[data-look="plain"] .what small { font-size: var(--fs-13); }
+  #settings[data-look="plain"] .what small { font-size: var(--fs-body); }
   #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
 }
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
@@ -643,6 +672,7 @@
     box-sizing: border-box;
   }
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide > .note { grid-column: 1 / -1; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add { margin-top: 4px; }
 }
 #settings[data-look="plain"] .table .trow.ending > .phrase,
 #settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: var(--weight-label) var(--fs-13)/1.4 var(--sans); color: var(--fg); }
@@ -650,6 +680,7 @@
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
+  #settings[data-look="plain"][data-searching="false"] section[data-page] > .grp:first-of-type:not(:has(> h4)) { margin-top: calc(6px + var(--title-space)); }
   /* The ending rows keep phrase and actions on one line: the proportional phrase and a compact picker
      whose arrow padding is reserved, so the longest action label ("Write & paste", "Paste + Enter")
      keeps a full, measurable content box in every engine. */

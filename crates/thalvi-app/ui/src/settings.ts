@@ -34,7 +34,7 @@ type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appS
 
 /** The sidebar's groups, in route order: what a dictation does, and the desktop around it. */
 const NAV_GROUPS: ReadonlyArray<readonly [label: string, pageIds: readonly string[]]> = [
-  ["Dictation", ["listening", "recognition", "commands", "providers", "chat"]],
+  ["Dictation", ["listening", "recognition", "commands", "providers", "chat", "formatting"]],
   ["Desktop", ["overlay", "history", "app"]],
 ];
 
@@ -44,6 +44,7 @@ const PAGE_ICONS: Readonly<Record<string, string>> = {
   commands: "m4 6 5 5-5 5m8 1h8",
   providers: "M4 3h16v7H4Zm0 11h16v7H4Zm3-7.5h.01M7 17.5h.01",
   chat: "m4 16-1 5 5-1L20 8l-4-4L4 16Zm10-10 4 4",
+  formatting: "M4 5h16M4 9h11m-2 4-3 3 3 3m-3-3h10v-4",
   overlay: "M3 5h18v14H3Zm5 7h8",
   history: "M4 9a8 8 0 1 1 0 6M4 4v5h5m3-2v5l3 2",
   app: "M4 4h16v16H4Zm0 5h16M7 6.5h.01",

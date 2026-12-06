@@ -1226,11 +1226,11 @@ interface SpeechRows {
     words: HTMLElement;
     replacements: HTMLElement;
     learning: HTMLElement;
-    spokenSymbols: HTMLElement;
   };
   speechServers: HTMLElement[];
   openings: HTMLElement;
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "symbolsSetup" | "cleanup" | "prompt" | "openingSetup" | "appStyles", HTMLElement[]>;
+  formatting: HTMLElement[];
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "openingSetup" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -1255,7 +1255,10 @@ function speech(context: PageContext): SpeechRows {
   const nextName = el("strong");
   const nextModel = el("span");
   const nextState = el("span");
-  const nextDictation = el("p", { class: "next-dictation", role: "status", hidden: true }, nextName, " ", nextModel, " ", nextState);
+  const detail = (value: HTMLElement): HTMLElement =>
+    el("span", { class: "next-detail" }, el("span", { class: "next-separator", "aria-hidden": "true" }, "· "), value);
+  const nextDictation = el("p", { class: "next-dictation", role: "status", hidden: true },
+    nextName, " ", detail(nextModel), " ", detail(nextState));
   const useServer = button("Use a speech server instead", openSpeechServerSetup);
   const lighterProblem = note();
   const lighterMeter = el("progress", { max: "100", value: "0", "aria-label": "Download of the lighter model", hidden: true });
@@ -1419,8 +1422,8 @@ function speech(context: PageContext): SpeechRows {
     if (entry === undefined) return;
     const how = entry.kind === "on_device" ? modelTitleFor(entry) : ARRIVES[entry.kind];
     nextName.textContent = `Next dictation: ${entry.name}`;
-    nextModel.textContent = `· ${how}`;
-    nextState.textContent = `· ${statusState(currentStatus)}`;
+    nextModel.textContent = how;
+    nextState.textContent = statusState(currentStatus);
     const recognizerFailed = currentStatus.state === "failed" && currentStatus.kind === "recognizer";
     const offer = currentStatus.state === "failed" ? (currentStatus.offer ?? null) : null;
     const preparing = entry.kind === "on_device" && (currentStatus.state === "loading" || recognizerFailed);
@@ -2480,9 +2483,9 @@ function speech(context: PageContext): SpeechRows {
     writingDetails.open = true;
     writingUrl.field.focus();
   }, "quiet");
-  const symbolsSetup = button("Spoken symbols setup", () => {
-    context.open("recognition");
-    spokenSymbols.field.focus();
+  const formattingSetup = button("Spoken formatting setup", () => {
+    context.open("formatting");
+    spokenFormatting.field.focus();
   }, "quiet");
   const openingSetup = button("Opening phrase setup", () => {
     context.open("commands");
@@ -2490,12 +2493,16 @@ function speech(context: PageContext): SpeechRows {
   }, "quiet");
   return {
     openings: row("Opening phrase prompts", "Say “email me” to use its own writing rules.", openingsField),
+    formatting: [
+      row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting),
+      row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols),
+      row("Write numbers as digits", "“Fifteen” comes out as digits, “15”.", numbers),
+    ],
     recognition: {
       recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
       replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
       learning: learned.switchRow,
-      spokenSymbols: row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols),
     },
     speechServers: [
       serverSelection,
@@ -2511,15 +2518,7 @@ function speech(context: PageContext): SpeechRows {
       endpoint: manualRows,
       setup: [el("div", { class: "writing-setup" }, cleanupWhy, el("div", { class: "trow settings-jump" }, writingSetup))],
       style: [row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle)],
-      numbers: [
-        row(
-          "Write numbers as digits",
-          "“Fifteen” comes out as digits, “15”.",
-          numbers,
-        ),
-      ],
-      spokenFormatting: [row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting)],
-      symbolsSetup: [el("div", { class: "trow settings-jump" }, symbolsSetup)],
+      formattingSetup: [el("div", { class: "trow settings-jump" }, formattingSetup)],
       cleanup: [
         row(
           "Clean up dictation",
@@ -3473,11 +3472,10 @@ export function buildPages(context: PageContext): Page[] {
     ]],
     ["recognition", "Speech & spelling", "Choose a speech recognizer and manage words and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
-      { heading: "Words & symbols", rows: [
+      { heading: "Words & corrections", rows: [
         speechRows.recognition.words,
         speechRows.recognition.replacements,
         speechRows.recognition.learning,
-        speechRows.recognition.spokenSymbols,
       ] },
     ]],
     ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
@@ -3499,20 +3497,21 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.localModel,
       ] },
     ]],
-    ["chat", "Writing & formatting", "Dictation style, spoken formatting and cleanup. Set default and per-app writing prompts.", [
+    ["chat", "Writing & formatting", "Dictation style and cleanup. Set default and per-app writing prompts.", [
       { heading: "Style & formatting", rows: [
         speechRows.chat.setup,
         speechRows.chat.style,
-        speechRows.chat.numbers,
-        speechRows.chat.spokenFormatting,
         speechRows.chat.cleanup,
-        speechRows.chat.symbolsSetup,
+        speechRows.chat.formattingSetup,
       ] },
       { heading: "Writing rules", rows: [
         speechRows.chat.prompt,
         speechRows.chat.appStyles,
         speechRows.chat.openingSetup,
       ] },
+    ]],
+    ["formatting", "Spoken formatting", "Turn spoken line breaks, punctuation and numbers into typed text.", [
+      { heading: "Typed text", rows: speechRows.formatting },
     ]],
     ["overlay", "Overlay & sounds", "The floating indicator, theme and sound cues.", [
       { heading: "Overlay", rows: [
