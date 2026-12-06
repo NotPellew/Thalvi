@@ -25,6 +25,11 @@ const SPEECH: Frame = [100; FRAME_SAMPLES];
 const SILENCE: Frame = [0; FRAME_SAMPLES];
 /// The silence a session that asks for it gets after a release.
 const FLUSH: &str = "ZZZ";
+/// How long a held answer waits for its release: longer than any check waits, so a check that
+/// sees the backend let go has seen it before the hold ran out.
+const GATE_LIMIT: Duration = Duration::from_secs(20);
+/// More events than any scripted capture holds; a session that keeps answering past it is looping.
+const MOST_EVENTS: usize = 100;
 /// How often a check looks again before it takes an absent event for one that will not come.
 const POLLS: usize = 50;
 /// Enough audio for a GPU Whisper helper to start its first preview.
@@ -118,18 +123,19 @@ impl Gate {
         self.now_open.send_replace(true);
     }
 
-    /// For a backend on a thread of its own; gives up after [`WAIT`] so a failed test ends.
+    /// For a backend on a thread of its own; gives up after [`GATE_LIMIT`] so a failed test ends.
     fn wait_blocking(&self) {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         drop(
             self.changed
-                .wait_timeout_while(open, WAIT, |open| !*open)
+                .wait_timeout_while(open, GATE_LIMIT, |open| !*open)
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
 
     async fn wait(&self) {
-        let _ = tokio::time::timeout(WAIT, self.now_open.subscribe().wait_for(|open| *open)).await;
+        let _ = tokio::time::timeout(GATE_LIMIT, self.now_open.subscribe().wait_for(|open| *open))
+            .await;
     }
 }
 
@@ -337,6 +343,10 @@ async fn take_until<S: RecognizerSession>(
                 if done {
                     return Ok(events);
                 }
+                ensure!(
+                    events.len() <= MOST_EVENTS,
+                    "more than {MOST_EVENTS} events came and none was the last: {events:?}"
+                );
             }
             Err(error) => return Err(format!("next_event failed after {events:?}: {error}")),
         }
@@ -500,7 +510,8 @@ async fn dictate<A: Adapter>(adapter: &A, said: Said) -> Result<Dictation, Strin
 /// What a session did when its backend failed.
 struct Failed {
     events: Vec<RecognizerEvent>,
-    error: RecognizerError,
+    /// None when the session answered Ended instead.
+    error: Option<RecognizerError>,
     afterwards: Option<Result<RecognizerEvent, RecognizerError>>,
 }
 
@@ -512,18 +523,25 @@ async fn fail<A: Adapter>(adapter: &A) -> Result<Failed, String> {
         for letter in "SSS".chars() {
             let frame = if letter == 'S' { SPEECH } else { SILENCE };
             if let Err(error) = session.send_frame(&frame).await {
-                return error;
+                return Some(error);
             }
         }
         if A::BUFFERED
             && let Err(error) = session.finish_audio().await
         {
-            return error;
+            return Some(error);
         }
         loop {
             match session.next_event().await {
+                Ok(RecognizerEvent::Ended) => {
+                    events.push(RecognizerEvent::Ended);
+                    return None;
+                }
                 Ok(event) => events.push(event),
-                Err(error) => return error,
+                Err(error) => return Some(error),
+            }
+            if events.len() > MOST_EVENTS {
+                return None;
             }
         }
     };
@@ -623,8 +641,8 @@ async fn the_kind_is_fixed<A: Adapter>(adapter: &A) -> Check {
 async fn a_failure_is_an_error<A: Adapter>(adapter: &A) -> Check {
     let failed = fail(adapter).await?;
     ensure!(
-        !failed.events.contains(&RecognizerEvent::Ended),
-        "the session answered Ended before it failed: {:?}",
+        failed.error.is_some(),
+        "the session answered Ended instead of an error: {:?}",
         failed.events
     );
     ensure!(
@@ -759,7 +777,7 @@ async fn one_answer_after_the_end<A: Adapter>(adapter: &A) -> Check {
             .events
             .iter()
             .any(|event| matches!(event, RecognizerEvent::Final(_) | RecognizerEvent::Ended)),
-        "a failed request still gave {:?} before its error {}",
+        "a failed request still gave {:?} before its error {:?}",
         failed.events,
         failed.error
     );
