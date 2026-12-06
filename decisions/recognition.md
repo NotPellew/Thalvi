@@ -56,5 +56,6 @@ Turning speech into text: on-device models, speech servers and the word list.
   replays the whole stretch, and the final hears the last eight seconds again from a word boundary, with the silence after it;
   only up to 9.6 s is heard whole. Why: a windowed encode's frames differ from the stretch's, so the greedy search can
   emit blanks forever. Rejected: left context and a global mel (both stall the same way); a whole-stretch final at every length.
-- **One contract for every recognizer session.** One table of rows runs against each session on a scripted backend, and `ChosenSession` around each. Why: the engine's tests script a fake, so a wrapper that dropped the language went unseen (#1028).
-  Rejected: a test per session; the engine's `FakeSession`.
+- **One contract for every recognizer session.** One table of rows runs against each session on a scripted backend,
+  and against `ChosenSession` around each. Why: the engine's tests script a fake, so a wrapper that dropped the
+  language went unseen (#1028). Rejected: a test per session; adding the scripted `FakeSession` to the table.
