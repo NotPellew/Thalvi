@@ -238,6 +238,12 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .preview-cap { color: var(--mut); font: var(--fs-10) var(--mono); text-transform: uppercase; letter-spacing: var(--track-button); }
 .preview-canvas { max-width: 100%; height: auto; border: var(--hairline) solid var(--field-edge); image-rendering: pixelated; }
 
+@media (min-width: 561px) and (max-width: 612px) {
+  .row[data-label="active microphone"] { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
+  .row[data-label="active microphone"] > .what { max-width: none; }
+  .row[data-label="active microphone"] > .ctl { flex: none; justify-content: flex-start; }
+}
+
 @media (max-width: 560px) {
   .app { flex-direction: column; }
   main { min-height: 0; }
