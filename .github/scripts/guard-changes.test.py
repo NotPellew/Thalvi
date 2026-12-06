@@ -27,6 +27,7 @@ BASE = {
     ".github/scripts/gates": "#!/bin/bash\n",
     ".agents/skills/formal-demo/model.tla": "---- MODULE m ----\n",
     ".agents/skills/formal-demo/model.cfg": "SPECIFICATION Spec\n",
+    ".agents/skills/formal-demo/scripts/check.py": "print('ok')\n",
     ".agents/skills/formal-demo/source.json": "{}\n",
     "crates/demo/src/lib.rs": "pub fn f() {}\n",
 }
@@ -74,10 +75,18 @@ class Listing(unittest.TestCase):
             ("a hook", {".githooks/pre-push": "#!/bin/sh\nexit 0\n"}, None, [".githooks/pre-push"]),
             ("a checker script", {".github/scripts/gates": "#!/bin/bash\nset -e\n"}, None, [".github/scripts/gates"]),
             (
-                "a formal model and its configuration",
-                {".agents/skills/formal-demo/model.tla": "x\n", ".agents/skills/formal-demo/model.cfg": "y\n"},
+                "a formal model, its configuration and its checker",
+                {
+                    ".agents/skills/formal-demo/model.tla": "x\n",
+                    ".agents/skills/formal-demo/model.cfg": "y\n",
+                    ".agents/skills/formal-demo/scripts/check.py": "print('no')\n",
+                },
                 None,
-                [".agents/skills/formal-demo/model.cfg", ".agents/skills/formal-demo/model.tla"],
+                [
+                    ".agents/skills/formal-demo/model.cfg",
+                    ".agents/skills/formal-demo/model.tla",
+                    ".agents/skills/formal-demo/scripts/check.py",
+                ],
             ),
             ("a deleted guard file", {".github/workflows/ci.yml": None}, None, [".github/workflows/ci.yml"]),
             (
