@@ -254,27 +254,25 @@ impl Plan {
     }
 }
 
-/// Frame `position` of a 140 Hz buzz with harmonics and a slow swell, standing in for a voice.
+/// Frame `position` of a 140 Hz sawtooth with a slow swell, standing in for a voice.
 fn voice(position: u64) -> Frame {
     static BUZZ: OnceLock<Vec<Frame>> = OnceLock::new();
-    let buzz = BUZZ.get_or_init(|| (0..50).map(buzz).collect());
-    buzz[usize::try_from(position % 50).unwrap_or(0)]
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "positions stay small, and the buzz stays below 16 bits"
-)]
-fn buzz(position: u64) -> Frame {
-    std::array::from_fn(|i| {
-        let t = (position * FRAME_SAMPLES as u64 + i as u64) as f64 / 16_000.0;
-        let swell = 0.6 + 0.4 * (2.0 * std::f64::consts::PI * 4.0 * t).sin();
-        let buzz: f64 = (1..=12)
-            .map(|h| (2.0 * std::f64::consts::PI * 140.0 * f64::from(h) * t).sin() / f64::from(h))
-            .sum();
-        (buzz * 4000.0 * swell) as i16
-    })
+    const PERIOD: u64 = 114;
+    const FRAMES: u64 = 57;
+    let buzz = BUZZ.get_or_init(|| {
+        (0..FRAMES)
+            .map(|frame| {
+                std::array::from_fn(|i| {
+                    let sample = frame * FRAME_SAMPLES as u64 + i as u64;
+                    let swell = 60 + sample / 400 % 80;
+                    let swell = if swell > 100 { 200 - swell } else { swell };
+                    let ramp = i64::try_from(sample % PERIOD).unwrap_or(0) - 57;
+                    i16::try_from(ramp * 70 * i64::try_from(swell).unwrap_or(0) / 100).unwrap_or(0)
+                })
+            })
+            .collect()
+    });
+    buzz[usize::try_from(position % FRAMES).unwrap_or(0)]
 }
 
 async fn settle() {
