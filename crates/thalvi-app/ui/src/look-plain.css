@@ -429,7 +429,7 @@
   background-position: left center;
   background-size: 3px calc(100% - 10px);
 }
-#settings[data-look="plain"] .what > :is(span, label) { font-weight: 500; }
+#settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
 #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
 @media (max-width: 560px) {
   #settings[data-look="plain"] .page-heading { padding-bottom: 8px; }
@@ -440,7 +440,6 @@
     .choice :is(.device, .facts), .grp-body :is(.note, .applied)
   ) { font-size: var(--fs-body); }
   #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
-  #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
 }
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
    Clear button, so a form's fields line up and the label keeps its side. */
@@ -513,6 +512,7 @@
   font: 500 var(--fs-13) var(--sans);
   text-align: right;
 }
+#settings[data-look="plain"] .app-version a { color: var(--neon); }
 /* The cached built-in model's picker already ends in "— Ready"; every other state keeps its badge. */
 #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .badge[data-on="true"] { display: none; }
 /* In a roomy window the sidebar fits the History caption on one line. */

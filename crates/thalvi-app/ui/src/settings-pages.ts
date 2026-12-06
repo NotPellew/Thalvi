@@ -3223,7 +3223,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   const notice = el("p", { class: "note ok", role: "status", hidden: true });
   const problem = note();
   const switchNote = el("p", { class: "note ok", hidden: true });
-  const testNote = el("p", { class: "note ok", hidden: true }, "Run `try-pr --back` to return to your usual build.");
+  const testNote = el("p", { class: "note ok", hidden: true }, "Run ", el("code", {}, "try-pr --back"), " to return to your usual build.");
   backend
     .buildInfo()
     .then((info) => {

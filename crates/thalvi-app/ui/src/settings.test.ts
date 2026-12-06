@@ -4225,7 +4225,8 @@ describe("updates", () => {
     const row = rowOf("Check for updates");
     const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("try-pr --back"));
     expect(testNote?.hidden).toBe(false);
-    expect(testNote?.textContent).toBe("Run `try-pr --back` to return to your usual build.");
+    expect(testNote?.textContent).toBe("Run try-pr --back to return to your usual build.");
+    expect(testNote?.querySelector("code")?.textContent).toBe("try-pr --back");
 
     stub.update(state({ state: "unsupported", message: "Test build of PR #1020. It doesn't update itself." }));
     expect(status()?.textContent).toBe("Test build of PR #1020. It doesn't update itself.");
