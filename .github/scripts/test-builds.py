@@ -31,7 +31,9 @@ class GitHub:
             if missing_ok and b"(HTTP 404)" in result.stderr:
                 return None
             raise RuntimeError(result.stderr.decode(errors="replace").strip())
-        return json.loads(result.stdout) if result.stdout else None
+        if method == "DELETE":
+            return True
+        return json.loads(result.stdout)
 
     def pr(self, number):
         return self.api(f"pulls/{number}")
@@ -104,6 +106,10 @@ def fork_approval(github, pr):
               if event["event"] in {"labeled", "unlabeled"} and event["label"]["name"] == LABEL]
     request = max(labels, key=lambda event: event["id"], default=None)
     if not request or request["event"] != "labeled":
+        return None
+    same_second = [event for event in labels if event["event"] == "labeled"
+                   and event["created_at"] == request["created_at"]]
+    if len(same_second) != 1:
         return None
     # Only the trusted label workflow can record a PR's exact approved head in its run title.
     prefix = f"Try PR #{number} at "
@@ -247,8 +253,8 @@ def publish(github, pr, head, run_id, approval):
             if not may_publish(github, github.pr(pr), head, approval):
                 remove_assets(github, release, pr)
                 return
-            github.api(f"issues/{pr}/labels/{LABEL}", method="DELETE", missing_ok=True)
-            if not open_head(github.pr(pr), head):
+            removed = github.api(f"issues/{pr}/labels/{LABEL}", method="DELETE", missing_ok=True)
+            if removed is None or not open_head(github.pr(pr), head):
                 remove_assets(github, release, pr)
                 return
         print(f"Published test builds for PR #{pr} at {head[:7]}.")

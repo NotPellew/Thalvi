@@ -80,7 +80,7 @@ class Forge:
         if method == "DELETE":
             if route == f"issues/{PR}/labels/try":
                 self.pull["labels"] = []
-                return None
+                return []
             if re.fullmatch(r"releases/assets/[0-9]+", route):
                 del self.assets[int(route.split("/")[-1])]
                 return None
@@ -165,6 +165,13 @@ class TestBuilds(unittest.TestCase):
             apply(forge, queued)
             self.assertEqual(forge.names(), {"Thalvi-pr420-bbbbbbb.AppImage"})
             self.assertEqual(forge.pull["labels"], [{"name": "try"}])
+            forge.approve(HEAD)
+            forge.approve("b" * 40)
+            forge.label_events[-2]["created_at"] = forge.label_events[-1]["created_at"]
+            forge.approvals[-2]["created_at"] = forge.approvals[-1]["created_at"]
+            pending_run = forge.approvals.pop()
+            self.assertEqual(request(forge), {})
+            forge.approvals.append(pending_run)
             forge.approve(HEAD)
             apply(forge, request(forge))
             self.assertFalse(marker.exists())
