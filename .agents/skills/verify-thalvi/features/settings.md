@@ -1,6 +1,6 @@
 # Settings
 
-The Settings window has seven pages in a sidebar or a narrow page picker.
+The Settings window has eight pages in a sidebar or a narrow page picker.
 A switch, drop-down or text field saves itself when changed and says
 **Applied.** beside it. The saved value survives a restart.
 
@@ -9,7 +9,7 @@ Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings
 ## Sub-features
 
 - `settings-open` opens on first start, from the tray or `ctl show [page]`; closing it hides it.
-- `settings-pages` lists **Listening & keys**, **Speech & spelling**, **Paste commands**, **Providers**, **Writing & formatting**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
+- `settings-pages` lists **Listening & keys**, **Speech & spelling**, **Paste & tasks**, **Providers**, **Writing & formatting**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
 - `settings-persist` the saved value is in `desktop.json` and returns after a restart.
 
@@ -51,5 +51,6 @@ open 0.185, 0.129, 0.130 s; toggle visible in the first frame each time
 - The window opens by itself on a first start, so the first `show` is not a cold open; time opens after a restart.
 - A drop-down or switch saves on change; a text field saves when it loses focus. Fields in a speech-entry editor are drafts until its **Save** (see [recognition.md](recognition.md)).
 - **Writing model setup** on **Writing & formatting** opens **Providers** and focuses the writing address. With a local model selected, it focuses **Local or server** instead. Enter the endpoint address and model in either order. The first field's warning clears when both save.
+- **Edit writing prompt** opens the saved prompt and its restore action. Searching for **Writing prompt** also reveals it.
 - Hyprland tiles Settings beside other windows; float and resize it for a size check (desktop.md, Drive), and crop by the window's `at`/`size` from `hypr clients`.
 - `ctl settings set` returns before the page re-renders; take the screenshot after the change appears.

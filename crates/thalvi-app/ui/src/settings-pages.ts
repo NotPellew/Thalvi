@@ -800,8 +800,8 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
     state.textContent = paused
       ? "Paused: neither keybinds nor wake words start a capture."
       : settings.wake.enabled
-        ? "Listening for the wake words and the hold keys."
-        : "Listening for keybinds only.";
+        ? "Wake words and keybinds can start dictation."
+        : "Only keybinds can start dictation.";
   };
   const toggle = controls.toggle(settings.wake.enabled, (wanted) =>
     apply((next) => {
@@ -815,7 +815,7 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.getStatus().then(follow, () => undefined);
   show();
   return [
-    row("Wake words", ["Starts a capture on the wake phrase above.", "Needs Listening on in Right now."],
+    row("Wake words", null,
       { node: toggle.node, field: toggle.field }, state),
   ];
 }
@@ -1208,7 +1208,7 @@ interface SpeechRows {
     learning: HTMLElement;
   };
   speechServers: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "cleanupNotice" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -2451,7 +2451,7 @@ function speech(context: PageContext): SpeechRows {
       localRuntime: [localRuntime],
       localModel: [localModel],
       endpoint: manualRows,
-      setup: [el("div", { class: "trow settings-jump" }, writingSetup)],
+      setup: [el("div", { class: "writing-setup" }, cleanupWhy, el("div", { class: "trow settings-jump" }, writingSetup))],
       style: [row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle)],
       numbers: [
         row(
@@ -2462,7 +2462,6 @@ function speech(context: PageContext): SpeechRows {
       ],
       spokenFormatting: [row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting)],
       spokenSymbols: [row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols)],
-      cleanupNotice: [cleanupWhy],
       cleanup: [
         row(
           "Clean up dictation",
@@ -2470,13 +2469,9 @@ function speech(context: PageContext): SpeechRows {
           cleanup,
         ),
       ],
-      prompt: [
-        row(
-          "Writing prompt",
-          "Standing rules the rewriter follows each time.",
-          writingPromptField,
-        ),
-      ],
+      prompt: [details("chat/writing/prompt", "Edit writing prompt", [
+        row("Writing prompt", "Standing rules the rewriter follows each time.", writingPromptField),
+      ])],
       openings: [
         row(
           "Opening phrases",
@@ -3432,7 +3427,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.learning,
       ] },
     ]],
-    ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
+    ["commands", "Paste & tasks", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: null, rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
       { heading: "Paste delivery", rows: [paste] },
@@ -3452,13 +3447,12 @@ export function buildPages(context: PageContext): Page[] {
     ]],
     ["chat", "Writing & formatting", "Dictation style, spoken formatting and cleanup. Set prompts for opening phrases and apps.", [
       { heading: "Style & formatting", rows: [
-        speechRows.chat.cleanupNotice,
+        speechRows.chat.setup,
         speechRows.chat.style,
         speechRows.chat.numbers,
         speechRows.chat.spokenFormatting,
         speechRows.chat.spokenSymbols,
         speechRows.chat.cleanup,
-        speechRows.chat.setup,
       ] },
       { heading: "Prompt & openings", rows: [
         speechRows.chat.prompt,

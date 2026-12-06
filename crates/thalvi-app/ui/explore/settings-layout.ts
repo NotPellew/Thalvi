@@ -131,7 +131,7 @@ async function checkQuietBeforeActingAboveTheFold(page: Page, pass: Pass): Promi
     if (box.bottom > window.innerHeight + 0.5) return `Quiet before acting ends at y=${String(Math.round(box.bottom))}, below the ${String(window.innerHeight)} px fold`;
     return null;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > Quiet before acting above the fold`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & tasks > Quiet before acting above the fold`;
   if (problem !== null) {
     console.error(`${heading}\n  ${problem}`);
     process.exitCode = 1;
@@ -168,7 +168,7 @@ async function checkEndingRowsInline(page: Page, pass: Pass): Promise<void> {
     }
     return problems.length ? problems.join("; ") : null;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > ending rows inline`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & tasks > ending rows inline`;
   if (problem !== null) {
     console.error(`${heading}\n  ${problem}`);
     process.exitCode = 1;
@@ -216,7 +216,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       if (widest > 760) throw new Error(`${name} has a ${String(Math.round(widest))} px row at desktop width`);
     }
     if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
-    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste commands") {
+    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste & tasks") {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
@@ -224,6 +224,28 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
+    if (name === "Listening & keys" && pass.look === "plain") {
+      const keyRows = page.locator(".keys > .row:visible");
+      const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
+        Array.from(row.querySelectorAll(".trow :is(select, kbd, button)"), (control) => {
+          const box = control.getBoundingClientRect();
+          return [Math.round(box.left), Math.round(box.top + box.height / 2)];
+        })));
+      const [first, ...others] = positions;
+      if (first === undefined || others.length === 0 || others.some((row) => row.some(([left], index) => left !== first[index]?.[0]))) {
+        throw new Error(`${name} keybinding controls do not align vertically across rows`);
+      }
+      if (pass.size === "1280×900" && positions.some((row) => new Set(row.map(([, center]) => center)).size > 1)) {
+        throw new Error(`${name} splits a keybinding's controls across lines at desktop width`);
+      }
+    }
+    if (name === "Writing & formatting") {
+      const prompt = page.getByRole("textbox", { name: "Writing prompt", exact: true });
+      if (await prompt.isVisible()) throw new Error("The Writing prompt editor should start closed");
+      await page.getByText("Edit writing prompt", { exact: true }).click();
+      await prompt.waitFor();
+      await check(page, `${name} > Edit writing prompt`, pass);
+    }
     if (name === "Speech & spelling") {
       await checkRecognizerList(page, pass);
       await page.getByRole("region", { name, exact: true }).locator(".choices select").first().selectOption({ label: "Your own model folder…" });

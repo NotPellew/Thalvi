@@ -211,7 +211,7 @@ describe("pages", () => {
       },
       {
         id: "commands",
-        title: "Paste commands",
+        title: "Paste & tasks",
         groups: {
           "Ending phrases": ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
@@ -327,7 +327,7 @@ describe("pages", () => {
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
       ["listening", "Listening & keys"],
       ["recognition", "Speech & spelling"],
-      ["commands", "Paste commands"],
+      ["commands", "Paste & tasks"],
       ["providers", "Providers"],
       ["chat", "Writing & formatting"],
       ["overlay", "Overlay & sounds"],
@@ -888,8 +888,8 @@ describe("the wake word picker", () => {
     goTo("listening");
     return stub;
   }
-  const WITH_WAKE = "Listening for the wake words and the hold keys.";
-  const KEYBOARD = "Listening for keybinds only.";
+  const WITH_WAKE = "Wake words and keybinds can start dictation.";
+  const KEYBOARD = "Only keybinds can start dictation.";
   const PAUSED = "Paused: neither keybinds nor wake words start a capture.";
 
   // (saved switch, paused, clicked, the desktop refuses with, switch after, sent, status text, notice)
@@ -2762,12 +2762,17 @@ describe("writing", () => {
   describe("prompt", () => {
     const fallback = SETTINGS.writing_default_prompt;
     const area = (): HTMLTextAreaElement => rowOf("Writing prompt").querySelector("textarea") as HTMLTextAreaElement;
+    const disclosure = (): HTMLDetailsElement => root.querySelector('details[data-fold="chat/writing/prompt"]') as HTMLDetailsElement;
+    const showPrompt = (): void => {
+      if (!disclosure().open) disclosure().querySelector("summary")?.click();
+    };
     const restore = (): HTMLButtonElement => button("Restore default prompt");
     const saved = { url: endpoint.url, model: endpoint.model, has_key: true };
 
     it.each(["with focus on Restore", "after focus moves"] as const)("shows the default, applies an edit with the endpoint, and restores the default %s", async (focus) => {
       const stub = await open({ ...SETTINGS, writing: saved });
       goTo("chat");
+      showPrompt();
       expect(area().value).toBe(fallback);
       expect(restore().disabled).toBe(true);
 
@@ -2803,6 +2808,7 @@ describe("writing", () => {
       const writing = { ...saved, prompt: "Be brief." };
       const stub = await open({ ...SETTINGS, writing });
       goTo("chat");
+      showPrompt();
       expect(area().value).toBe("Be brief.");
       expect(restore().disabled).toBe(false);
       goTo("providers");
@@ -2814,6 +2820,7 @@ describe("writing", () => {
     it("applies no prompt while the endpoint is empty", async () => {
       const stub = await open();
       goTo("chat");
+      showPrompt();
       type(area(), "Be brief.");
       await settle();
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
@@ -2823,6 +2830,7 @@ describe("writing", () => {
     it("shows the app's refusal of a blank prompt under it", async () => {
       const withEndpoint = await open({ ...SETTINGS, writing: saved });
       goTo("chat");
+      showPrompt();
       withEndpoint.backend.saveSettings.mockRejectedValue("writing.prompt must not be blank. Restore the default to start over.");
       type(area(), "  ");
       await settle();
@@ -3432,12 +3440,13 @@ describe("search", () => {
     expect(root.querySelector<HTMLElement>("section[data-page=listening]")?.hidden).toBe(true);
   });
 
-  it("finds a folded setting and a nested app field, opens their details, and closes only what the search opened", async () => {
+  it("finds a folded setting and nested fields, opens their details, and closes only what the search opened", async () => {
     await open();
     const search = root.querySelector<HTMLInputElement>(".search") as HTMLInputElement;
     const limits = root.querySelector<HTMLDetailsElement>('details[data-fold="listening/capture-limits/limits"]');
     const app = root.querySelector<HTMLDetailsElement>('details[data-fold="commands/apps/slack/match"]');
-    if (!limits || !app) throw new Error("missing details");
+    const prompt = root.querySelector<HTMLDetailsElement>('details[data-fold="chat/writing/prompt"]');
+    if (!limits || !app || !prompt) throw new Error("missing details");
     expect(limits.open).toBe(false);
 
     type(search, "stop after silence");
@@ -3453,6 +3462,12 @@ describe("search", () => {
     const classes = root.querySelector<HTMLElement>('[aria-label="Window classes of slack"]');
     expect(classes?.closest("[hidden]")).toBeNull();
 
+    expect(prompt.open).toBe(false);
+    type(search, "Writing prompt");
+    expect(prompt.open).toBe(true);
+    expect(prompt.closest("section")?.hidden).toBe(false);
+    expect(rowOf("Writing prompt").hidden).toBe(false);
+
     app.open = false;
     // WebKit fires toggle asynchronously after the programmatic open, which must not count as a touch.
     await new Promise((resolve) => { setTimeout(resolve, 0); });
@@ -3460,6 +3475,7 @@ describe("search", () => {
     type(search, "");
     expect(limits.open).toBe(false);
     expect(app.open).toBe(false);
+    expect(prompt.open).toBe(false);
     expect(root.querySelector<HTMLElement>("section[data-page=recognition]")?.hidden).toBe(false);
   });
 
