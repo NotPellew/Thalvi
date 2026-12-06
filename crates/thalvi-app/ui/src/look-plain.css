@@ -337,8 +337,24 @@
 /* Plain's own shell: a real typographic scale, card-like sections, a clear current page, readable selection. */
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
-/* Group headings sit a step below the page title and above the row labels: smaller, letter-spaced, muted. */
-#settings[data-look="plain"] .grp > h4 { font: var(--weight-label) var(--fs-12) var(--sans); letter-spacing: 0.05em; color: var(--mut); }
+/* Group headings read as section markers, a step below the page title and above the row labels:
+   smaller, letter-spaced, muted, and set off by a hairline, so they never pass for a row label. */
+#settings[data-look="plain"] .grp > h4 {
+  font: var(--weight-label) var(--fs-11) var(--sans);
+  letter-spacing: 0.08em;
+  color: var(--mut);
+  padding-bottom: 4px;
+  border-bottom: var(--hairline) solid var(--line);
+}
+/* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
+   same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
+#settings[data-look="plain"] select {
+  appearance: none;
+  padding-right: var(--select-arrow-pad);
+  background-image: var(--arrow);
+  background-repeat: no-repeat;
+  background-position: right var(--select-arrow-x) center;
+}
 #settings[data-look="plain"] .grp { border-radius: var(--radius-card); }
 /* The content column reads a little narrower in Plain, so wide rows keep label and control close. */
 #settings[data-look="plain"] section[data-page] { max-width: 760px; }
@@ -372,12 +388,23 @@
 @media (min-width: 561px) {
   #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="microphone"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
+  /* The command tables (endings, apps, scripts) stay left-aligned and compact instead of spreading a
+     phrase hundreds of pixels from its actions; the cards around them keep their full width. */
+  #settings[data-look="plain"] section[data-page="commands"] .ctl > .stack.wide { max-width: 33rem; }
 }
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
-  /* The ending rows keep phrase and actions on one line: a 12 px phrase and a slightly slimmer picker. */
+  /* The ending rows keep phrase and actions on one line: a 12 px phrase and a compact picker whose
+     arrow padding is reserved, so the longest action label ("Write & paste", "Paste + Enter") keeps
+     a full, measurable content box in every engine. */
   #settings[data-look="plain"] .table .trow.ending > .phrase { font-size: var(--fs-12); }
-  #settings[data-look="plain"] .table .trow.ending .ending-actions select { width: 9.25em; padding-inline-start: 10px; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions select {
+    flex: none;
+    width: 9.25em;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding-inline: 10px var(--select-arrow-pad);
+  }
 }

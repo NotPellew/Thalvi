@@ -6,13 +6,13 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The 1000×760 size recorded in #728 checks Speech-to-text services & corrections only.
+// The 1000×760 size recorded in #728 checks Speech-to-text models & corrections only.
 const viewports = [
   { width: 400, height: 680, pages: null },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
-  { width: 1000, height: 760, pages: ["Speech-to-text services & corrections"] },
+  { width: 1000, height: 760, pages: ["Speech-to-text models & corrections"] },
   { width: 1280, height: 900, pages: null },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
@@ -79,7 +79,7 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech-to-text services & corrections > recognizer list`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech-to-text models & corrections > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
@@ -195,11 +195,11 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
-    if (name === "Spoken formatting, cleanup & writing server" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (name === "Writing server, prompts, spoken format & cleanup" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Speech-to-text services & corrections") {
+    if (name === "Speech-to-text models & corrections") {
       await checkRecognizerList(page, pass);
       const editor = page.locator(".choices > .editor");
       for (const kind of kinds) {
@@ -217,7 +217,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Spoken formatting, cleanup & writing server") {
+    if (name === "Writing server, prompts, spoken format & cleanup") {
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

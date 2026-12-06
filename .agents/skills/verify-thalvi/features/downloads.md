@@ -10,13 +10,13 @@ Spec: none — no runner drives the real app; download, hashing and timeouts are
 
 - `downloads-start` a start fetches only the selected wake head, the mel and embedding models, the active on-device speech model.
 - `downloads-wake` under **Wake model (dictation)**, choosing a model starts a download and the row shows **Downloading…**. **Download** retries.
-- `downloads-speech` under **Speech-to-text services & corrections**, speech model cards show size, **Download**, **Checking files…**, **Downloading… N%** and **Copy report** on failure. A model the drop-down marks **likely too slow here** first shows a warning with **Use anyway** and **Keep current**. **Keep current** restores the drop-down. **Use anyway** downloads and switches as usual. See [Recognition](recognition.md) for the CPU-only run.
+- `downloads-speech` under **Speech-to-text models & corrections**, speech model cards show size, **Download**, **Checking files…**, **Downloading… N%** and **Copy report** on failure. A model the drop-down marks **likely too slow here** first shows a warning with **Use anyway** and **Keep current**. **Keep current** restores the drop-down. **Use anyway** downloads and switches as usual. See [Recognition](recognition.md) for the CPU-only run.
 - `downloads-failure` a failure names the host and says **Check the internet connection and try again.**, beside the row and in the error bar.
 
 ## How to get to it (user POV)
 
 - Settings → **Mic, wake words, shortcuts & limits** → **Wake phrase & activation** → **Wake model (dictation)**.
-- Settings → **Speech-to-text services & corrections** → **On this computer**; Settings → **Spoken formatting, cleanup & writing server** → **Download chat model**.
+- Settings → **Speech-to-text models & corrections** → **On this computer**; Settings → **Writing server, prompts, spoken format & cleanup** → **Download chat model**.
 - `thalvi-desktop models` and `thalvi-desktop model-download <wake|speech|chat> NAME`, which show nothing on screen.
 
 ## Driving it with the rig

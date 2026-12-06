@@ -266,8 +266,9 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   .table .trow.ending .ending-actions { flex: 0 1 auto; margin-left: auto; gap: 6px; }
   .table .trow.ending .ending-actions button { padding-inline: 8px; }
   .table .trow.ending .ending-actions > .stack { flex: none; min-width: 0; align-items: stretch; }
-  /* The picker keeps a compact width at the narrow width that still shows every action label in full. */
-  .table .trow.ending .ending-actions select { flex: none; width: 9.5em; max-width: 100%; box-sizing: border-box; }
+  /* The picker keeps the label-sizing flex from above, so every action label stays in full in each
+     engine's own font; when the row runs out of room the actions wrap under the phrase. Plain caps
+     the picker at a compact width in look-plain.css to keep the seven default rows inline. */
 }
 
 @media (max-width: 560px) and (prefers-color-scheme: dark) {

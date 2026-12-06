@@ -48,18 +48,18 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 
 ## Features
 
-### Speech recognition (**Settings → Speech-to-text services & corrections**)
+### Speech recognition (**Settings → Speech-to-text models & corrections**)
 
 - **On this computer (default):** runs offline via ONNX Runtime (`Nemotron Streaming` English default; `Nemotron Unified` 25 European languages with optional WebGPU on Linux; `Parakeet TDT` 25 European languages) or an app-managed `whisper.cpp` helper (`Whisper Turbo` CPU or Vulkan GPU, experimental), or your own ONNX model folder.
 - **Streaming & after-you-stop servers:** connect a WebSocket streaming server (such as the self-hosted recognizer below) or any OpenAI-compatible `/v1/audio/transcriptions` or audio chat endpoint.
 - **Word list:** the word list sends names and terms as a hint to on-device models that support it, Whisper Turbo, realtime servers that support it, and OpenAI-compatible and Meta servers. Settings tells you when the active recognizer can't use it.
 
-### Writing & cleanup (**Settings → Spoken formatting, cleanup & writing server**)
+### Writing & cleanup (**Settings → Writing server, prompts, spoken format & cleanup**)
 
 - **On this computer:** download **Qwen3 4B** (`Q4_K_M`, ~2.5 GB, Apache-2.0) and a pinned `llama.cpp` runtime (Vulkan GPU or CPU) directly from Settings—no server to manage.
 - **Manual endpoint:** point at any OpenAI-compatible chat completions API (`llama.cpp`, Ollama, vLLM, etc.).
 - **Prompts & cleanup:** customize the **Writing prompt**, **Opening phrases** (e.g., `"write me an email"`), **App styles** (per-app/window-title prompts on Hyprland and Windows), and opt-in **Clean up dictation** (removes filler words and fixes punctuation on normal pastes).
-- **Write numbers as digits.** Thalvi puts spoken English and German numbers in digits by default in final dictation. “I have fifteen open issues” becomes “I have 15 open issues” and “zwei Komma fünf” becomes “2,5”. Expressions like “the other one” keep their words. The rules work offline and independently of cleanup. The switch is under **Settings → Spoken formatting, cleanup & writing server → Write numbers as digits**.
+- **Write numbers as digits.** Thalvi puts spoken English and German numbers in digits by default in final dictation. “I have fifteen open issues” becomes “I have 15 open issues” and “zwei Komma fünf” becomes “2,5”. Expressions like “the other one” keep their words. The rules work offline and independently of cleanup. The switch is under **Settings → Writing server, prompts, spoken format & cleanup → Write numbers as digits**.
 
 ### Wake words, looks, history & privacy
 
@@ -77,7 +77,7 @@ speech/nemotron-asr.sh
 systemctl --user enable --now thalvi-asr
 ```
 
-Add it under **Settings → Speech-to-text services & corrections → Add a recognizer**, kind **Streaming server**, with address `ws://127.0.0.1:8012` (or your machine's tailnet IP; keep `HOST` private as it has no auth) and any model name.
+Add it under **Settings → Speech-to-text models & corrections → Add a recognizer**, kind **Streaming server**, with address `ws://127.0.0.1:8012` (or your machine's tailnet IP; keep `HOST` private as it has no auth) and any model name.
 
 ## CLI, Hyprland & agent control
 

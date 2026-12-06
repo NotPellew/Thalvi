@@ -3317,7 +3317,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech-to-text services & corrections", [
+    ["recognition", "Speech-to-text models & corrections", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3330,10 +3330,11 @@ export function buildPages(context: PageContext): Page[] {
       { heading: "Quiet before acting", rows: [cmds.quiet] },
       { heading: "Paste delivery", rows: [paste] },
       cmds.appNames,
-      { heading: "Apps", rows: [cmds.apps] },
-      { heading: "Scripts", rows: [cmds.scripts] },
+      // One-row cards carry no group heading of their own: the row's label ("Apps"/"Scripts") is the card's heading.
+      { heading: null, rows: [cmds.apps] },
+      { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Spoken formatting, cleanup & writing server", [
+    ["chat", "Writing server, prompts, spoken format & cleanup", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,

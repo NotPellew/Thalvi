@@ -72,8 +72,9 @@ describe("the settings window's look", () => {
 
   it("puts each heading and the rows after it in one group the looks can frame", async () => {
     await open();
+    // A one-row card (Apps, Scripts) carries no h4 of its own: the row's label is the card's heading.
     const headings = (page: string) =>
-      Array.from(root.querySelectorAll(`section[data-page="${page}"] .grp`)).map((group) => group.querySelector("h4")?.textContent ?? "");
+      Array.from(root.querySelectorAll(`section[data-page="${page}"] .grp`)).map((group) => group.querySelector("h4")?.textContent ?? group.querySelector(".row .what > :first-child")?.textContent ?? "");
     expect(headings("overlay")).toEqual(["Overlay", "Appearance", "Sounds"]);
     expect(headings("listening")).toEqual([
       "Right now",
@@ -82,6 +83,7 @@ describe("the settings window's look", () => {
       "Capture limits",
     ]);
     expect(headings("commands")).toEqual(["Endings", "Quiet before acting", "Apps", "Scripts"]);
+    expect(Array.from(root.querySelectorAll('section[data-page="commands"] .grp > h4'), (node) => node.textContent)).toEqual(["Endings", "Quiet before acting"]);
     expect(root.querySelectorAll(".grp > .grp, section > .row").length).toBe(0);
   });
 
