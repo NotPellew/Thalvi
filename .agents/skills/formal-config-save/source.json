@@ -1,5 +1,5 @@
 {
-  "sync_commit": "f0c3e3813f83b0ce0792ed84ded1f4794b857a4c",
+  "sync_commit": "ff9e054f98154537fed95ae5f00dd9dd8306e83b",
   "files": {
     "crates/thalvi-app/src/settings.rs": {
       "sha256": "d7340e65717067739e93168bd0caf182afc60f28c710a14aca1e98349ac70fd9",
@@ -49,7 +49,7 @@
       ]
     },
     "crates/thalvi-app/src/agent.rs": {
-      "sha256": "69b9fc07f1a97d4d4333b3be7d557a6f786249d1f0da9704791bacacb85aaefc",
+      "sha256": "faff819d114cf6567d3841cb16c5f3889f059b3223eff5901aecceede040084f",
       "functions": [
         "plan",
         "plan_over",
