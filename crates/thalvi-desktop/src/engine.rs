@@ -2702,8 +2702,11 @@ where
         }
     }
 
-    /// Sends `frames` and keeps them as what the user said.
+    /// Sends `frames` and keeps them as what the user said; once the input has ended, sends none.
     async fn send(&mut self, live: &mut Live<R::Session>, frames: &[Frame]) -> Result<(), Stop> {
+        if live.released().is_some() {
+            return Ok(());
+        }
         self.feed(live, frames).await?;
         if live.keep_sent {
             live.sent.extend_from_slice(frames);
