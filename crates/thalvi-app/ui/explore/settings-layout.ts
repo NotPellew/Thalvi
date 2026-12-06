@@ -95,7 +95,7 @@ async function checkFirstSettingsAboveTheFold(page: Page, pass: Pass, name: stri
     if (scroller !== null) scroller.scrollTop = 0;
     const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
     if (section === undefined) return "no page is shown";
-    const row = Array.from(section.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer")).find((node) => node.checkVisibility());
+    const row = Array.from(section.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer, .server-list > .server button")).find((node) => node.checkVisibility());
     if (row === undefined) return "the page has no visible row";
     const box = row.getBoundingClientRect();
     const nav = document.querySelector("nav")?.getBoundingClientRect();
