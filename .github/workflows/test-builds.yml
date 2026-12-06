@@ -21,10 +21,10 @@ jobs:
     if: >-
       github.event.repository.default_branch == 'main' &&
       ((github.event_name == 'workflow_run' &&
-        github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.conclusion == 'success') ||
-       github.event.action == 'closed' ||
-       github.event.label.name == 'try')
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success') ||
+      github.event.action == 'closed' ||
+      github.event.label.name == 'try')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -36,6 +36,7 @@ jobs:
       head: ${{ steps.request.outputs.head }}
       run: ${{ steps.request.outputs.run }}
       action: ${{ steps.request.outputs.action }}
+      approval: ${{ steps.request.outputs.approval }}
     steps:
       # For both events github.sha is a revision of main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,3 +77,4 @@ jobs:
           HEAD: ${{ needs.resolve.outputs.head }}
           BUILD_RUN: ${{ needs.resolve.outputs.run }}
           ACTION: ${{ needs.resolve.outputs.action }}
+          APPROVAL: ${{ needs.resolve.outputs.approval }}
