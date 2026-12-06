@@ -466,7 +466,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     const start = defaultThreshold(model());
     return {
       model: row(`Wake model (${name})`, ["Change the words you say to start dictation.", "Or add your own .onnx model file."], field),
-      threshold: details("listening/Dictation wake word/threshold", `Details${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
+      threshold: details("listening/Dictation wake word/threshold", `Wake sensitivity${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
     };
   }
 
@@ -3298,7 +3298,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context);
 
   const PAGES: readonly (readonly [id: string, title: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Mic, wake words, shortcuts & limits", [
+    ["listening", "Mic, wake, keys & limits", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
@@ -3317,7 +3317,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech-to-text models & corrections", [
+    ["recognition", "Speech-to-text & corrections", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3334,7 +3334,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing server, prompts, spoken format & cleanup", [
+    ["chat", "Spoken formatting & writing server", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,

@@ -356,7 +356,7 @@ async function play(session: Session, steps: readonly Step[], query: string, log
 const WAKE_DOWNLOADING = { model: "hey_mycroft", status: "Downloading…" } as const;
 const WAKE_READY = { ...WAKE_DOWNLOADING, status: "Ready" } as const;
 const WAKE_START: readonly Step[] = [
-  { kind: "click", name: "Mic, wake words, shortcuts & limits" },
+  { kind: "click", name: "Mic, wake, keys & limits" },
   { kind: "selectWake", model: WAKE_DOWNLOADING.model, expect: { wake: WAKE_DOWNLOADING } },
 ];
 
@@ -372,7 +372,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 531,
     title: "Listening, Change…, Space (hold-key recorder)",
     steps: [
-      { kind: "click", name: "Mic, wake words, shortcuts & limits" },
+      { kind: "click", name: "Mic, wake, keys & limits" },
       { kind: "click", name: "Change…" },
       { kind: "key", key: "Space" },
     ],
@@ -435,7 +435,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 551,
     title: "Listening, Restore default after changing the hold key",
     steps: [
-      { kind: "click", name: "Mic, wake words, shortcuts & limits" },
+      { kind: "click", name: "Mic, wake, keys & limits" },
       { kind: "click", name: "Change…" },
       { kind: "type", text: "q" },
       { kind: "click", name: "Restore default" },
@@ -453,7 +453,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 579,
     title: "Clear saved key in a speech server's form",
     steps: [
-      { kind: "click", name: "Speech-to-text models & corrections" },
+      { kind: "click", name: "Speech-to-text & corrections" },
       { kind: "click", name: "Edit LLM Gateway" },
       { kind: "click", name: "Clear saved key" },
     ],
@@ -486,7 +486,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "a refused save keeps keyboard focus and gives a reason",
     query: `${PINNED}&fail=save`,
     steps: [
-      { kind: "click", name: "Mic, wake words, shortcuts & limits" },
+      { kind: "click", name: "Mic, wake, keys & limits" },
       { kind: "focus", name: "Wake words" },
       { kind: "key", key: "Space", expect: { refusal: "The settings could not be saved: permission denied." } },
     ],
@@ -526,7 +526,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 1017,
     title: "Cancel while search filters out the Add a recognizer opener returns focus to the search",
     steps: [
-      { kind: "click", name: "Speech-to-text models & corrections" },
+      { kind: "click", name: "Speech-to-text & corrections" },
       { kind: "click", name: "Add a recognizer" },
       // Typing "Kind" hides the opening Add a recognizer row; Cancel must not drop focus to the body.
       { kind: "click", name: "Search settings" },
@@ -538,7 +538,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Writing server, prompts, spoken format & cleanup" },
+      { kind: "click", name: "Spoken formatting & writing server" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
@@ -579,7 +579,7 @@ async function offerLayout(session: Session, size: { width: number; height: numb
   try {
     await page.goto(`${session.base}/settings.html?fake&offer`, { waitUntil: "commit" });
     await page.locator("nav[aria-label='Settings pages'] button").first().waitFor({ state: "visible" });
-    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Speech-to-text models & corrections", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Speech-to-text & corrections", exact: true }).click();
     await page.getByRole("button", { name: "Use Parakeet TDT v3 (lighter on this computer)", exact: true }).waitFor({ state: "visible" });
     await page.clock.runFor(500);
     await settle(page);

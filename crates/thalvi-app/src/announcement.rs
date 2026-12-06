@@ -85,7 +85,7 @@ fn failed(previous: &Status, kind: FailureKind, headline: &str, notice: &str) ->
     if kind == FailureKind::Recognizer {
         // A recognizer's own diagnostics may include words it heard.
         return format!(
-            "{headline}. See Speech-to-text models & corrections in Settings for details."
+            "{headline}. See Speech-to-text & corrections in Settings for details."
         );
     }
     if matches!(
@@ -338,7 +338,7 @@ pub(crate) mod tests {
                 "Hold key unavailable. Hyprland refused F9.",
                 "Task completed",
                 "Could not open the address. The task could not complete.",
-                "Speech recognition failed — Settings. See Speech-to-text models & corrections in Settings for details.",
+                "Speech recognition failed — Settings. See Speech-to-text & corrections in Settings for details.",
                 "Paused",
                 "Resumed",
             ],

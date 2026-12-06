@@ -184,7 +184,7 @@ describe("pages", () => {
     expect(shape).toEqual([
       {
         id: "listening",
-        title: "Mic, wake words, shortcuts & limits",
+        title: "Mic, wake, keys & limits",
         groups: {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
@@ -194,7 +194,7 @@ describe("pages", () => {
       },
       {
         id: "recognition",
-        title: "Speech-to-text models & corrections",
+        title: "Speech-to-text & corrections",
         groups: {
           Recognizer: ["recognizer · speech model · speech servers · on this computer"],
           "Word list": ["word list", "replacements", "learn from my corrections"],
@@ -212,7 +212,7 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing server, prompts, spoken format & cleanup",
+        title: "Spoken formatting & writing server",
         groups: {
           "Source & server": ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key"],
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation"],
@@ -284,10 +284,10 @@ describe("pages", () => {
     if (!picker) throw new Error("no page picker");
     expect(picker.getAttribute("aria-label")).toBe("Settings page");
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
-      ["listening", "Mic, wake words, shortcuts & limits"],
-      ["recognition", "Speech-to-text models & corrections"],
+      ["listening", "Mic, wake, keys & limits"],
+      ["recognition", "Speech-to-text & corrections"],
       ["commands", "Finish, paste, send & commands"],
-      ["chat", "Writing server, prompts, spoken format & cleanup"],
+      ["chat", "Spoken formatting & writing server"],
       ["overlay", "Overlay & sounds"],
       ["history", "Draft, history, recordings & privacy"],
       ["app", "App & updates"],
@@ -2720,7 +2720,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing server, prompts, spoken format & cleanup") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Spoken formatting & writing server") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();
@@ -3181,8 +3181,8 @@ describe("folded settings", () => {
   const summaryOf = (label: string): string => foldOf(label).querySelector("summary")?.textContent ?? "";
 
   it.each([
-    ["a default threshold stays closed with no summary", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.7 } } }, "Threshold (dictation)", false, "Details"],
-    ["a changed threshold stays closed and names the value", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.6 } } }, "Threshold (dictation)", false, "Details · threshold 0.6"],
+    ["a default threshold stays closed with only the base summary", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.7 } } }, "Threshold (dictation)", false, "Wake sensitivity"],
+    ["a changed threshold stays closed and names the value", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.6 } } }, "Threshold (dictation)", false, "Wake sensitivity · threshold 0.6"],
     ["a default capture limit stays closed", { ...SETTINGS }, "Stop after silence", false, "Details"],
     ["a changed capture limit stays closed and names it", { ...SETTINGS, capture_limits: { idle: 90, max: 300 } }, "Stop after silence", false, "Details · silence 90"],
     ["default quiet timings stay closed", { ...SETTINGS }, "Quiet before paste", false, "Delays before paste, send or task"],
@@ -3204,7 +3204,7 @@ describe("folded settings", () => {
     expect(shownNumber(value)).toBe(shown);
     await open({ ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_jarvis", threshold: value } } });
     goTo("listening");
-    expect(summaryOf("Threshold (dictation)")).toBe(`Details · threshold ${shown}`);
+    expect(summaryOf("Threshold (dictation)")).toBe(`Wake sensitivity · threshold ${shown}`);
   });
 
   it("shows a group whose rows all sit inside a fold", async () => {
