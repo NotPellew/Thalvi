@@ -40,11 +40,11 @@ use crate::status::{
 };
 use crate::update::Stop;
 
+mod microphone;
 mod publisher;
 mod requests;
 mod settle;
 use publisher::{Publisher, load_showing};
-use requests::Requests;
 
 /// How long a quit waits for the engine to close the microphone and the recognizer.
 pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -619,54 +619,6 @@ struct Session<S: Rig> {
 }
 
 impl<S: Rig> Session<S> {
-    fn active_device(&self) -> Option<String> {
-        self.frames.as_ref()?;
-        self.microphone
-            .as_ref()
-            .and_then(|microphone| microphone.active_name().map(str::to_owned))
-    }
-
-    fn close_microphone(&mut self) {
-        self.engine.stop_listening();
-        self.feeder.cancel();
-        self.frames = None;
-        if let Some(microphone) = &mut self.microphone {
-            microphone.pause();
-        }
-    }
-
-    async fn open_microphone(&mut self, rig: &S) -> Result<(), Failure> {
-        let microphone = self.microphone.take().unwrap_or_else(|| {
-            rig.input(self.gate.clone(), self.device.clone(), self.metrics.clone())
-        });
-        let (microphone, frames) = microphone.open().await?;
-        self.microphone = Some(microphone);
-        self.frames = Some(self.feeder.wrap(frames?));
-        Ok(())
-    }
-
-    /// Selects `device` for every later open and, while the microphone is open, opens it beside the
-    /// open one and swaps them once it works. A device that cannot be opened leaves the open one
-    /// running.
-    async fn switch_microphone(&mut self, device: Option<String>) -> Result<(), Failure> {
-        self.device.clone_from(&device);
-        let Some(mut microphone) = self.microphone.take() else {
-            return Ok(());
-        };
-        microphone.select(device);
-        if self.frames.is_none() {
-            self.microphone = Some(microphone);
-            return Ok(());
-        }
-        let (microphone, frames) = microphone.replace().await?;
-        self.microphone = Some(microphone);
-        let frames = frames?;
-        let presses = self.engine.stop_listening();
-        self.frames = Some(self.feeder.wrap(frames));
-        self.engine.resume_listening(presses);
-        Ok(())
-    }
-
     /// Flushes the recordings and closes the microphone.
     async fn close(mut self) {
         self.close_microphone();
@@ -969,121 +921,6 @@ async fn build_session<S: Rig>(
 }
 
 impl<S: Rig> Runner<S> {
-    fn publish_audio(&self) {
-        let next = AudioStatus {
-            selected: self.config.microphone.clone(),
-            active: self.session.as_ref().and_then(Session::active_device),
-            paused: self.paused,
-            problem: self.microphone_problem.clone(),
-        };
-        self.audio.send_if_modified(|current| {
-            if *current == next {
-                return false;
-            }
-            *current = next;
-            true
-        });
-    }
-
-    fn close_microphone(&mut self) {
-        if let Some(session) = self.session.as_mut() {
-            session.close_microphone();
-        }
-        self.microphone_problem = None;
-        self.level.send_replace(0.0);
-        self.publish_audio();
-    }
-
-    /// Opens the microphone unless listening is paused; a failure becomes the status.
-    async fn open_microphone(&mut self) {
-        let mut requests = Requests {
-            listening_off: self.paused,
-            hold_problem: self.hold_problem.take(),
-            ..Requests::default()
-        };
-        requests.read_queued(&mut self.control);
-        self.paused = requests.listening_off;
-        self.stopping |= requests.quit;
-        self.hold_problem = requests.hold_problem;
-        if let Some(model) = requests.reload {
-            self.reload_speech_model(model);
-        }
-        if let Some(config) = requests.pending
-            && config != self.config
-        {
-            self.pending = Some(config);
-        }
-        if self.stopping || self.pending.is_some() {
-            self.publish_audio();
-            return;
-        }
-        if self.paused {
-            self.publisher.mode(Mode::Paused);
-            self.publish_audio();
-            return;
-        }
-        if self.reopen_failures.is_none() {
-            self.publisher.mode(Mode::Starting);
-        }
-        self.publish_audio();
-        let Some(session) = self.session.as_mut() else {
-            return;
-        };
-        match session.open_microphone(&self.rig).await {
-            Ok(()) => {
-                self.reopen_failures = None;
-                self.open_failure = None;
-                let model_unloaded = session
-                    .local
-                    .as_ref()
-                    .is_some_and(|local| local.device().is_none());
-                self.publisher.microphone_opened(model_unloaded);
-            }
-            Err(failure) => self.microphone_failed(failure),
-        }
-        self.publish_audio();
-    }
-
-    /// Shows why listening has no microphone and schedules the next attempt to reopen it.
-    fn microphone_failed(&mut self, failure: Failure) {
-        if self.reopen_failures.is_none() {
-            self.fail(failure.clone());
-        } else {
-            tracing::warn!(notice = failure.notice, "microphone still unavailable");
-        }
-        self.open_failure = Some(failure);
-        self.reopen_failures = Some(self.reopen_failures.map_or(0, |failures| failures + 1));
-    }
-
-    /// A clip is the only input: the microphone is not open.
-    fn feed_only(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.frames.is_some() && session.active_device().is_none())
-    }
-
-    /// Drops a clip's source once it is finished and puts the microphone failure back.
-    fn end_unopened_feed(&mut self) {
-        if self
-            .session
-            .as_ref()
-            .and_then(Session::active_device)
-            .is_some()
-        {
-            return;
-        }
-        if let Some(session) = self.session.as_mut() {
-            session.gate.set_enabled(true);
-        }
-        self.close_microphone();
-        if self.paused || self.stopping {
-            return;
-        }
-        if let Some(failure) = self.open_failure.clone() {
-            self.fail(failure);
-        }
-    }
-
     async fn step(&mut self) -> Flow {
         if self.stopping {
             return Flow::Quit;
@@ -1366,24 +1203,6 @@ impl<S: Rig> Runner<S> {
             }
         }
         self.publisher.finish_apply(seq);
-    }
-
-    /// Opens the selected microphone beside the one open, or says why it could not and leaves the
-    /// open one running.
-    async fn switch_microphone(&mut self) {
-        self.microphone_problem = None;
-        if let Some(session) = self.session.as_mut()
-            && let Err(failure) = session
-                .switch_microphone(self.config.microphone.clone())
-                .await
-        {
-            tracing::warn!(
-                notice = failure.notice,
-                "the selected microphone could not be opened"
-            );
-            self.microphone_problem = Some(failure.notice);
-        }
-        self.publish_audio();
     }
 
     async fn apply_engine(&mut self, config: DesktopConfig) {
