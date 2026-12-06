@@ -1,0 +1,431 @@
+//! Tests of opening, closing and pausing the microphone, its level and the audio status.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use thalvi_desktop::capture::EndingPauses;
+use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::engine::EngineState;
+use thalvi_desktop::metrics::{Event, Recorder};
+use tokio::sync::{mpsc, watch};
+use tokio::task::LocalSet;
+
+use super::*;
+use crate::runner::requests::Requests;
+use crate::runner::rig::follow;
+use crate::status::Status;
+
+#[test]
+fn listening_requests_queued_before_the_microphone_opens_settle_on_the_latest_one() {
+    let config = DesktopConfig::from_json_str("{}").unwrap();
+    for (listening_off, queued, expected) in [
+        (false, vec![Control::ToggleListening], true),
+        (
+            false,
+            vec![Control::ToggleListening, Control::ToggleListening],
+            false,
+        ),
+        (true, vec![Control::ToggleListening], false),
+        (
+            false,
+            vec![Control::SetListening(false), Control::ToggleListening],
+            false,
+        ),
+        (
+            false,
+            vec![Control::ToggleListening, Control::SetListening(true)],
+            false,
+        ),
+        (true, vec![Control::SetListening(true)], false),
+        (
+            false,
+            vec![Control::SetListening(false), Control::SetListening(false)],
+            true,
+        ),
+        (
+            true,
+            vec![Control::SetListening(true), Control::SetListening(true)],
+            false,
+        ),
+    ] {
+        let label = format!("off={listening_off} {queued:?}");
+        let (sender, mut control) = mpsc::unbounded_channel();
+        for message in queued {
+            sender.send(message).unwrap();
+        }
+        let mut requests = Requests {
+            listening_off,
+            ..Requests::default()
+        };
+        requests.read_queued(&mut control);
+        assert_eq!(requests.listening_off, expected, "{label}");
+        assert!(!requests.quit, "{label}");
+    }
+
+    let (sender, mut control) = mpsc::unbounded_channel();
+    sender
+        .send(Control::Apply(Box::new(config.clone())))
+        .unwrap();
+    sender.send(Control::Quit).unwrap();
+    let mut requests = Requests::default();
+    assert!(requests.read_queued(&mut control), "a queued quit ends it");
+    assert!(requests.quit);
+    assert_eq!(requests.pending, Some(config));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_level_that_arrives_after_the_microphone_closed_or_paused_stays_zero() {
+    LocalSet::new()
+        .run_until(a_level_forwarding_follows_the_open_microphone())
+        .await;
+}
+
+async fn a_level_forwarding_follows_the_open_microphone() {
+    let (state_tx, state) = watch::channel(EngineState::Listening);
+    let (engine_level_tx, engine_level) = watch::channel(0.0_f32);
+    let (level_tx, mut level) = watch::channel(0.0_f32);
+    let (status_tx, _status) = watch::channel(Status::Paused);
+    let (audio_tx, audio) = watch::channel(AudioStatus {
+        selected: None,
+        active: Some("USB Mic".to_owned()),
+        paused: false,
+        problem: None,
+    });
+    let following = tokio::task::spawn_local(follow(
+        state,
+        engine_level,
+        Publisher::new(status_tx, EndingPauses::default()),
+        Arc::new(level_tx),
+        audio,
+    ));
+
+    engine_level_tx.send_replace(0.8);
+    tokio::time::timeout(Duration::from_secs(5), level.changed())
+        .await
+        .expect("the level was not forwarded")
+        .unwrap();
+    assert_eq!(
+        *level.borrow(),
+        0.8,
+        "an open microphone forwards its level"
+    );
+
+    // What closing and pausing publish, before any pending engine level arrives.
+    audio_tx.send_replace(AudioStatus {
+        selected: None,
+        active: None,
+        paused: true,
+        problem: None,
+    });
+    engine_level_tx.send_replace(0.9);
+    tokio::time::timeout(Duration::from_secs(5), level.changed())
+        .await
+        .expect("the level was not forwarded")
+        .unwrap();
+    assert_eq!(
+        *level.borrow(),
+        0.0,
+        "a pending level must not restore a paused meter"
+    );
+
+    audio_tx.send_replace(AudioStatus {
+        selected: None,
+        active: None,
+        paused: false,
+        problem: None,
+    });
+    engine_level_tx.send_replace(0.7);
+    tokio::time::timeout(Duration::from_secs(5), level.changed())
+        .await
+        .expect("the level was not forwarded")
+        .unwrap();
+    assert_eq!(
+        *level.borrow(),
+        0.0,
+        "a pending level must not restore a closed meter"
+    );
+
+    audio_tx.send_replace(AudioStatus {
+        selected: None,
+        active: Some("USB Mic".to_owned()),
+        paused: false,
+        problem: None,
+    });
+    engine_level_tx.send_replace(0.6);
+    tokio::time::timeout(Duration::from_secs(5), level.changed())
+        .await
+        .expect("the level was not forwarded")
+        .unwrap();
+    assert_eq!(*level.borrow(), 0.6, "a reopened microphone forwards again");
+
+    drop(state_tx);
+    drop(engine_level_tx);
+    following.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_keeps_the_saved_pause_and_leaves_the_microphone_closed() {
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, true);
+            {
+                let settled = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    script
+                        .status
+                        .wait_for(|status| matches!(status, Status::Paused | Status::Listening)),
+                )
+                .await
+                .expect("the runner did not finish starting")
+                .expect("the runner stopped");
+                assert!(matches!(&*settled, Status::Paused));
+            }
+            assert_eq!(script.opens.get(), 0);
+            assert!(script.audio.borrow().paused);
+            script.stop().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_while_rebuilding_with_a_missing_microphone_keeps_the_key_refusal_visible() {
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::configured(
+                true,
+                false,
+                FedOptions {
+                    pause_on_rebuild: true,
+                    ..FedOptions::default()
+                },
+            );
+            yield_until("the missing microphone was not reported", || {
+                script.missing_mic()
+            })
+            .await;
+            script.link.send(Control::Apply(Box::new(
+                DesktopConfig::from_json_str(r#"{"cues":{"wake":false}}"#).unwrap(),
+            )));
+            status_until(
+                &mut script.status,
+                "the rebuild did not pause listening",
+                |status| matches!(status, Status::Paused),
+            )
+            .await;
+            let key = script.link.hold_input();
+            key.set(true);
+            status_until(
+                &mut script.status,
+                "the paused key press was not refused",
+                |status| {
+                    matches!(
+                        status,
+                        Status::Failed {
+                            headline, ..
+                        } if headline == "Paused — key ignored"
+                    )
+                },
+            )
+            .await;
+            script.status.borrow_and_update();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(6), script.status.changed())
+                    .await
+                    .is_err(),
+                "the scheduled microphone retry cleared the pause refusal"
+            );
+            assert_eq!(script.opens.get(), 1);
+            key.set(false);
+            script.stop().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_press_while_paused_records_the_refusal() {
+    LocalSet::new()
+        .run_until(async {
+            let (dir, mut script) = recorded_run("refusal", true, feed_config(), false);
+            status_until(&mut script.status, "the runner did not pause", |status| {
+                matches!(status, Status::Paused)
+            })
+            .await;
+            let key = script.link.hold_input();
+            key.set(true);
+            status_until(
+                &mut script.status,
+                "the paused press was not refused",
+                |status| {
+                    matches!(
+                        status,
+                        Status::Failed {
+                            headline, ..
+                        } if headline == "Paused — key ignored"
+                    )
+                },
+            )
+            .await;
+            key.set(false);
+            script.stop().await;
+            let metrics = recorded_events(&dir, Event::HoldStart);
+            assert_eq!(metrics.len(), 1, "one hold refusal must be recorded");
+            assert_eq!(metrics[0]["outcome"], "refused");
+            assert_eq!(metrics[0]["reason"], "paused");
+            assert_eq!(metrics[0]["count"], 1);
+        })
+        .await;
+}
+
+fn recorded_run(
+    name: &str,
+    paused: bool,
+    mut config: DesktopConfig,
+    cancel_on_audio_error: bool,
+) -> (PathBuf, FedRun) {
+    let dir = std::env::temp_dir().join(format!("thalvi-runner-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    config.recordings.metrics = true;
+    let recorder = Recorder::in_dir(config.recordings, &dir).unwrap();
+    let script = FedRun::configured(
+        false,
+        paused,
+        FedOptions {
+            config,
+            recorder,
+            cancel_on_audio_error,
+            ..FedOptions::default()
+        },
+    );
+    (dir, script)
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_honors_a_queued_quit_before_opening_the_microphone() {
+    LocalSet::new()
+        .run_until(async {
+            let script = FedRun::start(false, false);
+            script.link.send(Control::Quit);
+            tokio::time::timeout(Duration::from_secs(3), script.running)
+                .await
+                .expect("the runner ignored the queued quit")
+                .unwrap();
+            assert_eq!(script.opens.get(), 0);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn changed_settings_publish_the_selected_microphone() {
+    LocalSet::new()
+        .run_until(async {
+            let script = FedRun::start(false, false);
+            script.link.send(Control::Apply(Box::new(feed_config())));
+            yield_until("listening did not start", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            assert_eq!(
+                script.audio.borrow().active.as_deref(),
+                Some("Test microphone")
+            );
+            let neon = DesktopConfig {
+                look: thalvi_desktop::config::Look::Neon,
+                ..feed_config()
+            };
+            script.link.send(Control::Apply(Box::new(neon.clone())));
+            script.link.send(Control::Apply(Box::new(DesktopConfig {
+                microphone: Some("USB Mic".to_owned()),
+                ..neon
+            })));
+            yield_until("the microphone selection was not applied", || {
+                script.audio.borrow().selected.as_deref() == Some("USB Mic")
+            })
+            .await;
+            assert_eq!(script.audio.borrow().active.as_deref(), Some("USB Mic"));
+            assert_eq!(
+                script.opens.get(),
+                2,
+                "a retune leaves the open microphone alone"
+            );
+            script.stop().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_taken_for_a_clip() {
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            assert_eq!(
+                script.audio.borrow().active.as_deref(),
+                Some("Test microphone")
+            );
+            script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
+            pump_until("the microphone failure was not reported", || {
+                matches!(
+                    &*script.status.borrow(),
+                    Status::Failed { notice, .. }
+                        if notice == "The microphone was disconnected. Capture stopped without delivery."
+                )
+            })
+            .await;
+            assert!(
+                script.audio.borrow().active.is_none(),
+                "a microphone that stopped was left open"
+            );
+            pump_until("the microphone was not reopened", || {
+                script.opens.get() == 2
+            })
+            .await;
+            pump_until("the reopened microphone did not listen again", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            assert_eq!(
+                script.audio.borrow().active.as_deref(),
+                Some("Test microphone"),
+                "the reopened microphone is the active one"
+            );
+
+            script.server.connect_again();
+            script.server.ready();
+            script.wake.fire(WakeEvent::Capture);
+            let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
+            heard[1] = 1_500;
+            script
+                .feed
+                .borrow()
+                .as_ref()
+                .expect("the reopened microphone has no frames")
+                .send(heard);
+            pump_until("the capture did not start", || {
+                matches!(&*script.status.borrow(), Status::Capturing { .. })
+            })
+            .await;
+            script
+                .server
+                .emit(Ok(RecognizerEvent::Final("so far".to_owned())));
+            script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
+            pump_until("the microphone failure during a capture did not show", || {
+                matches!(
+                    &*script.status.borrow(),
+                    Status::Failed { notice, .. }
+                        if notice == "The microphone was disconnected. What you said so far is on the clipboard."
+                )
+            })
+            .await;
+            assert_eq!(script.pasted(), ["so far"]);
+            assert_eq!(*script.host_calls.lock().unwrap(), ["copy"]);
+            script.stop().await;
+        })
+        .await;
+}
