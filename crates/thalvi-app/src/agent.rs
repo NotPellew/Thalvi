@@ -968,7 +968,7 @@ async fn metrics_summary(running: &impl Running) -> String {
     if !running.config().recordings.metrics {
         return done(json!({
             "enabled": false,
-            "message": "Metrics are off. Turn them on in Settings → History & recordings, or send settings set with {\"recordings\": {\"metrics\": true}}.",
+            "message": "Metrics are off. Turn them on in Settings → Draft, history, recordings & privacy, or send settings set with {\"recordings\": {\"metrics\": true}}.",
         }));
     }
     let dir = match running.recordings() {
@@ -1588,7 +1588,7 @@ mod tests {
     fn clean_dictation_is_refused_without_a_writing_endpoint_and_stored_only_when_on() {
         let bare = Rig::new("clean-bare", "{}");
         let change = json!({"writing": {"clean_dictation": true}});
-        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Chat model → Writing first.";
+        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Spoken formatting, cleanup & writing server → Source & server first.";
         assert_eq!(
             bare.ask(&Request::SettingsCheck {
                 settings: change.clone()

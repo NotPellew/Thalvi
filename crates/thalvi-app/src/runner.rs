@@ -2160,7 +2160,8 @@ fn noted(mode: Mode, note: Option<String>) -> Mode {
 }
 
 /// What the notice says when the model in use cannot keep up and no lighter one is offered.
-const SERVER_RECOGNIZER_HINT: &str = "Pick a server recognizer in Settings → Recognition.";
+const SERVER_RECOGNIZER_HINT: &str =
+    "Pick a server recognizer in Settings → Speech-to-text services & corrections.";
 
 /// The lighter catalog model the active on-device entry could switch to.
 fn lighter_model(config: &DesktopConfig) -> Option<LighterModel> {
@@ -6175,7 +6176,7 @@ mod tests {
                 assert!(failed["offer"].is_null(), "no lighter model is offered: {failed}");
                 assert_eq!(
                     failed["notice"],
-                    json!("This computer can't keep up with Parakeet TDT v3. Nothing was delivered. Pick a server recognizer in Settings → Recognition."),
+                    json!("This computer can't keep up with Parakeet TDT v3. Nothing was delivered. Pick a server recognizer in Settings → Speech-to-text services & corrections."),
                     "the notice says where to go next"
                 );
             })
