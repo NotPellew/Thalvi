@@ -337,12 +337,11 @@
 /* Plain's own shell: a real typographic scale, card-like sections, a clear current page, readable selection. */
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
-/* Group headings read as section markers, a step below the page title and above the row labels:
-   smaller, letter-spaced, muted, and set off by a hairline, so they never pass for a row label. */
-#settings[data-look="plain"] .grp > h4 {
-  font: var(--weight-label) var(--fs-11) var(--sans);
-  letter-spacing: 0.08em;
-  color: var(--mut);
+#settings[data-look="plain"] .grp > h4,
+#settings[data-look="plain"] section[data-page="commands"] :is([data-label="apps"], [data-label="scripts"]) > .what > span {
+  font: var(--weight-label) var(--fs-13) var(--sans);
+  letter-spacing: 0.02em;
+  color: var(--fg);
   padding-bottom: 4px;
   border-bottom: var(--hairline) solid var(--line);
 }
@@ -388,8 +387,7 @@
 @media (min-width: 561px) {
   #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="microphone"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
-  /* The command tables (endings, apps, scripts) stay left-aligned and compact instead of spreading a
-     phrase hundreds of pixels from its actions; the cards around them keep their full width. */
+  #settings[data-look="plain"] section[data-page="commands"] .row.wide > .ctl { justify-content: flex-start; }
   #settings[data-look="plain"] section[data-page="commands"] .ctl > .stack.wide { max-width: 33rem; }
 }
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
