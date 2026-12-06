@@ -50,7 +50,7 @@ use submit_preview::Presentation;
 pub use submit_preview::{PreviewError, SubmitPreview};
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
-const READY_TIMEOUT: Duration = Duration::from_secs(8);
+pub const READY_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// How long a pending ending may go without microphone audio before the capture fails.
 const MIC_WATCHDOG: Duration = Duration::from_millis(250);
@@ -83,7 +83,7 @@ static RELEASE_SILENCE: [Frame; RELEASE_SILENCE_FRAMES] =
 
 /// How long a released hold keeps waiting while its recognizer is still hearing audio from before
 /// the release; then it pastes what it has and says the end may be missing.
-pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(15);
+pub const FINISH_LIMIT: Duration = Duration::from_secs(15);
 
 /// What a hold says when [`FINISH_LIMIT`] ran out before its recognizer caught up.
 const RELEASE_BOUND_NOTE: &str =
