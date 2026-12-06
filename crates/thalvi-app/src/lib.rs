@@ -5,6 +5,7 @@ mod announcement;
 mod app;
 #[cfg(target_os = "linux")]
 mod appimage;
+mod build;
 mod client;
 mod commands;
 mod control;

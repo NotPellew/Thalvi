@@ -6,6 +6,7 @@ use tauri::AppHandle;
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use thalvi_desktop::config::UpdateChannel;
 
+use crate::build;
 use crate::update::{
     CHECK_TIMEOUT, Cause, DOWNLOAD_TIMEOUT, Found, Progress, RELEASES_PAGE, Source, UpdateError,
     feed,
@@ -89,6 +90,10 @@ impl Source for PluginSource {
     type Package = Update;
 
     fn unsupported(&self) -> Option<String> {
+        // A test build never updates itself, on either OS, before any install question is asked.
+        if let Some(test) = build::test_build() {
+            return Some(test.unsupported_reason());
+        }
         os::unsupported()
     }
 

@@ -3,6 +3,7 @@
 import type {
   AudioStatus,
   Backend,
+  BuildInfo,
   ChatBuild,
   Draft,
   DraftOutcome,
@@ -3133,6 +3134,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
 
 function about({ backend }: PageContext): HTMLElement[] {
   const version = el("output", { class: "badge" }, "…");
+  const testBuild = el("span", { class: "badge", hidden: true });
   backend
     .appVersion()
     .then((value) => {
@@ -3141,8 +3143,17 @@ function about({ backend }: PageContext): HTMLElement[] {
     .catch((error: unknown) => {
       version.textContent = errorText(error);
     });
+  backend
+    .buildInfo()
+    .then((info) => {
+      if (info.test === null) return;
+      const link = el("a", { href: info.test.prUrl, target: "_blank", rel: "noreferrer" }, `PR #${String(info.test.pr)}`);
+      testBuild.append(document.createTextNode(" · Test build · "), link, document.createTextNode(` · ${info.test.commit}`));
+      testBuild.hidden = false;
+    })
+    .catch(() => undefined);
   return [
-    row("Version", null, { node: version, field: el("span", { id: uid("f") }) }),
+    row("Version", null, { node: el("span", { class: "stack" }, version, testBuild), field: el("span", { id: uid("f") }) }),
   ];
 }
 
@@ -3180,11 +3191,24 @@ function updateText(update: UpdateState, version: string): string {
 
 function updates({ settings, backend, controls, live, apply }: PageContext): { channel: HTMLElement[]; check: HTMLElement[] } {
   let installed = "";
+  let testBuild: BuildInfo["test"] = null;
   let latest: UpdateState = { phase: { state: "idle" }, notes: null, notice: null };
   const status = el("output", { class: "note ok", role: "status" });
   const notice = el("p", { class: "note ok", role: "status", hidden: true });
   const problem = note();
   const switchNote = el("p", { class: "note ok", hidden: true });
+  const testNote = el("p", { class: "note", hidden: true });
+  backend
+    .buildInfo()
+    .then((info) => {
+      testBuild = info.test;
+      if (testBuild !== null) {
+        testNote.hidden = false;
+        testNote.textContent = "This test build doesn't update itself. Run `try-pr --back` to return.";
+      }
+      showSwitchNote();
+    })
+    .catch(() => undefined);
   const check = button("Check for updates", () => {
     say(problem, "");
     backend.checkForUpdates().catch((error: unknown) => {
@@ -3200,7 +3224,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   notes.hidden = true;
 
   function showSwitchNote(): void {
-    const stays = isPrerelease(installed) && settings.update_channel === "stable";
+    const stays = testBuild === null && isPrerelease(installed) && settings.update_channel === "stable";
     switchNote.hidden = !stays;
     switchNote.textContent = stays
       ? `You are on the development build ${installed}. On Stable, Thalvi stays on this build until a newer stable release is published.`
@@ -3247,7 +3271,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     ],
     check: [
       row("Check for updates", "Checks once a day and installs while idle.",
-        { node: el("span", { class: "stack" }, status, notice, el("span", { class: "num" }, check, notes), problem), field: check }),
+        { node: el("span", { class: "stack" }, status, notice, testNote, el("span", { class: "num" }, check, notes), problem), field: check }),
     ],
   };
 }

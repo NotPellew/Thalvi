@@ -352,6 +352,13 @@ export interface UpdateState {
   notice: string | null;
 }
 
+/** What kind of build this is: a stable release, a development build, or a test build of a pull request. */
+export interface BuildInfo {
+  kind: "release" | "development" | "test";
+  /** The test build's identity, or null for a normal build. */
+  test: { pr: number; commit: string; badge: string; prUrl: string } | null;
+}
+
 /** The Tauri commands and events, behind one interface so tests inject a fake. */
 export interface Backend {
   getStatus(): Promise<Status>;
@@ -457,6 +464,7 @@ export interface Backend {
   /** Whether a direct realtime recognizer boosts the word list. */
   wordListSupport(entry: LiveEntry): Promise<boolean>;
   appVersion(): Promise<string>;
+  buildInfo(): Promise<BuildInfo>;
   getUpdateState(): Promise<UpdateState>;
   onUpdate(listener: (state: UpdateState) => void): void;
   /** Checks now, or joins the check that is running; the answer arrives as the update's state changes. */

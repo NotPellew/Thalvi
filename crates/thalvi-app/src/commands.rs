@@ -31,6 +31,7 @@ use thalvi_desktop::transducer::check_folder;
 use thalvi_desktop::wake::validate_wake_model;
 
 use crate::app::{AppState, Stopped};
+use crate::build::{self, BuildKind, TestBuild};
 use crate::menu_entry;
 use crate::model_switch::PendingModel;
 use crate::overlay::{self, Sample, View};
@@ -134,6 +135,48 @@ pub fn check_for_updates(state: State<'_, AppState>) {
     state.updates.check_now();
 }
 
+/// What kind of build this is, for the App page: a stable release, a development build, or a test
+/// build of a pull request with its identity.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    pub kind: &'static str,
+    pub test: Option<TestBuildInfo>,
+}
+
+/// A test build's identity: the App page links the pull request and names the commit.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestBuildInfo {
+    pub pr: u32,
+    pub commit: &'static str,
+    pub badge: String,
+    pub pr_url: String,
+}
+
+#[tauri::command]
+pub fn build_info(app: AppHandle) -> BuildInfo {
+    match build::kind(&app.package_info().version) {
+        BuildKind::Test(test @ TestBuild { pr, commit }) => BuildInfo {
+            kind: "test",
+            test: Some(TestBuildInfo {
+                pr,
+                commit,
+                badge: test.badge(),
+                pr_url: test.pr_url(),
+            }),
+        },
+        BuildKind::Release => BuildInfo {
+            kind: "release",
+            test: None,
+        },
+        BuildKind::Development => BuildInfo {
+            kind: "development",
+            test: None,
+        },
+    }
+}
+
 /// Opens the release page of the update being fetched or waiting.
 #[tauri::command]
 pub async fn open_release_notes(state: State<'_, AppState>) -> Result<(), String> {
@@ -187,10 +230,15 @@ pub async fn copy(
     causes: &[String],
     unknown_settings: &[String],
 ) -> Result<(), String> {
+    // A test build names its pull request and commit in the report, next to its version.
+    let version = match build::kind(&app.package_info().version) {
+        BuildKind::Test(test) => format!("{} — {}", app.package_info().version, test.badge()),
+        BuildKind::Release | BuildKind::Development => app.package_info().version.to_string(),
+    };
     let report = Report::new(
         message,
         causes,
-        &app.package_info().version.to_string(),
+        &version,
         System::current(),
         &state.config(),
     );
@@ -994,7 +1042,7 @@ pub fn get_start_at_login(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SwitchState, String> {
-    startup::switch(&app, state.login_problem()).map_err(|error| error.to_string())
+    startup::switch(&app, state.login_problem(), state.build).map_err(|error| error.to_string())
 }
 
 /// Puts the `hyprland.conf` line that starts Thalvi at login on the clipboard.
@@ -1002,7 +1050,7 @@ pub fn get_start_at_login(
 pub async fn copy_login_line(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let Ok(SwitchState::Unavailable(Unavailable {
         line: Some(line), ..
-    })) = startup::switch(&app, None)
+    })) = startup::switch(&app, None, build::kind(&app.package_info().version))
     else {
         return Err("There is no line to copy.".to_owned());
     };
@@ -1022,12 +1070,17 @@ pub fn set_start_at_login(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    startup::set(&app, on, || state.remember_login(on)).map_err(|error| error.to_string())
+    startup::set(&app, on, state.build, || state.remember_login(on))
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn get_menu_entry(state: State<'_, AppState>) -> Result<SwitchState, String> {
-    menu_entry::switch(&menu_entry::System::from_env(), state.menu_problem())
+    menu_entry::switch(
+        &menu_entry::System::from_env(),
+        state.menu_problem(),
+        state.build,
+    )
 }
 
 /// Whether this desktop offers the switch that makes Thalvi press the paste keys itself, with the
@@ -1040,7 +1093,7 @@ pub fn get_paste_keys_switch(state: State<'_, AppState>) -> thalvi_desktop::host
 /// Adds or removes Thalvi's app menu entry and remembers the choice.
 #[tauri::command]
 pub fn set_menu_entry(on: bool, state: State<'_, AppState>) -> Result<(), String> {
-    menu_entry::set(&menu_entry::System::from_env(), on, || {
+    menu_entry::set(&menu_entry::System::from_env(), on, state.build, || {
         state.remember_menu_entry(on)
     })
 }
