@@ -154,7 +154,7 @@ async fn serve_transcription() -> (
         seen_tx.send("request").expect("report");
         tokio::select! {
             _ = answered => {
-                let body = json!({"text": "Heard."}).to_string();
+                let body = json!({"text": "Heard.", "language": "german"}).to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -188,7 +188,10 @@ async fn a_buffered_entry_sends_its_audio_once_finished_and_closing_or_cancellin
             .expect("send");
         session.finish_audio().await.expect("finish");
         let Some((_, end)) = end else {
-            let heard = tokio::spawn(async move { session.next_event().await });
+            let heard = tokio::spawn(async move {
+                let event = session.next_event().await;
+                (event, session.language())
+            });
             let request = tokio::time::timeout(WAIT, seen.recv()).await;
             assert_eq!(
                 request.expect("the finished capture is sent"),
@@ -196,9 +199,15 @@ async fn a_buffered_entry_sends_its_audio_once_finished_and_closing_or_cancellin
             );
             answer.send(()).expect("answer");
             let heard = tokio::time::timeout(WAIT, heard).await.expect("heard");
+            let (event, language) = heard.expect("task");
             assert_eq!(
-                heard.expect("task").expect("final"),
+                event.expect("final"),
                 RecognizerEvent::Final("Heard.".to_owned())
+            );
+            assert_eq!(
+                language.map(|language| language.to_string()).as_deref(),
+                Some("de"),
+                "the language the endpoint detected reaches the engine"
             );
             continue;
         };

@@ -20,6 +20,7 @@ use crate::realtime::{RealtimeRecognizer, RealtimeSession};
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
 };
+use crate::secondary::Language;
 use crate::transducer::{SpeechChoice, TransducerSource};
 use crate::whisper::{WhisperRecognizer, WhisperSession};
 
@@ -259,6 +260,15 @@ impl RecognizerSession for ChosenSession {
                 .await
                 .map_err(|error| named(speech, error)),
             Self::Realtime(_) | Self::Local(..) => Ok(()),
+        }
+    }
+
+    fn language(&self) -> Option<Language> {
+        match self {
+            Self::Realtime(session) => session.language(),
+            Self::OpenAi(session) => session.language(),
+            Self::Local(session, _) => session.language(),
+            Self::Whisper(session, _) => session.language(),
         }
     }
 
