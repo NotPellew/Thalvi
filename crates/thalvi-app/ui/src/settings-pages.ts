@@ -966,7 +966,10 @@ function keybindRow(
     { class: "row", "data-label": `key ${String(index + 1)}` },
     el("div", { class: "what" }, el("span", {}, `Key ${String(index + 1)}`), hint),
     el("div", { class: "ctl" }, el("span", { class: "stack" },
-      el("span", { class: "trow" }, action.node, mode.node, shown, pick, remove),
+      el("span", { class: "trow" },
+        el("span", { class: "keys-group" }, action.node, mode.node),
+        el("span", { class: "keys-group keys-actions" }, shown, pick, remove),
+      ),
       applied,
       problem,
     )),
@@ -3272,7 +3275,7 @@ function layoutNodes(items: readonly LayoutItem[]): HTMLElement[] {
     if (rows.length === 0) continue;
     const box = el("div", { class: "grp" });
     if (heading !== null) box.append(el("h4", { "data-group": "" }, heading));
-    box.append(...rows);
+    box.append(el("div", { class: "grp-body" }, ...rows));
     nodes.push(box);
   }
   return nodes;

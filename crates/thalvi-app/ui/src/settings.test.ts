@@ -629,8 +629,9 @@ describe("the ending hint", () => {
     const heading = Array.from(root.querySelectorAll<HTMLElement>('section[data-page="commands"] h4[data-group]'))
       .find((node) => node.textContent === "Endings");
     if (!heading) throw new Error("no Endings group");
-    const next = heading.nextElementSibling;
-    return next instanceof HTMLParagraphElement && next.classList.contains("note") ? next : null;
+    const body = heading.nextElementSibling;
+    const first = body?.firstElementChild;
+    return first instanceof HTMLParagraphElement && first.classList.contains("note") ? first : null;
   };
 
   const cases: [string, Settings, string][] = [
@@ -1488,7 +1489,8 @@ describe("the Recognition page", () => {
       ["Word list", "Names and terms, added one at a time."],
     ]);
     const first = recognition().querySelector(".grp") as HTMLElement;
-    expect(Array.from(first.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer"]);
+    const body = first.querySelector(":scope > .grp-body") as HTMLElement;
+    expect(Array.from(body.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer"]);
     expect(summaryText()).toBe("Next dictation: Realtime speech server · text arrives as you speak · Ready");
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");

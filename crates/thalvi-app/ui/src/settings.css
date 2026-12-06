@@ -42,8 +42,11 @@ h3 { margin: 0 0 var(--h3-margin-bottom); padding-bottom: var(--h3-pad-bottom); 
 h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weight) var(--h4-size) var(--h4-family); color: var(--h4-color); letter-spacing: var(--track-section); }
 
 .grp { position: relative; margin: var(--group-margin-top) 0 0; padding: var(--group-pad-y) var(--group-pad-x); border: var(--group-bezel) solid var(--group-edge); background: var(--group-bg); box-shadow: var(--group-shadow); clip-path: var(--group-clip); }
+/* The card's frame and padding stay on `.grp` in every look but Plain's wide layout, which moves the frame
+   onto the body so a group heading can sit above it. */
+.grp-body { display: contents; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: var(--row-gap); padding: var(--row-pad-y) 0; border-bottom: var(--hairline) solid var(--line); }
-.grp > .row:last-child { border-bottom: 0; }
+.grp-body > .row:last-child { border-bottom: 0; }
 .row.wide { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
 .row.wide .what { max-width: none; }
 .what { display: flex; flex-direction: column; min-width: 0; max-width: 55%; }
@@ -73,8 +76,10 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 
 .table, .cards { display: flex; flex-direction: column; gap: var(--stack-gap); }
 .trow { display: flex; align-items: center; gap: var(--inline-gap); }
+/* A keybind's groups stay flat for every look; Plain gives them boxes to hold two clusters apart. */
+.keys-group { display: contents; }
 .row:has(kbd.key) .stack { max-width: 100%; }
-.trow:has(> kbd.key) { flex-wrap: wrap; justify-content: flex-end; }
+.trow:has(> .keys-actions) { flex-wrap: wrap; justify-content: flex-end; }
 .trow.pick { min-width: 0; max-width: 100%; }
 .trow.pick > .stack { min-width: 0; max-width: 100%; }
 .trow.pick select { max-width: 100%; min-width: 0; box-sizing: border-box; }

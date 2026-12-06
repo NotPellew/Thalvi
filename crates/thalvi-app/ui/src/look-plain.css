@@ -338,7 +338,7 @@
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
 #settings[data-look="plain"] .grp > h4,
-#settings[data-look="plain"] .grp > .row:first-child > .what > span {
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
   font: 700 16px var(--sans);
   line-height: 22px;
   letter-spacing: 0.01em;
@@ -347,15 +347,17 @@
   border-bottom: var(--hairline) solid var(--line);
 }
 /* A headingless card's first row paints the heading, so its padding matches an h4's margins. */
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child { padding-top: 0; padding-bottom: 4px; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: 0; padding-bottom: 4px; }
 @media (min-width: 561px) {
   #settings[data-look="plain"] section[data-page] { max-width: 720px; }
-  #settings[data-look="plain"] .grp { padding: 14px 18px 10px; }
-  #settings[data-look="plain"] .grp > h4 { margin: 0 0 2px; padding: 0 0 9px; }
+  /* Wide Plain draws the card frame on the body, so each heading sits above the card's top edge. */
+  #settings[data-look="plain"] .grp { padding: 0; border: 0; background: none; }
+  #settings[data-look="plain"] .grp > .grp-body { display: block; padding: 14px 18px 10px; border: var(--group-bezel) solid var(--group-edge); border-radius: var(--radius-card); background: var(--group-bg); }
+  #settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; padding: 0; border-bottom: 0; }
   /* A headingless card's first label keeps the full first line above its control. */
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child.wide > .what { max-width: none; }
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child > .what > span {
+  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
+  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child.wide > .what { max-width: none; }
+  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
     margin: 0 0 2px;
     padding: 0 0 9px;
   }
@@ -403,8 +405,15 @@
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
 /* The Keys rows' two pickers share one width, so the keybind rows line up. */
 #settings[data-look="plain"] .keys .trow > .stack > select { width: 9em; max-width: 100%; box-sizing: border-box; }
-#settings[data-look="plain"] .keys .trow > :is(select, button) { flex: none; }
-#settings[data-look="plain"] .keys .trow > kbd.key { flex: 0 1 auto; max-width: 100%; }
+#settings[data-look="plain"] .keys .keys-group { display: inline-flex; align-items: center; gap: 5px; flex: none; min-width: 0; max-width: 100%; }
+#settings[data-look="plain"] .keys .keys-group > :is(select, button) { flex: none; }
+#settings[data-look="plain"] .keys .keys-actions > kbd.key { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+#settings[data-look="plain"] .keys .keys-actions > button:last-child:not(:disabled) { color: var(--fg); }
+#settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why {
+  font-size: var(--fs-13);
+  font-weight: 500;
+  line-height: 1.4;
+}
 #settings[data-look="plain"] .keys kbd.key {
   min-width: 5.5ch;
   padding: 2px 8px;
@@ -449,11 +458,15 @@
   /* The two Keys actions share one line where they fit; the save and failure messages keep their own line below them. */
   #settings[data-look="plain"] .row[data-label="add a keybind"] > .ctl > .stack { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
   #settings[data-look="plain"] .row[data-label="add a keybind"] :is(.applied, .note) { flex: 1 0 100%; text-align: right; }
-  /* A keybind reads as three groups: what it does, its key, then the actions on it. */
-  #settings[data-look="plain"] .keys .trow { gap: 6px; }
-  #settings[data-look="plain"] .keys .trow > kbd.key { min-width: 5.5em; margin-left: 8px; }
-  #settings[data-look="plain"] .keys .trow > kbd.key + button { margin-left: -2px; }
-  #settings[data-look="plain"] .keys .trow > button:last-child { margin-left: 6px; }
+  #settings[data-look="plain"] .keys .trow { column-gap: 16px; row-gap: 8px; }
+  #settings[data-look="plain"] .keys .keys-actions > kbd.key { min-width: 5.5em; }
+}
+/* Where the label leaves too little room for both groups beside it, the whole keybind moves under its
+   label and keeps the card's width instead of spilling back across the text. */
+@media (min-width: 561px) and (max-width: 739px) {
+  #settings[data-look="plain"] .keys > .row { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
+  #settings[data-look="plain"] .keys > .row > .what { max-width: none; }
+  #settings[data-look="plain"] .keys > .row > .ctl { flex: none; justify-content: flex-end; }
 }
 @media (min-width: 780px) {
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide { max-width: none; }
@@ -475,6 +488,7 @@
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
+  #settings[data-look="plain"] .keys .trow { justify-content: flex-start; }
   /* The ending rows keep phrase and actions on one line: a 12 px phrase and a compact picker whose
      arrow padding is reserved, so the longest action label ("Write & paste", "Paste + Enter") keeps
      a full, measurable content box in every engine. */
