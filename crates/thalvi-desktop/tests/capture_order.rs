@@ -714,6 +714,7 @@ async fn drive(case: &Case) -> Result<(), String> {
     let (mut frames, feed) = FakeFrames::new(&gate);
     let (wake_detector, wake) = FakeWake::new();
     let (cue_player, cues) = FakeCuePlayer::new();
+    cues.mutes(&gate);
     cues.set_length(Cue::Wake, Duration::from_millis(case.cue_ms));
     let (key, hold) = HoldInput::new();
     let (recognizer, echo) = EchoRecognizer::new(
