@@ -40,10 +40,12 @@ use crate::status::{
 };
 use crate::update::Stop;
 
+mod apply;
 mod microphone;
 mod publisher;
 mod requests;
 mod settle;
+pub(crate) use apply::needs_rebuild;
 use publisher::{Publisher, load_showing};
 
 /// How long a quit waits for the engine to close the microphone and the recognizer.
@@ -1173,103 +1175,6 @@ impl<S: Rig> Runner<S> {
         self.close_microphone();
         self.publisher.mode(Mode::Paused);
     }
-
-    /// Brings the stored history within a changed limit now, rather than at the next capture.
-    fn take_history(&self, config: &DesktopConfig) {
-        if config.history != self.config.history {
-            self.history.trim_in_background(config.history);
-        }
-    }
-
-    /// Applies `config` to the running engine where possible. A failed rebuild keeps the old engine.
-    async fn apply(&mut self, config: DesktopConfig) {
-        let seq = self.publisher.start_apply();
-        if config != self.config {
-            // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
-            let wanted = config.microphone.clone();
-            let rest = DesktopConfig {
-                microphone: self.config.microphone.clone(),
-                ..config
-            };
-            if rest != self.config {
-                if !retunes_only(&self.config, &rest) {
-                    self.publisher.set_applying(true);
-                }
-                self.apply_engine(rest).await;
-            }
-            if !self.stopping && wanted != self.config.microphone {
-                self.config.microphone = wanted;
-                self.switch_microphone().await;
-            }
-        }
-        self.publisher.finish_apply(seq);
-    }
-
-    async fn apply_engine(&mut self, config: DesktopConfig) {
-        if retunes_only(&self.config, &config) {
-            if let Some(session) = self.session.as_mut() {
-                session.engine.set_recordings(config.recordings);
-                session.engine.set_wake_words(config.wake.enabled());
-            }
-            self.publisher
-                .update(|view| view.wake_words = config.wake.enabled());
-            self.take_history(&config);
-            self.set_learning(config.stt.learn_from_corrections);
-            self.set_paste_keys(config.gnome_paste);
-            self.config = config;
-            return;
-        }
-        let mut presses = if let Some(session) = self.session.as_mut() {
-            session.engine.stop_listening()
-        } else {
-            let mut presses = Presses::new(self.key_state.clone());
-            presses.skip();
-            presses
-        };
-        self.rebuild(config).await;
-        if self.stopping {
-            return;
-        }
-        let count = pressed(&mut presses);
-        if let Some(session) = self.session.as_mut()
-            && session.frames.is_some()
-        {
-            session.engine.resume_listening(presses);
-        }
-        self.refuse_unheard(count);
-    }
-
-    /// Closes the microphone and replaces the engine by one built from `config`.
-    async fn rebuild(&mut self, config: DesktopConfig) {
-        if !self.paused {
-            self.publisher.mode(Mode::Starting);
-        }
-        self.close_microphone();
-        let Some(built) = self.build_interruptible(&config).await else {
-            return;
-        };
-        match built {
-            Ok(session) => {
-                if let Some(old) = self.session.replace(session) {
-                    old.close().await;
-                }
-                self.publisher.update(|view| {
-                    view.pauses = config.ending_pause;
-                    view.wake_words = config.wake.enabled();
-                });
-                self.take_history(&config);
-                self.set_learning(config.stt.learn_from_corrections);
-                self.set_paste_keys(config.gnome_paste);
-                self.config = config;
-                self.load_speech_model();
-                self.open_microphone().await;
-            }
-            Err(failure) => {
-                self.open_microphone().await;
-                self.fail(failure);
-            }
-        }
-    }
 }
 
 /// The presses of the hold key since it was last looked at, however quickly they came and went.
@@ -1296,32 +1201,6 @@ fn hold_failure(notice: String) -> Failure {
         causes: vec![notice.clone()],
         notice,
         headline: "Hold key unavailable".to_owned(),
-    }
-}
-
-/// Whether changing from `old` to `new` rebuilds the engine (closing and reopening the microphone).
-pub(crate) fn needs_rebuild(old: &DesktopConfig, new: &DesktopConfig) -> bool {
-    let rest = DesktopConfig {
-        microphone: old.microphone.clone(),
-        ..new.clone()
-    };
-    rest != *old && !retunes_only(old, &rest)
-}
-
-/// Whether `new` differs from `old` only in settings a running engine takes without a rebuild.
-fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
-    *old == DesktopConfig {
-        look: old.look,
-        recordings: old.recordings,
-        history: old.history,
-        update_channel: old.update_channel,
-        wake: new.wake.clone().with_enabled(old.wake.enabled()),
-        stt: thalvi_desktop::config::SttConfig {
-            learn_from_corrections: old.stt.learn_from_corrections,
-            ..new.stt.clone()
-        },
-        gnome_paste: old.gnome_paste,
-        ..new.clone()
     }
 }
 
