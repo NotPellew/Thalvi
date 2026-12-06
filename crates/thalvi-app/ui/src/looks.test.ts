@@ -109,7 +109,7 @@ describe("the settings window's look", () => {
       "Keys",
       "Capture limits",
     ]);
-    expect(headings("commands")).toEqual(["Ending phrases", "Quiet before acting", "Apps", "Scripts"]);
+    expect(headings("commands")).toEqual(["Ending phrases", "Quiet before acting", "Opening phrase prompts", "Apps", "Scripts"]);
     expect(Array.from(root.querySelectorAll('section[data-page="commands"] .grp > h4'), (node) => node.textContent)).toEqual(["Quiet before acting"]);
     expect(root.querySelectorAll(".grp > .grp, section > .row").length).toBe(0);
   });

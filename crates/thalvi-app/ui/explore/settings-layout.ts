@@ -131,7 +131,7 @@ async function checkQuietBeforeActingAboveTheFold(page: Page, pass: Pass): Promi
     if (box.bottom > window.innerHeight + 0.5) return `Quiet before acting ends at y=${String(Math.round(box.bottom))}, below the ${String(window.innerHeight)} px fold`;
     return null;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & tasks > Quiet before acting above the fold`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > Quiet before acting above the fold`;
   if (problem !== null) {
     console.error(`${heading}\n  ${problem}`);
     process.exitCode = 1;
@@ -168,7 +168,7 @@ async function checkEndingRowsInline(page: Page, pass: Pass): Promise<void> {
     }
     return problems.length ? problems.join("; ") : null;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & tasks > ending rows inline`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > ending rows inline`;
   if (problem !== null) {
     console.error(`${heading}\n  ${problem}`);
     process.exitCode = 1;
@@ -216,7 +216,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       if (widest > 760) throw new Error(`${name} has a ${String(Math.round(widest))} px row at desktop width`);
     }
     if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
-    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste & tasks") {
+    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste commands") {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
@@ -227,7 +227,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
     if (name === "Listening & keys" && pass.look === "plain") {
       const keyRows = page.locator(".keys > .row:visible");
       const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
-        Array.from(row.querySelectorAll(".trow :is(select, kbd, button)"), (control) => {
+        Array.from(row.querySelectorAll(".keys-summary :is(kbd, button)"), (control) => {
           const box = control.getBoundingClientRect();
           return [Math.round(box.left), Math.round(box.top + box.height / 2)];
         })));
@@ -238,6 +238,16 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       if (pass.size === "1280×900" && positions.some((row) => new Set(row.map(([, center]) => center)).size > 1)) {
         throw new Error(`${name} splits a keybinding's controls across lines at desktop width`);
       }
+    }
+    if (name === "Listening & keys") {
+      const edit = page.getByRole("button", { name: "Edit Key 1", exact: true });
+      await edit.click();
+      if (!await page.getByRole("group", { name: "Edit Key 1" }).getByRole("combobox", { name: "Action" }).evaluate((field) => field === document.activeElement)) {
+        throw new Error("Opening a keybind's editor should put focus on its Action");
+      }
+      await check(page, `${name} > Edit Key 1`, pass);
+      await page.keyboard.press("Escape");
+      await page.getByRole("group", { name: "Edit Key 1" }).waitFor({ state: "hidden" });
     }
     if (name === "Writing & formatting") {
       const prompt = page.getByRole("textbox", { name: "Writing prompt", exact: true });

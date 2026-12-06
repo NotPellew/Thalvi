@@ -387,6 +387,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "Listening, Change…, Space (hold-key recorder)",
     steps: [
       { kind: "click", name: "Listening & keys" },
+      { kind: "click", name: "Edit Key 1" },
       { kind: "click", name: "Change…" },
       { kind: "key", key: "Space" },
     ],
@@ -403,7 +404,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 533,
     title: "Commands, Remove an app with Space",
     steps: [
-      { kind: "click", name: "Paste & tasks" },
+      { kind: "click", name: "Paste commands" },
       { kind: "click", name: "New app name" },
       { kind: "key", key: "Shift+Tab" },
       { kind: "key", key: "Space" },
@@ -441,7 +442,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 546,
     title: "Commands, Remove an ending phrase",
     steps: [
-      { kind: "click", name: "Paste & tasks" },
+      { kind: "click", name: "Paste commands" },
       { kind: "click", name: "Remove “never mind”" },
     ],
   },
@@ -450,6 +451,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "Listening, Restore default after changing the hold key",
     steps: [
       { kind: "click", name: "Listening & keys" },
+      { kind: "click", name: "Edit Key 1" },
       { kind: "click", name: "Change…" },
       { kind: "type", text: "q" },
       { kind: "click", name: "Restore default" },
@@ -459,7 +461,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 552,
     title: "Commands, Remove script 1",
     steps: [
-      { kind: "click", name: "Paste & tasks" },
+      { kind: "click", name: "Paste commands" },
       { kind: "click", name: "Remove script 1" },
     ],
   },

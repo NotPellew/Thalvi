@@ -55,7 +55,7 @@ const EXCEPTIONS: readonly Exception[] = [
   { page: "recognition", group: null, row: "Add a recognizer", reason: "Shortcut to Add a speech server, which has its own task." },
   { page: "providers", group: "Speech servers", row: "Choose a recognizer", reason: "Shortcut to Recognizer, which has its own task." },
   { page: "chat", group: "Style & formatting", row: "Writing model setup", reason: "Shortcut to the model setup fields, which have their own tasks." },
-  { page: "chat", group: "Writing rules", row: "Opening phrase setup", reason: "Shortcut to Writing by opening, which has its own task." },
+  { page: "chat", group: "Writing rules", row: "Opening phrase setup", reason: "Shortcut to Opening phrase prompts, which has its own task." },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {

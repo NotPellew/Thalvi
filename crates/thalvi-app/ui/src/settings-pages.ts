@@ -879,16 +879,10 @@ function recordKey(
   start.addEventListener("blur", cancel);
 }
 
-const KEY_ACTIONS: readonly (readonly [KeyBind["action"], string])[] = [
-  ["dictate", "Dictate"],
-  ["write", "Write"],
-];
-const KEY_MODES: readonly (readonly [KeyMode, string])[] = [
-  ["hold", "Hold"],
-  ["toggle", "Toggle"],
-  ["start", "Start"],
-  ["stop", "Stop"],
-];
+const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write" };
+const KEY_MODE_LABELS: Readonly<Record<KeyMode, string>> = { hold: "Hold", toggle: "Toggle", start: "Start", stop: "Stop" };
+const KEY_ACTIONS = (["dictate", "write"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
+const KEY_MODES = (["hold", "toggle", "start", "stop"] as const).map((mode) => [mode, KEY_MODE_LABELS[mode]] as const);
 const MODE_HINTS: Readonly<Record<KeyBind["action"], Readonly<Record<KeyMode, string>>>> = {
   dictate: {
     hold: "Hold it, speak, let go to paste.",
@@ -904,18 +898,26 @@ const MODE_HINTS: Readonly<Record<KeyBind["action"], Readonly<Record<KeyMode, st
   },
 };
 
-/** One keybind: its action, mode, key and removal, and the errors that this row's changes were refused with. */
+/** One keybind: a summary of its key, mode and action, and an inline editor for them and its removal, with the errors this row's changes were refused with. */
 function keybindRow(
   index: number,
   bind: KeyBind,
   { settings, controls, apply }: PageContext,
   rebuilt: () => void,
 ): HTMLElement {
+  const label = `Key ${String(index + 1)}`;
   const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(bind.key));
-  const hint = el("small", {}, MODE_HINTS[bind.action][bind.mode]);
+  const meaning = el("span", { class: "keys-meaning" });
+  const hint = el("small", {});
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
+  const describe = (saved: KeyBind): void => {
+    shown.textContent = keyLabel(saved.key);
+    meaning.textContent = ` · ${KEY_MODE_LABELS[saved.mode]} · ${KEY_ACTION_LABELS[saved.action]}`;
+    hint.textContent = MODE_HINTS[saved.action][saved.mode];
+  };
+  describe(bind);
   const clear = (): void => {
     applied.textContent = "";
     say(problem, "");
@@ -928,9 +930,7 @@ function keybindRow(
       edit(row);
     }, explain === undefined ? {} : { explain }).then(() => {
       applied.textContent = APPLIED_TEXT;
-      const saved = settings.keys[index] ?? bind;
-      shown.textContent = keyLabel(saved.key);
-      hint.textContent = MODE_HINTS[saved.action][saved.mode];
+      describe(settings.keys[index] ?? bind);
     });
   };
   const failed = (error: unknown): void => {
@@ -938,7 +938,7 @@ function keybindRow(
     const saved = settings.keys[index] ?? bind;
     action.field.value = saved.action;
     mode.field.value = saved.mode;
-    shown.textContent = keyLabel(saved.key);
+    describe(saved);
   };
   const action = controls.draftSelect(KEY_ACTIONS, bind.action, (value) => {
     void change((row) => {
@@ -961,7 +961,7 @@ function keybindRow(
         }, (reason) => keyNotice(reason, name)).catch(failed);
       },
       () => {
-        shown.textContent = keyLabel(settings.keys[index]?.key ?? bind.key);
+        describe(settings.keys[index] ?? bind);
       },
     );
   });
@@ -973,15 +973,34 @@ function keybindRow(
       say(problem, errorText(error));
     });
   }, "destructive");
+  const editorId = `keys-editor-${String(index + 1)}`;
+  const editor = el("div", { class: "trow keys-editor", id: editorId, role: "group", "aria-label": `Edit ${label}`, hidden: true },
+    el("span", { class: "keys-group" }, action.node, mode.node),
+    el("span", { class: "keys-group keys-actions" }, pick, remove),
+  );
+  const toggle = button("Edit", () => {
+    const opening = editor.hidden;
+    editor.hidden = !opening;
+    toggle.setAttribute("aria-expanded", String(opening));
+    if (opening) action.field.focus();
+  }, "quiet");
+  toggle.setAttribute("aria-label", `Edit ${label}`);
+  toggle.setAttribute("aria-controls", editorId);
+  toggle.setAttribute("aria-expanded", "false");
+  editor.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    editor.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.focus();
+  });
   return el(
     "div",
-    { class: "row", "data-label": `key ${String(index + 1)}` },
-    el("div", { class: "what" }, el("span", {}, `Key ${String(index + 1)}`), hint),
+    { class: "row", "data-label": label.toLowerCase() },
+    el("div", { class: "what" }, el("span", {}, label), hint),
     el("div", { class: "ctl" }, el("span", { class: "stack" },
-      el("span", { class: "trow" },
-        el("span", { class: "keys-group" }, action.node, mode.node),
-        el("span", { class: "keys-group keys-actions" }, shown, pick, remove),
-      ),
+      el("span", { class: "trow keys-summary" }, el("span", { class: "keys-bind" }, shown, meaning), toggle),
+      editor,
       applied,
       problem,
     )),
@@ -1009,8 +1028,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
     }
     list.replaceChildren(...rows);
     if (focus !== null) {
-      const row = list.querySelector<HTMLElement>(`[data-label="key ${String(focus + 1)}"]`);
-      Array.from(row?.querySelectorAll("button") ?? []).find((button) => button.textContent === "Change…")?.focus();
+      list.querySelector<HTMLElement>(`[data-label="key ${String(focus + 1)}"] .keys-summary > button`)?.focus();
     }
   };
   const add = button("+ Add keybind", () => {
@@ -1428,6 +1446,7 @@ function speech(context: PageContext): SpeechRows {
   function useLive(id: string): void {
     forgetNotes();
     apply((next) => {
+      if (!next.stt.entries.some((entry) => entry.id === id)) throw new Error("This recognizer was removed.");
       for (const entry of next.stt.entries) {
         entry.active = entry.id === id;
       }
@@ -1456,6 +1475,15 @@ function speech(context: PageContext): SpeechRows {
   const choiceList = el("div", { class: "choices", role: "radiogroup", "aria-labelledby": headId });
   const serverList = el("div", { class: "choices server-list", "aria-label": "Speech servers" });
   const serverApplied = el("small", { class: "applied", role: "status" });
+  const selectedServer = el("select", { id: uid("speech-server") });
+  selectedServer.addEventListener("change", () => { useLive(selectedServer.value); });
+  const noServer = el("option", { value: "", disabled: true }, "No speech server selected");
+  const selectionApplied = el("small", { class: "applied", role: "status" });
+  const selectionProblem = note();
+  const serverSelection = row("Active speech server", "Use a saved server for the next dictation.", {
+    node: el("span", { class: "stack" }, selectedServer, selectionApplied, selectionProblem),
+    field: selectedServer,
+  });
   const addServer = button("Add a speech server", () => {
     openEditor(addServer, null);
   }, "primary");
@@ -1481,6 +1509,8 @@ function speech(context: PageContext): SpeechRows {
     rowNote = null;
     rowProblem = null;
     serverApplied.textContent = "";
+    selectionApplied.textContent = "";
+    say(selectionProblem, "");
   }
 
   /** The radio, name and notes every row has; `sync` shows the entry's state and its row's notes. */
@@ -1528,12 +1558,14 @@ function speech(context: PageContext): SpeechRows {
   interface ServerChoice {
     choice: HTMLElement;
     provider: HTMLElement;
+    option: HTMLOptionElement;
     edit: HTMLButtonElement;
     update: (entry: RealtimeEntry | OpenAiEntry) => void;
   }
 
   function serverChoice(id: string): ServerChoice {
     const base = choiceBase(id);
+    const option = el("option", { value: id });
     const timing = el("small", { class: "supporting" });
     const name = el("strong", { class: "phrase" });
     const where = el("small", { class: "supporting" });
@@ -1546,10 +1578,12 @@ function speech(context: PageContext): SpeechRows {
       choice: base.node,
       provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where),
       edit,
+      option,
       update: (entry) => {
         base.sync(entry);
         timing.textContent = ARRIVES[entry.kind];
         name.textContent = entry.name;
+        option.textContent = entry.name;
         where.textContent = serverWhere(entry);
         edit.setAttribute("aria-label", `Edit ${entry.name}`);
         edit.setAttribute("aria-expanded", String(editingId === id));
@@ -1831,6 +1865,8 @@ function speech(context: PageContext): SpeechRows {
     const shown = shownOrder(entries());
     const choices: HTMLElement[] = [];
     const providers: HTMLElement[] = [];
+    const options = [noServer];
+    let activeServer = "";
     for (const entry of shown) {
       if (entry.kind === "on_device") {
         const device = devices.get(entry.id) ?? deviceChoice(entry.id);
@@ -1843,6 +1879,8 @@ function speech(context: PageContext): SpeechRows {
         server.update(entry);
         choices.push(server.choice);
         providers.push(server.provider);
+        options.push(server.option);
+        if (entry.active) activeServer = entry.id;
         if (!editor.hidden && editingId === entry.id) providers.push(editor);
       }
     }
@@ -1854,6 +1892,11 @@ function speech(context: PageContext): SpeechRows {
     addDeviceRow.classList.toggle("off", shown.some((entry) => entry.kind === "on_device"));
     setChildren(choiceList, ...choices);
     setChildren(serverList, ...providers);
+    setChildren(selectedServer, ...options);
+    selectedServer.value = activeServer;
+    serverSelection.classList.toggle("off", options.length === 1);
+    selectionApplied.textContent = rowNote?.id === activeServer ? rowNote.text : "";
+    say(selectionProblem, rowProblem !== null && servers.has(rowProblem.id) ? rowProblem.text : "");
     updateSummary();
     syncCleanup();
     syncEditor();
@@ -2441,7 +2484,7 @@ function speech(context: PageContext): SpeechRows {
     openingPhrase.field.focus();
   }, "quiet");
   return {
-    openings: row("Writing by opening", ["Use a writing prompt for the first words.", "Say “email me” to use that prompt."], openingsField),
+    openings: row("Opening phrase prompts", "Say “email me” to use its own writing rules.", openingsField),
     recognition: {
       recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
@@ -2449,6 +2492,7 @@ function speech(context: PageContext): SpeechRows {
       learning: learned.switchRow,
     },
     speechServers: [
+      serverSelection,
       serverList,
       el("div", { class: "trow add-recognizer", "data-label": "add a speech server · add a recognizer · speech servers" },
         addServer, el("span", { class: "settings-jump" }, chooseRecognizer)),
@@ -3429,7 +3473,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.learning,
       ] },
     ]],
-    ["commands", "Paste & tasks", "Ending phrases, paste and send delays, and voice commands.", [
+    ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: null, rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
       { heading: null, rows: [speechRows.openings] },

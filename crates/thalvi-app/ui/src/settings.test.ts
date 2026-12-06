@@ -211,11 +211,11 @@ describe("pages", () => {
       },
       {
         id: "commands",
-        title: "Paste & tasks",
+        title: "Paste commands",
         groups: {
           "Ending phrases": ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
-          "Writing by opening": ["writing by opening"],
+          "Opening phrase prompts": ["opening phrase prompts"],
           Apps: ["apps"],
           Scripts: ["scripts"],
         },
@@ -224,7 +224,7 @@ describe("pages", () => {
         id: "providers",
         title: "Providers",
         groups: {
-          "Speech servers": [],
+          "Speech servers": ["active speech server"],
           "Writing model": ["local or server", "writing endpoint address", "model on this server", "writing api key", "local chat runtime", "local chat model"],
         },
       },
@@ -328,7 +328,7 @@ describe("pages", () => {
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
       ["listening", "Listening & keys"],
       ["recognition", "Speech & spelling"],
-      ["commands", "Paste & tasks"],
+      ["commands", "Paste commands"],
       ["providers", "Providers"],
       ["chat", "Writing & formatting"],
       ["overlay", "Overlay & sounds"],
@@ -1559,7 +1559,7 @@ describe("the Recognition page", () => {
     expect(row.querySelector("input[type=checkbox]")).toBeNull();
   });
 
-  it("switches the recognizer with its radio at once, saving only that, keeping focus and the order, or keeps the old one when refused", async () => {
+  it("switches the recognizer from either page and keeps the previous choice and focus on refusal", async () => {
     const stub = await openSeveral();
     const order = shownNames();
     radioOf("Cybrex2").focus();
@@ -1583,6 +1583,25 @@ describe("the Recognition page", () => {
     expect(checkedNames()).toEqual(["Cybrex2"]);
     expect(problemOf("On this computer")).toBe(REFUSED);
     expect(summaryText()).toBe("Next dictation: Cybrex2 · text arrives as you speak · Ready");
+
+    goTo("providers");
+    const selector = control("Active speech server", "select");
+    expect(selector.value).toBe(CYBREX.id);
+    selector.focus();
+    choose(selector, GATEWAY.id);
+    await settle();
+    expect(checkedNames()).toEqual([GATEWAY.name]);
+    expect(document.activeElement).toBe(selector);
+    expect(rowOf("Active speech server").querySelector(".applied")?.textContent).toBe("Applied.");
+
+    stub.backend.saveSettings.mockRejectedValueOnce(REFUSED);
+    choose(selector, CYBREX.id);
+    await settle();
+    expect(selector.value).toBe(GATEWAY.id);
+    expect(checkedNames()).toEqual([GATEWAY.name]);
+    expect(document.activeElement).toBe(selector);
+    expect(rowOf("Active speech server").querySelector('.note:not([hidden])')?.textContent).toBe(REFUSED);
+    expect(rowOf("Active speech server").querySelector(".applied")?.textContent).toBe("");
   });
 
   const where = (text: string): string => {
@@ -3014,7 +3033,7 @@ describe("writing", () => {
 
   describe("opening phrases", () => {
     const saved = { url: endpoint.url, model: endpoint.model, has_key: true };
-    const rows = (): HTMLElement => rowOf("Writing by opening");
+    const rows = (): HTMLElement => rowOf("Opening phrase prompts");
     const addField = (): HTMLInputElement => rows().querySelector<HTMLInputElement>(".add input") as HTMLInputElement;
     const add = async (phrase: string): Promise<void> => {
       type(addField(), phrase);
@@ -3349,7 +3368,7 @@ describe("search", () => {
     ["listening", "Stop after silence"],
     ["recognition", "Word list"],
     ["commands", "Scripts"],
-    ["commands", "Writing by opening"],
+    ["commands", "Opening phrase prompts"],
     ["overlay", "Show the draft"],
     ["history", "Recent dictations"],
     ["app", "Update channel"],
@@ -3642,7 +3661,14 @@ describe("live controls", () => {
       const stub = await open();
       goTo("listening");
       const row = rowOf("Key 1");
-      expect(row.querySelector("kbd")?.textContent).toBe("Alt+Z");
+      const editor = row.querySelector<HTMLElement>('[role="group"]') as HTMLElement;
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Hold · Dictate");
+      expect(editor.hidden).toBe(true);
+      const edit = within(row, "Edit");
+      edit.click();
+      expect(editor.hidden).toBe(false);
+      expect(edit.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(row.querySelector("select"));
       within(row, "Change…").click();
       expect(row.querySelector("kbd")?.textContent).toBe("Press the new key. Escape cancels.");
       press("KeyY", { ctrlKey: true, shiftKey: true });
@@ -3652,7 +3678,7 @@ describe("live controls", () => {
       expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([
         { keys: [{ ...DICTATE, key: recorded }, WRITE] },
       ]);
-      expect(row.querySelector("kbd")?.textContent).toBe("Ctrl+Shift+Y");
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Ctrl+Shift+Y · Hold · Dictate");
       expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
       expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
     });
@@ -3708,14 +3734,23 @@ describe("live controls", () => {
       const stub = await open();
       goTo("listening");
       const row = rowOf("Key 1");
+      const edit = within(row, "Edit");
+      edit.click();
       const change = within(row, "Change…");
       change.click();
       expect(change.getAttribute("aria-disabled")).toBe("true");
       press("Escape");
       await settle();
       expect(change.hasAttribute("aria-disabled")).toBe(false);
-      expect(row.querySelector("kbd")?.textContent).toBe("Alt+Z");
+      expect(document.activeElement).toBe(change);
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Hold · Dictate");
 
+      change.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(row.querySelector<HTMLElement>('[role="group"]')?.hidden).toBe(true);
+      expect(edit.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(edit);
+
+      edit.click();
       change.click();
       const search = root.querySelector<HTMLInputElement>('input[aria-label="Search settings"]') as HTMLInputElement;
       search.focus();
@@ -3767,6 +3802,7 @@ describe("live controls", () => {
         { keys: [{ ...DICTATE, action: "write", mode: "toggle" }, WRITE] },
       ]);
       expect(rowOf("Key 1").textContent).toContain("Press to speak, again to write and paste.");
+      expect(rowOf("Key 1").querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Toggle · Write");
       expect(Array.from(row.querySelectorAll('[role="alert"]:not([hidden])'), (alert) => alert.textContent)).not.toContain(missingEnd);
       expect(mode?.value).toBe("toggle");
     });
@@ -3780,6 +3816,7 @@ describe("live controls", () => {
       expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ keys: [WRITE] }]);
       expect(() => rowOf("Key 2")).toThrow("no row Key 2");
       expect(rowOf("Key 1").querySelector("kbd")?.textContent).toBe("Alt+X");
+      expect(document.activeElement).toBe(within(rowOf("Key 1"), "Edit"));
     });
 
     it("restores the desktop's default rows", async () => {
@@ -4922,7 +4959,7 @@ describe("local chat model", () => {
 
 describe("removing an opening phrase or app style", () => {
   const lists: { name: string; page: string; writing: Partial<WritingSettings>; target: string }[] = [
-    { name: "Writing by opening", page: "commands", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
+    { name: "Opening phrase prompts", page: "commands", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
     { name: "App styles", page: "chat", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
   ];
   const refusal = "The config file is read-only.";

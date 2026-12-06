@@ -103,7 +103,7 @@
   --danger-edge: light-dark(#ead5da, #63424e);
   --danger-hover-bg: light-dark(#f8e1e6, #4a2d39);
   --danger-solid: light-dark(#b3261e, #b0392f);
-  --danger-text: light-dark(#8a384b, #ffbcc9);
+  --danger-text: light-dark(#8a384b, #edb6ba);
   --deep: light-dark(#eceff2, #30333a);
   --edge: none;
   --editor-about-margin-bottom: 6px;
@@ -149,7 +149,7 @@
   --fs-13: 13px;
   --fs-body: 14px;
   --fs-narrow: 11px;
-  --fs-page: 28px;
+  --fs-page: 26px;
   --gm-metal-1: transparent;
   --gm-metal-2: transparent;
   --gm-metal-3: transparent;
@@ -242,7 +242,7 @@
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --mut: light-dark(#525760, #c2c6cd);
   --nav-bezel: 1px;
-  --nav-bg: light-dark(#fafbfc, #202125);
+  --nav-bg: light-dark(#fafbfc, #20252d);
   --nav-button-pad-x: 8px;
   --nav-button-pad-y: 6px;
   --nav-current-bg: color-mix(in srgb, var(--neon) 12%, var(--nav-bg));
@@ -344,48 +344,28 @@
   --why-margin-top: 4px;
 }
 
-/* Plain sets each section in a faint card: a neutral heading, then rows split by thin dividers. */
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
-#settings[data-look="plain"] .grp {
-  margin-top: 12px;
-  padding: 12px 12px 2px;
+#settings[data-look="plain"] .grp { margin-top: 16px; }
+#settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) {
+  padding: 2px 12px;
   border: var(--hairline) solid var(--group-edge);
   border-radius: 10px;
   background: var(--group-bg);
 }
+#settings[data-look="plain"] .grp:has(> h4) > .grp-body { display: block; }
 @media (min-width: 561px) {
-  #settings[data-look="plain"] .grp { margin-top: 20px; padding: 14px 18px 10px; }
+  #settings[data-look="plain"] .grp { margin-top: 22px; }
+  #settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) { padding: 2px 18px; }
   #settings[data-look="plain"] section[data-page] { max-width: 728px; }
-}
-@media (min-width: 1220px) {
-  #settings[data-look="plain"][data-searching="false"] section:is([data-page="providers"], [data-page="overlay"]):not([hidden]) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-    gap: 20px;
-    align-items: start;
-    max-width: 960px;
-  }
-  #settings[data-look="plain"] section:is([data-page="providers"], [data-page="overlay"]) > :is(header, .grp:nth-of-type(n + 3)) {
-    grid-column: 1 / -1;
-  }
-  #settings[data-look="plain"][data-searching="false"] section:is([data-page="providers"], [data-page="overlay"]) > .grp { margin-top: 0; }
-  #settings[data-look="plain"] section[data-page="overlay"] > .grp:nth-of-type(3) { max-width: 728px; }
-  #settings[data-look="plain"] section[data-page="overlay"] .looks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  #settings[data-look="plain"] section[data-page="overlay"] .looks .lk { width: auto; }
 }
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-  font: 600 17px/1.3 var(--sans);
+  font: 600 15px/1.35 var(--sans);
   color: var(--h4-color);
 }
-#settings[data-look="plain"] .grp > h4 {
-  margin: 0;
-  padding-bottom: 8px;
-  border-bottom: var(--hairline) solid var(--rowline);
-}
-#settings[data-look="plain"] .grp > h4 + .grp-body > .trow:first-child { margin-top: 6px; }
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: 0; }
+#settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: var(--row-pad-y); }
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row.wide:first-child > .what > span { margin-bottom: 4px; }
 #settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
 #settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
@@ -405,7 +385,7 @@
   width: 32px;
   min-height: 30px;
   padding: 0;
-  border-color: transparent;
+  border-color: var(--clear);
   background: none;
   font-size: 0;
 }
@@ -564,28 +544,11 @@
 #settings[data-look="plain"] .writing-setup > .settings-jump { margin-top: 0; }
 #settings[data-look="plain"] .writing-setup:not(:has(> :not([hidden]))) { display: none; }
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
-/* The Keys rows' action and mode pickers share one width, so the keybind rows line up. */
-#settings[data-look="plain"] .keys > .row:has(.keys-actions) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--inline-gap);
-}
-#settings[data-look="plain"] .keys > .row > .what { max-width: none; }
-#settings[data-look="plain"] .keys .trow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px 12px;
-}
+/* The keybind editor's action and mode pickers share one width. */
 #settings[data-look="plain"] .keys .keys-group { display: grid; align-items: center; gap: 5px; }
 #settings[data-look="plain"] .keys .keys-group:not(.keys-actions) { grid-template-columns: repeat(2, 6.25em); }
-#settings[data-look="plain"] .keys .keys-actions { grid-template-columns: 5em max-content max-content; }
+#settings[data-look="plain"] .keys .keys-actions { grid-template-columns: max-content max-content; }
 #settings[data-look="plain"] .keys .keys-group > select { width: 100%; box-sizing: border-box; }
-@media (min-width: 780px) {
-  #settings[data-look="plain"] .keys .trow { grid-template-columns: max-content max-content; }
-}
-@media (min-width: 900px) {
-  #settings[data-look="plain"] .keys > .row:has(.keys-actions) { grid-template-columns: minmax(0, 1fr) max-content; }
-}
 #settings[data-look="plain"] .keys kbd.key {
   min-width: 5.5ch;
   padding: 2px 8px;
