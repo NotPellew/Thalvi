@@ -44,6 +44,7 @@ jobs:
           $before = (Get-FileHash $config).Hash
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Thalvi\thalvi-desktop.exe'
           $login = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (!(Test-Path $login)) { New-Item -Path $login -Force | Out-Null }
           Set-ItemProperty $login -Name Thalvi -Value ('"' + $exe + '"')
           $loginBefore = Get-ItemPropertyValue $login -Name Thalvi
           $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Thalvi.lnk'
@@ -70,6 +71,9 @@ jobs:
           }
           if ((Get-FileHash $config).Hash -ne $before) { throw 'Test startup changed normal settings.' }
 
+          $changed = (Get-Content -LiteralPath $config -Raw).Replace('"development"', '"stable"')
+          Set-Content -LiteralPath $config $changed
+          if ((Get-FileHash $config).Hash -eq $before) { throw 'The test setting did not change.' }
           .github/scripts/try-pr.ps1 --back
           if ($LASTEXITCODE) { throw "try-pr --back failed: $LASTEXITCODE" }
           Running
