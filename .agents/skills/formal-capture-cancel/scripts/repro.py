@@ -12,6 +12,17 @@ sys.dont_write_bytecode = True
 from check import CACHE, ROOT, SKILL, source_check
 
 
+def runner_source(name):
+    """A runner file's text without `pub(super)`, which the generated test's crate root cannot compile."""
+    path = ROOT / 'crates/thalvi-app/src' / ('runner.rs' if name == 'runner.rs' else f'runner/{name}')
+    return path.read_text().replace('pub(super) ', '')
+
+
+def last_item(text, start):
+    """The text from `start` to the end of the file, closed by the blank line that separated it from the next item."""
+    return text[text.index(start):].rstrip('\n') + '\n\n'
+
+
 def main():
     source_check()
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-cancel-repro-', dir=os.environ.get('TMPDIR', '/var/tmp')))
@@ -30,19 +41,23 @@ def main():
         target = snapshot / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
-    runner = (ROOT / 'crates/thalvi-app/src/runner.rs').read_text()
+    runner, run, apply, settle, requests = (
+        runner_source(name) for name in ('runner.rs', 'run.rs', 'apply.rs', 'settle.rs', 'requests.rs')
+    )
     pieces = [
         runner[runner.index('#[derive(Debug)]\npub enum Control'):runner.index('/// The saved microphone choice')],
-        runner[runner.index('/// What becomes of a finished capture'):runner.index("/// Adds what the hold key's ignored")],
-        runner[runner.index('/// The presses of the hold key since'):runner.index('fn report_refusal')],
-        runner[runner.index('#[derive(Default)]\nstruct Requests'):runner.index('/// Runs `capture`')],
-        runner[runner.index('async fn drive<O>'):runner.index('/// Carries one engine')],
-        runner[runner.index('fn retunes_only('):runner.index('/// How long to wait before reopening')],
+        settle[settle.index('/// What becomes of a finished capture'):settle.index("/// Adds what the hold key's ignored")],
+        runner[runner.index('/// The presses of the hold key since'):runner.index('fn report_refusal')]
+        + last_item(settle, '/// Runs `delivery`'),
+        requests[requests.index('#[derive(Default)]\nstruct Requests'):requests.index('/// Runs `capture`')],
+        last_item(requests, 'async fn drive<O>'),
+        last_item(apply, 'fn retunes_only(')
+        + run[run.index('/// Answers a request to stop'):run.index('/// How long to wait before reopening')],
     ]
     template = (SKILL / 'scripts/repro.rs').read_text()
     test = template.replace('// INSERT_RUNNER_SOURCE', '\n'.join(pieces))
-    reload = runner[runner.index('    async fn apply_engine('):runner.index('    /// Closes the microphone and replaces')]
-    refusal = runner[runner.index('    fn refuse_unheard('):runner.index('    /// Says that `count` presses of')]
+    reload = apply[apply.index('    async fn apply_engine('):apply.index('    /// Closes the microphone and replaces')]
+    refusal = run[run.index('    fn refuse_unheard('):run.index('    /// Says that `count` presses of')]
     test = test.replace('// INSERT_RELOAD_SOURCE', reload + refusal)
     (snapshot / 'crates/thalvi-desktop/tests/formal_cancel_repro.rs').write_text(test)
     environment = os.environ.copy()

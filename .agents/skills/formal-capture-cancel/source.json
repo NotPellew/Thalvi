@@ -1,12 +1,16 @@
 {
   "files": {
-    "crates/thalvi-app/src/runner.rs": {
+    "crates/thalvi-app/src/runner/requests.rs": {
       "items": {
-        "Requests::take": "6945181fdf3473d9122f9d7c1431186378ad4aa1ada6871ea03ebc55dffcb446",
-        "Requests::read_queued": "13a176ce610372fd99ef25835cce64835598b73c1323b35a168a2ba5a47d205d",
-        "drive": "05a2c0076d0ea3f90d4cf6c9c27abb0f773f7917411c24ec998f6914afd1a412",
-        "Runner::capture": "1f78ba20c3be1d9aa20469c062ffa3528dd64af38de005101b4b101686035064",
-        "Settling::settle": "8c2fd2d6cfcd4d4bc268a62ae5a7493acca2f7ffa1abd0a04eab7160c4a4232f"
+        "Requests::take": "a2e083c645a58f2094baa26aa513fca400b89e085bb393e68c8b08414b8dba10",
+        "Requests::read_queued": "cd772c36a15c98caea3bcb231a4a8124888a38dddc22099aded0149c94d97978",
+        "drive": "c46a95d85a815da125818ae798a884ae2631198832054f185b2dd0b382e395d5"
+      }
+    },
+    "crates/thalvi-app/src/runner/settle.rs": {
+      "items": {
+        "Runner::capture": "62382be7a07cfefd27fa480623c758bcf49b5406ae56d447cfe761feb3719d8d",
+        "Settling::settle": "1c204ed40b80e2cd979d5729cdad84d8f88c4f89656bb02497308ed96a48004b"
       }
     },
     "crates/thalvi-desktop/src/engine.rs": {

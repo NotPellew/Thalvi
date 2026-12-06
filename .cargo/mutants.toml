@@ -8,6 +8,13 @@ examine_globs = [
     "crates/thalvi-desktop/src/engine/streaming.rs",
     "crates/thalvi-app/src/settings.rs",
     "crates/thalvi-app/src/runner.rs",
+    "crates/thalvi-app/src/runner/apply.rs",
+    "crates/thalvi-app/src/runner/microphone.rs",
+    "crates/thalvi-app/src/runner/publisher.rs",
+    "crates/thalvi-app/src/runner/requests.rs",
+    "crates/thalvi-app/src/runner/rig.rs",
+    "crates/thalvi-app/src/runner/run.rs",
+    "crates/thalvi-app/src/runner/settle.rs",
 ]
 
 exclude_re = [
@@ -16,7 +23,7 @@ exclude_re = [
     # Nothing reads a restart request's debug text.
     "^crates/thalvi-app/src/runner.rs:\\d+:\\d+: replace <impl std::fmt::Debug for Restart>::fmt ",
     # Each caller has input frames, which pause clears, and step returns before any caller when stopping.
-    "^crates/thalvi-app/src/runner.rs:\\d+:\\d+: replace \\|\\| with && in Runner<S>::end_unopened_feed$",
+    "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace \\|\\| with && in Runner<S>::end_unopened_feed$",
     # The native output adapter's drop hook calls CueEngine::stop, which is tested with a fake speaker.
     "^crates/thalvi-desktop/src/engine.rs:\\d+:\\d+: replace <impl Drop for StopOnDrop>::drop with \\(\\)$",
     # The quiet step fires only with no waiting preview, and a failed one ends the capture through its own branch first; only a preview another thread changes between those two polls reaches this guard.
