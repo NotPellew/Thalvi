@@ -422,7 +422,11 @@
 #settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; text-wrap: balance; }
 #settings[data-look="plain"] .items { gap: 14px; }
 #settings[data-look="plain"] .nav-group { gap: 4px; }
-#settings[data-look="plain"] .nav-group-label { letter-spacing: 0.05em; }
+#settings[data-look="plain"] .nav-group-label {
+  font-size: var(--fs-13);
+  letter-spacing: normal;
+  text-transform: none;
+}
 #settings[data-look="plain"] nav button[aria-current="page"] {
   background-image: linear-gradient(var(--neon), var(--neon));
   background-repeat: no-repeat;
@@ -439,6 +443,7 @@
     .page-summary, .what small, .what > .state, .next-dictation,
     .choice :is(.device, .facts), .grp-body :is(.note, .applied)
   ) { font-size: var(--fs-body); }
+  #settings[data-look="plain"] :is(.page-summary, .what small) { font-size: 15px; }
   #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
 }
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
@@ -593,7 +598,7 @@
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide > .note { grid-column: 1 / -1; }
 }
 #settings[data-look="plain"] .table .trow.ending > .phrase,
-#settings[data-look="plain"] .choices .choice > .phrase { font: 500 var(--fs-13)/1.4 var(--sans); color: var(--fg); }
+#settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: 500 var(--fs-13)/1.4 var(--sans); color: var(--fg); }
 @media (min-width: 1180px) {
   #settings[data-look="plain"] .row[data-label="apps"],
   #settings[data-look="plain"] .row[data-label="scripts"] {
