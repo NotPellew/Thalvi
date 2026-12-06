@@ -97,23 +97,26 @@ def ready_run(github, pr):
     return run["id"] if artifacts(github, run["id"]) else None
 
 
-def fork_approved(github, pr):
+def fork_approval(github, pr):
     number = pr["number"]
     events = github.api(f"issues/{number}/events?per_page=100", paginate=True)
     labels = [event for page in events for event in page
               if event["event"] in {"labeled", "unlabeled"} and event["label"]["name"] == LABEL]
     request = max(labels, key=lambda event: event["id"], default=None)
     if not request or request["event"] != "labeled":
-        return False
+        return None
     # Only the trusted label workflow can record a PR's exact approved head in its run title.
     prefix = f"Try PR #{number} at "
     filters = urlencode({"event": "pull_request_target", "per_page": 100,
                          "created": f">={request['created_at']}"})
     pages = github.api(f"actions/workflows/test-builds.yml/runs?{filters}", paginate=True)
-    runs = [run for page in pages for run in page["workflow_runs"]
-            if run["display_title"].startswith(prefix)]
-    latest = max(runs, key=lambda run: run["run_number"], default=None)
-    return latest is not None and latest["display_title"] == f"{prefix}{pr['head']['sha']}"
+    titles = {run["display_title"] for page in pages for run in page["workflow_runs"]
+              if run["display_title"].startswith(prefix)
+              and run["head_branch"] == pr["head"]["ref"]
+              and (run.get("head_repository") or {}).get("id") == pr["head"]["repo"]["id"]}
+    if titles == {f"{prefix}{pr['head']['sha']}"}:
+        return request["id"]
+    return None
 
 
 def resolve(github, event_name, event):
@@ -130,9 +133,12 @@ def resolve(github, event_name, event):
             return {}
         # A fork approval belongs to the head from this label event.
         is_fork = fork(pr)
+        approval = fork_approval(github, pr) if is_fork else None
+        if is_fork and approval is None:
+            return {}
         run_id = ready_run(github, pr)
         return {"pr": pr["number"], "head": head, "run": run_id,
-                "action": "fork" if is_fork else "publish"} if run_id else {}
+                "action": "publish", "approval": approval or 0} if run_id else {}
 
     run = event["workflow_run"]
     workflow = github.api("actions/workflows/ci.yml")
@@ -149,10 +155,11 @@ def resolve(github, event_name, event):
         return {}
     pr = candidates[0]
     is_fork = fork(pr)
-    if (is_fork and not fork_approved(github, pr)) or not artifacts(github, run["id"]):
+    approval = fork_approval(github, pr) if is_fork else None
+    if (is_fork and approval is None) or not artifacts(github, run["id"]):
         return {}
     return {"pr": pr["number"], "head": run["head_sha"], "run": run["id"],
-            "action": "fork" if is_fork else "publish"}
+            "action": "publish", "approval": approval or 0}
 
 
 def stage_package(archive, target, suffix, pr, run_number):
@@ -176,9 +183,17 @@ def remove_assets(github, release, pr, keep=()):
                 github.api(f"releases/assets/{asset['id']}", method="DELETE", missing_ok=True)
 
 
-def publish(github, pr, head, run_id, *, consume):
+def may_publish(github, pr, head, approval):
+    if not open_head(pr, head) or not labeled(pr):
+        return False
+    if fork(pr):
+        return approval > 0 and fork_approval(github, pr) == approval
+    return approval == 0
+
+
+def publish(github, pr, head, run_id, approval):
     current = github.pr(pr)
-    if not open_head(current, head) or not labeled(current) or fork(current) != consume:
+    if not may_publish(github, current, head, approval):
         return
     run = github.api(f"actions/runs/{run_id}")
     workflow = github.api("actions/workflows/ci.yml")
@@ -200,8 +215,7 @@ def publish(github, pr, head, run_id, *, consume):
             outputs.append(output)
 
         # Staging can take minutes. Re-read the PR before any write.
-        current = github.pr(pr)
-        if not open_head(current, head) or not labeled(current):
+        if not may_publish(github, github.pr(pr), head, approval):
             return
         release = github.release()
         if release is None:
@@ -225,12 +239,14 @@ def publish(github, pr, head, run_id, *, consume):
         except subprocess.CalledProcessError:
             remove_assets(github, release, pr)
             raise
-        current = github.pr(pr)
-        if not open_head(current, head) or not labeled(current):
+        if not may_publish(github, github.pr(pr), head, approval):
             remove_assets(github, release, pr)
             return
         remove_assets(github, release, pr, keep={path.name for path in outputs})
-        if consume:
+        if approval:
+            if not may_publish(github, github.pr(pr), head, approval):
+                remove_assets(github, release, pr)
+                return
             github.api(f"issues/{pr}/labels/{LABEL}", method="DELETE", missing_ok=True)
             if not open_head(github.pr(pr), head):
                 remove_assets(github, release, pr)
@@ -238,13 +254,13 @@ def publish(github, pr, head, run_id, *, consume):
         print(f"Published test builds for PR #{pr} at {head[:7]}.")
 
 
-def apply(github, action, pr, head, run_id):
+def apply(github, action, pr, head, run_id, approval):
     if action in {"closed", "unlabeled"}:
         current = github.pr(pr)
         if current["state"] == "closed" or (action == "unlabeled" and not labeled(current)):
             remove_assets(github, github.release(), pr)
-    elif action in {"publish", "fork"} and re.fullmatch(r"[0-9a-f]{40}", head):
-        publish(github, pr, head, run_id, consume=action == "fork")
+    elif action == "publish" and re.fullmatch(r"[0-9a-f]{40}", head):
+        publish(github, pr, head, run_id, approval)
     else:
         raise ValueError(f"Invalid operation: {action}")
 
@@ -259,7 +275,7 @@ def main():
                 print(f"{key}={value}", file=output)
     elif sys.argv[1:] == ["apply"]:
         apply(github, os.environ["ACTION"], int(os.environ["PR"]),
-              os.environ["HEAD"], int(os.environ["BUILD_RUN"] or 0))
+              os.environ["HEAD"], int(os.environ["BUILD_RUN"] or 0), int(os.environ["APPROVAL"] or 0))
     else:
         raise SystemExit("usage: test-builds.py resolve|apply")
 

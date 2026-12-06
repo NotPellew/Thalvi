@@ -6,6 +6,7 @@ import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 publisher = runpy.run_path(str(Path(__file__).with_name("test-builds.py")))
@@ -42,8 +43,10 @@ class Forge:
         created_at = f"2026-12-06T12:00:{len(self.approvals):02}Z"
         self.label_events.append({"id": len(self.approvals) + 1, "event": "labeled",
                                   "label": {"name": "try"}, "created_at": created_at})
-        self.approvals.append({"run_number": len(self.approvals) + 1,
-                               "display_title": f"Try PR #{PR} at {head}"})
+        self.approvals.append({"created_at": created_at,
+                               "display_title": f"Try PR #{PR} at {head}",
+                               "head_branch": self.pull["head"]["ref"],
+                               "head_repository": self.pull["head"]["repo"]})
         self.pull["labels"] = [{"name": "try"}]
 
     def pr(self, number):
@@ -59,7 +62,8 @@ class Forge:
         if route.startswith("actions/workflows/ci.yml/runs?"):
             return {"workflow_runs": [self.run]}
         if route.startswith("actions/workflows/test-builds.yml/runs?"):
-            return [{"workflow_runs": self.approvals}]
+            since = parse_qs(urlsplit(route).query)["created"][0].removeprefix(">=")
+            return [{"workflow_runs": [run for run in self.approvals if run["created_at"] >= since]}]
         if route == f"issues/{PR}/events?per_page=100":
             return [self.label_events]
         if route.startswith("pulls?"):
@@ -119,7 +123,7 @@ def request(forge, action=None):
 
 def apply(forge, resolved):
     publisher["apply"](forge, resolved["action"], resolved["pr"],
-                       resolved.get("head", ""), resolved.get("run", 0))
+                       resolved.get("head", ""), resolved.get("run", 0), resolved.get("approval", 0))
 
 
 class TestBuilds(unittest.TestCase):
@@ -155,6 +159,12 @@ class TestBuilds(unittest.TestCase):
             forge.bytes = f"#!/bin/sh\ntouch '{marker}'\nexit 93\n".encode()
             self.assertEqual(request(forge), {})
             self.assertEqual(forge.names(), {"Thalvi-pr420-bbbbbbb.AppImage"})
+            forge.approve(HEAD)
+            queued = request(forge)
+            forge.approve("b" * 40)
+            apply(forge, queued)
+            self.assertEqual(forge.names(), {"Thalvi-pr420-bbbbbbb.AppImage"})
+            self.assertEqual(forge.pull["labels"], [{"name": "try"}])
             forge.approve(HEAD)
             apply(forge, request(forge))
             self.assertFalse(marker.exists())
