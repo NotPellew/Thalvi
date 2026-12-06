@@ -564,6 +564,18 @@ async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
                     !task.is_finished(),
                     "{case}: the pending upload can still answer"
                 );
+                rig.feed_until(9_000, Kind::Silence).await;
+                let calls = rig.server.calls();
+                let end = calls
+                    .iter()
+                    .position(|call| matches!(call, FakeCall::FinishAudio))
+                    .unwrap();
+                assert!(
+                    calls[end..]
+                        .iter()
+                        .all(|call| !matches!(call, FakeCall::Frame(_))),
+                    "{case}: no frame follows the end of the audio"
+                );
                 rig.finals("voice after a pause").await;
                 assert_eq!(
                     finished(task).await,

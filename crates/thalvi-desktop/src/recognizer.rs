@@ -315,10 +315,10 @@ pub trait RecognizerSession: Send {
 
     /// The release flush has been sent: the hold's audio is complete. A session that holds text
     /// back answers with [`RecognizerEvent::Ended`] once it has produced the result for all of it; no other
-    /// session ever answers it, a buffered one included.
+    /// session ever answers it, a buffered one included. The engine sends no frame after it.
     fn input_ended(&mut self) {}
 
-    /// Signals that all audio for a buffered capture has arrived.
+    /// Signals that all audio for a buffered capture has arrived. The engine sends no frame after it.
     fn finish_audio(&mut self) -> impl Future<Output = Result<(), RecognizerError>> + Send {
         std::future::ready(Ok(()))
     }
