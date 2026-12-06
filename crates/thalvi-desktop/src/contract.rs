@@ -1,5 +1,6 @@
 //! Holds every recognizer session to the contract the engine relies on: one table of rows, each run against every session kind on a scripted backend.
 
+mod echo;
 mod helper;
 mod live;
 mod local;
@@ -253,6 +254,35 @@ struct Opened<S> {
     backend: Box<dyn Any>,
 }
 
+/// What a streaming session answers on the rows that read its words.
+struct Words {
+    /// To two stretches of speech, `SSZSZ`.
+    two_stretches: Vec<RecognizerEvent>,
+    /// To one stretch, `SSS`, before and after the end of its input, not counting [`RecognizerEvent::Ended`].
+    one_stretch: Vec<RecognizerEvent>,
+}
+
+impl Words {
+    /// What the scripted backends say: a word for every loud frame.
+    fn per_frame() -> Self {
+        Self {
+            two_stretches: vec![
+                partial("one"),
+                partial("one two"),
+                the_final("one two"),
+                partial("three"),
+                the_final("three"),
+            ],
+            one_stretch: vec![
+                partial("one"),
+                partial("one two"),
+                partial("one two three"),
+                the_final("one two three"),
+            ],
+        }
+    }
+}
+
 /// One session kind: its scripted backend, and how to make it speak, fail and say what it received.
 trait Adapter {
     type Session: RecognizerSession;
@@ -266,6 +296,10 @@ trait Adapter {
     fn name(&self) -> String;
 
     fn open(&self, plan: Plan) -> impl Future<Output = Opened<Self::Session>>;
+
+    fn words(&self) -> Words {
+        Words::per_frame()
+    }
 }
 
 /// An adapter whose session `ChosenSession` can wrap.
@@ -285,6 +319,10 @@ impl<A: Wrap> Adapter for Chosen<A> {
 
     fn name(&self) -> String {
         format!("ChosenSession around {}", self.0.name())
+    }
+
+    fn words(&self) -> Words {
+        self.0.words()
     }
 
     async fn open(&self, plan: Plan) -> Opened<Self::Session> {
@@ -597,14 +635,8 @@ async fn two_stretches<A: Adapter>(adapter: &A, wait: Wait) -> Check {
     let mut opened = adapter.open(Plan::SAYS).await;
     let session = &mut opened.session;
     send(session, "SSZSZ").await?;
-    let events = take(session, wait, 5).await?;
-    let expected = [
-        partial("one"),
-        partial("one two"),
-        the_final("one two"),
-        partial("three"),
-        the_final("three"),
-    ];
+    let expected = adapter.words().two_stretches;
+    let events = take(session, wait, expected.len()).await?;
     ensure!(
         events == expected,
         "the events were {events:?}, expected {expected:?}"
@@ -695,16 +727,7 @@ async fn words_keep_their_order<A: Adapter>(adapter: &A) -> Check {
 
 async fn a_release_finishes_what_was_said<A: Adapter>(adapter: &A) -> Check {
     for (said, case, mut expected) in [
-        (
-            Said::Words,
-            "words",
-            vec![
-                partial("one"),
-                partial("one two"),
-                partial("one two three"),
-                the_final("one two three"),
-            ],
-        ),
+        (Said::Words, "words", adapter.words().one_stretch),
         (Said::Nothing, "silence", Vec::new()),
     ] {
         if A::TRACKS_BACKLOG {
@@ -918,5 +941,7 @@ async fn every_session_keeps_the_contract_the_engine_relies_on() {
     Box::pin(kind(realtime::Realtime, &mut failures)).await;
     Box::pin(kind(openai::OpenAi, &mut failures)).await;
     Box::pin(kind(helper::Whisper, &mut failures)).await;
+    failures.extend(rows(&echo::Echo::<false>).await.failures);
+    failures.extend(rows(&echo::Echo::<true>).await.failures);
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

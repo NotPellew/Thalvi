@@ -1,5 +1,7 @@
 //! Owns the streaming speech recognizer seam and the 16 to 24 kHz upsampler used by direct recognizers.
 
+pub mod echo;
+
 use std::{
     future::Future,
     sync::{
