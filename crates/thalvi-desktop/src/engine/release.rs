@@ -1,8 +1,8 @@
 //! The dictation key during a capture and the end of a hold.
 
 use super::{
-    CaptureError, CuePlayer, Done, Engine, Feedback, FrameSource, KeyMode, Live, MIN_HOLD,
-    RELEASE_BOUND_NOTE, Release, Started, VOICE_FRAMES, WakeDetector, interrupts_capture,
+    CaptureError, CuePlayer, Done, Engine, Feedback, FrameSource, FutureExt, KeyMode, Live,
+    MIN_HOLD, RELEASE_BOUND_NOTE, Release, Started, VOICE_FRAMES, WakeDetector, interrupts_capture,
 };
 use crate::audio::AudioError;
 use crate::capture::{CaptureRequest, CaptureRoute, has_words};
@@ -10,7 +10,6 @@ use crate::frame::Queued;
 use crate::hold::{Cutoff, Press, Refusal};
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
-use futures_util::future::FutureExt;
 use serde_json::json;
 use tokio::time::Instant;
 
