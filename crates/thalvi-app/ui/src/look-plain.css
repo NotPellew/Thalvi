@@ -1,5 +1,5 @@
 #settings[data-look="plain"] {
-  --amber: light-dark(#8a5a00, #d0a657);
+  --amber: light-dark(#7a4e00, #e3b25f);
   --app-bezel: 0px;
   --app-bg: none;
   --app-edge: transparent;
@@ -56,7 +56,7 @@
   --chamfer: 0px;
   --chat-notice-inset: 4px;
   --check-bezel: 1px;
-  --check-bg: var(--line);
+  --check-bg: light-dark(#8a8a8a, #7a7a7a);
   --check-bg-on: var(--neon);
   --check-dot: transparent;
   --check-dot-blur: 1px;
@@ -72,7 +72,7 @@
   --check-edge-right-on: var(--neon);
   --check-h: 20px;
   --check-indicator-glow: none;
-  --check-knob: var(--fg);
+  --check-knob: light-dark(#ffffff, #ededed);
   --check-knob-h: 16px;
   --check-knob-left: 2px;
   --check-knob-on: var(--on-accent);
@@ -144,7 +144,7 @@
   --fs-13: 13px;
   --fs-body: 14px;
   --fs-narrow: 11px;
-  --fs-page: 22px;
+  --fs-page: 24px;
   --gm-metal-1: transparent;
   --gm-metal-2: transparent;
   --gm-metal-3: transparent;
@@ -339,12 +339,16 @@
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp > .row:first-child > .what > span {
-  font: 700 var(--fs-body) var(--sans);
-  letter-spacing: 0.02em;
+  font: 700 16px var(--sans);
+  line-height: 22px;
+  letter-spacing: 0.01em;
   color: var(--fg);
-  padding-bottom: 4px;
+  padding-bottom: 3px;
   border-bottom: var(--hairline) solid var(--line);
 }
+/* A headingless card's first row paints the heading, so its padding matches an h4's margins. */
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child { padding-top: 2px; padding-bottom: 6px; }
+#settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
 #settings[data-look="plain"] :is(.badge, .lk, .row[data-label="wake words"] .unit) { font-family: var(--sans); }
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
    same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
@@ -356,6 +360,10 @@
   background-position: right var(--select-arrow-x) center;
 }
 #settings[data-look="plain"] .grp { border-radius: var(--radius-card); }
+/* Desktop gets a wider gap; the narrow card keeps the closer one for the fold. */
+@media (min-width: 561px) {
+  #settings[data-look="plain"] .grp { margin-top: 18px; }
+}
 #settings[data-look="plain"] nav button[aria-current="page"] {
   font-weight: var(--weight-label);
   background-image: linear-gradient(var(--neon), var(--neon));
@@ -383,6 +391,8 @@
   box-shadow: inset 3px 0 0 var(--choice-on-edge);
 }
 #settings[data-look="plain"] .badge[data-on="true"] { background: var(--choice-on-bg); }
+/* The cached built-in model's picker already ends in "— Ready"; every other state keeps its badge. */
+#settings[data-look="plain"] .row[data-label="wake model (dictation)"] .badge[data-on="true"] { display: none; }
 /* At roomy widths the sidebar gets 260 px, and the wake model's picker and badge share the common right
    edge with the other rows. Long custom paths and errors still take the full control width and wrap. */
 @media (min-width: 1100px) {
@@ -411,10 +421,10 @@
   #settings[data-look="plain"] .table .trow.ending .ending-actions { display: contents; }
   #settings[data-look="plain"] .table .trow.ending select { width: 100%; min-width: 0; box-sizing: border-box; }
 }
-/* The side-by-side layout needs room for the default phrases at the full picker width. */
+/* 16em keeps the ending phrases beside the intro instead of across a gutter. */
 @media (min-width: 1180px) {
   #settings[data-look="plain"] .row[data-label="ending phrases"] { flex-direction: row; align-items: flex-start; }
-  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { flex: 0 1 19em; max-width: 19em; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { flex: 0 1 16em; max-width: 16em; }
   #settings[data-look="plain"] .table .trow.ending { grid-template-columns: minmax(0, 1fr) minmax(9.25em, 22em) auto; }
 }
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
