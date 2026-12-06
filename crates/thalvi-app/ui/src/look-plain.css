@@ -15,7 +15,6 @@
   --badge-pad-y: 2px;
   --badge-shadow: none;
   --badge-text: var(--fg);
-  --band: light-dark(#e8e8e8, #383838);
   --bar-bezel: 1px;
   --bar-bg: var(--surf);
   --bar-edge: var(--line);
@@ -88,7 +87,6 @@
   --check-w: 36px;
   --choice-on-bg: light-dark(#dfe9f3, #233a4e);
   --choice-on-edge: var(--neon);
-  --choice-on-row-bg: light-dark(#bcd4ea, #2b4560);
   --chip-gap: 2px;
   --chip-left: 6px;
   --chip-right: 2px;
@@ -98,7 +96,7 @@
   --code-pad-x: 8px;
   --code-pad-y: 6px;
   --control-motion: 0.15s;
-  --control-text-max: 22em;
+  --control-text-max: 26em;
   --corner-display: none;
   --corner-glow: none;
   --deep: light-dark(#ececec, #333333);
@@ -345,28 +343,21 @@
   line-height: 22px;
   letter-spacing: 0.01em;
   color: var(--fg);
-  padding-bottom: 3px;
+  padding-bottom: 8px;
   border-bottom: var(--hairline) solid var(--line);
 }
 /* A headingless card's first row paints the heading, so its padding matches an h4's margins. */
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child { padding-top: 2px; padding-bottom: 6px; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child { padding-top: 0; padding-bottom: 4px; }
 @media (min-width: 561px) {
-  #settings[data-look="plain"] .grp > h4 {
-    margin: calc(-1 * var(--group-pad-y)) calc(-1 * var(--group-pad-x)) var(--h4-margin-bottom);
-    padding: 7px var(--group-pad-x) 8px;
-    border-bottom: 0;
-    border-radius: 5px 5px 0 0;
-    background: var(--band);
-  }
-  /* A headingless card's first label takes the band's full width, even when the row's control sits beside it. */
+  #settings[data-look="plain"] section[data-page] { max-width: 720px; }
+  #settings[data-look="plain"] .grp { padding: 14px 18px 10px; }
+  #settings[data-look="plain"] .grp > h4 { margin: 0 0 2px; padding: 0 0 9px; }
+  /* A headingless card's first label keeps the full first line above its control. */
   #settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
   #settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child.wide > .what { max-width: none; }
   #settings[data-look="plain"] .grp:not(:has(> h4)) > .row:first-child > .what > span {
-    padding: 7px var(--group-pad-x) 8px;
-    margin: calc(-1 * (var(--group-pad-y) + 2px)) calc(-1 * var(--group-pad-x)) 4px;
-    border-bottom: 0;
-    border-radius: 5px 5px 0 0;
-    background: var(--band);
+    margin: 0 0 2px;
+    padding: 0 0 9px;
   }
 }
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
@@ -398,6 +389,9 @@
 }
 #settings[data-look="plain"] .what > :is(span, label) { font-weight: 500; }
 #settings[data-look="plain"] .what small { font-size: var(--fs-12); }
+@media (min-width: 561px) {
+  #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
+}
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
    Clear button, so a form's fields line up and the label keeps its side. */
 #settings[data-look="plain"] .ctl > .stack > :is(input:not([type="checkbox"], [type="range"], [type="number"], [type="search"]), select, textarea),
@@ -412,7 +406,7 @@
 #settings[data-look="plain"] .keys .trow > :is(select, button) { flex: none; }
 #settings[data-look="plain"] .keys .trow > kbd.key { flex: 0 1 auto; max-width: 100%; }
 #settings[data-look="plain"] .keys kbd.key {
-  min-width: 5ch;
+  min-width: 5.5ch;
   padding: 2px 8px;
   border: var(--hairline) solid var(--line);
   border-radius: 4px;
@@ -422,16 +416,20 @@
   text-align: center;
 }
 #settings[data-look="plain"] .choice[data-on="true"] {
-  background: var(--choice-on-row-bg);
+  background: none;
   box-shadow: inset 3px 0 0 var(--choice-on-edge);
 }
 #settings[data-look="plain"] .badge[data-on="true"] { background: var(--choice-on-bg); }
-/* The open microphone's pill matches the picker below it, so the Right now column keeps one control height. */
 #settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 30px;
-  padding-block: 0;
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  font: 500 var(--fs-13) var(--sans);
+  text-align: right;
 }
 /* The cached built-in model's picker already ends in "— Ready"; every other state keeps its badge. */
 #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .badge[data-on="true"] { display: none; }
@@ -451,6 +449,11 @@
   /* The two Keys actions share one line where they fit; the save and failure messages keep their own line below them. */
   #settings[data-look="plain"] .row[data-label="add a keybind"] > .ctl > .stack { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
   #settings[data-look="plain"] .row[data-label="add a keybind"] :is(.applied, .note) { flex: 1 0 100%; text-align: right; }
+  /* A keybind reads as three groups: what it does, its key, then the actions on it. */
+  #settings[data-look="plain"] .keys .trow { gap: 6px; }
+  #settings[data-look="plain"] .keys .trow > kbd.key { min-width: 5.5em; margin-left: 8px; }
+  #settings[data-look="plain"] .keys .trow > kbd.key + button { margin-left: -2px; }
+  #settings[data-look="plain"] .keys .trow > button:last-child { margin-left: 6px; }
 }
 @media (min-width: 780px) {
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide { max-width: none; }
@@ -465,8 +468,8 @@
 }
 @media (min-width: 1180px) {
   #settings[data-look="plain"] .row[data-label="ending phrases"] { flex-direction: row; align-items: flex-start; }
-  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { flex: 0 1 17em; max-width: 17em; }
-  #settings[data-look="plain"] .table .trow.ending { grid-template-columns: minmax(0, 1fr) minmax(9.25em, 22em) auto; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { flex: 0 1 13em; max-width: 13em; }
+  #settings[data-look="plain"] .table .trow.ending { grid-template-columns: minmax(0, 1fr) minmax(9.25em, 16em) auto; }
 }
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
 @media (max-width: 560px) {
