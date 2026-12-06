@@ -38,16 +38,6 @@ const NAV_GROUPS: ReadonlyArray<readonly [label: string, pageIds: readonly strin
   ["Desktop", ["overlay", "history", "app"]],
 ];
 
-function navParts(title: string): { lead: string; rest: string; wrap: boolean } {
-  const space = title.indexOf(" ");
-  if (space === -1) return { lead: title, rest: "", wrap: false };
-  const comma = title.indexOf(", ");
-  const at = comma === -1 ? space : comma;
-  const lead = title.slice(0, comma === -1 ? at : at + 1);
-  const rest = title.slice(at + (comma === -1 ? 1 : 2));
-  return { lead, rest, wrap: rest.split(" ").filter((word) => word !== "").length > 2 };
-}
-
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
   const items = el("div", { class: "items" });
@@ -355,14 +345,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
     if (navButtons.length === 0) {
       navButtons = pages.map((page) => {
-        const { lead, rest, wrap } = navParts(page.title);
-        const button = el(
-          "button",
-          { type: "button", "data-page": page.id, ...(wrap ? { "data-nav-wrap": "true" } : {}) },
-          el("span", { class: "nav-lead" }, lead),
-          rest === "" ? "" : " ",
-          el("span", { class: "nav-rest" }, rest),
-        );
+        const button = el("button", { type: "button", "data-page": page.id }, page.title);
         button.addEventListener("click", () => {
           open(page.id);
         });
