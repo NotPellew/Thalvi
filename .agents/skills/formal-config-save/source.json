@@ -39,7 +39,7 @@
         "AppState::apply": "9670312f107a66855bb561a4e98616a5649fc95df5cd1e6252d79b67b51cd071",
         "serve_requests": "0ccca824b2f2bfba134c9fc215ebc35107b02d1272892311cdfd8954073ffba9",
         "Live::save": "d4b1996ee5b67b71ff3626034204841e40ec87bc8a7458760c5d7b5acf16e242",
-        "Live::set_switch": "b11503646732cd62b72b93b5b556c5b443aec254c687f5605c90187fcd8a3ae3",
+        "Live::set_switch": "cf55a803de8a3f5de9c12a914ffb591031cc980e8185bead345e35f05d980ab1",
         "SyncedConfig::set": "b5ad12a4a7858263350717c4507085276684987c76e49060327a2b64f91d76af"
       }
     },

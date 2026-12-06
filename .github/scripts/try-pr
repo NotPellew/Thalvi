@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Switch between the normal Thalvi AppImage and a published test build.
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: try-pr N | --back | --help' \
+    'Download and run PR N with its own settings, or return to Thalvi.AppImage.'
+}
+
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+case ${1:-} in
+  --help) usage; exit 0 ;;
+  --back) ;;
+  *) [[ ${1:-} =~ ^[1-9][0-9]*$ ]] || { usage >&2; exit 2; } ;;
+esac
+[[ $# == 1 ]] || { usage >&2; exit 2; }
+
+repo=NotPellew/Thalvi
+api=https://api.github.com/repos/$repo
+tag=desktop-test-builds
+applications=$HOME/Applications
+settings=${XDG_CONFIG_HOME:-$HOME/.config}/thalvi
+normal=$applications/Thalvi.AppImage
+[[ -x $normal ]] || fail "No normal Thalvi AppImage at $normal."
+
+if [[ $1 == --back ]]; then
+  launch=("$normal")
+else
+  pr=$1
+  head() {
+    curl -fsL "$api/pulls/$pr" |
+      jq -er 'select(.state == "open" and (.head.sha | test("^[0-9a-f]{40}$"))) | .head.sha'
+  }
+
+  missing() { fail "PR #$pr has no test build. Add the try label."; }
+  stale() { fail "PR #$pr's test build is for an older commit. Wait for CI or re-add the try label."; }
+
+  revision=$(head) || missing
+  work=$(mktemp -d "$applications/.try-pr.XXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  status=$(curl -sSL -o "$work/release.json" -w '%{http_code}' "$api/releases/tags/$tag")
+  case $status in
+    404) missing ;;
+    200) ;;
+    *) fail "GitHub could not list test builds (HTTP $status)." ;;
+  esac
+  asset=Thalvi-pr$pr-${revision:0:7}.AppImage
+  if ! digest=$(jq -er --arg name "$asset" --arg label "$asset at $revision" \
+    '.assets[] | select(.name == $name and .label == $label) | .digest // ""' "$work/release.json"); then
+    if jq -e --arg pattern "^Thalvi-pr$pr-[0-9a-f]{7}[.]AppImage$" \
+      'any(.assets[]; .name | test($pattern))' "$work/release.json" >/dev/null; then
+      stale
+    fi
+    missing
+  fi
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'GitHub did not provide the test build checksum.'
+  curl -fsSL "https://github.com/$repo/releases/download/$tag/$asset" -o "$work/image"
+  printf '%s  %s\n' "${digest#sha256:}" "$work/image" | sha256sum --status -c - ||
+    fail 'The test build did not match its checksum. Try the download again.'
+  chmod +x "$work/image"
+  image=$applications/Thalvi-pr$pr.AppImage
+  config=$settings/desktop.pr-$pr.json
+  launch=("$image" "$config")
+fi
+
+mkdir -p "$settings"
+exec 9>"$settings/.try-pr.lock"
+flock -n 9 || fail 'Another try-pr command is running.'
+
+if [[ $1 != --back ]]; then
+  [[ $(head) == "$revision" ]] || stale
+fi
+if pgrep -u "$UID" -x thalvi-desktop >/dev/null; then
+  "$normal" quit || fail 'Thalvi did not accept the quit request.'
+  for ((attempt=0; attempt<100; attempt++)); do
+    pgrep -u "$UID" -x thalvi-desktop >/dev/null || break
+    sleep .1
+  done
+  if pgrep -u "$UID" -x thalvi-desktop >/dev/null; then
+    fail 'Thalvi did not stop.'
+  fi
+fi
+
+if [[ $1 != --back ]]; then
+  if [[ -f $settings/desktop.json ]]; then
+    install -m 600 -- "$settings/desktop.json" "$work/config"
+  else
+    printf '{}\n' > "$work/config"
+    chmod 600 "$work/config"
+  fi
+  install -m 600 -- "$work/config" "$config"
+  mv -fT -- "$work/image" "$image"
+fi
+
+nohup "${launch[@]}" </dev/null >/dev/null 2>&1 9>&- &
+printf 'Starting %s\n' "${launch[0]}"

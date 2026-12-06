@@ -1474,19 +1474,33 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_install_that_cannot_update_itself_says_so_without_asking_the_network() {
-        let rig = Rig::start("0.1.0");
-        rig.fake.script().unsupported = Some("Run Thalvi as the AppImage to update it.");
-        rig.usable();
-        Rig::pass(30).await;
-        rig.updates.check_now();
-        Rig::pass(5).await;
-        assert_eq!(
-            rig.phase(),
-            Phase::Unsupported {
-                message: "Run Thalvi as the AppImage to update it.".to_owned()
+        // Both channels, and both reasons an install cannot update itself on either OS: not the
+        // AppImage, and a test build of a pull request.
+        for channel in [UpdateChannel::Stable, UpdateChannel::Development] {
+            for reason in [
+                "Run Thalvi as the AppImage to update it.",
+                "Test build of PR #1020. It doesn't update itself.",
+            ] {
+                let rig = Rig::start_with("0.1.0", Snapshot::start(None), channel);
+                rig.fake.script().unsupported = Some(reason);
+                rig.usable();
+                Rig::pass(30).await;
+                rig.updates.check_now();
+                Rig::pass(5).await;
+                let case = format!("{channel:?} {reason}");
+                assert_eq!(
+                    rig.phase(),
+                    Phase::Unsupported {
+                        message: reason.to_owned()
+                    },
+                    "{case}"
+                );
+                let script = rig.fake.script();
+                assert_eq!(script.checks, 0, "{case}");
+                assert_eq!(script.downloads, 0, "{case}");
+                assert!(script.installs.is_empty(), "{case}");
             }
-        );
-        assert_eq!(rig.fake.script().checks, 0);
+        }
     }
 
     #[tokio::test(start_paused = true)]

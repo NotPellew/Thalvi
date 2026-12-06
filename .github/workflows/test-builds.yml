@@ -1,0 +1,80 @@
+name: Publish desktop test builds
+run-name: >-
+  ${{ github.event_name == 'pull_request_target' && github.event.action == 'labeled' &&
+  github.event.label.name == 'try' &&
+  format('Try PR #{0} at {1}', github.event.number, github.event.pull_request.head.sha) ||
+  'Publish desktop test builds' }}
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    types: [labeled, unlabeled, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: >-
+      github.event.repository.default_branch == 'main' &&
+      ((github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success') ||
+      github.event.action == 'closed' ||
+      github.event.label.name == 'try')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.request.outputs.pr }}
+      head: ${{ steps.request.outputs.head }}
+      run: ${{ steps.request.outputs.run }}
+      action: ${{ steps.request.outputs.action }}
+      approval: ${{ steps.request.outputs.approval }}
+    steps:
+      # For both events github.sha is a revision of main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/test-builds.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: request
+        run: python3 -I .github/scripts/test-builds.py resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    needs: resolve
+    if: needs.resolve.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: desktop-test-builds-${{ needs.resolve.outputs.pr }}
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/test-builds.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # Script from main streams package bytes to fixed names in a temp directory.
+      - run: python3 -I .github/scripts/test-builds.py apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.resolve.outputs.pr }}
+          HEAD: ${{ needs.resolve.outputs.head }}
+          BUILD_RUN: ${{ needs.resolve.outputs.run }}
+          ACTION: ${{ needs.resolve.outputs.action }}
+          APPROVAL: ${{ needs.resolve.outputs.approval }}

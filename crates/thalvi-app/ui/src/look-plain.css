@@ -498,7 +498,7 @@
 }
 #settings[data-look="plain"] .badge[data-on="true"] { background: var(--choice-on-bg); }
 #settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge,
-#settings[data-look="plain"] .row[data-label="version"] .ctl > .badge {
+#settings[data-look="plain"] .app-version > output.badge {
   display: inline;
   min-height: 0;
   padding: 0;

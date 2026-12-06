@@ -161,27 +161,24 @@ real clipboard, input or settings.
 
 ## Git and PRs
 
-- Commit in small steps that each say what changed. PRs land as merge
-  commits, so a branch's commits stay in the history. Tidying a branch
-  before merge is fine; don't squash it into one commit.
-- Branches: `<type>/<slug>`, three hyphenated words or fewer, cut from
-  `main`.
+- Use small, descriptive commits. Tidy branches as needed before landing
+  their commits with a merge commit.
+- Cut `<type>/<slug>` branches from `main`, with up to three hyphenated words.
 - A release bumps the version on `main` through a PR (`chore(desktop):
   release X.Y.Z`), then tags `desktop-vX.Y.Z` on `main`.
-- The PR title becomes the merge commit's subject. The body states the
-  problem, then the fix. PRs target `main`. `Closes #N` closes the issue
-  when the PR merges. The Issues workflow reopens those issues when a merged
-  `Reverts #N` PR takes the change out. Use `Refs #N` when a PR only touches
-  one.
+- Target `main`. The PR title becomes the merge subject. Describe the
+  problem, then the fix. Use `Closes #N` to close an issue on merge,
+  `Reverts #N` to reopen it, or `Refs #N` to cite it.
 - A PR merges once the required checks pass.
-- Use `.github/pull_request_template.md` for every PR body, including PRs
-  created through CLI tools; preserve its headings and remove instructional
-  comments.
-- A PR that edits or deletes an existing test names each one under Changed
-  tests, with why it changed.
+- Keep the headings in `.github/pull_request_template.md` in every PR
+  body and remove its instructional comments.
+- Name each edited or deleted test under Changed tests and give the reason.
 - Label every issue `area:desktop`, plus `windows`
   when Windows behaviour is involved. `ready` marks an issue an agent
   can take; `ci-regression` marks the one the heavy tier files.
+- Add the `try` label to a PR to publish its AppImage and Windows test installer.
+  Remove it to withdraw the downloads. On a fork PR, publishing consumes the
+  label, so add it again for each commit you want to test.
 - When opening an issue, use the matching form in `.github/ISSUE_TEMPLATE/`.
   For CLI-created issues, use its field labels as Markdown headings. Blank
   issues remain available for cases neither form fits; issues are optional.
