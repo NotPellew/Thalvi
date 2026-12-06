@@ -3,6 +3,7 @@
 //! One `!Send` owner runs on a current-thread runtime and `LocalSet`, so the voice activity and
 //! wake detectors never cross a thread and every timer follows the runtime's clock.
 
+mod conclude;
 mod drive;
 pub mod fakes;
 mod frames;
@@ -23,13 +24,13 @@ use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
 use crate::hold::{Action, KeyMode, KeyState, Presses, Refusal};
-use crate::metrics::{Dictation, Event, RecordKinds, Recorder};
+use crate::metrics::{Event, RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
-use crate::recognizer::{Recognizer, RecognizerSession, SpeechSource};
-use crate::replacements::{self, Replacements};
+use crate::recognizer::{Recognizer, SpeechSource};
+use crate::replacements::Replacements;
 use crate::secondary::Language;
 use crate::spoken;
-use crate::style::{self, Style};
+use crate::style::Style;
 use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeFrame};
@@ -708,247 +709,6 @@ where
                 notice: live.notice.clone(),
             },
         });
-    }
-
-    /// Plays the cue that ends the capture, releases the recognizer and settles the outcome.
-    async fn conclude(
-        &mut self,
-        done: Done,
-        decided: Instant,
-        live: Option<Live<R::Session>>,
-        dictation: &Dictation,
-    ) -> CaptureOutcome {
-        let (session, sent, recoverable_text) = match live {
-            // Dropping the rest stops any cue still playing.
-            Some(live) => (Some(live.session), live.sent, recoverable(&live.text)),
-            None => (None, Vec::new(), None),
-        };
-        if !sent.is_empty() {
-            self.recorder
-                .speech(dictation, sent.as_flattened().to_vec());
-        }
-        let outcome = match done {
-            Done::Stopped => {
-                if let Some(session) = session {
-                    session.cancel().await;
-                }
-                CaptureOutcome::Cancelled {
-                    dictated: recoverable_text,
-                }
-            }
-            Done::NeverMind(dictated) => {
-                self.gate.set_enabled(false);
-                self.end_with(Cue::Cancelled, decided, session, false).await;
-                CaptureOutcome::Cancelled { dictated }
-            }
-            Done::Failed(error) => {
-                self.gate.set_enabled(false);
-                self.end_with(Cue::Error, decided, session, false).await;
-                CaptureOutcome::Failed {
-                    error,
-                    recoverable_text,
-                }
-            }
-            Done::Accepted(request) => {
-                self.gate.set_enabled(false);
-                if self.end_with(Cue::Accepted, decided, session, true).await {
-                    self.finish_transcript(CaptureOutcome::Accepted(request), decided)
-                        .await
-                } else {
-                    CaptureOutcome::cancelled_with(request.text)
-                }
-            }
-            // A submit is prepared inside the capture, before its confirmation.
-            Done::Prepare(_) => {
-                CaptureOutcome::cancelled_with(recoverable_text.unwrap_or_default())
-            }
-        };
-        self.recorder.text(
-            dictation,
-            match &outcome {
-                CaptureOutcome::Accepted(request) => {
-                    format!("accepted ({}): {}", request.route.name(), request.text)
-                }
-                CaptureOutcome::Cancelled { .. } => "cancelled".to_owned(),
-                CaptureOutcome::Failed { error, .. } => format!("failed: {error}"),
-            },
-        );
-        outcome
-    }
-
-    async fn finish_transcript(
-        &mut self,
-        outcome: CaptureOutcome,
-        decided: Instant,
-    ) -> CaptureOutcome {
-        let outcome = match outcome {
-            CaptureOutcome::Accepted(mut request)
-                if matches!(request.route, CaptureRoute::Paste | CaptureRoute::Write) =>
-            {
-                request.text = self.format_final_text(request.text);
-                CaptureOutcome::Accepted(request)
-            }
-            other => other,
-        };
-        match outcome {
-            CaptureOutcome::Accepted(request) if request.route == CaptureRoute::Write => {
-                self.write(request.text).await
-            }
-            CaptureOutcome::Accepted(request) if request.route == CaptureRoute::Paste => {
-                let outcome = if self.cleans_dictation(&request.text) {
-                    self.clean(request, decided).await
-                } else {
-                    CaptureOutcome::Accepted(request)
-                };
-                match outcome {
-                    CaptureOutcome::Accepted(mut request) => {
-                        request.text = self.style_text(request.text);
-                        CaptureOutcome::Accepted(request)
-                    }
-                    other => other,
-                }
-            }
-            outcome => outcome,
-        }
-    }
-
-    /// Plays `cue` while releasing `session`: closed when the capture was accepted, cancelled
-    /// otherwise. Accepted captures wait only for release; the cue keeps playing independently.
-    async fn end_with(
-        &mut self,
-        cue: Cue,
-        decided: Instant,
-        session: Option<R::Session>,
-        close: bool,
-    ) -> bool {
-        let release = async {
-            match session {
-                Some(session) if close => session.close().await,
-                Some(session) => session.cancel().await,
-                None => {}
-            }
-        };
-        if !close {
-            let (completed, ()) = tokio::join!(self.end_cue(cue, decided), release);
-            return completed;
-        }
-        while self.ending_cues.try_join_next().is_some() {}
-        let played = self.cue(cue, Mic::Muted, decided);
-        let metrics = self.recorder.metrics();
-        let notice = Rc::clone(&self.notice);
-        let mut cancel = self.cancel.clone();
-        let gate = self.gate.clone();
-        let state = self.state.clone();
-        let cues = Rc::clone(&self.cues);
-        self.ending_cues.spawn_local(async move {
-            {
-                let called = std::time::Instant::now();
-                let started = Instant::now();
-                tokio::pin!(played);
-                tokio::select! {
-                    biased;
-                    _ = cancel.changed() => {
-                        let end = CueEnd {
-                            cue,
-                            played: true,
-                            took: started.elapsed(),
-                            waited: started.saturating_duration_since(decided),
-                            result: Ok(cues.timing_since(called)),
-                        };
-                        cue_metric(&metrics, Event::EndCue, &end, "cancelled");
-                    }
-                    end = &mut played => {
-                        let outcome = if end.result.is_ok() { "ok" } else { "error" };
-                        cue_metric(&metrics, Event::EndCue, &end, outcome);
-                        if let Err(error) = end.result {
-                            notice(&format!("{error} The capture continues."));
-                        }
-                    }
-                }
-            }
-            if *state.borrow() == EngineState::Listening {
-                gate.set_enabled(true);
-            }
-        });
-        tokio::pin!(release);
-        tokio::select! {
-            biased;
-            _ = self.cancel.changed() => {
-                release.await;
-                false
-            }
-            () = &mut release => true,
-        }
-    }
-
-    /// Whether there are words to send through the configured cleanup model.
-    fn cleans_dictation(&self, text: &str) -> bool {
-        self.writing.as_ref().is_some_and(Writing::clean_dictation) && has_words(text)
-    }
-
-    /// Cleans an armed submit before its confirmation is published, so that confirmation is the
-    /// text that will be sent. A cancel sends nothing. `decided` is the dictation final, where
-    /// the 3 s limit starts.
-    async fn prepare_submit(
-        &mut self,
-        frames: &mut impl FrameSource,
-        live: &mut Live<R::Session>,
-        request: CaptureRequest,
-        decided: Instant,
-    ) -> Option<Done> {
-        match self.clean(request, decided).await {
-            CaptureOutcome::Cancelled { .. } => Some(Done::Stopped),
-            CaptureOutcome::Failed { error, .. } => Some(Done::Failed(error)),
-            CaptureOutcome::Accepted(cleaned) => {
-                if let Some(error) = frames.failure().filter(interrupts_capture) {
-                    return Some(self.interrupt(frames, live, error, Vec::new(), None).await);
-                }
-                if let Some(pending) = live.text.pending_mut() {
-                    pending.text = self.style_text(cleaned.text);
-                    // The pause is the confirmation of this text, so it starts now. Time spent
-                    // cleaning does not count toward it.
-                    if matches!(pending.window, QuietWindow::CountingDown { .. }) {
-                        pending.window = QuietWindow::CountingDown {
-                            since: Instant::now(),
-                        };
-                    }
-                }
-                self.arm_pending(live);
-                self.publish(live);
-                None
-            }
-        }
-    }
-
-    /// Applies local rules before cleanup, writing or a submit's confirmation.
-    fn format_final_text(&self, text: String) -> String {
-        let rules = &self.final_text_rules;
-        let formatted = replacements::format_final(
-            text,
-            &rules.replacements,
-            rules.numbers_as_digits,
-            rules.spoken,
-            self.language,
-            &rules.words,
-        );
-        if formatted.rewritten > 0 {
-            self.recorder.metric(
-                Event::Numbers,
-                "ok",
-                None,
-                json!({"count": formatted.rewritten}),
-            );
-        }
-        formatted.text
-    }
-
-    fn style_text(&self, text: String) -> String {
-        let style = self.final_text_rules.style;
-        if style == Style::AsSaid {
-            text
-        } else {
-            style::apply(&text, style, self.language)
-        }
     }
 
     /// Sends the text that would be delivered through the writing endpoint with the built-in
