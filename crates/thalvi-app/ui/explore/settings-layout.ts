@@ -9,6 +9,7 @@ declare const process: { exitCode: number | undefined };
 // The 1000×760 size recorded in #728 checks Speech-to-text models & corrections only.
 const viewports = [
   { width: 400, height: 680, pages: null },
+  { width: 561, height: 680, pages: ["Mic, wake words, shortcuts & limits"] },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
