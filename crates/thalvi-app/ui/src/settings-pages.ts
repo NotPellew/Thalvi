@@ -2384,9 +2384,9 @@ function speech(context: PageContext): SpeechRows {
     "chat/writing/endpoint",
     `Server address, model & key${writingWhere === "" ? "" : ` · ${writingWhere}`}${writing?.has_key === true ? " · key set" : ""}`,
     [
-      row("Writing endpoint address", "Writes a dictation out on “write that out”.", writingUrl),
-      row("Writing model", "Pick the model name on your existing server.", writingModel),
-      row("Writing API key", "Saved in the config. Blank keeps the saved key.", writingKeyField),
+      row("Writing endpoint address", "Server address that rewrites your text.", writingUrl),
+      row("Writing model", "The model name to request at that address.", writingModel),
+      row("Writing API key", ["The key the server asks for.", "Blank keeps the saved key."], writingKeyField),
     ],
     { open: writingUnset, invalid: writingUnset },
   );
@@ -2400,7 +2400,7 @@ function speech(context: PageContext): SpeechRows {
       learning: learned.switchRow,
     },
     chat: {
-      source: [row("Chat model source", "Runs locally or on your own server.", source)],
+      source: [row("Chat model source", "On-device, or a server of your own.", source)],
       localRuntime: [localRuntime],
       localModel: [localModel],
       endpoint: manualRows,
@@ -2526,7 +2526,7 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
 function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement[]; draft: HTMLElement[] } {
   return {
     show: [
-      row("Show the overlay", "Final pass always previews Submit.",
+      row("Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."],
         controls.toggle(settings.overlay.show, (value) =>
           apply((next) => {
             next.overlay.show = value;
@@ -2579,7 +2579,7 @@ function sounds({ settings, controls, apply }: PageContext): Record<keyof Settin
     wake: sound("wake", "Wake", "Thalvi heard the wake phrase and is listening."),
     provisional: sound("provisional", "Ending heard", "An ending phrase was heard; the countdown began."),
     cancelled: sound("cancelled", "Cancelled", "The capture was cancelled."),
-    accepted: sound("accepted", "Accepted", "The capture was delivered."),
+    accepted: sound("accepted", "Accepted", "Plays after Thalvi delivers a dictation."),
     error: sound("error", "Error", "Something failed."),
   };
 }
@@ -3058,7 +3058,7 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
 
   return {
     row: [
-      row("Last dictation", "Fix it, then copy it. Editing sends nothing.",
+      row("Last dictation", ["Edit and copy your most recent text.", "Editing sends nothing."],
         { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
     ],
     refresh,
