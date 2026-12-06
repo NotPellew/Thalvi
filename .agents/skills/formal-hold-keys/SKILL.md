@@ -33,9 +33,8 @@ Four properties, each checked on the real code:
 
 ## Covers
 
-Sync commit: `7d41559d42dee90001b326d5df0ab781cd9ac53c`. [source.json](source.json) records the
-whole-file hash of `hold.rs`. Matching hashes establish synchronization only, not that the event
-model fits.
+[source.json](source.json) records a hash of each mapped item in `hold.rs`. Matching hashes
+establish synchronization only, not that the event model fits.
 
 Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 
@@ -125,8 +124,11 @@ to make a run pass.
 
 ## When the covered code changes
 
-1. Read the `hold.rs` diff and commit messages since the sync commit. Check
-   whether the change alters what the harness assumes: the two rows and their
+1. Run `python3 .github/scripts/formal-source-hashes.py`; it names each mapped item
+   that changed. Read those items and their diff since the last commit that changed
+   `source.json` (`git log -1 --format=%H -- .agents/skills/formal-hold-keys/source.json`).
+   A new function that reads or writes the key state is mapped by adding its name with an
+   empty hash. Check whether the change alters what the harness assumes: the two rows and their
    `key`/`set`/`set_write` entry points, a look being `is_over` then `take` then
    `take_lost`, the 1 s overtake window (real wall time, not a fake clock), which
    arrivals Hyprland or the hook can produce per mode, and which presses the
@@ -139,11 +141,9 @@ to make a run pass.
 3. Change a property only for a promise that changed on purpose, with evidence
    (a doc comment, test, `decisions/` entry or commit message), and record the
    old wording, the new wording and that evidence here.
-4. Update the SHA-256 in `source.json` (`sha256sum crates/thalvi-desktop/src/hold.rs`),
-   and move `sync_commit` only after confirming the harness describes that
-   commit; for an uncommitted change, keep the previous commit; the next
-   maintenance pass reads from it. Do not write which commit a hash describes; `source.json` is that record. If the sync
-   commit is missing from history (a rebase), read from the last commit that changed `source.json`.
+4. Only after confirming the harness describes the changed items, run
+   `python3 .github/scripts/formal-source-hashes.py --update formal-hold-keys` and commit
+   `source.json` with the code change.
 5. Run the check and `--self-test`. After a fix, every property must report
    `HOLDS`. Add a `MUTATIONS` entry that reproduces the original failure.
 
