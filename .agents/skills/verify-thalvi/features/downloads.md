@@ -15,8 +15,8 @@ Spec: none — no runner drives the real app; download, hashing and timeouts are
 
 ## How to get to it (user POV)
 
-- Settings → **Mic, wake & shortcuts** → **Wake phrase & activation** → **Wake model (dictation)**.
-- Settings → **Speech-to-text & fixes** → **On this computer**; Settings → **Writing server, spoken format & cleanup** → **Download chat model**.
+- Settings → **Mic, wake, keys & limits** → **Wake phrase & activation** → **Wake model (dictation)**.
+- Settings → **Speech-to-text & fixes** → **On this computer**; Settings → **Writing server, prompts, spoken format & cleanup** → **Download chat model**.
 - `thalvi-desktop models` and `thalvi-desktop model-download <wake|speech|chat> NAME`, which show nothing on screen.
 
 ## Driving it with the rig
@@ -40,7 +40,7 @@ Layout checks).
 
 | Screen (checked when it first appears) | Layout: elements checked | Wait: action → awaited element, normal, limit | Fallback signal |
 |---|---|---|---|
-| Mic, wake & shortcuts (Choose a model) | `switch=Listening`, `combobox=Microphone`, `switch=Wake words`, `combobox=Wake model (dictation)`, `heading=Keys` | none: loaded with Settings | none |
+| Mic, wake, keys & limits (Choose a model) | `switch=Listening`, `combobox=Microphone`, `switch=Wake words`, `combobox=Wake model (dictation)`, `heading=Keys` | none: loaded with Settings | none |
 | Wake model row (all steps) | none beyond the page | `Down` on the drop-down or `Return` on **Download** → **Downloading…** in the row, 0.1–0.23 s, 1 s | the row stays on **Not downloaded** with no message |
 | Download overlay (Choose a model) | the overlay lies wholly inside the screen at top centre, by screenshot | `Down` on the drop-down → **Downloading the wake word model.** in the overlay, 0.22 s (one run), 1 s | none |
 

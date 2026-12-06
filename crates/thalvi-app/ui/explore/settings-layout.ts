@@ -9,7 +9,7 @@ declare const process: { exitCode: number | undefined };
 // The 1000×760 size recorded in #728 checks Speech-to-text & fixes only.
 const viewports = [
   { width: 400, height: 680, pages: null },
-  { width: 561, height: 680, pages: ["Mic, wake & shortcuts"] },
+  { width: 561, height: 680, pages: ["Mic, wake, keys & limits"] },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
@@ -196,7 +196,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }
-    if (name === "Writing server, spoken format & cleanup" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (name === "Writing server, prompts, spoken format & cleanup" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
@@ -218,7 +218,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Writing server, spoken format & cleanup") {
+    if (name === "Writing server, prompts, spoken format & cleanup") {
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

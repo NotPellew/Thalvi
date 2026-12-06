@@ -187,7 +187,7 @@ describe("pages", () => {
     expect(shape).toEqual([
       {
         id: "listening",
-        title: "Mic, wake & shortcuts",
+        title: "Mic, wake, keys & limits",
         groups: {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
@@ -215,10 +215,10 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing server, spoken format & cleanup",
+        title: "Writing server, prompts, spoken format & cleanup",
         groups: {
           "Source & server": ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key"],
-          "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation"],
+          "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
           "Prompt & openings": ["writing prompt", "opening phrases", "app styles"],
         },
       },
@@ -233,7 +233,7 @@ describe("pages", () => {
       },
       {
         id: "history",
-        title: "Dictation history & privacy",
+        title: "Last dictation, history & privacy",
         groups: {
           "Latest draft": ["last dictation"],
           "History retention": ["keep a history", "entries to keep"],
@@ -287,12 +287,12 @@ describe("pages", () => {
     if (!picker) throw new Error("no page picker");
     expect(picker.getAttribute("aria-label")).toBe("Settings page");
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
-      ["listening", "Mic, wake & shortcuts"],
+      ["listening", "Mic, wake, keys & limits"],
       ["recognition", "Speech-to-text & fixes"],
       ["commands", "Paste, send & commands"],
-      ["chat", "Writing server, spoken format & cleanup"],
+      ["chat", "Writing server, prompts, spoken format & cleanup"],
       ["overlay", "Overlay, theme & sounds"],
-      ["history", "Dictation history & privacy"],
+      ["history", "Last dictation, history & privacy"],
       ["app", "App & updates"],
     ]);
     expect(picker.value).toBe("recognition");
@@ -2725,7 +2725,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing server, spoken format & cleanup") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing server, prompts, spoken format & cleanup") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();
@@ -2851,7 +2851,7 @@ describe("writing", () => {
 
   describe("spoken commands", () => {
     const formatting = (): HTMLInputElement => control("Spoken formatting", "input");
-    const symbols = (): HTMLInputElement => control("Spoken symbols", "input");
+    const symbols = (): HTMLInputElement => control("Spoken punctuation & symbols", "input");
 
     it("stores the independent switches only when on and needs no endpoint", async () => {
       const stub = await open();

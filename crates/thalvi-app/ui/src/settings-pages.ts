@@ -1065,7 +1065,7 @@ function commands(context: PageContext): {
     );
   const timings = [
     pause("paste", "Quiet before paste", "Pause before paste, not send, 0 to 5 s."),
-    pause("submit", "Quiet before paste and Enter", "Pause before paste and send, 0 to 5 s."),
+    pause("submit", "Quiet before paste and Enter", "Time to cancel before pasting and sending, 0 to 5 s."),
     pause("task", "Quiet before running a task", "Time to keep talking or cancel, 0 to 5 s."),
   ];
   const pauses = settings.ending_pause;
@@ -2387,7 +2387,7 @@ function speech(context: PageContext): SpeechRows {
     "chat/writing/endpoint",
     `Server address, model & key${writingWhere === "" ? "" : ` · ${writingWhere}`}${writing?.has_key === true ? " · key set" : ""}`,
     [
-      row("Writing endpoint address", "Server address that rewrites your text.", writingUrl),
+      row("Writing endpoint address", "Send writing requests to this server address.", writingUrl),
       row("Writing model", "The model name to request at that address.", writingModel),
       row("Writing API key", ["The key the server asks for.", "Blank keeps the saved key."], writingKeyField),
     ],
@@ -2403,7 +2403,7 @@ function speech(context: PageContext): SpeechRows {
       learning: learned.switchRow,
     },
     chat: {
-      source: [row("Chat model source", "On-device, or a server of your own.", source)],
+      source: [row("Chat model source", "Choose on-device writing or a server.", source)],
       localRuntime: [localRuntime],
       localModel: [localModel],
       endpoint: manualRows,
@@ -2416,7 +2416,7 @@ function speech(context: PageContext): SpeechRows {
         ),
       ],
       spokenFormatting: [row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting)],
-      spokenSymbols: [row("Spoken symbols", "Punctuation, say “comma”, “period”, “at sign”.", spokenSymbols)],
+      spokenSymbols: [row("Spoken punctuation & symbols", "Punctuation, say “comma”, “period”, “at sign”.", spokenSymbols)],
       cleanup: [
         row(
           "Clean up dictation",
@@ -3312,7 +3312,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context);
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Mic, wake & shortcuts", "Microphone, wake words, keyboard shortcuts and capture limits.", [
+    ["listening", "Mic, wake, keys & limits", "Microphone, wake words, keyboard shortcuts and capture limits.", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
@@ -3348,7 +3348,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing server, spoken format & cleanup", "Writing models, prompts and app styles.", [
+    ["chat", "Writing server, prompts, spoken format & cleanup", "Writing models and per-app instructions.", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,
@@ -3382,7 +3382,7 @@ export function buildPages(context: PageContext): Page[] {
         cueRows.error,
       ] },
     ]],
-    ["history", "Dictation history & privacy", "Recover the last dictation and manage diagnostic recordings.", [
+    ["history", "Last dictation, history & privacy", "Recover dictated text and manage diagnostic recordings.", [
       { heading: "Latest draft", rows: [hist.last] },
       { heading: "History retention", rows: [
         hist.keep,

@@ -358,7 +358,7 @@ async function play(session: Session, steps: readonly Step[], query: string, log
 const WAKE_DOWNLOADING = { model: "hey_mycroft", status: "Downloading…" } as const;
 const WAKE_READY = { ...WAKE_DOWNLOADING, status: "Ready" } as const;
 const WAKE_START: readonly Step[] = [
-  { kind: "click", name: "Mic, wake & shortcuts" },
+  { kind: "click", name: "Mic, wake, keys & limits" },
   { kind: "selectWake", model: WAKE_DOWNLOADING.model, expect: { wake: WAKE_DOWNLOADING } },
 ];
 
@@ -374,7 +374,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 531,
     title: "Listening, Change…, Space (hold-key recorder)",
     steps: [
-      { kind: "click", name: "Mic, wake & shortcuts" },
+      { kind: "click", name: "Mic, wake, keys & limits" },
       { kind: "click", name: "Change…" },
       { kind: "key", key: "Space" },
     ],
@@ -383,7 +383,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 532,
     title: "History, delete an entry",
     steps: [
-      { kind: "click", name: "Dictation history & privacy" },
+      { kind: "click", name: "Last dictation, history & privacy" },
       { kind: "click", name: "Delete the entry from" },
     ],
   },
@@ -401,7 +401,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 534,
     title: "Discard the last dictation",
     steps: [
-      { kind: "click", name: "Dictation history & privacy" },
+      { kind: "click", name: "Last dictation, history & privacy" },
       { kind: "key", key: "Tab" },
       { kind: "click", name: "Discard last dictation" },
       { kind: "type", text: "." },
@@ -437,7 +437,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 551,
     title: "Listening, Restore default after changing the hold key",
     steps: [
-      { kind: "click", name: "Mic, wake & shortcuts" },
+      { kind: "click", name: "Mic, wake, keys & limits" },
       { kind: "click", name: "Change…" },
       { kind: "type", text: "q" },
       { kind: "click", name: "Restore default" },
@@ -488,7 +488,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "a refused save keeps keyboard focus and gives a reason",
     query: `${PINNED}&fail=save`,
     steps: [
-      { kind: "click", name: "Mic, wake & shortcuts" },
+      { kind: "click", name: "Mic, wake, keys & limits" },
       { kind: "focus", name: "Wake words" },
       { kind: "key", key: "Space", expect: { refusal: "The settings could not be saved: permission denied." } },
     ],
@@ -540,7 +540,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Writing server, spoken format & cleanup" },
+      { kind: "click", name: "Writing server, prompts, spoken format & cleanup" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
