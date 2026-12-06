@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      server: ${{ steps.units.outputs.server }}
+      linux: ${{ steps.units.outputs.linux }}
       windows: ${{ steps.units.outputs.windows }}
       bundle: ${{ steps.units.outputs.bundle }}
       tests: ${{ steps.units.outputs.tests }}
@@ -52,11 +52,11 @@ jobs:
             units=$(.github/scripts/changed "$BASE" "$HEAD") || { echo "::warning::.github/scripts/changed failed, so everything runs"; units=all; }
           fi
           echo "Changed units: $units"
-          server=false windows=false bundle=false tests=none windows_tests=none
+          linux=false windows=false bundle=false tests=none windows_tests=none
           desktop_ui=false speech=false issues=false fuzz_build=false
           has() { [[ " $units " == *" $1 "* ]]; }
           if [[ $SCOPE == thalvi-app || $SCOPE == thalvi-asr || $SCOPE == thalvi-desktop ]]; then
-            server=true tests="-p $SCOPE"
+            linux=true tests="-p $SCOPE"
             if [[ $SCOPE == thalvi-app || $SCOPE == thalvi-desktop ]]; then windows=true windows_tests="-p $SCOPE"; fi
           elif [[ $SCOPE == desktop-ui ]]; then
             desktop_ui=true
@@ -66,18 +66,18 @@ jobs:
             echo "::error::Unknown scope $SCOPE"
             exit 1
           elif [[ $units == all ]]; then
-            server=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"
+            linux=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"
             desktop_ui=true speech=true issues=true fuzz_build=true
           else
             # The same packages as main's cached build: a narrower set unifies other features and rebuilds dependencies.
-            if has app; then server=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"; fi
+            if has app; then linux=true windows=true bundle=true tests=--workspace windows_tests="-p thalvi-desktop -p thalvi-app"; fi
             if has desktop-ui; then desktop_ui=true; fi
             if has speech; then speech=true; fi
             if has issues; then issues=true; fi
             if has desktop; then fuzz_build=true; fi
           fi
           tee -a "$GITHUB_OUTPUT" <<EOF
-          server=$server
+          linux=$linux
           windows=$windows
           bundle=$bundle
           tests=$tests
@@ -95,50 +95,50 @@ jobs:
             | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' crates/thalvi-app/ui/package-lock.json)
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
-  server:
-    name: server
+  desktop-linux:
+    name: desktop-linux
     needs: changes
     if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - if: needs.changes.outputs.server == 'false'
+      - if: needs.changes.outputs.linux == 'false'
         run: echo 'No change affects this job, so its steps are skipped.'
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
         with:
           components: rustfmt, clippy
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         # The pinned files the wake tests download; a cached copy keeps the host's outages out of the gate.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tmp/models
           key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/wake_parity.rs') }}
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
         run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - if: needs.changes.outputs.server != 'false'
+      - if: needs.changes.outputs.linux != 'false'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - if: needs.changes.outputs.server != 'false'
-        run: .github/scripts/gates server
+      - if: needs.changes.outputs.linux != 'false'
+        run: .github/scripts/gates desktop-linux
         env:
           TESTS: ${{ needs.changes.outputs.tests }}
 
@@ -710,7 +710,7 @@ jobs:
       - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
       - timeout-minutes: 60
         run: |
-          # Bound mutations that allocate indefinitely. The separate server job checks the baseline.
+          # Bound mutations that allocate indefinitely. The separate desktop-linux job checks the baseline.
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
           echo "Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} of ${{ needs.mutants-plan.outputs.mutants }} planned mutants." | tee -a "$GITHUB_STEP_SUMMARY"
           status=0
@@ -742,7 +742,7 @@ jobs:
   # or was skipped by its own condition. A new job goes in `needs`, not in the protection.
   ci-ok:
     name: ci-ok
-    needs: [server, package-linux, gnome-appimage, desktop-windows, package-windows, desktop-windows-smoke, desktop-ui, speech, issues, docs, fuzz-build, release, formal, dependencies, secrets, mutants-plan, mutants]
+    needs: [desktop-linux, package-linux, gnome-appimage, desktop-windows, package-windows, desktop-windows-smoke, desktop-ui, speech, issues, docs, fuzz-build, release, formal, dependencies, secrets, mutants-plan, mutants]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
