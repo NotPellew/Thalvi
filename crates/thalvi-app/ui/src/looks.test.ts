@@ -34,7 +34,7 @@ describe("the settings window's look", () => {
 
   const radio = (look: Look) => pick(root, `[data-choice="${look}"] input`) as HTMLInputElement;
 
-  it("starts in Plain, offers the four looks in order, and wears the saved look on the Overlay & sounds page", async () => {
+  it("starts in Plain, offers the four looks in order, and wears the saved look on the Overlay, theme & sounds page", async () => {
     const fresh = await open();
     expect(root.dataset["look"]).toBe("plain");
     expect(radio("plain").checked).toBe(true);

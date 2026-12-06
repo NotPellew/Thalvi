@@ -54,17 +54,17 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 - **Streaming & after-you-stop servers:** connect a WebSocket streaming server (such as the self-hosted recognizer below) or any OpenAI-compatible `/v1/audio/transcriptions` or audio chat endpoint.
 - **Word list:** the word list sends names and terms as a hint to on-device models that support it, Whisper Turbo, realtime servers that support it, and OpenAI-compatible and Meta servers. Settings tells you when the active recognizer can't use it.
 
-### Writing & cleanup (**Settings → Writing server & cleanup**)
+### Writing & cleanup (**Settings → Writing, spoken format & cleanup**)
 
 - **On this computer:** download **Qwen3 4B** (`Q4_K_M`, ~2.5 GB, Apache-2.0) and a pinned `llama.cpp` runtime (Vulkan GPU or CPU) directly from Settings—no server to manage.
 - **Manual endpoint:** point at any OpenAI-compatible chat completions API (`llama.cpp`, Ollama, vLLM, etc.).
 - **Prompts & cleanup:** customize the **Writing prompt**, **Opening phrases** (e.g., `"write me an email"`), **App styles** (per-app/window-title prompts on Hyprland and Windows), and opt-in **Clean up dictation** (removes filler words and fixes punctuation on normal pastes).
-- **Write numbers as digits.** Thalvi puts spoken English and German numbers in digits by default in final dictation. “I have fifteen open issues” becomes “I have 15 open issues” and “zwei Komma fünf” becomes “2,5”. Expressions like “the other one” keep their words. The rules work offline and independently of cleanup. The switch is under **Settings → Writing server & cleanup → Write numbers as digits**.
+- **Write numbers as digits.** Thalvi puts spoken English and German numbers in digits by default in final dictation. “I have fifteen open issues” becomes “I have 15 open issues” and “zwei Komma fünf” becomes “2,5”. Expressions like “the other one” keep their words. The rules work offline and independently of cleanup. The switch is under **Settings → Writing, spoken format & cleanup → Write numbers as digits**.
 
 ### Wake words, looks, history & privacy
 
 - **Wake words** (**Settings → Mic, wake & shortcuts**): choose **Hey Thalvi**, **Hey Mycroft**, **Hey Jarvis**, or a custom `.onnx` model, tune thresholds and capture limits, or turn wake words off.
-- **Overlay & sounds** (**Settings → Overlay & sounds**): toggle the overlay pill, live draft preview, five audio cues, and pick between the fixed **Plain** (default), **Gunmetal**, **Holo**, and **Neon** looks.
+- **Overlay, theme & sounds** (**Settings → Overlay, theme & sounds**): toggle the overlay pill, live draft preview, five audio cues, and pick between the fixed **Plain** (default), **Gunmetal**, **Holo**, and **Neon** looks.
 - **Last dictation & history** (**Settings → Last dictation & history**): **Last dictation** keeps the latest capture in memory (even if cancelled or failed) to edit and copy. Local **History** is on by default (last 200 entries, configurable 1–1000). Metrics, text, and audio recordings are all **off by default** and stay strictly on your computer (`~/.local/share/thalvi` on Linux, `%LOCALAPPDATA%\thalvi` on Windows).
 - **Config:** stored in `desktop.json` under `~/.config/thalvi/` (Linux) or `%APPDATA%\thalvi\` (Windows).
 

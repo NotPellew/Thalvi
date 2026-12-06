@@ -215,7 +215,7 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing server & cleanup",
+        title: "Writing, spoken format & cleanup",
         groups: {
           "Source & server": ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key"],
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation"],
@@ -224,7 +224,7 @@ describe("pages", () => {
       },
       {
         id: "overlay",
-        title: "Overlay & sounds",
+        title: "Overlay, theme & sounds",
         groups: {
           Overlay: ["show the overlay", "show the draft"],
           Appearance: ["look", "theme"],
@@ -290,8 +290,8 @@ describe("pages", () => {
       ["listening", "Mic, wake & shortcuts"],
       ["recognition", "Speech-to-text & fixes"],
       ["commands", "Paste, send & commands"],
-      ["chat", "Writing server & cleanup"],
-      ["overlay", "Overlay & sounds"],
+      ["chat", "Writing, spoken format & cleanup"],
+      ["overlay", "Overlay, theme & sounds"],
       ["history", "Last dictation & history"],
       ["app", "App & updates"],
     ]);
@@ -2725,7 +2725,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing server & cleanup") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing, spoken format & cleanup") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();

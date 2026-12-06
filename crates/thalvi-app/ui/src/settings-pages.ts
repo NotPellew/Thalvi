@@ -3348,7 +3348,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing server & cleanup", "Writing models, prompts, spoken formatting and app styles.", [
+    ["chat", "Writing, spoken format & cleanup", "Writing server, models, prompts and app styles.", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,
@@ -3368,7 +3368,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.appStyles,
       ] },
     ]],
-    ["overlay", "Overlay & sounds", "The dictation overlay, appearance and sound cues.", [
+    ["overlay", "Overlay, theme & sounds", "The dictation overlay, appearance and sound cues.", [
       { heading: "Overlay", rows: [
         overlayRows.show,
         overlayRows.draft,

@@ -9,7 +9,7 @@ Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings
 ## Sub-features
 
 - `settings-open` opens on first start, from the tray or `ctl show [page]`; closing it hides it.
-- `settings-pages` lists **Mic, wake & shortcuts**, **Speech-to-text & fixes**, **Paste, send & commands**, **Writing server & cleanup**, **Overlay & sounds**, **Last dictation & history**, and **App & updates** in that order. The narrow page picker keeps the same order.
+- `settings-pages` lists **Mic, wake & shortcuts**, **Speech-to-text & fixes**, **Paste, send & commands**, **Writing, spoken format & cleanup**, **Overlay, theme & sounds**, **Last dictation & history**, and **App & updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
 - `settings-persist` the saved value is in `desktop.json` and returns after a restart.
 
@@ -25,7 +25,7 @@ Preconditions:
 
 - Baseline from [README.md](README.md); a fresh config (Wake sound on).
 
-- **Open a page.** `$H ctl $R show overlay`. Reply `{"ok":true,"took_effect":true}`; the screenshot shows the **Overlay & sounds** heading, with **Show the overlay** and **Show the draft** as the two rows in the Overlay group.
+- **Open a page.** `$H ctl $R show overlay`. Reply `{"ok":true,"took_effect":true}`; the screenshot shows the **Overlay, theme & sounds** heading, with **Show the overlay** and **Show the draft** as the two rows in the Overlay group.
 - **Reach a switch.** Focus Settings, then `$H sh $R wtype -k Tab` through Search settings, the sidebar (the page picker at 400 px), **Show the overlay**, **Show the draft**, and the **Look** group. Confirm the focus ring on **Wake sound** before pressing Space.
 - **Change it.** `$H sh $R wtype -k space`. The switch turns off and **Applied.** appears under it within a frame.
 - **Read it back.** `$H ctl $R settings get` shows `settings.cues.wake: false`, and `$R/home/.config/thalvi/desktop.json` has `cues.wake: false`. Read only that key.
@@ -39,7 +39,7 @@ Layout checks) and a real-window screenshot at 400×680.
 
 | Screen (checked when it first appears) | Layout: elements checked | Wait: action → awaited element, normal, limit | Fallback signal |
 |---|---|---|---|
-| Overlay & sounds (Open a page) | `searchbox=Search settings`, `switch=Show the overlay`, `switch=Show the draft`, `radio=Gunmetal`, `radio=Neon`, `switch=Wake sound`, `switch=Error sound`. At 400 px check `combobox=Settings page` showing Overlay & sounds. At wider sizes check the Overlay & sounds heading. | `ctl show overlay` on a hidden window after a restart → the settled page (the last burst frame), 0.19 s, 0.75 s | the error bar (`role=alert`) at the window's foot; `Thalvi did not answer: timed out.` from `ctl` |
+| Overlay, theme & sounds (Open a page) | `searchbox=Search settings`, `switch=Show the overlay`, `switch=Show the draft`, `radio=Gunmetal`, `radio=Neon`, `switch=Wake sound`, `switch=Error sound`. At 400 px check `combobox=Settings page` showing Overlay, theme & sounds. At wider sizes check the Overlay, theme & sounds heading. | `ctl show overlay` on a hidden window after a restart → the settled page (the last burst frame), 0.19 s, 0.75 s | the error bar (`role=alert`) at the window's foot; `Thalvi did not answer: timed out.` from `ctl` |
 | Wake sound row after the change (Change it) | none beyond the page | `space` → switch flipped and **Applied.**, 0.18 s (first burst frame in each run), 0.75 s | a reason in the row's alert instead of **Applied.**, and the switch flips back |
 
 Measured 2026-11-20 on the developer's PC (Radeon render node, 1920×1080 rig):

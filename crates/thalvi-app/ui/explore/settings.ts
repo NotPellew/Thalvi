@@ -540,7 +540,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Writing server & cleanup" },
+      { kind: "click", name: "Writing, spoken format & cleanup" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
