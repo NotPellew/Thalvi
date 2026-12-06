@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cb206a368f1ad7ceacedb7c3d075d9f97dd9c596121132b6ee253053734c834a # shrinks to case = Case { shape: Buffered, connect_ms: 0, lag_ms: 81, cue_ms: 0, captures: [Capture { idle_ms: 0, phase_ms: 1, start: Wake { ending_gap: 1 }, speech: [], cancel_ms: None }] }
