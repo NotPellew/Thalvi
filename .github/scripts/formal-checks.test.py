@@ -9,7 +9,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / 'formal-checks.py'
 SKILLS = {
-    'formal-capture-cancel': 'crates/thalvi-app/src/runner/requests.rs',
+    'formal-capture-cancel': 'crates/thalvi-app/src/runner.rs',
     'formal-config-save': 'crates/thalvi-app/src/settings.rs',
     'formal-hold-keys': 'crates/thalvi-desktop/src/hold.rs',
 }
@@ -146,7 +146,7 @@ class Selection(unittest.TestCase):
 
     def test_covered_pull_request_runs_only_the_matching_checker(self):
         cases = (
-            ('crates/thalvi-app/src/runner/requests.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
+            ('crates/thalvi-app/src/runner.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
             ('crates/thalvi-desktop/src/capture.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
             ('crates/thalvi-app/src/settings.rs', 'formal-config-save', 'CHECK\nSELF_TEST\nCHART\n'),
             ('crates/thalvi-desktop/src/hold.rs', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
@@ -234,7 +234,7 @@ class Selection(unittest.TestCase):
     def test_a_failing_checker_self_test_or_helper_fails_the_run_and_stops_there(self):
         cases = (
             ('crates/thalvi-app/src/settings.rs', {'FORMAL_FAKE_EXIT_CHECK': '6', 'FORMAL_FAKE_EXIT_SELF_TEST': '5'}, 6, 'formal-config-save', 'CHECK\n'),
-            ('crates/thalvi-app/src/runner/requests.rs', {'FORMAL_FAKE_EXIT_SELF_TEST': '5'}, 5, 'formal-capture-cancel', 'CHECK\nSELF_TEST\n'),
+            ('crates/thalvi-app/src/runner.rs', {'FORMAL_FAKE_EXIT_SELF_TEST': '5'}, 5, 'formal-capture-cancel', 'CHECK\nSELF_TEST\n'),
             ('crates/thalvi-desktop/src/hold.rs', {'FORMAL_FAKE_EXIT_HELPER': '7'}, 7, 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
         )
         for relative, extra, code, chosen, expected in cases:

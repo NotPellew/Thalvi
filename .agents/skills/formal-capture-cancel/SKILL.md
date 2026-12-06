@@ -17,7 +17,7 @@ after the user cancels or pauses.
 
 The mapped items and their hashes are recorded in `source.json`.
 
-Covers: crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs '.agents/skills/formal-capture-cancel/**'
+Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs '.agents/skills/formal-capture-cancel/**'
 
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
@@ -108,8 +108,8 @@ physical desktop verification. The production config remains `Scenario = "all"`,
 all mutation constants FALSE, `MaxControls = 3`.
 
 For a deterministic CPU replay against the real engine and delivery, plus
-byte-for-byte extracted `Control`, `Requests`, and `drive` from the current
-runner:
+`Control`, `Requests`, and `drive` extracted from the current runner files
+with only their restricted visibilities dropped:
 
 ```sh
 .agents/skills/formal-capture-cancel/scripts/repro.py
@@ -122,7 +122,8 @@ user-cache target directory. It needs cached Cargo dependencies and native
 build prerequisites listed in `.github/scripts/gates`. It uses immediate fake cues, an event-gated
 fake recognizer close and a recording host; no audio, native host, model, or
 service is used. The runner's `Control`, `Settling`, `while_delivering`,
-`Requests` and `drive` are extracted byte for byte, so the replay settles the
+`Requests` and `drive` are extracted unchanged except that restricted visibilities
+(`pub(super)`) are dropped, so the replay settles the
 real engine's outcome through the real admission code.
 A finding prints `FINDING` and exits 1; a resolved replay exits 0; a compile,
 setup, or 300 s timeout failure exits 2. Raw evidence stays outside Git.
@@ -131,7 +132,7 @@ dictated text with `ended=true`, no host call, and one cancelled history entry
 and draft carrying the text.
 The second replay gates the same shutdown without Cancel, presses and releases
 the hold key while close is pending, and checks one refusal and successful delivery.
-The settings replay extracts `Runner::apply_engine` and `refuse_unheard` byte for byte,
+The settings replay extracts `Runner::apply_engine` and `refuse_unheard` the same way,
 gates a fake rebuild, and checks one refusal for a tap or held press just before
 Apply or during the rebuild, through both
 success and failure. It also replays identical and retune-only Apply handoffs with the real engine,
