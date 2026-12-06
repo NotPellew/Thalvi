@@ -21,7 +21,7 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#f5f5f5, #1f1f1f);
+  --bg: light-dark(#eff4f9, #151d29);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
   --brand-pad-bottom: 6px;
@@ -33,7 +33,7 @@
   --button-2: var(--surf);
   --button-bezel: 1px;
   --button-bg: var(--surf);
-  --button-edge: var(--line);
+  --button-edge: var(--field-edge);
   --button-height: auto;
   --button-hover-1: var(--surf);
   --button-hover-2: var(--surf);
@@ -56,7 +56,7 @@
   --chamfer: 0px;
   --chat-notice-inset: 4px;
   --check-bezel: 1px;
-  --check-bg: light-dark(#8a8a8a, #7a7a7a);
+  --check-bg: light-dark(#637487, #637b95);
   --check-bg-on: var(--neon);
   --check-dot: transparent;
   --check-dot-blur: 1px;
@@ -99,7 +99,7 @@
   --control-text-max: 26em;
   --corner-display: none;
   --corner-glow: none;
-  --deep: light-dark(#ececec, #333333);
+  --deep: light-dark(#e5edf6, #26384d);
   --edge: none;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;
@@ -118,10 +118,10 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: light-dark(#1f1f1f, #e6e6e6);
+  --fg: light-dark(#192836, #e5eef7);
   --field-bg: var(--surf);
-  --field-edge: var(--line);
-  --field-edge-bottom: var(--line);
+  --field-edge: light-dark(#78889a, #7088a3);
+  --field-edge-bottom: var(--field-edge);
   --field-gap: 4px;
   --field-height: auto;
   --field-number-width: 6.5em;
@@ -152,7 +152,7 @@
   --group-bezel: 1px;
   --group-bg: var(--surf);
   --group-clip: none;
-  --group-edge: var(--line-soft);
+  --group-edge: light-dark(#c9d6e5, #405670);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -210,9 +210,9 @@
   --lk-on-edge: var(--neon);
   --lk-on-shadow: none;
   --lk-pad: 6px;
-  --lk-plain-accent: light-dark(#2b5d8a, #7aa2c8);
-  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
-  --lk-plain-border: light-dark(#d0d0d0, #3a3a3a);
+  --lk-plain-accent: light-dark(#265f95, #84bafd);
+  --lk-plain-bg: light-dark(#ffffff, #1d2b3b);
+  --lk-plain-border: light-dark(#c9d6e5, #405670);
   --lk-plain-radius: 6px;
   --lk-text: var(--mut);
   --lk-width: 104px;
@@ -235,17 +235,16 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#555555, #a0a0a0);
+  --mut: light-dark(#485665, #a8b8c8);
   --nav-bezel: 1px;
-  --nav-bg: var(--surf);
+  --nav-bg: light-dark(#f8fafd, #182536);
   --nav-button-pad-x: 10px;
   --nav-button-pad-y: 6px;
-  --nav-current-bg: var(--deep);
+  --nav-current-bg: light-dark(#dceaf8, #2b4562);
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
-  --nav-current-text: var(--fg);
-  --nav-divider-dark: #444444;
-  --nav-divider-light: #d6d6d6;
+  --nav-current-text: light-dark(#174771, #daeaff);
+  --nav-divider: light-dark(#c9d6e5, #405670);
   --nav-edge: var(--line-soft);
   --nav-gap: 12px;
   --nav-hover-bg: var(--deep);
@@ -257,7 +256,7 @@
   --nav-text: var(--fg);
   --nav-text-hover: var(--fg);
   --nav-width: 190px;
-  --neon: light-dark(#2b5d8a, #7aa2c8);
+  --neon: light-dark(#265f95, #84bafd);
   --note-margin-top: 6px;
   --ok-solid: light-dark(#2f6b46, #7fb894);
   --on-accent: light-dark(#ffffff, #1f1f1f);
@@ -306,8 +305,8 @@
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
-  --search-edge: var(--line);
-  --search-edge-bottom: var(--line);
+  --search-edge: var(--field-edge);
+  --search-edge-bottom: var(--field-edge);
   --search-text: var(--fg);
   --select-arrow-pad: 26px;
   --select-arrow-x: 9px;
@@ -316,7 +315,7 @@
   --server-kind-basis: 26em;
   --slider-w: 150px;
   --stack-gap: 6px;
-  --surf: light-dark(#ffffff, #2a2a2a);
+  --surf: light-dark(#ffffff, #1d2b3b);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 4px;
@@ -351,7 +350,7 @@
   font: 700 16px var(--sans);
   line-height: 22px;
   letter-spacing: 0.01em;
-  color: var(--fg);
+  color: var(--neon);
 }
 #settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
 /* A headingless card's first row paints the heading, so its label leaves the flow and its space is
@@ -507,19 +506,15 @@
 /* At roomy widths the sidebar gets 260 px, and the wake model's picker and badge share the common right
    edge with the other rows. Long custom paths and errors still take the full control width and wrap. */
 @media (min-width: 1100px) {
-  #settings[data-look="plain"] nav { width: 260px; }
+  #settings[data-look="plain"] nav { width: 230px; }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
 }
 @media (min-width: 1200px) {
-  #settings[data-look="plain"] nav { width: 300px; }
-  #settings[data-look="plain"] section[data-page] { max-width: 800px; }
+  #settings[data-look="plain"] section[data-page] { max-width: 840px; }
 }
 @media (min-width: 1280px) {
-  #settings[data-look="plain"] nav { width: 350px; }
-  #settings[data-look="plain"] nav button { font-size: 13px; text-wrap: wrap; }
-  #settings[data-look="plain"] nav button[aria-current="page"] { font-weight: 500; }
-  #settings[data-look="plain"] section[data-page] { max-width: 840px; }
+  #settings[data-look="plain"] section[data-page] { max-width: 900px; }
 }
 @media (min-width: 780px) {
   #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
@@ -622,12 +617,9 @@
     row-gap: 18px;
     align-items: start;
   }
-  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > h3 {
+  #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .page-heading {
     grid-column: 1 / -1;
     grid-row: 1;
-    /* Grid margins do not collapse, so drop the normal 14 px under the title: the 18 px row gap is
-       the same gap every other Plain page gets from the title's margin and the first card's margin. */
-    margin-bottom: 0;
   }
   #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp { margin-top: 0; }
   #settings[data-look="plain"]:not([data-searching="true"]) section[data-page="commands"] > .grp:has(.row[data-label="ending phrases"]) {

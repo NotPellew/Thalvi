@@ -17,7 +17,7 @@ Spec: none — no runner drives the real app; recognition, endings and delivery 
 
 - Say **Hey Thalvi**, speak, say **Finish dictation**.
 - Hold the dictate key (F9 on Hyprland), speak, release.
-- Settings → **Finish, paste, send & commands** → **Endings** lists the ending phrases.
+- Settings → **Paste, send & commands** → **Endings** lists the ending phrases.
 
 ## Driving it with the rig
 

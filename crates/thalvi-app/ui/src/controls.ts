@@ -206,6 +206,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     value: T,
     commit: Commit<T>,
     label?: string,
+    atOnce = false,
   ): Field {
     const input = el("select", { id: uid("f") });
     if (label) input.setAttribute("aria-label", label);
@@ -221,7 +222,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
       if (!chosen) return;
       void attempt(shown, commit(chosen[0]).then(() => { kept = chosen[0]; }), () => {
         input.value = kept;
-      });
+      }, atOnce);
     });
     return { node: around(input, shown), field: input };
   }

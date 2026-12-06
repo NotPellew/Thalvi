@@ -11,7 +11,6 @@ nav { flex: none; width: var(--nav-width); border-right: var(--nav-bezel) solid 
 .nav-group-items { display: flex; flex-direction: column; gap: var(--items-gap); }
 /* The narrow window picks its page from the labeled select instead; the grouped sidebar stays for wide windows. */
 .page-picker { display: none; }
-/* At wide widths the sidebar gets a little more room, so long page labels wrap to at most two lines. */
 @media (min-width: 900px) {
   nav { width: max(var(--nav-width), 210px); }
 }
@@ -39,6 +38,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 section[data-page] { max-width: 860px; margin-inline: auto; }
 section[data-page]:focus { outline: none; }
 h3 { margin: 0 0 var(--h3-margin-bottom); padding-bottom: var(--h3-pad-bottom); font: var(--weight-label) var(--fs-13) var(--mono); letter-spacing: var(--track-page); color: var(--h3-color); text-shadow: var(--h3-shadow); background: var(--h3-rule); }
+.page-heading h3 { margin-bottom: 4px; }
+.page-summary { margin: 0; color: var(--mut); font-size: var(--fs-13); }
 h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weight) var(--h4-size) var(--h4-family); color: var(--h4-color); letter-spacing: var(--track-section); }
 
 .grp { position: relative; margin: var(--group-margin-top) 0 0; padding: var(--group-pad-y) var(--group-pad-x); border: var(--group-bezel) solid var(--group-edge); background: var(--group-bg); box-shadow: var(--group-shadow); clip-path: var(--group-clip); }
@@ -250,8 +251,14 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   /* The search and the page picker begin at the top; the brand stays in the wide sidebar. */
   .brand { display: none; }
   /* The picker already names the active page, so the repeated heading steps aside visually while staying in the accessibility tree and the region's name. Search results can span pages, so their headings stay visible. */
-  #settings:not([data-searching="true"]) section[data-page] > h3 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .app > nav, #settings[data-look] .app > nav { width: auto; max-height: 40%; padding: var(--nav-narrow-pad-y) var(--nav-pad-x); border-right: 0; border-bottom: var(--hairline) solid var(--nav-divider-light); }
+  #settings:not([data-searching="true"]) .page-heading h3 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .app > nav, #settings[data-look] .app > nav {
+    width: auto;
+    max-height: 40%;
+    padding: var(--nav-narrow-pad-y) var(--nav-pad-x);
+    border-right: 0;
+    border-bottom: var(--hairline) solid var(--nav-divider);
+  }
   .items { display: none; }
   .page-picker { display: block; width: 100%; }
   .pages { padding: var(--pages-pad-y) var(--pages-pad-narrow); }
@@ -285,10 +292,6 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   /* The picker keeps the label-sizing flex from above, so every action label stays in full in each
      engine's own font; when the row runs out of room the actions wrap under the phrase. Plain caps
      the picker at a compact width in look-plain.css to keep the seven default rows inline. */
-}
-
-@media (max-width: 560px) and (prefers-color-scheme: dark) {
-  #settings[data-look] .app > nav { border-bottom-color: var(--nav-divider-dark); }
 }
 
 @media (max-width: 360px) {

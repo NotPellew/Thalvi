@@ -936,6 +936,7 @@ fn settings_set(running: &impl Running, change: &Value) -> String {
     let mut overlay_only = plan.current.clone();
     overlay_only.overlay = plan.config.overlay;
     overlay_only.look = plan.config.look;
+    overlay_only.color_scheme = plan.config.color_scheme;
     let applies = if (capturing(&running.status().borrow())
         || matches!(&*running.status().borrow(), Status::Working { .. }))
         && overlay_only != plan.config
@@ -968,7 +969,7 @@ async fn metrics_summary(running: &impl Running) -> String {
     if !running.config().recordings.metrics {
         return done(json!({
             "enabled": false,
-            "message": "Metrics are off. Turn them on in Settings → Last dictation, history, recordings & privacy, or send settings set with {\"recordings\": {\"metrics\": true}}.",
+            "message": "Metrics are off. Turn them on in Settings → Last dictation & history, or send settings set with {\"recordings\": {\"metrics\": true}}.",
         }));
     }
     let dir = match running.recordings() {
@@ -1588,7 +1589,7 @@ mod tests {
     fn clean_dictation_is_refused_without_a_writing_endpoint_and_stored_only_when_on() {
         let bare = Rig::new("clean-bare", "{}");
         let change = json!({"writing": {"clean_dictation": true}});
-        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Writing server, prompts, spoken format & cleanup → Source & server first.";
+        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Writing server & cleanup → Source & server first.";
         assert_eq!(
             bare.ask(&Request::SettingsCheck {
                 settings: change.clone()
@@ -1862,6 +1863,7 @@ mod tests {
         rig.fake.set_status(capturing_status());
         for (change, applies) in [
             (json!({"look": "holo"}), "now"),
+            (json!({"color_scheme": "dark"}), "now"),
             (json!({"overlay": {"show": false}}), "now"),
             (json!({"overlay": {"draft": false}}), "now"),
             (json!({"overlay": {"show": true}, "look": "neon"}), "now"),

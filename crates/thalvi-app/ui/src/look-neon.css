@@ -206,9 +206,9 @@
   --lk-on-edge: var(--neon);
   --lk-on-shadow: none;
   --lk-pad: 6px;
-  --lk-plain-accent: light-dark(#2b5d8a, #7aa2c8);
-  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
-  --lk-plain-border: light-dark(#d0d0d0, #3a3a3a);
+  --lk-plain-accent: light-dark(#265f95, #84bafd);
+  --lk-plain-bg: light-dark(#ffffff, #1d2b3b);
+  --lk-plain-border: light-dark(#c9d6e5, #405670);
   --lk-plain-radius: 6px;
   --lk-text: var(--mut);
   --lk-width: 104px;
@@ -240,8 +240,7 @@
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
   --nav-current-text: var(--neon);
-  --nav-divider-dark: #12315e;
-  --nav-divider-light: #b9cbdd;
+  --nav-divider: light-dark(#b9cbdd, #12315e);
   --nav-edge: var(--line);
   --nav-gap: 8px;
   --nav-hover-bg: var(--surf);

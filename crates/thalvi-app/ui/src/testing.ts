@@ -33,6 +33,7 @@ export const SETTINGS: Settings = {
   overlay: { show: true, draft: true },
   microphone: null,
   look: "neon",
+  color_scheme: "system",
   update_channel: "stable",
   recordings: { metrics: true, text: false, audio: false },
   keys: [

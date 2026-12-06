@@ -1029,8 +1029,8 @@ fn serve_requests(app: &AppHandle) {
     }
 }
 
-fn overlay_style(config: &DesktopConfig) -> Arc<thalvi_desktop::theme::Style> {
-    Arc::new(thalvi_desktop::theme::Style::of(config.look))
+pub(crate) fn overlay_style(config: &DesktopConfig) -> Arc<thalvi_desktop::theme::Style> {
+    Arc::new(thalvi_desktop::theme::Style::of(config.look).with_color_scheme(config.color_scheme))
 }
 
 /// Starts the overlay's thread on this desktop's overlay surface; its cancel button reaches the

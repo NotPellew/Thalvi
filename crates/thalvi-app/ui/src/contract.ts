@@ -68,6 +68,7 @@ export type SecondaryApi = "openai" | "meta";
 /** How a live OpenAI-compatible entry sends each capture. */
 export type OpenAiRequest = "transcriptions" | "chat";
 export type Look = "plain" | "gunmetal" | "holo" | "neon";
+export type ColorScheme = "system" | "light" | "dark";
 /** An overlay state the renderer can draw a preview for. */
 export type OverlayPreviewState = "live" | "quiet" | "working" | "pending" | "done" | "failed";
 export const OVERLAY_PREVIEW_STATES: readonly OverlayPreviewState[] = ["live", "quiet", "working", "pending", "done", "failed"];
@@ -215,6 +216,7 @@ export interface Settings {
   overlay: { show: boolean; draft: boolean };
   microphone: string | null;
   look: Look;
+  color_scheme: ColorScheme;
   update_channel: UpdateChannel;
   recordings: { metrics: boolean; text: boolean; audio: boolean };
   /** The keys Settings → Keys lists, in order. */

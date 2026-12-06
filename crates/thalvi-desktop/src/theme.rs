@@ -1,6 +1,6 @@
 //! The fixed palettes the four looks draw with.
 
-use crate::config::Look;
+use crate::config::{ColorScheme, Look};
 
 pub mod overlay;
 
@@ -84,6 +84,7 @@ pub struct Scheme {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     look: Look,
+    color_scheme: ColorScheme,
     pub dark: Scheme,
     pub light: Option<Scheme>,
 }
@@ -97,7 +98,12 @@ impl Style {
 
     /// The active scheme, falling back to the look's only scheme.
     #[must_use]
-    pub fn scheme(&self, dark: bool) -> &Scheme {
+    pub fn scheme(&self, system_dark: bool) -> &Scheme {
+        let dark = match self.color_scheme {
+            ColorScheme::System => system_dark,
+            ColorScheme::Light => false,
+            ColorScheme::Dark => true,
+        };
         if dark {
             &self.dark
         } else {
@@ -105,30 +111,27 @@ impl Style {
         }
     }
 
+    /// Applies a manual scheme to looks that offer both palettes.
+    #[must_use]
+    pub const fn with_color_scheme(mut self, color_scheme: ColorScheme) -> Self {
+        self.color_scheme = color_scheme;
+        self
+    }
+
     /// The palette of `look`.
     #[must_use]
     pub fn of(look: Look) -> Self {
-        match look {
-            Look::Plain => Self {
-                look,
-                dark: plain_dark(),
-                light: Some(plain_light()),
-            },
-            Look::Neon => Self {
-                look,
-                dark: neon_dark(),
-                light: Some(neon_light()),
-            },
-            Look::Holo => Self {
-                look,
-                dark: holo(),
-                light: None,
-            },
-            Look::Gunmetal => Self {
-                look,
-                dark: gunmetal(),
-                light: None,
-            },
+        let (dark, light) = match look {
+            Look::Plain => (plain_dark(), Some(plain_light())),
+            Look::Neon => (neon_dark(), Some(neon_light())),
+            Look::Holo => (holo(), None),
+            Look::Gunmetal => (gunmetal(), None),
+        };
+        Self {
+            look,
+            color_scheme: ColorScheme::System,
+            dark,
+            light,
         }
     }
 }
@@ -406,6 +409,17 @@ mod tests {
                 matches!(*name, "neon" | "plain"),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn manual_schemes_override_the_system_on_looks_with_two_palettes() {
+        for look in [Look::Plain, Look::Neon, Look::Holo, Look::Gunmetal] {
+            let system = Style::of(look);
+            let light = system.clone().with_color_scheme(ColorScheme::Light);
+            let dark = system.clone().with_color_scheme(ColorScheme::Dark);
+            assert_eq!(light.scheme(true), system.scheme(false), "{look:?}");
+            assert_eq!(dark.scheme(false), system.scheme(true), "{look:?}");
         }
     }
 

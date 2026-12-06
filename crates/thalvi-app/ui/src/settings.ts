@@ -144,6 +144,14 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       page.node.hidden = query === "" ? page.id !== current : shown === 0;
       matches += shown;
     }
+    if (query !== "" && matches === 0) {
+      for (const page of pages) {
+        if (!`${page.title}\n${page.summary}`.toLowerCase().includes(query)) continue;
+        page.node.hidden = false;
+        for (const node of page.node.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer, [data-group]")) node.hidden = false;
+        matches += 1;
+      }
+    }
     empty.hidden = query === "" || matches > 0;
     for (const button of navButtons) {
       if (query === "" && button.dataset["page"] === current) button.setAttribute("aria-current", "page");
@@ -335,6 +343,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }
     settings = loaded;
     pageInputs = nextInputs;
+    root.dataset["colorScheme"] = loaded.color_scheme;
     showLook(loaded.look);
     live.opened = () => undefined;
     live.refresh = () => undefined;
@@ -378,6 +387,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       }
       for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
       Object.assign(settings, next);
+      if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
     };
     const result = queue.then(run);
     queue = result.catch(() => undefined);

@@ -1,4 +1,4 @@
-//! Owns the list of speech servers in Settings → Speech-to-text models & corrections: their kinds, validation, and the one active live entry.
+//! Owns the list of speech servers in Settings → Speech-to-text & fixes: their kinds, validation, and the one active live entry.
 
 use std::{fmt, path::PathBuf};
 

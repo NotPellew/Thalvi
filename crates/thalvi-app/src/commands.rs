@@ -26,11 +26,10 @@ use thalvi_desktop::models::{
     SpeechModelInfo, SpeechProgress, WHISPER_TURBO, WakeModelInfo,
 };
 use thalvi_desktop::report::{Report, System, causes};
-use thalvi_desktop::theme::Style;
 use thalvi_desktop::transducer::check_folder;
 use thalvi_desktop::wake::validate_wake_model;
 
-use crate::app::{AppState, Stopped};
+use crate::app::{AppState, Stopped, overlay_style};
 use crate::menu_entry;
 use crate::model_switch::PendingModel;
 use crate::overlay::{self, Sample, View};
@@ -78,8 +77,7 @@ pub async fn preview_overlay(
     let sample: Sample = state.parse()?;
     let scale = scale.clamp(1.0, 3.0);
     let config = app_state.config();
-    let look = config.look;
-    let style = Arc::new(Style::of(look));
+    let style = overlay_style(&config);
     let dark = app_state.is_dark();
     let bytes = crate::preview::draw(View::sample(sample), style, dark, scale).await?;
     Ok(tauri::ipc::Response::new(bytes))

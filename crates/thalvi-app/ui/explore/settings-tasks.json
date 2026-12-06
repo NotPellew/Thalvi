@@ -35,6 +35,7 @@
   {"id": "overlay-hide-pill", "goal": "Turn off the floating indicator that appears on my screen while I dictate.", "page": "overlay", "row": "Show the overlay"},
   {"id": "overlay-hide-in-progress", "goal": "Hide the half-written text bubble while I speak.", "page": "overlay", "row": "Show the draft"},
   {"id": "overlay-appearance", "goal": "This appearance is hard to read; pick a different one for the on-screen indicator.", "page": "overlay", "row": "Look"},
+  {"id": "overlay-color-scheme", "goal": "Keep this window bright even when the rest of my desktop goes dim at night.", "page": "overlay", "row": "Theme"},
   {"id": "overlay-start-chime", "goal": "The beep when I start talking is annoying; turn it off.", "page": "overlay", "row": "Wake sound"},
   {"id": "overlay-ending-tone", "goal": "Mute the tone that plays when it hears that I'm done.", "page": "overlay", "row": "Ending heard sound"},
   {"id": "overlay-abort-tone", "goal": "No tone when I abort a recording.", "page": "overlay", "row": "Cancelled sound"},

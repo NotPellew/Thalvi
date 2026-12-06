@@ -117,6 +117,7 @@ export type PasteKeysRead = PasteKeysState | { kind: "unreadable"; message: stri
 export interface Page {
   id: string;
   title: string;
+  summary: string;
   node: HTMLElement;
 }
 
@@ -2568,6 +2569,16 @@ function look(context: PageContext): HTMLElement[] {
   return [
     row("Look", "How the overlay and this window look.",
       el("div", { class: "stack wide" }, picker, applied, problem)),
+    row("Theme", "System, light or dark for Plain and Neon.",
+      controls.select<Settings["color_scheme"]>(
+        [["system", "System"], ["light", "Light"], ["dark", "Dark"]],
+        settings.color_scheme,
+        (value) => apply((next) => {
+          next.color_scheme = value;
+        }),
+        undefined,
+        true,
+      )),
   ];
 }
 
@@ -3300,8 +3311,8 @@ export function buildPages(context: PageContext): Page[] {
   const upd = updates(context);
   const aboutRow = about(context);
 
-  const PAGES: readonly (readonly [id: string, title: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Mic, wake words, shortcuts & limits", [
+  const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
+    ["listening", "Mic, wake & shortcuts", "Microphone, wake words, keyboard shortcuts and capture limits.", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
@@ -3320,7 +3331,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Speech-to-text models & corrections", [
+    ["recognition", "Speech-to-text & fixes", "Recognition models, word lists and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3328,7 +3339,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.learning,
       ] },
     ]],
-    ["commands", "Finish, paste, send & commands", [
+    ["commands", "Paste, send & commands", "Ending phrases, pauses before acting and voice commands.", [
       { heading: "Endings", rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
       { heading: "Paste delivery", rows: [paste] },
@@ -3337,7 +3348,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Writing server, prompts, spoken format & cleanup", [
+    ["chat", "Writing server & cleanup", "Writing models, prompts, spoken formatting and app styles.", [
       { heading: "Source & server", rows: [
         speechRows.chat.source,
         speechRows.chat.localRuntime,
@@ -3357,7 +3368,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.appStyles,
       ] },
     ]],
-    ["overlay", "Overlay & sounds", [
+    ["overlay", "Overlay & sounds", "The dictation overlay, appearance and sound cues.", [
       { heading: "Overlay", rows: [
         overlayRows.show,
         overlayRows.draft,
@@ -3371,7 +3382,7 @@ export function buildPages(context: PageContext): Page[] {
         cueRows.error,
       ] },
     ]],
-    ["history", "Last dictation, history, recordings & privacy", [
+    ["history", "Last dictation & history", "Recover dictated text and manage recordings and privacy.", [
       { heading: "Latest draft", rows: [hist.last] },
       { heading: "History retention", rows: [
         hist.keep,
@@ -3388,7 +3399,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Folder", rows: [rec.folder] },
     ]],
-    ["app", "App & updates", [
+    ["app", "App & updates", "Start at login, app menu and installed version.", [
       { heading: "Startup", rows: [
         start.startAtLogin,
         start.menuEntry,
@@ -3401,8 +3412,11 @@ export function buildPages(context: PageContext): Page[] {
     ]],
   ];
 
-  return PAGES.map(([id, title, items]) => {
-    const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, el("h3", { id: `page-${id}` }, title), ...layoutNodes(items));
-    return { id, title, node };
+  return PAGES.map(([id, title, summary, items]) => {
+    const heading = el("header", { class: "page-heading" },
+      el("h3", { id: `page-${id}` }, title),
+      el("p", { class: "page-summary" }, summary));
+    const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, heading, ...layoutNodes(items));
+    return { id, title, summary, node };
   });
 }
