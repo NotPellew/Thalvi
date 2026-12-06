@@ -338,7 +338,7 @@
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
 #settings[data-look="plain"] .grp > h4,
-#settings[data-look="plain"] section[data-page="commands"] :is([data-label="apps"], [data-label="scripts"]) > .what > span {
+#settings[data-look="plain"] .grp > .row:first-child > .what > span {
   font: 700 var(--fs-body) var(--sans);
   letter-spacing: 0.02em;
   color: var(--fg);
@@ -399,6 +399,17 @@
   /* The two Keys actions share one line where they fit; the save and failure messages keep their own line below them. */
   #settings[data-look="plain"] .row[data-label="add a keybind"] > .ctl > .stack { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
   #settings[data-look="plain"] .row[data-label="add a keybind"] :is(.applied, .note) { flex: 1 0 100%; text-align: right; }
+}
+@media (min-width: 780px) {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide { max-width: none; }
+  #settings[data-look="plain"] .table .trow.ending {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(9.25em, min(22em, 40%)) auto;
+    align-items: center;
+  }
+  #settings[data-look="plain"] .table .trow.ending > .phrase { min-width: 0; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions { display: contents; }
+  #settings[data-look="plain"] .table .trow.ending select { width: 100%; min-width: 0; box-sizing: border-box; }
 }
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
 @media (max-width: 560px) {
