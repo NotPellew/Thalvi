@@ -166,7 +166,7 @@ const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
  */
 export const HINT_BUDGET = 48;
 
-export function row(label: string, hint: string | readonly string[] | null, control: Field | HTMLElement): HTMLElement {
+export function row(label: string, hint: string | readonly string[] | null, control: Field | HTMLElement, support?: HTMLElement): HTMLElement {
   const labelId = uid("l");
   const field = control instanceof HTMLElement ? { node: control, field: null } : control;
   const labelable =
@@ -184,6 +184,7 @@ export function row(label: string, hint: string | readonly string[] | null, cont
   }
   const what = el("div", { class: "what" }, name);
   if (hint) for (const line of typeof hint === "string" ? [hint] : hint) what.append(el("small", {}, line));
+  if (support !== undefined) what.append(support);
   const result = el("div", { class: "row" }, what, el("div", { class: "ctl" }, field.node));
   result.dataset["label"] = label.toLowerCase();
   if (field.node.classList.contains("wide")) result.classList.add("wide");
@@ -791,7 +792,7 @@ function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: P
 
 /** The Wake words switch: off, Thalvi keeps listening but only keybinds start a capture. */
 function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement[] {
-  const state = el("small", { class: "unit", role: "status" });
+  const state = el("div", { class: "state", role: "status" });
   let paused = false;
   const show = (): void => {
     state.textContent = paused
@@ -812,10 +813,8 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.getStatus().then(follow, () => undefined);
   show();
   return [
-    row("Wake words", ["Starts a capture on the wake phrase above.", "Needs Listening on in Right now."], {
-      node: el("span", { class: "stack" }, toggle.node, state),
-      field: toggle.field,
-    }),
+    row("Wake words", ["Starts a capture on the wake phrase above.", "Needs Listening on in Right now."],
+      { node: toggle.node, field: toggle.field }, state),
   ];
 }
 
@@ -3255,7 +3254,8 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     ],
     check: [
       row("Check for updates", "Checks once a day and installs while idle.",
-        { node: el("span", { class: "stack" }, status, notice, el("span", { class: "num" }, check, notes), problem), field: check }),
+        { node: el("span", { class: "num" }, check, notes), field: check },
+        el("div", { class: "state" }, status, notice, problem)),
     ],
   };
 }

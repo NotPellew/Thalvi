@@ -338,41 +338,42 @@
 /* Plain's own shell: a real typographic scale, card-like sections, a clear current page, readable selection. */
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
+#settings[data-look="plain"] .grp { padding: 0; border: 0; background: none; }
+#settings[data-look="plain"] .grp > .grp-body {
+  display: block;
+  padding: 14px 18px 10px;
+  border: var(--group-bezel) solid var(--group-edge);
+  border-radius: var(--radius-card);
+  background: var(--group-bg);
+}
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
   font: 700 16px var(--sans);
   line-height: 22px;
   letter-spacing: 0.01em;
   color: var(--fg);
-  padding-bottom: 8px;
-  border-bottom: var(--hairline) solid var(--line);
 }
-/* A headingless card's first row paints the heading, so its padding matches an h4's margins. */
+#settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
+/* A headingless card's first row paints the heading, so its label leaves the flow and its space is
+   reserved only while that first row is visible. A search that matches a later row, a hidden row or
+   an unavailable one leaves no gap, and a note-only group paints no heading at all. */
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: 0; padding-bottom: 4px; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child.wide > .what { max-width: none; }
+#settings[data-look="plain"] .grp:not(:has(> h4)):has(> .grp-body > .row:first-child:not([hidden], .off)) { padding-top: 30px; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  margin: 0;
+  padding: 0;
+  white-space: normal;
+}
 @media (min-width: 561px) {
   #settings[data-look="plain"] section[data-page] { max-width: 720px; }
-  /* Wide Plain draws the card frame on the body, so each heading sits above the card's top edge. */
-  #settings[data-look="plain"] .grp { padding: 0; border: 0; background: none; }
-  #settings[data-look="plain"] .grp > .grp-body { display: block; padding: 14px 18px 10px; border: var(--group-bezel) solid var(--group-edge); border-radius: var(--radius-card); background: var(--group-bg); }
-  #settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; padding: 0; border-bottom: 0; }
-  /* A headingless card's first label keeps the full first line above its control. */
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child.wide > .what { max-width: none; }
-  /* The label itself paints the heading above the frame, in the space an h4 takes. The space is
-     reserved only while that first row is visible, so a search that matches a later row leaves no gap. */
-  #settings[data-look="plain"] .grp:not(:has(> h4)):has(> .grp-body > .row:first-child:not([hidden], .off)) { padding-top: 30px; }
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-start: 0;
-    margin: 0;
-    padding: 0;
-    border-bottom: 0;
-    white-space: normal;
-  }
 }
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
-#settings[data-look="plain"] :is(.badge, .lk, .row[data-label="wake words"] .unit) { font-family: var(--sans); }
+#settings[data-look="plain"] :is(.badge, .lk) { font-family: var(--sans); }
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
    same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
 #settings[data-look="plain"] select {
@@ -410,18 +411,10 @@
 }
 #settings[data-look="plain"] details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
 #settings[data-look="plain"] details > summary:is(:hover, :focus-visible) { background: var(--deep); }
-#settings[data-look="plain"] .row[data-label="wake words"] > .ctl > .stack > [role="status"] {
-  font: 400 var(--fs-12)/var(--line-height) var(--sans);
-  color: var(--mut);
-}
-/* Right-aligning a one-line wake state ties it to the switch; narrower rows keep the readable left edge. */
-@media (min-width: 1000px) {
-  #settings[data-look="plain"] .row[data-label="wake words"] > .ctl > .stack { gap: 4px; }
-  #settings[data-look="plain"] .row[data-label="wake words"] > .ctl > .stack > [role="status"] { text-align: right; }
-}
+#settings[data-look="plain"] .what > .state { margin-top: 4px; font: 400 var(--fs-13)/1.4 var(--sans); color: var(--mut); }
+#settings[data-look="plain"] .what > .state > .note { margin: 0; font-size: var(--fs-13); line-height: 1.4; }
 #settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--line-soft); }
 #settings[data-look="plain"] .choices > .editor { border-color: var(--line-soft); }
-#settings[data-look="plain"] .grp { border-radius: var(--radius-card); }
 /* Desktop gets a wider gap; the narrow card keeps the closer one for the fold. */
 @media (min-width: 561px) {
   #settings[data-look="plain"] .grp { margin-top: 18px; }
@@ -497,7 +490,8 @@
   box-shadow: inset 3px 0 0 var(--choice-on-edge);
 }
 #settings[data-look="plain"] .badge[data-on="true"] { background: var(--choice-on-bg); }
-#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge {
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge,
+#settings[data-look="plain"] .row[data-label="version"] .ctl > .badge {
   display: inline;
   min-height: 0;
   padding: 0;
@@ -649,10 +643,10 @@
   #settings[data-look="plain"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.ending > .phrase {
     max-width: none;
   }
-  /* A search shows the page as one column, so an ending's phrase takes its own full line with the
-     action and Remove right under it; the full-width phrase never leaves a long gap before them. */
+  /* A search shows the page as one full-width column: the phrase keeps its own line, and the action
+     picker and Remove (or Add) stay adjacent at the card's left edge instead of splitting apart. */
   #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: 9.75em 79px minmax(0, 1fr);
   }
   #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.ending > .phrase,
   #settings[data-look="plain"][data-searching="true"] section[data-page="commands"] .row[data-label="ending phrases"] .trow.add.phrase-add > input {

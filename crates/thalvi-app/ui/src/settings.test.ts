@@ -879,7 +879,7 @@ describe("the wake word picker", () => {
 
     expect(input.checked).toBe(after);
     expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual(sent === null ? [] : [{ wake: { enabled: sent } }]);
-    expect(rowOf("Wake words").querySelector("small.unit[role=status]")?.textContent).toBe(text);
+    expect(rowOf("Wake words").querySelector(".what > .state[role=status]")?.textContent).toBe(text);
     expect(rowOf("Wake words").querySelector(".note:not([hidden])")?.textContent ?? "").toBe(notice);
   });
 
@@ -4022,7 +4022,7 @@ describe("live controls", () => {
 
 describe("updates", () => {
   const state = (phase: UpdateState["phase"], notes: string | null = null, notice: string | null = null): UpdateState => ({ phase, notes, notice });
-  const status = () => rowOf("Check for updates").querySelector("output");
+  const status = () => rowOf("Check for updates").querySelector(".what > .state output");
   const inRow = (name: string) => within(rowOf("Check for updates"), name);
   const free = [false, null];
   const busy = [false, "true"];
