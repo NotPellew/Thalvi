@@ -411,6 +411,12 @@
   #settings[data-look="plain"] .table .trow.ending .ending-actions { display: contents; }
   #settings[data-look="plain"] .table .trow.ending select { width: 100%; min-width: 0; box-sizing: border-box; }
 }
+/* The side-by-side layout needs room for the default phrases at the full picker width. */
+@media (min-width: 1180px) {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] { flex-direction: row; align-items: flex-start; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { flex: 0 1 19em; max-width: 19em; }
+  #settings[data-look="plain"] .table .trow.ending { grid-template-columns: minmax(0, 1fr) minmax(9.25em, 22em) auto; }
+}
 /* The narrow toolbar sits right above the first card instead of 37 px above it. */
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
