@@ -3,7 +3,7 @@
 use super::{
     CaptureError, CaptureOutcome, CueEnd, CuePlayer, Done, Engine, EngineState, FrameSource,
     FutureExt, Heard, Interruption, Live, MIN_HOLD, READY_TIMEOUT, Ready, Release, Started,
-    WakeDetector, Woke, cue_metric, cue_name, interrupts_capture, take_interrupted_frames,
+    WakeDetector, Woke, cue_metric, interrupts_capture, take_interrupted_frames,
     take_queued_before, until,
 };
 #[cfg(doc)]
@@ -245,29 +245,6 @@ where
     pub(super) fn cue_failed(&self, end: &CueEnd, then: &str) {
         if let Err(error) = &end.result {
             (self.notice)(&format!("{error} {then}"));
-        }
-    }
-
-    /// Plays the cue that ends a capture; false when the user cancelled while it played.
-    pub(super) async fn end_cue(&mut self, cue: Cue, decided: Instant) -> bool {
-        let started = Instant::now();
-        let played = self.cue(cue, Mic::Muted, decided);
-        tokio::select! {
-            biased;
-            _ = self.cancel.changed() => {
-                self.recorder.metric(
-                    Event::EndCue,
-                    "cancelled",
-                    Some(started.elapsed()),
-                    json!({"cue": cue_name(cue)}),
-                );
-                false
-            }
-            end = played => {
-                self.cue_metric(Event::EndCue, &end);
-                self.cue_failed(&end, "The capture continues.");
-                true
-            }
         }
     }
 

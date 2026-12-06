@@ -249,12 +249,4 @@ where
         self.refuse_key(refusal, count, mode);
         self.ignored.push(refusal);
     }
-
-    /// Says so for presses that were over before the key was looked at.
-    pub(super) fn ignore_lost(&mut self) {
-        let lost = self.key.take_lost();
-        if lost > 0 {
-            self.ignore(Refusal::TooQuick, lost, None);
-        }
-    }
 }

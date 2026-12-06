@@ -2,7 +2,7 @@
 
 use super::{
     CaptureOutcome, CaptureRequest, CueEnd, CuePlayer, Done, Engine, EngineState, FrameSource,
-    Live, WakeDetector, cue_metric, interrupts_capture, recoverable,
+    Live, WakeDetector, cue_metric, cue_name, interrupts_capture, recoverable,
 };
 use crate::capture::{CaptureRoute, QuietWindow, has_words};
 use crate::cues::{Cue, Mic};
@@ -22,6 +22,29 @@ where
     W: WakeDetector,
     C: CuePlayer + 'static,
 {
+    /// Plays the cue that ends a capture; false when the user cancelled while it played.
+    async fn end_cue(&mut self, cue: Cue, decided: Instant) -> bool {
+        let started = Instant::now();
+        let played = self.cue(cue, Mic::Muted, decided);
+        tokio::select! {
+            biased;
+            _ = self.cancel.changed() => {
+                self.recorder.metric(
+                    Event::EndCue,
+                    "cancelled",
+                    Some(started.elapsed()),
+                    json!({"cue": cue_name(cue)}),
+                );
+                false
+            }
+            end = played => {
+                self.cue_metric(Event::EndCue, &end);
+                self.cue_failed(&end, "The capture continues.");
+                true
+            }
+        }
+    }
+
     /// Plays the cue that ends the capture, releases the recognizer and settles the outcome.
     pub(super) async fn conclude(
         &mut self,
