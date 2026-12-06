@@ -3650,10 +3650,13 @@ describe("live controls", () => {
     stub.backend.getHoldKeyUnavailable.mockResolvedValue("GNOME Wayland does not tell Thalvi when a key is let go.");
     mountSettings(root, stub.backend);
     await settle();
-    const keys = rowOf("Keys");
-    expect(keys.querySelector("button")).toBeNull();
-    expect(keys.textContent).toContain("GNOME Wayland does not tell Thalvi when a key is let go.");
-    expect(keys.closest("section")?.dataset["page"]).toBe("listening");
+    const listening = root.querySelector('section[data-page="listening"]');
+    const keys = Array.from(listening?.querySelectorAll(".grp > h4") ?? [])
+      .find((heading) => heading.textContent === "Keys")?.parentElement;
+    expect(keys?.querySelector("button")).toBeNull();
+    expect(keys?.querySelector('[role="status"]')?.textContent)
+      .toBe("GNOME Wayland does not tell Thalvi when a key is let go.");
+    expect(() => rowOf("Keys")).toThrow("no row Keys");
     expect(() => rowOf("Key 1")).toThrow("no row Key 1");
   });
 

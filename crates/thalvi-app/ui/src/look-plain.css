@@ -157,7 +157,7 @@
   --group-bezel: 1px;
   --group-bg: light-dark(#ffffff, #2b323d);
   --group-clip: none;
-  --group-edge: light-dark(#ccd6e2, #526074);
+  --group-edge: light-dark(#ccd6e2, #465164);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -346,48 +346,50 @@
 
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
-#settings[data-look="plain"] .grp { margin-top: 16px; padding: 0; border: 0; background: none; }
+#settings[data-look="plain"] section[data-page] {
+  --section-inset: 12px;
+  --section-gap: 22px;
+  --section-title-gap: 10px;
+  max-width: calc(760px + 2 * (var(--section-inset) + var(--hairline)));
+}
+#settings[data-look="plain"] .page-heading,
+#settings[data-look="plain"] .grp > h4 { padding-inline: calc(var(--section-inset) + var(--hairline)); }
+#settings[data-look="plain"] .grp { margin-top: var(--section-gap); padding: 0; border: 0; background: none; }
 #settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) {
-  padding: 2px 12px 8px;
+  padding: 2px var(--section-inset) 4px;
   border: var(--hairline) solid var(--group-edge);
   border-radius: 10px;
   background: var(--group-bg);
 }
 #settings[data-look="plain"] .grp:has(> h4) > .grp-body { display: block; }
 @media (min-width: 561px) {
-  #settings[data-look="plain"] .grp { margin-top: 22px; }
-  #settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) { padding: 2px 18px 8px; }
-  #settings[data-look="plain"] section[data-page] { max-width: 760px; }
-}
-@media (min-width: 1100px) {
-  #settings[data-look="plain"] section[data-page] { max-width: 880px; }
-  #settings[data-look="plain"] .grp-body > * { max-width: 760px; margin-inline: auto; }
+  #settings[data-look="plain"] section[data-page] {
+    --section-inset: 20px;
+    --section-gap: 28px;
+  }
 }
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
-  font: 600 15px/1.35 var(--sans);
+  font: 600 16px/1.25 var(--sans);
   color: var(--h4-color);
 }
-#settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
+#settings[data-look="plain"] .grp > h4 { margin: 0 0 var(--section-title-gap); }
 #settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) {
-  --title-space: 26px;
-  margin-top: calc(16px + var(--title-space));
+  --title-space: calc(20px + var(--section-title-gap));
+  margin-top: calc(var(--section-gap) + var(--title-space));
 }
 #settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
   position: absolute;
-  inset-inline-start: 0;
+  inset-inline-start: calc(var(--section-inset) + var(--hairline));
   inset-block-start: calc(-1 * var(--title-space));
 }
-@media (min-width: 561px) {
-  #settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) { margin-top: calc(22px + var(--title-space)); }
-}
 #settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
-#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
+#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button, .settings-jump > button), a.quiet) {
   border-color: var(--soft-bg);
   background: var(--soft-bg);
   color: var(--button-quiet);
 }
-#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet):not(:disabled, [aria-disabled="true"]):hover {
+#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button, .settings-jump > button), a.quiet):not(:disabled, [aria-disabled="true"]):hover {
   border-color: var(--soft-hover-bg);
   background: var(--soft-hover-bg);
 }
@@ -470,6 +472,12 @@
 }
 #settings[data-look="plain"] details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
 #settings[data-look="plain"] details > summary:is(:hover, :focus-visible) { background: var(--soft-hover-bg); }
+#settings[data-look="plain"] .grp-body > details.fold { margin-block: 0; }
+#settings[data-look="plain"] .grp-body > details.fold > summary {
+  min-height: 44px;
+  padding-inline: 0 4px;
+  font: var(--weight-label) var(--fs-body)/1.4 var(--sans);
+}
 #settings[data-look="plain"] .what > .state { margin-top: 4px; font: 400 var(--fs-13)/1.4 var(--sans); color: var(--mut); }
 #settings[data-look="plain"] .row[data-label="ending phrases"] .what > .note { max-width: 62ch; }
 #settings[data-look="plain"] .what > .state > .note { margin: 0; font-size: var(--fs-13); line-height: 1.4; }
@@ -500,6 +508,7 @@
   border-color: var(--group-edge);
   background: none;
 }
+#settings[data-look="plain"] main .settings-jump > button:is(:hover, :focus-visible) { background: var(--soft-hover-bg); }
 #settings[data-look="plain"] .trow.settings-jump { justify-content: flex-end; }
 #settings[data-look="plain"] .settings-jump > button::after {
   content: "";
@@ -516,7 +525,7 @@
   border-color: var(--clear);
   border-inline-start-color: var(--group-edge);
   border-inline-start-width: 3px;
-  background: var(--deep);
+  background: color-mix(in srgb, var(--neon) 8%, var(--group-bg));
 }
 @media (min-width: 1000px) {
   #settings[data-look="plain"] .grp { --row-pad-y: 12px; }
@@ -570,7 +579,6 @@
 #settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] > .row:last-of-type { border-bottom: 0; }
 #settings[data-look="plain"] details[data-fold="chat/writing/prompt"] {
   margin: 0;
-  padding: var(--row-pad-y) 0;
   border-bottom: var(--hairline) solid var(--rowline);
 }
 #settings[data-look="plain"] details[data-fold="chat/writing/prompt"] > .row {

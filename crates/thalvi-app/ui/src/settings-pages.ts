@@ -1011,8 +1011,7 @@ function keybindRow(
 function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement[] } {
   const { holdKeyUnavailable, settings, apply, keyDefaults } = context;
   if (holdKeyUnavailable !== null) {
-    const why = (): HTMLElement => unavailable({ kind: "unavailable", reason: holdKeyUnavailable, line: null });
-    return { rows: [row("Keys", null, why())], add: [] };
+    return { rows: [banner("info", holdKeyUnavailable)], add: [] };
   }
   const list = el("div", { class: "keys" });
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
