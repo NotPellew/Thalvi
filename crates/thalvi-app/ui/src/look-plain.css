@@ -435,7 +435,11 @@
   #settings[data-look="plain"] .page-heading { padding-bottom: 8px; }
 }
 @media (min-width: 780px) {
-  #settings[data-look="plain"] :is(.page-summary, .what small) { font-size: var(--fs-body); }
+  #settings[data-look="plain"] :is(
+    .page-summary, .what small, .what > .state, .next-dictation,
+    .choice :is(.device, .facts), .grp-body :is(.note, .applied)
+  ) { font-size: var(--fs-body); }
+  #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
   #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
 }
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
@@ -511,10 +515,9 @@
 }
 /* The cached built-in model's picker already ends in "— Ready"; every other state keeps its badge. */
 #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .badge[data-on="true"] { display: none; }
-/* At roomy widths the sidebar gets 260 px, and the wake model's picker and badge share the common right
-   edge with the other rows. Long custom paths and errors still take the full control width and wrap. */
+/* In a roomy window the sidebar fits the History caption on one line. */
 @media (min-width: 1100px) {
-  #settings[data-look="plain"] nav { width: 230px; }
+  #settings[data-look="plain"] nav { width: 250px; }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
 }
