@@ -372,6 +372,7 @@
   max-width: 100%;
   box-sizing: border-box;
 }
+#settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
 /* The Keys rows' two pickers share one width, so the keybind rows line up. */
 #settings[data-look="plain"] .keys .trow > .stack > select { width: 9em; max-width: 100%; box-sizing: border-box; }
 /* The selected recognizer row reads as a card-toned accent band, not an inset: accent edge, tinted fill. */
