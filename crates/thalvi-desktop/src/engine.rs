@@ -83,7 +83,7 @@ static RELEASE_SILENCE: [Frame; RELEASE_SILENCE_FRAMES] =
 
 /// How long a released hold keeps waiting while its recognizer is still hearing audio from before
 /// the release; then it pastes what it has and says the end may be missing.
-const FINISH_LIMIT: Duration = Duration::from_secs(15);
+pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(15);
 
 /// What a hold says when [`FINISH_LIMIT`] ran out before its recognizer caught up.
 const RELEASE_BOUND_NOTE: &str =
