@@ -1,52 +1,49 @@
 //! Runs the capture engine on its own thread and follows the app's control messages.
 
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::Value;
-use thalvi_desktop::audio::{Frames, InputGate, Microphone};
-use thalvi_desktop::chosen::{Chosen, Preload};
+use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
-use thalvi_desktop::engine::{
-    CpalCuePlayer, CuePlayer, Engine, EngineHandle, EngineState, FrameSource, Parts, WakeDetector,
-    WakeTrigger,
-};
+use thalvi_desktop::engine::WakeTrigger;
 use thalvi_desktop::entries::LiveKind;
-use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
+use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, HoldReport, Host, HostError, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, HoldReport, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, Learning};
-use thalvi_desktop::metrics::{Event, Metrics, Recorder};
+use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::{ListedSpeech, ModelStore};
-use thalvi_desktop::recognizer::Recognizer;
 use thalvi_desktop::speech_device::SpeechDevices;
-use thalvi_desktop::wake::{WakeConfig, WakeEngine};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
 #[cfg(test)]
-use {serde_json::json, std::cell::RefCell, thalvi_desktop::capture::CaptureRoute};
-
-use crate::status::{
-    Failure, FailureKind, Mode, STARTING_NOTICE, Status, WAKE_DOWNLOAD_NOTICE, load_notice,
+use {
+    rig::Loaded, rig::follow, serde_json::json, std::cell::RefCell, std::time::Instant,
+    thalvi_desktop::audio::InputGate, thalvi_desktop::capture::CaptureRoute,
+    thalvi_desktop::engine::CuePlayer, thalvi_desktop::engine::EngineState,
+    thalvi_desktop::metrics::Metrics, thalvi_desktop::recognizer::Recognizer,
 };
+
+use crate::status::{Failure, FailureKind, Mode, STARTING_NOTICE, Status, load_notice};
 use crate::update::Stop;
 
 mod apply;
 mod microphone;
 mod publisher;
 mod requests;
+mod rig;
 mod settle;
 pub(crate) use apply::needs_rebuild;
 use publisher::{Publisher, load_showing};
+use rig::{DesktopRig, Input, Rig, Session, build_session};
 
 /// How long a quit waits for the engine to close the microphone and the recognizer.
 pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -439,202 +436,9 @@ fn finish_runtime(runtime: tokio::runtime::Runtime, stopped: &std_mpsc::Sender<(
     let _ = stopped.send(());
 }
 
-/// Loads the wake models, with the status saying so while a file downloads.
-async fn load_wake<T>(
-    publisher: &Publisher,
-    config: &WakeConfig,
-    store: &ModelStore,
-    load: impl Future<Output = T>,
-) -> T {
-    let downloads = WakeEngine::needs_download(config, store).await;
-    if !downloads {
-        println!("Loading the wake word models.");
-        return load.await;
-    }
-    println!("{WAKE_DOWNLOAD_NOTICE}");
-    publisher.mode(Mode::WakeDownload);
-    let loaded = load.await;
-    publisher.mode(Mode::Starting);
-    loaded
-}
-
 /// Whether a finished download calls for loading the model again: it is the one in use and not loaded.
 fn reload_wanted<P: Preload + ?Sized>(uses_downloaded: bool, local: Option<&P>) -> bool {
     uses_downloaded && local.is_some_and(|local| local.device().is_none())
-}
-
-pub(crate) trait Rig: Sized {
-    type Recognizer: Recognizer + 'static;
-    type Wake: WakeDetector;
-    type Cues: CuePlayer + 'static;
-    type Input: Input;
-    type Host: Host + 'static;
-
-    async fn load(
-        &self,
-        config: &DesktopConfig,
-        gate: &InputGate,
-        publisher: &Arc<Publisher>,
-    ) -> Result<Loaded<Self>, Failure>;
-    fn input(&self, gate: InputGate, device: Option<String>, metrics: Metrics) -> Self::Input;
-}
-
-pub(crate) trait Input: Sized {
-    type Frames: FrameSource;
-
-    fn active_name(&self) -> Option<&str>;
-    fn select(&mut self, device: Option<String>);
-    fn pause(&mut self);
-    async fn open(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure>;
-    async fn replace(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure>;
-}
-
-impl Input for Microphone {
-    type Frames = Frames;
-
-    fn active_name(&self) -> Option<&str> {
-        self.active_name()
-    }
-
-    fn select(&mut self, device: Option<String>) {
-        self.select(device);
-    }
-
-    fn pause(&mut self) {
-        self.pause();
-    }
-
-    async fn open(mut self) -> Result<(Self, Result<Frames, Failure>), Failure> {
-        let (microphone, frames) = tokio::task::spawn_blocking(move || {
-            let frames = Microphone::open(&mut self);
-            (self, frames)
-        })
-        .await
-        .map_err(|error| audio_thread_crashed(&error))?;
-        Ok((microphone, frames.map_err(|error| Failure::of(&error))))
-    }
-
-    async fn replace(mut self) -> Result<(Self, Result<Frames, Failure>), Failure> {
-        let (microphone, frames) = tokio::task::spawn_blocking(move || {
-            let frames = Microphone::replace(&mut self);
-            (self, frames)
-        })
-        .await
-        .map_err(|error| audio_thread_crashed(&error))?;
-        Ok((microphone, frames.map_err(|error| Failure::of(&error))))
-    }
-}
-
-pub(crate) struct Loaded<S: Rig> {
-    recognizer: S::Recognizer,
-    wake: S::Wake,
-    cues: S::Cues,
-    recorder: Recorder,
-    http: reqwest::Client,
-    chat: Option<thalvi_desktop::chat::Chat>,
-    local: Option<Arc<dyn Preload>>,
-}
-
-struct DesktopRig {
-    http: reqwest::Client,
-    devices: Arc<SpeechDevices>,
-    whisper_helpers: PathBuf,
-}
-
-impl Rig for DesktopRig {
-    type Recognizer = Chosen;
-    type Wake = WakeEngine;
-    type Cues = CpalCuePlayer;
-    type Input = Microphone;
-    type Host = Desktop;
-
-    async fn load(
-        &self,
-        config: &DesktopConfig,
-        gate: &InputGate,
-        publisher: &Arc<Publisher>,
-    ) -> Result<Loaded<Self>, Failure> {
-        let recorder =
-            Recorder::per_user(config.recordings).map_err(|error| Failure::of(&error))?;
-        let store = ModelStore::per_user().map_err(|error| Failure::of(&error))?;
-        let started = Instant::now();
-        let wake = load_wake(
-            publisher,
-            &config.wake,
-            &store,
-            WakeEngine::load(&config.wake, &store),
-        )
-        .await;
-        recorder.metric(
-            Event::WakeLoad,
-            if wake.is_ok() { "ok" } else { "error" },
-            Some(started.elapsed()),
-            Value::Null,
-        );
-        let wake = wake.map_err(|error| Failure::of(&error))?;
-        let metrics = recorder.metrics();
-        let chosen = |entry, store| {
-            Chosen::new(
-                entry,
-                store,
-                self.http.clone(),
-                metrics.clone(),
-                &config.stt.phrases,
-                self.devices.adapters(),
-                &self.whisper_helpers,
-            )
-        };
-        let chat = (config.writing.as_ref())
-            .and_then(thalvi_desktop::writing::Writing::on_computer)
-            .map(|requested| thalvi_desktop::chat::Chat::on_computer(store.clone(), requested));
-        let recognizer = chosen(config.stt.entries.active_live(), store);
-        let local = recognizer.local();
-        self.devices.use_recognizer(local.clone());
-        Ok(Loaded {
-            recognizer,
-            wake,
-            cues: CpalCuePlayer::new(config.cues, gate.clone()),
-            recorder,
-            http: self.http.clone(),
-            chat,
-            local,
-        })
-    }
-
-    fn input(&self, gate: InputGate, device: Option<String>, metrics: Metrics) -> Microphone {
-        Microphone::new(gate, device, metrics)
-    }
-}
-
-/// Everything one engine needs; replaced when settings change.
-struct Session<S: Rig> {
-    engine: Engine<S::Recognizer, S::Wake, S::Cues>,
-    /// The local recognizer, whose model loads ahead of the first dictation.
-    local: Option<Arc<dyn Preload>>,
-    handle: EngineHandle,
-    gate: InputGate,
-    device: Option<String>,
-    metrics: Metrics,
-    microphone: Option<S::Input>,
-    frames: Option<Fed<<S::Input as Input>::Frames>>,
-    feeder: Feeder,
-}
-
-impl<S: Rig> Session<S> {
-    /// Flushes the recordings and closes the microphone.
-    async fn close(mut self) {
-        self.close_microphone();
-        self.engine.finish().await;
-    }
-}
-
-fn audio_thread_crashed(error: &tokio::task::JoinError) -> Failure {
-    Failure {
-        kind: FailureKind::Other,
-        notice: "The microphone's audio thread crashed. Restart Thalvi.".to_owned(),
-        headline: "Microphone crashed — restart Thalvi".to_owned(),
-        causes: vec![error.to_string()],
-    }
 }
 
 enum Flow {
@@ -863,63 +667,6 @@ impl<S: Rig> Runner<S> {
         println!("{}", failure.notice);
         self.publisher.mode(Mode::Failed(failure));
     }
-}
-
-async fn build_session<S: Rig>(
-    rig: &S,
-    publisher: &Arc<Publisher>,
-    level: &Arc<watch::Sender<f32>>,
-    audio: &watch::Sender<AudioStatus>,
-    feeding: &Arc<watch::Sender<bool>>,
-    key_state: &watch::Receiver<KeyState>,
-    config: &DesktopConfig,
-) -> Result<Session<S>, Failure> {
-    let gate = InputGate::default();
-    let Loaded {
-        recognizer,
-        wake,
-        cues,
-        recorder,
-        http,
-        chat,
-        local,
-    } = rig.load(config, &gate, publisher).await?;
-    let metrics = recorder.metrics();
-    let (engine, handle) = Engine::new(
-        Parts {
-            recognizer,
-            chat,
-            wake,
-            cues,
-            gate: gate.clone(),
-            http,
-            hold: key_state.clone(),
-            notice: publisher.notice_sink(),
-            status: publisher.status_sink(),
-        },
-        config,
-        recorder,
-    );
-    tokio::task::spawn_local(follow(
-        handle.state(),
-        handle.level(),
-        Arc::clone(publisher),
-        Arc::clone(level),
-        audio.subscribe(),
-    ));
-    println!("Transcribing through {}.", config.speech_source());
-    let feeder = Feeder::new(&gate, Arc::clone(feeding));
-    Ok(Session {
-        engine,
-        local,
-        handle,
-        gate,
-        device: config.microphone.clone(),
-        metrics,
-        microphone: None,
-        frames: None,
-        feeder,
-    })
 }
 
 impl<S: Rig> Runner<S> {
@@ -1255,38 +1002,6 @@ async fn next(
         () = reopen => Next::Reopen,
         // A key that cannot change any more is no reason to wake.
         Ok(()) = key.changed() => Next::Key,
-    }
-}
-
-/// Carries one engine's state and level changes to the publisher until the engine is dropped.
-async fn follow(
-    mut state: watch::Receiver<EngineState>,
-    mut level: watch::Receiver<f32>,
-    publisher: Arc<Publisher>,
-    level_out: Arc<watch::Sender<f32>>,
-    audio: watch::Receiver<AudioStatus>,
-) {
-    // A new engine starts listening; the engine's own callback publishes every later state in order.
-    publisher.update(|view| view.engine = state.borrow_and_update().clone());
-    loop {
-        tokio::select! {
-            changed = state.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                if let EngineState::Capturing { notice: Some(notice), .. } = &*state.borrow_and_update() {
-                    println!("{notice}");
-                }
-            }
-            changed = level.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let next = *level.borrow_and_update();
-                let current = audio.borrow();
-                level_out.send_replace(if current.paused || current.active.is_none() { 0.0 } else { next });
-            }
-        }
     }
 }
 

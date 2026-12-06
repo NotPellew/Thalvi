@@ -1,6 +1,7 @@
 //! The rigs, helpers and tests of the runner.
 
 use super::requests::{Requests, drive};
+use super::rig::load_wake;
 use super::settle::{Settling, delivered, noted, told, undelivered, while_delivering};
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
