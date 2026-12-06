@@ -229,7 +229,7 @@ describe("pages", () => {
       },
       {
         id: "chat",
-        title: "Writing",
+        title: "Writing & formatting",
         groups: {
           "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
           "Prompt & openings": ["writing prompt", "opening phrases", "app styles"],
@@ -329,7 +329,7 @@ describe("pages", () => {
       ["recognition", "Speech & fixes"],
       ["commands", "Paste commands"],
       ["providers", "Providers"],
-      ["chat", "Writing"],
+      ["chat", "Writing & formatting"],
       ["overlay", "Overlay & sounds"],
       ["history", "History & privacy"],
       ["app", "App updates"],
@@ -2788,7 +2788,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Writing") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing & formatting") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();

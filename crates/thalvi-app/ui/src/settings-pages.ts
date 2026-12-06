@@ -3415,7 +3415,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.localModel,
       ] },
     ]],
-    ["chat", "Writing", "Dictation style, spoken formatting and cleanup. Set prompts for opening phrases and apps.", [
+    ["chat", "Writing & formatting", "Dictation style, spoken formatting and cleanup. Set prompts for opening phrases and apps.", [
       { heading: "Style & formatting", rows: [
         speechRows.chat.style,
         speechRows.chat.numbers,

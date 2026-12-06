@@ -569,7 +569,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
       { kind: "focus", name: "Model on this server" },
       { kind: "type", text: "writer" },
       { kind: "key", key: "Tab" },
-      { kind: "click", name: "Writing" },
+      { kind: "click", name: "Writing & formatting" },
       { kind: "focus", name: "Writing prompt" },
       { kind: "type", text: "abc" },
       { kind: "key", key: "Tab" },
