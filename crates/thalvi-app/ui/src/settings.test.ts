@@ -2322,14 +2322,12 @@ describe("the on-device row", () => {
     expect(fold.textContent).toContain(UNIFIED.description);
     expect(fold.textContent).toContain(`Languages: ${UNIFIED.languages.join(", ")}.`);
     expect(fold.textContent).toContain("License: OpenMDW-1.1.");
-    const link = fold.querySelector("a") as HTMLAnchorElement;
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
-    link.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+    const source = within(fold, "Source");
+    source.click();
     expect(stub.backend.openSpeechModelSource).toHaveBeenCalledWith("unified_160ms");
 
     stub.backend.openSpeechModelSource.mockRejectedValueOnce("No browser could be opened.");
-    link.click();
+    source.click();
     await settle();
     expect(problem()).toBe("No browser could be opened.");
   });
@@ -2979,7 +2977,7 @@ describe("writing", () => {
       const stub = await open();
       goTo("chat");
       expect(toggle().disabled).toBe(true);
-      expect(rowOf("Clean up dictation").querySelector(".note.why:not([hidden])")?.textContent).toBe("Set up a writing model under Providers first.");
+      expect(rowOf("Clean up dictation").closest(".grp")?.querySelector('[role="status"]:not([hidden])')?.textContent).toBe("Set up a writing model under Providers first.");
       toggle().click();
       await settle();
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
@@ -2990,7 +2988,8 @@ describe("writing", () => {
       await settle();
       goTo("chat");
       expect(toggle().disabled).toBe(false);
-      expect(rowOf("Clean up dictation").querySelector(".note.why:not([hidden])")).toBeNull();
+      const notice = document.getElementById(control("Clean up dictation", "input").getAttribute("aria-describedby") ?? "");
+      expect(notice?.hidden).toBe(true);
       toggle().click();
       await settle();
       expect(sent(stub).writing).toMatchObject({ clean_dictation: true });
@@ -3518,7 +3517,10 @@ describe("live controls", () => {
     flip(toggle);
     await settle();
     expect(toggle.checked).toBe(false);
-    expect(rowOf("Listening").querySelector(".note")?.textContent).toBe("No microphone.");
+    const listening = rowOf("Listening");
+    const refusal = listening.closest(".grp")?.querySelector('[role="alert"]:not([hidden])');
+    expect(refusal?.textContent).toBe("No microphone.");
+    expect(refusal?.nextElementSibling).toBe(listening);
   });
 
   it("starts at login only once the OS holds the entry, and shows the OS state on load", async () => {
@@ -3871,7 +3873,7 @@ describe("live controls", () => {
   it("says which microphone is open instead when the chosen one could not be opened", async () => {
     const stub = await open();
     goTo("listening");
-    const refusal = (): string => rowOf("Microphone").querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
+    const refusal = (): string => rowOf("Microphone").closest(".grp")?.querySelector('[role="alert"]:not([hidden])')?.textContent ?? "";
     choose(control("Microphone", "select"), "USB Microphone");
     await settle();
     stub.audio({ selected: "USB Microphone", active: "Built-in", paused: false, problem: "USB Microphone is not connected." });
@@ -4135,7 +4137,9 @@ describe("live controls", () => {
 
 describe("updates", () => {
   const state = (phase: UpdateState["phase"], notes: string | null = null, notice: string | null = null): UpdateState => ({ phase, notes, notice });
-  const status = () => rowOf("Check for updates").querySelector(".what > .state output");
+  const group = () => rowOf("Check for updates").closest(".grp");
+  const status = () => rowOf("Check for updates").querySelector(".state output:not([hidden])")
+    ?? group()?.querySelector(".grp-body > .banner:not([hidden])");
   const inRow = (name: string) => within(rowOf("Check for updates"), name);
   const free = [false, null];
   const busy = [false, "true"];
@@ -4160,20 +4164,20 @@ describe("updates", () => {
   });
 
   it.each([
-    [state({ state: "idle" }), "Thalvi has not checked for updates yet. It checks by itself shortly after it starts.", "Check for updates", free, "note ok"],
-    [state({ state: "checking" }), "Checking for updates…", "Check for updates", busy, "note ok"],
-    [state({ state: "upToDate" }), "Thalvi 1.2.3 is up to date.", "Check for updates", free, "note ok"],
-    [state({ state: "downloading", version: "1.3.0", percent: 40 }, "https://example.com/1.3.0"), "Downloading 1.3.0 — 40%…", "Check for updates", busy, "note ok"],
-    [state({ state: "downloading", version: "1.3.0", percent: null }), "Downloading 1.3.0…", "Check for updates", busy, "note ok"],
-    [state({ state: "ready", version: "1.3.0" }, "https://example.com/1.3.0"), "1.3.0 is downloaded. Thalvi installs it and restarts when it is idle: not during a dictation.", "Check for updates", free, "note ok"],
-    [state({ state: "installing", version: "1.3.0" }), "Installing 1.3.0. Thalvi restarts in a moment.", "Check for updates", busy, "note ok"],
-    [state({ state: "failed", message: "Thalvi could not reach the update server." }), "Thalvi could not reach the update server.", "Retry", free, "note"],
-    [state({ state: "unsupported", message: "Run Thalvi as the AppImage to update it." }), "Run Thalvi as the AppImage to update it.", "Check for updates", off, "note"],
+    [state({ state: "idle" }), "Thalvi has not checked for updates yet. It checks by itself shortly after it starts.", "Check for updates", free, null],
+    [state({ state: "checking" }), "Checking for updates…", "Check for updates", busy, null],
+    [state({ state: "upToDate" }), "Thalvi 1.2.3 is up to date.", "Check for updates", free, null],
+    [state({ state: "downloading", version: "1.3.0", percent: 40 }, "https://example.com/1.3.0"), "Downloading 1.3.0 — 40%…", "Check for updates", busy, null],
+    [state({ state: "downloading", version: "1.3.0", percent: null }), "Downloading 1.3.0…", "Check for updates", busy, null],
+    [state({ state: "ready", version: "1.3.0" }, "https://example.com/1.3.0"), "1.3.0 is downloaded. Thalvi installs it and restarts when it is idle: not during a dictation.", "Check for updates", free, null],
+    [state({ state: "installing", version: "1.3.0" }), "Installing 1.3.0. Thalvi restarts in a moment.", "Check for updates", busy, null],
+    [state({ state: "failed", message: "Thalvi could not reach the update server." }), "Thalvi could not reach the update server.", "Retry", free, "error"],
+    [state({ state: "unsupported", message: "Run Thalvi as the AppImage to update it." }), "Run Thalvi as the AppImage to update it.", "Check for updates", off, "warning"],
   ])("shows the update's state in plain words: %j", async (next, text, label, availability, tone) => {
     const stub = await open();
     stub.update(next);
     expect(status()?.textContent).toBe(text);
-    expect(status()?.className).toBe(tone);
+    expect(status()?.getAttribute("data-tone")).toBe(tone);
     expect([inRow(label).disabled, inRow(label).getAttribute("aria-disabled")]).toEqual(availability);
   });
 
@@ -4228,7 +4232,7 @@ describe("updates", () => {
     stub.backend.checkForUpdates.mockRejectedValueOnce(new Error("Thalvi is shutting down."));
     inRow("Check for updates").click();
     await settle();
-    expect(rowOf("Check for updates").textContent).toContain("Thalvi is shutting down.");
+    expect(group()?.querySelector('[role="alert"]:not([hidden])')?.textContent).toBe("Thalvi is shutting down.");
   });
 
   it("offers the release notes only when the update has some, and says why they would not open", async () => {
@@ -4242,7 +4246,7 @@ describe("updates", () => {
     stub.backend.openReleaseNotes.mockRejectedValueOnce(new Error("No browser could be started."));
     inRow("Release notes").click();
     await settle();
-    expect(rowOf("Check for updates").textContent).toContain("No browser could be started.");
+    expect(group()?.querySelector('[role="alert"]:not([hidden])')?.textContent).toBe("No browser could be started.");
 
     stub.update(state({ state: "upToDate" }));
     expect(inRow("Release notes").hidden).toBe(true);
@@ -4292,15 +4296,14 @@ describe("updates", () => {
     });
     mountSettings(root, stub.backend);
     await settle();
-    const row = rowOf("Check for updates");
-    const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("try-pr --back"));
-    expect(testNote?.hidden).toBe(false);
-    expect(testNote?.textContent).toBe("Run try-pr --back to return to your usual build.");
+    const testNote = group()?.querySelector(".grp-body > [role=status]:not([hidden])");
+    expect(testNote?.textContent).toBe("Test build of PR #1020. It doesn't update itself. Run try-pr --back to return to your usual build.");
     expect(testNote?.querySelector("code")?.textContent).toBe("try-pr --back");
+    expect(testNote?.parentElement?.firstElementChild).toBe(testNote);
 
     stub.update(state({ state: "unsupported", message: "Test build of PR #1020. It doesn't update itself." }));
-    expect(status()?.textContent).toBe("Test build of PR #1020. It doesn't update itself.");
-    expect(row.textContent.match(/doesn't update itself/g)).toHaveLength(1);
+    expect(group()?.querySelector('[role="alert"]:not([hidden])')).toBeNull();
+    expect(group()?.textContent.match(/doesn't update itself/g)).toHaveLength(1);
     const check = inRow("Check for updates");
     expect(check.disabled).toBe(false);
     check.click();

@@ -42,7 +42,7 @@ import type {
 import { DownloadFailure, errorText } from "./contract.ts";
 import type { Controls, Field } from "./controls.ts";
 import { uid } from "./controls.ts";
-import { disclosureMemory, el, focusAfterRemoval, setChildren } from "./dom.ts";
+import { banner, disclosureMemory, el, focusAfterRemoval, setChildren } from "./dom.ts";
 import { lookPicker } from "./look.ts";
 
 /** What a control says once its value is applied. */
@@ -256,7 +256,7 @@ function busy(node: HTMLButtonElement, on: boolean): void {
 }
 
 function note(): HTMLElement {
-  return el("p", { class: "note", role: "alert", hidden: true });
+  return banner("error");
 }
 
 function say(target: HTMLElement, message: string): void {
@@ -594,7 +594,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
       ...words.map((word) => {
         const remove = button("×", () => {
           void change((kept) => kept.filter((known) => known !== word));
-        }, "quiet");
+        }, "destructive");
         remove.setAttribute("aria-label", `Remove ${word}`);
         remove.disabled = !enabled;
         return el("span", { class: "badge chip" }, el("span", {}, word), remove);
@@ -620,7 +620,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
     });
   }
 
-  const add = button("Add", addWord, "primary");
+  const add = button("Add", addWord, "quiet");
   add.setAttribute("aria-label", "Add the word");
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -646,7 +646,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
   const written = el("input", { type: "text", "aria-label": "Written replacement", placeholder: "Written", spellcheck: "false", autocomplete: "off" });
-  const add = el("button", { type: "submit" }, "Add");
+  const add = el("button", { type: "submit", class: "quiet" }, "Add");
   const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, add);
 
   async function change(edit: (rules: PhraseReplacement[]) => PhraseReplacement[]): Promise<boolean> {
@@ -677,7 +677,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
           render();
           if (focused) focusAfterRemoval(Array.from(list.querySelectorAll("button")), index, heard);
         });
-      }, "quiet");
+      }, "destructive");
       remove.setAttribute("aria-label", `Remove replacement for ${rule.heard}`);
       return el("div", { class: "trow replacement" },
         el("span", { class: "phrase" }, rule.heard),
@@ -1038,7 +1038,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
         say(problem, errorText(error));
       },
     );
-  }, "quiet");
+  }, "destructive");
   render();
   return {
     rows: [list],
@@ -1199,7 +1199,7 @@ interface SpeechRows {
     learning: HTMLElement;
   };
   speechServers: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "cleanupNotice" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -1589,7 +1589,7 @@ function speech(context: PageContext): SpeechRows {
       );
     });
     const progress = el("div", { class: "trow progress", hidden: true }, meter, status, cancel);
-    const warnText = note();
+    const warnText = banner("warning");
     const useAnyway = button("Use anyway", () => {
       if (slowChoice === null) return;
       startSwitch(slowChoice);
@@ -1616,15 +1616,13 @@ function speech(context: PageContext): SpeechRows {
     const folder = el("div", { class: "trow check", hidden: true }, folderPath.node, useFolder);
     const about = el("small", { class: "facts" });
     const listProblem = note();
-    const source = el("a", { href: "#" }, "Source");
-    source.addEventListener("click", (event) => {
-      event.preventDefault();
+    const source = button("Source", () => {
       backend.openSpeechModelSource(saved()).catch((error: unknown) => {
         forgetNotes();
         rowProblem = { id, text: errorText(error), causes: [] };
         render();
       });
-    });
+    }, "quiet");
     const facts = details(`recognition/on-device/${id}/details`, "Details", [about, source]);
     base.node.append(base.radio, base.name, el("span", { class: "detail" }, picker), el("div", { class: "under" }, line, listProblem, warning, progress, download, folder, facts), base.notes);
 
@@ -1795,14 +1793,15 @@ function speech(context: PageContext): SpeechRows {
     });
   });
   const cleanupInput = cleanup.field as HTMLInputElement;
-  const cleanupWhy = el("p", { class: "note why" }, "Set up a writing model under Providers first.");
+  const cleanupWhy = banner("info", "Set up a writing model under Providers first.");
+  cleanupWhy.id = uid("n");
+  cleanupInput.setAttribute("aria-describedby", cleanupWhy.id);
   function syncCleanup(): void {
     const locked = !hasEndpoint();
     cleanupInput.disabled = locked;
     cleanupWhy.hidden = !locked;
     if (locked) cleanupInput.checked = false;
   }
-  const cleanupField = { node: el("div", { class: "stack" }, cleanup.node, cleanupWhy), field: cleanupInput };
 
   function render(): void {
     if (editingId !== null && !entries().some((entry) => entry.id === editingId)) {
@@ -2135,7 +2134,7 @@ function speech(context: PageContext): SpeechRows {
   const restorePrompt = button("Restore default prompt", () => {
     promptArea.value = defaultPrompt;
     promptArea.dispatchEvent(new Event("change"));
-  }, "quiet");
+  }, "destructive");
   const writingPromptField = { node: el("div", { class: "stack wide" }, writingPrompt.node, restorePrompt), field: promptArea };
   const clearProblem = note();
   const clearWritingKey = button("Clear saved writing key", () => {
@@ -2448,11 +2447,12 @@ function speech(context: PageContext): SpeechRows {
       ],
       spokenFormatting: [row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting)],
       spokenSymbols: [row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols)],
+      cleanupNotice: [cleanupWhy],
       cleanup: [
         row(
           "Clean up dictation",
           "Tidies each dictation; cutting “um” is one fix.",
-          cleanupField,
+          cleanup,
         ),
       ],
       prompt: [
@@ -2486,7 +2486,7 @@ function openMicrophoneName(audio: AudioStatus): string {
   return audio.active;
 }
 
-function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { note: HTMLElement[]; listening: HTMLElement[]; active: HTMLElement[]; level: HTMLElement[]; device: HTMLElement[] } {
+function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { banners: HTMLElement[]; listening: HTMLElement[]; active: HTMLElement[]; level: HTMLElement[]; device: HTMLElement[] } {
   const names = Array.isArray(microphones) ? microphones : [];
   const chosen = settings.microphone;
   const options: (readonly [string, string])[] = [
@@ -2500,7 +2500,7 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
     }),
   );
   const active = el("output", { class: "badge" }, "");
-  const refused = el("p", { class: "note", role: "alert", hidden: true });
+  const refused = note();
   const showAudio = (next: AudioStatus): void => {
     active.textContent = openMicrophoneName(next);
     active.dataset["on"] = String(next.active !== null);
@@ -2512,7 +2512,7 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
   showAudio(audio);
   live.audio = showAudio;
   const chosenDevice = row("Microphone", Array.isArray(microphones) ? "Opens now, or after the capture that is running." : null, {
-    node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker.node), refused),
+    node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker.node)),
     field: picker.field,
   });
   const meter = el("b");
@@ -2534,10 +2534,14 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
     listeningInput.checked = on;
   };
   return {
-    note: Array.isArray(microphones) ? [] : [el("p", { class: "note", role: "alert" }, `Microphones could not be listed: ${microphones.error}`)],
+    banners: [
+      ...(Array.isArray(microphones) ? [] : [banner("error", `Microphones could not be listed: ${microphones.error}`)]),
+      refused,
+      problem,
+    ],
     listening: [
       row("Listening", "Turns the microphone on or off now.", {
-        node: el("span", { class: "stack" }, listening.node, problem),
+        node: listening.node,
         field: listeningInput,
       }),
     ],
@@ -3010,7 +3014,8 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
   let current: Draft | null = null;
   const empty = el("p", { class: "note ok", tabindex: "-1" }, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it.");
   const outcome = el("p", { class: "note ok" });
-  const newer = el("p", { class: "note why", hidden: true }, "A newer dictation is waiting. Discard this one to see it.");
+  const newer = banner("warning");
+  newer.textContent = "A newer dictation is waiting. Discard this one to see it.";
   const text = el("textarea", { rows: "4", spellcheck: "false", "aria-label": "Last dictation text" });
   const heardLine = el("p", { class: "note ok", hidden: true });
   const done = el("p", { class: "note ok", role: "status", hidden: true });
@@ -3041,7 +3046,7 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
       say(problem, errorText(error));
     });
   });
-  const editor = el("div", { class: "stack wide", hidden: true }, outcome, newer, text, heardLine, el("span", { class: "trow" }, copy, reset, discard), done);
+  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, el("span", { class: "trow" }, copy, reset, discard), done);
 
   function saveEdit(): void {
     latestRefresh += 1;
@@ -3194,7 +3199,7 @@ function about({ backend }: PageContext): HTMLElement[] {
     .buildInfo()
     .then((info) => {
       if (info.test === null) return;
-      const link = el("a", { href: info.test.prUrl }, `PR #${String(info.test.pr)}`);
+      const link = el("a", { href: info.test.prUrl, class: "quiet" }, `PR #${String(info.test.pr)}`);
       link.addEventListener("click", (event) => {
         event.preventDefault();
         say(problem, "");
@@ -3243,7 +3248,7 @@ function updateText(update: UpdateState, version: string): string {
   }
 }
 
-function updates({ settings, backend, controls, live, apply }: PageContext): { channel: HTMLElement[]; check: HTMLElement[] } {
+function updates({ settings, backend, controls, live, apply }: PageContext): { banners: HTMLElement[]; channel: HTMLElement[]; check: HTMLElement[] } {
   let installed = "";
   let testBuild: BuildInfo["test"] = null;
   let latest: UpdateState = { phase: { state: "idle" }, notes: null, notice: null };
@@ -3251,12 +3256,20 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   const notice = el("p", { class: "note ok", role: "status", hidden: true });
   const problem = note();
   const switchNote = el("p", { class: "note ok", hidden: true });
-  const testNote = el("p", { class: "note ok", hidden: true }, "Run ", el("code", {}, "try-pr --back"), " to return to your usual build.");
+  const testNote = banner("info");
+  const updateProblem = banner("error");
   backend
     .buildInfo()
     .then((info) => {
       testBuild = info.test;
-      testNote.hidden = testBuild === null;
+      if (testBuild !== null) {
+        testNote.append(
+          `Test build of PR #${String(testBuild.pr)}. It doesn't update itself. Run `,
+          el("code", {}, "try-pr --back"),
+          " to return to your usual build.",
+        );
+        testNote.hidden = false;
+      }
       showSwitchNote();
       show(latest);
     })
@@ -3266,7 +3279,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     backend.checkForUpdates().catch((error: unknown) => {
       say(problem, errorText(error));
     });
-  });
+  }, "primary");
   const notes = button("Release notes", () => {
     say(problem, "");
     backend.openReleaseNotes().catch((error: unknown) => {
@@ -3286,8 +3299,14 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   function show(next: UpdateState): void {
     latest = next;
     const phase = next.phase;
-    status.textContent = updateText(next, installed);
-    status.className = phase.state === "failed" || phase.state === "unsupported" ? "note" : "note ok";
+    const unsupported = phase.state === "unsupported";
+    const failed = phase.state === "failed";
+    const showingTestNotice = testBuild !== null && (unsupported || phase.state === "idle");
+    status.hidden = failed || unsupported || showingTestNotice;
+    status.textContent = status.hidden ? "" : updateText(next, installed);
+    updateProblem.dataset["tone"] = unsupported ? "warning" : "error";
+    updateProblem.setAttribute("role", unsupported ? "status" : "alert");
+    say(updateProblem, (failed || unsupported) && !showingTestNotice ? phase.message : "");
     check.textContent = phase.state === "failed" ? "Retry" : "Check for updates";
     check.disabled = phase.state === "unsupported" && testBuild === null;
     busy(check, phase.state === "checking" || phase.state === "downloading" || phase.state === "installing");
@@ -3317,6 +3336,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     }).then(showSwitchNote),
   );
   return {
+    banners: [testNote, updateProblem, problem],
     channel: [
       row("Update channel", "Stable or Development.",
         { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
@@ -3324,7 +3344,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     check: [
       row("Check for updates", "Checks once a day and installs while idle.",
         { node: el("span", { class: "num" }, check, notes), field: check },
-        el("div", { class: "state" }, status, notice, testNote, problem)),
+        el("div", { class: "state" }, status, notice)),
     ],
   };
 }
@@ -3371,8 +3391,8 @@ export function buildPages(context: PageContext): Page[] {
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
     ["listening", "Capture & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
-      { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
+        mic.banners,
         mic.listening,
         mic.active,
         mic.level,
@@ -3417,6 +3437,7 @@ export function buildPages(context: PageContext): Page[] {
     ]],
     ["chat", "Writing & formatting", "Dictation style, spoken formatting and cleanup. Set prompts for opening phrases and apps.", [
       { heading: "Style & formatting", rows: [
+        speechRows.chat.cleanupNotice,
         speechRows.chat.style,
         speechRows.chat.numbers,
         speechRows.chat.spokenFormatting,
@@ -3467,6 +3488,7 @@ export function buildPages(context: PageContext): Page[] {
         start.menuEntry,
       ] },
       { heading: "Updates", rows: [
+        upd.banners,
         upd.channel,
         upd.check,
       ] },

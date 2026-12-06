@@ -189,6 +189,19 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   // At the narrow width the grouped sidebar is replaced by the labeled page chooser; reach every page through the real one.
   const narrow = await picker.isVisible();
+  if (!narrow && pass.look === "plain") {
+    const writing = nav.getByRole("button", { name: "Writing & formatting", exact: true });
+    await writing.click();
+    const fits = await writing.evaluate((button) => {
+      const label = Array.from(button.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
+      if (label === undefined) return false;
+      const range = document.createRange();
+      range.selectNode(label);
+      const [text, wrapped] = Array.from(range.getClientRects());
+      return text !== undefined && wrapped === undefined && text.right <= button.getBoundingClientRect().right;
+    });
+    if (!fits) throw new Error("Writing & formatting wraps or runs out of the sidebar");
+  }
   const names = narrow ? await picker.locator("option").allInnerTexts() : await buttons.allInnerTexts();
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
   for (const rawName of names) {
@@ -197,6 +210,11 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
     if (narrow) await picker.selectOption({ label: name });
     else await nav.getByRole("button", { name, exact: true }).click();
     await page.getByRole("region", { name, exact: true }).waitFor();
+    if (pass.size === "1280×900" && pass.look === "plain") {
+      const widest = await page.getByRole("region", { name, exact: true }).locator(".row:visible").evaluateAll((rows) =>
+        Math.max(0, ...rows.map((row) => row.getBoundingClientRect().width)));
+      if (widest > 760) throw new Error(`${name} has a ${String(Math.round(widest))} px row at desktop width`);
+    }
     if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
     if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste commands") {
       await checkQuietBeforeActingAboveTheFold(page, pass);

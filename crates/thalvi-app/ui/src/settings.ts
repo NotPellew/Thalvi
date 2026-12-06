@@ -3,7 +3,7 @@
 import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
-import { el } from "./dom.ts";
+import { banner, el } from "./dom.ts";
 import { applyLook } from "./look.ts";
 import { settingsPatch } from "./patch.ts";
 import {
@@ -80,7 +80,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   const pagesNode = el("div", { class: "pages" });
   const empty = el("p", { class: "empty", hidden: true }, "No settings match your search.");
   const message = el("span", { class: "msg", role: "status" });
-  const failure = el("span", { class: "err", role: "alert" });
+  const failure = banner("error");
+  failure.classList.add("err");
   const copy = el("button", { type: "button", class: "quiet" }, "Copy");
   const dismiss = el("button", { type: "button", class: "quiet", "aria-label": "Dismiss error" }, "×");
   const bar = el("footer", { class: "bar", hidden: true }, message, failure, copy, dismiss);
@@ -209,6 +210,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       copyNote = "";
     }
     failure.textContent = shownFailure;
+    failure.hidden = shownFailure === "";
     if (shownFailure === "" && bar.contains(document.activeElement)) {
       const target = pages.find((page) => page.id === current && !page.node.hidden)?.node
         ?? pages.find((page) => !page.node.hidden)?.node

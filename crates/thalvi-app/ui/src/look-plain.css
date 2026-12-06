@@ -5,7 +5,7 @@
   --app-edge: transparent;
   --app-pad: 0px;
   --app-shadow: none;
-  --applied: var(--neon);
+  --applied: var(--mut);
   --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1L5 5L9 1' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   --badge-bg: transparent;
   --badge-edge: var(--line);
@@ -32,16 +32,16 @@
   --button-1: var(--surf);
   --button-2: var(--surf);
   --button-bezel: 1px;
-  --button-bg: transparent;
-  --button-edge: var(--line);
+  --button-bg: light-dark(#ffffff, #323232);
+  --button-edge: light-dark(#c4c4c4, #5c5c5c);
   --button-height: auto;
   --button-hover-1: var(--surf);
   --button-hover-2: var(--surf);
-  --button-hover-bg: var(--deep);
-  --button-hover-edge: var(--line);
+  --button-hover-bg: light-dark(#f2f2f2, #3b3b3b);
+  --button-hover-edge: light-dark(#adadad, #6e6e6e);
   --button-pad-x: 12px;
   --button-pad-y: 4px;
-  --button-quiet: var(--mut);
+  --button-quiet: var(--fg);
   --button-shadow: none;
   --button-side-bezel: 0px;
   --button-text: var(--fg);
@@ -99,6 +99,10 @@
   --control-text-max: 22.75rem;
   --corner-display: none;
   --corner-glow: none;
+  --danger-bg: light-dark(#fdf5f4, #302322);
+  --danger-edge: light-dark(#efd3cf, #533430);
+  --danger-hover-bg: light-dark(#f8e1de, #452a27);
+  --danger-solid: light-dark(#b3261e, #b0392f);
   --deep: light-dark(#ececec, #353535);
   --edge: none;
   --editor-about-margin-bottom: 6px;
@@ -150,9 +154,9 @@
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
   --group-bezel: 1px;
-  --group-bg: var(--surf);
+  --group-bg: light-dark(#ffffff, #262626);
   --group-clip: none;
-  --group-edge: light-dark(#d0d0d0, #525252);
+  --group-edge: light-dark(#e0e0e0, #363636);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -163,7 +167,7 @@
   --h3-pad-bottom: 0px;
   --h3-rule: none;
   --h3-shadow: none;
-  --h4-color: var(--neon);
+  --h4-color: var(--fg);
   --h4-family: var(--sans);
   --h4-margin-bottom: 6px;
   --h4-margin-top: 2px;
@@ -238,7 +242,7 @@
   --mut: light-dark(#555555, #bcbcbc);
   --nav-bezel: 1px;
   --nav-bg: light-dark(#fafafa, #252525);
-  --nav-button-pad-x: 10px;
+  --nav-button-pad-x: 8px;
   --nav-button-pad-y: 6px;
   --nav-current-bg: color-mix(in srgb, var(--neon) 12%, var(--nav-bg));
   --nav-current-glow: transparent;
@@ -250,12 +254,12 @@
   --nav-hover-bg: var(--deep);
   --nav-marker-glow: none;
   --nav-narrow-pad-y: 8px;
-  --nav-pad-right: 10px;
-  --nav-pad-x: 10px;
+  --nav-pad-right: 8px;
+  --nav-pad-x: 8px;
   --nav-pad-y: 14px;
   --nav-text: var(--fg);
   --nav-text-hover: var(--fg);
-  --nav-width: 190px;
+  --nav-width: 200px;
   --neon: light-dark(#265f95, #84bafd);
   --note-margin-top: 6px;
   --ok-solid: var(--neon);
@@ -266,8 +270,10 @@
   --pages-pad-y: 20px;
   --phrase-basis: 10em;
   --placeholder: var(--mut);
-  --primary-hover-bg: color-mix(in srgb, var(--neon) 91%, var(--on-accent));
-  --primary-edge: var(--neon);
+  --primary-bg: light-dark(#1b4f86, #2d68ad);
+  --primary-hover-bg: light-dark(#174677, #3270b8);
+  --primary-edge: var(--primary-bg);
+  --primary-text: #ffffff;
   --primary-shadow: none;
   --primary-text-shadow: none;
   --progress-min: 4em;
@@ -302,7 +308,7 @@
   --round: 50%;
   --row-gap: 16px;
   --row-pad-y: 10px;
-  --rowline: var(--line);
+  --rowline: light-dark(#e6e6e6, #383838);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
@@ -315,6 +321,8 @@
   --selection: var(--neon);
   --server-kind-basis: 26em;
   --slider-w: 150px;
+  --soft-bg: light-dark(#eeeff1, #363636);
+  --soft-hover-bg: light-dark(#e4e6e9, #404040);
   --stack-gap: 6px;
   --surf: light-dark(#ffffff, #2a2a2a);
   --table-row-inset: 2px;
@@ -335,33 +343,48 @@
   --why-margin-top: 4px;
 }
 
-/* Plain groups rows with dividers and one section heading. */
+/* Plain sets each section in a faint card: a neutral heading, then rows split by thin dividers. */
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
-#settings[data-look="plain"] .grp { padding: 0; border: 0; background: none; }
+#settings[data-look="plain"] .grp {
+  margin-top: 12px;
+  padding: 12px 12px 2px;
+  border: var(--hairline) solid var(--group-edge);
+  border-radius: 10px;
+  background: var(--group-bg);
+}
+@media (min-width: 561px) {
+  #settings[data-look="plain"] .grp { margin-top: 20px; padding: 14px 18px 4px; }
+  #settings[data-look="plain"] section[data-page] { max-width: 728px; }
+}
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-  font: 700 16px/1.35 var(--sans);
+  font: 600 15px/1.35 var(--sans);
   color: var(--h4-color);
 }
 #settings[data-look="plain"] .grp > h4 {
   margin: 0;
-  padding-bottom: 6px;
-  border-bottom: var(--hairline) solid var(--line-soft);
+  padding-bottom: 8px;
+  border-bottom: var(--hairline) solid var(--rowline);
 }
 #settings[data-look="plain"] .grp > h4 + .grp-body > .trow:first-child { margin-top: 6px; }
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: 0; }
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row.wide:first-child > .what > span { margin-bottom: 4px; }
-#settings[data-look="plain"] button:is(.quiet, .destructive) { border-color: var(--clear); background: var(--clear); }
-#settings[data-look="plain"] button.destructive { color: var(--button-quiet); }
-#settings[data-look="plain"] button:is(.quiet, .destructive):not(:disabled, [aria-disabled="true"]):hover { background: var(--button-hover-bg); }
-#settings[data-look="plain"] button.destructive:is(:hover, :focus-visible, .confirm) { color: var(--warn); }
-#settings[data-look="plain"] button.primary:not(:disabled, [aria-disabled="true"]):hover {
-  background: var(--primary-hover-bg);
+#settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
+#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
+  border-color: var(--soft-bg);
+  background: var(--soft-bg);
+  color: var(--button-quiet);
 }
-@media (min-width: 561px) {
-  #settings[data-look="plain"] section[data-page] { max-width: 720px; }
+#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet):not(:disabled, [aria-disabled="true"]):hover {
+  border-color: var(--soft-hover-bg);
+  background: var(--soft-hover-bg);
 }
+#settings[data-look="plain"] main button.destructive { border-color: var(--danger-edge); background: var(--danger-bg); color: var(--warn); }
+#settings[data-look="plain"] main button.destructive:not(:disabled, [aria-disabled="true"]):hover { background: var(--danger-hover-bg); }
+#settings[data-look="plain"] main button.destructive.confirm { border-color: var(--danger-solid); background: var(--danger-solid); color: var(--primary-text); }
+#settings[data-look="plain"] main button.primary { border-color: var(--primary-edge); background: var(--primary-bg); color: var(--primary-text); }
+#settings[data-look="plain"] main button.primary:not(:disabled, [aria-disabled="true"]):hover { border-color: var(--primary-hover-bg); background: var(--primary-hover-bg); }
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
 #settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
@@ -404,13 +427,11 @@
 #settings[data-look="plain"] .what > .state { margin-top: 4px; font: 400 var(--fs-13)/1.4 var(--sans); color: var(--mut); }
 #settings[data-look="plain"] .row[data-label="ending phrases"] .what > .note { max-width: 62ch; }
 #settings[data-look="plain"] .what > .state > .note { margin: 0; font-size: var(--fs-13); line-height: 1.4; }
-#settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--line-soft); }
+#settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--rowline); }
+#settings[data-look="plain"] .card legend { color: var(--fg); font-family: var(--sans); }
+#settings[data-look="plain"] .server-list > .trow.server { row-gap: 2px; padding: 8px 0; border-bottom: var(--hairline) solid var(--rowline); }
 #settings[data-look="plain"] .choice :is(.device, .facts) { font-size: var(--fs-12); }
 #settings[data-look="plain"] .choices > .editor { border-color: var(--line-soft); }
-/* Separate sections with space when the window has room. */
-@media (min-width: 561px) {
-  #settings[data-look="plain"] .grp { margin-top: 26px; }
-}
 #settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; }
 #settings[data-look="plain"] .items { gap: 14px; }
 #settings[data-look="plain"] .nav-group { gap: 4px; }
@@ -420,12 +441,13 @@
   letter-spacing: normal;
   text-transform: none;
 }
+/* The current page keeps the same weight as the rest, so its label never rewraps when chosen. */
+#settings[data-look="plain"] nav button { white-space: nowrap; }
 #settings[data-look="plain"] nav button[aria-current="page"] {
   background-image: linear-gradient(var(--neon), var(--neon));
   background-repeat: no-repeat;
   background-position: left center;
   background-size: 3px calc(100% - 10px);
-  font-weight: var(--weight-label);
 }
 #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
 #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
@@ -460,7 +482,7 @@
 @media (min-width: 780px) {
   #settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] .row[data-label^="writing"] { flex-wrap: wrap; }
   #settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] .row[data-label^="writing"] > .what { flex: 1 1 12em; }
-  #settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] .row[data-label^="writing"] > .ctl { flex: 1 1 var(--control-text-max); }
+  #settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] .row[data-label^="writing"] > .ctl { flex: 0 1 var(--control-text-max); }
 }
 #settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] > .row:last-of-type { border-bottom: 0; }
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
@@ -469,16 +491,6 @@
 #settings[data-look="plain"] .keys .keys-group { display: inline-flex; align-items: center; gap: 5px; flex: none; min-width: 0; max-width: 100%; }
 #settings[data-look="plain"] .keys .keys-group > :is(select, button) { flex: none; }
 #settings[data-look="plain"] .keys .keys-actions > kbd.key { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-#settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why {
-  color: var(--fg);
-  font-size: var(--fs-13);
-  font-weight: 500;
-  line-height: 1.4;
-}
-@media (max-width: 560px), (min-width: 780px) {
-  #settings[data-look="plain"] .row[data-label="clean up dictation"] > .ctl > .stack { flex-direction: row-reverse; align-items: center; gap: var(--inline-gap); }
-  #settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why { margin: 0; }
-}
 #settings[data-look="plain"] .keys kbd.key {
   min-width: 5.5ch;
   padding: 2px 8px;
@@ -508,24 +520,19 @@
   font: 500 var(--fs-13) var(--sans);
   text-align: right;
 }
-#settings[data-look="plain"] .app-version a { color: var(--neon); }
 /* The cached built-in model's picker already ends in "— Ready"; every other state keeps its badge. */
 #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .badge[data-on="true"] { display: none; }
-@media (min-width: 1100px) {
+/* From this width the capped column leaves the wake model picker room beside its label, like every other picker. */
+@media (min-width: 1000px) {
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
-}
-@media (min-width: 1200px) {
-  #settings[data-look="plain"] section[data-page] { max-width: 840px; }
-}
-@media (min-width: 1280px) {
-  #settings[data-look="plain"] section[data-page] { max-width: 900px; }
 }
 @media (min-width: 780px) {
   #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
   #settings[data-look="plain"] .row[data-label="microphone"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
 }
 @media (min-width: 561px) {
+  #settings[data-look="plain"] .table .trow.ending { box-shadow: inset 0 -1px var(--rowline); }
   #settings[data-look="plain"] section[data-page="commands"] .row.wide > .ctl { justify-content: flex-start; }
   #settings[data-look="plain"] section[data-page="commands"] .ctl > .stack.wide { max-width: 33rem; }
   /* The two Keys actions share one line where they fit; the save and failure messages keep their own line below them. */
@@ -533,10 +540,6 @@
   #settings[data-look="plain"] .row[data-label="add a keybind"] :is(.applied, .note) { flex: 1 0 100%; text-align: right; }
   #settings[data-look="plain"] .keys .trow { column-gap: 16px; row-gap: 8px; }
   #settings[data-look="plain"] .keys .keys-actions > kbd.key { min-width: 5.5em; }
-}
-@media (min-width: 1200px) {
-  #settings[data-look="plain"] .keys .keys-group { gap: 8px; }
-  #settings[data-look="plain"] .keys .trow { column-gap: 20px; }
 }
 /* Where the label leaves too little room for both groups beside it, the whole keybind moves under its
    label and keeps the card's width instead of spilling back across the text. */
@@ -548,8 +551,7 @@
 @media (min-width: 780px) {
   #settings[data-look="plain"] .row[data-label="ending phrases"] {
     display: grid;
-    grid-template-columns: minmax(14em, 18em) minmax(0, 15em) 79px;
-    justify-content: center;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 14em) max-content;
     column-gap: 8px;
   }
   #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { grid-column: 1 / -1; }
@@ -564,7 +566,7 @@
   }
   #settings[data-look="plain"] .row[data-label="ending phrases"] .table { display: contents; }
   #settings[data-look="plain"] .table .trow.ending,
-  #settings[data-look="plain"] .trow.add.phrase-add {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add.phrase-add {
     display: grid;
     grid-template-columns: subgrid;
     grid-column: 1 / -1;
@@ -573,14 +575,14 @@
   #settings[data-look="plain"] .table .trow.ending > .phrase { min-width: 0; max-width: 22em; }
   #settings[data-look="plain"] .table .trow.ending .ending-actions { display: contents; }
   #settings[data-look="plain"] .table .trow.ending select { width: 100%; min-width: 0; box-sizing: border-box; }
-  #settings[data-look="plain"] .trow.add.phrase-add > select {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add.phrase-add > select {
     width: 100%;
     min-width: 0;
     max-width: none;
     box-sizing: border-box;
   }
   /* A new phrase's field fills its column without its default text width widening that column. */
-  #settings[data-look="plain"] .trow.add.phrase-add > input {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add.phrase-add > input {
     width: 0;
     min-width: 100%;
     max-width: none;
@@ -590,34 +592,6 @@
 }
 #settings[data-look="plain"] .table .trow.ending > .phrase,
 #settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: var(--weight-label) var(--fs-13)/1.4 var(--sans); color: var(--fg); }
-@media (min-width: 1180px) {
-  #settings[data-look="plain"] .row[data-label="apps"],
-  #settings[data-look="plain"] .row[data-label="scripts"] {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--row-gap);
-  }
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row.wide[data-label="apps"] > .what,
-  #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row.wide[data-label="scripts"] > .what {
-    flex: 0 1 20em;
-    max-width: 45%;
-  }
-  #settings[data-look="plain"] .row[data-label="apps"] > .ctl,
-  #settings[data-look="plain"] .row[data-label="scripts"] > .ctl { flex: 1 1 34em; min-width: 0; justify-content: flex-start; }
-  #settings[data-look="plain"] .row[data-label="apps"] > .ctl > .stack.wide,
-  #settings[data-look="plain"] .row[data-label="scripts"] > .ctl > .stack.wide { max-width: none; }
-  #settings[data-look="plain"] .row[data-label="apps"] .trow.add,
-  #settings[data-look="plain"] .row[data-label="scripts"] .trow.add { justify-content: flex-end; }
-  #settings[data-look="plain"] .row[data-label="apps"] .trow.add input,
-  #settings[data-look="plain"] .row[data-label="scripts"] .trow.add > input { max-width: none; }
-}
-@media (min-width: 1200px) {
-  #settings[data-look="plain"] .row[data-label="ending phrases"] {
-    grid-template-columns: minmax(0, 20em) 14em 79px;
-    justify-content: start;
-  }
-}
 /* Keep the first section close to the narrow toolbar. */
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
