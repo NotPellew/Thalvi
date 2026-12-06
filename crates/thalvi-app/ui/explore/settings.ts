@@ -264,7 +264,8 @@ async function openContext(session: Session, viewport: { width: number; height: 
   page.on("response", (response) => {
     if (response.status() >= 400 && !response.url().endsWith("/favicon.ico")) errors.push(`http ${String(response.status())} ${response.url()}`);
   });
-  await page.clock.install({ time: EPOCH });
+  // The fake clock runs between these calls, before any app timers are installed.
+  await page.clock.install({ time: EPOCH - 60_000 });
   await page.clock.pauseAt(EPOCH + 1);
   return { context, page, errors };
 }
