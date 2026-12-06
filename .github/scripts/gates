@@ -83,6 +83,7 @@ gate_desktop_linux() {
   step cargo fmt --all -- --check
   step python3 .github/scripts/rust-layout
   step .github/scripts/rust-layout.test.sh
+  step .github/scripts/pre-push.test.sh
   step .github/scripts/lint-exceptions
   step python3 .github/scripts/lint-exceptions.test.py
   step python3 .github/scripts/test-hygiene
@@ -150,6 +151,7 @@ gate_issue_sync() {
   step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
     .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
     .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
+    .github/scripts/pre-push.test.sh .githooks/pre-push \
     .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh \
     .github/scripts/mutants-isolated .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
   step .github/scripts/apt-install.test.sh

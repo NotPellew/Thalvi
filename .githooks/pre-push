@@ -1,0 +1,35 @@
+#!/bin/sh
+# Refuses a push of the checked-out commit whose Rust code is unformatted or whose formal source
+# maps are stale. Both checks take under a second; lint and tests compile, so they stay with
+# `gates changed` and CI.
+zero=0000000000000000000000000000000000000000
+head=$(git rev-parse HEAD)
+pushes_head=false
+pushes_commit=false
+while read -r _ local_oid _ _; do
+  [ "$local_oid" = "$zero" ] || pushes_commit=true
+  [ "$local_oid" = "$head" ] && pushes_head=true
+done
+if [ "$pushes_head" = false ]; then
+  if [ "$pushes_commit" = true ]; then
+    echo "pre-push: the commit being pushed is not checked out, so it was not checked" >&2
+  fi
+  exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+status=0
+if command -v cargo >/dev/null 2>&1; then
+  if ! cargo fmt --all -- --check; then
+    echo "pre-push: Rust code is not formatted; run cargo fmt --all and commit the result" >&2
+    status=1
+  fi
+else
+  echo "pre-push: cargo is not installed, so formatting was not checked" >&2
+fi
+if command -v python3 >/dev/null 2>&1; then
+  python3 .github/scripts/formal-source-hashes.py || status=1
+else
+  echo "pre-push: python3 is not installed, so formal source maps were not checked" >&2
+fi
+exit "$status"
