@@ -21,7 +21,7 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#f4f6f9, #171a20);
+  --bg: light-dark(#edf1f6, #171a20);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
   --brand-pad-bottom: 6px;
@@ -100,10 +100,10 @@
   --corner-display: none;
   --corner-glow: none;
   --danger-bg: light-dark(#fcf0f2, #382a31);
-  --danger-edge: light-dark(#ead5da, #63424e);
+  --danger-edge: light-dark(#ead5da, #79505a);
   --danger-hover-bg: light-dark(#f8e1e6, #4a2d39);
   --danger-solid: light-dark(#b3261e, #b0392f);
-  --danger-text: light-dark(#8a384b, #edb6ba);
+  --danger-text: light-dark(#8a384b, #f8c1c6);
   --deep: light-dark(#eceff2, #30333a);
   --edge: none;
   --editor-about-margin-bottom: 6px;
@@ -125,7 +125,7 @@
   --feedback-max: 6.5em;
   --fg: light-dark(#22242a, #f3f4f6);
   --field-bg: light-dark(#fcfdff, #1d222b);
-  --field-edge: light-dark(#808995, #747982);
+  --field-edge: light-dark(#748397, #7a8798);
   --field-edge-bottom: var(--field-edge);
   --field-gap: 4px;
   --field-height: auto;
@@ -157,7 +157,7 @@
   --group-bezel: 1px;
   --group-bg: light-dark(#ffffff, #2b323d);
   --group-clip: none;
-  --group-edge: light-dark(#dfe2e6, #495566);
+  --group-edge: light-dark(#ccd6e2, #526074);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -309,7 +309,7 @@
   --round: 50%;
   --row-gap: 16px;
   --row-pad-y: 10px;
-  --rowline: light-dark(#e5e7ea, #363940);
+  --rowline: light-dark(#dce3eb, #414b5b);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
@@ -358,6 +358,10 @@
   #settings[data-look="plain"] .grp { margin-top: 22px; }
   #settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) { padding: 2px 18px 8px; }
   #settings[data-look="plain"] section[data-page] { max-width: 760px; }
+}
+@media (min-width: 1100px) {
+  #settings[data-look="plain"] section[data-page] { max-width: 880px; }
+  #settings[data-look="plain"] .grp-body > * { max-width: 760px; margin-inline: auto; }
 }
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
@@ -420,6 +424,7 @@
 #settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
 #settings[data-look="plain"] .lk { text-transform: none; font-size: var(--fs-12); }
 #settings[data-look="plain"] .entries > .note { padding-inline: 0; }
+#settings[data-look="plain"] .row[data-label="version"] { align-items: flex-start; }
 #settings[data-look="plain"] .app-version > .build-badge { border: 0; padding: 0; text-align: end; }
 #settings[data-look="plain"] .app-version { align-items: flex-end; }
 #settings[data-look="plain"] .app-version > .note { flex-basis: 100%; text-align: end; }
@@ -439,13 +444,12 @@
 #settings[data-look="plain"] details > summary {
   display: flex;
   align-items: center;
+  min-height: 28px;
   gap: 8px;
-  width: fit-content;
-  max-width: 100%;
   margin: 0;
-  padding: 4px 10px 4px 8px;
+  padding: 3px 8px;
   border-radius: var(--radius-button);
-  background: var(--soft-bg);
+  background: none;
   color: var(--fg);
   font: 500 var(--fs-13)/1.34 var(--sans);
   list-style: none;
@@ -457,7 +461,8 @@
   flex: none;
   width: 6px;
   height: 6px;
-  margin-inline-start: 2px;
+  margin-inline-start: auto;
+  order: 1;
   border-right: 1.5px solid var(--mut);
   border-bottom: 1.5px solid var(--mut);
   transform: translateY(-1px) rotate(-45deg);
@@ -491,6 +496,11 @@
   background-size: 3px calc(100% - 10px);
 }
 #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
+#settings[data-look="plain"] main .settings-jump > button {
+  border-color: var(--group-edge);
+  background: none;
+}
+#settings[data-look="plain"] .trow.settings-jump { justify-content: flex-end; }
 #settings[data-look="plain"] .settings-jump > button::after {
   content: "";
   display: inline-block;
@@ -578,6 +588,10 @@
 #settings[data-look="plain"] .writing-setup > .settings-jump { margin-top: 0; }
 #settings[data-look="plain"] .writing-setup:not(:has(> :not([hidden]))) { display: none; }
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
+#settings[data-look="plain"] .row:is([data-label="apps"], [data-label="opening phrase prompts"]) .trow.add input {
+  flex: 0 1 var(--control-text-max);
+  min-width: 0;
+}
 /* The keybind editor's action and mode pickers share one width. */
 #settings[data-look="plain"] .keys .keys-group { display: grid; align-items: center; gap: 5px; }
 #settings[data-look="plain"] .keys .keys-group:not(.keys-actions) { grid-template-columns: repeat(2, 6.25em); }

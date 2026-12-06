@@ -131,7 +131,7 @@ async function checkQuietBeforeActingAboveTheFold(page: Page, pass: Pass): Promi
     if (box.bottom > window.innerHeight + 0.5) return `Quiet before acting ends at y=${String(Math.round(box.bottom))}, below the ${String(window.innerHeight)} px fold`;
     return null;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > Quiet before acting above the fold`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & actions > Quiet before acting above the fold`;
   if (problem !== null) {
     console.error(`${heading}\n  ${problem}`);
     process.exitCode = 1;
@@ -168,7 +168,7 @@ async function checkEndingRowsInline(page: Page, pass: Pass): Promise<void> {
     }
     return problems.length ? problems.join("; ") : null;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > ending rows inline`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & actions > ending rows inline`;
   if (problem !== null) {
     console.error(`${heading}\n  ${problem}`);
     process.exitCode = 1;
@@ -231,7 +231,7 @@ async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
         }));
       if (wrapped.length) throw new Error(`${name} has switches below their labels: ${wrapped.join(", ")}`);
     }
-    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste commands") {
+    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste & actions") {
       await checkQuietBeforeActingAboveTheFold(page, pass);
       await checkEndingRowsInline(page, pass);
     }

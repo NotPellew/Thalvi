@@ -211,11 +211,10 @@ describe("pages", () => {
       },
       {
         id: "commands",
-        title: "Paste commands",
+        title: "Paste & actions",
         groups: {
           "Ending phrases": ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
-          "Opening phrase prompts": ["opening phrase prompts"],
           Apps: ["apps"],
           Scripts: ["scripts"],
         },
@@ -233,7 +232,7 @@ describe("pages", () => {
         title: "Writing & formatting",
         groups: {
           "Style & formatting": ["dictation style", "clean up dictation"],
-          "Writing rules": ["writing prompt", "app styles"],
+          "Writing rules": ["writing prompt", "opening phrase prompts", "app styles"],
         },
       },
       {
@@ -333,7 +332,7 @@ describe("pages", () => {
     expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
       ["listening", "Listening & keys"],
       ["recognition", "Speech & spelling"],
-      ["commands", "Paste commands"],
+      ["commands", "Paste & actions"],
       ["providers", "Providers"],
       ["chat", "Writing & formatting"],
       ["formatting", "Spoken formatting"],
@@ -3058,7 +3057,7 @@ describe("writing", () => {
 
     it("adds a rule that starts as a copy of the Writing prompt and applies an edit of it", async () => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, prompt: "Be brief." } });
-      goTo("chat");
+      goTo("commands");
       button("Opening phrase setup").click();
       expect(rows().closest("section")?.hidden).toBe(false);
       expect(document.activeElement).toBe(addField());
@@ -3085,7 +3084,7 @@ describe("writing", () => {
         { phrase: "write a message", prompt: "Message." },
       ];
       const stub = await open({ ...SETTINGS, writing: { ...saved, openings } });
-      goTo("commands");
+      goTo("chat");
       expect(phrases()).toEqual(["“write me an email”", "“write a message”"]);
       expect(promptOf("write a message").value).toBe("Message.");
       const removeFirst = rows().querySelector<HTMLElement>('button[aria-label="Remove “write me an email”"]') as HTMLElement;
@@ -3103,7 +3102,7 @@ describe("writing", () => {
 
     it("refuses a phrase that is already there, ignoring case and punctuation, and an empty one", async () => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, openings: [{ phrase: "write me an email", prompt: "Email." }] } });
-      goTo("commands");
+      goTo("chat");
       await add("Write me an email!");
       expect(notice()).toBe("“write me an email” is already in the list.");
       expect(addField().value).toBe("Write me an email!");
@@ -3116,7 +3115,7 @@ describe("writing", () => {
 
     it("adds no rule while the endpoint is empty", async () => {
       const stub = await open();
-      goTo("commands");
+      goTo("chat");
       await add("write me an email");
       expect(notice()).toBe("Set the writing endpoint first: the address and the model.");
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
@@ -3124,7 +3123,7 @@ describe("writing", () => {
 
     it("shows the app's refusal of a blank rule prompt under it", async () => {
       const withEndpoint = await open({ ...SETTINGS, writing: { ...saved, openings: [{ phrase: "write me an email", prompt: "Email." }] } });
-      goTo("commands");
+      goTo("chat");
       withEndpoint.backend.saveSettings.mockRejectedValue("writing.openings has a blank prompt for “write me an email”.");
       type(promptOf("write me an email"), "  ");
       await settle();
@@ -3379,7 +3378,7 @@ describe("search", () => {
     ["listening", "Stop after silence"],
     ["recognition", "Word list"],
     ["commands", "Scripts"],
-    ["commands", "Opening phrase prompts"],
+    ["chat", "Opening phrase prompts"],
     ["overlay", "Show the draft"],
     ["history", "Recent dictations"],
     ["app", "Update channel"],
@@ -4365,8 +4364,15 @@ describe("updates", () => {
         prUrl: "https://github.com/NotPellew/Thalvi/pull/1020",
       },
     });
+    stub.backend.getStartAtLogin.mockResolvedValue({ kind: "unavailable", reason: "This build cannot change startup.", line: null });
+    stub.backend.getMenuEntry.mockResolvedValue({ kind: "unavailable", reason: "This build cannot change the app menu.", line: null });
     mountSettings(root, stub.backend);
     await settle();
+    const login = rowOf("Start Thalvi when I log in");
+    const menu = rowOf("Show Thalvi in the app menu");
+    expect(login.closest(".grp")?.querySelector('[role="status"]:not([hidden])')?.textContent).toBe("Use your usual build to change login and app menu settings.");
+    expect(login.querySelector(".ctl")?.hasAttribute("hidden")).toBe(true);
+    expect(menu.querySelector(".ctl")?.hasAttribute("hidden")).toBe(true);
     const testNote = group()?.querySelector(".grp-body > [role=status]:not([hidden])");
     expect(testNote?.textContent).toBe("Test build of PR #1020. It doesn't update itself. Run try-pr --back to return to your usual build.");
     expect(testNote?.querySelector("code")?.textContent).toBe("try-pr --back");
@@ -4970,7 +4976,7 @@ describe("local chat model", () => {
 
 describe("removing an opening phrase or app style", () => {
   const lists: { name: string; page: string; writing: Partial<WritingSettings>; target: string }[] = [
-    { name: "Opening phrase prompts", page: "commands", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
+    { name: "Opening phrase prompts", page: "chat", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
     { name: "App styles", page: "chat", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
   ];
   const refusal = "The config file is read-only.";

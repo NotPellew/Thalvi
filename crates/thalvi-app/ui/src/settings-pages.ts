@@ -1229,8 +1229,9 @@ interface SpeechRows {
   };
   speechServers: HTMLElement[];
   openings: HTMLElement;
+  openingSetup: HTMLElement;
   formatting: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "openingSetup" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -2488,10 +2489,11 @@ function speech(context: PageContext): SpeechRows {
     spokenFormatting.field.focus();
   }, "quiet");
   const openingSetup = button("Opening phrase setup", () => {
-    context.open("commands");
+    context.open("chat");
     openingPhrase.field.focus();
   }, "quiet");
   return {
+    openingSetup: el("div", { class: "trow settings-jump" }, openingSetup),
     openings: row("Opening phrase prompts", "Say “email me” to use its own writing rules.", openingsField),
     formatting: [
       row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting),
@@ -2529,7 +2531,6 @@ function speech(context: PageContext): SpeechRows {
       prompt: [details("chat/writing/prompt", "Edit writing prompt", [
         row("Writing prompt", "Standing rules the rewriter follows each time.", writingPromptField),
       ])],
-      openingSetup: [el("div", { class: "trow settings-jump" }, openingSetup)],
       appStyles: [
         row(
           "App styles",
@@ -2970,27 +2971,33 @@ function unavailable({ reason, line }: Extract<SwitchState, { kind: "unavailable
   return node;
 }
 
-function startup({ backend, controls, startAtLogin, menuEntry }: PageContext): { startAtLogin: HTMLElement[]; menuEntry: HTMLElement[] } {
-  return {
-    startAtLogin: [
-      switchRow(
-        "Start Thalvi when I log in",
-        "Starts the voice app at login.",
-        startAtLogin,
-        controls,
-        { read: () => backend.getStartAtLogin(), set: (on) => backend.setStartAtLogin(on), copy: () => backend.copyLoginLine() },
-      ),
-    ],
-    menuEntry: [
-      switchRow(
-        "Show Thalvi in the app menu",
-        "Starts Thalvi from your desktop's app menu.",
-        menuEntry,
-        controls,
-        { read: () => backend.getMenuEntry(), set: (on) => backend.setMenuEntry(on) },
-      ),
-    ],
-  };
+function startup({ backend, controls, startAtLogin, menuEntry }: PageContext, build: Promise<BuildInfo>): HTMLElement[] {
+  const login = switchRow(
+    "Start Thalvi when I log in",
+    "Starts the voice app at login.",
+    startAtLogin,
+    controls,
+    { read: () => backend.getStartAtLogin(), set: (on) => backend.setStartAtLogin(on), copy: () => backend.copyLoginLine() },
+  );
+  const menu = switchRow(
+    "Show Thalvi in the app menu",
+    "Starts Thalvi from your desktop's app menu.",
+    menuEntry,
+    controls,
+    { read: () => backend.getMenuEntry(), set: (on) => backend.setMenuEntry(on) },
+  );
+  const notice = banner("info");
+  if (startAtLogin.kind === "unavailable" && startAtLogin.line === null && menuEntry.kind === "unavailable" && menuEntry.line === null) {
+    void build.then((info) => {
+      if (info.test === null) return;
+      say(notice, "Use your usual build to change login and app menu settings.");
+      for (const setting of [login, menu]) {
+        const control = setting.querySelector<HTMLElement>(".ctl");
+        if (control !== null) control.hidden = true;
+      }
+    }, () => undefined);
+  }
+  return [notice, login, menu];
 }
 
 function recordings({ settings, backend, controls, apply }: PageContext): Record<keyof Settings["recordings"] | "folder", HTMLElement> {
@@ -3244,7 +3251,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
   };
 }
 
-function about({ backend }: PageContext): HTMLElement[] {
+function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement[] {
   const version = el("output", { class: "badge" }, "…");
   const testBuild = el("span", { class: "badge build-badge", hidden: true });
   const problem = note();
@@ -3256,9 +3263,7 @@ function about({ backend }: PageContext): HTMLElement[] {
     .catch((error: unknown) => {
       version.textContent = errorText(error);
     });
-  backend
-    .buildInfo()
-    .then((info) => {
+  build.then((info) => {
       if (info.test === null) return;
       const link = el("a", { href: info.test.prUrl, class: "quiet" }, `PR #${String(info.test.pr)}`);
       link.addEventListener("click", (event) => {
@@ -3309,7 +3314,7 @@ function updateText(update: UpdateState, version: string): string {
   }
 }
 
-function updates({ settings, backend, controls, live, apply }: PageContext): { banners: HTMLElement[]; channel: HTMLElement[]; check: HTMLElement[] } {
+function updates({ settings, backend, controls, live, apply }: PageContext, build: Promise<BuildInfo>): { banners: HTMLElement[]; channel: HTMLElement[]; check: HTMLElement[] } {
   let installed = "";
   let testBuild: BuildInfo["test"] = null;
   let latest: UpdateState = { phase: { state: "idle" }, notes: null, notice: null };
@@ -3319,9 +3324,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { b
   const switchNote = el("p", { class: "note ok", hidden: true });
   const testNote = banner("info");
   const updateProblem = banner("error");
-  backend
-    .buildInfo()
-    .then((info) => {
+  build.then((info) => {
       testBuild = info.test;
       if (testBuild !== null) {
         testNote.append(
@@ -3446,9 +3449,10 @@ export function buildPages(context: PageContext): Page[] {
   const cueRows = sounds(context);
   const hist = history(context);
   const rec = recordings(context);
-  const start = startup(context);
-  const upd = updates(context);
-  const aboutRow = about(context);
+  const build = context.backend.buildInfo();
+  const start = startup(context, build);
+  const upd = updates(context, build);
+  const aboutRow = about(context, build);
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
     ["listening", "Listening & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
@@ -3478,15 +3482,14 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.learning,
       ] },
     ]],
-    ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
+    ["commands", "Paste & actions", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: null, rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
-      { heading: null, rows: [speechRows.openings] },
       { heading: "Paste delivery", rows: [paste] },
       cmds.appNames,
       // The row labels name the Apps and Scripts groups.
       { heading: null, rows: [cmds.apps] },
-      { heading: null, rows: [cmds.scripts] },
+      { heading: null, rows: [cmds.scripts, speechRows.openingSetup] },
     ]],
     ["providers", "Providers", "Set up speech-to-text servers and the model that rewrites your dictation.", [
       { heading: "Speech servers", rows: speechRows.speechServers },
@@ -3506,8 +3509,8 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Writing rules", rows: [
         speechRows.chat.prompt,
+        speechRows.openings,
         speechRows.chat.appStyles,
-        speechRows.chat.openingSetup,
       ] },
     ]],
     ["formatting", "Spoken formatting", "Turn spoken line breaks, punctuation and numbers into typed text.", [
@@ -3545,10 +3548,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: null, rows: [rec.folder] },
     ]],
     ["app", "App updates", "Start at login, app menu, updates and version.", [
-      { heading: "Startup", rows: [
-        start.startAtLogin,
-        start.menuEntry,
-      ] },
+      { heading: "Startup", rows: start },
       { heading: "Updates", rows: [
         upd.banners,
         upd.channel,

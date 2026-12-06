@@ -31,7 +31,7 @@
   {"id": "chat-punctuation", "goal": "Saying punctuation names out loud should type the actual characters.", "page": "formatting", "row": "Spoken punctuation & symbols"},
   {"id": "chat-tidy", "goal": "Remove my filler words before the text lands in the window.", "page": "chat", "row": "Clean up dictation"},
   {"id": "chat-standing-instructions", "goal": "Give the rewriter standing instructions for how to phrase things.", "page": "chat", "row": "Writing prompt"},
-  {"id": "chat-start-triggers", "goal": "Certain ways of starting a sentence should trigger their own instructions.", "page": "commands", "row": "Opening phrase prompts"},
+  {"id": "chat-start-triggers", "goal": "Certain ways of starting a sentence should trigger their own instructions.", "page": "chat", "row": "Opening phrase prompts"},
   {"id": "chat-per-program", "goal": "The rewriter should phrase things differently depending on the program I'm in.", "page": "chat", "row": "App styles"},
   {"id": "overlay-hide-pill", "goal": "Turn off the floating indicator that appears on my screen while I dictate.", "page": "overlay", "row": "Show the overlay"},
   {"id": "overlay-hide-in-progress", "goal": "Hide the half-written text bubble while I speak.", "page": "overlay", "row": "Show the draft"},
