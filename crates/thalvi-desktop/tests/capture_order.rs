@@ -802,8 +802,7 @@ proptest! {
 
     #[test]
     fn a_capture_delivers_what_was_said_before_its_release_once_and_ends(case in cases()) {
-        if let Err(report) = run(&case) {
-            return Err(TestCaseError::fail(format!("\n{report}")));
-        }
+        let outcome = run(&case);
+        prop_assert!(outcome.is_ok(), "\n{}", outcome.err().unwrap_or_default());
     }
 }
