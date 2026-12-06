@@ -291,6 +291,31 @@ describe("pages", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it("goes from Providers to the active recognizer without changing the selection", async () => {
+    const stub = await open(several());
+    goTo("providers");
+    button("Choose a recognizer").click();
+    expect(recognition().hidden).toBe(false);
+    expect(document.activeElement).toBe(radioOf("Realtime speech server"));
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, "Writing endpoint address"],
+    [true, "Local or server"],
+  ] as const)("opens model setup from Writing and focuses its first field with local mode %s", async (localModel, field) => {
+    const stub = await open({
+      ...SETTINGS,
+      writing: { url: "http://127.0.0.1:8000/v1", model: "writer", local: localModel },
+    });
+    goTo("chat");
+    button("Writing model setup").click();
+    expect(providers().hidden).toBe(false);
+    expect(document.activeElement).toBe(control(field, localModel ? "select" : "input"));
+    expect(document.activeElement?.closest("[hidden], .off, details:not([open])")).toBeNull();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+  });
+
   it("offers a labeled page picker with the eight pages, in DOM order after the search, kept in sync with opening a page", async () => {
     const stub = await open();
     const nav = root.querySelector("nav") as HTMLElement;
@@ -1506,7 +1531,7 @@ describe("the Recognition page", () => {
     ]);
     const first = recognition().querySelector(".grp") as HTMLElement;
     const body = first.querySelector(":scope > .grp-body") as HTMLElement;
-    expect(Array.from(body.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer off"]);
+    expect(Array.from(body.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer off", "trow settings-jump"]);
     expect(summaryText()).toBe("Next dictation: Realtime speech server · text arrives as you speak · Ready");
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
@@ -2213,16 +2238,20 @@ describe("the next dictation summary and state words", () => {
       expect(actions()).toEqual(expected);
     });
 
-    it("opens Add a speech server as a streaming server for Use a speech server instead and switches nothing", async () => {
+    it.each(["Add a recognizer", "Use a speech server instead"])("opens the Providers form from %s with focus in Kind", async (action) => {
       const stub = await open(local());
       goTo("recognition");
-      stub.emit(LOADING);
+      if (action === "Use a speech server instead") stub.emit(LOADING);
       await settle();
-      button("Use a speech server instead").click();
+      const opener = button(action);
+      opener.focus();
+      opener.click();
+      expect(providers().hidden).toBe(false);
       expect(editorEl().hidden).toBe(false);
       expect(serverList().lastElementChild).toBe(editorEl());
       expect(editorEl().querySelector("h4")?.textContent).toBe("Add a speech server");
       expect(control("Kind", "select").value).toBe("realtime");
+      expect(document.activeElement).toBe(control("Kind", "select"));
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       expect(stub.backend.downloadSpeechModel).not.toHaveBeenCalled();
       expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
@@ -2661,19 +2690,42 @@ describe("writing", () => {
   const endpoint = { url: "http://127.0.0.1:8000/v1", model: "glimmer", api_key: "k" };
   const reason = (label: string): string => rowOf(label).querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
 
-  it("applies the endpoint once its address and model are both set, with its key masked, without calling it", async () => {
+  it.each([
+    ["Writing endpoint address", "Model on this server"],
+    ["Model on this server", "Writing endpoint address"],
+  ] as const)("applies the endpoint with a masked key and clears the error when %s is entered first", async (first, second) => {
     const stub = await open();
     goTo("providers");
     expect(sent_writing_fields()).toEqual(["", "", ""]);
-    type(control("Writing endpoint address", "input"), endpoint.url);
+    const field = control(first, "input");
+    const values = { "Writing endpoint address": endpoint.url, "Model on this server": endpoint.model };
+    type(field, values[first]);
     await settle();
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-    expect(reason("Writing endpoint address")).toBe("The address and the model of the writing endpoint go together: fill in both.");
-    type(control("Model on this server", "input"), endpoint.model);
-    type(control("Writing API key", "input"), endpoint.api_key);
-    expect(control("Writing API key", "input").type).toBe("password");
+    const incomplete = "The address and the model of the writing endpoint go together: fill in both.";
+    expect(reason(first)).toBe(incomplete);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+
+    const saved = deferred();
+    const save = stub.backend.saveSettings.getMockImplementation();
+    stub.backend.saveSettings.mockImplementationOnce(async (patch) => {
+      await saved.promise;
+      return save?.(patch);
+    });
     const calls = () => Object.entries(stub.backend).map(([name, call]) => [name, call.mock.calls.length]);
     const before = calls();
+    type(control(second, "input"), values[second]);
+    await settle();
+    expect(reason(first)).toBe(incomplete);
+    saved.resolve();
+    await settle();
+
+    expect(reason(first)).toBe("");
+    expect(field.getAttribute("aria-invalid")).toBe("false");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(field.value).toBe(values[first]);
+    type(control("Writing API key", "input"), endpoint.api_key);
+    expect(control("Writing API key", "input").type).toBe("password");
     await settle();
     expect(sent(stub).writing).toEqual(endpoint);
     const grew = calls()
@@ -3356,7 +3408,7 @@ describe("search", () => {
     expect(visible.map((row) => [row.closest("section")?.dataset["page"], row.querySelector(".what > :first-child")?.textContent])).toEqual(titles);
   });
 
-  it.each(["add a speech server", "speech servers"])("finds the Providers action for %s", async (query) => {
+  it.each(["add a speech server", "add a recognizer", "speech servers"])("finds the Providers action for %s", async (query) => {
     await open();
     type(root.querySelector<HTMLInputElement>(".search") as HTMLInputElement, query);
     const visible = Array.from(root.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer")).filter((row) => !row.closest("[hidden], .off"));

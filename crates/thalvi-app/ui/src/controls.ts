@@ -73,7 +73,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     value: string,
     commit: Commit<string>,
     options: { type?: string; placeholder?: string; list?: string; label?: string; rows?: number } = {},
-  ): Field {
+  ) {
     const input =
       options.rows === undefined
         ? el("input", { id: uid("f"), type: options.type ?? "text", spellcheck: "false", autocomplete: "off" })
@@ -84,15 +84,22 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     input.value = value;
     let kept = value;
     const shown = verdict();
+    function acknowledge(saved: string): void {
+      kept = saved;
+      if (input.value === saved) {
+        input.setAttribute("aria-invalid", "false");
+        shown.problem.hidden = true;
+      }
+    }
     input.addEventListener("change", () => {
       if (input.value === kept) return;
       const wanted = input.value;
-      void attempt(shown, commit(wanted).then(() => { kept = wanted; input.setAttribute("aria-invalid", "false"); }), () => {
+      void attempt(shown, commit(wanted).then(() => { acknowledge(wanted); }), () => {
         input.setAttribute("aria-invalid", "true");
       });
     });
     escapable(input, shown, () => kept);
-    return { node: around(input, shown), field: input };
+    return { node: around(input, shown), field: input, acknowledge };
   }
 
   /** A number field: applied when it loses focus or on Enter, unless it is not a number in range. */

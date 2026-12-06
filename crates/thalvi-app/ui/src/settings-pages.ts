@@ -1204,7 +1204,7 @@ interface SpeechRows {
     learning: HTMLElement;
   };
   speechServers: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -1227,10 +1227,7 @@ function speech(context: PageContext): SpeechRows {
   /** The latest step of each speech model download. */
   const steps = new Map<string, SpeechModelProgress>();
   const nextDictation = el("p", { class: "next-dictation", role: "status" }, "");
-  const useServer = button("Use a speech server instead", () => {
-    context.open("providers");
-    openEditor(addServer, null);
-  });
+  const useServer = button("Use a speech server instead", openSpeechServerSetup);
   const lighterProblem = note();
   const lighterMeter = el("progress", { max: "100", value: "0", "aria-label": "Download of the lighter model", hidden: true });
   const lighterStatus = el("span", { class: "unit", role: "status" });
@@ -1450,6 +1447,15 @@ function speech(context: PageContext): SpeechRows {
   const addServer = button("Add a speech server", () => {
     openEditor(addServer, null);
   });
+  function openSpeechServerSetup(): void {
+    context.open("providers");
+    openEditor(addServer, null);
+  }
+  const addRecognizer = el("div", { class: "trow settings-jump" }, button("Add a recognizer", openSpeechServerSetup, "quiet"));
+  const chooseRecognizer = button("Choose a recognizer", () => {
+    context.open("recognition");
+    choiceList.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
+  }, "quiet");
   const addDevice = button("Add an on-device model", () => {
     openEditor(addDevice, null, "on_device");
   });
@@ -2128,7 +2134,6 @@ function speech(context: PageContext): SpeechRows {
   const writingUrl = controls.text(writing?.url ?? "", () => applyWriting(), { placeholder: "http://127.0.0.1:8000/v1" });
   const writingModel = controls.text(writing?.model ?? "", () => applyWriting());
   const writingKey = controls.text("", () => applyWriting(true), { type: "password", placeholder: writing?.has_key === true ? "A key is saved" : "" });
-  const writingInputs = [writingUrl, writingModel, writingKey].map((field) => field.field as HTMLInputElement);
   const defaultPrompt = settings.writing_default_prompt;
   const writingPrompt = controls.text(writing?.prompt ?? defaultPrompt, () => applyWriting().then(showPromptState), { rows: 8 });
   const promptArea = writingPrompt.field as HTMLTextAreaElement;
@@ -2164,30 +2169,34 @@ function speech(context: PageContext): SpeechRows {
 
   /** Applies the endpoint, key and prompt as one: nothing half-filled is sent. The prompt is kept only when it is not the default, so an unchanged one follows future defaults. */
   function applyWriting(replaceKey = false): Promise<void> {
-    const [urlInput, modelInput, keyInput] = writingInputs;
-    const url = urlInput?.value ?? "";
-    const model = modelInput?.value ?? "";
+    const url = writingUrl.field.value;
+    const model = writingModel.field.value;
+    const key = writingKey.field.value;
     const custom = promptArea.value.trim() !== defaultPrompt.trim();
     const hasOpenings = (settings.writing?.openings ?? []).length > 0;
     const hasAppStyles = (settings.writing?.apps ?? []).length > 0;
     const local = settings.writing?.local === true;
-    if (!local && url.trim() === "" && model.trim() === "") {
-      if (custom || hasOpenings || hasAppStyles || (keyInput?.value ?? "") !== "") {
-        return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
-      }
-      return apply((next) => {
-        if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
-      }).then(syncCleanup);
+    const removeEndpoint = !local && url.trim() === "" && model.trim() === "";
+    if (removeEndpoint && (custom || hasOpenings || hasAppStyles || key !== "")) {
+      return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
     }
-    if (!local && (url.trim() === "" || model.trim() === "")) {
+    if (!removeEndpoint && !local && (url.trim() === "" || model.trim() === "")) {
       return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
     }
     return apply((next) => {
-      const endpoint: WritingSettings = { ...next.writing, ...(url.trim() !== "" || model.trim() !== "" ? { url, model } : {}), ...(replaceKey ? { api_key: keyInput?.value ?? "" } : {}) };
+      if (removeEndpoint) {
+        if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
+        return;
+      }
+      const endpoint: WritingSettings = { ...next.writing, ...(url.trim() !== "" || model.trim() !== "" ? { url, model } : {}), ...(replaceKey ? { api_key: key } : {}) };
       if (custom) endpoint.prompt = promptArea.value;
       else delete endpoint.prompt;
       next.writing = endpoint;
-    }).then(syncCleanup);
+    }).then(() => {
+      writingUrl.acknowledge(settings.writing?.url ?? "");
+      writingModel.acknowledge(settings.writing?.model ?? "");
+      syncCleanup();
+    });
   }
 
   const removeButtons = (list: HTMLElement): HTMLButtonElement[] => Array.from(list.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
@@ -2406,16 +2415,26 @@ function speech(context: PageContext): SpeechRows {
   );
   manualRows.push(writingDetails);
   syncChatSource();
+  const writingSetup = button("Writing model setup", () => {
+    context.open("providers");
+    if (settings.writing?.local === true) {
+      source.field.focus();
+      return;
+    }
+    writingDetails.open = true;
+    writingUrl.field.focus();
+  }, "quiet");
   return {
     recognition: {
-      recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow],
+      recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
       replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
       learning: learned.switchRow,
     },
     speechServers: [
       serverList,
-      el("div", { class: "trow add-recognizer", "data-label": "add a speech server · speech servers" }, addServer),
+      el("div", { class: "trow add-recognizer", "data-label": "add a speech server · add a recognizer · speech servers" },
+        addServer, el("span", { class: "settings-jump" }, chooseRecognizer)),
       serverApplied,
     ],
     chat: {
@@ -2423,6 +2442,7 @@ function speech(context: PageContext): SpeechRows {
       localRuntime: [localRuntime],
       localModel: [localModel],
       endpoint: manualRows,
+      setup: [el("div", { class: "trow settings-jump" }, writingSetup)],
       style: [row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle)],
       numbers: [
         row(
@@ -3409,6 +3429,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.chat.spokenFormatting,
         speechRows.chat.spokenSymbols,
         speechRows.chat.cleanup,
+        speechRows.chat.setup,
       ] },
       { heading: "Prompt & openings", rows: [
         speechRows.chat.prompt,

@@ -31,6 +31,7 @@ Preconditions:
 - **See the page.** `$H ctl $R show recognition`; the first row is **On this computer** with its model drop-down, and the checked radio is on **Rig**. Open `ctl show providers` to see its address and model.
 - **Capture.** `$H ctl $R hold-start`, `$H burst $R rt 15 0.03`, `$H ctl $R hold-end` (replies `No capture is being taken.`: it already failed).
 - **Proof.** The overlay shows **FAILED** / **Can't reach speech server — Settings**; the log says `Thalvi could not reach the speech server "Rig" at ws://127.0.0.1:1 (connection refused). Check that it is running, or fix its address under Settings → Providers.`; the error bar shows the same; `$MET` has `desktop_transcription_ready` `outcome: error` and `desktop_capture_flow` `outcome: failed`, `reason: recognizer`; `ctl state` overlay `{"headline":"Can't reach speech server — Settings","state":"error"}`.
+- **Jump to setup.** On **Speech & fixes**, activate **Add a recognizer**. It opens **Providers** with focus in **Kind** in the add-server form. **Cancel** returns focus to **Add a speech server**. **Choose a recognizer** returns to the active radio without saving.
 - **Editor.** Open Providers, then Tab to **Edit** for Rig (on a 400×680 window; check the ring). `Return` opens **Editing “Rig”** with focus in **Name** within a frame. Its **Cancel** closes it without saving.
 - **Restore.** `ctl settings set` with the on-device entry active; `ctl state` shows it `loading`, then `ready`.
 

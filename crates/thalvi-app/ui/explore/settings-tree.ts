@@ -43,7 +43,7 @@ try {
         for (const details of section.querySelectorAll("details")) details.open = true;
         return Array.from(section.querySelectorAll(":scope > .grp"), (group) => ({
           heading: group.querySelector<HTMLElement>(":scope > h4[data-group]")?.innerText.trim() ?? null,
-          rows: Array.from(group.querySelectorAll<HTMLElement>(".row, .add-recognizer > button"))
+          rows: Array.from(group.querySelectorAll<HTMLElement>(".row, .add-recognizer > button, .settings-jump > button"))
             .filter((row) => row.checkVisibility() && row.closest(".editor") === null)
             .map((row) => {
               const labelNode = row instanceof HTMLButtonElement

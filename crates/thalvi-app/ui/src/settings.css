@@ -160,8 +160,10 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .choice a { color: var(--neon); }
 .choice .trow.check { align-self: stretch; }
 .choices > .editor { grid-column: 1 / -1; }
+.server-list + .add-recognizer { flex-wrap: wrap; }
 .server-list:has(+ .add-recognizer[hidden]):not(:has(.editor:not([hidden]) .row:not([hidden]))) { display: none; }
-.trow.add-recognizer { margin-top: var(--stack-gap); }
+.trow:is(.add-recognizer, .settings-jump) { margin-top: var(--stack-gap); }
+#settings[data-searching="true"] .settings-jump { display: none; }
 @media (max-width: 720px) {
   .choice > .detail { grid-column: 2 / -1; grid-row: 2; }
 }
