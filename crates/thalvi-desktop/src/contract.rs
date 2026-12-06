@@ -244,7 +244,7 @@ struct Opened<S> {
     /// The text a buffered backend shows before the end, when it can.
     preview: Option<&'static str>,
     /// Keeps the backend running.
-    _backend: Box<dyn Any>,
+    backend: Box<dyn Any>,
 }
 
 /// One session kind: its scripted backend, and how to make it speak, fail and say what it received.
@@ -288,7 +288,7 @@ impl<A: Wrap> Adapter for Chosen<A> {
             probe: opened.probe,
             answer: opened.answer,
             preview: opened.preview,
-            _backend: opened._backend,
+            backend: opened.backend,
         }
     }
 }
@@ -896,9 +896,9 @@ async fn kind<A: Wrap>(adapter: A, failures: &mut Vec<String>) {
 #[tokio::test]
 async fn every_session_keeps_the_contract_the_engine_relies_on() {
     let mut failures = Vec::new();
-    kind(local::Local, &mut failures).await;
-    kind(realtime::Realtime, &mut failures).await;
-    kind(openai::OpenAi, &mut failures).await;
-    kind(helper::Whisper, &mut failures).await;
+    Box::pin(kind(local::Local, &mut failures)).await;
+    Box::pin(kind(realtime::Realtime, &mut failures)).await;
+    Box::pin(kind(openai::OpenAi, &mut failures)).await;
+    Box::pin(kind(helper::Whisper, &mut failures)).await;
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

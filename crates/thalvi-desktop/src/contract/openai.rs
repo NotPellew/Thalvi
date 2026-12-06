@@ -119,7 +119,7 @@ impl Adapter for OpenAi {
                 the_final("one two three"),
             ],
             preview: None,
-            _backend: Box::new((recognizer, EndsWithTest(task))),
+            backend: Box::new((recognizer, EndsWithTest(task))),
         }
     }
 }

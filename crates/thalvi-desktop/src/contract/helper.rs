@@ -72,7 +72,7 @@ impl Adapter for Whisper {
             probe: Box::new(Arc::clone(&helper)),
             answer: vec![the_final("one two three")],
             preview: plan.preview.then_some(PREVIEW),
-            _backend: Box::new(helper),
+            backend: Box::new(helper),
         }
     }
 }

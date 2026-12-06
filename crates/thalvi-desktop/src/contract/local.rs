@@ -1,5 +1,6 @@
 //! The contract's on-device session on a scripted model that hears loud frames as words.
 
+use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,12 +25,17 @@ struct Source(Mutex<Option<Model>>);
 impl ModelSource for Source {
     type Model = Model;
 
-    async fn load(&self, _step: impl Fn(Step) + Send + Sync) -> Result<Model, RecognizerError> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| RecognizerError::said("The scripted model loads once."))
+    fn load(
+        &self,
+        _step: impl Fn(Step) + Send + Sync,
+    ) -> impl Future<Output = Result<Model, RecognizerError>> + Send {
+        std::future::ready(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .ok_or_else(|| RecognizerError::said("The scripted model loads once.")),
+        )
     }
 }
 
@@ -126,7 +132,7 @@ impl Adapter for Local {
             probe: Box::new(counters),
             answer: Vec::new(),
             preview: None,
-            _backend: Box::new(recognizer),
+            backend: Box::new(recognizer),
         }
     }
 }

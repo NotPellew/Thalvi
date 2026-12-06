@@ -108,7 +108,7 @@ impl Adapter for Realtime {
             probe: Box::new(counters),
             answer: Vec::new(),
             preview: None,
-            _backend: Box::new(EndsWithTest(server)),
+            backend: Box::new(EndsWithTest(server)),
         }
     }
 }
