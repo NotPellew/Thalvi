@@ -1,8 +1,8 @@
 {
-  "sync_commit": "ff9e054f98154537fed95ae5f00dd9dd8306e83b",
+  "sync_commit": "378c91b5491eca81af1aae7a5baa962b59e1dabc",
   "files": {
     "crates/thalvi-app/src/runner.rs": {
-      "sha256": "52989e2e9a1083fc8ae2620c31d86aa70b3155e79a9b13452801e1c57ff93465",
+      "sha256": "0185bfe6f0b80f9df895cdb59b6e396b2de2426107f155abd12a0b6fceea16fb",
       "functions": [
         "Requests::take",
         "Requests::read_queued",
@@ -12,7 +12,7 @@
       ]
     },
     "crates/thalvi-desktop/src/engine.rs": {
-      "sha256": "030bd4227349808507d9ac4c68b5c2ba181228ad735f7b068f9d3736f22359be",
+      "sha256": "7c6364fcffc52aa952992bad357d40d49bd08f9728d3090f933fba56dbd9c177",
       "functions": [
         "EngineHandle::cancel",
         "Engine::capture",
@@ -49,13 +49,13 @@
       ]
     },
     "crates/thalvi-desktop/src/recognizer.rs": {
-      "sha256": "c29a0a107d00351985a5a4e43f117d169e67518c4cf1a5ed2645cf41478c934e",
+      "sha256": "133bfe1bf96ffdaaa5df0162184c51c0a237b82ca9dbc4cf81863989bb093c8f",
       "functions": [
         "RecognizerSession"
       ]
     },
     "crates/thalvi-desktop/src/delivery.rs": {
-      "sha256": "b6138aecb10ef63944aedaf9dd5a585697ec5657d264a28369e71f9ae08a5475",
+      "sha256": "96dfce38171751d38288953b6fcb7ce5994f920666f699ec1653695cf942030d",
       "functions": [
         "Delivery::finish",
         "Delivery::paste_in",
@@ -69,7 +69,7 @@
       ]
     },
     "crates/thalvi-desktop/src/openai_live.rs": {
-      "sha256": "be5f473968b3fcd05434b5bf5bf330bdf332fd5ccdbe97ac4d52b3ccb9a001f6",
+      "sha256": "5a80d7c2e39cb96f8276cf93d02a2a4bc398f102fe8d94c883b7fb05ed325890",
       "functions": [
         "OpenAiSession::cancel",
         "OpenAiSession::close",
