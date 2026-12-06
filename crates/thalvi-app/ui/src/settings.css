@@ -14,13 +14,14 @@ nav { flex: none; width: var(--nav-width); border-right: var(--nav-bezel) solid 
 @media (min-width: 900px) {
   nav { width: max(var(--nav-width), 210px); }
 }
-nav button { text-align: left; padding: var(--nav-button-pad-y) var(--nav-button-pad-x); border: 0; border-radius: var(--radius-nav-button); background: none; color: var(--nav-text); font: inherit; cursor: pointer; }
+nav button { display: flex; align-items: center; gap: 9px; text-align: left; padding: var(--nav-button-pad-y) var(--nav-button-pad-x); border: 0; border-radius: var(--radius-nav-button); background: none; color: var(--nav-text); font: inherit; cursor: pointer; }
+.nav-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 nav button:hover { background: var(--nav-hover-bg); color: var(--nav-text-hover); }
 nav button[aria-current="page"] { background: var(--nav-current-bg); color: var(--nav-current-text); box-shadow: var(--nav-current-shadow); }
 nav input[type="search"] { color: var(--search-text); background: var(--search-bg); border-color: var(--search-edge); border-bottom-color: var(--search-edge-bottom); }
 
 input, select, textarea, button { font: inherit; color: var(--fg); }
-input:not([type="checkbox"], [type="range"]), select, textarea {
+input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea {
   background: var(--field-bg); border: var(--hairline) solid var(--field-edge); border-radius: var(--radius-input); padding: var(--field-pad-y) var(--field-pad-x); min-width: 0;
 }
 input[type="search"] { width: 100%; color: var(--fg); }
@@ -43,8 +44,6 @@ h3 { margin: 0 0 var(--h3-margin-bottom); padding-bottom: var(--h3-pad-bottom); 
 h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weight) var(--h4-size) var(--h4-family); color: var(--h4-color); letter-spacing: var(--track-section); }
 
 .grp { position: relative; margin: var(--group-margin-top) 0 0; padding: var(--group-pad-y) var(--group-pad-x); border: var(--group-bezel) solid var(--group-edge); background: var(--group-bg); box-shadow: var(--group-shadow); clip-path: var(--group-clip); }
-/* The card's frame and padding stay on `.grp` in every look but Plain's wide layout, which moves the frame
-   onto the body so a group heading can sit above it. */
 .grp-body { display: contents; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: var(--row-gap); padding: var(--row-pad-y) 0; border-bottom: var(--hairline) solid var(--line); }
 .grp-body > .row:last-child { border-bottom: 0; }
@@ -120,7 +119,8 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.warning > .note { flex-basis: 100%; overflow-wrap: anywhere; }
 .trow.server { flex-wrap: wrap; }
 .trow.server .phrase { flex: 1 1 var(--phrase-basis); white-space: normal; overflow-wrap: anywhere; }
-.trow.server .unit { flex-basis: 100%; overflow-wrap: anywhere; }
+.supporting { color: var(--mut); font: var(--fs-12)/1.4 var(--sans); }
+.trow.server > .supporting { flex-basis: 100%; overflow-wrap: anywhere; }
 .badge[data-saved="false"] { color: var(--amber); border-color: var(--amber); }
 .editor { display: flex; flex-direction: column; }
 .editor[hidden] { display: none; }
@@ -142,7 +142,24 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .server-list { grid-template-columns: minmax(0, 1fr); }
 .choice { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: var(--stack-gap); padding: var(--row-pad-y) var(--field-pad-x); border-bottom: var(--hairline) solid var(--line); }
 .choice[data-on="true"] { background: var(--nav-current-bg); }
-.choice > input[type="radio"] { margin: 0; accent-color: var(--neon); }
+/* Draw the empty ring ourselves: WebKitGTK can fill an unchecked radio in a dark scheme. */
+.choice > input[type="radio"] {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--mut);
+  border-radius: 50%;
+  background: var(--clear);
+  cursor: pointer;
+}
+.choice > input[type="radio"]:checked {
+  border-color: var(--neon);
+  background-image: radial-gradient(circle, var(--neon) 0 3.5px, var(--clear) 4.5px);
+}
+@media (forced-colors: active) {
+  .choice > input[type="radio"] { appearance: auto; }
+}
 /* WebKitGTK does not match :focus-visible on a radio that arrow keys moved focus to. */
 .choice:has(> input[type="radio"]:focus) { outline: var(--focus-width) solid var(--neon); outline-offset: calc(-1 * var(--focus-width)); }
 .choice > .phrase { font: var(--fs-13) var(--mono); overflow-wrap: anywhere; cursor: pointer; }
@@ -221,11 +238,11 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
 .chip { display: inline-flex; align-items: center; gap: var(--chip-gap); font: var(--fs-13) var(--mono); }
 /* One grid for all suggestions, so every name, Add and Dismiss share a column. */
 .suggestions { display: grid; grid-template-columns: minmax(0, max-content) max-content max-content 1fr; align-items: center; gap: var(--mini-gap) var(--inline-gap); }
-.suggestions > :not(.suggestion), .suggestions .unit { grid-column: 1 / -1; contain: inline-size; }
+.suggestions > :not(.suggestion), .suggestions .supporting { grid-column: 1 / -1; contain: inline-size; }
 .suggestions .suggestion, .suggestions .suggestion > .trow { display: contents; }
 .suggestions .suggested { color: var(--hint-color); font-size: var(--fs-11); margin-bottom: var(--mini-gap); }
 .suggestions .badge { justify-self: start; align-self: center; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.suggestions .unit { margin-bottom: var(--stack-gap); overflow-wrap: anywhere; }
+.suggestions .supporting { margin-bottom: var(--stack-gap); overflow-wrap: anywhere; }
 #settings[data-look] main .chip > button { height: auto; padding: 0 var(--chip-right) 0 var(--chip-left); border: 0; background: none; box-shadow: none; font: var(--fs-13) var(--mono); text-transform: none; }
 #settings[data-look] main .chip > button:hover { color: var(--neon); background: none; }
 

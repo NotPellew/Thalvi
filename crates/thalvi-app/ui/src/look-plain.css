@@ -5,7 +5,7 @@
   --app-edge: transparent;
   --app-pad: 0px;
   --app-shadow: none;
-  --applied: var(--ok-solid);
+  --applied: var(--neon);
   --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1L5 5L9 1' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   --badge-bg: transparent;
   --badge-edge: var(--line);
@@ -32,12 +32,12 @@
   --button-1: var(--surf);
   --button-2: var(--surf);
   --button-bezel: 1px;
-  --button-bg: var(--surf);
-  --button-edge: var(--field-edge);
+  --button-bg: transparent;
+  --button-edge: var(--line);
   --button-height: auto;
   --button-hover-1: var(--surf);
   --button-hover-2: var(--surf);
-  --button-hover-bg: var(--surf);
+  --button-hover-bg: var(--deep);
   --button-hover-edge: var(--line);
   --button-pad-x: 12px;
   --button-pad-y: 4px;
@@ -163,7 +163,7 @@
   --h3-pad-bottom: 0px;
   --h3-rule: none;
   --h3-shadow: none;
-  --h4-color: var(--ok-solid);
+  --h4-color: var(--neon);
   --h4-family: var(--sans);
   --h4-margin-bottom: 6px;
   --h4-margin-top: 2px;
@@ -235,15 +235,15 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#555555, #adadad);
+  --mut: light-dark(#555555, #bcbcbc);
   --nav-bezel: 1px;
   --nav-bg: light-dark(#fafafa, #252525);
   --nav-button-pad-x: 10px;
   --nav-button-pad-y: 6px;
-  --nav-current-bg: light-dark(#dceaf8, #2b4562);
+  --nav-current-bg: color-mix(in srgb, var(--neon) 12%, var(--nav-bg));
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
-  --nav-current-text: light-dark(#174771, #daeaff);
+  --nav-current-text: var(--neon);
   --nav-divider: light-dark(#d6d6d6, #444444);
   --nav-edge: var(--line-soft);
   --nav-gap: 12px;
@@ -258,7 +258,7 @@
   --nav-width: 190px;
   --neon: light-dark(#265f95, #84bafd);
   --note-margin-top: 6px;
-  --ok-solid: light-dark(#256b5c, #76c7b0);
+  --ok-solid: var(--neon);
   --on-accent: light-dark(#ffffff, #1f1f1f);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
@@ -266,6 +266,7 @@
   --pages-pad-y: 20px;
   --phrase-basis: 10em;
   --placeholder: var(--mut);
+  --primary-hover-bg: color-mix(in srgb, var(--neon) 91%, var(--on-accent));
   --primary-edge: var(--neon);
   --primary-shadow: none;
   --primary-text-shadow: none;
@@ -329,50 +330,40 @@
   --track-choice: 0;
   --track-page: 0;
   --track-section: 0;
-  --warn: light-dark(#a3352b, #d98a80);
+  --warn: light-dark(#a3352b, #f09c91);
   --weight-label: 600;
   --why-margin-top: 4px;
 }
 
-/* Plain's own shell: a real typographic scale, card-like sections, a clear current page, readable selection. */
+/* Plain groups rows with dividers and one section heading. */
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
 #settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
 #settings[data-look="plain"] .grp { padding: 0; border: 0; background: none; }
-#settings[data-look="plain"] .grp > .grp-body {
-  display: block;
-  padding: 14px 18px 10px;
-  border: var(--group-bezel) solid var(--group-edge);
-  border-radius: var(--radius-card);
-  background: var(--group-bg);
-}
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-  font: 700 16px var(--sans);
-  line-height: 22px;
-  letter-spacing: 0.01em;
+  font: 700 16px/1.35 var(--sans);
   color: var(--h4-color);
 }
-#settings[data-look="plain"] .grp > h4 { margin: 0 0 8px; }
-/* A headingless card's first row paints the heading, so its label leaves the flow and its space is
-   reserved only while that first row is visible. A search that matches a later row, a hidden row or
-   an unavailable one leaves no gap, and a note-only group paints no heading at all. */
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: 0; padding-bottom: 4px; }
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child:not(.wide) > .what { flex: 1 0 100%; max-width: none; }
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child.wide > .what { max-width: none; }
-#settings[data-look="plain"] .grp:not(:has(> h4)):has(> .grp-body > .row:first-child:not([hidden], .off)) { padding-top: 30px; }
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > span {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 0;
+#settings[data-look="plain"] .grp > h4 {
   margin: 0;
-  padding: 0;
-  white-space: normal;
+  padding-bottom: 6px;
+  border-bottom: var(--hairline) solid var(--line-soft);
+}
+#settings[data-look="plain"] .grp > h4 + .grp-body > .trow:first-child { margin-top: 6px; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child { padding-top: 0; }
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row.wide:first-child > .what > span { margin-bottom: 4px; }
+#settings[data-look="plain"] button:is(.quiet, .destructive) { border-color: var(--clear); background: var(--clear); }
+#settings[data-look="plain"] button.destructive { color: var(--button-quiet); }
+#settings[data-look="plain"] button:is(.quiet, .destructive):not(:disabled, [aria-disabled="true"]):hover { background: var(--button-hover-bg); }
+#settings[data-look="plain"] button.destructive:is(:hover, :focus-visible, .confirm) { color: var(--warn); }
+#settings[data-look="plain"] button.primary:not(:disabled, [aria-disabled="true"]):hover {
+  background: var(--primary-hover-bg);
 }
 @media (min-width: 561px) {
   #settings[data-look="plain"] section[data-page] { max-width: 720px; }
 }
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
-#settings[data-look="plain"] :is(.badge, .lk) { font-family: var(--sans); }
+#settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
    same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
 #settings[data-look="plain"] select {
@@ -411,19 +402,21 @@
 #settings[data-look="plain"] details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
 #settings[data-look="plain"] details > summary:is(:hover, :focus-visible) { background: var(--deep); }
 #settings[data-look="plain"] .what > .state { margin-top: 4px; font: 400 var(--fs-13)/1.4 var(--sans); color: var(--mut); }
+#settings[data-look="plain"] .row[data-label="ending phrases"] .what > .note { max-width: 62ch; }
 #settings[data-look="plain"] .what > .state > .note { margin: 0; font-size: var(--fs-13); line-height: 1.4; }
 #settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--line-soft); }
 #settings[data-look="plain"] .choice :is(.device, .facts) { font-size: var(--fs-12); }
 #settings[data-look="plain"] .choices > .editor { border-color: var(--line-soft); }
-/* Desktop gets a wider gap; the narrow card keeps the closer one for the fold. */
+/* Separate sections with space when the window has room. */
 @media (min-width: 561px) {
-  #settings[data-look="plain"] .grp { margin-top: 18px; }
+  #settings[data-look="plain"] .grp { margin-top: 26px; }
 }
-#settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; text-wrap: balance; }
+#settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; }
 #settings[data-look="plain"] .items { gap: 14px; }
 #settings[data-look="plain"] .nav-group { gap: 4px; }
 #settings[data-look="plain"] .nav-group-label {
-  font-size: var(--fs-13);
+  font-size: var(--fs-12);
+  font-weight: 500;
   letter-spacing: normal;
   text-transform: none;
 }
@@ -432,6 +425,7 @@
   background-repeat: no-repeat;
   background-position: left center;
   background-size: 3px calc(100% - 10px);
+  font-weight: var(--weight-label);
 }
 #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
 #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
@@ -443,7 +437,8 @@
     .page-summary, .what small, .what > .state, .next-dictation,
     .choice :is(.device, .facts), .grp-body :is(.note, .applied)
   ) { font-size: var(--fs-body); }
-  #settings[data-look="plain"] :is(.page-summary, .what small) { font-size: 15px; }
+  #settings[data-look="plain"] .page-summary { font-size: 15px; }
+  #settings[data-look="plain"] .what small { font-size: var(--fs-13); }
   #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
 }
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
@@ -474,10 +469,6 @@
 #settings[data-look="plain"] .keys .keys-group { display: inline-flex; align-items: center; gap: 5px; flex: none; min-width: 0; max-width: 100%; }
 #settings[data-look="plain"] .keys .keys-group > :is(select, button) { flex: none; }
 #settings[data-look="plain"] .keys .keys-actions > kbd.key { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-#settings[data-look="plain"] .keys .keys-actions > button:last-child:not(:disabled) { color: var(--fg); }
-#settings[data-look="plain"] .ending-actions button.quiet:not(:disabled),
-#settings[data-look="plain"] button.quiet[aria-label^="Remove"]:not(:disabled) { color: var(--fg); }
-#settings[data-look="plain"] .row[data-label="add a keybind"] button.quiet:not(:disabled) { color: var(--fg); }
 #settings[data-look="plain"] .row[data-label="clean up dictation"] .note.why {
   color: var(--fg);
   font-size: var(--fs-13);
@@ -598,7 +589,7 @@
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide > .note { grid-column: 1 / -1; }
 }
 #settings[data-look="plain"] .table .trow.ending > .phrase,
-#settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: 500 var(--fs-13)/1.4 var(--sans); color: var(--fg); }
+#settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: var(--weight-label) var(--fs-13)/1.4 var(--sans); color: var(--fg); }
 @media (min-width: 1180px) {
   #settings[data-look="plain"] .row[data-label="apps"],
   #settings[data-look="plain"] .row[data-label="scripts"] {
@@ -627,7 +618,7 @@
     justify-content: start;
   }
 }
-/* The narrow toolbar sits right above the first card instead of 37 px above it. */
+/* Keep the first section close to the narrow toolbar. */
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }

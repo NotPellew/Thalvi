@@ -189,6 +189,7 @@ describe("pages", () => {
     expect(Array.from(root.querySelectorAll("nav [data-page]"), (item) => item.textContent)).toEqual(
       shape.map((page) => page.title),
     );
+    expect(root.querySelectorAll('nav [data-page] > svg[aria-hidden="true"]')).toHaveLength(shape.length);
     expect(shape).toEqual([
       {
         id: "listening",
@@ -212,7 +213,7 @@ describe("pages", () => {
         id: "commands",
         title: "Paste commands",
         groups: {
-          Endings: ["ending phrases"],
+          "Ending phrases": ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
           Apps: ["apps"],
           Scripts: ["scripts"],
@@ -251,7 +252,7 @@ describe("pages", () => {
           "History retention": ["keep a history", "entries to keep"],
           "Saved dictations": ["recent dictations", "clear history"],
           "Diagnostic recordings": ["metrics recording", "text recording", "audio recording"],
-          Folder: ["recordings folder"],
+          "Recordings folder": ["recordings folder"],
         },
       },
       {
@@ -666,14 +667,8 @@ describe("applying a change", () => {
 describe("the ending hint", () => {
   const HINT = "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”.";
 
-  const endingNote = (): HTMLParagraphElement | null => {
-    const heading = Array.from(root.querySelectorAll<HTMLElement>('section[data-page="commands"] h4[data-group]'))
-      .find((node) => node.textContent === "Endings");
-    if (!heading) throw new Error("no Endings group");
-    const body = heading.nextElementSibling;
-    const first = body?.firstElementChild;
-    return first instanceof HTMLParagraphElement && first.classList.contains("note") ? first : null;
-  };
+  const endingNote = (): HTMLParagraphElement | null =>
+    root.querySelector('[data-label="ending phrases"] .what > p.note:not([hidden])');
 
   const cases: [string, Settings, string][] = [
     ["Parakeet on device", local("parakeet_tdt_v3"), HINT],
@@ -1342,7 +1337,7 @@ describe("learning from corrections", () => {
     expect(suggestions()).toHaveLength(1);
     const line = suggestions()[0]?.querySelector<HTMLElement>(".trow");
     expect(line?.querySelector(".badge")?.textContent).toBe("Cybrex2");
-    expect(suggestions()[0]?.querySelector("small.unit")?.textContent).toBe("(you corrected “Cyber X2”)");
+    expect(suggestions()[0]?.querySelector("small")?.textContent).toBe("(you corrected “Cyber X2”)");
     expect(within(suggestions()[0] as HTMLElement, "Add").closest(".trow")).toBe(line);
     expect(within(suggestions()[0] as HTMLElement, "Dismiss").closest(".trow")).toBe(line);
     expect(suggestions()[0]?.textContent).toContain("Cybrex2");
@@ -1557,7 +1552,7 @@ describe("the Recognition page", () => {
     await openSeveral();
     goTo("providers");
     const row = serverRow(name);
-    expect(row.querySelector(".unit")?.textContent).toBe(detail);
+    expect(row.querySelector("small")?.textContent).toBe(detail);
     expect(choiceNamed(name).querySelector('button[aria-label^="Edit "]')).toBeNull();
     expect(Array.from(row.querySelectorAll("button")).filter((node) => !node.hidden).map((node) => [node.textContent, node.getAttribute("aria-label"), node.getAttribute("aria-expanded")])).toEqual([["Edit", `Edit ${name}`, "false"]]);
     expect(row.querySelector("input[type=checkbox]")).toBeNull();
@@ -1758,7 +1753,7 @@ describe("the Recognition page", () => {
     expect(sent(stub).stt.entries.at(-1)).toMatchObject({ kind: "open_ai", name: "Local Whisper", active: false, api_key: "local-secret", request: "chat", language: "de" });
     expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "Cybrex2", "LLM Gateway", "Local Whisper"]);
     expect(checkedNames()).toEqual(["Realtime speech server"]);
-    expect(serverRow("Local Whisper").querySelector(".unit")?.textContent).toBe("127.0.0.1:9000 · whisper-large · after you stop · key saved");
+    expect(serverRow("Local Whisper").querySelector("small")?.textContent).toBe("127.0.0.1:9000 · whisper-large · after you stop · key saved");
     edit("Local Whisper");
     type(control("Name", "input"), "Dropped");
     within(editorEl(), "Cancel").click();

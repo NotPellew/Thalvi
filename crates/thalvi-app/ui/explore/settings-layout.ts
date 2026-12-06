@@ -61,6 +61,13 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     };
     aligned(".choice > input[type=radio]", "radios");
     aligned(".choice > .detail", "row details");
+    const settings = document.getElementById("settings");
+    const prose = settings === null ? "" : getComputedStyle(settings).fontFamily;
+    for (const line of document.querySelectorAll(".choice > .detail > small, .server-list .server > small")) {
+      if (getComputedStyle(line).fontFamily !== prose) {
+        problems.push(`Recognizer description uses a different font from Settings prose: ${line.textContent}`);
+      }
+    }
     if (card !== null) {
       const bounds = card.getBoundingClientRect();
       for (const node of card.querySelectorAll("*")) {

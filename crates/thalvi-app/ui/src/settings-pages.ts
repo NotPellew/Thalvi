@@ -392,7 +392,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
         },
       );
     });
-    const customRow = el("div", { class: "trow file" }, el("span", { class: "unit" }, "Custom model"), browse, chosenFile);
+    const customRow = el("div", { class: "trow file" }, el("span", { class: "supporting" }, "Custom model"), browse, chosenFile);
     state.render = () => {
       picker.replaceChildren(
         ...WAKE_MODELS.map(([known, label]) => {
@@ -531,7 +531,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
           void change((endings) => {
             Reflect.deleteProperty(endings, words);
           });
-        }, "quiet");
+        }, "destructive");
         remove.setAttribute("aria-label", `Remove “${words}”`);
         removes.push([words, remove]);
         return el("div", { class: "trow ending" }, el("span", { class: "phrase" }, `“${words}”`),
@@ -558,7 +558,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
     }).then(() => {
       if (Object.hasOwn(settings.endings, words)) input.value = "";
     });
-  });
+  }, "primary");
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add phrase-add" }, phrase.node, action.node, add), problem);
 }
 
@@ -620,7 +620,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
     });
   }
 
-  const add = button("Add", addWord);
+  const add = button("Add", addWord, "primary");
   add.setAttribute("aria-label", "Add the word");
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -738,7 +738,7 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
           backend.acceptSuggestion(word).then(reloadSettings, (error: unknown) => {
             say(problem, errorText(error));
           });
-        });
+        }, "primary");
         add.setAttribute("aria-label", `Add ${word}`);
         const dismiss = button("Dismiss", () => {
           say(problem, "");
@@ -749,7 +749,7 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
         dismiss.setAttribute("aria-label", `Dismiss ${word}`);
         return el("div", { class: "suggestion", "data-word": word },
           el("div", { class: "trow" }, el("span", { class: "badge" }, word), add, dismiss),
-          el("small", { class: "unit" }, `(you corrected “${heard}”)`));
+          el("small", { class: "supporting" }, `(you corrected “${heard}”)`));
       }),
       problem,
     );
@@ -961,7 +961,7 @@ function keybindRow(
     }).then(rebuilt, (error: unknown) => {
       say(problem, errorText(error));
     });
-  }, "quiet");
+  }, "destructive");
   return el(
     "div",
     { class: "row", "data-label": `key ${String(index + 1)}` },
@@ -1070,22 +1070,17 @@ function commands(context: PageContext): {
     pause("task", "Quiet before running a task", "Time to keep talking or cancel, 0 to 5 s."),
   ];
   const pauses = settings.ending_pause;
-  const endingsRow = row("Ending phrases", "Say one to finish. Every action needs one.", endingsTable(context));
   const parakeetHint = el("p", { class: "note ok" }, "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”.");
-  /** The hint depends on the live model, so a switch saved elsewhere updates it in place. */
-  const parakeetLive = (): boolean => {
+  const endingsRow = row("Ending phrases", "Say one to finish. Every action needs one.", endingsTable(context), parakeetHint);
+  const showEndingHint = (): void => {
     const active = settings.stt.entries.find((entry) => entry.active);
-    return active?.kind === "on_device" && active.model === "parakeet_tdt_v3";
+    parakeetHint.hidden = active?.kind !== "on_device" || active.model !== "parakeet_tdt_v3";
   };
-  const withHint = parakeetLive();
+  showEndingHint();
   const beforeRefresh = live.refresh;
   live.refresh = () => {
     beforeRefresh();
-    if (parakeetLive()) {
-      if (endingsRow.previousElementSibling !== parakeetHint) endingsRow.before(parakeetHint);
-    } else {
-      parakeetHint.remove();
-    }
+    showEndingHint();
   };
   const quiet = details(
     "commands/quiet/timings",
@@ -1094,7 +1089,7 @@ function commands(context: PageContext): {
   );
   const taskRows = tasks(context);
   return {
-    endings: withHint ? [parakeetHint, endingsRow] : [endingsRow],
+    endings: [endingsRow],
     quiet,
     ...taskRows,
   };
@@ -1230,7 +1225,7 @@ function speech(context: PageContext): SpeechRows {
   const useServer = button("Use a speech server instead", openSpeechServerSetup);
   const lighterProblem = note();
   const lighterMeter = el("progress", { max: "100", value: "0", "aria-label": "Download of the lighter model", hidden: true });
-  const lighterStatus = el("span", { class: "unit", role: "status" });
+  const lighterStatus = el("span", { class: "supporting", role: "status" });
   /** The model the offer is switching to, while its download runs. */
   let switching: string | null = null;
   let cancelledByUser = false;
@@ -1446,7 +1441,7 @@ function speech(context: PageContext): SpeechRows {
   const serverApplied = el("small", { class: "applied", role: "status" });
   const addServer = button("Add a speech server", () => {
     openEditor(addServer, null);
-  });
+  }, "primary");
   function openSpeechServerSetup(): void {
     context.open("providers");
     openEditor(addServer, null);
@@ -1521,9 +1516,9 @@ function speech(context: PageContext): SpeechRows {
 
   function serverChoice(id: string): ServerChoice {
     const base = choiceBase(id);
-    const timing = el("small", { class: "unit" });
+    const timing = el("small", { class: "supporting" });
     const name = el("strong", { class: "phrase" });
-    const where = el("small", { class: "unit" });
+    const where = el("small", { class: "supporting" });
     const edit = button("Edit", () => {
       const entry = entries().find((known) => known.id === id);
       if (entry) openEditor(edit, entry);
@@ -1562,7 +1557,7 @@ function speech(context: PageContext): SpeechRows {
     const picker = el("select", { id: uid("f") });
     const line = el("small", { class: "device" });
     const meter = el("progress", { max: "100", value: "0", hidden: true });
-    const status = el("span", { class: "unit", role: "status" });
+    const status = el("span", { class: "supporting", role: "status" });
     const cancel = button("Cancel", () => {
       if (pending?.id === id) {
         choose(saved());
@@ -1931,13 +1926,13 @@ function speech(context: PageContext): SpeechRows {
         label: "API key",
       });
       key.input = field.field as HTMLInputElement;
-      const cleared = el("small", { class: "unit", hidden: true }, "The saved key is cleared when you save.");
+      const cleared = el("small", { class: "supporting", hidden: true }, "The saved key is cleared when you save.");
       const clear = button("Clear saved key", () => {
         clearKey = true;
         clear.hidden = true;
         cleared.hidden = false;
         field.field.focus();
-      }, "quiet");
+      }, "destructive");
       clear.hidden = !saved;
       return sized(row("API key", hint, {
         node: el("div", { class: "stack wide" }, field.node, clear, cleared),
@@ -2042,12 +2037,12 @@ function speech(context: PageContext): SpeechRows {
       );
     };
     const label = `Remove ${entry.name}`;
-    const plain = button("Remove", act, "quiet");
+    const plain = button("Remove", act, "destructive");
     const [node, ask] = hasKey(entry)
       ? confirmed("Remove", `Remove ${entry.name} and its saved key?`, "Yes, remove", "Keep", act, label)
       : [plain, plain];
     node.setAttribute("aria-label", label);
-    const reason = el("small", { class: "unit", id: uid("r") }, "Choose another recognizer under Speech & fixes first.");
+    const reason = el("small", { class: "supporting", id: uid("r") }, "Choose another recognizer under Speech & fixes first.");
     syncEditor = () => {
       const locked = entries().some((known) => known.id === entry.id && known.active);
       ask.disabled = locked;
@@ -2155,7 +2150,7 @@ function speech(context: PageContext): SpeechRows {
     }, (error: unknown) => {
       say(clearProblem, errorText(error));
     });
-  });
+  }, "destructive");
   clearWritingKey.hidden = writing?.has_key !== true;
   const writingKeyField = { node: el("div", { class: "stack" }, writingKey.node, clearWritingKey, clearProblem), field: writingKey.field };
   const showPromptState = (): void => {
@@ -2226,7 +2221,7 @@ function speech(context: PageContext): SpeechRows {
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
           void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
-        }, "quiet");
+        }, "destructive");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
       }),
@@ -2251,7 +2246,7 @@ function speech(context: PageContext): SpeechRows {
     void setOpenings((known) => [...known, { phrase, prompt }]).then(() => {
       if ((settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) input.value = "";
     });
-  });
+  }, "primary");
   const openingsField = el(
     "div",
     { class: "stack wide" },
@@ -2280,7 +2275,7 @@ function speech(context: PageContext): SpeechRows {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
         prompt.value = style.prompt;
-        return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "unit" }, `Title contains: ${style.title ?? "—"}`)), prompt);
+        return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
       const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
         setAppStyles((known) => known.map((other, at) => at === index ? change(other) : other)).catch((error: unknown) => {
@@ -2299,7 +2294,7 @@ function speech(context: PageContext): SpeechRows {
         void setAppStyles((known) => known.filter((_, at) => at !== index)).catch((error: unknown) => {
           say(appStyleProblem, errorText(error));
         });
-      }, "quiet");
+      }, "destructive");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
       return el("div", { class: "stack wide" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
     }));
@@ -2326,7 +2321,7 @@ function speech(context: PageContext): SpeechRows {
     }, (error: unknown) => {
       say(appStyleProblem, errorText(error));
     });
-  });
+  }, "primary");
   const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
   const byName = button("Add by name", () => {
     say(appStyleProblem, "");
@@ -2666,7 +2661,7 @@ function appsTable({ settings, controls, apply }: PageContext, onApps: () => voi
           void change((apps) => {
             Reflect.deleteProperty(apps, appName);
           });
-        }, "quiet");
+        }, "destructive");
         remove.setAttribute("aria-label", `Remove ${appName}`);
         removes.push([appName, remove]);
         const edit = (label: string, values: readonly string[], key: keyof AppSettings): HTMLElement =>
@@ -2712,7 +2707,7 @@ function appsTable({ settings, controls, apply }: PageContext, onApps: () => voi
     }).then((applied) => {
       if (applied) input.value = "";
     });
-  });
+  }, "primary");
   render();
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add" }, name.node, add), problem);
 }
@@ -2749,7 +2744,7 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
           void change((scripts) => {
             scripts.splice(index, 1);
           }, index);
-        }, "quiet");
+        }, "destructive");
         remove.setAttribute("aria-label", `Remove script ${String(index + 1)}`);
         removes.push(remove);
         const edit = (apply_: (script: ScriptSettings, value: string) => void) => (value: string): Promise<void> =>
@@ -2803,7 +2798,7 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
       phraseInput.value = "";
       destinationInput.value = "";
     });
-  });
+  }, "primary");
   return el(
     "div",
     { class: "stack wide" },
@@ -2980,7 +2975,6 @@ function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: str
   }, "quiet");
   copy.setAttribute("aria-label", `Copy the entry from ${time.textContent}`);
   const [deleting, del] = confirmed("Delete", "Delete this entry? This cannot be undone.", "Yes, delete", "Keep", remove, `Delete the entry from ${time.textContent}`);
-  del.classList.add("quiet");
   const kept = entry.corrected === undefined ? [] : [el("p", { class: "corrected" }, `Heard: ${entry.text}`)];
   return [el("article", { class: "entry", "data-outcome": entry.outcome }, header, el("p", {}, body), ...kept, result, el("span", { class: "trow" }, copy, deleting)), del];
 }
@@ -2991,18 +2985,18 @@ function confirmed(label: string, question: string, yes: string, no: string, act
     ask.hidden = true;
     sure.hidden = false;
     keep.focus();
-  });
+  }, "destructive");
   const close = (): void => {
     sure.hidden = true;
     ask.hidden = false;
     ask.focus();
   };
   if (askLabel) ask.setAttribute("aria-label", askLabel);
-  const keep = button(no, close);
+  const keep = button(no, close, "quiet");
   const sure = el("span", { class: "trow", role: "group", "aria-label": question, hidden: true }, question, button(yes, () => {
     close();
     act();
-  }), keep);
+  }, "destructive confirm"), keep);
   return [el("span", { class: "stack" }, ask, sure), ask];
 }
 
@@ -3040,14 +3034,13 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
     text.focus();
     saveEdit();
   }, "quiet");
-  const [discard, discardButton] = confirmed("Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", () => {
+  const [discard] = confirmed("Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", () => {
     say(problem, "");
     say(done, "");
     backend.discardDraft().then(refresh, (error: unknown) => {
       say(problem, errorText(error));
     });
   });
-  discardButton.classList.add("quiet");
   const editor = el("div", { class: "stack wide", hidden: true }, outcome, newer, text, heardLine, el("span", { class: "trow" }, copy, reset, discard), done);
 
   function saveEdit(): void {
@@ -3405,11 +3398,11 @@ export function buildPages(context: PageContext): Page[] {
       ] },
     ]],
     ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
-      { heading: "Endings", rows: [cmds.endings] },
+      { heading: null, rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
       { heading: "Paste delivery", rows: [paste] },
       cmds.appNames,
-      // One-row cards carry no group heading of their own: the row's label ("Apps"/"Scripts") is the card's heading.
+      // The row labels name the Apps and Scripts groups.
       { heading: null, rows: [cmds.apps] },
       { heading: null, rows: [cmds.scripts] },
     ]],
@@ -3466,7 +3459,7 @@ export function buildPages(context: PageContext): Page[] {
         rec.text,
         rec.audio,
       ] },
-      { heading: "Folder", rows: [rec.folder] },
+      { heading: null, rows: [rec.folder] },
     ]],
     ["app", "App updates", "Start at login, app menu, updates and version.", [
       { heading: "Startup", rows: [

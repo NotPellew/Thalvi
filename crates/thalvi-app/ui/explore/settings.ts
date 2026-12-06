@@ -22,7 +22,7 @@ type WakeStatus = "Downloading…" | "Ready";
 type Action =
   | { kind: "click"; n: number }
   | { kind: "click"; name: string }
-  | { kind: "focus"; name: string }
+  | { kind: "focus"; name: string; atBottom?: true }
   | { kind: "selectWake"; model: string }
   | { kind: "type"; text: string }
   | { kind: "key"; key: Key }
@@ -31,6 +31,7 @@ type Action =
 type Step = Action & {
   expect?: {
     downloadFocused?: true;
+    focusedRowInView?: true;
     wake?: { model: string; status: WakeStatus };
     refusal?: string;
   };
@@ -311,7 +312,9 @@ async function play(session: Session, steps: readonly Step[], query: string, log
           throw new Violation(`no visible control named ${step.name}`);
         }
       } else if (step.kind === "focus") {
-        await page.getByLabel(step.name, { exact: true }).focus();
+        const field = page.getByLabel(step.name, { exact: true });
+        await field.focus();
+        if (step.atBottom) await field.evaluate((node) => node.closest(".row")?.scrollIntoView({ block: "end" }));
       } else if (step.kind === "selectWake") {
         const picker = page.getByLabel(WAKE_LABEL, { exact: true });
         await picker.focus();
@@ -336,6 +339,14 @@ async function play(session: Session, steps: readonly Step[], query: string, log
       if (!before.onBody && after.onBody && !userMoved) throw new Violation(`focusNotDropped: ${before.focus} -> body after ${describe(step, what)}`);
       if (step.expect?.downloadFocused && !after.wake?.downloadFocused) {
         throw new Violation(`focusNotDropped: expected focus on Download after ${describe(step, what)}, saw ${after.focus}`);
+      }
+      if (step.expect?.focusedRowInView && !await page.evaluate(() => {
+        const active = document.activeElement;
+        const row = active?.closest(".row")?.getBoundingClientRect();
+        const pages = active?.closest(".pages")?.getBoundingClientRect();
+        return row !== undefined && pages !== undefined && row.top >= pages.top - 1 && row.bottom <= pages.bottom + 1;
+      })) {
+        throw new Violation(`focusedRowInView: ${after.focus} has a clipped settings row`);
       }
       progressSince = after.progress.length > 0 ? (progressSince ?? after.now) : null;
       if (progressSince !== null && after.now - progressSince > 20_000) throw new Violation(`progressEnds: ${after.progress.join(" | ")}`);
@@ -511,6 +522,16 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     steps: [
       { kind: "wait", ms: 37_000 },
       { kind: "click", name: "Dismiss error" },
+    ],
+  },
+  {
+    issue: 620,
+    title: "a new Settings error leaves the focused History recording row visible",
+    query: "fake&long",
+    steps: [
+      { kind: "click", name: "History & privacy" },
+      { kind: "focus", name: "Text recording", atBottom: true, expect: { focusedRowInView: true } },
+      { kind: "wait", ms: 37_000, expect: { refusal: "could not reach the speech server", focusedRowInView: true } },
     ],
   },
   {

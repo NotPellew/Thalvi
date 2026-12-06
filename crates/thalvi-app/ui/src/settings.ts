@@ -38,6 +38,29 @@ const NAV_GROUPS: ReadonlyArray<readonly [label: string, pageIds: readonly strin
   ["Desktop", ["overlay", "history", "app"]],
 ];
 
+const PAGE_ICONS: Readonly<Record<string, string>> = {
+  listening: "M9 10V5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5 10a7 7 0 0 0 14 0m-7 7v4m-3 0h6",
+  recognition: "M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4",
+  commands: "m4 6 5 5-5 5m8 1h8",
+  providers: "M4 3h16v7H4Zm0 11h16v7H4Zm3-7.5h.01M7 17.5h.01",
+  chat: "m4 16-1 5 5-1L20 8l-4-4L4 16Zm10-10 4 4",
+  overlay: "M3 5h18v14H3Zm5 7h8",
+  history: "M4 9a8 8 0 1 1 0 6M4 4v5h5m3-2v5l3 2",
+  app: "M4 4h16v16H4Zm0 5h16M7 6.5h.01",
+};
+
+function pageIcon(id: string): SVGSVGElement {
+  const namespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(namespace, "svg");
+  icon.setAttribute("class", "nav-icon");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", PAGE_ICONS[id] ?? "");
+  icon.append(path);
+  return icon;
+}
+
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
   const items = el("div", { class: "items" });
@@ -176,6 +199,11 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
 
   function feedback(): void {
     const shownFailure = loadFailure || runtimeFailure;
+    if (failure.textContent === shownFailure && message.textContent === copyNote) return;
+    const active = document.activeElement;
+    const row = active instanceof HTMLElement && pagesNode.contains(active) ? active.closest(".row") ?? active : null;
+    const before = row?.getBoundingClientRect();
+    const viewport = before === undefined ? undefined : pagesNode.getBoundingClientRect();
     if (failure.textContent !== shownFailure) {
       copy.textContent = "Copy";
       copyNote = "";
@@ -191,6 +219,12 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     dismiss.hidden = shownFailure === "";
     message.textContent = copyNote;
     bar.hidden = shownFailure === "" && copyNote === "";
+    // A taller footer can clip the row the user was on even though it leaves keyboard focus there.
+    if (row !== null && before !== undefined && viewport !== undefined
+        && before.top >= viewport.top - 1 && before.bottom <= viewport.bottom + 1
+        && row.getBoundingClientRect().bottom > pagesNode.getBoundingClientRect().bottom + 1) {
+      row.scrollIntoView({ block: "nearest" });
+    }
   }
 
   let lastState: Status["state"] | null = null;
@@ -354,7 +388,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
     if (navButtons.length === 0) {
       navButtons = pages.map((page) => {
-        const button = el("button", { type: "button", "data-page": page.id }, page.title);
+        const button = el("button", { type: "button", "data-page": page.id }, pageIcon(page.id), page.title);
         button.addEventListener("click", () => {
           open(page.id);
         });
