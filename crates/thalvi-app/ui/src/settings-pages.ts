@@ -500,7 +500,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
 function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
   const list = el("div", { class: "table" });
   const problem = note();
-  const phrase = controls.draftText("", () => undefined, { label: "New ending phrase", placeholder: "new phrase" });
+  const phrase = controls.draftText("", () => undefined, { label: "New ending phrase", placeholder: "New phrase" });
   let chosen: Ending = "paste";
   const action = controls.draftSelect(ENDINGS, chosen, (value) => {
     chosen = value;
@@ -560,7 +560,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
     }).then(() => {
       if (Object.hasOwn(settings.endings, words)) input.value = "";
     });
-  }, "primary");
+  });
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add phrase-add" }, phrase.node, action.node, add), problem);
 }
 
@@ -622,7 +622,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
     });
   }
 
-  const add = button("Add", addWord, "primary");
+  const add = button("Add", addWord);
   add.setAttribute("aria-label", "Add the word");
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -648,7 +648,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
   const written = el("input", { type: "text", "aria-label": "Written replacement", placeholder: "Written", spellcheck: "false", autocomplete: "off" });
-  const add = el("button", { type: "submit", class: "primary" }, "Add");
+  const add = el("button", { type: "submit" }, "Add");
   const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, add);
 
   async function change(edit: (rules: PhraseReplacement[]) => PhraseReplacement[]): Promise<boolean> {
@@ -740,7 +740,7 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
           backend.acceptSuggestion(word).then(reloadSettings, (error: unknown) => {
             say(problem, errorText(error));
           });
-        }, "primary");
+        });
         add.setAttribute("aria-label", `Add ${word}`);
         const dismiss = button("Dismiss", () => {
           say(problem, "");
@@ -2261,7 +2261,7 @@ function speech(context: PageContext): SpeechRows {
   const removeButtons = (list: HTMLElement): HTMLButtonElement[] => Array.from(list.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
   const openingsList = el("div", { class: "stack wide" });
   const openingProblem = note();
-  const openingPhrase = controls.draftText("", () => undefined, { label: "New opening phrase", placeholder: "write me an email" });
+  const openingPhrase = controls.draftText("", () => undefined, { label: "New opening phrase", placeholder: "Write me an email" });
 
   function setOpenings(change: (openings: WritingOpening[]) => WritingOpening[]): Promise<void> {
     say(openingProblem, "");
@@ -2385,7 +2385,7 @@ function speech(context: PageContext): SpeechRows {
     }, (error: unknown) => {
       say(appStyleProblem, errorText(error));
     });
-  }, "primary");
+  });
   const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
   const byName = button("Add by name", () => {
     say(appStyleProblem, "");
@@ -2696,7 +2696,7 @@ function sounds({ settings, controls, apply }: PageContext): Record<keyof Settin
 function appsTable({ settings, controls, apply }: PageContext, onApps: () => void): HTMLElement {
   const list = el("div", { class: "cards" });
   const problem = note();
-  const name = controls.draftText("", () => undefined, { label: "New app name", placeholder: "app name" });
+  const name = controls.draftText("", () => undefined, { label: "New app name", placeholder: "App name" });
 
   function change(edit: (apps: Record<string, AppSettings>) => void): Promise<boolean> {
     say(problem, "");
@@ -2772,7 +2772,7 @@ function appsTable({ settings, controls, apply }: PageContext, onApps: () => voi
     }).then((applied) => {
       if (applied) input.value = "";
     });
-  }, "primary");
+  });
   render();
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add" }, name.node, add), problem);
 }
@@ -2843,11 +2843,11 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
   render();
 
   let action: ScriptActionKind = "open_url";
-  const phrase = controls.draftText("", () => undefined, { label: "New script phrase", placeholder: "phrase" });
+  const phrase = controls.draftText("", () => undefined, { label: "New script phrase", placeholder: "Phrase" });
   const kind = controls.draftSelect(SCRIPT_ACTIONS, action, (value) => {
     action = value;
   }, "New script action");
-  const destination = controls.draftText("", () => undefined, { list: appNames.id, label: "New script destination", placeholder: "destination" });
+  const destination = controls.draftText("", () => undefined, { list: appNames.id, label: "New script destination", placeholder: "Destination" });
   const add = button("Add script", () => {
     const phraseInput = phrase.field as HTMLInputElement;
     const destinationInput = destination.field as HTMLInputElement;
@@ -2863,7 +2863,7 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
       phraseInput.value = "";
       destinationInput.value = "";
     });
-  }, "primary");
+  });
   return el(
     "div",
     { class: "stack wide" },

@@ -148,6 +148,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   failure.classList.add("err");
   // A long failure scrolls inside the narrow bar; a tab stop lets the keyboard scroll it.
   failure.tabIndex = 0;
+  failure.setAttribute("aria-label", "Error message");
   const copy = el("button", { type: "button", class: "quiet" }, "Copy");
   const dismiss = el("button", { type: "button", class: "quiet", "aria-label": "Dismiss error" }, "×");
   const bar = el("footer", { class: "bar", hidden: true }, message, failure, copy, dismiss);

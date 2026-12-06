@@ -203,6 +203,7 @@
   --lk-mini-line-h: 2px;
   --lk-module-accent: #6bf8ff;
   --lk-module-glow: 0 0 6px var(--lk-module-accent);
+  --lk-neon-accent: light-dark(#007a43, #2bff88);
   --lk-on-edge: color-mix(in srgb, rgb(107, 248, 255) 60%, transparent);
   --lk-on-shadow: none;
   --lk-pad: 6px;

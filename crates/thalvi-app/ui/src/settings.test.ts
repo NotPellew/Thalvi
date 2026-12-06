@@ -4010,7 +4010,11 @@ describe("live controls", () => {
   it("shows a failed apply plainly", async () => {
     const stub = await open();
     stub.emit({ state: "failed", notice: "The saved microphone could not be opened.", headline: "Failed — Settings", causes: [], kind: "other", offer: null });
-    expect(root.querySelector(".err")?.textContent).toBe("The saved microphone could not be opened.");
+    const err = root.querySelector<HTMLElement>(".err");
+    expect(err?.textContent).toBe("The saved microphone could not be opened.");
+    expect(err?.getAttribute("role")).toBe("alert");
+    expect(err?.tabIndex).toBe(0);
+    expect(err?.getAttribute("aria-label")).toBe("Error message");
   });
 
   it.each<[string, (stub: Awaited<ReturnType<typeof open>>) => Promise<void>, string, string[], (stub: Awaited<ReturnType<typeof open>>) => Promise<void>, number]>([

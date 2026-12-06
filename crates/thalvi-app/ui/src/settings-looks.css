@@ -17,6 +17,7 @@
 .lk[data-choice="gunmetal"] .mini { background: linear-gradient(to bottom, var(--lk-gm-1), var(--lk-gm-2)); box-shadow: var(--lk-gm-shadow); }
 .lk[data-choice="plain"] .mini { background: var(--lk-plain-bg); border-color: var(--lk-plain-border); border-radius: var(--lk-plain-radius); }
 .lk[data-choice="plain"] .mini::after { background: var(--lk-plain-accent); }
+.lk[data-choice="neon"] .mini::after { background: var(--lk-neon-accent); }
 
 /* At the narrow width the four looks sit in a 2×2 grid instead of wrapping 3+1. */
 @media (max-width: 560px) {

@@ -183,27 +183,52 @@ async function checkFirstSettingsAboveTheFold(page: Page, pass: Pass, name: stri
   }
 }
 
-/** At 400×680 in Plain, each default ending's phrase has its own line, with its action picker and Remove side by side below it. */
+/** At 400×680 in Plain, each default short ending phrase shares one line with its aligned action picker and Remove. */
 async function checkEndingRows(page: Page, pass: Pass): Promise<void> {
   const problems = await page.evaluate(() => {
     const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
     const rows = Array.from(section?.querySelectorAll<HTMLElement>(".trow.ending") ?? []);
     if (rows.length !== 7) return [`expected the 7 default ending rows, found ${String(rows.length)}`];
-    return rows.flatMap((row) => {
-      const name = row.querySelector(":scope > .phrase")?.textContent ?? "?";
-      const phrase = row.querySelector(":scope > .phrase")?.getBoundingClientRect();
+    const columns: { name: string; pickerLeft: number; pickerRight: number; removeLeft: number }[] = [];
+    const found = rows.flatMap((row) => {
+      const phraseNode = row.querySelector(":scope > .phrase");
+      const name = phraseNode?.textContent ?? "?";
+      const phrase = phraseNode?.getBoundingClientRect();
       const picker = row.querySelector(".ending-actions select")?.getBoundingClientRect();
       const remove = row.querySelector(".ending-actions button")?.getBoundingClientRect();
-      if (phrase === undefined || picker === undefined || remove === undefined) return [`ending row "${name}" lacks its phrase, picker or Remove`];
-      const found: string[] = [];
-      if (picker.top < phrase.bottom - 1) found.push(`ending row "${name}" puts its picker beside the phrase, not below it`);
-      if (Math.abs(picker.top + picker.height / 2 - (remove.top + remove.height / 2)) > 1 || remove.left < picker.right) found.push(`ending row "${name}" splits its picker and Remove`);
-      if (picker.left > phrase.left + 0.5) found.push(`ending row "${name}" indents its picker under the phrase`);
-      return found;
+      if (phraseNode === null || phrase === undefined || picker === undefined || remove === undefined) {
+        return [`ending row "${name}" lacks its phrase, picker or Remove`];
+      }
+      const range = document.createRange();
+      range.selectNodeContents(phraseNode);
+      const textBox = range.getBoundingClientRect();
+      const lines = new Set(Array.from(range.getClientRects(), (rect) => Math.round(rect.top))).size;
+      const issues: string[] = [];
+      if (lines > 1) issues.push(`ending row "${name}" wraps its short phrase onto ${String(lines)} lines`);
+      if (Math.abs(phrase.top + phrase.height / 2 - (picker.top + picker.height / 2)) > 2 || textBox.right + 6 > picker.left) {
+        issues.push(`ending row "${name}" does not fit its phrase and picker on one line with spacing`);
+      }
+      if (Math.abs(picker.top + picker.height / 2 - (remove.top + remove.height / 2)) > 1 || remove.left < picker.right) {
+        issues.push(`ending row "${name}" splits or misaligns its picker and Remove`);
+      }
+      columns.push({ name, pickerLeft: picker.left, pickerRight: picker.right, removeLeft: remove.left });
+      return issues;
     });
+    const first = columns[0];
+    if (first !== undefined) {
+      for (const column of columns.slice(1)) {
+        if (Math.abs(column.pickerLeft - first.pickerLeft) > 1 || Math.abs(column.pickerRight - first.pickerRight) > 1) {
+          found.push(`ending row "${column.name}" shifts its picker column (${column.pickerLeft.toFixed(1)}–${column.pickerRight.toFixed(1)} vs ${first.pickerLeft.toFixed(1)}–${first.pickerRight.toFixed(1)})`);
+        }
+        if (Math.abs(column.removeLeft - first.removeLeft) > 1) {
+          found.push(`ending row "${column.name}" shifts its Remove column (${column.removeLeft.toFixed(1)} vs ${first.removeLeft.toFixed(1)})`);
+        }
+      }
+    }
+    return found;
   });
   if (problems.length) fail(pass, "Paste & actions > ending rows", problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > ending rows: phrase above, picker and Remove below`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > ending rows: short phrases inline with aligned picker and Remove`);
 }
 
 /**

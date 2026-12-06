@@ -179,7 +179,7 @@ describe("the settings stylesheets", () => {
     expect(css).toContain(`--neon: ${accent};`);
   });
 
-  const previews = /^\s*(--(?:lk-(?:chamfer|gm-[\w-]+|holo-[\w-]+|mini-bg|mini-border|module-[\w-]+|plain-[\w-]+)|radius-pill)):\s*([^;]+);$/gm;
+  const previews = /^\s*(--(?:lk-(?:chamfer|gm-[\w-]+|holo-[\w-]+|mini-bg|mini-border|module-[\w-]+|neon-[\w-]+|plain-[\w-]+)|radius-pill)):\s*([^;]+);$/gm;
   const previewValues = (css: string) =>
     Object.fromEntries(Array.from(css.matchAll(previews), ([, name = "", value = ""]) => [name, value.trim()]));
 

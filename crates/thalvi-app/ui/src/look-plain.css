@@ -21,7 +21,7 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#edf1f6, #171a20);
+  --bg: light-dark(#edf1f6, #14171d);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
   --brand-pad-bottom: 6px;
@@ -56,7 +56,7 @@
   --chamfer: 0px;
   --chat-notice-inset: 4px;
   --check-bezel: 1px;
-  --check-bg: light-dark(#6f6f6f, #7d7d7d);
+  --check-bg: light-dark(#6f6f6f, #6e7785);
   --check-bg-on: light-dark(#265f95, #3b78bd);
   --check-dot: transparent;
   --check-dot-blur: 1px;
@@ -99,12 +99,12 @@
   --control-text-max: 21rem;
   --corner-display: none;
   --corner-glow: none;
-  --danger-bg: light-dark(#fcf0f2, #382a31);
-  --danger-edge: light-dark(#ead5da, #79505a);
-  --danger-hover-bg: light-dark(#f8e1e6, #4a2d39);
+  --danger-bg: light-dark(#fdf1f2, #3b2027);
+  --danger-edge: light-dark(#e4bfc4, #964c58);
+  --danger-hover-bg: light-dark(#f9e1e4, #4c2932);
   --danger-solid: light-dark(#b3261e, #b0392f);
-  --danger-text: light-dark(#8a384b, #f8c1c6);
-  --deep: light-dark(#eceff2, #30333a);
+  --danger-text: light-dark(#922434, #ffd2d6);
+  --deep: light-dark(#eceff2, #2b323e);
   --edge: none;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;
@@ -123,9 +123,9 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: light-dark(#22242a, #f3f4f6);
-  --field-bg: light-dark(#fcfdff, #1d222b);
-  --field-edge: light-dark(#748397, #7a8798);
+  --fg: light-dark(#22242a, #f5f7fa);
+  --field-bg: light-dark(#fcfdff, #171c24);
+  --field-edge: light-dark(#748397, #6d7b90);
   --field-edge-bottom: var(--field-edge);
   --field-gap: 4px;
   --field-height: auto;
@@ -155,9 +155,9 @@
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
   --group-bezel: 1px;
-  --group-bg: light-dark(#ffffff, #2b323d);
+  --group-bg: light-dark(#ffffff, #242a34);
   --group-clip: none;
-  --group-edge: light-dark(#ccd6e2, #465164);
+  --group-edge: light-dark(#ccd6e2, #3f4a5c);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -193,8 +193,8 @@
   --inline-gap: 8px;
   --items-gap: 2px;
   --legend-inset: 6px;
-  --line: light-dark(#b9b9b9, #565656);
-  --line-soft: light-dark(#d6d6d6, #444444);
+  --line: light-dark(#b9b9b9, #525d70);
+  --line-soft: light-dark(#d6d6d6, #384152);
   --line-height: 1.45;
   --lk-bg: transparent;
   --lk-chamfer: 8px;
@@ -212,6 +212,7 @@
   --lk-mini-line-h: 2px;
   --lk-module-accent: #6bf8ff;
   --lk-module-glow: 0 0 6px var(--lk-module-accent);
+  --lk-neon-accent: light-dark(#007a43, #2bff88);
   --lk-on-edge: var(--neon);
   --lk-on-shadow: none;
   --lk-pad: 6px;
@@ -240,19 +241,19 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#525760, #ccd2db);
+  --mut: light-dark(#4a505a, #bac3d0);
   --nav-bezel: 1px;
-  --nav-bg: light-dark(#fafbfc, #20252d);
+  --nav-bg: light-dark(#fafbfc, #1c2129);
   --nav-button-pad-x: 8px;
   --nav-button-pad-y: 6px;
   --nav-current-bg: color-mix(in srgb, var(--neon) 12%, var(--nav-bg));
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
   --nav-current-text: var(--neon);
-  --nav-divider: light-dark(#d6d6d6, #444444);
+  --nav-divider: light-dark(#d6d6d6, #384152);
   --nav-edge: var(--line-soft);
   --nav-gap: 12px;
-  --nav-hover-bg: var(--deep);
+  --nav-hover-bg: light-dark(#edf1f7, #272e39);
   --nav-marker-glow: none;
   --nav-narrow-pad-y: 8px;
   --nav-pad-right: 8px;
@@ -272,8 +273,8 @@
   --pages-pad-y: 20px;
   --phrase-basis: 10em;
   --placeholder: var(--mut);
-  --primary-bg: light-dark(#1b4f86, #2d68ad);
-  --primary-hover-bg: light-dark(#174677, #3270b8);
+  --primary-bg: light-dark(#1b4f86, #255fa3);
+  --primary-hover-bg: light-dark(#174677, #2c6cb6);
   --primary-edge: var(--primary-bg);
   --primary-text: #ffffff;
   --primary-shadow: none;
@@ -310,7 +311,7 @@
   --round: 50%;
   --row-gap: 16px;
   --row-pad-y: 10px;
-  --rowline: light-dark(#dce3eb, #414b5b);
+  --rowline: light-dark(#dce3eb, #364050);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
@@ -323,10 +324,11 @@
   --selection: var(--neon);
   --server-kind-basis: 26em;
   --slider-w: 150px;
-  --soft-bg: light-dark(#edf1f7, #393f4a);
-  --soft-hover-bg: light-dark(#e1e8f2, #474f5d);
+  --soft-bg: light-dark(#edf1f7, #323946);
+  --soft-edge: light-dark(#d3dce7, #475163);
+  --soft-hover-bg: light-dark(#e1e8f2, #3c4454);
   --stack-gap: 6px;
-  --surf: light-dark(#ffffff, #292b30);
+  --surf: light-dark(#ffffff, #242a34);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 4px;
@@ -352,8 +354,7 @@
   --section-gap: 22px;
   --section-title-gap: 10px;
   max-width: calc(760px + 2 * (var(--section-inset) + var(--hairline)));
-  /* The capped column starts beside the sidebar instead of floating in the middle of a wide window. */
-  margin-inline: 0 auto;
+  margin-inline: auto;
 }
 #settings[data-look="plain"] .page-heading,
 #settings[data-look="plain"] .grp > h4 { padding-inline: calc(var(--section-inset) + var(--hairline)); }
@@ -388,25 +389,29 @@
 }
 #settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
 #settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
-  border-color: var(--soft-bg);
+  border-color: var(--soft-edge);
   background: var(--soft-bg);
   color: var(--button-quiet);
 }
 #settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet):not(:disabled, [aria-disabled="true"]):hover {
-  border-color: var(--soft-hover-bg);
+  border-color: var(--soft-edge);
   background: var(--soft-hover-bg);
 }
 #settings[data-look="plain"] main button.destructive { border-color: var(--danger-edge); background: var(--danger-bg); color: var(--danger-text); }
 #settings[data-look="plain"] main button.destructive:not(:disabled, [aria-disabled="true"]):hover { background: var(--danger-hover-bg); }
+/* Position the trash icon absolutely inside the button so hidden label text cannot shift it vertically in WebKitGTK. */
 #settings[data-look="plain"] main button.destructive.remove-compact {
-  display: inline-grid;
-  place-items: center;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 36px;
-  min-height: 30px;
+  height: 30px;
   padding: 0;
   border-color: var(--clear);
   background: none;
   font-size: 0;
+  line-height: 0;
 }
 #settings[data-look="plain"] main button.destructive.remove-compact:is(:hover, :focus-visible) {
   border-color: var(--danger-edge);
@@ -414,6 +419,9 @@
 }
 #settings[data-look="plain"] main button.destructive.remove-compact::before {
   content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 16px;
   height: 16px;
   background: currentColor;
@@ -423,20 +431,39 @@
 #settings[data-look="plain"] main button.primary { border-color: var(--primary-edge); background: var(--primary-bg); color: var(--primary-text); }
 #settings[data-look="plain"] main button.primary:not(:disabled, [aria-disabled="true"]):hover { border-color: var(--primary-hover-bg); background: var(--primary-hover-bg); }
 #settings[data-look="plain"] main button:disabled { opacity: 0.78; }
+#settings[data-look="plain"] main input[type="checkbox"]:disabled { opacity: 0.68; }
 #settings[data-look="plain"] .word-add > input { max-width: none; }
 
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
 #settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
 #settings[data-look="plain"] .lk { text-transform: none; font-size: var(--fs-12); }
 #settings[data-look="plain"] .entries > .note { padding-inline: 0; }
-#settings[data-look="plain"] .row[data-label="version"] { align-items: flex-start; }
-#settings[data-look="plain"] .app-version > .build-badge { border: 0; padding: 0; text-align: end; }
-#settings[data-look="plain"] .app-version { align-items: flex-end; }
-#settings[data-look="plain"] .app-version > .note { flex-basis: 100%; text-align: end; }
-@media (max-width: 560px) {
-  #settings[data-look="plain"] .app-version { align-items: flex-start; }
-  #settings[data-look="plain"] .app-version > .build-badge { text-align: start; }
+#settings[data-look="plain"] .row[data-label="version"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px var(--row-gap);
 }
+#settings[data-look="plain"] .row[data-label="version"] > .what { max-width: none; }
+#settings[data-look="plain"] .row[data-label="version"] > .ctl,
+#settings[data-look="plain"] .row[data-label="version"] .app-version { display: contents; }
+#settings[data-look="plain"] .app-version > output.badge { justify-self: end; text-align: end; }
+#settings[data-look="plain"] .app-version > .build-badge {
+  grid-column: 1 / -1;
+  justify-self: start;
+  border: 0;
+  padding: 0;
+  color: var(--mut);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  text-align: start;
+}
+#settings[data-look="plain"] .app-version > .build-badge > a.quiet {
+  padding: 1px 7px;
+  font-size: inherit;
+  line-height: 1.35;
+}
+#settings[data-look="plain"] .app-version > .note { grid-column: 1 / -1; text-align: start; }
 /* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
    same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
 #settings[data-look="plain"] select {
@@ -470,11 +497,12 @@
   order: 1;
   border-right: 1.5px solid var(--mut);
   border-bottom: 1.5px solid var(--mut);
-  transform: translateY(-1px) rotate(-45deg);
+  transform: translateY(-2px) rotate(45deg);
   transition: transform var(--control-motion);
 }
-#settings[data-look="plain"] details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+#settings[data-look="plain"] details[open] > summary::before { transform: translateY(1px) rotate(-135deg); }
 #settings[data-look="plain"] details > summary:is(:hover, :focus-visible) { background: var(--soft-hover-bg); }
+#settings[data-look="plain"] .choice .under > details.fold > summary { padding-inline: 0 6px; }
 #settings[data-look="plain"] .grp-body > details.fold { margin-block: 0; }
 #settings[data-look="plain"] .grp-body > details.fold > summary {
   min-height: 44px;
@@ -486,8 +514,14 @@
 #settings[data-look="plain"] .what > .state > .note { margin: 0; font-size: var(--fs-13); line-height: 1.4; }
 #settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--rowline); }
 #settings[data-look="plain"] .card legend { color: var(--fg); font-family: var(--sans); }
+#settings[data-look="plain"] .card > button.destructive { align-self: center; }
+#settings[data-look="plain"] .trow.kind-add:has(.mini) { align-items: flex-end; }
 #settings[data-look="plain"] .server-list > .trow.server { row-gap: 2px; padding: 8px 0; border-bottom: var(--hairline) solid var(--rowline); }
-#settings[data-look="plain"] .choice :is(.device, .facts) { font-size: var(--fs-12); }
+#settings[data-look="plain"] :is(.supporting, .choice :is(.device, .facts), .grp-body :is(.note, .applied), .editor .about, .entry header, .kind-help, .suggestions .suggested, .mini) {
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+#settings[data-look="plain"] .fields > .row > .what { font-size: var(--fs-13); }
 #settings[data-look="plain"] .choices > .editor { border-color: var(--line-soft); }
 #settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; }
 #settings[data-look="plain"] .items { gap: 14px; }
@@ -507,18 +541,17 @@
   background-size: 3px calc(100% - 10px);
 }
 #settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
-/* A jump to another page is a quiet button like the rest; its chevron says it leaves the page. */
+/* A jump to another page is a quiet button like the rest; its arrow says it leaves the page while disclosures use v/^. */
 #settings[data-look="plain"] .trow.settings-jump { justify-content: flex-end; }
 #settings[data-look="plain"] .settings-jump > button::after {
   content: "";
   display: inline-block;
-  vertical-align: 0.1em;
-  width: 0.4em;
-  height: 0.4em;
-  margin-inline: 8px 2px;
-  border-inline-end: 1.5px solid currentColor;
-  border-block-start: 1.5px solid currentColor;
-  transform: rotate(45deg);
+  vertical-align: -0.15em;
+  width: 13px;
+  height: 13px;
+  margin-inline: 6px -2px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8h10m-4-4 4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 #settings[data-look="plain"] .note.banner[data-tone="info"] {
   border-color: var(--clear);
@@ -531,7 +564,7 @@
 }
 #settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
 @media (max-width: 560px) {
-  #settings[data-look="plain"] .page-heading { padding-bottom: 8px; }
+  #settings[data-look="plain"] .page-heading { padding-bottom: 12px; }
   #settings[data-look="plain"] .next-dictation > .next-detail { display: block; }
   #settings[data-look="plain"] .next-separator { display: none; }
   #settings[data-look="plain"] .row:has(> .ctl input[type="checkbox"]):not(:has(> .ctl :is(input:not([type="checkbox"]), select, textarea, button))) {
@@ -548,12 +581,14 @@
 }
 @media (min-width: 780px) {
   #settings[data-look="plain"] :is(
-    .page-summary, .what small, .what > .state, .next-dictation,
-    .choice :is(.device, .facts), .grp-body :is(.note, .applied)
+    .page-summary, .what small, .what > .state, .next-dictation, .supporting,
+    .choice :is(.device, .facts), .grp-body :is(.note, .applied), .app-version > .build-badge
   ) { font-size: var(--fs-body); }
   #settings[data-look="plain"] .page-summary { font-size: 15px; }
   #settings[data-look="plain"] .what small { font-size: var(--fs-body); }
   #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
+  #settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge,
+  #settings[data-look="plain"] .app-version > output.badge { font-size: var(--fs-body); }
 }
 /* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
    Clear button, so a form's fields line up and the label keeps its side. */
@@ -631,7 +666,6 @@
 @media (min-width: 561px) {
   #settings[data-look="plain"] .table .trow.ending { box-shadow: inset 0 -1px var(--rowline); }
   #settings[data-look="plain"] section[data-page="commands"] .row.wide > .ctl { justify-content: flex-start; }
-  #settings[data-look="plain"] section[data-page="commands"] .ctl > .stack.wide { max-width: 33rem; }
   /* The two Keys actions share one line where they fit; the save and failure messages keep their own line below them. */
   #settings[data-look="plain"] .row[data-label="add a keybind"] > .ctl > .stack { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
   #settings[data-look="plain"] .row[data-label="add a keybind"] :is(.applied, .note) { flex: 1 0 100%; text-align: right; }
@@ -649,7 +683,7 @@
     grid-template-columns: subgrid;
     grid-column: 1 / -1;
     align-items: center;
-    row-gap: 8px;
+    row-gap: 0;
     max-width: none;
   }
   #settings[data-look="plain"] .row[data-label="ending phrases"] .table { display: contents; }
@@ -660,6 +694,7 @@
     grid-column: 1 / -1;
     align-items: center;
   }
+  #settings[data-look="plain"] .table .trow.ending { padding-block: 4px; }
   #settings[data-look="plain"] .table .trow.ending > .phrase { min-width: 0; max-width: 22em; }
   #settings[data-look="plain"] .table .trow.ending .ending-actions { display: contents; }
   #settings[data-look="plain"] .table .trow.ending select { width: 100%; min-width: 0; box-sizing: border-box; }
@@ -677,26 +712,37 @@
     box-sizing: border-box;
   }
   #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide > .note { grid-column: 1 / -1; }
-  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add { margin-top: 4px; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add { margin-top: 8px; }
 }
 #settings[data-look="plain"] .table .trow.ending > .phrase,
 #settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: var(--weight-label) var(--fs-13)/1.4 var(--sans); color: var(--fg); }
+/* Below the desktop grid, short ending phrases share one line with their aligned action picker and Remove;
+   long phrases take their own full line and wrap cleanly above the actions. */
+@media (max-width: 779px) {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .table { gap: 0; }
+  #settings[data-look="plain"] .table .trow.ending {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding-block: 5px;
+    box-shadow: inset 0 -1px var(--rowline);
+  }
+  #settings[data-look="plain"] .table .trow.ending > .phrase { flex: 1 0 auto; max-width: 100%; min-width: 0; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions { flex: 0 0 auto; margin-left: auto; max-width: 100%; gap: 4px; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions > .stack { flex: 0 1 auto; min-width: 0; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions select {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    font-size: var(--fs-13);
+    padding-inline: 8px 24px;
+  }
+}
 /* Keep the first section close to the narrow toolbar. */
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
   #settings[data-look="plain"][data-searching="false"] section[data-page] > .grp:first-of-type:not(:has(> h4)) { margin-top: calc(6px + var(--title-space)); }
-  /* Each ending phrase takes its own full line, and its action picker and Remove share the line below:
-     the picker fills the row, so every action label keeps a full, measurable content box in every engine. */
-  #settings[data-look="plain"] .table .trow.ending > .phrase { flex: 1 1 100%; }
-  #settings[data-look="plain"] .table .trow.ending .ending-actions { flex: 1 1 100%; margin-left: 0; }
-  #settings[data-look="plain"] .table .trow.ending .ending-actions > .stack { flex: 1 1 auto; }
-  #settings[data-look="plain"] .table .trow.ending .ending-actions select {
-    width: 100%;
-    box-sizing: border-box;
-    padding-inline: 10px var(--select-arrow-pad);
-  }
-  #settings[data-look="plain"] .row[data-label="ending phrases"] .table { gap: 10px; }
-  #settings[data-look="plain"] .table .trow.ending { gap: 6px 14px; }
-  #settings[data-look="plain"] .table .trow.ending .ending-actions { gap: 10px; }
 }
