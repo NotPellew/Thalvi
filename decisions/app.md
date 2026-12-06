@@ -2,7 +2,7 @@
 
 The running app: looks, settings, history and recordings, controls, errors and login.
 
-- **Four fixed looks for the desktop UI.** `look` is plain (default), gunmetal, holo or neon. Plain and Neon have light and dark palettes for Settings and the overlay, chosen by `color_scheme` (system by default, light or dark). Gunmetal and Holo each have one palette. The overlay hangs from the top of the usable area at one 460 × 200 size. A saved `themes` key is refused.
+- **Four fixed looks for the desktop UI.** `look` is Plain (default), Gunmetal, Holo or Neon. Plain and Neon use `color_scheme` (system by default, light or dark) in Settings and the overlay. The overlay is 460 × 200 at the top of usable space. A saved `themes` key is refused.
   Why: plain gives a neutral first impression; per-property overrides were mostly colour knobs, not real customization.
   Rejected: per-property overrides (#470), dropping the neon pill, y = 0, a size per look.
 - **The overlay shows on the monitor under the pointer.** One kept surface per monitor; each show asks Hyprland which monitor has focus and draws at the top of that monitor's usable area at its scale, with a failed query falling back to the surface with no output that Hyprland places itself.
