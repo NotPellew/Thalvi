@@ -80,6 +80,8 @@ export interface PageContext {
   showLook: (look: Look) => void;
   /** Shows the page with this id. */
   open: (id: string) => void;
+  /** Moves focus to the shell's search, for when a page-level focus target cannot take it (a search can hide it). */
+  focusSearch: () => void;
   /** Hooks the shell calls on live events; a page assigns the ones it shows. */
   live: {
     level: (level: number) => void;
@@ -116,15 +118,16 @@ export type PasteKeysRead = PasteKeysState | { kind: "unreadable"; message: stri
 export interface Page {
   id: string;
   title: string;
+  summary: string;
   node: HTMLElement;
 }
 
 const ENDINGS: readonly (readonly [Ending, string])[] = [
   ["paste", "Paste"],
-  ["write", "Write out, then paste"],
-  ["submit", "Paste and Enter"],
+  ["write", "Write & paste"],
+  ["submit", "Paste + Enter"],
   ["task", "Run task"],
-  ["scratch", "Scratch the draft"],
+  ["scratch", "Scratch draft"],
   ["cancel", "Cancel"],
 ];
 const SCRIPT_ACTIONS: readonly (readonly [ScriptActionKind, string])[] = [
@@ -165,7 +168,7 @@ const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
  */
 export const HINT_BUDGET = 48;
 
-export function row(label: string, hint: string | readonly string[] | null, control: Field | HTMLElement): HTMLElement {
+export function row(label: string, hint: string | readonly string[] | null, control: Field | HTMLElement, support?: HTMLElement): HTMLElement {
   const labelId = uid("l");
   const field = control instanceof HTMLElement ? { node: control, field: null } : control;
   const labelable =
@@ -183,6 +186,7 @@ export function row(label: string, hint: string | readonly string[] | null, cont
   }
   const what = el("div", { class: "what" }, name);
   if (hint) for (const line of typeof hint === "string" ? [hint] : hint) what.append(el("small", {}, line));
+  if (support !== undefined) what.append(support);
   const result = el("div", { class: "row" }, what, el("div", { class: "ctl" }, field.node));
   result.dataset["label"] = label.toLowerCase();
   if (field.node.classList.contains("wide")) result.classList.add("wide");
@@ -458,14 +462,14 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     };
     const thresholdRow = row(
       `Threshold (${name})`,
-      "Higher wakes less often; lower catches more.",
+      "Higher is stricter; fewer false wakes.",
       threshold,
     );
     const shown = settings.wake.capture.threshold;
     const start = defaultThreshold(model());
     return {
-      model: row(`Wake model (${name})`, "A built-in phrase, or your own .onnx file.", field),
-      threshold: details("listening/Dictation wake word/threshold", `Details${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
+      model: row(`Wake model (${name})`, ["Change the words you say to start dictation.", "Or add your own .onnx model file."], field),
+      threshold: details("listening/Dictation wake word/threshold", `Wake sensitivity${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
     };
   }
 
@@ -558,7 +562,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add phrase-add" }, phrase.node, action.node, add), problem);
 }
 
-/** The word list as chips with a remove button each, and one box whose + (or Enter) adds its word. */
+/** The word list as chips with a remove button each, and one box whose Add (or Enter) adds its word. */
 function wordListTable({ settings, controls, apply }: PageContext): { node: HTMLElement; enable: (on: boolean) => void } {
   const chips = el("div", { class: "chips" });
   const problem = note();
@@ -616,7 +620,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
     });
   }
 
-  const add = button("+", addWord);
+  const add = button("Add", addWord);
   add.setAttribute("aria-label", "Add the word");
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -790,28 +794,19 @@ function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: P
 
 /** The Wake words switch: off, Thalvi keeps listening but only keybinds start a capture. */
 function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement[] {
-  const state = el("small", { class: "unit", role: "status" });
+  const state = el("div", { class: "state", role: "status" });
   let paused = false;
-  let input: HTMLInputElement | null = null;
   const show = (): void => {
     state.textContent = paused
       ? "Paused: neither keybinds nor wake words start a capture."
-      : input?.checked === true
+      : settings.wake.enabled
         ? "Listening for the wake words and the hold keys."
         : "Listening for keybinds only.";
   };
-  const toggle = controls.toggle(settings.wake.enabled, (wanted) => {
-    input = toggle.field as HTMLInputElement;
-    show();
-    return apply((next) => {
+  const toggle = controls.toggle(settings.wake.enabled, (wanted) =>
+    apply((next) => {
       next.wake.enabled = wanted;
-    }).catch((error: unknown) => {
-      if (input) input.checked = !wanted;
-      show();
-      throw error;
-    });
-  });
-  input = toggle.field as HTMLInputElement;
+    }).then(show));
   const follow = (status: Status): void => {
     paused = status.state === "paused";
     show();
@@ -820,10 +815,8 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.getStatus().then(follow, () => undefined);
   show();
   return [
-    row("Wake words", "Off: only keybinds start a dictation.", {
-      node: el("span", { class: "stack" }, toggle.node, state),
-      field: input,
-    }),
+    row("Wake words", ["Starts a capture on the wake phrase above.", "Needs Listening on in Right now."],
+      { node: toggle.node, field: toggle.field }, state),
   ];
 }
 
@@ -974,7 +967,10 @@ function keybindRow(
     { class: "row", "data-label": `key ${String(index + 1)}` },
     el("div", { class: "what" }, el("span", {}, `Key ${String(index + 1)}`), hint),
     el("div", { class: "ctl" }, el("span", { class: "stack" },
-      el("span", { class: "trow" }, action.node, mode.node, shown, pick, remove),
+      el("span", { class: "trow" },
+        el("span", { class: "keys-group" }, action.node, mode.node),
+        el("span", { class: "keys-group keys-actions" }, shown, pick, remove),
+      ),
       applied,
       problem,
     )),
@@ -1058,10 +1054,10 @@ function commands(context: PageContext): {
   scripts: HTMLElement;
 } {
   const { settings, controls, apply, live } = context;
-  const pause = (key: "paste" | "submit" | "task", label: string): HTMLElement =>
+  const pause = (key: "paste" | "submit" | "task", label: string, hint: string): HTMLElement =>
     row(
       label,
-      "Time to keep talking or cancel, 0 to 5 s.",
+      hint,
       controls.number(settings.ending_pause[key], { min: 0, max: 5, step: 0.1, unit: "s" }, (value) =>
         apply((next) => {
           next.ending_pause[key] = value;
@@ -1069,9 +1065,9 @@ function commands(context: PageContext): {
       ),
     );
   const timings = [
-    pause("paste", "Quiet before paste"),
-    pause("submit", "Quiet before paste and Enter"),
-    pause("task", "Quiet before running a task"),
+    pause("paste", "Quiet before paste", "Pause before paste, not send, 0 to 5 s."),
+    pause("submit", "Quiet before paste and Enter", "Pause to cancel before paste and send, 0 to 5 s."),
+    pause("task", "Quiet before running a task", "Time to keep talking or cancel, 0 to 5 s."),
   ];
   const pauses = settings.ending_pause;
   const endingsRow = row("Ending phrases", "Say one to finish. Every action needs one.", endingsTable(context));
@@ -1093,7 +1089,7 @@ function commands(context: PageContext): {
   };
   const quiet = details(
     "commands/quiet/timings",
-    `Details${changedSummary([["paste", pauses.paste, 0.7], ["paste and Enter", pauses.submit, 2.5], ["task", pauses.task, 2.5]])}`,
+    `Delays before paste, send or task${changedSummary([["paste", pauses.paste, 0.7], ["paste and Enter", pauses.submit, 2.5], ["task", pauses.task, 2.5]])}`,
     timings,
   );
   const taskRows = tasks(context);
@@ -1113,11 +1109,10 @@ function formatSize(bytes: number): string {
 /** The model drop-down's entry for a folder the user points to. */
 const OWN_FOLDER = "__folder";
 
-/** How each kind is named, explained and added on the Recognition page. */
+/** How each recognizer kind is named and explained in its setup form. */
 interface Kind {
   /** Its name in the Add form's Kind drop-down. */
   title: string;
-  add: string;
   about: string;
   /** The default name of a new entry. */
   name: string;
@@ -1126,24 +1121,21 @@ interface Kind {
 const KINDS: Record<SpeechEntry["kind"], Kind> = {
   realtime: {
     title: "Streaming server",
-    add: "Add a streaming server",
     about: "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.",
     name: "Realtime transcription (WebSocket)",
   },
   open_ai: {
     title: "After-you-stop server",
-    add: "Add an after-you-stop server",
     about: "Sends each capture once you stop to an OpenAI-compatible endpoint.",
     name: "OpenAI transcriptions",
   },
   on_device: {
     title: "On this computer",
-    add: "Add an on-device model",
     about: "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.",
     name: "On this computer",
   },
 };
-const KIND_ORDER: readonly SpeechEntry["kind"][] = ["realtime", "open_ai", "on_device"];
+const SERVER_KINDS = ["realtime", "open_ai"] as const;
 const ARRIVES: Record<Exclude<LiveEntry["kind"], "on_device">, string> = { realtime: "text arrives as you speak", open_ai: "text arrives after you stop" };
 
 function hasKey(entry: SpeechEntry): boolean {
@@ -1203,7 +1195,7 @@ function blankEntry(kind: SpeechEntry["kind"], name: string): LiveEntry {
   }
 }
 
-/** The rows of the Recognition and Chat model pages, built together because the chat model rows follow the recognition ones. */
+/** Recognition, server setup and writing rows backed by the same live settings. */
 interface SpeechRows {
   recognition: {
     recognizer: HTMLElement[];
@@ -1211,7 +1203,8 @@ interface SpeechRows {
     replacements: HTMLElement;
     learning: HTMLElement;
   };
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
+  speechServers: HTMLElement[];
+  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "numbers" | "spokenFormatting" | "spokenSymbols" | "cleanup" | "prompt" | "openings" | "appStyles", HTMLElement[]>;
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -1221,8 +1214,7 @@ function speech(context: PageContext): SpeechRows {
 
   const editor = el("div", { class: "editor", hidden: true });
   let editingId: string | null = null;
-  let editingKind: SpeechEntry["kind"] = "realtime";
-  let editingAdd = false;
+  let editingLocal = false;
   let focusOnClose: () => HTMLElement | null = () => null;
   /** Keeps the open form in step with the entries, such as Remove on the entry that just became the one in use. */
   let syncEditor: () => void = () => undefined;
@@ -1235,9 +1227,7 @@ function speech(context: PageContext): SpeechRows {
   /** The latest step of each speech model download. */
   const steps = new Map<string, SpeechModelProgress>();
   const nextDictation = el("p", { class: "next-dictation", role: "status" }, "");
-  const useServer = button("Use a speech server instead", () => {
-    openEditor(useServer, null, "realtime");
-  });
+  const useServer = button("Use a speech server instead", openSpeechServerSetup);
   const lighterProblem = note();
   const lighterMeter = el("progress", { max: "100", value: "0", "aria-label": "Download of the lighter model", hidden: true });
   const lighterStatus = el("span", { class: "unit", role: "status" });
@@ -1336,7 +1326,10 @@ function speech(context: PageContext): SpeechRows {
   );
   backend.onStatus((status) => {
     currentStatus = status;
-    if (rowNote?.text === APPLIED_LATER_TEXT && !DURING_CAPTURE.includes(status.state)) rowNote = { ...rowNote, text: APPLIED_TEXT };
+    if (!DURING_CAPTURE.includes(status.state)) {
+      if (rowNote?.text === APPLIED_LATER_TEXT) rowNote = { ...rowNote, text: APPLIED_TEXT };
+      if (serverApplied.textContent === APPLIED_LATER_TEXT) serverApplied.textContent = APPLIED_TEXT;
+    }
     updateSummary();
   });
   backend.getStatus().then(
@@ -1442,25 +1435,39 @@ function speech(context: PageContext): SpeechRows {
   function remove(entry: SpeechEntry): Promise<void> {
     forgetNotes();
     return apply((next) => {
-      next.stt.entries.splice(next.stt.entries.findIndex((known) => known.id === entry.id), 1);
+      next.stt.entries = next.stt.entries.filter((known) => known.id !== entry.id);
     });
   }
 
   const radioName = uid("recognizer");
   const headId = uid("l");
   const choiceList = el("div", { class: "choices", role: "radiogroup", "aria-labelledby": headId });
-  const listApplied = el("small", { class: "applied", role: "status" });
-  const addRecognizer = button("Add a recognizer", () => {
-    openEditor(addRecognizer, null);
+  const serverList = el("div", { class: "choices server-list", "aria-label": "Speech servers" });
+  const serverApplied = el("small", { class: "applied", role: "status" });
+  const addServer = button("Add a speech server", () => {
+    openEditor(addServer, null);
   });
+  function openSpeechServerSetup(): void {
+    context.open("providers");
+    openEditor(addServer, null);
+  }
+  const addRecognizer = el("div", { class: "trow settings-jump" }, button("Add a recognizer", openSpeechServerSetup, "quiet"));
+  const chooseRecognizer = button("Choose a recognizer", () => {
+    context.open("recognition");
+    choiceList.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
+  }, "quiet");
+  const addDevice = button("Add an on-device model", () => {
+    openEditor(addDevice, null, "on_device");
+  });
+  const addDeviceRow = el("div", { class: "trow add-recognizer", "data-label": "add an on-device model" }, addDevice);
   const head = el("div", { class: "row" }, el("div", { class: "what" }, el("span", { id: headId }, "Recognizer"), el("small", {}, "The one that turns your speech into text.")));
-  head.dataset["label"] = "recognizer · speech model · speech servers · on this computer";
+  head.dataset["label"] = "recognizer · speech model · on this computer";
 
   /** Clears what the last change said, so "Applied." and a problem only ever describe the latest one. */
   function forgetNotes(): void {
     rowNote = null;
     rowProblem = null;
-    listApplied.textContent = "";
+    serverApplied.textContent = "";
   }
 
   /** The radio, name and notes every row has; `sync` shows the entry's state and its row's notes. */
@@ -1506,24 +1513,30 @@ function speech(context: PageContext): SpeechRows {
   }
 
   interface ServerChoice {
-    node: HTMLElement;
+    choice: HTMLElement;
+    provider: HTMLElement;
     edit: HTMLButtonElement;
     update: (entry: RealtimeEntry | OpenAiEntry) => void;
   }
 
   function serverChoice(id: string): ServerChoice {
     const base = choiceBase(id);
+    const timing = el("small", { class: "unit" });
+    const name = el("strong", { class: "phrase" });
     const where = el("small", { class: "unit" });
     const edit = button("Edit", () => {
       const entry = entries().find((known) => known.id === id);
       if (entry) openEditor(edit, entry);
     }, "quiet");
-    base.node.append(base.radio, base.name, el("span", { class: "detail" }, where), el("span", { class: "tail" }, edit), base.notes);
+    base.node.append(base.radio, base.name, el("span", { class: "detail" }, timing), base.notes);
     return {
-      node: base.node,
+      choice: base.node,
+      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where),
       edit,
       update: (entry) => {
         base.sync(entry);
+        timing.textContent = ARRIVES[entry.kind];
+        name.textContent = entry.name;
         where.textContent = serverWhere(entry);
         edit.setAttribute("aria-label", `Edit ${entry.name}`);
         edit.setAttribute("aria-expanded", String(editingId === id));
@@ -1533,6 +1546,7 @@ function speech(context: PageContext): SpeechRows {
 
   interface DeviceChoice {
     node: HTMLElement;
+    radio: HTMLInputElement;
     update: (entry: OnDeviceEntry) => void;
     /** Shows the latest download steps and the switch in flight. */
     refresh: () => void;
@@ -1717,6 +1731,7 @@ function speech(context: PageContext): SpeechRows {
 
     return {
       node: base.node,
+      radio: base.radio,
       update: (entry) => {
         shown = entry;
         base.sync(entry);
@@ -1745,24 +1760,6 @@ function speech(context: PageContext): SpeechRows {
 
   const servers = new Map<string, ServerChoice>();
   const devices = new Map<string, DeviceChoice>();
-
-  function choiceFor(entry: SpeechEntry): HTMLElement {
-    switch (entry.kind) {
-      case "on_device": {
-        const choice = devices.get(entry.id) ?? deviceChoice(entry.id);
-        devices.set(entry.id, choice);
-        choice.update(entry);
-        return choice.node;
-      }
-      case "realtime":
-      case "open_ai": {
-        const choice = servers.get(entry.id) ?? serverChoice(entry.id);
-        servers.set(entry.id, choice);
-        choice.update(entry);
-        return choice.node;
-      }
-    }
-  }
 
   const editButtonFor = (id: string): HTMLButtonElement | null => servers.get(id)?.edit ?? null;
 
@@ -1795,15 +1792,15 @@ function speech(context: PageContext): SpeechRows {
   const spokenFormatting = localFormattingToggle("spoken_formatting", false);
   const spokenSymbols = localFormattingToggle("spoken_symbols", false);
   const cleanup = controls.toggle(settings.writing?.clean_dictation === true, (on) => {
-    if (!hasEndpoint()) return Promise.reject(new Error("Set a writing endpoint first"));
+    if (!hasEndpoint()) return Promise.reject(new Error("Set up a writing model under Providers first."));
     return apply((next) => {
-      if (next.writing === null) throw new Error("Set a writing endpoint first");
+      if (next.writing === null) throw new Error("Set up a writing model under Providers first.");
       if (on) next.writing.clean_dictation = true;
       else delete next.writing.clean_dictation;
     });
   });
   const cleanupInput = cleanup.field as HTMLInputElement;
-  const cleanupWhy = el("p", { class: "note why" }, "Set a writing endpoint first");
+  const cleanupWhy = el("p", { class: "note why" }, "Set up a writing model under Providers first.");
   function syncCleanup(): void {
     const locked = !hasEndpoint();
     cleanupInput.disabled = locked;
@@ -1817,19 +1814,34 @@ function speech(context: PageContext): SpeechRows {
       editingId = null;
       editor.hidden = true;
       editor.replaceChildren();
+      syncEditor = () => undefined;
     }
-    const open = !editor.hidden;
     const shown = shownOrder(entries());
-    const children: HTMLElement[] = [];
+    const choices: HTMLElement[] = [];
+    const providers: HTMLElement[] = [];
     for (const entry of shown) {
-      children.push(choiceFor(entry));
-      if (open && editingId === entry.id) children.push(editor);
+      if (entry.kind === "on_device") {
+        const device = devices.get(entry.id) ?? deviceChoice(entry.id);
+        devices.set(entry.id, device);
+        device.update(entry);
+        choices.push(device.node);
+      } else {
+        const server = servers.get(entry.id) ?? serverChoice(entry.id);
+        servers.set(entry.id, server);
+        server.update(entry);
+        choices.push(server.choice);
+        providers.push(server.provider);
+        if (!editor.hidden && editingId === entry.id) providers.push(editor);
+      }
     }
-    if (!open || editingAdd) children.push(editor);
+    if (!editor.hidden && editingLocal) choices.push(editor);
+    else if (editor.hidden || editingId === null) providers.push(editor);
     for (const map of [servers, devices]) {
       for (const id of map.keys()) if (!shown.some((entry) => entry.id === id)) map.delete(id);
     }
-    setChildren(choiceList, ...children);
+    addDeviceRow.classList.toggle("off", shown.some((entry) => entry.kind === "on_device"));
+    setChildren(choiceList, ...choices);
+    setChildren(serverList, ...providers);
     updateSummary();
     syncCleanup();
     syncEditor();
@@ -1851,39 +1863,48 @@ function speech(context: PageContext): SpeechRows {
     loadModels();
   };
 
+  /** True when `node` is attached and nothing hides it, so it can take focus; a search can hide its row. */
+  function canTakeFocus(node: HTMLElement): boolean {
+    return node.isConnected && node.closest("[hidden]") === null;
+  }
+
+  /** Gives focus to `target` when it can take it; otherwise hands focus to the shell's search, never dropping it to the body. */
+  function focusOrSearch(target: HTMLElement | null): void {
+    if (target !== null && canTakeFocus(target)) target.focus();
+    else context.focusSearch();
+  }
+
   function closeEditor(returnFocus = true): void {
     const back = focusOnClose;
     editingId = null;
-    editingAdd = false;
     editor.replaceChildren();
     editor.hidden = true;
     syncEditor = () => undefined;
     render();
     if (returnFocus) {
-      back()?.focus();
+      focusOrSearch(back());
       queueMicrotask(() => {
-        back()?.focus();
+        focusOrSearch(back());
       });
     }
   }
 
-  /** Closing gives focus to the entry's Edit, or to `opener` while the entry is not in the list. A new entry's form starts with its kind. */
-  function openEditor(opener: HTMLElement, existing: SpeechEntry | null, kind?: SpeechEntry["kind"]): void {
-    editingAdd = existing === null;
+  /** Closing gives focus to the saved entry's control or returns it to the opener. */
+  function openEditor(opener: HTMLElement, existing: SpeechEntry | null, kind: SpeechEntry["kind"] = "realtime"): void {
     editingId = existing?.id ?? null;
-    editingKind = existing?.kind ?? kind ?? "realtime";
+    const editingKind = existing?.kind ?? kind;
+    editingLocal = editingKind === "on_device";
     syncEditor = () => undefined;
     const working: SpeechEntry = existing ? structuredClone(existing) : blankEntry(editingKind, uniqueName(KINDS[editingKind].name));
-    focusOnClose = () => editButtonFor(working.id) ?? opener;
+    focusOnClose = () => editButtonFor(working.id) ?? devices.get(working.id)?.radio ?? opener;
     const message = note();
     const sized = (node: HTMLElement, size: "half" | "third"): HTMLElement => {
       node.classList.add(size);
       return node;
     };
     const rows: HTMLElement[] = [];
-    if (existing === null) {
-      const offered = KIND_ORDER.filter((option) => option !== "on_device" || !entries().some((known) => known.kind === "on_device"));
-      rows.push(row("Kind", "Where your speech is turned into text.", controls.draftSelect(offered.map((option) => [option, KINDS[option].title] as const), editingKind, (value) => {
+    if (existing === null && editingKind !== "on_device") {
+      rows.push(row("Kind", "Where your speech is turned into text.", controls.draftSelect(SERVER_KINDS.map((option) => [option, KINDS[option].title] as const), editingKind, (value) => {
         openEditor(opener, null, value);
       })));
     }
@@ -1966,14 +1987,16 @@ function speech(context: PageContext): SpeechRows {
       backend.checkSpeechEntry(sent)
         .then(() =>
           apply((next) => {
-            const index = next.stt.entries.findIndex((known) => known.id === entry.id);
-            if (index >= 0) next.stt.entries[index] = entry;
-            else next.stt.entries.push(entry);
+            const currentEntry = next.stt.entries.find((known) => known.id === entry.id);
+            if (currentEntry) Object.assign(currentEntry, { ...entry, active: currentEntry.active });
+            else if (existing === null) next.stt.entries.push(entry);
+            else throw new Error("This speech server was removed.");
           }),
         )
         .then(() => {
           forgetNotes();
-          rowNote = { id: entry.id, text: controls.confirmation() };
+          if (entry.kind === "on_device") rowNote = { id: entry.id, text: controls.confirmation() };
+          else serverApplied.textContent = controls.confirmation();
           closeEditor();
           checkWordList();
         })
@@ -1989,7 +2012,7 @@ function speech(context: PageContext): SpeechRows {
     const headingId = uid("editor");
     editor.setAttribute("aria-labelledby", headingId);
     editor.replaceChildren(
-      el("h4", { id: headingId }, existing ? `Editing “${existing.name}”` : "Add a recognizer"),
+      el("h4", { id: headingId }, existing ? `Editing “${existing.name}”` : opener.textContent),
       el("p", { class: "about" }, KINDS[editingKind].about),
       el("div", { class: "fields" }, ...rows),
       actions,
@@ -2004,13 +2027,14 @@ function speech(context: PageContext): SpeechRows {
   function removal(entry: SpeechEntry, message: HTMLElement): HTMLElement {
     const act = (): void => {
       say(message, "");
-      const position = shownOrder(entries()).findIndex((known) => known.id === entry.id);
+      const position = Array.from(servers.keys()).indexOf(entry.id);
       remove(entry).then(
         () => {
           closeEditor(false);
           checkWordList();
-          listApplied.textContent = controls.confirmation();
-          focusAfterRemoval(Array.from(choiceList.querySelectorAll<HTMLElement>('input[type="radio"]')), position, addRecognizer);
+          serverApplied.textContent = controls.confirmation();
+          const edits = Array.from(servers.values(), (server) => server.edit);
+          focusOrSearch(edits[position] ?? edits.at(-1) ?? addServer);
         },
         (error: unknown) => {
           say(message, errorText(error));
@@ -2023,7 +2047,7 @@ function speech(context: PageContext): SpeechRows {
       ? confirmed("Remove", `Remove ${entry.name} and its saved key?`, "Yes, remove", "Keep", act, label)
       : [plain, plain];
     node.setAttribute("aria-label", label);
-    const reason = el("small", { class: "unit", id: uid("r") }, "Choose another recognizer first.");
+    const reason = el("small", { class: "unit", id: uid("r") }, "Choose another recognizer under Speech & fixes first.");
     syncEditor = () => {
       const locked = entries().some((known) => known.id === entry.id && known.active);
       ask.disabled = locked;
@@ -2036,7 +2060,7 @@ function speech(context: PageContext): SpeechRows {
 
   const writing = settings.writing;
   const chatProblem = note();
-  const source = controls.select([["manual", "Manual endpoint"], ["local", "On this computer"]], writing?.local === true ? "local" : "manual", (value) => {
+  const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], writing?.local === true ? "local" : "manual", (value) => {
     return apply((next) => {
       if (value === "local") next.writing = { ...next.writing, local: true };
       else if (next.writing?.url && next.writing.model) next.writing.local = false;
@@ -2110,7 +2134,6 @@ function speech(context: PageContext): SpeechRows {
   const writingUrl = controls.text(writing?.url ?? "", () => applyWriting(), { placeholder: "http://127.0.0.1:8000/v1" });
   const writingModel = controls.text(writing?.model ?? "", () => applyWriting());
   const writingKey = controls.text("", () => applyWriting(true), { type: "password", placeholder: writing?.has_key === true ? "A key is saved" : "" });
-  const writingInputs = [writingUrl, writingModel, writingKey].map((field) => field.field as HTMLInputElement);
   const defaultPrompt = settings.writing_default_prompt;
   const writingPrompt = controls.text(writing?.prompt ?? defaultPrompt, () => applyWriting().then(showPromptState), { rows: 8 });
   const promptArea = writingPrompt.field as HTMLTextAreaElement;
@@ -2146,30 +2169,34 @@ function speech(context: PageContext): SpeechRows {
 
   /** Applies the endpoint, key and prompt as one: nothing half-filled is sent. The prompt is kept only when it is not the default, so an unchanged one follows future defaults. */
   function applyWriting(replaceKey = false): Promise<void> {
-    const [urlInput, modelInput, keyInput] = writingInputs;
-    const url = urlInput?.value ?? "";
-    const model = modelInput?.value ?? "";
+    const url = writingUrl.field.value;
+    const model = writingModel.field.value;
+    const key = writingKey.field.value;
     const custom = promptArea.value.trim() !== defaultPrompt.trim();
     const hasOpenings = (settings.writing?.openings ?? []).length > 0;
     const hasAppStyles = (settings.writing?.apps ?? []).length > 0;
     const local = settings.writing?.local === true;
-    if (!local && url.trim() === "" && model.trim() === "") {
-      if (custom || hasOpenings || hasAppStyles || (keyInput?.value ?? "") !== "") {
-        return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
-      }
-      return apply((next) => {
-        if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
-      }).then(syncCleanup);
+    const removeEndpoint = !local && url.trim() === "" && model.trim() === "";
+    if (removeEndpoint && (custom || hasOpenings || hasAppStyles || key !== "")) {
+      return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
     }
-    if (!local && (url.trim() === "" || model.trim() === "")) {
+    if (!removeEndpoint && !local && (url.trim() === "" || model.trim() === "")) {
       return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
     }
     return apply((next) => {
-      const endpoint: WritingSettings = { ...next.writing, ...(url.trim() !== "" || model.trim() !== "" ? { url, model } : {}), ...(replaceKey ? { api_key: keyInput?.value ?? "" } : {}) };
+      if (removeEndpoint) {
+        if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
+        return;
+      }
+      const endpoint: WritingSettings = { ...next.writing, ...(url.trim() !== "" || model.trim() !== "" ? { url, model } : {}), ...(replaceKey ? { api_key: key } : {}) };
       if (custom) endpoint.prompt = promptArea.value;
       else delete endpoint.prompt;
       next.writing = endpoint;
-    }).then(syncCleanup);
+    }).then(() => {
+      writingUrl.acknowledge(settings.writing?.url ?? "");
+      writingModel.acknowledge(settings.writing?.model ?? "");
+      syncCleanup();
+    });
   }
 
   const removeButtons = (list: HTMLElement): HTMLButtonElement[] => Array.from(list.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]'));
@@ -2378,56 +2405,72 @@ function speech(context: PageContext): SpeechRows {
   const writingWhere = [writing?.url ?? "", writing?.model ?? ""].filter((part) => part !== "").join(" · ");
   const writingDetails = details(
     "chat/writing/endpoint",
-    `Details${writingWhere === "" ? "" : ` · ${writingWhere}`}${writing?.has_key === true ? " · key set" : ""}`,
+    `Server address, model & key${writingWhere === "" ? "" : ` · ${writingWhere}`}${writing?.has_key === true ? " · key set" : ""}`,
     [
-      row("Writing endpoint address", "Writes a dictation out on “write that out”.", writingUrl),
-      row("Writing model", "The model the endpoint should use.", writingModel),
-      row("Writing API key", "Saved in the config. Blank keeps the saved key.", writingKeyField),
+      row("Writing endpoint address", "Send writing requests to this server address.", writingUrl),
+      row("Model on this server", "Choose which writing model the server uses.", writingModel),
+      row("Writing API key", ["The API key the writing server requires.", "Blank keeps the saved key."], writingKeyField),
     ],
     { open: writingUnset, invalid: writingUnset },
   );
   manualRows.push(writingDetails);
   syncChatSource();
+  const writingSetup = button("Writing model setup", () => {
+    context.open("providers");
+    if (settings.writing?.local === true) {
+      source.field.focus();
+      return;
+    }
+    writingDetails.open = true;
+    writingUrl.field.focus();
+  }, "quiet");
   return {
     recognition: {
-      recognizer: [head, nextDictation, summaryActions, choiceList, el("div", { class: "trow add-recognizer" }, addRecognizer), listApplied],
+      recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
       replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
       learning: learned.switchRow,
     },
+    speechServers: [
+      serverList,
+      el("div", { class: "trow add-recognizer", "data-label": "add a speech server · add a recognizer · speech servers" },
+        addServer, el("span", { class: "settings-jump" }, chooseRecognizer)),
+      serverApplied,
+    ],
     chat: {
-      source: [row("Chat model source", "Writing uses this.", source)],
+      source: [row("Local or server", ["Run writing on this computer", "or a hosted service."], source)],
       localRuntime: [localRuntime],
       localModel: [localModel],
       endpoint: manualRows,
-      style: [row("Dictation style", "For paste and submit. Works offline.", dictationStyle)],
+      setup: [el("div", { class: "trow settings-jump" }, writingSetup)],
+      style: [row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle)],
       numbers: [
         row(
           "Write numbers as digits",
-          "“fifteen” becomes “15”.",
+          "“Fifteen” comes out as digits, “15”.",
           numbers,
         ),
       ],
-      spokenFormatting: [row("Spoken formatting", "Say “new line” or “open quote”.", spokenFormatting)],
-      spokenSymbols: [row("Spoken symbols", "Say “comma”, “at sign”, or “underscore”.", spokenSymbols)],
+      spokenFormatting: [row("Spoken formatting", "Line breaks, say “new line” or “new paragraph”.", spokenFormatting)],
+      spokenSymbols: [row("Spoken punctuation & symbols", "Types symbols for “comma”, “period”, “at sign”.", spokenSymbols)],
       cleanup: [
         row(
           "Clean up dictation",
-          "Tidies each dictation before it is pasted.",
+          "Tidies each dictation; cutting “um” is one fix.",
           cleanupField,
         ),
       ],
       prompt: [
         row(
           "Writing prompt",
-          "Sent with every dictation. Blank is not allowed.",
+          "Standing rules the rewriter follows each time.",
           writingPromptField,
         ),
       ],
       openings: [
         row(
           "Opening phrases",
-          "A matching start uses its prompt.",
+          "Start with “email me” to use its own prompt.",
           openingsField,
         ),
       ],
@@ -2522,7 +2565,7 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
 function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement[]; draft: HTMLElement[] } {
   return {
     show: [
-      row("Show the overlay", "Final pass always previews Submit.",
+      row("Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."],
         controls.toggle(settings.overlay.show, (value) =>
           apply((next) => {
             next.overlay.show = value;
@@ -2562,6 +2605,16 @@ function look(context: PageContext): HTMLElement[] {
   return [
     row("Look", "How the overlay and this window look.",
       el("div", { class: "stack wide" }, picker, applied, problem)),
+    row("Theme", "System, light or dark for Plain and Neon.",
+      controls.select<Settings["color_scheme"]>(
+        [["system", "System"], ["light", "Light"], ["dark", "Dark"]],
+        settings.color_scheme,
+        (value) => apply((next) => {
+          next.color_scheme = value;
+        }),
+        undefined,
+        true,
+      )),
   ];
 }
 
@@ -2575,7 +2628,7 @@ function sounds({ settings, controls, apply }: PageContext): Record<keyof Settin
     wake: sound("wake", "Wake", "Thalvi heard the wake phrase and is listening."),
     provisional: sound("provisional", "Ending heard", "An ending phrase was heard; the countdown began."),
     cancelled: sound("cancelled", "Cancelled", "The capture was cancelled."),
-    accepted: sound("accepted", "Accepted", "The capture was delivered."),
+    accepted: sound("accepted", "Accepted", "Plays after Thalvi delivers a dictation."),
     error: sound("error", "Error", "Something failed."),
   };
 }
@@ -2895,10 +2948,10 @@ function recordings({ settings, backend, controls, apply }: PageContext): Record
           next.recordings[kind] = value;
         })));
   return {
-    metrics: recording("metrics", "Metrics", "When each wake, capture and model call happened."),
-    text: recording("text", "Text", "The words you dictated, and what Thalvi did."),
+    metrics: recording("metrics", "Metrics", "Stats on when and how you dictate; kept locally."),
+    text: recording("text", "Text", "One diagnostic transcript file per dictation."),
     audio: recording("audio", "Audio", "What the microphone heard during a capture."),
-    folder: row("Recordings folder", "Everything is stored on this computer.", {
+    folder: row("Recordings folder", ["Open the folder with saved audio and text.", "Everything is stored on this computer."], {
       node: el("span", { class: "stack" }, open, problem),
       field: open,
     }),
@@ -3054,7 +3107,7 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
 
   return {
     row: [
-      row("Last dictation", "Fix it, then copy it. Editing sends nothing.",
+      row("Last dictation", ["Edit and copy your most recent text.", "Editing sends nothing."],
         { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
     ],
     refresh,
@@ -3107,7 +3160,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
   return {
     last: last.row,
     keep: [
-      row("Keep a history", "What you dictate and where it went.",
+      row("Keep a history", "Keeps a saved log of text and delivery outcomes.",
         controls.toggle(settings.history.enabled, (value) =>
           apply((next) => {
             next.history.enabled = value;
@@ -3124,7 +3177,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
       row("Recent dictations", "Newest first. Deleting takes effect at once.", el("div", { class: "stack wide" }, problem, list)),
     ],
     clear: [
-      row("Clear history", "Deletes every entry, and a damaged file.",
+      row("Clear history", "Deletes every saved entry and a damaged file.",
         confirmed("Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", () => {
           change(backend.clearHistory());
         })[0]),
@@ -3205,15 +3258,12 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
   const notice = el("p", { class: "note ok", role: "status", hidden: true });
   const problem = note();
   const switchNote = el("p", { class: "note ok", hidden: true });
-  const testNote = el("p", { class: "note", hidden: true });
+  const testNote = el("p", { class: "note ok", hidden: true }, "Run ", el("code", {}, "try-pr --back"), " to return to your usual build.");
   backend
     .buildInfo()
     .then((info) => {
       testBuild = info.test;
-      if (testBuild !== null) {
-        testNote.hidden = false;
-        testNote.textContent = "This test build doesn't update itself. Run `try-pr --back` to return.";
-      }
+      testNote.hidden = testBuild === null;
       showSwitchNote();
       show(latest);
     })
@@ -3280,7 +3330,8 @@ function updates({ settings, backend, controls, live, apply }: PageContext): { c
     ],
     check: [
       row("Check for updates", "Checks once a day and installs while idle.",
-        { node: el("span", { class: "stack" }, status, notice, testNote, el("span", { class: "num" }, check, notes), problem), field: check }),
+        { node: el("span", { class: "num" }, check, notes), field: check },
+        el("div", { class: "state" }, status, notice, testNote, problem)),
     ],
   };
 }
@@ -3300,7 +3351,7 @@ function layoutNodes(items: readonly LayoutItem[]): HTMLElement[] {
     if (rows.length === 0) continue;
     const box = el("div", { class: "grp" });
     if (heading !== null) box.append(el("h4", { "data-group": "" }, heading));
-    box.append(...rows);
+    box.append(el("div", { class: "grp-body" }, ...rows));
     nodes.push(box);
   }
   return nodes;
@@ -3325,19 +3376,18 @@ export function buildPages(context: PageContext): Page[] {
   const upd = updates(context);
   const aboutRow = about(context);
 
-  const PAGES: readonly (readonly [id: string, title: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Listening", [
+  const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
+    ["listening", "Capture & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
       { heading: null, rows: [mic.note] },
       { heading: "Right now", rows: [
         mic.listening,
         mic.active,
         mic.level,
+        mic.device,
       ] },
-      { heading: "Device", rows: [mic.device] },
-      { heading: "Wake words", rows: [wake] },
-      { heading: "Paste", rows: [paste] },
-      { heading: "Dictation wake word", rows: [
+      { heading: "Wake phrase & activation", rows: [
         wakeHead.model,
+        wake,
         wakeHead.threshold,
       ] },
       { heading: "Keys", rows: [
@@ -3346,7 +3396,7 @@ export function buildPages(context: PageContext): Page[] {
       ] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
-    ["recognition", "Recognition", [
+    ["recognition", "Speech & fixes", "Choose a speech recognizer and manage words and corrections.", [
       { heading: null, rows: [speechRows.recognition.recognizer] },
       { heading: null, rows: [
         speechRows.recognition.words,
@@ -3354,35 +3404,45 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.learning,
       ] },
     ]],
-    ["commands", "Commands", [
+    ["commands", "Paste commands", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: "Endings", rows: [cmds.endings] },
       { heading: "Quiet before acting", rows: [cmds.quiet] },
+      { heading: "Paste delivery", rows: [paste] },
       cmds.appNames,
-      { heading: "Apps", rows: [cmds.apps] },
-      { heading: "Scripts", rows: [cmds.scripts] },
+      // One-row cards carry no group heading of their own: the row's label ("Apps"/"Scripts") is the card's heading.
+      { heading: null, rows: [cmds.apps] },
+      { heading: null, rows: [cmds.scripts] },
     ]],
-    ["chat", "Chat model", [
-      { heading: "Writing", rows: [
+    ["providers", "Providers", "Set up speech-to-text servers and the model that rewrites your dictation.", [
+      { heading: "Speech servers", rows: speechRows.speechServers },
+      { heading: "Writing model", rows: [
         speechRows.chat.source,
+        speechRows.chat.endpoint,
         speechRows.chat.localRuntime,
         speechRows.chat.localModel,
-        speechRows.chat.endpoint,
+      ] },
+    ]],
+    ["chat", "Writing", "Dictation style, spoken formatting and cleanup. Set prompts for opening phrases and apps.", [
+      { heading: "Style & formatting", rows: [
         speechRows.chat.style,
         speechRows.chat.numbers,
         speechRows.chat.spokenFormatting,
         speechRows.chat.spokenSymbols,
         speechRows.chat.cleanup,
+        speechRows.chat.setup,
+      ] },
+      { heading: "Prompt & openings", rows: [
         speechRows.chat.prompt,
         speechRows.chat.openings,
         speechRows.chat.appStyles,
       ] },
     ]],
-    ["overlay", "Overlay & sounds", [
+    ["overlay", "Overlay & sounds", "The floating indicator, theme and sound cues.", [
       { heading: "Overlay", rows: [
         overlayRows.show,
         overlayRows.draft,
       ] },
-      { heading: "Look", rows: [lookRow] },
+      { heading: "Appearance", rows: [lookRow] },
       { heading: "Sounds", rows: [
         cueRows.wake,
         cueRows.provisional,
@@ -3391,24 +3451,24 @@ export function buildPages(context: PageContext): Page[] {
         cueRows.error,
       ] },
     ]],
-    ["history", "History & recordings", [
-      { heading: "Last dictation", rows: [hist.last] },
-      { heading: "Keeping", rows: [
+    ["history", "History & privacy", "Recover the last dictation and manage history and recordings.", [
+      { heading: "Latest draft", rows: [hist.last] },
+      { heading: "History retention", rows: [
         hist.keep,
         hist.entries,
       ] },
-      { heading: "Kept so far", rows: [
+      { heading: "Saved dictations", rows: [
         hist.recent,
         hist.clear,
       ] },
-      { heading: "Recordings", rows: [
+      { heading: "Diagnostic recordings", rows: [
         rec.metrics,
         rec.text,
         rec.audio,
       ] },
       { heading: "Folder", rows: [rec.folder] },
     ]],
-    ["app", "App", [
+    ["app", "App updates", "Start at login, app menu, updates and version.", [
       { heading: "Startup", rows: [
         start.startAtLogin,
         start.menuEntry,
@@ -3421,8 +3481,11 @@ export function buildPages(context: PageContext): Page[] {
     ]],
   ];
 
-  return PAGES.map(([id, title, items]) => {
-    const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, el("h3", { id: `page-${id}` }, title), ...layoutNodes(items));
-    return { id, title, node };
+  return PAGES.map(([id, title, summary, items]) => {
+    const heading = el("header", { class: "page-heading" },
+      el("h3", { id: `page-${id}` }, title),
+      el("p", { class: "page-summary" }, summary));
+    const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, heading, ...layoutNodes(items));
+    return { id, title, summary, node };
   });
 }

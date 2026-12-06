@@ -121,10 +121,10 @@ Use `gnome windows` instead of `hypr clients` for a GNOME run. Drive only the
 run this task launched. Inspect the isolation proof before sending input.
 
 The app must answer its private request socket. Open Settings and wait under
-a bounded deadline for its **content**, not only a mapped window: the sidebar
-pages and selected page's controls must be visible in a screenshot. On a cold
-start, the shell and search box render before the settings arrive; a startup
-error can also select Recognition. Once ready, issue `ctl show overlay`
+a bounded deadline for the navigation and selected page's controls to appear
+in a screenshot. On a cold start, the shell and search box render before the
+settings arrive. A startup error can also open the speech-to-text page. Once
+ready, issue `ctl show overlay`
 (or the required page) again and inspect the requested heading before sending
 keys. A successful `show`
 reply alone does not prove that page was rendered.
@@ -159,9 +159,10 @@ than treating a responsive Settings window as a ready speech engine.
   a window, so `$H hypr $R clients` shows only Settings.
 - A screenshot right after a key can show the previous frame. Wait for the change
   to appear before keeping it as evidence.
-- There is no pointer, so Settings is keyboard-driven. The first `Tab` focuses the
-  search box, then the sidebar pages in order (Listening, Recognition,
-  Commands, Chat model, Overlay & sounds, History & recordings, App); `Return` opens the page.
+- There is no pointer, so Settings is keyboard-driven. Tab to Search settings,
+  then through the sidebar in the [Settings page order](features/settings.md).
+  `Return` opens the focused page. At 400 px, Tab from search to the page
+  picker and use `Space`, the arrow keys, and `Return` to open a page.
   The page's fields follow. A typed field applies when it loses focus, so `Tab` out of
   it (or press `Return`) before looking for the confirmation beside it; a speech-entry
   editor's fields apply only on its **Save**. Take a

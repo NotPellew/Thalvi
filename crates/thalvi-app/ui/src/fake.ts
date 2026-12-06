@@ -96,6 +96,7 @@ const SETTINGS: Settings = {
   overlay: { show: true, draft: true },
   microphone: null,
   look: "plain",
+  color_scheme: "system",
   update_channel: "stable",
   recordings: { metrics: true, text: false, audio: false },
   keys: [
@@ -179,7 +180,7 @@ function script(text: (value: string) => string): Status[] {
     { state: "pending", target: slack, route: "paste", text: text("Remind me to call"), waitingForQuiet: false, pauseMs: 700, copies: false },
     { state: "done", target: slack, route: "paste", notice: text("Pasted") },
     { state: "starting", target: null },
-    { state: "failed", notice: text("Thalvi could not reach the speech server at ws://127.0.0.1:8080 (connection refused). Check that it is running, or fix its address under Settings → Recognition."), headline: text("Can't reach speech server — Settings"), causes: [], kind: "other", offer: null },
+    { state: "failed", notice: text("Thalvi could not reach the speech server at ws://127.0.0.1:8080 (connection refused). Check that it is running, or fix its address under Settings → Providers."), headline: text("Can't reach speech server — Settings"), causes: [], kind: "other", offer: null },
     { state: "loading", notice: text("Loading the speech model.") },
     { state: "failed", notice: text("This computer can't keep up with Nemotron Streaming. Nothing was delivered."), headline: text("Nemotron Streaming is too slow"), causes: [], kind: "recognizer", offer: { name: "parakeet_tdt_v3", title: text("Parakeet TDT v3") } },
     { state: "starting", target: text("Firefox") },

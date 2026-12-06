@@ -32,10 +32,28 @@ interface Typing {
 
 type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
 
+/** The sidebar's groups, in route order: what a dictation does, and the desktop around it. */
+const NAV_GROUPS: ReadonlyArray<readonly [label: string, pageIds: readonly string[]]> = [
+  ["Dictation", ["listening", "recognition", "commands", "providers", "chat"]],
+  ["Desktop", ["overlay", "history", "app"]],
+];
+
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
   const items = el("div", { class: "items" });
-  const nav = el("nav", { "aria-label": "Settings pages" }, el("span", { class: "brand" }, "THALVI"), search, items);
+  /** Where each page's button goes, keyed by page id; a page in no group lands directly in `items`. */
+  const groupButtons = new Map<string, HTMLElement>();
+  const groupLabels: HTMLElement[] = [];
+  for (const [label, pageIds] of NAV_GROUPS) {
+    const buttons = el("div", { class: "nav-group-items" });
+    const heading = el("span", { class: "nav-group-label" }, label);
+    groupLabels.push(heading);
+    items.append(el("div", { class: "nav-group", role: "group", "aria-label": label }, heading, buttons));
+    for (const id of pageIds) groupButtons.set(id, buttons);
+  }
+  /** The narrow window's page chooser: a native select right after the search, so Tab reaches it next, before the content. */
+  const pagePicker = el("select", { class: "page-picker", "aria-label": "Settings page" });
+  const nav = el("nav", { "aria-label": "Settings pages" }, el("span", { class: "brand" }, "THALVI"), search, pagePicker, items);
   const pagesNode = el("div", { class: "pages" });
   const empty = el("p", { class: "empty", hidden: true }, "No settings match your search.");
   const message = el("span", { class: "msg", role: "status" });
@@ -81,15 +99,18 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   };
   const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
 
-  /** A row, a nested field, or its hint matches. */
+  /** A row, a nested field, or its hint matches. Only the row's own hint, so a nested row matches on its own. */
   function matchesQuery(node: HTMLElement, query: string): boolean {
     if (query === "") return true;
     const label = node.dataset["label"] ?? "";
-    return label.toLowerCase().includes(query);
+    if (label.toLowerCase().includes(query)) return true;
+    return (node.querySelector(":scope > .what")?.textContent ?? "").toLowerCase().includes(query);
   }
 
   function applyView(): void {
     const query = search.value.trim().toLowerCase();
+    // A search can show several pages at once, and then each page keeps its heading; one shown page is named by the picker.
+    root.dataset["searching"] = String(query !== "");
     if (query === "") {
       for (const node of openedBySearch) {
         if (!touchedDuringSearch.has(node)) node.open = false;
@@ -97,9 +118,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       openedBySearch.clear();
       touchedDuringSearch.clear();
     }
+    for (const label of groupLabels) label.hidden = query !== "";
     let matches = 0;
     for (const page of pages) {
-      const rows = page.node.querySelectorAll<HTMLElement>(".row");
+      const rows = page.node.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer");
       let shown = 0;
       for (const row of rows) {
         const match = matchesQuery(row, query);
@@ -121,6 +143,14 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       for (const heading of page.node.querySelectorAll<HTMLElement>("[data-group]")) heading.hidden = query !== "";
       page.node.hidden = query === "" ? page.id !== current : shown === 0;
       matches += shown;
+    }
+    if (query !== "" && matches === 0) {
+      for (const page of pages) {
+        if (!`${page.title}\n${page.summary}`.toLowerCase().includes(query)) continue;
+        page.node.hidden = false;
+        for (const node of page.node.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer, [data-group]")) node.hidden = false;
+        matches += 1;
+      }
     }
     empty.hidden = query === "" || matches > 0;
     for (const button of navButtons) {
@@ -313,11 +343,12 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }
     settings = loaded;
     pageInputs = nextInputs;
+    root.dataset["colorScheme"] = loaded.color_scheme;
     showLook(loaded.look);
     live.opened = () => undefined;
     live.refresh = () => undefined;
     pages = buildPages({
-      ...nextInputs, settings: loaded, backend, open, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
+      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
     });
     pagesNode.replaceChildren(...pages.map((page) => page.node));
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
@@ -327,9 +358,11 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
         button.addEventListener("click", () => {
           open(page.id);
         });
+        (groupButtons.get(page.id) ?? items).append(button);
         return button;
       });
-      items.append(...navButtons);
+      pagePicker.replaceChildren(...pages.map((page) => el("option", { value: page.id }, page.title)));
+      pagePicker.value = current;
     }
     showAudio(audio);
     feedback();
@@ -354,6 +387,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       }
       for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
       Object.assign(settings, next);
+      if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
     };
     const result = queue.then(run);
     queue = result.catch(() => undefined);
@@ -370,12 +404,16 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       next.node.focus({ preventScroll: true });
     }
     current = id;
+    pagePicker.value = id;
     search.value = "";
     applyView();
     live.opened(id);
   }
 
   search.addEventListener("input", applyView);
+  pagePicker.addEventListener("change", () => {
+    open(pagePicker.value);
+  });
   const touchedByUser = (event: Event): void => {
     if (search.value.trim() === "") return;
     const node = event.target instanceof Element ? event.target.closest("details") : null;

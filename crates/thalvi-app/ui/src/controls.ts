@@ -73,7 +73,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     value: string,
     commit: Commit<string>,
     options: { type?: string; placeholder?: string; list?: string; label?: string; rows?: number } = {},
-  ): Field {
+  ) {
     const input =
       options.rows === undefined
         ? el("input", { id: uid("f"), type: options.type ?? "text", spellcheck: "false", autocomplete: "off" })
@@ -84,15 +84,22 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     input.value = value;
     let kept = value;
     const shown = verdict();
+    function acknowledge(saved: string): void {
+      kept = saved;
+      if (input.value === saved) {
+        input.setAttribute("aria-invalid", "false");
+        shown.problem.hidden = true;
+      }
+    }
     input.addEventListener("change", () => {
       if (input.value === kept) return;
       const wanted = input.value;
-      void attempt(shown, commit(wanted).then(() => { kept = wanted; input.setAttribute("aria-invalid", "false"); }), () => {
+      void attempt(shown, commit(wanted).then(() => { acknowledge(wanted); }), () => {
         input.setAttribute("aria-invalid", "true");
       });
     });
     escapable(input, shown, () => kept);
-    return { node: around(input, shown), field: input };
+    return { node: around(input, shown), field: input, acknowledge };
   }
 
   /** A number field: applied when it loses focus or on Enter, unless it is not a number in range. */
@@ -162,12 +169,33 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
   function toggle(value: boolean, commit: Commit<boolean>, atOnce = false): Field {
     const input = el("input", { id: uid("f"), type: "checkbox", role: "switch" });
     input.checked = value;
+    let acknowledged = value;
+    let waiting = 0;
+    let latest = 0;
     const shown = verdict();
     input.addEventListener("change", () => {
       const wanted = input.checked;
-      void attempt(shown, commit(wanted), () => {
-        input.checked = !wanted;
-      }, atOnce);
+      const id = ++latest;
+      // The checked value records intent while the switch paints the last saved value.
+      if (waiting === 0) acknowledged = !wanted;
+      waiting += 1;
+      input.setAttribute("data-pending", String(acknowledged));
+      void attempt(shown, commit(wanted).then(() => {
+        acknowledged = wanted;
+        input.setAttribute("data-pending", String(acknowledged));
+      }), () => {
+        // A superseded refusal cannot overwrite the latest native value or leave a stale failure.
+        if (id !== latest) {
+          shown.problem.hidden = true;
+          shown.problem.textContent = "";
+          return;
+        }
+        shown.applied.textContent = "";
+        input.checked = acknowledged;
+      }, atOnce).finally(() => {
+        waiting -= 1;
+        if (waiting === 0) input.removeAttribute("data-pending");
+      });
     });
     return { node: around(input, shown), field: input };
   }
@@ -185,6 +213,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     value: T,
     commit: Commit<T>,
     label?: string,
+    atOnce = false,
   ): Field {
     const input = el("select", { id: uid("f") });
     if (label) input.setAttribute("aria-label", label);
@@ -200,7 +229,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
       if (!chosen) return;
       void attempt(shown, commit(chosen[0]).then(() => { kept = chosen[0]; }), () => {
         input.value = kept;
-      });
+      }, atOnce);
     });
     return { node: around(input, shown), field: input };
   }

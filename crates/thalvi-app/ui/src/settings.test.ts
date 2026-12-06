@@ -109,10 +109,14 @@ function local(model?: string): Settings {
 }
 
 function edit(name: string): void {
+  goTo("providers");
   (root.querySelector(`button[aria-label="Edit ${name}"]`) as HTMLButtonElement).click();
 }
 
 const recognition = (): HTMLElement => root.querySelector("section[data-page=recognition]") as HTMLElement;
+const providers = (): HTMLElement => root.querySelector("section[data-page=providers]") as HTMLElement;
+const serverList = (): HTMLElement => providers().querySelector(".server-list") as HTMLElement;
+const serverRow = (name: string): HTMLElement => editButton(name).closest(".server") as HTMLElement;
 /** The radio group that lists the recognizers. */
 const choices = (): HTMLElement => recognition().querySelector(".choices") as HTMLElement;
 
@@ -139,11 +143,12 @@ const checkedNames = (): string[] =>
 const problemOf = (name: string): string => choiceNamed(name).querySelector<HTMLElement>(".notes > .note:not([hidden])")?.textContent ?? "";
 const modelPicker = (name = "On this computer"): HTMLSelectElement => root.querySelector(`select[aria-label="Model for ${name}"]`) as HTMLSelectElement;
 
-/** Opens Add a recognizer and picks `kind` as its Kind. */
+/** Opens the form for the requested recognizer kind on its Settings page. */
 async function addKind(kind: SpeechEntry["kind"]): Promise<void> {
-  button("Add a recognizer").click();
+  goTo(kind === "on_device" ? "recognition" : "providers");
+  button(kind === "on_device" ? "Add an on-device model" : "Add a speech server").click();
   await settle();
-  if (kind !== "realtime") choose(control("Kind", "select"), kind);
+  if (kind === "open_ai") choose(control("Kind", "select"), kind);
   await settle();
 }
 
@@ -166,7 +171,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void; reject: (err
 const editorNote = (): string => root.querySelector(".editor > .note:not([hidden])")?.textContent ?? "";
 
 describe("pages", () => {
-  it("offers seven pages in order, each holding its controls under the right group", async () => {
+  it("offers eight pages in order, each holding its controls under the right group", async () => {
     await open();
     const shape = Array.from(root.querySelectorAll<HTMLElement>("section[data-page]")).map((page) => ({
       id: page.dataset["page"],
@@ -181,30 +186,31 @@ describe("pages", () => {
     expect(Array.from(root.querySelectorAll("nav [data-page]")).map((item) => item.getAttribute("data-page"))).toEqual(
       shape.map((page) => page.id),
     );
+    expect(Array.from(root.querySelectorAll("nav [data-page]"), (item) => item.textContent)).toEqual(
+      shape.map((page) => page.title),
+    );
     expect(shape).toEqual([
       {
         id: "listening",
-        title: "Listening",
+        title: "Capture & keys",
         groups: {
-          "Right now": ["listening", "active microphone", "level"],
-          Device: ["microphone"],
-          "Wake words": ["wake words"],
-          "Dictation wake word": ["wake model (dictation)", "threshold (dictation)"],
+          "Right now": ["listening", "active microphone", "level", "microphone"],
+          "Wake phrase & activation": ["wake model (dictation)", "wake words", "threshold (dictation)"],
           Keys: ["key 1", "key 2", "add a keybind"],
           "Capture limits": ["stop after silence", "stop after"],
         },
       },
       {
         id: "recognition",
-        title: "Recognition",
+        title: "Speech & fixes",
         groups: {
-          Recognizer: ["recognizer · speech model · speech servers · on this computer"],
+          Recognizer: ["recognizer · speech model · on this computer"],
           "Word list": ["word list", "replacements", "learn from my corrections"],
         },
       },
       {
         id: "commands",
-        title: "Commands",
+        title: "Paste commands",
         groups: {
           Endings: ["ending phrases"],
           "Quiet before acting": ["quiet before paste", "quiet before paste and enter", "quiet before running a task"],
@@ -213,10 +219,19 @@ describe("pages", () => {
         },
       },
       {
-        id: "chat",
-        title: "Chat model",
+        id: "providers",
+        title: "Providers",
         groups: {
-          Writing: ["chat model source", "local chat runtime", "local chat model", "writing endpoint address", "writing model", "writing api key", "dictation style", "write numbers as digits", "spoken formatting", "spoken symbols", "clean up dictation", "writing prompt", "opening phrases", "app styles"],
+          "Speech servers": [],
+          "Writing model": ["local or server", "writing endpoint address", "model on this server", "writing api key", "local chat runtime", "local chat model"],
+        },
+      },
+      {
+        id: "chat",
+        title: "Writing",
+        groups: {
+          "Style & formatting": ["dictation style", "write numbers as digits", "spoken formatting", "spoken punctuation & symbols", "clean up dictation"],
+          "Prompt & openings": ["writing prompt", "opening phrases", "app styles"],
         },
       },
       {
@@ -224,24 +239,24 @@ describe("pages", () => {
         title: "Overlay & sounds",
         groups: {
           Overlay: ["show the overlay", "show the draft"],
-          Look: ["look"],
+          Appearance: ["look", "theme"],
           Sounds: ["wake sound", "ending heard sound", "cancelled sound", "accepted sound", "error sound"],
         },
       },
       {
         id: "history",
-        title: "History & recordings",
+        title: "History & privacy",
         groups: {
-          "Last dictation": ["last dictation"],
-          Keeping: ["keep a history", "entries to keep"],
-          "Kept so far": ["recent dictations", "clear history"],
-          Recordings: ["metrics recording", "text recording", "audio recording"],
+          "Latest draft": ["last dictation"],
+          "History retention": ["keep a history", "entries to keep"],
+          "Saved dictations": ["recent dictations", "clear history"],
+          "Diagnostic recordings": ["metrics recording", "text recording", "audio recording"],
           Folder: ["recordings folder"],
         },
       },
       {
         id: "app",
-        title: "App",
+        title: "App updates",
         groups: {
           Startup: ["start thalvi when i log in", "show thalvi in the app menu"],
           Updates: ["update channel", "check for updates"],
@@ -274,6 +289,58 @@ describe("pages", () => {
     button?.focus();
     stub.openPage("overlay");
     expect(document.activeElement).toBe(button);
+  });
+
+  it("goes from Providers to the active recognizer without changing the selection", async () => {
+    const stub = await open(several());
+    goTo("providers");
+    button("Choose a recognizer").click();
+    expect(recognition().hidden).toBe(false);
+    expect(document.activeElement).toBe(radioOf("Realtime speech server"));
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, "Writing endpoint address"],
+    [true, "Local or server"],
+  ] as const)("opens model setup from Writing and focuses its first field with local mode %s", async (localModel, field) => {
+    const stub = await open({
+      ...SETTINGS,
+      writing: { url: "http://127.0.0.1:8000/v1", model: "writer", local: localModel },
+    });
+    goTo("chat");
+    button("Writing model setup").click();
+    expect(providers().hidden).toBe(false);
+    expect(document.activeElement).toBe(control(field, localModel ? "select" : "input"));
+    expect(document.activeElement?.closest("[hidden], .off, details:not([open])")).toBeNull();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("offers a labeled page picker with the eight pages, in DOM order after the search, kept in sync with opening a page", async () => {
+    const stub = await open();
+    const nav = root.querySelector("nav") as HTMLElement;
+    expect(Array.from(nav.children, (child) => child.className)).toEqual(["brand", "search", "page-picker", "items"]);
+    const picker = root.querySelector<HTMLSelectElement>("nav select.page-picker");
+    if (!picker) throw new Error("no page picker");
+    expect(picker.getAttribute("aria-label")).toBe("Settings page");
+    expect(Array.from(picker.options, (option) => [option.value, option.textContent])).toEqual([
+      ["listening", "Capture & keys"],
+      ["recognition", "Speech & fixes"],
+      ["commands", "Paste commands"],
+      ["providers", "Providers"],
+      ["chat", "Writing"],
+      ["overlay", "Overlay & sounds"],
+      ["history", "History & privacy"],
+      ["app", "App updates"],
+    ]);
+    expect(picker.value).toBe("recognition");
+    stub.openPage("app");
+    expect(picker.value).toBe("app");
+    picker.value = "history";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(picker.value).toBe("history");
+    expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("data-page")).toBe("history");
+    expect(root.querySelector<HTMLElement>("section[data-page=history]")?.hidden).toBe(false);
   });
 });
 
@@ -378,14 +445,77 @@ describe("applying a change", () => {
     expect(sent(stub).ending_pause.paste).toBe(SETTINGS.ending_pause.paste);
   });
 
-  it("puts a refused switch back", async () => {
+  it.each([
+    ["on its own", false, true],
+    ["after an earlier save", true, false],
+  ] as const)("puts a refused switch back %s", async (_order, earlier, saved) => {
     const stub = await open();
     goTo("overlay");
-    stub.backend.saveSettings.mockRejectedValueOnce("Thalvi could not apply it.");
-    flip(control("Show the draft", "input"));
+    const input = control("Show the draft", "input");
+    const first = deferred();
+    const saving = deferred();
+    if (earlier) {
+      stub.backend.saveSettings.mockImplementationOnce(() => first.promise);
+      flip(input);
+    }
+    stub.backend.saveSettings.mockImplementationOnce(() => saving.promise);
+    flip(input);
+    expect(input.checked).toBe(!saved);
+    expect(rowText("Show the draft")).toBe("");
+    if (earlier) {
+      first.resolve();
+      await settle();
+      expect(rowText("Show the draft")).toBe(APPLIED_TEXT);
+    }
+    saving.reject(new Error("Thalvi could not apply it."));
     await settle();
-    expect(control("Show the draft", "input").checked).toBe(true);
+    expect(input.checked).toBe(saved);
     expect(reasonOf("Show the draft")).toBe("Thalvi could not apply it.");
+    expect(rowText("Show the draft")).toBe("");
+  });
+
+  it("claims a saved switch only once its save succeeds, keeping the native value meanwhile", async () => {
+    const stub = await open();
+    goTo("overlay");
+    const input = control("Wake sound", "input");
+    const acknowledged = input.checked;
+    const saving = deferred();
+    stub.backend.saveSettings.mockImplementationOnce(() => saving.promise);
+    flip(input);
+    expect(input.checked).toBe(!acknowledged);
+    expect(rowText("Wake sound")).toBe("");
+    saving.resolve();
+    await settle();
+    expect(input.checked).toBe(!acknowledged);
+    expect(rowText("Wake sound")).toBe(APPLIED_TEXT);
+  });
+
+  it("dispatches fast repeated flips and lets a superseded refusal neither overwrite the native value nor leave a stale failure", async () => {
+    const stub = await open();
+    goTo("overlay");
+    const input = control("Wake sound", "input");
+    const acknowledged = input.checked;
+    const refused = deferred();
+    const saving = deferred();
+    stub.backend.saveSettings
+      .mockImplementationOnce(() => refused.promise)
+      .mockImplementationOnce(() => saving.promise);
+    flip(input);
+    flip(input);
+    flip(input);
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    expect(input.checked).toBe(!acknowledged);
+    refused.reject(new Error("Thalvi could not apply it."));
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenCalledTimes(2);
+    expect(input.checked).toBe(!acknowledged);
+    expect(reasonOf("Wake sound")).toBe("");
+    saving.resolve();
+    await settle();
+    expect(input.checked).toBe(!acknowledged);
+    expect(reasonOf("Wake sound")).toBe("");
+    expect(rowText("Wake sound")).toBe(APPLIED_TEXT);
   });
 
   it("restores the applied value on Escape", async () => {
@@ -511,7 +641,7 @@ describe("applying a change", () => {
       expect(checkedNames()).toEqual(["Cybrex2"]);
       expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("data-page")).toBe("recognition");
       goTo("app");
-      const appButton = button("App");
+      const appButton = button("App updates");
       appButton.focus();
       expect(document.activeElement).toBe(appButton);
       expect(control("Update channel", "select").value).toBe("stable");
@@ -540,8 +670,9 @@ describe("the ending hint", () => {
     const heading = Array.from(root.querySelectorAll<HTMLElement>('section[data-page="commands"] h4[data-group]'))
       .find((node) => node.textContent === "Endings");
     if (!heading) throw new Error("no Endings group");
-    const next = heading.nextElementSibling;
-    return next instanceof HTMLParagraphElement && next.classList.contains("note") ? next : null;
+    const body = heading.nextElementSibling;
+    const first = body?.firstElementChild;
+    return first instanceof HTMLParagraphElement && first.classList.contains("note") ? first : null;
   };
 
   const cases: [string, Settings, string][] = [
@@ -786,7 +917,7 @@ describe("the wake word picker", () => {
 
     expect(input.checked).toBe(after);
     expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual(sent === null ? [] : [{ wake: { enabled: sent } }]);
-    expect(rowOf("Wake words").querySelector("small.unit[role=status]")?.textContent).toBe(text);
+    expect(rowOf("Wake words").querySelector(".what > .state[role=status]")?.textContent).toBe(text);
     expect(rowOf("Wake words").querySelector(".note:not([hidden])")?.textContent ?? "").toBe(notice);
   });
 
@@ -1276,7 +1407,7 @@ function several(): Settings {
   return { ...SETTINGS, writing: WRITING, stt: stt([{ ...SERVER }, { ...CYBREX }, device(undefined, false), { ...GATEWAY }]) };
 }
 
-/** Servers only, so Add a recognizer offers On this computer too. */
+/** Servers only, so Recognition lets you add an on-device model. */
 function serversOnly(): Settings {
   return { ...several(), stt: stt([{ ...SERVER }, { ...GATEWAY }]) };
 }
@@ -1286,7 +1417,7 @@ const editButton = (name: string): HTMLButtonElement => root.querySelector(`butt
 const summaryText = (): string => recognition().querySelector(".next-dictation")?.textContent ?? "";
 const recovery = (): HTMLElement => recognition().querySelector(".next-dictation + div") as HTMLElement;
 /** The "Applied." under the list, which a removal leaves. */
-const listApplied = (): HTMLElement => recognition().querySelector(".trow.add-recognizer + .applied") as HTMLElement;
+const listApplied = (): HTMLElement => providers().querySelector(".trow.add-recognizer + .applied") as HTMLElement;
 const REFUSED = "The settings could not be saved.";
 
 describe("the Recognition page", () => {
@@ -1399,7 +1530,8 @@ describe("the Recognition page", () => {
       ["Word list", "Names and terms, added one at a time."],
     ]);
     const first = recognition().querySelector(".grp") as HTMLElement;
-    expect(Array.from(first.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer"]);
+    const body = first.querySelector(":scope > .grp-body") as HTMLElement;
+    expect(Array.from(body.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer off", "trow settings-jump"]);
     expect(summaryText()).toBe("Next dictation: Realtime speech server · text arrives as you speak · Ready");
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
@@ -1423,8 +1555,10 @@ describe("the Recognition page", () => {
     ["LLM Gateway", "gw.example · whisper-1 · after you stop"],
   ])("shows %s with where it runs, its model, when text arrives and a saved key, and only an Edit", async (name, detail) => {
     await openSeveral();
-    const row = choiceNamed(name);
-    expect(row.querySelector(".detail .unit")?.textContent).toBe(detail);
+    goTo("providers");
+    const row = serverRow(name);
+    expect(row.querySelector(".unit")?.textContent).toBe(detail);
+    expect(choiceNamed(name).querySelector('button[aria-label^="Edit "]')).toBeNull();
     expect(Array.from(row.querySelectorAll("button")).filter((node) => !node.hidden).map((node) => [node.textContent, node.getAttribute("aria-label"), node.getAttribute("aria-expanded")])).toEqual([["Edit", `Edit ${name}`, "false"]]);
     expect(row.querySelector("input[type=checkbox]")).toBeNull();
   });
@@ -1456,7 +1590,7 @@ describe("the Recognition page", () => {
   });
 
   const where = (text: string): string => {
-    const found = Array.from(recognition().querySelectorAll<HTMLElement>(".applied, .note")).find((node) => !node.hidden && node.textContent === text);
+    const found = Array.from(root.querySelectorAll<HTMLElement>("section .applied, section .note")).find((node) => !node.hidden && node.textContent === text);
     if (!found) return "nowhere";
     if (found.closest(".editor")) return "form";
     const choice = found.closest(".choice");
@@ -1470,7 +1604,7 @@ describe("the Recognition page", () => {
   it.each([
     ["choosing a recognizer", false, choice, APPLIED_TEXT, "row Cybrex2"],
     ["a refused choice", true, choice, REFUSED, "row Cybrex2"],
-    ["a saved edit", false, savedEdit("Cybrex2"), APPLIED_TEXT, "row Cybrex2"],
+    ["a saved edit", false, savedEdit("Cybrex2"), APPLIED_TEXT, "under the list"],
     ["a refused edit", true, savedEdit("Cybrex2"), REFUSED, "form"],
     ["a removal", false, removal, APPLIED_TEXT, "under the list"],
     ["a refused removal", true, removal, REFUSED, "form"],
@@ -1483,7 +1617,7 @@ describe("the Recognition page", () => {
 
   it.each([
     ["a choice", choice, "row Cybrex2"],
-    ["a saved edit", savedEdit("Cybrex2"), "row Cybrex2"],
+    ["a saved edit", savedEdit("Cybrex2"), "under the list"],
   ] as const)("keeps the Applied. of %s through status changes until the next change", async (_case, act, expected) => {
     const stub = await openSeveral();
     const capturing: Status = { state: "capturing", target: null, committed: "", partial: null, notice: null };
@@ -1494,18 +1628,18 @@ describe("the Recognition page", () => {
     await settle();
     expect(where(APPLIED_TEXT)).toBe(expected);
     await savedEdit("LLM Gateway")();
-    expect(Array.from(recognition().querySelectorAll(".applied")).filter((node) => node.textContent !== "").map((node) => where(node.textContent))).toEqual(["row LLM Gateway"]);
+    expect(Array.from(root.querySelectorAll("section .applied")).filter((node) => node.textContent !== "").map((node) => where(node.textContent))).toEqual(["under the list"]);
   });
 
   it.each([
     ["a choice", "a removal", choice, removal, listApplied],
-    ["a choice", "a saved edit", choice, savedEdit("Cybrex2"), () => choiceNamed("Cybrex2")],
-    ["a saved edit", "another saved edit", savedEdit("Cybrex2"), savedEdit("LLM Gateway"), () => choiceNamed("LLM Gateway")],
+    ["a choice", "a saved edit", choice, savedEdit("Cybrex2"), listApplied],
+    ["a saved edit", "another saved edit", savedEdit("Cybrex2"), savedEdit("LLM Gateway"), listApplied],
   ] as const)("after %s, shows only the Applied. of %s", async (_first, _then, before, act, owner) => {
     await openSeveral();
     await before();
     await act();
-    const shown = Array.from(recognition().querySelectorAll<HTMLElement>(".applied")).filter((node) => node.textContent === APPLIED_TEXT);
+    const shown = Array.from(root.querySelectorAll<HTMLElement>("section .applied")).filter((node) => node.textContent === APPLIED_TEXT);
     expect(shown).toHaveLength(1);
     expect(owner().contains(shown[0] ?? null)).toBe(true);
   });
@@ -1515,36 +1649,33 @@ describe("the Recognition page", () => {
   it.each([
     ["realtime", "Realtime transcription (WebSocket)", "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.", [KIND, NAME, ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Saved, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
     ["open_ai", "OpenAI transcriptions", "Sends each capture once you stop to an OpenAI-compatible endpoint.", [KIND, NAME, ["Address", "Where each capture is sent for transcription."], ["API key", "Saved in the config. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
-    ["on_device", "On this computer", "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.", [KIND, NAME]],
-  ] as const)("opens Add a recognizer as the %s form at the end of the list, with its default name, explanation and explained fields, then Cancel and Save", async (kind, name, about, fields) => {
+    ["on_device", "On this computer", "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.", [NAME]],
+  ] as const)("opens the add form for the %s form at the end of the list, with its default name, explanation and explained fields, then Cancel and Save", async (kind, name, about, fields) => {
     await open(serversOnly());
     goTo("recognition");
     await addKind(kind);
     expect(root.querySelectorAll(".editor:not([hidden])")).toHaveLength(1);
-    expect(choices().lastElementChild).toBe(editorEl());
-    expect(editorEl().querySelector("h4")?.textContent).toBe("Add a recognizer");
+    expect((kind === "on_device" ? choices() : serverList()).lastElementChild).toBe(editorEl());
+    expect(editorEl().querySelector("h4")?.textContent).toBe(kind === "on_device" ? "Add an on-device model" : "Add a speech server");
     expect(editorEl().querySelector("h4 + p")?.textContent).toBe(about);
     expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".row")).map((row) => [row.querySelector(".what > :first-child")?.textContent, row.querySelector(".what > small")?.textContent ?? null])).toEqual(fields);
-    expect(control("Kind", "select").value).toBe(kind);
-    expect(document.activeElement).toBe(control("Kind", "select"));
+    if (kind !== "on_device") expect(control("Kind", "select").value).toBe(kind);
+    expect(document.activeElement).toBe(kind === "on_device" ? control("Name", "input") : control("Kind", "select"));
     expect(control("Name", "input").value).toBe(name);
     expect(Array.from(editorEl().querySelectorAll(".actions button")).map((node) => node.textContent)).toEqual(["Cancel", "Save"]);
   });
 
-  it("offers On this computer as a kind only while there is none, and adds it unselected at the top of the list", async () => {
+  it("offers a local model only while there is none, and adds it unselected at the top of Recognition", async () => {
     const stub = await open(serversOnly());
     goTo("recognition");
-    const kinds = (): string[][] => Array.from(control("Kind", "select").options, (option) => [option.value, option.textContent]);
     await addKind("on_device");
-    expect(kinds()).toEqual([["realtime", "Streaming server"], ["open_ai", "After-you-stop server"], ["on_device", "On this computer"]]);
     await saveServer();
     expect(stub.backend.checkSpeechEntry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "on_device", name: "On this computer", active: false }));
     expect(sent(stub).stt.entries.map((entry) => [entry.kind, entry.active])).toEqual([["realtime", true], ["open_ai", false], ["on_device", false]]);
     expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "LLM Gateway"]);
     expect(checkedNames()).toEqual(["Realtime speech server"]);
-    button("Add a recognizer").click();
-    await settle();
-    expect(kinds()).toEqual([["realtime", "Streaming server"], ["open_ai", "After-you-stop server"]]);
+    expect(button("Add an on-device model").closest(".trow")?.classList.contains("off")).toBe(true);
+    expect(document.activeElement).toBe(radioOf("On this computer"));
   });
 
   it("numbers a default name that is taken", async () => {
@@ -1560,7 +1691,7 @@ describe("the Recognition page", () => {
     await openSeveral();
     edit("Cybrex2");
     await settle();
-    expect(choiceNamed("Cybrex2").nextElementSibling).toBe(editorEl());
+    expect(serverRow("Cybrex2").nextElementSibling).toBe(editorEl());
     expect(editButton("Cybrex2").getAttribute("aria-expanded")).toBe("true");
     expect(editorEl().querySelector("h4")?.textContent).toBe("Editing “Cybrex2”");
     expect(editorEl().querySelector(".row")?.getAttribute("data-label")).toBe("name");
@@ -1568,21 +1699,21 @@ describe("the Recognition page", () => {
     expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".actions button")).filter((node) => node.closest("[hidden]") === null).map((node) => node.textContent)).toEqual(["Remove", "Cancel", "Save"]);
     await addKind("open_ai");
     expect(root.querySelectorAll(".editor")).toHaveLength(1);
-    expect(choices().lastElementChild).toBe(editorEl());
-    expect(choiceNamed("Cybrex2").nextElementSibling).toBe(choiceNamed("LLM Gateway"));
+    expect(serverList().lastElementChild).toBe(editorEl());
+    expect(serverRow("Cybrex2").nextElementSibling).toBe(serverRow("LLM Gateway"));
     expect(editButton("Cybrex2").getAttribute("aria-expanded")).toBe("false");
   });
 
   it.each([
-    ["realtime", "Cancel", "Add a recognizer"],
+    ["realtime", "Cancel", "Add a speech server"],
     ["realtime", "Save", "the new entry's Edit"],
-    ["open_ai", "Cancel", "Add a recognizer"],
+    ["open_ai", "Cancel", "Add a speech server"],
     ["open_ai", "Save", "the new entry's Edit"],
     ["edit", "Cancel", "its Edit"],
     ["edit", "Save", "its Edit"],
   ] as const)("returns focus from a %s form closed with %s to %s", async (opener, close, expected) => {
     const stub = await openSeveral();
-    if (opener === "edit") editButton("Cybrex2").click();
+    if (opener === "edit") edit("Cybrex2");
     else await addKind(opener);
     await settle();
     const name = control("Name", "input").value;
@@ -1592,8 +1723,21 @@ describe("the Recognition page", () => {
     within(editorEl(), close).click();
     await settle();
     expect(editorEl().hidden).toBe(true);
-    expect(document.activeElement).toBe(expected === "Add a recognizer" ? button("Add a recognizer") : editButton(name));
+    expect(document.activeElement).toBe(expected === "Add a speech server" ? button("Add a speech server") : editButton(name));
     expect(stub.backend.saveSettings).toHaveBeenCalledTimes(close === "Save" ? 1 : 0);
+  });
+
+  it("returns focus to the search when Cancel closes a form whose opener the search filtered out", async () => {
+    await openSeveral();
+    await addKind("realtime");
+    await settle();
+    const search = root.querySelector<HTMLInputElement>(".search") as HTMLInputElement;
+    typeIn(search, "kind");
+    expect(providers().querySelector<HTMLElement>(".trow.add-recognizer")?.hidden).toBe(true);
+    within(editorEl(), "Cancel").click();
+    await settle();
+    expect(editorEl().hidden).toBe(true);
+    expect(document.activeElement).toBe(search);
   });
 
   it("saves a new entry unselected at the end once the app accepts it, refuses a name already taken, and changes nothing on Cancel", async () => {
@@ -1614,7 +1758,7 @@ describe("the Recognition page", () => {
     expect(sent(stub).stt.entries.at(-1)).toMatchObject({ kind: "open_ai", name: "Local Whisper", active: false, api_key: "local-secret", request: "chat", language: "de" });
     expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "Cybrex2", "LLM Gateway", "Local Whisper"]);
     expect(checkedNames()).toEqual(["Realtime speech server"]);
-    expect(choiceNamed("Local Whisper").querySelector(".detail .unit")?.textContent).toBe("127.0.0.1:9000 · whisper-large · after you stop · key saved");
+    expect(serverRow("Local Whisper").querySelector(".unit")?.textContent).toBe("127.0.0.1:9000 · whisper-large · after you stop · key saved");
     edit("Local Whisper");
     type(control("Name", "input"), "Dropped");
     within(editorEl(), "Cancel").click();
@@ -1664,14 +1808,23 @@ describe("the Recognition page", () => {
     const remove = within(editorEl(), "Remove");
     expect(remove.disabled).toBe(true);
     const reason = document.getElementById(remove.getAttribute("aria-describedby") ?? "");
-    expect(reason?.textContent).toBe("Choose another recognizer first.");
+    expect(reason?.textContent).toBe("Choose another recognizer under Speech & fixes first.");
     expect(reason?.closest(".editor")).toBe(editorEl());
     expect(reason?.hidden).toBe(false);
+    goTo("recognition");
+    use("Cybrex2");
+    await settle();
+    goTo("providers");
+    expect(remove.disabled).toBe(false);
+    expect(reason?.hidden).toBe(true);
+    type(control("Model", "input"), "updated");
+    await saveServer();
+    expect(checkedNames()).toEqual(["Cybrex2"]);
   });
 
   it.each([
-    ["the radio now at its place", "Cybrex2", "LLM Gateway"],
-    ["the last radio", "LLM Gateway", "Cybrex2"],
+    ["the Edit button now at its place", "Cybrex2", "LLM Gateway"],
+    ["the last Edit button", "LLM Gateway", "Cybrex2"],
   ] as const)("moves focus after Remove to %s", async (_case, name, expected) => {
     await open({ ...several(), stt: stt([{ ...SERVER }, { ...CYBREX, has_key: false }, device(undefined, false), { ...GATEWAY }]) });
     goTo("recognition");
@@ -1680,7 +1833,7 @@ describe("the Recognition page", () => {
     within(editorEl(), "Remove").focus();
     within(editorEl(), "Remove").click();
     await settle();
-    expect(document.activeElement).toBe(radioOf(expected));
+    expect(document.activeElement).toBe(editButton(expected));
   });
 });
 
@@ -1722,21 +1875,15 @@ describe("roles on the Recognition page against the fake backend", () => {
     const id = picked?.dataset["id"] ?? null;
     switch (next.kind) {
       case "live": {
+        goTo("recognition");
         if (picked === undefined) return null;
         (picked.querySelector('input[type="radio"]') as HTMLInputElement).click();
         await settle();
         return id;
       }
       case "add": {
-        button("Add a recognizer").click();
-        await settle();
-        if (!Array.from(control("Kind", "select").options).some((option) => option.value === next.entry)) {
-          within(editorEl(), "Cancel").click();
-          await settle();
-          return null;
-        }
-        if (next.entry !== "realtime") choose(control("Kind", "select"), next.entry);
-        await settle();
+        if (next.entry === "on_device" && button("Add an on-device model").closest(".off")) return null;
+        await addKind(next.entry);
         if (next.entry === "realtime") type(control("Address", "input"), "ws://127.0.0.1:8013");
         if (next.entry !== "on_device") type(control("Model", "input"), "m");
         await saveServer();
@@ -1745,9 +1892,9 @@ describe("roles on the Recognition page against the fake backend", () => {
         return ids.at(-1) ?? null;
       }
       case "remove": {
-        const editIt = picked?.querySelector<HTMLButtonElement>('button[aria-label^="Edit "]');
-        if (!editIt) return null;
-        editIt.click();
+        const name = picked?.querySelector(".phrase")?.textContent;
+        if (name === undefined || !providers().querySelector(`button[aria-label="Edit ${name}"]`)) return null;
+        edit(name);
         await settle();
         const remove = within(editorEl(), "Remove");
         if (remove.disabled) {
@@ -1939,7 +2086,7 @@ describe("the Recognition page against the fake backend", () => {
     mountSettings(root, fakeBackend(new URLSearchParams()));
     await settle();
     goTo("recognition");
-    const shown = (): string => [recognition().textContent, ...Array.from(recognition().querySelectorAll("input"), (input) => input.value)].join("\n");
+    const shown = (): string => [providers().textContent, ...Array.from(providers().querySelectorAll("input"), (input) => input.value)].join("\n");
     await addKind("realtime");
     expect(shown()).not.toContain("Meta realtime");
     type(control("Address", "input"), "ws://127.0.0.1:8012");
@@ -2003,6 +2150,7 @@ describe("the attached speech editor", () => {
 
   it.each(["Edit button", "radio", "model drop-down", "search box", "body"] as const)("keeps focus on the %s after a status refresh", async (where) => {
     const stub = await openSeveral();
+    if (where === "Edit button") goTo("providers");
     const focused = where === "Edit button" ? editButton("Cybrex2")
       : where === "radio" ? radioOf("Cybrex2")
       : where === "model drop-down" ? modelPicker()
@@ -2090,16 +2238,20 @@ describe("the next dictation summary and state words", () => {
       expect(actions()).toEqual(expected);
     });
 
-    it("opens Add a recognizer as a streaming server for Use a speech server instead and switches nothing", async () => {
+    it.each(["Add a recognizer", "Use a speech server instead"])("opens the Providers form from %s with focus in Kind", async (action) => {
       const stub = await open(local());
       goTo("recognition");
-      stub.emit(LOADING);
+      if (action === "Use a speech server instead") stub.emit(LOADING);
       await settle();
-      button("Use a speech server instead").click();
+      const opener = button(action);
+      opener.focus();
+      opener.click();
+      expect(providers().hidden).toBe(false);
       expect(editorEl().hidden).toBe(false);
-      expect(choices().lastElementChild).toBe(editorEl());
-      expect(editorEl().querySelector("h4")?.textContent).toBe("Add a recognizer");
+      expect(serverList().lastElementChild).toBe(editorEl());
+      expect(editorEl().querySelector("h4")?.textContent).toBe("Add a speech server");
       expect(control("Kind", "select").value).toBe("realtime");
+      expect(document.activeElement).toBe(control("Kind", "select"));
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       expect(stub.backend.downloadSpeechModel).not.toHaveBeenCalled();
       expect(stub.backend.switchSpeechModel).not.toHaveBeenCalled();
@@ -2538,19 +2690,42 @@ describe("writing", () => {
   const endpoint = { url: "http://127.0.0.1:8000/v1", model: "glimmer", api_key: "k" };
   const reason = (label: string): string => rowOf(label).querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
 
-  it("applies the endpoint once its address and model are both set, with its key masked, without calling it", async () => {
+  it.each([
+    ["Writing endpoint address", "Model on this server"],
+    ["Model on this server", "Writing endpoint address"],
+  ] as const)("applies the endpoint with a masked key and clears the error when %s is entered first", async (first, second) => {
     const stub = await open();
-    goTo("chat");
+    goTo("providers");
     expect(sent_writing_fields()).toEqual(["", "", ""]);
-    type(control("Writing endpoint address", "input"), endpoint.url);
+    const field = control(first, "input");
+    const values = { "Writing endpoint address": endpoint.url, "Model on this server": endpoint.model };
+    type(field, values[first]);
     await settle();
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-    expect(reason("Writing endpoint address")).toBe("The address and the model of the writing endpoint go together: fill in both.");
-    type(control("Writing model", "input"), endpoint.model);
-    type(control("Writing API key", "input"), endpoint.api_key);
-    expect(control("Writing API key", "input").type).toBe("password");
+    const incomplete = "The address and the model of the writing endpoint go together: fill in both.";
+    expect(reason(first)).toBe(incomplete);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+
+    const saved = deferred();
+    const save = stub.backend.saveSettings.getMockImplementation();
+    stub.backend.saveSettings.mockImplementationOnce(async (patch) => {
+      await saved.promise;
+      return save?.(patch);
+    });
     const calls = () => Object.entries(stub.backend).map(([name, call]) => [name, call.mock.calls.length]);
     const before = calls();
+    type(control(second, "input"), values[second]);
+    await settle();
+    expect(reason(first)).toBe(incomplete);
+    saved.resolve();
+    await settle();
+
+    expect(reason(first)).toBe("");
+    expect(field.getAttribute("aria-invalid")).toBe("false");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(field.value).toBe(values[first]);
+    type(control("Writing API key", "input"), endpoint.api_key);
+    expect(control("Writing API key", "input").type).toBe("password");
     await settle();
     expect(sent(stub).writing).toEqual(endpoint);
     const grew = calls()
@@ -2561,13 +2736,13 @@ describe("writing", () => {
 
   it("shows a saved endpoint and removes it once both its address and model are emptied", async () => {
     const stub = await open({ ...SETTINGS, writing: { url: endpoint.url, model: endpoint.model, has_key: true } });
-    goTo("chat");
+    goTo("providers");
     expect(sent_writing_fields()).toEqual([endpoint.url, endpoint.model, ""]);
     expect(control("Writing API key", "input").placeholder).toBe("A key is saved");
     type(control("Writing endpoint address", "input"), "");
     await settle();
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-    type(control("Writing model", "input"), "");
+    type(control("Model on this server", "input"), "");
     await settle();
     expect(sent(stub).writing).toBeNull();
   });
@@ -2575,8 +2750,8 @@ describe("writing", () => {
   it("keeps the saved writing key unless its field is edited or it is cleared", async () => {
     const writing = { url: endpoint.url, model: endpoint.model, has_key: true };
     const stub = await open({ ...SETTINGS, writing });
-    goTo("chat");
-    type(control("Writing model", "input"), "updated");
+    goTo("providers");
+    type(control("Model on this server", "input"), "updated");
     await settle();
     expect(sent(stub).writing).toEqual({ ...writing, model: "updated" });
     const clear = button("Clear saved writing key");
@@ -2618,7 +2793,7 @@ describe("writing", () => {
       restore().click();
       await settle();
       expect(restore().disabled).toBe(false);
-      const expectedFocus = focus === "after focus moves" ? button("Chat model") : area();
+      const expectedFocus = focus === "after focus moves" ? button("Writing") : area();
       if (focus === "after focus moves") expectedFocus.focus();
       saving.resolve();
       await settle();
@@ -2634,7 +2809,8 @@ describe("writing", () => {
       goTo("chat");
       expect(area().value).toBe("Be brief.");
       expect(restore().disabled).toBe(false);
-      type(control("Writing model", "input"), "updated");
+      goTo("providers");
+      type(control("Model on this server", "input"), "updated");
       await settle();
       expect(sent(stub).writing).toEqual({ ...writing, model: "updated" });
     });
@@ -2680,13 +2856,15 @@ describe("writing", () => {
       const stub = await open({ ...SETTINGS, writing });
       goTo("chat");
       expect(picker().value).toBe("casual");
-      type(control("Writing model", "input"), "updated");
+      goTo("providers");
+      type(control("Model on this server", "input"), "updated");
       await settle();
       expect(sent(stub).writing).toEqual({ ...writing, model: "updated" });
       type(control("Writing endpoint address", "input"), "");
-      type(control("Writing model", "input"), "");
+      type(control("Model on this server", "input"), "");
       await settle();
       expect(sent(stub).writing).toEqual({ style: "casual" });
+      goTo("chat");
       choose(picker(), "as_said");
       await settle();
       expect(sent(stub).writing).toBeNull();
@@ -2717,7 +2895,8 @@ describe("writing", () => {
       toggle().click();
       await settle();
       expect(sent(stub).writing).toEqual({ ...writing, numbers_as_digits: false });
-      type(control("Writing model", "input"), "updated");
+      goTo("providers");
+      type(control("Model on this server", "input"), "updated");
       await settle();
       expect(sent(stub).writing).toEqual({
         ...writing,
@@ -2725,9 +2904,10 @@ describe("writing", () => {
         numbers_as_digits: false,
       });
       type(control("Writing endpoint address", "input"), "");
-      type(control("Writing model", "input"), "");
+      type(control("Model on this server", "input"), "");
       await settle();
       expect(sent(stub).writing).toEqual({ numbers_as_digits: false });
+      goTo("chat");
       expect(toggle().checked).toBe(false);
     });
 
@@ -2744,7 +2924,7 @@ describe("writing", () => {
 
   describe("spoken commands", () => {
     const formatting = (): HTMLInputElement => control("Spoken formatting", "input");
-    const symbols = (): HTMLInputElement => control("Spoken symbols", "input");
+    const symbols = (): HTMLInputElement => control("Spoken punctuation & symbols", "input");
 
     it("stores the independent switches only when on and needs no endpoint", async () => {
       const stub = await open();
@@ -2785,8 +2965,9 @@ describe("writing", () => {
       goTo("chat");
       expect(formatting().checked).toBe(true);
       expect(symbols().checked).toBe(true);
+      goTo("providers");
       type(control("Writing endpoint address", "input"), "");
-      type(control("Writing model", "input"), "");
+      type(control("Model on this server", "input"), "");
       await settle();
       expect(sent(stub).writing).toEqual({
         spoken_formatting: true,
@@ -2803,14 +2984,16 @@ describe("writing", () => {
       const stub = await open();
       goTo("chat");
       expect(toggle().disabled).toBe(true);
-      expect(rowOf("Clean up dictation").querySelector(".note.why:not([hidden])")?.textContent).toBe("Set a writing endpoint first");
+      expect(rowOf("Clean up dictation").querySelector(".note.why:not([hidden])")?.textContent).toBe("Set up a writing model under Providers first.");
       toggle().click();
       await settle();
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
 
+      goTo("providers");
       type(control("Writing endpoint address", "input"), endpoint.url);
-      type(control("Writing model", "input"), endpoint.model);
+      type(control("Model on this server", "input"), endpoint.model);
       await settle();
+      goTo("chat");
       expect(toggle().disabled).toBe(false);
       expect(rowOf("Clean up dictation").querySelector(".note.why:not([hidden])")).toBeNull();
       toggle().click();
@@ -3054,18 +3237,18 @@ describe("writing", () => {
       { openings: [{ phrase: "write an email", prompt: "Email." }] },
     ])("refuses to clear an endpoint that still has rules (%s)", async (rules) => {
       const stub = await open({ ...SETTINGS, writing: { ...saved, ...rules } });
-      goTo("chat");
+      goTo("providers");
       type(control("Writing endpoint address", "input"), "");
       await settle();
-      type(control("Writing model", "input"), "");
+      type(control("Model on this server", "input"), "");
       await settle();
-      expect(reason("Writing model")).toBe("Set the address and the model of the writing endpoint first.");
+      expect(reason("Model on this server")).toBe("Set the address and the model of the writing endpoint first.");
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
     });
   });
 
   function sent_writing_fields(): string[] {
-    return ["Writing endpoint address", "Writing model", "Writing API key"].map((label) => control(label, "input").value);
+    return ["Writing endpoint address", "Model on this server", "Writing API key"].map((label) => control(label, "input").value);
   }
 });
 
@@ -3079,12 +3262,12 @@ describe("folded settings", () => {
   const summaryOf = (label: string): string => foldOf(label).querySelector("summary")?.textContent ?? "";
 
   it.each([
-    ["a default threshold stays closed with no summary", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.7 } } }, "Threshold (dictation)", false, "Details"],
-    ["a changed threshold stays closed and names the value", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.6 } } }, "Threshold (dictation)", false, "Details · threshold 0.6"],
+    ["a default threshold stays closed with only the base summary", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.7 } } }, "Threshold (dictation)", false, "Wake sensitivity"],
+    ["a changed threshold stays closed and names the value", { ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_thalvi", threshold: 0.6 } } }, "Threshold (dictation)", false, "Wake sensitivity · threshold 0.6"],
     ["a default capture limit stays closed", { ...SETTINGS }, "Stop after silence", false, "Details"],
     ["a changed capture limit stays closed and names it", { ...SETTINGS, capture_limits: { idle: 90, max: 300 } }, "Stop after silence", false, "Details · silence 90"],
-    ["default quiet timings stay closed", { ...SETTINGS }, "Quiet before paste", false, "Details"],
-    ["a changed quiet timing stays closed and names it", { ...SETTINGS, ending_pause: { paste: 1.2, submit: 2.5, task: 2.5 } }, "Quiet before paste", false, "Details · paste 1.2"],
+    ["default quiet timings stay closed", { ...SETTINGS }, "Quiet before paste", false, "Delays before paste, send or task"],
+    ["a changed quiet timing stays closed and names it", { ...SETTINGS, ending_pause: { paste: 1.2, submit: 2.5, task: 2.5 } }, "Quiet before paste", false, "Delays before paste, send or task · paste 1.2"],
   ])("%s", async (_name, settings, label, isOpen, summary) => {
     await open(settings);
     goTo(label.startsWith("Quiet") ? "commands" : "listening");
@@ -3102,7 +3285,7 @@ describe("folded settings", () => {
     expect(shownNumber(value)).toBe(shown);
     await open({ ...SETTINGS, wake: { ...SETTINGS.wake, capture: { model: "hey_jarvis", threshold: value } } });
     goTo("listening");
-    expect(summaryOf("Threshold (dictation)")).toBe(`Details · threshold ${shown}`);
+    expect(summaryOf("Threshold (dictation)")).toBe(`Wake sensitivity · threshold ${shown}`);
   });
 
   it("shows a group whose rows all sit inside a fold", async () => {
@@ -3169,16 +3352,68 @@ describe("search", () => {
   });
 
   it.each([
-    ["recognizer", ["Recognizer"]],
-    ["speech model", ["Recognizer"]],
-    ["speech servers", ["Recognizer"]],
-    ["on this computer", ["Recognizer"]],
-    ["word list", ["Word list"]],
+    ["listening", "onnx", "wake model (dictation)"],
+    ["recognition", "terms", "word list"],
+    ["commands", "windows", "apps"],
+    ["chat", "offline", "dictation style"],
+    ["overlay", "pill", "show the draft"],
+    ["history", "damaged", "clear history"],
+    ["app", "idle", "check for updates"],
+  ])("finds a setting of the %s page by the hint word “%s”, and shows that page", async (page, word, label) => {
+    await open();
+    type(root.querySelector<HTMLInputElement>(".search") as HTMLInputElement, word);
+    const visible = Array.from(root.querySelectorAll<HTMLElement>(".row")).filter((row) => !row.hidden && !row.closest("[hidden]"));
+    expect(visible.map((row) => [row.closest("section")?.dataset["page"], row.dataset["label"]])).toEqual([[page, label]]);
+  });
+
+  it("finds a folded setting by a hint word and opens its disclosure", async () => {
+    await open();
+    const search = root.querySelector<HTMLInputElement>(".search") as HTMLInputElement;
+    const limits = root.querySelector<HTMLDetailsElement>('details[data-fold="listening/capture-limits/limits"]');
+    if (!limits) throw new Error("missing details");
+    expect(limits.open).toBe(false);
+
+    type(search, "600");
+    expect(limits.open).toBe(true);
+    const visible = Array.from(root.querySelectorAll<HTMLElement>(".row")).filter((row) => !row.hidden && !row.closest("[hidden]"));
+    expect(visible.map((row) => [row.closest("section")?.dataset["page"], row.dataset["label"]])).toEqual([
+      ["listening", "stop after silence"],
+      ["listening", "stop after"],
+    ]);
+  });
+
+  it.each([
+    ["spoken formatting and cleanup", "chat", "Style & formatting", "clean up dictation"],
+    ["model that rewrites", "providers", "Speech servers", "writing api key"],
+  ])("opens a page whose subtitle matches %s", async (query, expectedPage, group, row) => {
+    await open();
+    const search = root.querySelector<HTMLInputElement>(".search") as HTMLInputElement;
+    type(search, query);
+    const pages = Array.from(root.querySelectorAll<HTMLElement>("section[data-page]:not([hidden])"));
+    expect(pages.map((page) => page.dataset["page"])).toEqual([expectedPage]);
+    expect(pages[0]?.querySelector("[data-group]:not([hidden])")?.textContent).toBe(group);
+    expect(pages[0]?.querySelector(`[data-label="${row}"]:not([hidden])`)).not.toBeNull();
+  });
+
+  it.each([
+    ["recognizer", [["recognition", "Recognizer"]]],
+    ["speech model", [["recognition", "Recognizer"]]],
+    // The provider source and recording folder also mention where they run.
+    ["on this computer", [["recognition", "Recognizer"], ["providers", "Local or server"], ["history", "Recordings folder"]]],
+    ["word list", [["recognition", "Word list"]]],
   ])("finds the Recognition page by %s", async (term, titles) => {
     await open();
     type(root.querySelector<HTMLInputElement>(".search") as HTMLInputElement, term);
     const visible = Array.from(root.querySelectorAll<HTMLElement>(".row")).filter((row) => !row.hidden && !row.closest("[hidden]"));
-    expect(visible.map((row) => [row.closest("section")?.dataset["page"], row.querySelector(".what > :first-child")?.textContent])).toEqual(titles.map((title) => ["recognition", title]));
+    expect(visible.map((row) => [row.closest("section")?.dataset["page"], row.querySelector(".what > :first-child")?.textContent])).toEqual(titles);
+  });
+
+  it.each(["add a speech server", "add a recognizer", "speech servers"])("finds the Providers action for %s", async (query) => {
+    await open();
+    type(root.querySelector<HTMLInputElement>(".search") as HTMLInputElement, query);
+    const visible = Array.from(root.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer")).filter((row) => !row.closest("[hidden], .off"));
+    expect(visible).toEqual([button("Add a speech server").parentElement]);
+    expect(providers().hidden).toBe(false);
   });
 
   it("shows matching rows from every page and nothing else", async () => {
@@ -3905,7 +4140,7 @@ describe("live controls", () => {
 
 describe("updates", () => {
   const state = (phase: UpdateState["phase"], notes: string | null = null, notice: string | null = null): UpdateState => ({ phase, notes, notice });
-  const status = () => rowOf("Check for updates").querySelector("output");
+  const status = () => rowOf("Check for updates").querySelector(".what > .state output");
   const inRow = (name: string) => within(rowOf("Check for updates"), name);
   const free = [false, null];
   const busy = [false, "true"];
@@ -4063,12 +4298,14 @@ describe("updates", () => {
     mountSettings(root, stub.backend);
     await settle();
     const row = rowOf("Check for updates");
-    const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("doesn't update itself"));
+    const testNote = Array.from(row.querySelectorAll("p")).find((paragraph) => paragraph.textContent.includes("try-pr --back"));
     expect(testNote?.hidden).toBe(false);
-    expect(testNote?.textContent).toBe("This test build doesn't update itself. Run `try-pr --back` to return.");
+    expect(testNote?.textContent).toBe("Run try-pr --back to return to your usual build.");
+    expect(testNote?.querySelector("code")?.textContent).toBe("try-pr --back");
 
     stub.update(state({ state: "unsupported", message: "Test build of PR #1020. It doesn't update itself." }));
     expect(status()?.textContent).toBe("Test build of PR #1020. It doesn't update itself.");
+    expect(row.textContent.match(/doesn't update itself/g)).toHaveLength(1);
     const check = inRow("Check for updates");
     expect(check.disabled).toBe(false);
     check.click();
@@ -4239,7 +4476,8 @@ describe("history", () => {
     const stub = await open();
     expect(control("Keep a history", "input").checked).toBe(true);
     expect(control("Entries to keep", "input").value).toBe("200");
-    expect(rowOf("Keep a history").textContent).toContain("What you dictate and where it went.");
+    expect(rowOf("Keep a history").textContent).toContain("Keeps a saved log of text and delivery outcomes.");
+    expect(rowOf("Text recording").textContent).toContain("One diagnostic transcript file per dictation.");
 
     flip(control("Keep a history", "input"));
     type(control("Entries to keep", "input"), "50");
@@ -4537,9 +4775,9 @@ describe("attached editor contrast", () => {
     try {
       await open();
       root.dataset["look"] = look;
-      goTo("recognition");
-      (root.querySelector('.choice button[aria-label^="Edit "]') as HTMLButtonElement).click();
-      const editor = root.querySelector<HTMLElement>(".choices > .editor");
+      goTo("providers");
+      providers().querySelector<HTMLButtonElement>('.server button[aria-label^="Edit "]')?.click();
+      const editor = providers().querySelector<HTMLElement>(".choices > .editor");
       if (!editor) throw new Error("no attached editor");
       // jsdom does not resolve custom properties, so the rule names the token and the Rust test
       // holds the value the look model resolves for it.
@@ -4600,15 +4838,15 @@ describe("local chat model", () => {
   it("preserves the manual endpoint and prompt while switching to the local model and back", async () => {
     const writing = { url: "http://127.0.0.1:8181/v1", model: "saved", has_key: true, prompt: "Keep my words." };
     const stub = await open({ ...SETTINGS, writing });
-    goTo("chat");
-    choose(control("Chat model source", "select"), "local");
+    goTo("providers");
+    choose(control("Local or server", "select"), "local");
     await settle();
     expect(sent(stub).writing).toEqual({ ...writing, local: true });
     expect(rowOf("Writing endpoint address").classList.contains("off")).toBe(true);
     expect(rowOf("Local chat model").classList.contains("off")).toBe(false);
     expect(rowOf("Local chat model").textContent).toContain("Apache-2.0");
     expect(rowOf("Local chat model").textContent).toContain("English, German, Spanish");
-    choose(control("Chat model source", "select"), "manual");
+    choose(control("Local or server", "select"), "manual");
     await settle();
     expect(sent(stub).writing).toEqual({ ...writing, local: false });
     expect(rowOf("Writing endpoint address").classList.contains("off")).toBe(false);
@@ -4618,7 +4856,7 @@ describe("local chat model", () => {
 
   it("installs with checksum progress and asks before removing the file", async () => {
     const stub = await open({ ...SETTINGS, writing: { local: true } });
-    goTo("chat");
+    goTo("providers");
     expect(rowOf("Local chat model").textContent).toContain("Qwen3 4B");
     stub.backend.downloadChatModel.mockImplementation(() => {
       const progress = stub.backend.onChatModelProgress.mock.calls[0]?.[0];
@@ -4644,7 +4882,7 @@ describe("local chat model", () => {
 
   it("clears the checking status when a chat model download fails and leaves retry enabled", async () => {
     const stub = await open({ ...SETTINGS, writing: { local: true } });
-    goTo("chat");
+    goTo("providers");
     stub.backend.downloadChatModel.mockImplementation(() => {
       const progress = stub.backend.onChatModelProgress.mock.calls[0]?.[0];
       progress?.({ name: "chat", percent: 0, status: "verifying", message: null, causes: [] });

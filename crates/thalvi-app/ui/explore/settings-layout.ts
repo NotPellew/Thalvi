@@ -6,13 +6,14 @@ import { measureSettingsBoxes } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The 1000×760 size recorded in #728 checks Recognition only.
+// The 1000×760 size recorded in #728 checks Speech & fixes only.
 const viewports = [
   { width: 400, height: 680, pages: null },
+  { width: 561, height: 680, pages: ["Capture & keys"] },
   { width: 613, height: 858, pages: null },
   { width: 640, height: 850, pages: null },
   { width: 780, height: 680, pages: null },
-  { width: 1000, height: 760, pages: ["Recognition"] },
+  { width: 1000, height: 760, pages: ["Speech & fixes"] },
   { width: 1280, height: 900, pages: null },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
@@ -48,7 +49,7 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
 // One list of recognizers: its rows line up on one grid and stay inside the card and the window. WebKitGTK sizes
 // a picker from its unbroken option text where Playwright's WebKit shrinks it, so the model picker gets that width.
 async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
-  const failures = await page.locator(".choices").evaluate((list) => {
+  const failures = await page.getByRole("region", { name: "Speech & fixes", exact: true }).locator(".choices").evaluate((list) => {
     const problems: string[] = [];
     const card = list.closest(".grp");
     const pages = document.querySelector("main .pages");
@@ -60,7 +61,6 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     };
     aligned(".choice > input[type=radio]", "radios");
     aligned(".choice > .detail", "row details");
-    aligned(".choice > .tail button", "Edit buttons");
     if (card !== null) {
       const bounds = card.getBoundingClientRect();
       for (const node of card.querySelectorAll("*")) {
@@ -79,7 +79,7 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Recognition > recognizer list`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech & fixes > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
@@ -88,42 +88,136 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
   }
 }
 
+/** At 400×680 the first settings of the opened page must sit above the fold, under the nav's chooser. */
+async function checkFirstSettingsAboveTheFold(page: Page, pass: Pass, name: string): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>("main .pages");
+    if (scroller !== null) scroller.scrollTop = 0;
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    if (section === undefined) return "no page is shown";
+    const row = Array.from(section.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer, .server-list > .server button")).find((node) => node.checkVisibility());
+    if (row === undefined) return "the page has no visible row";
+    const box = row.getBoundingClientRect();
+    const nav = document.querySelector("nav")?.getBoundingClientRect();
+    if (box.top >= window.innerHeight) return `the first settings start at y=${String(Math.round(box.top))}, below the ${String(window.innerHeight)} px fold`;
+    if (nav !== undefined && box.top < nav.bottom - 0.5) return `the first settings start at y=${String(Math.round(box.top))}, under the nav (bottom ${String(Math.round(nav.bottom))})`;
+    return null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${name} > first settings above the fold`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
+/** At 400×680 in Plain, the ordinary endings stay compact enough that the Quiet before acting group sits above the fold. */
+async function checkQuietBeforeActingAboveTheFold(page: Page, pass: Pass): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>("main .pages");
+    if (scroller !== null) scroller.scrollTop = 0;
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    const heading = Array.from(section?.querySelectorAll("h4") ?? []).find((node) => node.textContent === "Quiet before acting");
+    if (heading === undefined) return "no Quiet before acting heading on the shown page";
+    const box = heading.getBoundingClientRect();
+    if (box.bottom > window.innerHeight + 0.5) return `Quiet before acting ends at y=${String(Math.round(box.bottom))}, below the ${String(window.innerHeight)} px fold`;
+    return null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > Quiet before acting above the fold`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
+/** At 400×680 in Plain, every default ending row keeps its phrase and actions on one line and shows its action label in full. */
+async function checkEndingRowsInline(page: Page, pass: Pass): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    const rows = Array.from(section?.querySelectorAll<HTMLElement>(".trow.ending") ?? []);
+    if (rows.length !== 7) return `expected the 7 default ending rows, found ${String(rows.length)}`;
+    const canvas = document.createElement("canvas").getContext("2d");
+    if (canvas === null) return "no 2d context to measure picker labels";
+    const problems: string[] = [];
+    for (const row of rows) {
+      const phrase = row.querySelector<HTMLElement>(":scope > .phrase")?.getBoundingClientRect();
+      const actions = row.querySelector<HTMLElement>(".ending-actions")?.getBoundingClientRect();
+      if (phrase === undefined || actions === undefined || actions.top > phrase.bottom - 1) {
+        problems.push(`ending row "${row.querySelector(":scope > .phrase")?.textContent ?? "?"}" wraps its actions under the phrase`);
+      }
+      const picker = row.querySelector<HTMLSelectElement>(".ending-actions select");
+      const option = picker?.selectedOptions[0];
+      if (picker !== null && option !== undefined) {
+        const style = getComputedStyle(picker);
+        canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const text = option.textContent;
+        const label = canvas.measureText(text).width;
+        const room = picker.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+        if (label > room) problems.push(`ending picker "${text}" needs ${String(Math.round(label))} px, has ${String(Math.round(room))} px`);
+      }
+    }
+    return problems.length ? problems.join("; ") : null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste commands > ending rows inline`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
 async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-11-17T12:00:00Z"));
   await page.goto(url);
   const nav = page.getByRole("navigation", { name: "Settings pages" });
   const buttons = nav.getByRole("button");
-  await buttons.first().waitFor();
+  const picker = nav.getByRole("combobox", { name: "Settings page" });
+  await nav.getByRole("searchbox").waitFor();
+  // The searchbox mounts with the shell before the pages load; wait for a real page button to be attached so a zero-page sweep cannot pass.
+  await nav.getByRole("button", { includeHidden: true }).first().waitFor({ state: "attached" });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // At the narrow width the grouped sidebar is replaced by the labeled page chooser; reach every page through the real one.
+  const narrow = await picker.isVisible();
+  const names = narrow ? await picker.locator("option").allInnerTexts() : await buttons.allInnerTexts();
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
-  for (const button of await buttons.all()) {
-    const name = (await button.innerText()).trim();
+  for (const rawName of names) {
+    const name = rawName.trim();
     if (pass.pages !== null && !pass.pages.includes(name)) continue;
-    await button.click();
+    if (narrow) await picker.selectOption({ label: name });
+    else await nav.getByRole("button", { name, exact: true }).click();
     await page.getByRole("region", { name, exact: true }).waitFor();
-    if (name === "Chat model" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
+    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste commands") {
+      await checkQuietBeforeActingAboveTheFold(page, pass);
+      await checkEndingRowsInline(page, pass);
+    }
+    if (name === "Providers" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Recognition") {
+    if (name === "Speech & fixes") {
       await checkRecognizerList(page, pass);
-      const editor = page.locator(".choices > .editor");
-      for (const kind of kinds) {
-        await page.getByRole("button", { name: "Add a recognizer", exact: true }).click();
-        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
-        await editor.getByRole("heading").waitFor();
-        await check(page, `${name} > Add a recognizer > ${kind}`, pass);
-        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-      }
-      await page.locator(".choices .tail button").first().click();
-      await editor.getByRole("heading").waitFor();
-      await check(page, `${name} > Edit`, pass);
-      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-      await page.locator(".choices select").first().selectOption({ label: "Your own model folder…" });
+      await page.getByRole("region", { name, exact: true }).locator(".choices select").first().selectOption({ label: "Your own model folder…" });
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
     }
-    if (name === "Chat model") {
+    if (name === "Providers") {
+      const editor = page.locator(".choices > .editor:visible");
+      for (const kind of kinds) {
+        await page.getByRole("button", { name: "Add a speech server", exact: true }).click();
+        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
+        await editor.getByRole("heading").waitFor();
+        await check(page, `${name} > Add a speech server > ${kind}`, pass);
+        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+      await page.getByRole("region", { name, exact: true }).locator(".choices .tail button").first().click();
+      await editor.getByRole("heading").waitFor();
+      await check(page, `${name} > Edit`, pass);
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);

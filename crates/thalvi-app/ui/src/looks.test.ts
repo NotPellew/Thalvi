@@ -70,20 +70,47 @@ describe("the settings window's look", () => {
     expect(pick(root, "section[data-page=overlay] .row[data-label=look] .note:not([hidden])").textContent).toBe("Thalvi could not apply it.");
   });
 
+  it("uses the saved theme, acknowledges a new theme, and keeps it when a save is refused", async () => {
+    const stub = stubBackend({ ...SETTINGS, color_scheme: "light" });
+    mountSettings(root, stub.backend);
+    await settle();
+    const theme = root.querySelector<HTMLSelectElement>('[data-label="theme"] select');
+    if (!theme) throw new Error("missing the Theme picker");
+    const themeRow = pick(root, '[data-label="theme"]');
+    expect(Array.from(theme.options, (option) => option.textContent)).toEqual(["System", "Light", "Dark"]);
+    expect(theme.value).toBe("light");
+    expect(root.dataset["colorScheme"]).toBe("light");
+
+    theme.value = "dark";
+    theme.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ color_scheme: "dark" });
+    expect(root.dataset["colorScheme"]).toBe("dark");
+    expect(pick(themeRow, ".applied").textContent).toBe("Applied.");
+
+    stub.backend.saveSettings.mockRejectedValueOnce("The settings could not be saved.");
+    theme.value = "system";
+    theme.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(theme.value).toBe("dark");
+    expect(root.dataset["colorScheme"]).toBe("dark");
+    expect(pick(themeRow, ".note:not([hidden])").textContent).toBe("The settings could not be saved.");
+  });
+
   it("puts each heading and the rows after it in one group the looks can frame", async () => {
     await open();
+    // A one-row card (Apps, Scripts) carries no h4 of its own: the row's label is the card's heading.
     const headings = (page: string) =>
-      Array.from(root.querySelectorAll(`section[data-page="${page}"] .grp`)).map((group) => group.querySelector("h4")?.textContent ?? "");
-    expect(headings("overlay")).toEqual(["Overlay", "Look", "Sounds"]);
+      Array.from(root.querySelectorAll(`section[data-page="${page}"] .grp`)).map((group) => group.querySelector("h4")?.textContent ?? group.querySelector(".row .what > :first-child")?.textContent ?? "");
+    expect(headings("overlay")).toEqual(["Overlay", "Appearance", "Sounds"]);
     expect(headings("listening")).toEqual([
       "Right now",
-      "Device",
-      "Wake words",
-      "Dictation wake word",
+      "Wake phrase & activation",
       "Keys",
       "Capture limits",
     ]);
     expect(headings("commands")).toEqual(["Endings", "Quiet before acting", "Apps", "Scripts"]);
+    expect(Array.from(root.querySelectorAll('section[data-page="commands"] .grp > h4'), (node) => node.textContent)).toEqual(["Endings", "Quiet before acting"]);
     expect(root.querySelectorAll(".grp > .grp, section > .row").length).toBe(0);
   });
 
@@ -140,7 +167,7 @@ describe("the settings stylesheets", () => {
 
   it.each([
     ["neon", neonCss, "light-dark(#007a43, #2bff88)"],
-    ["plain", plainCss, "light-dark(#2b5d8a, #7aa2c8)"],
+    ["plain", plainCss, "light-dark(#265f95, #84bafd)"],
     ["holo", holoCss, "#6bf8ff"],
     ["gunmetal", gunmetalCss, "#6bf8ff"],
   ] as const)("the %s stylesheet defines every property the rules read", (look, css, accent) => {
