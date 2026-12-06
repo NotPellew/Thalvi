@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 from urllib.parse import urlencode
 from zipfile import ZipFile
@@ -88,21 +87,33 @@ def artifacts(github, run_id):
     return found if found.keys() == PACKAGES.keys() else {}
 
 
-def eligible_run(github, pr, wait):
+def ready_run(github, pr):
     head = pr["head"]["sha"]
-    deadline = time.monotonic() + 50 * 60 if wait else time.monotonic()
-    while open_head(pr, head) and labeled(pr):
-        page = github.api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}")
-        matching = [run for run in page["workflow_runs"] if run_matches(run, pr)]
-        if matching:
-            run = max(matching, key=lambda run: run["run_number"])
-            if run["status"] == "completed":
-                return run["id"] if run["conclusion"] == "success" and artifacts(github, run["id"]) else None
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(20)
-        pr = github.pr(pr["number"])
-    return None
+    page = github.api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&status=success")
+    matching = [run for run in page["workflow_runs"] if run_matches(run, pr)]
+    if not matching:
+        return None
+    run = max(matching, key=lambda run: run["run_number"])
+    return run["id"] if artifacts(github, run["id"]) else None
+
+
+def fork_approved(github, pr):
+    number = pr["number"]
+    events = github.api(f"issues/{number}/events?per_page=100", paginate=True)
+    labels = [event for page in events for event in page
+              if event["event"] in {"labeled", "unlabeled"} and event["label"]["name"] == LABEL]
+    request = max(labels, key=lambda event: event["id"], default=None)
+    if not request or request["event"] != "labeled":
+        return False
+    # Only the trusted label workflow can record a PR's exact approved head in its run title.
+    prefix = f"Try PR #{number} at "
+    filters = urlencode({"event": "pull_request_target", "per_page": 100,
+                         "created": f">={request['created_at']}"})
+    pages = github.api(f"actions/workflows/test-builds.yml/runs?{filters}", paginate=True)
+    runs = [run for page in pages for run in page["workflow_runs"]
+            if run["display_title"].startswith(prefix)]
+    latest = max(runs, key=lambda run: run["run_number"], default=None)
+    return latest is not None and latest["display_title"] == f"{prefix}{pr['head']['sha']}"
 
 
 def resolve(github, event_name, event):
@@ -119,26 +130,29 @@ def resolve(github, event_name, event):
             return {}
         # A fork approval belongs to the head from this label event.
         is_fork = fork(pr)
-        run_id = eligible_run(github, pr, wait=is_fork)
+        run_id = ready_run(github, pr)
         return {"pr": pr["number"], "head": head, "run": run_id,
                 "action": "fork" if is_fork else "publish"} if run_id else {}
 
     run = event["workflow_run"]
     workflow = github.api("actions/workflows/ci.yml")
-    repo_id = event["repository"]["id"]
+    source = run.get("head_repository")
     if (run["workflow_id"] != workflow["id"] or run["event"] != "pull_request"
-            or run["conclusion"] != "success"
-            or (run.get("head_repository") or {}).get("id") != repo_id):
+            or run["conclusion"] != "success" or not source):
         return {}
-    owner = github.repo.split("/")[0]
+    owner = source["full_name"].split("/")[0]
     # The run's pull_requests field can be empty, even when it came from a PR.
     filters = urlencode({"head": f"{owner}:{run['head_branch']}", "base": "main", "state": "open"})
     candidates = [pr for pr in github.api(f"pulls?{filters}")
                   if run_matches(run, pr) and labeled(pr)]
-    if len(candidates) != 1 or not artifacts(github, run["id"]):
+    if len(candidates) != 1:
         return {}
-    return {"pr": candidates[0]["number"], "head": run["head_sha"],
-            "run": run["id"], "action": "publish"}
+    pr = candidates[0]
+    is_fork = fork(pr)
+    if (is_fork and not fork_approved(github, pr)) or not artifacts(github, run["id"]):
+        return {}
+    return {"pr": pr["number"], "head": run["head_sha"], "run": run["id"],
+            "action": "fork" if is_fork else "publish"}
 
 
 def stage_package(archive, target, suffix, pr, run_number):
@@ -206,7 +220,8 @@ def publish(github, pr, head, run_id, *, consume):
                 raise RuntimeError(f"GitHub did not return the {TAG} release after creation.")
 
         try:
-            github.release_command("upload", *(str(path) for path in outputs), "--clobber")
+            labeled_files = [f"{path}#{path.name} at {head}" for path in outputs]
+            github.release_command("upload", *labeled_files, "--clobber")
         except subprocess.CalledProcessError:
             remove_assets(github, release, pr)
             raise

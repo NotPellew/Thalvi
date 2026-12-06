@@ -49,14 +49,18 @@ else
     *) fail "GitHub could not list test builds (HTTP $status)." ;;
   esac
   asset=Thalvi-pr$pr-${revision:0:7}.AppImage
-  if ! jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' "$work/release.json" >/dev/null; then
+  if ! digest=$(jq -er --arg name "$asset" --arg label "$asset at $revision" \
+    '.assets[] | select(.name == $name and .label == $label) | .digest // ""' "$work/release.json"); then
     if jq -e --arg pattern "^Thalvi-pr$pr-[0-9a-f]{7}[.]AppImage$" \
       'any(.assets[]; .name | test($pattern))' "$work/release.json" >/dev/null; then
       stale
     fi
     missing
   fi
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'GitHub did not provide the test build checksum.'
   curl -fsSL "https://github.com/$repo/releases/download/$tag/$asset" -o "$work/image"
+  printf '%s  %s\n' "${digest#sha256:}" "$work/image" | sha256sum --status -c - ||
+    fail 'The test build did not match its checksum. Try the download again.'
   chmod +x "$work/image"
   image=$applications/Thalvi-pr$pr.AppImage
   config=$settings/desktop.pr-$pr.json

@@ -264,6 +264,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     onUpdate: vi.fn((listener: (state: UpdateState) => void) => updateListeners.push(listener)),
     checkForUpdates: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     openReleaseNotes: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    openBuildPullRequest: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   } satisfies Backend;
   return {
     backend,

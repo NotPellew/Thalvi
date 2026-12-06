@@ -48,7 +48,8 @@ input[type="checkbox"]::after { content: ""; position: absolute; left: var(--che
 input[type="checkbox"]:checked { background: var(--check-bg-on); }
 input[type="checkbox"]:checked::after { transform: translateX(var(--check-travel)); background: var(--check-knob-on); box-shadow: var(--check-knob-on-shadow); }
 .badge { font: var(--fs-12) var(--mono); border: var(--hairline) solid var(--badge-edge); border-radius: var(--radius-badge); padding: var(--badge-pad-y) var(--badge-pad-x); color: var(--badge-text); background: var(--badge-bg); box-shadow: var(--badge-shadow); }
-.ctl > .badge { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.app-version { max-width: 100%; min-width: 0; }
+.ctl > .badge, .app-version > .badge { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .badge[data-on="true"] { color: var(--badge-on-color); border-color: var(--badge-on-edge); }
 
 .meter { display: block; width: var(--meter-w); height: var(--meter-h); border-radius: var(--radius-meter); background: var(--meter-bg); box-shadow: var(--meter-shadow); overflow: hidden; }

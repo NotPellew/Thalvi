@@ -465,6 +465,7 @@ export interface Backend {
   wordListSupport(entry: LiveEntry): Promise<boolean>;
   appVersion(): Promise<string>;
   buildInfo(): Promise<BuildInfo>;
+  openBuildPullRequest(): Promise<void>;
   getUpdateState(): Promise<UpdateState>;
   onUpdate(listener: (state: UpdateState) => void): void;
   /** Checks now, or joins the check that is running; the answer arrives as the update's state changes. */

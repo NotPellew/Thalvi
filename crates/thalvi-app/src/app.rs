@@ -824,6 +824,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::check_for_updates,
             commands::open_release_notes,
             commands::build_info,
+            commands::open_build_pull_request,
         ])
         .setup(move |app| {
             // Tauri turns an error from this hook into a panic, so it is reported here instead.

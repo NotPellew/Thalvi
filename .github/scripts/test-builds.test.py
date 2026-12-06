@@ -32,8 +32,19 @@ class Forge:
             "pull_requests": [],
         }
         self.assets = {1: ("Thalvi-pr420-bbbbbbb.AppImage", b"unrelated")}
+        self.asset_labels = {}
         self.bytes = b"package bytes"
         self.latest = None
+        self.label_events = []
+        self.approvals = []
+
+    def approve(self, head):
+        created_at = f"2026-12-06T12:00:{len(self.approvals):02}Z"
+        self.label_events.append({"id": len(self.approvals) + 1, "event": "labeled",
+                                  "label": {"name": "try"}, "created_at": created_at})
+        self.approvals.append({"run_number": len(self.approvals) + 1,
+                               "display_title": f"Try PR #{PR} at {head}"})
+        self.pull["labels"] = [{"name": "try"}]
 
     def pr(self, number):
         assert number == PR
@@ -47,6 +58,10 @@ class Forge:
             return {"id": self.run["workflow_id"]}
         if route.startswith("actions/workflows/ci.yml/runs?"):
             return {"workflow_runs": [self.run]}
+        if route.startswith("actions/workflows/test-builds.yml/runs?"):
+            return [{"workflow_runs": self.approvals}]
+        if route == f"issues/{PR}/events?per_page=100":
+            return [self.label_events]
         if route.startswith("pulls?"):
             return [self.pr(PR)]
         if route == f"actions/runs/{self.run['id']}":
@@ -74,7 +89,9 @@ class Forge:
             for arg in args:
                 if arg == "--clobber":
                     continue
-                path = Path(arg)
+                filename, label = arg.split("#")
+                path = Path(filename)
+                self.asset_labels[path.name] = label
                 self.assets[max(self.assets, default=0) + 1] = (path.name, path.read_bytes())
         else:
             raise AssertionError(command)
@@ -138,16 +155,20 @@ class TestBuilds(unittest.TestCase):
             forge.bytes = f"#!/bin/sh\ntouch '{marker}'\nexit 93\n".encode()
             self.assertEqual(request(forge), {})
             self.assertEqual(forge.names(), {"Thalvi-pr420-bbbbbbb.AppImage"})
-            apply(forge, request(forge, "labeled"))
+            forge.approve(HEAD)
+            apply(forge, request(forge))
             self.assertFalse(marker.exists())
             self.assertIn(("Thalvi-pr42-aaaaaaa.AppImage", forge.bytes), forge.assets.values())
         self.assertEqual(forge.pull["labels"], [])
         forge.pull["head"]["sha"] = forge.run["head_sha"] = "b" * 40
+        forge.pull["labels"] = [{"name": "try"}]
         self.assertEqual(request(forge), {})
         self.assertNotIn("Thalvi-pr42-bbbbbbb.AppImage", forge.names())
-        forge.pull["labels"] = [{"name": "try"}]
+        forge.approve(forge.pull["head"]["sha"])
         apply(forge, request(forge, "labeled"))
         self.assertIn("Thalvi-pr42-bbbbbbb.AppImage", forge.names())
+        self.assertEqual(forge.asset_labels["Thalvi-pr42-bbbbbbb.AppImage"],
+                         "Thalvi-pr42-bbbbbbb.AppImage at " + "b" * 40)
         self.assertEqual(forge.pull["labels"], [])
 
 
