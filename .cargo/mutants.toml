@@ -1,6 +1,7 @@
 # Mutation testing examines only the high-risk state, delivery, hold-key and config-save files;
-# a survivor or timeout fails its shard in PR CI or Heavy. Add the missing test, or record a proven
-# equivalent or OS-only wiring exclusion below with a one-line reason.
+# a survivor or timeout fails its shard in PR CI or Heavy. Add the missing test, or record one of
+# three exclusions below with a one-line reason: a proven equivalent, OS-only wiring, or a mutant
+# that makes a loop spin without yielding, so the tests that cover it can only hang (name one).
 examine_globs = [
     "crates/thalvi-desktop/src/hold.rs",
     "crates/thalvi-desktop/src/delivery.rs",
@@ -32,6 +33,11 @@ exclude_re = [
     "^crates/thalvi-app/src/runner.rs:\\d+:\\d+: replace finish_runtime with \\(\\)$",
     # Nothing reads a restart request's debug text.
     "^crates/thalvi-app/src/runner.rs:\\d+:\\d+: replace <impl std::fmt::Debug for Restart>::fmt ",
+    # Spins: pressed no longer takes the press, Presses::changed stays ready and while_delivering never polls the delivery, so each_press_while_a_delivery_runs_is_refused_once_and_a_repeat_or_earlier_press_is_not hangs; six other runner tests fail on it.
+    "^crates/thalvi-app/src/runner.rs:\\d+:\\d+: replace pressed -> u64 with [01]$",
+    # Spins: a microphone that stops is taken for a finished clip and never closed, so step reads its error again without yielding and a_microphone_that_stops_while_listening_is_closed_and_reported_not_taken_for_a_clip hangs.
+    "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace Runner<S>::feed_only -> bool with true$",
+    "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace && with \\|\\| in Runner<S>::feed_only$",
     # Each caller has input frames, which pause clears, and step returns before any caller when stopping.
     "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace \\|\\| with && in Runner<S>::end_unopened_feed$",
     # The native output adapter's drop hook calls CueEngine::stop, which is tested with a fake speaker.
