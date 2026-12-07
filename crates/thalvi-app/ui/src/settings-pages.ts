@@ -1416,6 +1416,23 @@ function speech(context: PageContext): SpeechRows {
     }
   }
 
+  /** The kind of state the next dictation line names, for its glyph: never ready while the recognizer is failed, paused or busy. */
+  function readiness(status: Status): "ready" | "busy" | "paused" | "failed" {
+    switch (status.state) {
+      case "failed":
+        return status.kind === "recognizer" ? "failed" : "ready";
+      case "paused":
+        return "paused";
+      case "loading":
+      case "transcribing":
+      case "finishing":
+      case "cleaningUp":
+        return "busy";
+      default:
+        return DURING_CAPTURE.includes(status.state) && rebuilding ? "busy" : "ready";
+    }
+  }
+
   function updateSummary(): void {
     const entry = activeLive();
     nextDictation.hidden = entry === undefined;
@@ -1424,6 +1441,7 @@ function speech(context: PageContext): SpeechRows {
     nextName.textContent = `Next dictation: ${entry.name}`;
     nextModel.textContent = how;
     nextState.textContent = statusState(currentStatus);
+    nextDictation.dataset["state"] = readiness(currentStatus);
     const recognizerFailed = currentStatus.state === "failed" && currentStatus.kind === "recognizer";
     const offer = currentStatus.state === "failed" ? (currentStatus.offer ?? null) : null;
     const preparing = entry.kind === "on_device" && (currentStatus.state === "loading" || recognizerFailed);
@@ -2500,7 +2518,7 @@ function speech(context: PageContext): SpeechRows {
       row("Write numbers as digits", "“Fifteen” comes out as digits, “15”.", numbers),
     ],
     recognition: {
-      recognizer: [head, nextDictation, summaryActions, choiceList, addDeviceRow, addRecognizer],
+      recognizer: [head, el("div", { class: "recognizer-status" }, nextDictation, summaryActions), choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
       replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
       learning: learned.switchRow,
@@ -2565,6 +2583,7 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
   const showAudio = (next: AudioStatus): void => {
     active.textContent = openMicrophoneName(next);
     active.dataset["on"] = String(next.active !== null);
+    active.dataset["state"] = next.active !== null ? "open" : next.paused ? "paused" : "missing";
     say(
       refused,
       next.problem === null ? "" : `${next.problem}${next.active === null ? "" : ` ${next.active} is open instead.`}`,

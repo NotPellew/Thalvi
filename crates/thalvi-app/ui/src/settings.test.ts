@@ -1532,7 +1532,7 @@ describe("the Recognition page", () => {
     ]);
     const first = recognition().querySelector(".grp") as HTMLElement;
     const body = first.querySelector(":scope > .grp-body") as HTMLElement;
-    expect(Array.from(body.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "next-dictation", "choices", "trow add-recognizer off", "trow settings-jump"]);
+    expect(Array.from(body.children).filter((node) => !(node as HTMLElement).hidden && node.textContent !== "").map((node) => node.className)).toEqual(["row", "recognizer-status", "choices", "trow add-recognizer off", "trow settings-jump"]);
     expect(summaryText()).toBe("Next dictation: Realtime speech server · text arrives as you speak · Ready");
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
@@ -2187,29 +2187,30 @@ describe("the attached speech editor", () => {
 describe("the next dictation summary and state words", () => {
 
   it.each([
-    ["listening", { state: "listening" }, "Ready"],
-    ["starting", { state: "starting", target: null }, "Ready"],
-    ["capturing", { state: "capturing", target: null, committed: "", partial: null, notice: null }, "Ready"],
-    ["pending", { state: "pending", target: null, route: "paste", text: "hi", waitingForQuiet: false, pauseMs: 0, copies: false }, "Ready"],
-    ["writing", { state: "writing", target: null, text: "" }, "Ready"],
-    ["thinking", { state: "thinking", target: null }, "Ready"],
-    ["starting the chat model", { state: "startingChat", target: null, again: false }, "Ready"],
-    ["working", { state: "working", target: null, route: "paste" }, "Ready"],
-    ["transcribing", { state: "transcribing", target: null, route: "paste" }, "Transcribing…"],
-    ["finishing", { state: "finishing", target: null, route: "paste" }, "Finishing…"],
-    ["cleaning up", { state: "cleaningUp", target: null }, "Cleaning up…"],
-    ["done", { state: "done", target: null, route: "paste", notice: "Pasted" }, "Ready"],
-    ["loading", { state: "loading", notice: "Loading the speech model." }, "Loading the speech model."],
-    ["paused", { state: "paused" }, "Paused — resume to dictate"],
-    ["failed", { state: "failed", notice: "n", headline: "Can't reach speech server — Settings", causes: [], kind: "recognizer", offer: null }, "Can't reach speech server — Settings"],
-    ["failed delivery", { state: "failed", notice: "n", headline: "Nothing was pasted — Settings", causes: [], kind: "delivery", offer: null }, "Ready"],
-  ] as const)("shows %s as the summary state pushed through onStatus", async (_name, status, state) => {
+    ["listening", { state: "listening" }, "Ready", "ready"],
+    ["starting", { state: "starting", target: null }, "Ready", "ready"],
+    ["capturing", { state: "capturing", target: null, committed: "", partial: null, notice: null }, "Ready", "ready"],
+    ["pending", { state: "pending", target: null, route: "paste", text: "hi", waitingForQuiet: false, pauseMs: 0, copies: false }, "Ready", "ready"],
+    ["writing", { state: "writing", target: null, text: "" }, "Ready", "ready"],
+    ["thinking", { state: "thinking", target: null }, "Ready", "ready"],
+    ["starting the chat model", { state: "startingChat", target: null, again: false }, "Ready", "ready"],
+    ["working", { state: "working", target: null, route: "paste" }, "Ready", "ready"],
+    ["transcribing", { state: "transcribing", target: null, route: "paste" }, "Transcribing…", "busy"],
+    ["finishing", { state: "finishing", target: null, route: "paste" }, "Finishing…", "busy"],
+    ["cleaning up", { state: "cleaningUp", target: null }, "Cleaning up…", "busy"],
+    ["done", { state: "done", target: null, route: "paste", notice: "Pasted" }, "Ready", "ready"],
+    ["loading", { state: "loading", notice: "Loading the speech model." }, "Loading the speech model.", "busy"],
+    ["paused", { state: "paused" }, "Paused — resume to dictate", "paused"],
+    ["failed", { state: "failed", notice: "n", headline: "Can't reach speech server — Settings", causes: [], kind: "recognizer", offer: null }, "Can't reach speech server — Settings", "failed"],
+    ["failed delivery", { state: "failed", notice: "n", headline: "Nothing was pasted — Settings", causes: [], kind: "delivery", offer: null }, "Ready", "ready"],
+  ] as const)("shows %s as the summary state pushed through onStatus", async (_name, status, state, readiness) => {
     const stub = await open(several());
     goTo("recognition");
     await settle();
     stub.emit(status as never);
     await settle();
     expect(summaryText()).toBe(`Next dictation: Realtime speech server · text arrives as you speak · ${state}`);
+    expect(recognition().querySelector<HTMLElement>(".next-dictation")?.dataset["state"]).toBe(readiness);
   });
 
   it("says a queued rebuild loads after the running dictation, then shows the load itself", async () => {
@@ -2220,6 +2221,7 @@ describe("the next dictation summary and state words", () => {
     stub.rebuilding(true);
     await settle();
     expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Loads after this dictation");
+    expect(recognition().querySelector<HTMLElement>(".next-dictation")?.dataset["state"]).toBe("busy");
     stub.emit({ state: "loading", notice: "Loading the speech model." });
     await settle();
     expect(summaryText()).toBe("Next dictation: On this computer · Nemotron Streaming · Loading the speech model.");
@@ -3970,14 +3972,18 @@ describe("live controls", () => {
     expect(refusal()).toBe("");
   });
 
-  it.each<[string, string | null, string, string]>([
-    ["the system default", null, "Default Audio Device", "System default (Default Audio Device)"],
-    ["a named device", "USB Microphone", "USB Microphone", "USB Microphone"],
-  ])("names the open microphone when %s is chosen", async (_chosen, selected, active, shown) => {
+  it.each<[string, string | null, string | null, boolean, string, string]>([
+    ["the system default is chosen", null, "Default Audio Device", false, "System default (Default Audio Device)", "open"],
+    ["a named device is chosen", "USB Microphone", "USB Microphone", false, "USB Microphone", "open"],
+    ["listening is paused", null, null, true, "None — no microphone is open", "paused"],
+    ["no device opens while listening", "USB Microphone", null, false, "None — no microphone is open", "missing"],
+  ])("names the open microphone and its state when %s", async (_case, selected, active, paused, shown, state) => {
     const stub = await open({ ...SETTINGS, microphone: selected });
     goTo("listening");
-    stub.audio({ selected, active, paused: false, problem: null });
-    expect(rowOf("Active microphone").querySelector("output")?.textContent).toBe(shown);
+    stub.audio({ selected, active, paused, problem: null });
+    const output = rowOf("Active microphone").querySelector("output");
+    expect(output?.textContent).toBe(shown);
+    expect(output?.dataset["state"]).toBe(state);
   });
 
   it("lays the microphone picker out like the wake model row", async () => {

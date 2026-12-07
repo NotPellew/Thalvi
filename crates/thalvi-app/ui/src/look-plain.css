@@ -384,8 +384,8 @@
 }
 #settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
   position: absolute;
-  inset-inline-start: calc(var(--section-inset) + var(--hairline));
-  inset-block-start: calc(-1 * var(--title-space));
+  inset-inline-start: var(--section-inset);
+  inset-block-start: calc(-1 * var(--title-space) - var(--hairline));
 }
 #settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
 #settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
@@ -614,9 +614,72 @@
   gap: var(--inline-gap);
   padding-top: var(--stack-gap);
 }
-#settings[data-look="plain"] .writing-setup > .banner { flex: 1 1 18em; margin: 0; }
-#settings[data-look="plain"] .writing-setup > .settings-jump { margin-top: 0; }
+/* The setup notice and its jump read as one callout: one tinted box, the jump at its end. */
+#settings[data-look="plain"] .writing-setup:has(> .banner:not([hidden])) {
+  margin-top: var(--row-pad-y);
+  padding: 4px 4px 4px 0;
+  border-inline-start: 3px solid var(--group-edge);
+  border-radius: var(--radius-input);
+  background: var(--notice-info-bg);
+}
+#settings[data-look="plain"] .writing-setup > .banner { flex: 1 1 18em; margin: 0; border: 0; background: none; }
+#settings[data-look="plain"] .writing-setup > .settings-jump { margin: 0 0 0 auto; }
 #settings[data-look="plain"] .writing-setup:not(:has(> :not([hidden]))) { display: none; }
+/* The recognizer's readiness and the action that recovers it read as one strip between the hint and the choices. */
+#settings[data-look="plain"] .row:has(+ .recognizer-status:not(:has(> :not([hidden])))) { border-bottom-color: var(--rowline); }
+#settings[data-look="plain"] .row:has(+ .recognizer-status) { padding-bottom: 8px; border-bottom-color: var(--clear); }
+#settings[data-look="plain"] .recognizer-status {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-input);
+  background: var(--notice-info-bg);
+}
+#settings[data-look="plain"] .recognizer-status > .next-dictation { position: relative; margin: 0; padding-inline-start: 24px; line-height: 1.45; }
+#settings[data-look="plain"] .recognizer-status > .trow.recovery { margin: 0; padding-inline-start: 24px; }
+#settings[data-look="plain"] .recognizer-status > .trow.recovery > button { text-align: start; }
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .recognizer-status > .trow.recovery { padding-inline-start: 0; }
+}
+#settings[data-look="plain"] .next-dictation::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 0;
+  width: 16px;
+  height: 16px;
+  background: var(--mut);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='m5.2 8.2 1.9 1.9 3.8-4' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#settings[data-look="plain"] .next-dictation[data-state="busy"]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M8 4.5V8l2.3 1.6' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .next-dictation[data-state="paused"]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M6.5 5.5v5m3-5v5' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .next-dictation[data-state="failed"]::before {
+  background: var(--warn);
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round' stroke-linejoin='round' d='M8 2 15 14H1Zm0 4.5v3m0 2h.01'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .next-dictation[data-state="failed"] > .next-detail:last-child { color: var(--warn); }
+/* The open microphone names its state: open, paused by the user, or missing while listening. */
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='5.5' y='1.5' width='5' height='8.5' rx='2.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge:not([data-state="open"])::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='5.5' y='1.5' width='5' height='8.5' rx='2.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M2 2l12 12' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge[data-state="paused"] { color: var(--mut); }
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge[data-state="missing"] { color: var(--warn); }
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
 /* The keybind editor's action and mode pickers share one width. */
 #settings[data-look="plain"] .keys .keys-group { display: grid; align-items: center; gap: 5px; }
@@ -716,6 +779,11 @@
 }
 #settings[data-look="plain"] .table .trow.ending > .phrase,
 #settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: var(--weight-label) var(--fs-13)/1.4 var(--sans); color: var(--fg); }
+#settings[data-look="plain"] .choices > .choice > .phrase { font-size: var(--fs-body); }
+/* Once the model picker drops below its name, the name has the whole line. */
+@media (max-width: 999px) {
+  #settings[data-look="plain"] .choices > .choice > .phrase { grid-column: 2 / -1; }
+}
 /* Below the desktop grid, short ending phrases share one line with their aligned action picker and Remove;
    long phrases take their own full line and wrap cleanly above the actions. */
 @media (max-width: 779px) {
