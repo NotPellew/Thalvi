@@ -33,7 +33,7 @@ GUARD = re.compile(
     r"\.cargo/mutants\.toml|\.github/scripts/(?:lint-exceptions|file-sizes)\.toml|\.gitleaks\.toml|deny\.toml|clippy\.toml"
     r"|\.github/CODEOWNERS|\.github/workflows/.*|\.githooks/.*"
     r"|\.github/scripts/(?:gates|test-hygiene|lint-exceptions|changed-tests|rust-layout|agent-docs"
-    r"|required-checks\.test\.py|formal-source-hashes\.py|formal-checks\.py|guard-changes)"
+    r"|required-checks\.test\.py|formal-source-hashes\.py|formal-checks\.py|guard-changes|mutants-timeout)"
     r"|\.agents/skills/formal-[^/]+/(?:scripts/.*|(?:.*/)?[^/]*\.(?:tla|cfg))"
 )
 

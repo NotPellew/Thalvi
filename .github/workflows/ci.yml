@@ -724,10 +724,11 @@ jobs:
         run: |
           # Bound mutations that allocate indefinitely. The separate desktop-linux job checks the baseline.
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
+          source .github/scripts/mutants-timeout
           echo "Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} of ${{ needs.mutants-plan.outputs.mutants }} planned mutants." | tee -a "$GITHUB_STEP_SUMMARY"
           status=0
           # Round-robin, so one file's slow survivors don't all land on one shard and overrun the step.
-          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/mutants-plan/pr.diff" --baseline skip --shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} --sharding round-robin || status=$?
+          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/mutants-plan/pr.diff" --baseline skip --timeout "$MUTANTS_TIMEOUT" --shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} --sharding round-robin || status=$?
           {
             for outcome in missed timeout; do
               if [[ -s mutants.out/$outcome.txt ]]; then
