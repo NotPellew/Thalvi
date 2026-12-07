@@ -86,4 +86,41 @@ check_tree 'pp sets a version directly' "crates/c/Cargo.toml=${pkg}${lints}[dev-
 check_tree 'bb sets version:' "crates/c/Cargo.toml=${pkg}${lints}[build-dependencies]\nbb = { version = \"2.0\" }\n"
 check_tree 'win sets a version directly' "crates/c/Cargo.toml=${pkg}${lints}[target.\"cfg(windows)\".dependencies]\nwin = \"1.0\"\n"
 
+# lines N: the content of an N-line module, for a `path=content` spec.
+lines() {
+  local i
+  printf '%s' "$doc"
+  for ((i = 1; i < $1; i++)); do printf '%s' '//\n'; done
+}
+
+big='crates/c/src/big.rs'
+test_lib="crates/c/src/lib.rs=$doc"'#[cfg(test)]\nmod x;\n'
+split='split it by concern, one file per thing a reader looks for'
+
+check_tree '' "$big=$(lines 1000)"
+check_tree "$big:1: 1001 lines, over the cap of 1000: $split; do not make it fit by cutting comments, joining lines or moving code into an unrelated file" \
+  "$big=$(lines 1001)"
+check_tree '' "crates/c/tests/it.rs=$(lines 1500)"
+check_tree "crates/c/tests/it.rs:1: 1501 lines, over the cap of 1500: $split" "crates/c/tests/it.rs=$(lines 1501)"
+check_tree '' "$test_lib" "crates/c/src/x.rs=$(lines 1500)"
+check_tree "crates/c/src/x.rs:1: 1501 lines, over the cap of 1500: $split" "$test_lib" "crates/c/src/x.rs=$(lines 1501)"
+
+limits='.github/scripts/file-sizes.toml'
+listed="$limits=# Limits.\n\"$big\" = "
+
+check_tree '' "$big=$(lines 1200)" "${listed}1200\n"
+check_tree '' "$big=$(lines 1100)" "${listed}1200\n"
+check_tree "$big:1: 1201 lines, over its limit of 1200: $split, or raise the limit in $limits and name that under Guard changes in the PR" \
+  "$big=$(lines 1201)" "${listed}1200\n"
+check_tree "$big:1: 1099 lines, more than 100 under its limit of 1200: lower the limit in $limits to 1099" \
+  "$big=$(lines 1099)" "${listed}1200\n"
+check_tree "$big:1: 1000 lines, at or under its cap of 1000: remove its entry from $limits" \
+  "$big=$(lines 1000)" "${listed}1050\n"
+check_tree "$big:1: no such Rust file: remove its entry from $limits" "${listed}1200\n"
+for limit in 0 -1 1200.5 true '"1200"'; do
+  check_tree "$limits:2: not a limit: write one \`\"path\" = lines\` per line" "$big=$(lines 1200)" "$listed$limit\n"
+done
+check_tree "$limits:3: the path is listed twice: keep one entry" \
+  "$big=$(lines 1200)" "${listed}1200\n\"$big\" = 1200\n"
+
 [[ $status == 0 ]] || exit 1
