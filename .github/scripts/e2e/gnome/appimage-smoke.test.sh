@@ -77,7 +77,7 @@ out=$(mktemp -d)
 case_pid=
 cleanup_driver() {
   if [[ -n $case_pid ]]; then
-    kill -- "-$case_pid" 2>/dev/null || true
+    kill -KILL -- "-$case_pid" 2>/dev/null || true
   fi
   rm -rf "$out"
 }
@@ -85,13 +85,13 @@ trap cleanup_driver EXIT
 
 while read -r scenario expected_status expected_method expected_gone expected_evidence; do
   # No EXIT trap in the case: with one, bash catches SIGTERM in the stand-in until it execs sleep.
-  timeout 5 bash "$0" "$out" "$scenario" "$expected_status" "$expected_method" "$expected_gone" "$expected_evidence" &
+  timeout -k 1 5 bash "$0" "$out" "$scenario" "$expected_status" "$expected_method" "$expected_gone" "$expected_evidence" &
   case_pid=$!
   status=0
   wait "$case_pid" || status=$?
-  kill -- "-$case_pid" 2>/dev/null || true
+  kill -KILL -- "-$case_pid" 2>/dev/null || true
   case_pid=
-  if [[ $status == 124 ]]; then
+  if [[ $status == 124 || $status == 137 ]]; then
     echo "$scenario: timed out after 5s" >&2
     exit 1
   fi
