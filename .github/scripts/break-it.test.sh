@@ -151,6 +151,10 @@ grep -q '^CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=.*/\.github/scripts/cappe
   printf 'FAIL inside --mutants: unexpected cargo mutants arguments: %q\n' "$(cat "$idir/mutants.args")" >&2
   status=1
 }
+grep -q -- '--timeout 600' "$idir/mutants.args" || {
+  printf 'FAIL inside --mutants: cargo mutants is not passed its own --timeout 600\n' >&2
+  status=1
+}
 [[ -f $idir/report/summary.md ]] || {
   printf 'FAIL inside --mutants: no report summary\n' >&2
   status=1
