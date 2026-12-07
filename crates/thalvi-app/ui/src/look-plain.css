@@ -252,7 +252,7 @@
   --nav-bg: light-dark(#dddfe1, #1d1f21);
   --nav-button-pad-x: 8px;
   --nav-button-pad-y: 6px;
-  --nav-current-bg: light-dark(#cdd2d7, #30363c);
+  --nav-current-bg: light-dark(#cdd2d7, #33373b);
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
   --nav-current-text: color-mix(in srgb, var(--neon) 82%, var(--fg));
