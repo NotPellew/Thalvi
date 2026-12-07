@@ -33,6 +33,16 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** A Settings group notice. An empty notice stays hidden until its text arrives. */
+export function banner(tone: "info" | "warning" | "error", ...content: (Node | string)[]): HTMLParagraphElement {
+  return el("p", {
+    class: "note banner",
+    "data-tone": tone,
+    role: tone === "error" ? "alert" : "status",
+    hidden: content.length === 0,
+  }, ...content);
+}
+
 /** Open disclosures for the life of this window, keyed by a stable id rather than the node a rebuild replaces. */
 export function disclosureMemory(): Set<string> {
   const holder = globalThis as { __thalviDisclosed?: Set<string> };

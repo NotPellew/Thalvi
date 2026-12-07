@@ -165,7 +165,7 @@ pub struct Exit(pub Option<i32>);
 #[derive(Debug, thiserror::Error)]
 pub enum HelperError {
     #[error(
-        "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Recognition.",
+        "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Speech & spelling.",
         .0.display()
     )]
     Missing(PathBuf),
@@ -185,7 +185,7 @@ pub enum HelperError {
     #[error("The Whisper helper started but could not transcribe its first request: {0}")]
     WarmUp(String),
     #[error(
-        "The Vulkan helper found no usable GPU, so Whisper would not run on one. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Recognition."
+        "The Vulkan helper found no usable GPU, so Whisper would not run on one. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling."
     )]
     NoGpu,
 }
@@ -201,7 +201,7 @@ impl HelperError {
 fn exit_message(backend: WhisperBackend, exit: Exit, tail: &[String]) -> String {
     let dll_not_found = exit.0.map(i32::cast_unsigned) == Some(STATUS_DLL_NOT_FOUND);
     if backend == WhisperBackend::Vulkan && dll_not_found {
-        return "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Recognition."
+        return "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling."
             .to_owned();
     }
     let how = exit
@@ -1999,7 +1999,7 @@ pub(crate) mod tests {
                 WhisperBackend::Vulkan,
                 Exit(Some(dll_not_found)),
                 tail.as_slice(),
-                "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Recognition.",
+                "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling.",
             ),
             (
                 "the same code from the CPU helper is not about Vulkan",
@@ -2369,7 +2369,7 @@ pub(crate) mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Recognition.",
+                "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Speech & spelling.",
                 expected.display()
             )
         );

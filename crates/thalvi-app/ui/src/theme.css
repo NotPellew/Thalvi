@@ -5,5 +5,9 @@
 [hidden] { display: none !important; }
 body { margin: 0; }
 #settings { color-scheme: var(--scheme); background: var(--bg); color: var(--fg); caret-color: var(--caret); font: var(--fs-body)/var(--line-height) var(--sans); }
+#settings:is([data-look="plain"], [data-look="neon"])[data-color-scheme="light"],
+#settings[data-color-scheme="light"] .lk .mini { color-scheme: light; }
+#settings:is([data-look="plain"], [data-look="neon"])[data-color-scheme="dark"],
+#settings[data-color-scheme="dark"] .lk .mini { color-scheme: dark; }
 #settings ::selection { background: var(--selection); }
 :focus-visible { outline: var(--focus-width) solid var(--neon); outline-offset: var(--focus-offset); box-shadow: var(--focus-glow); }

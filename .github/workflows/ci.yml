@@ -423,7 +423,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.desktop_ui != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     container:
       image: mcr.microsoft.com/playwright:v${{ needs.changes.outputs.playwright_version }}-resolute
       options: --user 1001

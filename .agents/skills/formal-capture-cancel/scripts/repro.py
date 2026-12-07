@@ -4,12 +4,19 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 from check import CACHE, ROOT, SKILL, source_check
+
+# A cold hosted build can pass 300 s; the built replay runs in under a second, so only a hang reaches its limit.
+BUILD_SECONDS = 900
+REPLAY_SECONDS = 300
+TAIL_LINES = 40
 
 
 class Source:
@@ -44,7 +51,9 @@ def main():
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-cancel-repro-', dir=os.environ.get('TMPDIR', '/var/tmp')))
     snapshot = evidence / 'source'
     snapshot.mkdir()
-    for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'):
+    # .cargo/config.toml carries the workspace's rustflags; without them no cached dependency matches.
+    for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'):
+        (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, snapshot / name)
     tracked = subprocess.check_output(['git', 'ls-files', '-z', 'crates'], cwd=ROOT).decode().split('\0')
     mapped = json.loads((SKILL / 'source.json').read_text())['files']
@@ -80,28 +89,62 @@ def main():
     environment['TMPDIR'] = str(evidence)
     environment.setdefault('CARGO_TARGET_DIR', str(CACHE / 'repro-target'))
     print(f'EVIDENCE={evidence}', flush=True)
-    command = ['cargo', 'test', '--offline', '--locked', '-p', 'thalvi-desktop',
-               '--test', 'formal_cancel_repro', '--', '--nocapture']
-    with (evidence / 'repro.txt').open('w') as log:
-        done = subprocess.run(command, cwd=snapshot, env=environment,
-                              stdout=log, stderr=subprocess.STDOUT, timeout=300, check=False)
-    output = (evidence / 'repro.txt').read_text()
-    if done.returncode == 0:
+    command = ['cargo', 'test', '--offline', '--locked', '-p', 'thalvi-desktop', '--test', 'formal_cancel_repro']
+    for stage, arguments, seconds, filename in (
+        ('build', ['--no-run'], BUILD_SECONDS, 'build.txt'),
+        ('replay', ['--', '--nocapture'], REPLAY_SECONDS, 'repro.txt'),
+    ):
+        log_path = evidence / filename
+        with log_path.open('w') as log:
+            code = run_stage(stage, command + arguments, seconds, snapshot, environment, log)
+        if code != 0:
+            break
+    output = log_path.read_text()
+    if code == 0:
         print('PASS: no delivery after Cancel; shutdown and settings-reload presses are reported')
         return 0
-    if any(marker in output for marker in (
+    if stage == 'replay' and any(marker in output for marker in (
         'CANCEL_REACHED_DELIVERY', 'PRESS_DURING_CLOSE_SILENTLY_DROPPED', 'RELOAD_PRESS_SILENTLY_DROPPED', 'HANDOFF_PRESS_SILENTLY_DROPPED',
     )):
         print('FINDING: the real-code replay violated cancellation or hold feedback.')
-        print(f'Read {evidence / "repro.txt"}')
+        print(f'Read {log_path}')
         return 1
-    print(f'BLOCKED: replay did not reach its assertion; read {evidence / "repro.txt"}')
+    print_tail(log_path, output)
+    print(f'BLOCKED: {stage} stage failed; read {log_path}')
     return 2
+
+
+def run_stage(stage, command, seconds, cwd, environment, log):
+    """Runs one Cargo stage under its own limit; a timeout kills its whole process group and exits 2."""
+    print(f'STAGE {stage}: {" ".join(command)} (limit {seconds} s)', flush=True)
+    log.write(f'==> STAGE {stage}\n')
+    log.flush()
+    started = time.monotonic()
+    process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+    try:
+        code = process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        log.flush()
+        log_path = Path(log.name)
+        print_tail(log_path, log_path.read_text())
+        raise RuntimeError(f'{stage} stage timed out after {seconds} s; read {log.name}')
+    print(f'STAGE {stage}: exit {code} after {time.monotonic() - started:.1f} s', flush=True)
+    return code
+
+
+def print_tail(log_path, output):
+    """Shows where Cargo or the replay stopped, since the evidence folder stays on the machine that ran it."""
+    lines = output.splitlines()[-TAIL_LINES:]
+    print(f'--- last {len(lines)} lines of {log_path.name} ---')
+    print('\n'.join(lines), flush=True)
 
 
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (RuntimeError, OSError, ValueError) as error:
         print(f'BLOCKED: {error}', file=sys.stderr)
         sys.exit(2)

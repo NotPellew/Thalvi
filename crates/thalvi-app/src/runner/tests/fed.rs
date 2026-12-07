@@ -365,7 +365,7 @@ async fn a_parakeet_that_cannot_keep_up_offers_nothing_and_points_to_a_server_re
             assert!(failed["offer"].is_null(), "no lighter model is offered: {failed}");
             assert_eq!(
                 failed["notice"],
-                json!("This computer can't keep up with Parakeet TDT v3. Nothing was delivered. Pick a server recognizer in Settings → Recognition."),
+                json!("This computer can't keep up with Parakeet TDT v3. Nothing was delivered. Pick a server recognizer in Settings → Speech & spelling."),
                 "the notice says where to go next"
             );
         })

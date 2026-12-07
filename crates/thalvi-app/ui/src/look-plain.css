@@ -1,12 +1,12 @@
 #settings[data-look="plain"] {
-  --amber: light-dark(#8a5a00, #d0a657);
+  --amber: light-dark(#7a4e00, #e3b25f);
   --app-bezel: 0px;
   --app-bg: none;
   --app-edge: transparent;
   --app-pad: 0px;
   --app-shadow: none;
-  --applied: light-dark(#555555, #a0a0a0);
-  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0L5 6L10 0Z' fill='%23888'/%3E%3C/svg%3E");
+  --applied: var(--mut);
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1L5 5L9 1' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   --badge-bg: transparent;
   --badge-edge: var(--line);
   --badge-on-color: var(--neon);
@@ -17,38 +17,39 @@
   --badge-text: var(--fg);
   --bar-bezel: 1px;
   --bar-bg: var(--surf);
-  --bar-edge: var(--line);
+  --bar-edge: var(--line-soft);
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#f5f5f5, #1f1f1f);
+  --bg: light-dark(#e9eef4, #14171d);
   --blue: light-dark(#3a6ea5, #8fb3d4);
   --brand-color: var(--fg);
-  --brand-pad-bottom: 2px;
+  --brand-pad-bottom: 6px;
   --brand-pad-top: 0px;
   --brand-pad-x: 10px;
   --brand-shadow: none;
-  --brand-size: 12px;
+  --brand-size: 13px;
   --button-1: var(--surf);
   --button-2: var(--surf);
   --button-bezel: 1px;
-  --button-bg: var(--surf);
-  --button-edge: var(--line);
+  --button-bg: light-dark(#ffffff, #323232);
+  --button-edge: light-dark(#c4c4c4, #5c5c5c);
   --button-height: auto;
   --button-hover-1: var(--surf);
   --button-hover-2: var(--surf);
-  --button-hover-bg: var(--surf);
-  --button-hover-edge: var(--line);
+  --button-hover-bg: light-dark(#f2f2f2, #3b3b3b);
+  --button-hover-edge: light-dark(#adadad, #6e6e6e);
   --button-pad-x: 12px;
   --button-pad-y: 4px;
-  --button-quiet: var(--mut);
+  --button-quiet: var(--fg);
   --button-shadow: none;
   --button-side-bezel: 0px;
   --button-text: var(--fg);
   --card-bg: transparent;
-  --card-edge: var(--line);
+  --card-edge: var(--line-soft);
   --card-gap-x: 10px;
   --card-gap-y: 6px;
+  --card-lift: 0 1px 2px light-dark(rgb(30 45 66 / 0.07), transparent);
   --card-pad-x: 10px;
   --card-pad-y: 8px;
   --card-shadow: none;
@@ -56,8 +57,12 @@
   --chamfer: 0px;
   --chat-notice-inset: 4px;
   --check-bezel: 1px;
-  --check-bg: var(--line);
-  --check-bg-on: var(--neon);
+  --check-bg: light-dark(#6a7586, #2b323e);
+  --check-bg-on: light-dark(#265f95, #4c8ddb);
+  --check-disabled-bg: light-dark(#d5dce5, #343b47);
+  --check-disabled-knob: light-dark(#f7f9fb, #687183);
+  --check-disabled-knob-edge: light-dark(#b3bfcc, transparent);
+  --check-disabled-on-bg: color-mix(in srgb, var(--check-bg-on) 40%, var(--group-bg));
   --check-dot: transparent;
   --check-dot-blur: 1px;
   --check-dot-left: 8px;
@@ -72,37 +77,46 @@
   --check-edge-right-on: var(--neon);
   --check-h: 20px;
   --check-indicator-glow: none;
-  --check-knob: var(--fg);
+  --check-knob: light-dark(#ffffff, #d3dae4);
   --check-knob-h: 16px;
   --check-knob-left: 2px;
-  --check-knob-on: var(--on-accent);
+  --check-knob-on: #ffffff;
   --check-knob-on-shadow: none;
   --check-knob-radius: 50%;
   --check-knob-shadow: none;
   --check-knob-top: 2px;
   --check-knob-w: 16px;
+  --check-ring: light-dark(#6a7586, #97a3b6);
   --check-shadow: none;
   --check-shadow-on: none;
   --check-travel: 16px;
   --check-w: 36px;
+  --choice-on-bg: light-dark(#dfe9f3, #233a4e);
+  --choice-on-edge: var(--neon);
   --chip-gap: 2px;
   --chip-left: 6px;
   --chip-right: 2px;
   --clear: transparent;
   --code-bg: var(--surf);
-  --code-edge: var(--line);
+  --code-edge: var(--line-soft);
   --code-pad-x: 8px;
   --code-pad-y: 6px;
   --control-motion: 0.15s;
-  --control-text-max: 22em;
+  --control-text-max: 21rem;
   --corner-display: none;
   --corner-glow: none;
-  --deep: light-dark(#ececec, #333333);
+  --danger-bg: light-dark(#fdf1f2, #3b2027);
+  --danger-edge: light-dark(#e4bfc4, #964c58);
+  --danger-hover-bg: light-dark(#f9e1e4, #4c2932);
+  --danger-solid: light-dark(#b3261e, #b0392f);
+  --danger-solid-hover: light-dark(#9e211a, #9b3229);
+  --danger-text: light-dark(#9a2536, #ffaeb5);
+  --deep: light-dark(#eceff2, #2b323e);
   --edge: none;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;
   --editor-actions-margin-top: 10px;
-  --editor-bg: var(--surf);
+  --editor-bg: var(--card-bg);
   --editor-h4-margin-top: 12px;
   --editor-pad-bottom: 10px;
   --editor-pad-x: 10px;
@@ -116,10 +130,10 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: light-dark(#1f1f1f, #e6e6e6);
-  --field-bg: var(--surf);
-  --field-edge: var(--line);
-  --field-edge-bottom: var(--line);
+  --fg: light-dark(#22242a, #f5f7fa);
+  --field-bg: light-dark(#fcfdff, #171c24);
+  --field-edge: light-dark(#748397, #8090a6);
+  --field-edge-bottom: var(--field-edge);
   --field-gap: 4px;
   --field-height: auto;
   --field-number-width: 6.5em;
@@ -142,30 +156,31 @@
   --fs-13: 13px;
   --fs-body: 14px;
   --fs-narrow: 11px;
+  --fs-page: 26px;
   --gm-metal-1: transparent;
   --gm-metal-2: transparent;
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
-  --group-bezel: 0px;
-  --group-bg: none;
+  --group-bezel: 1px;
+  --group-bg: light-dark(#ffffff, #242a34);
   --group-clip: none;
-  --group-edge: transparent;
-  --group-margin-top: 0px;
+  --group-edge: light-dark(#a9b6c6, #46536a);
+  --group-margin-top: 12px;
   --group-pad-narrow: 8px;
-  --group-pad-x: 0px;
-  --group-pad-y: 0px;
+  --group-pad-x: 16px;
+  --group-pad-y: 6px;
   --group-shadow: none;
   --h3-color: var(--fg);
-  --h3-margin-bottom: 2px;
+  --h3-margin-bottom: 14px;
   --h3-pad-bottom: 0px;
   --h3-rule: none;
   --h3-shadow: none;
-  --h4-color: var(--mut);
+  --h4-color: var(--fg);
   --h4-family: var(--sans);
-  --h4-margin-bottom: 4px;
-  --h4-margin-top: 16px;
-  --h4-size: 12px;
-  --h4-weight: 400;
+  --h4-margin-bottom: 6px;
+  --h4-margin-top: 2px;
+  --h4-size: 13px;
+  --h4-weight: 600;
   --hairline: 1px;
   --heading-gap: 8px;
   --heading-marker: 0px;
@@ -185,7 +200,8 @@
   --inline-gap: 8px;
   --items-gap: 2px;
   --legend-inset: 6px;
-  --line: light-dark(#d0d0d0, #3a3a3a);
+  --line: light-dark(#b9b9b9, #525d70);
+  --line-soft: light-dark(#d6d6d6, #384152);
   --line-height: 1.45;
   --lk-bg: transparent;
   --lk-chamfer: 8px;
@@ -203,12 +219,13 @@
   --lk-mini-line-h: 2px;
   --lk-module-accent: #6bf8ff;
   --lk-module-glow: 0 0 6px var(--lk-module-accent);
+  --lk-neon-accent: light-dark(#007a43, #2bff88);
   --lk-on-edge: var(--neon);
   --lk-on-shadow: none;
   --lk-pad: 6px;
-  --lk-plain-accent: light-dark(#2b5d8a, #7aa2c8);
+  --lk-plain-accent: light-dark(#265f95, #84bafd);
   --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
-  --lk-plain-border: light-dark(#d0d0d0, #3a3a3a);
+  --lk-plain-border: light-dark(#d0d0d0, #525252);
   --lk-plain-radius: 6px;
   --lk-text: var(--mut);
   --lk-width: 104px;
@@ -224,46 +241,49 @@
   --metal-thumb-pattern-y: 4px;
   --metal-thumb-stripe-end: 3px;
   --metal-thumb-stripe-size: 2px;
-  --meter-bg: var(--line);
+  --meter-bg: light-dark(#a3a3a3, #6a6a6a);
   --meter-h: 6px;
   --meter-shadow: none;
   --meter-w: 150px;
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#555555, #a0a0a0);
+  --mut: light-dark(#4a505a, #bac3d0);
   --nav-bezel: 1px;
-  --nav-bg: none;
-  --nav-button-pad-x: 10px;
+  --nav-bg: light-dark(#fafbfc, #1c2129);
+  --nav-button-pad-x: 8px;
   --nav-button-pad-y: 6px;
-  --nav-current-bg: var(--deep);
+  --nav-current-bg: color-mix(in srgb, var(--neon) 12%, var(--nav-bg));
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
-  --nav-current-text: var(--fg);
-  --nav-divider-dark: #3a3a3a;
-  --nav-divider-light: #d0d0d0;
-  --nav-edge: var(--line);
-  --nav-gap: 8px;
-  --nav-hover-bg: var(--surf);
+  --nav-current-text: var(--neon);
+  --nav-divider: light-dark(#d6d6d6, #384152);
+  --nav-edge: var(--line-soft);
+  --nav-gap: 12px;
+  --nav-hover-bg: light-dark(#edf1f7, #272e39);
   --nav-marker-glow: none;
   --nav-narrow-pad-y: 8px;
-  --nav-pad-right: 10px;
-  --nav-pad-x: 10px;
+  --nav-pad-right: 8px;
+  --nav-pad-x: 8px;
   --nav-pad-y: 14px;
   --nav-text: var(--fg);
   --nav-text-hover: var(--fg);
-  --nav-width: 190px;
-  --neon: light-dark(#2b5d8a, #7aa2c8);
+  --nav-width: 200px;
+  --neon: light-dark(#265f95, #84bafd);
   --note-margin-top: 6px;
-  --ok-solid: light-dark(#2f6b46, #7fb894);
+  --notice-info-bg: color-mix(in srgb, var(--neon) 8%, var(--group-bg));
+  --ok-solid: var(--neon);
   --on-accent: light-dark(#ffffff, #1f1f1f);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
-  --pages-pad-x: 22px;
-  --pages-pad-y: 14px;
+  --pages-pad-x: 24px;
+  --pages-pad-y: 20px;
   --phrase-basis: 10em;
   --placeholder: var(--mut);
-  --primary-edge: var(--neon);
+  --primary-bg: light-dark(#1b4f86, #255fa3);
+  --primary-hover-bg: light-dark(#174677, #2c6cb6);
+  --primary-edge: var(--primary-bg);
+  --primary-text: #ffffff;
   --primary-shadow: none;
   --primary-text-shadow: none;
   --progress-min: 4em;
@@ -297,22 +317,25 @@
   --range-w: 160px;
   --round: 50%;
   --row-gap: 16px;
-  --row-pad-y: 8px;
-  --rowline: var(--line);
+  --row-pad-y: 10px;
+  --rowline: light-dark(#dce3eb, #364050);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
-  --search-edge: var(--line);
-  --search-edge-bottom: var(--line);
-  --search-text: var(--mut);
+  --search-edge: var(--field-edge);
+  --search-edge-bottom: var(--field-edge);
+  --search-text: var(--fg);
   --select-arrow-pad: 26px;
   --select-arrow-x: 9px;
   --select-narrow-pad: 6px;
-  --selection: light-dark(Highlight, Highlight);
+  --selection: var(--neon);
   --server-kind-basis: 26em;
   --slider-w: 150px;
+  --soft-bg: light-dark(#eaeff6, #323a48);
+  --soft-edge: light-dark(#b9c5d4, #5b687d);
+  --soft-hover-bg: light-dark(#e1e8f2, #3c4454);
   --stack-gap: 6px;
-  --surf: light-dark(#ffffff, #2a2a2a);
+  --surf: light-dark(#ffffff, #242a34);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 4px;
@@ -321,12 +344,498 @@
   --thumb-2: var(--neon);
   --thumb-shadow: none;
   --thumb-stripe: transparent;
-  --track-brand: 0;
+  --track-brand: 0.12em;
   --track-button: 0;
   --track-choice: 0;
   --track-page: 0;
   --track-section: 0;
-  --warn: light-dark(#a3352b, #d98a80);
-  --weight-label: 400;
+  --warn: light-dark(#a3352b, #f09c91);
+  --weight-label: 600;
   --why-margin-top: 4px;
+}
+
+#settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
+#settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
+#settings[data-look="plain"] section[data-page] {
+  --section-inset: 12px;
+  --section-gap: 22px;
+  --section-title-gap: 10px;
+  --section-max: calc(760px + 2 * (var(--section-inset) + var(--hairline)));
+  max-width: var(--section-max);
+  /* A quarter of the spare width goes left of the column, so it stays near the sidebar without hugging it. */
+  margin-inline: max(0px, (100% - var(--section-max)) / 4) auto;
+}
+#settings[data-look="plain"] .page-heading,
+#settings[data-look="plain"] .grp > h4 { padding-inline: calc(var(--section-inset) + var(--hairline)); }
+#settings[data-look="plain"] .grp { margin-top: var(--section-gap); padding: 0; border: 0; background: none; }
+#settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) {
+  padding: 2px var(--section-inset) 4px;
+  border: var(--hairline) solid var(--group-edge);
+  border-radius: 10px;
+  background: var(--group-bg);
+  box-shadow: var(--card-lift);
+}
+#settings[data-look="plain"] .grp:has(> h4) > .grp-body { display: block; }
+@media (min-width: 561px) {
+  #settings[data-look="plain"] section[data-page] {
+    --section-inset: 20px;
+    --section-gap: 28px;
+  }
+}
+#settings[data-look="plain"] .grp > h4,
+#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
+  font: 600 16px/1.25 var(--sans);
+  color: var(--h4-color);
+}
+#settings[data-look="plain"] .grp > h4 { margin: 0 0 var(--section-title-gap); }
+#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) {
+  --title-space: calc(20px + var(--section-title-gap));
+  margin-top: calc(var(--section-gap) + var(--title-space));
+}
+#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
+  position: absolute;
+  inset-inline-start: var(--section-inset);
+  inset-block-start: calc(-1 * var(--title-space) - var(--hairline));
+}
+#settings[data-look="plain"] main :is(button:not(.primary, .chip > button), a.quiet) { font-weight: 500; }
+#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet) {
+  border-color: var(--soft-edge);
+  background: var(--soft-bg);
+  color: var(--button-quiet);
+}
+#settings[data-look="plain"] main :is(button:not(.primary, .destructive, .chip > button), a.quiet):not(:disabled, [aria-disabled="true"]):hover {
+  border-color: var(--soft-edge);
+  background: var(--soft-hover-bg);
+}
+/* A destructive action rests as a quiet button with a red label beside its neighbours; it turns red on hover, and solid red only to confirm. */
+#settings[data-look="plain"] main button.destructive { border-color: var(--soft-edge); background: var(--soft-bg); color: var(--danger-text); }
+#settings[data-look="plain"] main button.destructive:not(.confirm, :disabled, [aria-disabled="true"]):hover { border-color: var(--danger-edge); background: var(--danger-hover-bg); }
+/* Position the trash icon absolutely inside the button so hidden label text cannot shift it vertically in WebKitGTK. */
+#settings[data-look="plain"] main button.destructive.remove-compact {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 30px;
+  padding: 0;
+  border-color: var(--clear);
+  background: none;
+  font-size: 0;
+  line-height: 0;
+}
+#settings[data-look="plain"] main button.destructive.remove-compact:is(:hover, :focus-visible) {
+  border-color: var(--danger-edge);
+  background: var(--danger-hover-bg);
+}
+#settings[data-look="plain"] main button.destructive.remove-compact::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 4.5h11m-9.5 0 .6 9h6.8l.6-9m-6-.1V2.5h4v1.9M7 7v4m2-4v4' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#settings[data-look="plain"] main button.destructive.confirm { border-color: var(--danger-solid); background: var(--danger-solid); color: var(--primary-text); }
+#settings[data-look="plain"] main button.destructive.confirm:hover { border-color: var(--danger-solid-hover); background: var(--danger-solid-hover); }
+#settings[data-look="plain"] main button.primary { border-color: var(--primary-edge); background: var(--primary-bg); color: var(--primary-text); }
+#settings[data-look="plain"] main button.primary:not(:disabled, [aria-disabled="true"]):hover { border-color: var(--primary-hover-bg); background: var(--primary-hover-bg); }
+#settings[data-look="plain"] main button:disabled { opacity: 0.78; }
+/* Off is a ringed, unfilled track in both schemes, so it reads apart from the filled on track; a switch that can't change has neither. */
+#settings[data-look="plain"] main input[type="checkbox"]:not(:disabled, :checked:not([data-pending]), [data-pending="true"]) { box-shadow: inset 0 0 0 1.5px var(--check-ring); }
+#settings[data-look="plain"] main input[type="checkbox"]:disabled { opacity: 1; box-shadow: none; background: var(--check-disabled-bg); cursor: not-allowed; }
+#settings[data-look="plain"] main input[type="checkbox"]:disabled::after { background: var(--check-disabled-knob); box-shadow: 0 0 0 1px var(--check-disabled-knob-edge); }
+#settings[data-look="plain"] main input[type="checkbox"]:disabled:is(:checked:not([data-pending]), [data-pending="true"]) { background: var(--check-disabled-on-bg); }
+#settings[data-look="plain"] .word-add > input { max-width: none; }
+
+#settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
+#settings[data-look="plain"] details.fold .row > .ctl :is(input, select, textarea) { font-size: var(--fs-body); }
+#settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
+#settings[data-look="plain"] .lk { text-transform: none; font-size: var(--fs-12); }
+#settings[data-look="plain"] .entries > .note { padding-inline: 0; }
+#settings[data-look="plain"] .row[data-label="version"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px var(--row-gap);
+}
+#settings[data-look="plain"] .row[data-label="version"] > .what { max-width: none; }
+#settings[data-look="plain"] .row[data-label="version"] > .ctl,
+#settings[data-look="plain"] .row[data-label="version"] .app-version { display: contents; }
+#settings[data-look="plain"] .app-version > output.badge { justify-self: end; text-align: end; }
+#settings[data-look="plain"] .app-version > .build-badge {
+  grid-column: 1 / -1;
+  justify-self: start;
+  border: 0;
+  padding: 0;
+  color: var(--mut);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  text-align: start;
+}
+#settings[data-look="plain"] .app-version > .build-badge > a.quiet {
+  padding: 1px 7px;
+  font-size: inherit;
+  line-height: 1.35;
+}
+#settings[data-look="plain"] .app-version > .note { grid-column: 1 / -1; text-align: start; }
+/* Plain draws its own picker arrow inside a reserved right padding, so a picker's content box is the
+   same measurable box in Chromium and native WebKitGTK, where the native arrow would overlay the text. */
+#settings[data-look="plain"] select {
+  appearance: none;
+  padding-right: var(--select-arrow-pad);
+  background-image: var(--arrow);
+  background-repeat: no-repeat;
+  background-position: right var(--select-arrow-x) center;
+}
+#settings[data-look="plain"] details > summary {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  gap: 8px;
+  margin: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-button);
+  background: none;
+  color: var(--fg);
+  font: 500 var(--fs-13)/1.34 var(--sans);
+  list-style: none;
+  cursor: pointer;
+}
+#settings[data-look="plain"] details > summary::-webkit-details-marker { display: none; }
+#settings[data-look="plain"] details > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: auto;
+  order: 1;
+  border-right: 1.5px solid var(--mut);
+  border-bottom: 1.5px solid var(--mut);
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--control-motion);
+}
+#settings[data-look="plain"] details[open] > summary::before { transform: translateY(1px) rotate(-135deg); }
+#settings[data-look="plain"] details > summary:is(:hover, :focus-visible) { background: var(--soft-hover-bg); }
+#settings[data-look="plain"] .choice .under > details.fold > summary { padding-inline: 0 6px; }
+#settings[data-look="plain"] .grp-body > details.fold { margin-block: 0; }
+#settings[data-look="plain"] .grp-body > details.fold > summary {
+  min-height: 44px;
+  padding-inline: 0 4px;
+  font: var(--weight-label) var(--fs-body)/1.4 var(--sans);
+}
+#settings[data-look="plain"] .what > .state { margin-top: 4px; font: 400 var(--fs-13)/1.4 var(--sans); color: var(--mut); }
+#settings[data-look="plain"] .row[data-label="ending phrases"] .what > .note { max-width: 62ch; }
+#settings[data-look="plain"] .what > .state > .note { margin: 0; font-size: var(--fs-13); line-height: 1.4; }
+#settings[data-look="plain"] :is(.row, .choice) { border-bottom-color: var(--rowline); }
+#settings[data-look="plain"] .card legend { color: var(--fg); font-family: var(--sans); }
+#settings[data-look="plain"] .card > button.destructive { align-self: center; }
+#settings[data-look="plain"] .trow.kind-add:has(.mini) { align-items: flex-end; }
+#settings[data-look="plain"] .server-list > .trow.server { row-gap: 2px; padding: var(--row-pad-y) 0; border-bottom: var(--hairline) solid var(--rowline); }
+#settings[data-look="plain"] .server-list > .trow.server > .phrase { font-size: var(--fs-body); }
+/* Beside the sidebar a saved server reads like a setting row: its name over its address, its Edit centred beside both. */
+@media (min-width: 561px) {
+  #settings[data-look="plain"] .server-list > .trow.server { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--row-gap); }
+  #settings[data-look="plain"] .server-list > .trow.server > .phrase { grid-area: 1 / 1; }
+  #settings[data-look="plain"] .server-list > .trow.server > .supporting { grid-area: 2 / 1; }
+  #settings[data-look="plain"] .server-list > .trow.server > .tail { grid-area: 1 / 2 / span 2; margin: 0; }
+}
+#settings[data-look="plain"] :is(.supporting, .choice :is(.device, .facts), .grp-body :is(.note, .applied), .editor .about, .entry header, .kind-help, .suggestions .suggested, .mini) {
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+#settings[data-look="plain"] .fields > .row > .what { font-size: var(--fs-13); }
+#settings[data-look="plain"] .choices > .editor { border-color: var(--line-soft); }
+#settings[data-look="plain"] nav button { font-weight: 500; line-height: 1.3; }
+#settings[data-look="plain"] .items { gap: 14px; }
+#settings[data-look="plain"] .nav-group { gap: 4px; }
+#settings[data-look="plain"] .nav-group-label {
+  font-size: var(--fs-12);
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+/* The current page keeps the same weight as the rest, so its label never rewraps when chosen. */
+#settings[data-look="plain"] nav button { white-space: nowrap; }
+#settings[data-look="plain"] nav button[aria-current="page"] {
+  background-image: linear-gradient(var(--neon), var(--neon));
+  background-repeat: no-repeat;
+  background-position: left center;
+  background-size: 3px calc(100% - 10px);
+}
+#settings[data-look="plain"] .what > :is(label, span):first-child { font-weight: var(--weight-label); }
+/* A jump to another page is a quiet button like the rest; its arrow says it leaves the page while disclosures use v/^. */
+#settings[data-look="plain"] .trow.settings-jump { justify-content: flex-end; }
+#settings[data-look="plain"] .settings-jump > button::after {
+  content: "";
+  display: inline-block;
+  vertical-align: -0.15em;
+  width: 13px;
+  height: 13px;
+  margin-inline: 6px -2px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8h10m-4-4 4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#settings[data-look="plain"] .note.banner[data-tone="info"] {
+  border-color: var(--clear);
+  border-inline-start-color: var(--group-edge);
+  border-inline-start-width: 3px;
+  background: var(--notice-info-bg);
+}
+@media (min-width: 1000px) {
+  #settings[data-look="plain"] .grp { --row-pad-y: 12px; }
+}
+#settings[data-look="plain"] .what small { font-size: 13px; line-height: 1.4; }
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .page-heading { padding-bottom: 12px; }
+  #settings[data-look="plain"] .next-dictation > .next-detail { display: block; }
+  #settings[data-look="plain"] .next-separator { display: none; }
+  #settings[data-look="plain"] .row:has(> .ctl input[type="checkbox"]):not(:has(> .ctl :is(input:not([type="checkbox"]), select, textarea, button))) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(42%);
+    align-items: start;
+  }
+  #settings[data-look="plain"] nav .page-picker {
+    border-color: var(--line-soft);
+    background-color: var(--soft-bg);
+    font-size: 17px;
+    font-weight: var(--weight-label);
+  }
+}
+@media (min-width: 780px) {
+  #settings[data-look="plain"] :is(
+    .page-summary, .what small, .what > .state, .next-dictation, .supporting,
+    .choice :is(.device, .facts), .grp-body :is(.note, .applied), .app-version > .build-badge
+  ) { font-size: var(--fs-body); }
+  #settings[data-look="plain"] .page-summary { font-size: 15px; }
+  #settings[data-look="plain"] .what small { font-size: var(--fs-body); }
+  #settings[data-look="plain"] .what > .state > .note { font-size: inherit; }
+  #settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge,
+  #settings[data-look="plain"] .app-version > output.badge { font-size: var(--fs-body); }
+}
+/* A row's typing field or picker gets one shared width, also under the Writing key's wrapper stack beside its
+   Clear button, so a form's fields line up and the label keeps its side. */
+#settings[data-look="plain"] .ctl > .stack > :is(input:not([type="checkbox"], [type="range"], [type="number"], [type="search"]), select, textarea),
+#settings[data-look="plain"] .row[data-label="writing api key"] .ctl > .stack > .stack > input {
+  width: var(--control-text-max);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#settings[data-look="plain"] details[data-fold="chat/writing/endpoint"] > .row:last-of-type { border-bottom: 0; }
+#settings[data-look="plain"] details[data-fold="chat/writing/prompt"] {
+  margin: 0;
+  border-bottom: var(--hairline) solid var(--rowline);
+}
+#settings[data-look="plain"] details[data-fold="chat/writing/prompt"] > .row {
+  padding: var(--row-pad-y) 0 0;
+  border-bottom: 0;
+}
+#settings[data-look="plain"] .writing-setup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--inline-gap);
+  padding-top: var(--stack-gap);
+}
+/* The setup notice and its jump read as one callout: one tinted box, the jump at its end. */
+#settings[data-look="plain"] .writing-setup:has(> .banner:not([hidden])) {
+  margin-top: var(--row-pad-y);
+  padding: 4px 4px 4px 0;
+  border-inline-start: 3px solid var(--group-edge);
+  border-radius: var(--radius-input);
+  background: var(--notice-info-bg);
+}
+#settings[data-look="plain"] .writing-setup > .banner { flex: 1 1 18em; margin: 0; border: 0; background: none; }
+#settings[data-look="plain"] .writing-setup > .settings-jump { margin: 0 0 0 auto; }
+#settings[data-look="plain"] .writing-setup:not(:has(> :not([hidden]))) { display: none; }
+/* The recognizer's readiness and the action that recovers it read as one strip between the hint and the choices. */
+#settings[data-look="plain"] .row:has(+ .recognizer-status:not(:has(> :not([hidden])))) { border-bottom-color: var(--rowline); }
+#settings[data-look="plain"] .row:has(+ .recognizer-status) { padding-bottom: 8px; border-bottom-color: var(--clear); }
+#settings[data-look="plain"] .recognizer-status {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-input);
+  background: var(--notice-info-bg);
+}
+#settings[data-look="plain"] .recognizer-status > .next-dictation { position: relative; margin: 0; padding-inline-start: 24px; line-height: 1.45; }
+#settings[data-look="plain"] .recognizer-status > .trow.recovery { margin: 0; padding-inline-start: 24px; }
+#settings[data-look="plain"] .recognizer-status > .trow.recovery > button { text-align: start; }
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .recognizer-status > .trow.recovery { padding-inline-start: 0; }
+}
+#settings[data-look="plain"] .next-dictation::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 0;
+  width: 16px;
+  height: 16px;
+  background: var(--mut);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='m5.2 8.2 1.9 1.9 3.8-4' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#settings[data-look="plain"] .next-dictation[data-state="busy"]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M8 4.5V8l2.3 1.6' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .next-dictation[data-state="paused"]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M6.5 5.5v5m3-5v5' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .next-dictation[data-state="failed"]::before {
+  background: var(--warn);
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round' stroke-linejoin='round' d='M8 2 15 14H1Zm0 4.5v3m0 2h.01'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .next-dictation[data-state="failed"] > .next-detail:last-child { color: var(--warn); }
+/* The open microphone names its state: open, paused by the user, or missing while listening. */
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='5.5' y='1.5' width='5' height='8.5' rx='2.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge:not([data-state="open"])::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='5.5' y='1.5' width='5' height='8.5' rx='2.5' fill='none' stroke='black' stroke-width='1.25'/%3E%3Cpath d='M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M2 2l12 12' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge[data-state="paused"] { color: var(--mut); }
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge[data-state="missing"] { color: var(--warn); }
+#settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
+/* The keybind editor's action and mode pickers share one width. */
+#settings[data-look="plain"] .keys .keys-group { display: grid; align-items: center; gap: 5px; }
+#settings[data-look="plain"] .keys .keys-group:not(.keys-actions) { grid-template-columns: repeat(2, 6.25em); }
+#settings[data-look="plain"] .keys .keys-actions { grid-template-columns: max-content max-content; }
+#settings[data-look="plain"] .keys .keys-group > select { width: 100%; box-sizing: border-box; }
+#settings[data-look="plain"] .keys kbd.key {
+  min-width: 5.5ch;
+  padding: 2px 8px;
+  border: var(--hairline) solid var(--field-edge);
+  border-radius: var(--radius-input);
+  background: var(--field-bg);
+  font-family: var(--sans);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+}
+#settings[data-look="plain"] .choice[data-on="true"] {
+  background: none;
+  box-shadow: inset 3px 0 0 var(--choice-on-edge);
+}
+#settings[data-look="plain"] .badge[data-on="true"] { background: var(--choice-on-bg); }
+#settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge,
+#settings[data-look="plain"] .app-version > output.badge {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  font: 500 var(--fs-13) var(--sans);
+  text-align: right;
+}
+/* The cached built-in model's picker already ends in "— Ready"; every other state keeps its badge. */
+#settings[data-look="plain"] .row[data-label="wake model (dictation)"] .badge[data-on="true"] { display: none; }
+/* From this width the capped column leaves the wake model picker room beside its label, like every other picker. */
+@media (min-width: 1000px) {
+  #settings[data-look="plain"] .row[data-label="wake model (dictation)"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
+  #settings[data-look="plain"] .row[data-label="wake model (dictation)"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
+}
+@media (min-width: 780px) {
+  #settings[data-look="plain"] .row[data-label="microphone"].wide { flex-direction: row; align-items: center; gap: var(--row-gap); }
+  #settings[data-look="plain"] .row[data-label="microphone"] .ctl > .stack.wide { width: auto; max-width: 100%; align-items: flex-end; }
+}
+@media (min-width: 561px) {
+  #settings[data-look="plain"] .table .trow.ending { box-shadow: inset 0 -1px var(--rowline); }
+  #settings[data-look="plain"] section[data-page="commands"] .row.wide > .ctl { justify-content: flex-start; }
+  /* The two Keys actions share one line where they fit; the save and failure messages keep their own line below them. */
+  #settings[data-look="plain"] .row[data-label="add a keybind"] > .ctl > .stack { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+  #settings[data-look="plain"] .row[data-label="add a keybind"] :is(.applied, .note) { flex: 1 0 100%; text-align: right; }
+}
+@media (min-width: 780px) {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 14em) max-content;
+    column-gap: 10px;
+  }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .what { grid-column: 1 / -1; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] > .ctl { display: contents; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: center;
+    row-gap: 0;
+    max-width: none;
+  }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .table { display: contents; }
+  #settings[data-look="plain"] .table .trow.ending,
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add.phrase-add {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: center;
+  }
+  #settings[data-look="plain"] .table .trow.ending { padding-block: 4px; }
+  #settings[data-look="plain"] .table .trow.ending > .phrase { min-width: 0; max-width: 22em; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions { display: contents; }
+  #settings[data-look="plain"] .table .trow.ending select { width: 100%; min-width: 0; box-sizing: border-box; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add.phrase-add > select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    box-sizing: border-box;
+  }
+  /* A new phrase's field fills its column without its default text width widening that column. */
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add.phrase-add > input {
+    width: 0;
+    min-width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+  }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .ctl > .stack.wide > .note { grid-column: 1 / -1; }
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .trow.add { margin-top: 8px; }
+}
+#settings[data-look="plain"] .table .trow.ending > .phrase,
+#settings[data-look="plain"] .choices :is(.choice, .server) > .phrase { font: var(--weight-label) var(--fs-13)/1.4 var(--sans); color: var(--fg); }
+#settings[data-look="plain"] .choices > .choice > .phrase { font-size: var(--fs-body); }
+/* Once the model picker drops below its name, the name has the whole line. */
+@media (max-width: 999px) {
+  #settings[data-look="plain"] .choices > .choice > .phrase { grid-column: 2 / -1; }
+}
+/* Below the desktop grid, short ending phrases share one line with their aligned action picker and Remove;
+   long phrases take their own full line and wrap cleanly above the actions. */
+@media (max-width: 779px) {
+  #settings[data-look="plain"] .row[data-label="ending phrases"] .table { gap: 0; }
+  #settings[data-look="plain"] .table .trow.ending {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding-block: 5px;
+    box-shadow: inset 0 -1px var(--rowline);
+  }
+  #settings[data-look="plain"] .table .trow.ending > .phrase { flex: 1 0 auto; max-width: 100%; min-width: 0; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions { flex: 0 0 auto; margin-left: auto; max-width: 100%; gap: 4px; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions > .stack { flex: 0 1 auto; min-width: 0; }
+  #settings[data-look="plain"] .table .trow.ending .ending-actions select {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    font-size: var(--fs-13);
+    padding-inline: 8px 24px;
+  }
+}
+/* Keep the first section close to the narrow toolbar. */
+@media (max-width: 560px) {
+  #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
+  #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
+  #settings[data-look="plain"][data-searching="false"] section[data-page] > .grp:first-of-type:not(:has(> h4)) { margin-top: calc(6px + var(--title-space)); }
 }

@@ -2,7 +2,7 @@
 
 The running app: looks, settings, history and recordings, controls, errors and login.
 
-- **Four fixed looks for the desktop UI.** `look` is plain (default), gunmetal, holo or neon. Each look is static Settings CSS plus one overlay palette; nothing about it can be overridden, and a saved `themes` key is refused. The overlay hangs from the top of the usable area at one 460 × 200 size, and plain and neon follow the system theme.
+- **Four fixed looks for the desktop UI.** `look` is Plain (default), Gunmetal, Holo or Neon. Plain and Neon use `color_scheme` (system by default, light or dark) in Settings and the overlay. The overlay is 460 × 200 at the top of usable space. A saved `themes` key is refused.
   Why: plain gives a neutral first impression; per-property overrides were mostly colour knobs, not real customization.
   Rejected: per-property overrides (#470), dropping the neon pill, y = 0, a size per look.
 - **The overlay shows on the monitor under the pointer.** One kept surface per monitor; each show asks Hyprland which monitor has focus and draws at the top of that monitor's usable area at its scale, with a failed query falling back to the surface with no output that Hyprland places itself.
@@ -18,7 +18,7 @@ The running app: looks, settings, history and recordings, controls, errors and l
   captures (1 to 1000) in one file in the per-user data directory; switching it off stops writes and deletes nothing.
   Why: the user can recover what they dictated; text alone never leaves the computer. Rejected: opt-in like the
   recordings, deleting entries when switched off.
-- **The last dictation is an in-memory draft.** Settings → History & recordings holds the latest capture, also when it failed or was cancelled, to
+- **The last dictation is an in-memory draft.** Settings → History & privacy holds the latest capture, even a failed or cancelled one, to
   edit and Copy; a newer capture waits while the draft is edited. Why: fix a dictation without dictating it again;
   Windows refuses to bring the bound window to the front from Settings, so Paste could not work there.
   Rejected: persisting drafts, replacing edits, Paste into the bound window, a self-retrying partial delivery.

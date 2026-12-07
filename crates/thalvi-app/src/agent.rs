@@ -50,11 +50,13 @@ const COMMANDS: [&str; 22] = [
 ];
 
 /// The settings pages `show` opens: the ids the Settings window defines.
-const PAGES: [&str; 7] = [
+const PAGES: [&str; 9] = [
     "listening",
     "recognition",
     "commands",
+    "providers",
     "chat",
+    "formatting",
     "overlay",
     "history",
     "app",
@@ -936,6 +938,7 @@ fn settings_set(running: &impl Running, change: &Value) -> String {
     let mut overlay_only = plan.current.clone();
     overlay_only.overlay = plan.config.overlay;
     overlay_only.look = plan.config.look;
+    overlay_only.color_scheme = plan.config.color_scheme;
     let applies = if (capturing(&running.status().borrow())
         || matches!(&*running.status().borrow(), Status::Working { .. }))
         && overlay_only != plan.config
@@ -968,7 +971,7 @@ async fn metrics_summary(running: &impl Running) -> String {
     if !running.config().recordings.metrics {
         return done(json!({
             "enabled": false,
-            "message": "Metrics are off. Turn them on in Settings → History & recordings, or send settings set with {\"recordings\": {\"metrics\": true}}.",
+            "message": "Metrics are off. Turn them on in Settings → History & privacy, or send settings set with {\"recordings\": {\"metrics\": true}}.",
         }));
     }
     let dir = match running.recordings() {
@@ -1588,7 +1591,7 @@ mod tests {
     fn clean_dictation_is_refused_without_a_writing_endpoint_and_stored_only_when_on() {
         let bare = Rig::new("clean-bare", "{}");
         let change = json!({"writing": {"clean_dictation": true}});
-        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Chat model → Writing first.";
+        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Providers first.";
         assert_eq!(
             bare.ask(&Request::SettingsCheck {
                 settings: change.clone()
@@ -1862,6 +1865,7 @@ mod tests {
         rig.fake.set_status(capturing_status());
         for (change, applies) in [
             (json!({"look": "holo"}), "now"),
+            (json!({"color_scheme": "dark"}), "now"),
             (json!({"overlay": {"show": false}}), "now"),
             (json!({"overlay": {"draft": false}}), "now"),
             (json!({"overlay": {"show": true}, "look": "neon"}), "now"),
@@ -3006,20 +3010,24 @@ mod tests {
             })
         };
         assert_eq!(
-            show(Some("recognition")),
+            show(Some("providers")),
+            json!({"ok": true, "took_effect": true})
+        );
+        assert_eq!(
+            show(Some("formatting")),
             json!({"ok": true, "took_effect": true})
         );
         assert_eq!(show(None), json!({"ok": true, "took_effect": true}));
-        assert_eq!(*lock(&rig.fake.pages), ["recognition"]);
+        assert_eq!(*lock(&rig.fake.pages), ["providers", "formatting"]);
         let unknown = show(Some("wake"));
         assert_eq!(
             unknown,
             json!({"ok": false, "took_effect": false,
-                "error": "That is not a settings page. The pages are listening, recognition, commands, chat, overlay, history, app."})
+                "error": "That is not a settings page. The pages are listening, recognition, commands, providers, chat, formatting, overlay, history, app."})
         );
         assert_eq!(
             rig.fake.shown.load(Ordering::SeqCst),
-            2,
+            3,
             "the unknown page opened nothing"
         );
 

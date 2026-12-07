@@ -2,18 +2,19 @@
 
 import { createServer } from "vite";
 import { chromium, webkit, type Browser, type Page } from "playwright-core";
-import { measureSettingsBoxes } from "./settings-boxes.ts";
+import { fullTextMissing, installStateProbe, measureSettingsBoxes, type StateProbe } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
 
-// The 1000×760 size recorded in #728 checks Recognition only.
+// The 1000×760 size recorded in #728 checks Speech & spelling only.
 const viewports = [
-  { width: 400, height: 680, pages: null },
-  { width: 613, height: 858, pages: null },
-  { width: 640, height: 850, pages: null },
-  { width: 780, height: 680, pages: null },
-  { width: 1000, height: 760, pages: ["Recognition"] },
-  { width: 1280, height: 900, pages: null },
+  { width: 400, height: 680, pages: null, dark: true },
+  { width: 561, height: 680, pages: ["Listening & keys"], dark: true },
+  { width: 613, height: 858, pages: null, dark: false },
+  { width: 640, height: 850, pages: null, dark: false },
+  { width: 780, height: 680, pages: null, dark: false },
+  { width: 1000, height: 760, pages: ["Speech & spelling"], dark: false },
+  { width: 1280, height: 900, pages: null, dark: true },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
 const modes = [
@@ -23,6 +24,13 @@ const modes = [
 const kinds = ["Streaming server", "After-you-stop server"] as const;
 const controls = "button, input:not([type=hidden]), select, textarea, summary, a[href], label, legend, small, code.line, .what > span, .trow > .phrase, .trow > .unit, .badge, .note, .err, .msg, .applied, .next-dictation, .entry p, .entry header, [role=button], [role=switch], [role=tab], [tabindex]:not([tabindex='-1'])";
 
+/** The in-page state probe that `installStateProbe` defines; only called inside `page.evaluate`. */
+declare function probe(): StateProbe;
+/** Reads `read` once `node`'s scroll from a key press has come to rest; defined with the probe. */
+declare function settled<T>(node: Element, read: () => T): Promise<T>;
+/** Whether `reached` holds once `node`'s scroll from a key press has reached it and come to rest; defined with the probe. */
+declare function scrolledTo(node: Element, reached: () => boolean): Promise<boolean>;
+
 interface Pass {
   engine: string;
   size: string;
@@ -30,13 +38,72 @@ interface Pass {
   mode: string;
   /** The pages this size checks; null checks every page. */
   pages: readonly string[] | null;
+  dark: boolean;
 }
 
 async function check(page: Page, state: string, pass: Pass): Promise<void> {
+  await page.evaluate(() => {
+    for (const node of document.querySelectorAll("[data-overflowing-value], [data-scrolling-text]")) {
+      node.removeAttribute("data-overflowing-value");
+      node.removeAttribute("data-scrolling-text");
+    }
+  });
   const { boxes, overflow } = await page.locator(controls).evaluateAll(measureSettingsBoxes, true);
-  const failures = boxes.flatMap(({ label, x, y, w, h, problems }) =>
-    problems.map((problem) => `${label} ${JSON.stringify({ x, y, w, h })}: ${problem}`));
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${state}`;
+  // The long fixture's values outgrow any single-line field. Such a value passes only through a route to all of it: in a
+  // text field, clicked into, End scrolls to the value's end with the caret there and Home brings its start back; a picker
+  // can't scroll, so hovering it and reaching it with Tab must each show its chosen option's full name. Ordinary values,
+  // and placeholders in every mode, must fit.
+  const scrolled = new Set<number>();
+  const routes = new Map<number, string>();
+  if (pass.mode === "long") {
+    for (const field of await page.$$("[data-overflowing-value]")) {
+      const index = Number(await field.getAttribute("data-overflowing-value"));
+      if (await field.evaluate((node) => node instanceof HTMLSelectElement)) {
+        await field.scrollIntoViewIfNeeded();
+        const box = await field.boundingBox();
+        if (box === null) continue;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const hovered = await field.evaluate(fullTextMissing);
+        await park(page);
+        const left = await field.evaluate(fullTextMissing);
+        await field.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        const tabbed = await field.evaluate((select) => document.activeElement === select ? null : "Tab does not come back to it");
+        const focused = tabbed ?? await field.evaluate(fullTextMissing);
+        await field.evaluate((select: HTMLSelectElement) => { select.blur(); });
+        const missing = [hovered === null ? null : `hovered: ${hovered}`, left === null ? "its full name stays shown after the pointer leaves" : null,
+          focused === null ? null : `reached with Tab: ${focused}`].filter((reason) => reason !== null);
+        if (missing.length === 0) scrolled.add(index);
+        else routes.set(index, missing.join("; "));
+        continue;
+      }
+      await field.click();
+      await page.keyboard.press("End");
+      const end = await field.evaluate((input: HTMLInputElement) => scrolledTo(input, () => document.activeElement === input && input.selectionStart === input.value.length &&
+        // WebKit stops a couple of pixels short of the scroll end with the caret already at the value's end.
+        input.scrollLeft > 0 && input.scrollLeft + input.clientWidth >= input.scrollWidth - 3));
+      await page.keyboard.press("Home");
+      const start = await field.evaluate((input: HTMLInputElement) => scrolledTo(input, () => input.selectionStart === 0 && input.scrollLeft === 0));
+      await field.evaluate((input: HTMLInputElement) => { input.blur(); });
+      if (end && start) scrolled.add(index);
+    }
+  }
+  // Prose that scrolls inside its own box passes when Tab can reach it and End and Home scroll it to its end and back.
+  for (const prose of await page.$$("[data-scrolling-text]")) {
+    const reachable = await prose.evaluate((node: HTMLElement) => node.tabIndex >= 0);
+    if (!reachable) continue;
+    await prose.focus();
+    await page.keyboard.press("End");
+    const end = await prose.evaluate((node) => scrolledTo(node, () => node.scrollTop + node.clientHeight >= node.scrollHeight - 3 && node.scrollLeft + node.clientWidth >= node.scrollWidth - 3));
+    await page.keyboard.press("Home");
+    const start = await prose.evaluate((node) => scrolledTo(node, () => node.scrollTop === 0 && node.scrollLeft === 0));
+    await prose.evaluate((node: HTMLElement) => { node.blur(); });
+    if (end && start) scrolled.add(Number(await prose.getAttribute("data-scrolling-text")));  }
+  const failures = boxes.flatMap(({ label, index, x, y, w, h, problems }) =>
+    problems.filter((problem) => !(scrolled.has(index) && (problem.startsWith("value ") || problem.startsWith("picker ") || problem.startsWith("scrolls: "))))
+      .map((problem) => `${label} ${JSON.stringify({ x, y, w, h })}: ${problem}${routes.has(index) && problem.startsWith("picker ") ? ` (${routes.get(index) ?? ""})` : ""}`));
+  const heading = `${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${state}`;
   if (failures.length || overflow.length || boxes.length === 0) {
     console.error(`${heading}\n  ${[...failures, ...overflow, ...(boxes.length === 0 ? ["no controls found"] : [])].join("\n  ")}`);
     process.exitCode = 1;
@@ -48,7 +115,7 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
 // One list of recognizers: its rows line up on one grid and stay inside the card and the window. WebKitGTK sizes
 // a picker from its unbroken option text where Playwright's WebKit shrinks it, so the model picker gets that width.
 async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
-  const failures = await page.locator(".choices").evaluate((list) => {
+  const failures = await page.getByRole("region", { name: "Speech & spelling", exact: true }).locator(".choices").evaluate((list) => {
     const problems: string[] = [];
     const card = list.closest(".grp");
     const pages = document.querySelector("main .pages");
@@ -60,7 +127,13 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     };
     aligned(".choice > input[type=radio]", "radios");
     aligned(".choice > .detail", "row details");
-    aligned(".choice > .tail button", "Edit buttons");
+    const settings = document.getElementById("settings");
+    const prose = settings === null ? "" : getComputedStyle(settings).fontFamily;
+    for (const line of document.querySelectorAll(".choice > .detail > small, .server-list .server > small")) {
+      if (getComputedStyle(line).fontFamily !== prose) {
+        problems.push(`Recognizer description uses a different font from Settings prose: ${line.textContent}`);
+      }
+    }
     if (card !== null) {
       const bounds = card.getBoundingClientRect();
       for (const node of card.querySelectorAll("*")) {
@@ -79,7 +152,7 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
     picker?.style.removeProperty("width");
     return problems;
   });
-  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Recognition > recognizer list`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech & spelling > recognizer list`;
   if (failures.length) {
     console.error(`${heading}\n  ${failures.join("\n  ")}`);
     process.exitCode = 1;
@@ -88,45 +161,440 @@ async function checkRecognizerList(page: Page, pass: Pass): Promise<void> {
   }
 }
 
-async function sweep(page: Page, url: string, pass: Pass): Promise<void> {
+/** At 400×680 the first settings of the opened page must sit above the fold, under the nav's chooser. */
+async function checkFirstSettingsAboveTheFold(page: Page, pass: Pass, name: string): Promise<void> {
+  const problem = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>("main .pages");
+    if (scroller !== null) scroller.scrollTop = 0;
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    if (section === undefined) return "no page is shown";
+    const row = Array.from(section.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer, .server-list > .server button")).find((node) => node.checkVisibility());
+    if (row === undefined) return "the page has no visible row";
+    const box = row.getBoundingClientRect();
+    const nav = document.querySelector("nav")?.getBoundingClientRect();
+    if (box.top >= window.innerHeight) return `the first settings start at y=${String(Math.round(box.top))}, below the ${String(window.innerHeight)} px fold`;
+    if (nav !== undefined && box.top < nav.bottom - 0.5) return `the first settings start at y=${String(Math.round(box.top))}, under the nav (bottom ${String(Math.round(nav.bottom))})`;
+    return null;
+  });
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${name} > first settings above the fold`;
+  if (problem !== null) {
+    console.error(`${heading}\n  ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${heading}: passed`);
+  }
+}
+
+/** At 400×680 in Plain, each default short ending phrase shares one line with its aligned action picker and Remove. */
+async function checkEndingRows(page: Page, pass: Pass): Promise<void> {
+  const problems = await page.evaluate(() => {
+    const section = Array.from(document.querySelectorAll<HTMLElement>("main section[data-page]")).find((node) => !node.hidden);
+    const rows = Array.from(section?.querySelectorAll<HTMLElement>(".trow.ending") ?? []);
+    if (rows.length !== 7) return [`expected the 7 default ending rows, found ${String(rows.length)}`];
+    const columns: { name: string; pickerLeft: number; pickerRight: number; removeLeft: number }[] = [];
+    const found = rows.flatMap((row) => {
+      const phraseNode = row.querySelector(":scope > .phrase");
+      const name = phraseNode?.textContent ?? "?";
+      const phrase = phraseNode?.getBoundingClientRect();
+      const picker = row.querySelector(".ending-actions select")?.getBoundingClientRect();
+      const remove = row.querySelector(".ending-actions button")?.getBoundingClientRect();
+      if (phraseNode === null || phrase === undefined || picker === undefined || remove === undefined) {
+        return [`ending row "${name}" lacks its phrase, picker or Remove`];
+      }
+      const range = document.createRange();
+      range.selectNodeContents(phraseNode);
+      const textBox = range.getBoundingClientRect();
+      const lines = new Set(Array.from(range.getClientRects(), (rect) => Math.round(rect.top))).size;
+      const issues: string[] = [];
+      if (lines > 1) issues.push(`ending row "${name}" wraps its short phrase onto ${String(lines)} lines`);
+      if (Math.abs(phrase.top + phrase.height / 2 - (picker.top + picker.height / 2)) > 2 || textBox.right + 6 > picker.left) {
+        issues.push(`ending row "${name}" does not fit its phrase and picker on one line with spacing`);
+      }
+      if (Math.abs(picker.top + picker.height / 2 - (remove.top + remove.height / 2)) > 1 || remove.left < picker.right) {
+        issues.push(`ending row "${name}" splits or misaligns its picker and Remove`);
+      }
+      columns.push({ name, pickerLeft: picker.left, pickerRight: picker.right, removeLeft: remove.left });
+      return issues;
+    });
+    const first = columns[0];
+    if (first !== undefined) {
+      for (const column of columns.slice(1)) {
+        if (Math.abs(column.pickerLeft - first.pickerLeft) > 1 || Math.abs(column.pickerRight - first.pickerRight) > 1) {
+          found.push(`ending row "${column.name}" shifts its picker column (${column.pickerLeft.toFixed(1)}–${column.pickerRight.toFixed(1)} vs ${first.pickerLeft.toFixed(1)}–${first.pickerRight.toFixed(1)})`);
+        }
+        if (Math.abs(column.removeLeft - first.removeLeft) > 1) {
+          found.push(`ending row "${column.name}" shifts its Remove column (${column.removeLeft.toFixed(1)} vs ${first.removeLeft.toFixed(1)})`);
+        }
+      }
+    }
+    return found;
+  });
+  if (problems.length) fail(pass, "Paste & actions > ending rows", problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > ending rows: short phrases inline with aligned picker and Remove`);
+}
+
+/**
+ * At 400×680 in Plain, Quiet before acting stays reachable: Tab from the sidebar reaches its first control, scrolled wholly
+ * into the window, below the sidebar and uncovered. This replaces a check that the group sat above the fold, which the
+ * approved narrow ending rows (phrase on its own line, picker and Remove below) gave up for unclipped action names.
+ */
+async function checkQuietReachable(page: Page, pass: Pass): Promise<void> {
+  await page.evaluate(() => { document.querySelector<HTMLElement>("nav input, nav select")?.focus(); });
+  let problem: string | null = "Tab never reaches a Quiet before acting control in 200 presses";
+  for (let presses = 0; presses < 200; presses += 1) {
+    await page.keyboard.press("Tab");
+    const found = await page.evaluate(() => settled(document.querySelector("main .pages") ?? document.body, () => {
+      const active = document.activeElement;
+      const group = active?.closest(".grp");
+      if (active === null || !Array.from(group?.querySelectorAll("h4") ?? []).some((heading) => heading.textContent === "Quiet before acting")) return undefined;
+      const box = active.getBoundingClientRect();
+      const nav = document.querySelector("nav")?.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (box.top < (nav?.bottom ?? 0) - 0.5 || box.bottom > innerHeight + 0.5) return `its first control is at y=${box.top.toFixed(1)}–${box.bottom.toFixed(1)}, not between the sidebar and the window's bottom`;
+      return hit !== null && (active.contains(hit) || (active instanceof HTMLInputElement && Array.from(active.labels ?? []).some((label) => label.contains(hit)))) ? null : "its first control is covered";
+    }));
+    if (found !== undefined) {
+      problem = found;
+      break;
+    }
+  }
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+  if (problem !== null) fail(pass, "Paste & actions > Quiet before acting reachable", [problem]);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > Quiet before acting reachable: Tab shows its first control`);
+}
+
+/** In Plain, a confirm button's label stays legible on its own fill, at rest and under the pointer (WCAG AA, 4.5:1). */
+async function checkConfirmLegible(page: Page, pass: Pass): Promise<void> {
+  const region = page.getByRole("region", { name: "History & privacy", exact: true });
+  await region.getByRole("button", { name: "Clear history", exact: true }).click();
+  const yes = region.getByRole("button", { name: "Yes, clear history", exact: true });
+  const problems: string[] = [];
+  for (const state of ["at rest", "hovered"] as const) {
+    if (state === "hovered") await yes.hover();
+    else await park(page);
+    const ratio = await yes.evaluate((node) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const paint = canvas.getContext("2d", { willReadFrequently: true });
+      if (paint === null) throw new Error("no 2D canvas");
+      const luminance = (colour: string): number => {
+        paint.clearRect(0, 0, 1, 1);
+        paint.fillStyle = colour;
+        paint.fillRect(0, 0, 1, 1);
+        return Array.from(paint.getImageData(0, 0, 1, 1).data.slice(0, 3), (byte) => byte / 255)
+          .map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+          .reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0);
+      };
+      const style = getComputedStyle(node);
+      const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+      return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
+    });
+    if (ratio < 4.5) problems.push(`"Yes, clear history" ${state} has a ${ratio.toFixed(2)}:1 label on its fill`);
+  }
+  await region.getByRole("button", { name: "Keep history", exact: true }).click();
+  if (problems.length) fail(pass, "History & privacy > Clear history confirm", problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} History & privacy > Clear history confirm: legible at rest and hovered`);
+}
+
+function fail(pass: Pass, what: string, problems: readonly string[]): void {
+  console.error(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${what}\n  ${problems.join("\n  ")}`);
+  process.exitCode = 1;
+}
+
+/** Moves the pointer onto the page's own padding, where it hovers no control. */
+async function park(page: Page): Promise<void> {
+  const spot = await page.evaluate(() => {
+    const pages = document.querySelector("main .pages")?.getBoundingClientRect();
+    return pages === undefined ? { x: 0, y: 0 } : { x: pages.left + 2, y: pages.bottom - 2 };
+  });
+  await page.mouse.move(spot.x, spot.y);
+}
+
+/**
+ * Rule: hover, keyboard focus and a switch's flip restyle a control in place. Every sidebar and page box, and the control
+ * itself, keeps its position and size (in scroll-independent coordinates). Each visible control the sweep measures is
+ * hovered with the real pointer and focused as the keyboard focuses it; the sidebar's controls once per pass.
+ */
+async function checkStates(page: Page, pass: Pass, name: string, withNav: boolean, flip = false): Promise<void> {
+  await park(page);
+  await page.evaluate(({ controls, withNav }) => { probe().rest(controls); probe().mark(controls, withNav); }, { controls, withNav });
+  const problems: string[] = [];
+  let hovered = 0;
+  let focused = 0;
+  let step = await page.evaluate(() => probe().step(null, 0));
+  while (step.next !== null) {
+    const { index, x, y } = step.next;
+    await page.mouse.move(x, y);
+    step = await page.evaluate((index) => probe().step(index, index + 1), index);
+    hovered += 1;
+    problems.push(...step.problems);
+  }
+  // Keyboard focus as the user moves it: Tab from the top of the document through every control and back round.
+  await park(page);
+  await page.evaluate(() => { document.querySelector<HTMLElement>("nav input, nav select")?.focus(); });
+  let cycled = false;
+  for (let presses = 0; presses < 400 && !cycled; presses += 1) {
+    const tab = await page.evaluate((withNav) => probe().tabbed(withNav), withNav);
+    cycled = tab.done;
+    if (tab.counted) focused += 1;
+    problems.push(...tab.problems);
+    if (!cycled) await page.keyboard.press("Tab");
+  }
+  // A walk that reached nothing, or never came back round, has not tested keyboard focus.
+  if (!cycled) problems.push("Tab never came back round to the first control in 400 presses");
+  if (focused === 0) problems.push("Tab reached no control on this page");
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+  if (problems.length) fail(pass, `${name} > hover and focus`, problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${name} > hover and focus: ${String(hovered)} hovered and ${String(focused)} focused in place`);
+  if (flip) {
+    await checkSwitches(page, pass, name.split(" > ")[0] ?? name);
+    await checkSelections(page, pass, name.split(" > ")[0] ?? name);
+  }
+}
+
+/** Two animation frames: long enough for a click's restyle and any text it sets to land. */
+async function settle(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); }));
+}
+
+/** A switch saves and flips: once its Applied confirmation is shown, flipping it back and forth moves nothing. */
+async function checkSwitches(page: Page, pass: Pass, name: string): Promise<void> {
+  const switches = page.getByRole("region", { name, exact: true }).getByRole("switch");
+  const problems: string[] = [];
+  let flipped = 0;
+  for (const toggle of await switches.all()) {
+    if (!await toggle.isVisible() || !await toggle.isEnabled()) continue;
+    flipped += 1;
+    const label = await toggle.evaluate((node) => node.closest(".row")?.getAttribute("data-label") ?? node.getAttribute("aria-label") ?? "?");
+    await toggle.click();
+    await settle(page);
+    await page.evaluate((controls) => { probe().rest(controls); }, controls);
+    await toggle.click();
+    await settle(page);
+    const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.switches[label]?.where);
+    problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `flipping ${label} ${problem}`));
+  }
+  if (problems.length) fail(pass, `${name} > switches`, problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${name} > switches: ${String(flipped)} flipped in place`);
+}
+
+// The only content a state change may show, hide or rewrite, and why; any other content change fails like a move.
+const stateContent = {
+  page: { where: "nav select", why: "the narrow page chooser names the chosen page" },
+  switches: {
+    listening: { where: ".row[data-label='active microphone'] output, .row[data-label='start dictation by voice']", why: "the open microphone and what can start dictation follow listening" },
+    "start dictation by voice": { where: ".row[data-label='start dictation by voice']", why: "the row says what can start dictation now" },
+  } as Record<string, { where: string; why: string }>,
+  choices: [
+    { group: ".choices", where: ".choice .applied, .next-dictation, .row[data-label='word list'] .what small", why: "the chosen recognizer's Applied note, the next dictation line and the word list hint follow the recognizer" },
+  ],
+};
+// A look restyles the whole window, which each look's own pass checks, so the look radios are not chosen here.
+const unchosen = ".looks";
+
+/**
+ * Rule: choosing a radio or tab restyles the choice in place. Each visible, enabled, unchosen radio or tab on the page is
+ * chosen with the pointer and the first chosen one chosen back; the page and sidebar boxes then match the chosen state.
+ */
+async function checkSelections(page: Page, pass: Pass, name: string): Promise<void> {
+  const region = page.getByRole("region", { name, exact: true });
+  const choices = region.locator("input[type=radio], [role=tab]");
+  const problems: string[] = [];
+  let chosen = 0;
+  for (const choice of await choices.all()) {
+    if (!await choice.isVisible() || !await choice.isEnabled()) continue;
+    const current = await choice.evaluate((node) => node instanceof HTMLInputElement ? node.checked : node.getAttribute("aria-selected") === "true");
+    if (current || await choice.evaluate((node, unchosen) => node.closest(unchosen) !== null, unchosen)) continue;
+    const original = await choice.evaluate((node) => {
+      const group = node instanceof HTMLInputElement ? Array.from(document.querySelectorAll<HTMLInputElement>(`input[type=radio][name="${node.name}"]`)).find((radio) => radio.checked)
+        : Array.from(node.closest("[role=tablist]")?.querySelectorAll("[role=tab]") ?? []).find((tab) => tab.getAttribute("aria-selected") === "true");
+      group?.setAttribute("data-original-choice", "");
+      return group !== undefined;
+    });
+    if (!original) continue;
+    const label = await choice.evaluate((node) => (node instanceof HTMLInputElement ? node.labels?.[0]?.textContent : node.textContent)?.trim().slice(0, 48) ?? "?");
+    const where = await choice.evaluate((node, groups) => groups.find(({ group }) => node.closest(group) !== null)?.where, stateContent.choices);
+    chosen += 1;
+    await choice.click();
+    await settle(page);
+    await page.evaluate((controls) => { probe().rest(controls); }, controls);
+    await page.locator("[data-original-choice]").click();
+    await settle(page);
+    await page.locator("[data-original-choice]").evaluate((node) => { node.removeAttribute("data-original-choice"); });
+    const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), where);
+    problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `choosing ${label} ${problem}`));
+  }
+  if (chosen === 0) return;
+  if (problems.length) fail(pass, `${name} > selections`, problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${name} > selections: ${String(chosen)} chosen in place`);
+}
+
+/** The Opening phrase field fills its row with Add beside it at its height, and an ordinary phrase typed into it fits. */
+async function checkOpeningAdd(page: Page, pass: Pass): Promise<void> {
+  const field = page.getByRole("textbox", { name: "New opening phrase", exact: true });
+  const problems = await field.evaluate((input) => {
+    const add = input.parentElement?.querySelector(":scope > button");
+    if (add === null || add === undefined) return ["no Add beside the field"];
+    const a = input.getBoundingClientRect();
+    const b = add.getBoundingClientRect();
+    const found: string[] = [];
+    if (Math.abs(a.top - b.top) > 0.5 || b.left < a.right) found.push(`Add sits at (${b.left.toFixed(1)}, ${b.top.toFixed(1)}), not beside the field ending at (${a.right.toFixed(1)}, ${a.top.toFixed(1)})`);
+    if (Math.abs(a.height - b.height) > 0.5) found.push(`Add is ${b.height.toFixed(1)} px tall, the field ${a.height.toFixed(1)} px`);
+    if (add.classList.contains("primary")) found.push("Add is styled as the primary action");
+    const row = input.parentElement?.getBoundingClientRect();
+    if (row !== undefined && Math.abs(row.right - b.right) > 0.5) found.push(`the field and Add end ${(row.right - b.right).toFixed(1)} px short of their row`);
+    return found;
+  });
+  await field.fill("write me a short email");
+  const { boxes } = await field.evaluateAll(measureSettingsBoxes);
+  problems.push(...boxes.flatMap((box) => box.problems.map((problem) => `typed phrase: ${problem}`)));
+  await field.fill("");
+  if (problems.length) fail(pass, "Writing & formatting > Opening phrase field and Add", problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Writing & formatting > Opening phrase field and Add: one row, one height`);
+}
+
+/** Loads Settings into the page until its shell, its pages and its fonts are in; no layout is checked yet. */
+async function open(page: Page, url: string): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-11-17T12:00:00Z"));
   await page.goto(url);
   const nav = page.getByRole("navigation", { name: "Settings pages" });
-  const buttons = nav.getByRole("button");
-  await buttons.first().waitFor();
+  // The dev server compiles on first request, and several passes load at once.
+  await nav.getByRole("searchbox").waitFor({ timeout: 30000 });
+  // The searchbox mounts with the shell before the pages load; wait for a real page button to be attached so a zero-page sweep cannot pass.
+  await nav.getByRole("button", { includeHidden: true }).first().waitFor({ state: "attached" });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+async function sweep(page: Page, pass: Pass): Promise<void> {
+  const nav = page.getByRole("navigation", { name: "Settings pages" });
+  const buttons = nav.getByRole("button");
+  const picker = nav.getByRole("combobox", { name: "Settings page" });
+  // At the narrow width the grouped sidebar is replaced by the labeled page chooser; reach every page through the real one.
+  const narrow = await picker.isVisible();
+  // Plain's sidebar keeps each short label on one line; the other looks may wrap one, the same in every state.
+  if (!narrow && pass.look === "plain") {
+    const wrapped = await buttons.evaluateAll((items) => items.flatMap((button) => {
+      const lines = Array.from(button.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE).flatMap((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return Array.from(range.getClientRects(), (line) => Math.round(line.top));
+      });
+      return new Set(lines).size > 1 ? [button.textContent.trim()] : [];
+    }));
+    if (wrapped.length) fail(pass, "sidebar labels", [`wrap onto a second line: ${wrapped.join(", ")}`]);
+  }
+  const names = narrow ? await picker.locator("option").allInnerTexts() : await buttons.allInnerTexts();
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
-  for (const button of await buttons.all()) {
-    const name = (await button.innerText()).trim();
-    if (pass.pages !== null && !pass.pages.includes(name)) continue;
-    await button.click();
+  for (const rawName of names) {
+    const name = rawName.trim();
+    // Choosing a page restyles its sidebar item or picker in place: the sidebar keeps every box where it was.
+    await park(page);
+    await page.evaluate(() => { probe().rest(); });
+    if (narrow) await picker.selectOption({ label: name });
+    else await nav.getByRole("button", { name, exact: true }).click();
     await page.getByRole("region", { name, exact: true }).waitFor();
-    if (name === "Chat model" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
+    await park(page);
+    const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.page.where);
+    if (moved.length || content.length) fail(pass, `choosing ${name} moves the sidebar`, [...moved, ...content]);
+    if (pass.pages !== null && !pass.pages.includes(name)) continue;
+    if (pass.size === "1280×900" && pass.look === "plain") {
+      const widest = await page.getByRole("region", { name, exact: true }).locator(".row:visible").evaluateAll((rows) =>
+        Math.max(0, ...rows.map((row) => row.getBoundingClientRect().width)));
+      if (widest > 760) throw new Error(`${name} has a ${String(Math.round(widest))} px row at desktop width`);
+    }
+    if (pass.size === "400×680") await checkFirstSettingsAboveTheFold(page, pass, name);
+    if (pass.size === "400×680" && pass.look === "plain") {
+      const wrapped = await page.getByRole("region", { name, exact: true })
+        .locator(".row:visible").evaluateAll((rows) => rows.flatMap((row) => {
+          const toggle = row.querySelector<HTMLInputElement>(":scope > .ctl input[type=checkbox]");
+          const label = row.querySelector(":scope > .what");
+          const otherControls = row.querySelector(":scope > .ctl :is(input:not([type=checkbox]), select, textarea, button)");
+          if (!toggle?.checkVisibility() || label === null || otherControls !== null) return [];
+          const controlBox = toggle.getBoundingClientRect();
+          const labelBox = label.getBoundingClientRect();
+          return controlBox.left < labelBox.right - 1 || controlBox.top >= labelBox.bottom
+            ? [row.getAttribute("data-label")]
+            : [];
+        }));
+      if (wrapped.length) throw new Error(`${name} has switches below their labels: ${wrapped.join(", ")}`);
+    }
+    if (pass.size === "400×680" && pass.look === "plain" && pass.mode === "normal" && name === "Paste & actions") {
+      await checkEndingRows(page, pass);
+      await checkQuietReachable(page, pass);
+    }
+    if (name === "Providers" && await details.evaluate((node: HTMLDetailsElement) => node.open)) {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    if (name === "Recognition") {
-      await checkRecognizerList(page, pass);
-      const editor = page.locator(".choices > .editor");
-      for (const kind of kinds) {
-        await page.getByRole("button", { name: "Add a recognizer", exact: true }).click();
-        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
-        await editor.getByRole("heading").waitFor();
-        await check(page, `${name} > Add a recognizer > ${kind}`, pass);
-        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await checkStates(page, pass, name, name === names[0]?.trim() || pass.pages !== null, true);
+    if (name === "Listening & keys" && pass.look === "plain") {
+      const keyRows = page.locator(".keys > .row:visible");
+      const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
+        Array.from(row.querySelectorAll(".keys-summary :is(kbd, button)"), (control): [number, number] => {
+          const box = control.getBoundingClientRect();
+          return [Math.round(box.left), box.top + box.height / 2];
+        })));
+      const [first, ...others] = positions;
+      if (first === undefined || others.length === 0 || others.some((row) => row.some(([left], index) => left !== first[index]?.[0]))) {
+        throw new Error(`${name} keybinding controls do not align vertically across rows`);
       }
-      await page.locator(".choices .tail button").first().click();
-      await editor.getByRole("heading").waitFor();
-      await check(page, `${name} > Edit`, pass);
-      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-      await page.locator(".choices select").first().selectOption({ label: "Your own model folder…" });
+      // Engines snap boxes to fractions of a pixel, so centers on one line can differ by that much and round apart.
+      const split = Math.max(0, ...positions.map((row) => {
+        const centers = row.map(([, center]) => center);
+        return Math.max(...centers) - Math.min(...centers);
+      }));
+      if (pass.size === "1280×900" && split > 0.5) {
+        throw new Error(`${name} splits a keybinding's controls across lines at desktop width: centers ${split.toFixed(2)} px apart`);
+      }
+    }
+    if (name === "Listening & keys") {
+      const edit = page.getByRole("button", { name: "Edit Key 1", exact: true });
+      await edit.click();
+      if (!await page.getByRole("group", { name: "Edit Key 1" }).getByRole("combobox", { name: "Action" }).evaluate((field) => field === document.activeElement)) {
+        throw new Error("Opening a keybind's editor should put focus on its Action");
+      }
+      await check(page, `${name} > Edit Key 1`, pass);
+      await checkStates(page, pass, `${name} > Edit Key 1`, false);
+      await page.getByRole("group", { name: "Edit Key 1" }).getByRole("combobox", { name: "Action" }).focus();
+      await page.keyboard.press("Escape");
+      await page.getByRole("group", { name: "Edit Key 1" }).waitFor({ state: "hidden" });
+    }
+    if (name === "History & privacy" && pass.look === "plain" && pass.mode === "normal") await checkConfirmLegible(page, pass);
+    if (name === "Writing & formatting") {
+      await checkOpeningAdd(page, pass);
+      const prompt = page.getByRole("textbox", { name: "Writing prompt", exact: true });
+      if (await prompt.isVisible()) throw new Error("The Writing prompt editor should start closed");
+      await page.getByText("Edit writing prompt", { exact: true }).click();
+      await prompt.waitFor();
+      await check(page, `${name} > Edit writing prompt`, pass);
+      await checkStates(page, pass, `${name} > Edit writing prompt`, false);
+    }
+    if (name === "Speech & spelling") {
+      await checkRecognizerList(page, pass);
+      await page.getByRole("region", { name, exact: true }).locator(".choices select").first().selectOption({ label: "Your own model folder…" });
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
+      await checkStates(page, pass, `${name} > Your own model folder`, false);
     }
-    if (name === "Chat model") {
+    if (name === "Providers") {
+      const editor = page.locator(".choices > .editor:visible");
+      for (const kind of kinds) {
+        await page.getByRole("button", { name: "Add a speech server", exact: true }).click();
+        await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
+        await editor.getByRole("heading").waitFor();
+        await check(page, `${name} > Add a speech server > ${kind}`, pass);
+        await checkStates(page, pass, `${name} > Add a speech server > ${kind}`, false);
+        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+      await page.getByRole("region", { name, exact: true }).locator(".choices .tail button").first().click();
+      await editor.getByRole("heading").waitFor();
+      await check(page, `${name} > Edit`, pass);
+      await checkStates(page, pass, `${name} > Edit`, false);
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);
+      await checkStates(page, pass, `${name} > Details`, false);
     }
   }
 }
@@ -136,38 +604,99 @@ const engines: { name: string; launch: () => Promise<Browser> }[] = [
   { name: "webkit", launch: () => webkit.launch() },
 ];
 
+/** What a page reported while loading: failed and refused requests, error responses, script errors and crashes. */
+function recordLoad(page: Page): string[] {
+  const events: string[] = [];
+  page.on("requestfailed", (request) => events.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ""}`));
+  page.on("response", (response) => { if (response.status() >= 400) events.push(`HTTP ${String(response.status())}: ${response.url()}`); });
+  page.on("console", (message) => { if (message.type() === "error") events.push(`console error: ${message.text()}`); });
+  page.on("pageerror", (error) => events.push(`page error: ${error.message}`));
+  page.on("crash", () => events.push("page crashed"));
+  return events;
+}
+
+/** Resolves once the dev server answers a request with any status, or rejects after `ms`. */
+async function serving(base: string, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    try {
+      await fetch(base);
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw new Error(`the dev server at ${base} stopped answering`, { cause: error });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+// Loading is retried on a fresh page, a bounded number of times: on this shared runner a loopback connection is now and
+// then refused for a fraction of a second while the server keeps listening. Nothing is retried once Settings has loaded.
+const loadAttempts = 3;
+
 const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "silent" });
 try {
   await server.listen();
   const base = server.resolvedUrls?.local[0];
   if (base === undefined) throw new Error("Settings dev server has no local URL");
-  for (const engine of engines) {
-    const browser = await engine.launch();
-    try {
-      for (const viewport of viewports) {
-        const size = `${String(viewport.width)}×${String(viewport.height)}`;
-        const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC" });
-        page.setDefaultTimeout(5000);
-        try {
-          for (const look of looks) {
-            const sweeps = engine.name === "webkit" ? modes.filter((mode) => mode.name === "long") : modes;
-            for (const mode of sweeps) {
-              const pass: Pass = { engine: engine.name, size, look, mode: mode.name, pages: viewport.pages };
+  // Each engine and window size runs on its own page, a few at a time; a pass's lines name it, so their order doesn't matter.
+  const browsers = await Promise.all(engines.map(async (engine) => ({ name: engine.name, browser: await engine.launch() })));
+  const failures: unknown[] = [];
+  let passes = 0;
+  try {
+    const jobs = browsers.flatMap(({ name, browser }) => viewports.map((viewport) => async () => {
+      const size = `${String(viewport.width)}×${String(viewport.height)}`;
+      for (const look of looks) {
+        // Plain and Neon follow the system scheme; their dark text and state colours get their own pass at the layout's three shapes.
+        const schemes = (look === "plain" || look === "neon") && viewport.dark ? [false, true] : [false];
+        for (const dark of schemes) {
+          for (const mode of modes) {
+            const pass: Pass = { engine: name, size, look, mode: mode.name, pages: viewport.pages, dark };
+            const where = `${name} ${size} ${look}${dark ? " dark" : ""} ${mode.name}`;
+            passes += 1;
+            // A failed pass is reported and the sweep goes on, so one failure never hides another pass's result.
+            for (let attempt = 1; ; attempt += 1) {
+              // A fresh page per pass: WebKit's page process does not last a whole size's worth of passes.
+              const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC", colorScheme: dark ? "dark" : "light" });
+              page.setDefaultTimeout(5000);
+              await page.addInitScript(installStateProbe);
+              const events = recordLoad(page);
               try {
-                await sweep(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`, pass);
+                try {
+                  await open(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`);
+                } catch (error) {
+                  const why = `${String(error).split("\n")[0] ?? ""}${events.length ? `\n    ${events.join("\n    ")}` : ""}`;
+                  if (attempt >= loadAttempts) {
+                    failures.push(new Error(`Settings did not load at ${where} in ${String(loadAttempts)} attempts; the last: ${why}`, { cause: error }));
+                    break;
+                  }
+                  console.log(`${where}: Settings did not load on attempt ${String(attempt)}, loading it on a fresh page: ${why}`);
+                  await serving(base, 10000);
+                  continue;
+                }
+                await sweep(page, pass);
               } catch (error) {
-                throw new Error(`Settings layout failed at ${engine.name} ${size} ${look} ${mode.name}`, { cause: error });
+                failures.push(new Error(`Settings layout failed at ${where}`, { cause: error }));
+              } finally {
+                await page.close();
               }
+              break;
             }
           }
-        } finally {
-          await page.close();
         }
       }
-    } finally {
-      await browser.close();
+    }));
+    const running = new Set<Promise<void>>();
+    for (const job of jobs) {
+      const run: Promise<void> = job().catch((error: unknown) => { failures.push(error); }).finally(() => { running.delete(run); });
+      running.add(run);
+      if (running.size >= 4) await Promise.race(running);
     }
+    await Promise.all(running);
+  } finally {
+    await Promise.all(browsers.map(({ browser }) => browser.close()));
   }
+  console.log(`${String(passes)} passes run`);
+  if (failures.length) throw new AggregateError(failures, "Settings layout sweep failed");
 } finally {
   await server.close();
 }

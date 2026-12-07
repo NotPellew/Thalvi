@@ -17,8 +17,16 @@
 .lk[data-choice="gunmetal"] .mini { background: linear-gradient(to bottom, var(--lk-gm-1), var(--lk-gm-2)); box-shadow: var(--lk-gm-shadow); }
 .lk[data-choice="plain"] .mini { background: var(--lk-plain-bg); border-color: var(--lk-plain-border); border-radius: var(--lk-plain-radius); }
 .lk[data-choice="plain"] .mini::after { background: var(--lk-plain-accent); }
+.lk[data-choice="neon"] .mini::after { background: var(--lk-neon-accent); }
 
-.grp:not(:has(.row:not([hidden]))) { display: none; }
+/* At the narrow width the four looks sit in a 2×2 grid instead of wrapping 3+1. */
+@media (max-width: 560px) {
+  .looks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .looks .lk { width: auto; }
+}
+
+/* A group shows while it has a row to show; outside a search, a group-top notice alone keeps it too (no keys on GNOME). */
+.grp:not(:has(.row:not([hidden]), .trow.add-recognizer:not([hidden]))):is(#settings[data-searching="true"] *, :not(:has(> .grp-body > .banner:not([hidden])))) { display: none; }
 
 /* ---- shared geometry ---- */
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) nav button { position: relative; }
@@ -56,7 +64,7 @@
 #settings[data-look="holo"] input:not([type="checkbox"], [type="range"], [type="radio"]), #settings[data-look="holo"] select { clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--chamfer)), calc(100% - var(--chamfer)) 100%, 0 100%); }
 #settings[data-look="holo"] :is(input, select, button):focus-visible { outline-offset: var(--holo-focus-inset); }
 #settings[data-look="holo"] input[type="checkbox"] { transform: skewX(var(--holo-switch-angle)); background: var(--check-bg); border-color: var(--check-edge); }
-#settings[data-look="holo"] input[type="checkbox"]:checked { background: var(--check-bg-on); border-color: var(--check-edge-on); }
+#settings[data-look="holo"] input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"]) { background: var(--check-bg-on); border-color: var(--check-edge-on); }
 #settings[data-look="holo"] input[type="range"] {
   background-image: linear-gradient(var(--neon), var(--neon)), repeating-linear-gradient(to right, var(--range-rule) 0 var(--hairline), var(--clear) var(--hairline) var(--range-division)), linear-gradient(var(--range-base), var(--range-base));
   background-position: 0 var(--range-holo-track-y), 0 var(--range-holo-ruler-y), 0 var(--range-holo-track-y); background-size: calc(var(--range-start) + (100% - var(--range-clearance)) * var(--p)) var(--range-filled-height), 100% var(--range-track-height), 100% var(--range-filled-height);
@@ -73,10 +81,10 @@
 #settings[data-look="gunmetal"] h3::before { border-radius: var(--round); background: var(--neon); box-shadow: var(--heading-marker-glow); }
 #settings[data-look="gunmetal"] input[type="checkbox"] { border-left-color: var(--check-edge-left); border-bottom-color: var(--check-edge-bottom); box-shadow: var(--check-shadow); transition: border-color var(--control-motion), box-shadow var(--control-motion); }
 #settings[data-look="gunmetal"] input[type="checkbox"]::after { box-shadow: var(--check-knob-shadow); transition: transform var(--control-motion), box-shadow var(--control-motion); }
-#settings[data-look="gunmetal"] input[type="checkbox"]:checked { border-color: var(--check-edge); border-right-color: var(--check-edge-right-on); border-bottom-color: var(--check-edge-bottom); box-shadow: var(--check-shadow-on); }
-#settings[data-look="gunmetal"] input[type="checkbox"]:checked::after { box-shadow: var(--check-knob-on-shadow); }
+#settings[data-look="gunmetal"] input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"]) { border-color: var(--check-edge); border-right-color: var(--check-edge-right-on); border-bottom-color: var(--check-edge-bottom); box-shadow: var(--check-shadow-on); }
+#settings[data-look="gunmetal"] input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::after { box-shadow: var(--check-knob-on-shadow); }
 #settings[data-look="gunmetal"] input[type="checkbox"]::before { content: ""; position: absolute; z-index: 1; left: var(--check-dot-left); top: var(--check-dot-top); width: var(--check-dot-size); height: var(--check-dot-size); border-radius: var(--round); background: var(--check-dot); box-shadow: inset 0 var(--check-dot-shadow-y) var(--check-dot-blur) var(--check-dot-shadow); transition: transform var(--control-motion), background var(--control-motion), box-shadow var(--control-motion); }
-#settings[data-look="gunmetal"] input[type="checkbox"]:checked::before { transform: translateX(var(--check-travel)); background: var(--ok-solid); box-shadow: var(--check-indicator-glow); }
+#settings[data-look="gunmetal"] input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::before { transform: translateX(var(--check-travel)); background: var(--ok-solid); box-shadow: var(--check-indicator-glow); }
 #settings[data-look="gunmetal"] input[type="range"] {
   background-image: linear-gradient(var(--neon), var(--neon)), linear-gradient(var(--range-base), var(--range-base));
   background-position: 0 var(--range-holo-track-y), 0 var(--range-metal-track-y); background-size: calc(var(--range-start) + (100% - var(--range-clearance)) * var(--p)) var(--range-filled-height), 100% var(--range-track-height);

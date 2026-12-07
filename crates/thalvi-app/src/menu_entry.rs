@@ -13,7 +13,8 @@ pub use linux::System;
 #[cfg(target_os = "windows")]
 pub use windows::System;
 
-const TEST_BUILD_REASON: &str = "A test build never changes the app menu entry; change it in the normal build (`try-pr --back`).";
+const TEST_BUILD_REASON: &str =
+    "A test build never changes the app menu entry. Use your usual build to change it.";
 
 /// The app menu entry for the current user.
 pub trait MenuEntry {
@@ -237,7 +238,7 @@ mod tests {
         assert_eq!(
             switch(&os, None, test),
             Ok(SwitchState::Unavailable(Unavailable {
-                reason: "A test build never changes the app menu entry; change it in the normal build (`try-pr --back`).".to_owned(),
+                reason: "A test build never changes the app menu entry. Use your usual build to change it.".to_owned(),
                 line: None,
             })),
             "no switch is offered"
