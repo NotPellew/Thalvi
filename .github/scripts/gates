@@ -188,6 +188,7 @@ gate_release() {
   step .github/scripts/release-gate.test.sh
   step python3 -B .github/scripts/test-builds.test.py
   step python3 -B .github/scripts/e2e/upgrade-from-release.test.py
+  step python3 -B .github/scripts/e2e/update-fixture.test.py
   step npm ci --ignore-scripts --prefix crates/thalvi-app/ui
   step "${SHELLCHECK[@]}" .github/scripts/updater-feed .github/scripts/updater-feed.test.sh \
     .github/scripts/newer-version .github/scripts/newer-version.test.sh \

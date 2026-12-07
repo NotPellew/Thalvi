@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -26,8 +27,36 @@ LOOK = "holo"
 ACCENT = "#6bf8ff"
 # Plain, the default look, draws no accent on the App page; its background follows the system light or dark scheme,
 # and other looks show a few of these pixels too, so it must fill much of the window.
-PLAIN_BACKGROUND = ["#f5f5f5", "#1f1f1f"]
 PLAIN_PIXELS = 100_000
+PALETTE_SOURCES = (Path("palette.json"), Path("src/look-plain.css"))
+HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def palette_source():
+    """Find the shared palette or Plain stylesheet, either in the checkout or copied into the rig."""
+    here = Path(__file__).resolve().parent
+    sources = [here / source.name for source in PALETTE_SOURCES]
+    if len(here.parents) > 2:
+        ui = here.parents[2] / "crates/thalvi-app/ui"
+        sources.extend(ui / source for source in PALETTE_SOURCES)
+    for source in sources:
+        if source.is_file():
+            return source
+    raise RuntimeError(f"No Plain palette found beside {here} or in the app checkout")
+
+
+def plain_background(source):
+    """Read the Plain Settings background for the light and dark schemes."""
+    text = source.read_text(encoding="utf-8")
+    if source.name == "palette.json":
+        plain = json.loads(text)["plain"]
+        colours = [plain[scheme]["background"] for scheme in ("light", "dark")]
+    else:
+        declaration = re.search(r"^\s*--bg\s*:\s*([^;]+);", text, re.MULTILINE)
+        colours = re.findall(r"#[0-9a-fA-F]+", declaration[1]) if declaration else []
+    require(len(colours) == 2 and all(HEX_COLOR.fullmatch(colour) for colour in colours),
+            f"Expected Plain's light and dark background colors in {source}")
+    return colours
 
 
 def require(condition, message):
@@ -201,6 +230,8 @@ def run_linux(root, work, package, out, origin):
     try:
         shutil.copy2(package, run / "home/Thalvi.AppImage")
         shutil.copy2(__file__, run / "home/update-fixture.py")
+        source = palette_source()
+        shutil.copy2(source, run / "home" / source.name)
         subprocess.run([rig, "sh", run, "/usr/bin/python3", "/home/rig/update-fixture.py", "drive",
                         "/home/rig/Thalvi.AppImage", "/tmp/out", origin], env=env, check=True)
     finally:
@@ -385,11 +416,12 @@ class Desktop:
 
 
 def drive(package, out, origin):
+    plain = plain_background(palette_source())
     desktop = Desktop(package, out, origin)
     receipt = {}
     try:
         desktop.start("empty")
-        desktop.screenshot("before-default", PLAIN_BACKGROUND, PLAIN_PIXELS)
+        desktop.screenshot("before-default", plain, PLAIN_PIXELS)
         desktop.save({"look": LOOK})
         desktop.setting_intact()
         desktop.screenshot("before-look", [ACCENT])
@@ -419,7 +451,7 @@ def drive(package, out, origin):
         desktop.screenshot("after-update", [ACCENT])
         desktop.save({"look": "plain"})
         require(desktop.stored().get("look") == "plain", "The default look did not save")
-        desktop.screenshot("after-default", PLAIN_BACKGROUND, PLAIN_PIXELS)
+        desktop.screenshot("after-default", plain, PLAIN_PIXELS)
         desktop.save({"look": LOOK})
         desktop.save({"overlay": {"draft": False}})
         require(desktop.stored()["overlay"]["draft"] is False, "The unrelated settings save did not land")
