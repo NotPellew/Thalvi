@@ -161,7 +161,7 @@ gate_issue_sync() {
     .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
     .github/scripts/pre-push.test.sh .githooks/pre-push \
     .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh \
-    .github/scripts/mutants-isolated .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
+    .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
   step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
   step .github/scripts/commit-msg.test.sh
