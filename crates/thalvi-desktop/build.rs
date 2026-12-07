@@ -35,7 +35,8 @@ fn channels(colour: &str) -> Result<[u8; 4], Box<dyn Error>> {
         })
         .ok_or_else(|| format!("{colour} is not a #rrggbb or #rrggbbaa colour"))?;
     let mut rgba = [255; 4];
-    for (channel, pair) in rgba.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    for (channel, pair) in rgba.iter_mut().zip(pairs) {
         *channel = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
     }
     Ok(rgba)
