@@ -1,0 +1,161 @@
+//! Toggle, start and stop keys.
+
+use thalvi_desktop::capture::CaptureRoute;
+use thalvi_desktop::engine::WakeTrigger;
+use thalvi_desktop::hold::{Action, KeyMode, Refusal};
+use thalvi_desktop::metrics::Recorder;
+use tokio::task::LocalSet;
+
+use super::*;
+
+#[tokio::test(start_paused = true)]
+async fn a_toggle_key_starts_on_a_press_and_ends_and_pastes_on_the_next() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = record_dir("toggle-metrics");
+            let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
+            let (mut rig, engine, frames) = Rig::recording("{}", recorder);
+            let toggle = bind(Action::Dictate, KeyMode::Toggle, "F9");
+            let task = capture_in(engine, frames, WakeTrigger::Key, None);
+            settle().await;
+            rig.press_row(0, &toggle).await;
+            rig.server.ready();
+            settle().await;
+            rig.at(230).await;
+            rig.say(300, Say::Final("hello")).await;
+            rig.press_row(0, &toggle).await;
+            rig.at(700).await;
+            assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, "hello"));
+
+            let lines = read_lines(&dir.join("metrics.jsonl"));
+            let start = lines
+                .iter()
+                .find(|line| line["event"] == "desktop_hold_start")
+                .expect("a hold start");
+            assert_eq!(start["mode"], "toggle");
+            assert_eq!(start["action"], "dictate");
+            let end = lines
+                .iter()
+                .find(|line| line["event"] == "desktop_hold_end")
+                .expect("a hold end");
+            assert_eq!(end["outcome"], "toggled");
+            assert_eq!(end["mode"], "toggle");
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_key_ends_a_capture_started_by_another_rows_action_and_delivers_that_action() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            let dictate = bind(Action::Dictate, KeyMode::Toggle, "F8");
+            let stop = bind(Action::Write, KeyMode::Stop, "F7");
+            let task = capture_in(engine, frames, WakeTrigger::Key, None);
+            settle().await;
+            rig.press_row(0, &dictate).await;
+            rig.server.ready();
+            settle().await;
+            rig.at(230).await;
+            rig.say(300, Say::Final("dear team")).await;
+            rig.press_row(1, &stop).await;
+            rig.at(700).await;
+            assert_eq!(
+                finished(task).await,
+                accepted(CaptureRoute::Paste, "dear team"),
+                "the Stop row is a Write row, but the capture started as Dictate"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_key_with_nothing_running_is_refused_visibly_and_the_next_key_still_starts() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            let stop = bind(Action::Dictate, KeyMode::Stop, "F7");
+            let toggle = bind(Action::Dictate, KeyMode::Toggle, "F9");
+            let task = capture_in(engine, frames, WakeTrigger::Key, None);
+            settle().await;
+            rig.press_row(0, &stop).await;
+            rig.press_row(1, &toggle).await;
+            assert!(
+                rig.notices()
+                    .contains(&Refusal::NothingToStop.notice().to_owned()),
+                "{:?}",
+                rig.notices()
+            );
+            rig.server.ready();
+            settle().await;
+            rig.at(230).await;
+            rig.say(300, Say::Final("hello")).await;
+            rig.press_row(1, &toggle).await;
+            rig.at(700).await;
+            assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, "hello"));
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_key_pressed_while_a_capture_runs_is_refused_visibly_and_the_capture_goes_on() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            let toggle = bind(Action::Dictate, KeyMode::Toggle, "F9");
+            let start = bind(Action::Write, KeyMode::Start, "F7");
+            let task = capture_in(engine, frames, WakeTrigger::Key, None);
+            settle().await;
+            rig.press_row(0, &toggle).await;
+            rig.server.ready();
+            settle().await;
+            rig.at(230).await;
+            rig.say(300, Say::Final("hello")).await;
+            rig.press_row(1, &start).await;
+            assert!(
+                rig.notices()
+                    .contains(&Refusal::Capturing.notice().to_owned()),
+                "{:?}",
+                rig.notices()
+            );
+            assert!(
+                !task.is_finished(),
+                "a refused Start leaves the capture running"
+            );
+            rig.press_row(0, &toggle).await;
+            rig.at(700).await;
+            assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, "hello"));
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_toggle_that_waited_to_be_told_from_a_chord_keeps_the_words_said_meanwhile() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, engine, frames) = Rig::new("{}");
+            let toggle = bind(Action::Dictate, KeyMode::Toggle, "AltRight");
+            let task = capture_in(engine, frames, WakeTrigger::Key, None);
+            settle().await;
+            let wait = rig.key.press_alone(0);
+            // AltGr is still alone and the user speaks before its wait runs out.
+            rig.feed.send(quiet(3));
+            settle().await;
+            rig.at(120).await;
+            rig.key.confirm_alone(0, &toggle, wait);
+            settle().await;
+            rig.server.ready();
+            settle().await;
+            rig.at(230).await;
+            rig.say(300, Say::Final("hello")).await;
+            rig.press_row(0, &toggle).await;
+            rig.at(700).await;
+            assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, "hello"));
+            assert_eq!(
+                tags(&rig.sent())[0],
+                3,
+                "the frame said during the wait came first"
+            );
+        })
+        .await;
+}
