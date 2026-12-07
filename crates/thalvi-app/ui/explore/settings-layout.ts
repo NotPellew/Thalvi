@@ -28,6 +28,8 @@ const controls = "button, input:not([type=hidden]), select, textarea, summary, a
 declare function probe(): StateProbe;
 /** Reads `read` once `node`'s scroll from a key press has come to rest; defined with the probe. */
 declare function settled<T>(node: Element, read: () => T): Promise<T>;
+/** Whether `reached` holds once `node`'s scroll from a key press has reached it and come to rest; defined with the probe. */
+declare function scrolledTo(node: Element, reached: () => boolean): Promise<boolean>;
 
 interface Pass {
   engine: string;
@@ -78,11 +80,11 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
       }
       await field.click();
       await page.keyboard.press("End");
-      const end = await field.evaluate((input: HTMLInputElement) => settled(input, () => document.activeElement === input && input.selectionStart === input.value.length &&
+      const end = await field.evaluate((input: HTMLInputElement) => scrolledTo(input, () => document.activeElement === input && input.selectionStart === input.value.length &&
         // WebKit stops a couple of pixels short of the scroll end with the caret already at the value's end.
         input.scrollLeft > 0 && input.scrollLeft + input.clientWidth >= input.scrollWidth - 3));
       await page.keyboard.press("Home");
-      const start = await field.evaluate((input: HTMLInputElement) => settled(input, () => input.selectionStart === 0 && input.scrollLeft === 0));
+      const start = await field.evaluate((input: HTMLInputElement) => scrolledTo(input, () => input.selectionStart === 0 && input.scrollLeft === 0));
       await field.evaluate((input: HTMLInputElement) => { input.blur(); });
       if (end && start) scrolled.add(index);
     }
@@ -93,9 +95,9 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
     if (!reachable) continue;
     await prose.focus();
     await page.keyboard.press("End");
-    const end = await prose.evaluate((node) => settled(node, () => node.scrollTop + node.clientHeight >= node.scrollHeight - 3 && node.scrollLeft + node.clientWidth >= node.scrollWidth - 3));
+    const end = await prose.evaluate((node) => scrolledTo(node, () => node.scrollTop + node.clientHeight >= node.scrollHeight - 3 && node.scrollLeft + node.clientWidth >= node.scrollWidth - 3));
     await page.keyboard.press("Home");
-    const start = await prose.evaluate((node) => settled(node, () => node.scrollTop === 0 && node.scrollLeft === 0));
+    const start = await prose.evaluate((node) => scrolledTo(node, () => node.scrollTop === 0 && node.scrollLeft === 0));
     await prose.evaluate((node: HTMLElement) => { node.blur(); });
     if (end && start) scrolled.add(Number(await prose.getAttribute("data-scrolling-text")));  }
   const failures = boxes.flatMap(({ label, index, x, y, w, h, problems }) =>

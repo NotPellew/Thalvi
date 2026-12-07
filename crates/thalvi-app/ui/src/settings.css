@@ -123,6 +123,8 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .card summary { min-width: 0; overflow-wrap: anywhere; }
 .card button { justify-self: end; align-self: end; grid-column: 2; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .trow[hidden] { display: none; }
+/* A Gunmetal or Holo button whose label wraps grows to hold both lines instead of painting them over its bezel. */
+:is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) :is(.ctl > .stack, .num, .stack.wide > .trow) > button { height: auto; min-height: var(--button-height); }
 /* The offer's recovery controls: each button keeps its own width, grows for its label, and a reason takes a full line. */
 .trow.recovery { flex-wrap: wrap; align-items: flex-start; }
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) .trow.recovery > button { height: auto; min-height: var(--button-height); }

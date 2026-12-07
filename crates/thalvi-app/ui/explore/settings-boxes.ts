@@ -460,4 +460,21 @@ export function installStateProbe(): void {
     };
     requestAnimationFrame(tick);
   });
+  // A key's scroll can start several frames after the key: true once `reached` holds with `node` at rest for three frames,
+  // false if that never happens within two seconds.
+  (globalThis as { scrolledTo?: (node: Element, reached: () => boolean) => Promise<boolean> }).scrolledTo = (node, reached) => new Promise((resolve) => {
+    let last = "";
+    let still = 0;
+    let frames = 0;
+    const tick = (): void => {
+      const now = `${String(node.scrollLeft)},${String(node.scrollTop)}`;
+      still = now === last ? still + 1 : 0;
+      last = now;
+      frames += 1;
+      if (still >= 3 && reached()) resolve(true);
+      else if (frames > 120) resolve(false);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
 }
