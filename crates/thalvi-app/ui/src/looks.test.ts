@@ -1,3 +1,4 @@
+import palettes from "../palette.json";
 import { build } from "vite";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Look } from "./contract.ts";
@@ -159,24 +160,29 @@ describe("the settings stylesheets", () => {
     expect(literalColors).toEqual([]);
   });
 
+  const sharedDefinitions = new Set([
+    ...Array.from(settingsLooksCss.matchAll(/(--[\w-]+):/g), (match) => match[1]),
+    ...Object.entries(palettes).flatMap(([look, schemes]) =>
+      Object.keys(schemes.dark).map((role) => `--palette-${look}-${role.replaceAll("_", "-")}`),
+    ),
+  ]);
   const used = new Set(
     [themeCss, settingsCss, settingsLooksCss]
       .flatMap((css) => Array.from(css.matchAll(/var\((--[\w-]+)/g), (match) => match[1]))
-      .filter((name) => name !== "--p"),
+      .filter((name) => name !== "--p" && !sharedDefinitions.has(name)),
   );
 
   it.each([
-    ["neon", neonCss, "light-dark(#007a43, #2bff88)"],
-    ["plain", plainCss, "light-dark(#265f95, #84bafd)"],
-    ["holo", holoCss, "#6bf8ff"],
-    ["gunmetal", gunmetalCss, "#6bf8ff"],
-  ] as const)("the %s stylesheet defines every property the rules read", (look, css, accent) => {
+    ["neon", neonCss],
+    ["plain", plainCss],
+    ["holo", holoCss],
+    ["gunmetal", gunmetalCss],
+  ] as const)("the %s stylesheet defines every property the rules read", (look, css) => {
     const defined = new Set(Array.from(css.matchAll(/^\s*(--[\w-]+):/gm), (match) => match[1]));
     expect(defined.size).toBeGreaterThan(0);
     for (const name of used) {
       expect(defined.has(name), `${look} has no ${String(name)}`).toBe(true);
     }
-    expect(css).toContain(`--neon: ${accent};`);
   });
 
   const previews = /^\s*(--(?:lk-(?:chamfer|gm-[\w-]+|holo-[\w-]+|mini-bg|mini-border|module-[\w-]+|neon-[\w-]+|plain-[\w-]+)|radius-pill)):\s*([^;]+);$/gm;
@@ -194,8 +200,17 @@ describe("the settings stylesheets", () => {
   const plainValues = new Map(
     Array.from(plainCss.matchAll(/^\s*(--[\w-]+):\s*([^;]+);$/gm), ([, name = "", value = ""]) => [name, value.trim()] as const),
   );
+  const lightPalette = new Map(Object.entries(palettes.plain.light));
+  const darkPalette = new Map(Object.entries(palettes.plain.dark));
   const pair = (name: string): readonly [string, string] => {
-    const match = plainValues.get(name)?.match(/^light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)$/);
+    const value = plainValues.get(name);
+    const role = value?.match(/^var\(--palette-plain-([\w-]+)\)$/)?.[1]?.replaceAll("-", "_");
+    if (role !== undefined) {
+      const light = lightPalette.get(role);
+      const dark = darkPalette.get(role);
+      if (light && dark) return [light, dark];
+    }
+    const match = value?.match(/^light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)$/);
     const light = match?.[1];
     const dark = match?.[2];
     if (!light || !dark) throw new Error(`${name} is not a light-dark colour`);
@@ -214,14 +229,25 @@ describe("the settings stylesheets", () => {
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
 
+  it.each(["--bg", "--nav-bg", "--group-bg", "--field-bg", "--nav-current-bg", "--soft-bg"])(
+    "keeps Plain's %s near neutral in both schemes",
+    (name) => {
+      for (const colour of pair(name)) {
+        const channels = [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
+        expect(Math.max(...channels) - Math.min(...channels)).toBeLessThanOrEqual(10);
+      }
+    },
+  );
+
   it.each([
     ["body text on the window", "--fg", "--bg", 4.5],
-    ["body text on a card", "--fg", "--surf", 4.5],
-    ["secondary text on the window", "--mut", "--bg", 3],
-    ["secondary text on a card", "--mut", "--surf", 3],
+    ["body text on a card", "--fg", "--group-bg", 4.5],
+    ["secondary text on the window", "--mut", "--bg", 4.5],
+    ["secondary text on a card", "--mut", "--group-bg", 4.5],
     ["accent on the window", "--neon", "--bg", 3],
-    ["accent on a card", "--neon", "--surf", 3],
-    ["off switch's ring on a card", "--check-ring", "--surf", 3],
+    ["accent on a card", "--neon", "--group-bg", 3],
+    ["text on an active control", "--on-accent", "--neon", 4.5],
+    ["off switch's ring on a card", "--check-ring", "--group-bg", 3],
     ["resting destructive label on its quiet fill", "--danger-text", "--soft-bg", 4.5],
   ] as const)("Plain's %s meets the contrast minimum in light and dark", (what, foreground, background, minimum) => {
     const [fgLight, fgDark] = pair(foreground);
@@ -233,11 +259,15 @@ describe("the settings stylesheets", () => {
   it("keeps Neon's light and dark colours in the built window", async () => {
     const output = await build({ configFile: "vite.config.ts", logLevel: "silent", build: { write: false } });
     const bundles = Array.isArray(output) ? output : [output];
-    const css = bundles
-      .flatMap((bundle) => ("output" in bundle ? bundle.output : []))
+    const assets = bundles.flatMap((bundle) => ("output" in bundle ? bundle.output : []));
+    const html = assets
+      .flatMap((file) => (file.type === "asset" && file.fileName === "settings.html" ? [String(file.source)] : []))
+      .join("");
+    const css = assets
       .flatMap((file) => (file.type === "asset" && file.fileName.endsWith(".css") ? [String(file.source)] : []))
       .join("");
-    expect(css).toContain("--bg:light-dark(#e8eff7,#020617)");
+    expect(html).toContain("--palette-neon-background: light-dark(#e8eff7, #020617);");
+    expect(css).toContain("--bg:var(--palette-neon-background)");
     expect(css).not.toContain("--lightningcss-");
   }, 60_000);
 });

@@ -1,5 +1,5 @@
 #settings[data-look="holo"] {
-  --amber: #ffc24b;
+  --amber: var(--palette-holo-pending);
   --app-bezel: 1px;
   --app-bg: var(--hex), linear-gradient(180deg, #0c1820, rgba(7, 12, 17, 1));
   --app-edge: color-mix(in srgb, rgb(93, 146, 180) 80%, transparent);
@@ -21,8 +21,8 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 12px;
   --bar-pad-x: 22px;
-  --bg: #0c1820;
-  --blue: #6bf8ff;
+  --bg: var(--palette-holo-background);
+  --blue: var(--palette-holo-secondary);
   --brand-color: #6bf8ff;
   --brand-pad-bottom: 4px;
   --brand-pad-top: 2px;
@@ -116,7 +116,7 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: #dfe9ef;
+  --fg: var(--palette-holo-text);
   --field-bg: rgba(3, 9, 13, 0.85);
   --field-edge: color-mix(in srgb, rgb(93, 146, 180) 65%, transparent);
   --field-edge-bottom: color-mix(in srgb, rgb(93, 146, 180) 65%, transparent);
@@ -147,7 +147,7 @@
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
   --group-bezel: 1px;
-  --group-bg: color-mix(in srgb, rgb(10, 28, 36) 45%, transparent);
+  --group-bg: var(--surf);
   --group-clip: none;
   --group-edge: color-mix(in srgb, rgb(93, 146, 180) 30%, transparent);
   --group-margin-top: 10px;
@@ -185,7 +185,7 @@
   --inline-gap: 8px;
   --items-gap: 2px;
   --legend-inset: 6px;
-  --line: #5d92b4;
+  --line: var(--palette-holo-border);
   --line-height: 1.45;
   --lk-bg: transparent;
   --lk-chamfer: 8px;
@@ -195,21 +195,19 @@
   --lk-gm-shadow: inset 0 0 0 4px #4a4a4a, inset 0 0 0 30px #06111a;
   --lk-holo-1: #0f2530;
   --lk-holo-2: #081419;
-  --lk-holo-outline: #5d92b4;
+  --lk-holo-outline: var(--palette-holo-border);
   --lk-mini-bg: light-dark(#f7fbff, #04122e);
   --lk-mini-border: light-dark(#b9cbdd, #12315e);
   --lk-mini-gap: 5px;
   --lk-mini-height: 34px;
   --lk-mini-line-h: 2px;
-  --lk-module-accent: #6bf8ff;
-  --lk-module-glow: 0 0 6px var(--lk-module-accent);
-  --lk-neon-accent: light-dark(#007a43, #2bff88);
+  --lk-neon-accent: var(--palette-neon-accent);
   --lk-on-edge: var(--neon);
   --lk-on-shadow: 0 0 10px color-mix(in srgb, rgb(107, 248, 255) 25%, transparent);
   --lk-pad: 6px;
-  --lk-plain-accent: light-dark(#265f95, #84bafd);
-  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
-  --lk-plain-border: light-dark(#d0d0d0, #525252);
+  --lk-plain-accent: var(--palette-plain-accent);
+  --lk-plain-bg: var(--palette-plain-surface);
+  --lk-plain-border: var(--palette-plain-border);
   --lk-plain-radius: 6px;
   --lk-text: #9fb8c6;
   --lk-width: 104px;
@@ -232,7 +230,7 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: #8ea7b5;
+  --mut: var(--palette-holo-muted);
   --nav-bezel: 1px;
   --nav-bg: linear-gradient(180deg, rgba(15, 37, 48, 0.6), rgba(8, 20, 25, 0.4));
   --nav-button-pad-x: 12px;
@@ -253,10 +251,10 @@
   --nav-text: #a9bfcc;
   --nav-text-hover: #e6f6fb;
   --nav-width: 190px;
-  --neon: #6bf8ff;
+  --neon: var(--palette-holo-accent);
   --note-margin-top: 6px;
-  --ok-solid: #2bff88;
-  --on-accent: #04141a;
+  --ok-solid: var(--palette-holo-done);
+  --on-accent: var(--palette-holo-on-accent);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
   --pages-pad-x: 22px;
@@ -312,7 +310,7 @@
   --server-kind-basis: 26em;
   --slider-w: 150px;
   --stack-gap: 6px;
-  --surf: #0a1c2473;
+  --surf: var(--palette-holo-surface);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 6px;
@@ -326,7 +324,7 @@
   --track-choice: 0.14em;
   --track-page: 0.18em;
   --track-section: 0.16em;
-  --warn: #ff6b5e;
+  --warn: var(--palette-holo-failed);
   --weight-label: 700;
   --why-margin-top: 4px;
 }

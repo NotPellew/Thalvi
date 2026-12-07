@@ -51,6 +51,9 @@ zbus.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 
+[build-dependencies]
+serde_json.workspace = true
+
 [dev-dependencies]
 axum.workspace = true
 proptest.workspace = true
