@@ -1,0 +1,33 @@
+# Limits in lines for the Rust files over the size cap that .github/scripts/rust-layout checks.
+# A listed file may shrink but not grow. A raised limit is named under Guard changes in the PR.
+"crates/thalvi-app/src/agent.rs" = 3175
+"crates/thalvi-app/src/app.rs" = 2119
+"crates/thalvi-app/src/commands.rs" = 1291
+"crates/thalvi-app/src/overlay.rs" = 1448
+"crates/thalvi-app/src/overlay/module.rs" = 1376
+"crates/thalvi-app/src/overlay/neon.rs" = 1285
+"crates/thalvi-app/src/overlay/paint.rs" = 1420
+"crates/thalvi-app/src/overlay/painter.rs" = 1079
+"crates/thalvi-app/src/overlay/view.rs" = 1038
+"crates/thalvi-app/src/settings.rs" = 1701
+"crates/thalvi-app/src/status.rs" = 1186
+"crates/thalvi-app/src/update.rs" = 1799
+"crates/thalvi-desktop/src/capture.rs" = 2032
+"crates/thalvi-desktop/src/chat.rs" = 1030
+"crates/thalvi-desktop/src/config.rs" = 2242
+"crates/thalvi-desktop/src/cues.rs" = 1074
+"crates/thalvi-desktop/src/delivery.rs" = 1775
+"crates/thalvi-desktop/src/device.rs" = 1007
+"crates/thalvi-desktop/src/hold.rs" = 2477
+"crates/thalvi-desktop/src/host/gnome.rs" = 1392
+"crates/thalvi-desktop/src/host/hyprland.rs" = 1881
+"crates/thalvi-desktop/src/host/hyprland/hold_binds.rs" = 1491
+"crates/thalvi-desktop/src/host/windows.rs" = 2083
+"crates/thalvi-desktop/src/host/windows/field.rs" = 1117
+"crates/thalvi-desktop/src/metrics.rs" = 1371
+"crates/thalvi-desktop/src/models.rs" = 1711
+"crates/thalvi-desktop/src/numbers.rs" = 1013
+"crates/thalvi-desktop/src/transducer.rs" = 2972
+"crates/thalvi-desktop/src/whisper.rs" = 3707
+"crates/thalvi-desktop/src/writing.rs" = 1095
+"crates/thalvi-desktop/tests/engine.rs" = 8260
