@@ -121,7 +121,12 @@ def execute(root, skill):
             return code
     helper = skill / 'scripts' / 'test_check.py'
     if helper.is_file():
-        return run(root, [sys.executable, str(helper)])
+        code = run(root, [sys.executable, str(helper)])
+        if code != 0:
+            return code
+    replay = skill / 'scripts' / 'repro.py'
+    if replay.is_file():
+        return run(root, [sys.executable, str(replay)])
     return 0
 
 

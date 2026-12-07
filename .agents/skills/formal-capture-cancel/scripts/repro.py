@@ -12,15 +12,31 @@ sys.dont_write_bytecode = True
 from check import CACHE, ROOT, SKILL, source_check
 
 
+class Source:
+    """A runner file's text, whose cut markers name the file when one has moved."""
+
+    def __init__(self, name, text):
+        self.name, self.text = name, text
+
+    def __getitem__(self, span):
+        return self.text[span]
+
+    def index(self, marker):
+        try:
+            return self.text.index(marker)
+        except ValueError:
+            raise RuntimeError(f'{self.name} no longer contains {marker!r}: the replay cannot cut its source')
+
+
 def runner_source(name):
     """A runner file's text without `pub(super)`, which the generated test's crate root cannot compile."""
     path = ROOT / 'crates/thalvi-app/src' / ('runner.rs' if name == 'runner.rs' else f'runner/{name}')
-    return path.read_text().replace('pub(super) ', '')
+    return Source(name, path.read_text().replace('pub(super) ', ''))
 
 
-def last_item(text, start):
+def last_item(source, start):
     """The text from `start` to the end of the file, closed by the blank line that separated it from the next item."""
-    return text[text.index(start):].rstrip('\n') + '\n\n'
+    return source[source.index(start):].rstrip('\n') + '\n\n'
 
 
 def main():
