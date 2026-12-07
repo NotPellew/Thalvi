@@ -528,16 +528,21 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
     if (name === "Listening & keys" && pass.look === "plain") {
       const keyRows = page.locator(".keys > .row:visible");
       const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
-        Array.from(row.querySelectorAll(".keys-summary :is(kbd, button)"), (control) => {
+        Array.from(row.querySelectorAll(".keys-summary :is(kbd, button)"), (control): [number, number] => {
           const box = control.getBoundingClientRect();
-          return [Math.round(box.left), Math.round(box.top + box.height / 2)];
+          return [Math.round(box.left), box.top + box.height / 2];
         })));
       const [first, ...others] = positions;
       if (first === undefined || others.length === 0 || others.some((row) => row.some(([left], index) => left !== first[index]?.[0]))) {
         throw new Error(`${name} keybinding controls do not align vertically across rows`);
       }
-      if (pass.size === "1280×900" && positions.some((row) => new Set(row.map(([, center]) => center)).size > 1)) {
-        throw new Error(`${name} splits a keybinding's controls across lines at desktop width`);
+      // Engines snap boxes to fractions of a pixel, so centers on one line can differ by that much and round apart.
+      const split = Math.max(0, ...positions.map((row) => {
+        const centers = row.map(([, center]) => center);
+        return Math.max(...centers) - Math.min(...centers);
+      }));
+      if (pass.size === "1280×900" && split > 0.5) {
+        throw new Error(`${name} splits a keybinding's controls across lines at desktop width: centers ${split.toFixed(2)} px apart`);
       }
     }
     if (name === "Listening & keys") {
