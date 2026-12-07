@@ -14,7 +14,7 @@
 "crates/thalvi-app/src/update.rs" = 1799
 "crates/thalvi-desktop/src/capture.rs" = 2032
 "crates/thalvi-desktop/src/chat.rs" = 1030
-"crates/thalvi-desktop/src/config.rs" = 2242
+"crates/thalvi-desktop/src/config.rs" = 2322
 "crates/thalvi-desktop/src/cues.rs" = 1074
 "crates/thalvi-desktop/src/delivery.rs" = 1775
 "crates/thalvi-desktop/src/device.rs" = 1007
