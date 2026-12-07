@@ -469,6 +469,7 @@ impl LabMic {
         let frames = LabFrames {
             frames,
             cancel_on_audio_error: self.cancel_on_audio_error.clone(),
+            failed_reads: 0,
         };
         (self, Ok(frames))
     }
@@ -477,6 +478,8 @@ impl LabMic {
 struct LabFrames {
     frames: thalvi_desktop::engine::fakes::FakeFrames,
     cancel_on_audio_error: Option<mpsc::UnboundedSender<Control>>,
+    /// Reads that returned the stream's failure; a runner that keeps reading a stopped microphone is spinning.
+    failed_reads: u32,
 }
 
 impl FrameSource for LabFrames {
@@ -484,10 +487,15 @@ impl FrameSource for LabFrames {
         &mut self,
     ) -> Result<thalvi_desktop::frame::Queued, thalvi_desktop::audio::AudioError> {
         let next = self.frames.next().await;
-        if next.is_err()
-            && let Some(control) = self.cancel_on_audio_error.take()
-        {
-            control.send(Control::Cancel).unwrap();
+        if next.is_err() {
+            self.failed_reads += 1;
+            assert!(
+                self.failed_reads < 100,
+                "a microphone that stopped was read again and again"
+            );
+            if let Some(control) = self.cancel_on_audio_error.take() {
+                control.send(Control::Cancel).unwrap();
+            }
         }
         next
     }
