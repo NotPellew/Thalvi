@@ -25,7 +25,7 @@ class RunnerSource(unittest.TestCase):
             root.mkdir()
             for relative in (
                 '.github/scripts/formal-source-hashes.py', '.github/scripts/changed-tests',
-                'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
+                'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
             ):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)

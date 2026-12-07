@@ -119,17 +119,18 @@ The formal gate runs this replay whenever it selects this skill, after the
 check, self-test, chart and `test_check.py`.
 
 This copies tracked Rust sources to a new `/var/tmp/thalvi-cancel-repro-...`
-directory, runs the workspace's pinned Rust toolchain and locked Cargo
+directory, runs the workspace's pinned Rust toolchain, Cargo config and locked Cargo
 dependencies offline, and builds only the desktop library test in a dedicated
 user-cache target directory. It needs cached Cargo dependencies and native
-build prerequisites listed in `.github/scripts/gates`. It uses immediate fake cues, an event-gated
+build prerequisites listed in `.github/scripts/gates`; a cold build of `ort-sys` still downloads
+ONNX Runtime unless ort's user cache holds it. It uses immediate fake cues, an event-gated
 fake recognizer close and a recording host; no audio, native host, model, or
 service is used. The runner's `Control`, `Settling`, `while_delivering`,
 `Requests` and `drive` are extracted unchanged except that restricted visibilities
 (`pub(super)`) are dropped, so the replay settles the
 real engine's outcome through the real admission code.
-A finding prints `FINDING` and exits 1; a resolved replay exits 0; a compile,
-setup, or 300 s timeout failure exits 2. Raw evidence stays outside Git.
+A finding prints `FINDING` and exits 1; a resolved replay exits 0; a compile or
+setup failure, a build over 900 s or a replay over 300 s exits 2 and prints the log's last lines. Raw evidence stays outside Git.
 The replay observes a cancelled outcome carrying the
 dictated text with `ended=true`, no host call, and one cancelled history entry
 and draft carrying the text.
