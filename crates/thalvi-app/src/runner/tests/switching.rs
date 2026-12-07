@@ -1,0 +1,512 @@
+//! Tests of applying changed settings: rebuilds, the live recognizer switch and the history limit.
+
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::time::Duration;
+
+use thalvi_desktop::audio::InputGate;
+use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::delivery::Delivery;
+use thalvi_desktop::draft::Drafts;
+use thalvi_desktop::engine::CaptureOutcome;
+use thalvi_desktop::history::Capture;
+use thalvi_desktop::history::Store as History;
+use thalvi_desktop::hold::Refusal;
+use thalvi_desktop::metrics::{Metrics, Recorder};
+use tokio::sync::{oneshot, watch};
+use tokio::task::LocalSet;
+
+use super::*;
+use crate::runner::rig::{Input, Loaded};
+use crate::status::{Failure, Status};
+
+#[tokio::test]
+async fn lowering_the_history_limit_trims_saved_dictations_without_another_capture() {
+    LocalSet::new()
+        .run_until(async {
+            let dir =
+                std::env::temp_dir().join(format!("thalvi-runner-history-{}", std::process::id()));
+            let history = Arc::new(History::at(dir.join("history.json")));
+            let config = DesktopConfig::from_json_str("{}").unwrap();
+            for words in ["old dictation", "new dictation"] {
+                let capture = Capture::of(
+                    &CaptureOutcome::Cancelled {
+                        dictated: Some(words.to_owned()),
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+                history.record(config.history, capture).unwrap();
+            }
+            let script = FedRun::configured(
+                false,
+                false,
+                FedOptions {
+                    config,
+                    history: Arc::clone(&history),
+                    ..FedOptions::default()
+                },
+            );
+            let limited = DesktopConfig::from_json_str(r#"{"history":{"limit":1}}"#).unwrap();
+            script.link.send(Control::Apply(Box::new(limited)));
+            let remaining = tokio::time::timeout(WAIT, async {
+                loop {
+                    let entries = history.list().unwrap();
+                    if entries.len() == 1 {
+                        break entries;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            script.stop().await;
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(
+                remaining.expect("lowering the history limit did not trim the saved history")[0]
+                    .text,
+                "new dictation"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rebuild_shows_loading_until_it_is_applied_unless_paused() {
+    let config = |paste: u32, microphone: Option<&str>| DesktopConfig {
+        microphone: microphone.map(str::to_owned),
+        ..DesktopConfig::from_json_str(&format!(
+            r#"{{"ending_pause":{{"paste":{paste}}},"history":{{"enabled":false}}}}"#
+        ))
+        .unwrap()
+    };
+    // An unannounced rebuild is one the runner finds itself, after an earlier one failed.
+    for (paused, announced, pastes, microphone) in [
+        (false, true, &[1, 2][..], None),
+        (true, true, &[1, 2][..], None),
+        (false, false, &[1][..], Some("USB Mic")),
+    ] {
+        let case = format!("paused {paused}, announced {announced}, microphone {microphone:?}");
+        LocalSet::new()
+            .run_until(async {
+                let (load_entered_tx, load_entered) = oneshot::channel();
+                let (load_release, load_release_rx) = oneshot::channel();
+                let (replace_entered_tx, replace_entered) = oneshot::channel();
+                let (replace_release, replace_release_rx) = oneshot::channel();
+                let lab = SwitchLab {
+                    recognizers: RefCell::new(
+                        (0..3)
+                            .map(|_| thalvi_desktop::recognizer::FakeRecognizer::new().0)
+                            .collect(),
+                    ),
+                    load_gate: RefCell::new(Some((load_entered_tx, load_release_rx))),
+                    open_gate: RefCell::new(None),
+                    replace_gate: RefCell::new(Some((replace_entered_tx, replace_release_rx))),
+                    loads: Cell::new(0),
+                };
+                let (link, ends, _) = EngineLink::wire(&config(0, None), paused);
+                let mut status = link.status_updates();
+                let running = tokio::task::spawn_local(ends.run(
+                    config(0, None),
+                    paused,
+                    lab,
+                    Arc::new(Delivery::new(TestHost::default())),
+                    Arc::new(History::at("unused-rebuild-history")),
+                    Arc::new(Drafts::default()),
+                ));
+                let settled = if paused {
+                    Status::Paused
+                } else {
+                    Status::Listening
+                };
+                wait_status(&mut status, &case, |s| *s == settled).await;
+
+                for &paste in pastes {
+                    if announced {
+                        link.begin_rebuild();
+                    }
+                    link.send(Control::Apply(Box::new(config(paste, microphone))));
+                }
+                tokio::time::timeout(Duration::from_secs(5), load_entered)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    matches!(link.status(), Status::Loading { .. }),
+                    !paused,
+                    "{case}: while building"
+                );
+                load_release.send(()).unwrap();
+                if microphone.is_some() {
+                    tokio::time::timeout(Duration::from_secs(5), replace_entered)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(
+                        matches!(link.status(), Status::Loading { .. }),
+                        "{case}: while the chosen microphone opens"
+                    );
+                    replace_release.send(()).unwrap();
+                }
+                pump_until(&format!("{case}: the rebuilds did not end"), || {
+                    link.status() == settled && !link.publisher.view().rebuilding
+                })
+                .await;
+
+                link.send(Control::Quit);
+                running.await.unwrap();
+            })
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quitting_while_a_rebuild_builds_leaves_its_chosen_microphone_unopened() {
+    LocalSet::new()
+        .run_until(async {
+            let (load_entered_tx, load_entered) = oneshot::channel();
+            let (load_release, load_release_rx) = oneshot::channel::<()>();
+            let lab = SwitchLab {
+                recognizers: RefCell::new(
+                    (0..2)
+                        .map(|_| thalvi_desktop::recognizer::FakeRecognizer::new().0)
+                        .collect(),
+                ),
+                load_gate: RefCell::new(Some((load_entered_tx, load_release_rx))),
+                open_gate: RefCell::new(None),
+                replace_gate: RefCell::new(None),
+                loads: Cell::new(0),
+            };
+            let (link, ends, _) = EngineLink::wire(&feed_config(), false);
+            let mut status = link.status_updates();
+            let running = tokio::task::spawn_local(ends.run(
+                feed_config(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at("unused-quit-rebuild-history")),
+                Arc::new(Drafts::default()),
+            ));
+            wait_status(&mut status, "the runner started", |s| {
+                *s == Status::Listening
+            })
+            .await;
+
+            link.begin_rebuild();
+            link.send(Control::Apply(Box::new(DesktopConfig {
+                microphone: Some("USB Mic".to_owned()),
+                ..DesktopConfig::from_json_str(
+                    r#"{"ending_pause":{"paste":1},"history":{"enabled":false}}"#,
+                )
+                .unwrap()
+            })));
+            tokio::time::timeout(Duration::from_secs(5), load_entered)
+                .await
+                .unwrap()
+                .unwrap();
+            link.stop();
+            tokio::time::timeout(Duration::from_secs(5), running)
+                .await
+                .expect("quitting ends the runner while the rebuild still builds")
+                .unwrap();
+            assert_eq!(
+                link.audio().selected,
+                None,
+                "quitting dropped the rebuild and its microphone"
+            );
+            drop(load_release);
+        })
+        .await;
+}
+
+struct SwitchMic {
+    gate: InputGate,
+    opened: bool,
+    held: Option<thalvi_desktop::engine::fakes::FrameFeed>,
+    entered: Option<oneshot::Sender<()>>,
+    release: Option<oneshot::Receiver<()>>,
+    replacing: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+impl Input for SwitchMic {
+    type Frames = thalvi_desktop::engine::fakes::FakeFrames;
+
+    fn active_name(&self) -> Option<&str> {
+        self.opened.then_some("Test microphone")
+    }
+
+    fn select(&mut self, _: Option<String>) {}
+
+    fn pause(&mut self) {
+        self.opened = false;
+        self.held = None;
+    }
+
+    async fn open(mut self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
+        if let Some(entered) = self.entered.take() {
+            let _ = entered.send(());
+        }
+        if let Some(release) = self.release.take() {
+            let _ = release.await;
+        }
+        let (frames, feed) = thalvi_desktop::engine::fakes::FakeFrames::new(&self.gate);
+        self.opened = true;
+        self.held = Some(feed);
+        Ok((self, Ok(frames)))
+    }
+
+    async fn replace(mut self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
+        if let Some((entered, release)) = self.replacing.take() {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        self.open().await
+    }
+}
+
+struct SwitchLab {
+    recognizers: RefCell<std::collections::VecDeque<thalvi_desktop::recognizer::FakeRecognizer>>,
+    load_gate: RefCell<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    open_gate: RefCell<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    replace_gate: RefCell<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    loads: Cell<u32>,
+}
+
+impl Rig for SwitchLab {
+    type Recognizer = thalvi_desktop::recognizer::FakeRecognizer;
+    type Wake = thalvi_desktop::engine::fakes::FakeWake;
+    type Cues = thalvi_desktop::engine::fakes::FakeCuePlayer;
+    type Input = SwitchMic;
+    type Host = TestHost;
+
+    async fn load(
+        &self,
+        _: &DesktopConfig,
+        _: &InputGate,
+        _: &Arc<Publisher>,
+    ) -> Result<Loaded<Self>, Failure> {
+        use thalvi_desktop::cues::Cue;
+        use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeWake};
+
+        let load_number = self.loads.get() + 1;
+        self.loads.set(load_number);
+        let gate = (load_number == 2)
+            .then(|| self.load_gate.borrow_mut().take())
+            .flatten();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        let recognizer = self.recognizers.borrow_mut().pop_front().unwrap();
+        let (wake, _) = FakeWake::new();
+        let (cues, cue_control) = FakeCuePlayer::new();
+        for cue in [
+            Cue::Wake,
+            Cue::Provisional,
+            Cue::Accepted,
+            Cue::Cancelled,
+            Cue::Error,
+        ] {
+            cue_control.set_length(cue, Duration::ZERO);
+        }
+        Ok(Loaded {
+            recognizer,
+            wake,
+            cues,
+            recorder: Recorder::disabled(),
+            http: reqwest::Client::new(),
+            chat: None,
+            local: None,
+        })
+    }
+
+    fn input(&self, gate: InputGate, _: Option<String>, _: Metrics) -> SwitchMic {
+        let (entered, release) = if self.loads.get() == 2 {
+            self.open_gate
+                .borrow_mut()
+                .take()
+                .map_or((None, None), |(e, r)| (Some(e), Some(r)))
+        } else {
+            (None, None)
+        };
+        SwitchMic {
+            gate,
+            opened: false,
+            held: None,
+            entered,
+            release,
+            replacing: (self.loads.get() == 2)
+                .then(|| self.replace_gate.borrow_mut().take())
+                .flatten(),
+        }
+    }
+}
+
+async fn wait_status(
+    status: &mut watch::Receiver<Status>,
+    label: &str,
+    mut matches: impl FnMut(&Status) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches(&status.borrow_and_update()) {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{label}: last status {:?}", *status.borrow()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_the_live_recognizer_shows_loading_until_a_hold_reaches_it() {
+    use std::collections::VecDeque;
+    use thalvi_desktop::recognizer::FakeRecognizer;
+
+    let on_device = DesktopConfig::from_json_str(
+        r#"{"stt":{"entries":[{"kind":"on_device","id":"dev","name":"On this computer","active":true,"model":"nemotron_160ms"}]}}"#,
+    )
+    .unwrap();
+    let streaming = DesktopConfig::from_json_str(
+        r#"{"stt":{"entries":[{"kind":"realtime","id":"rig","name":"Rig","active":true,"address":"ws://127.0.0.1:1","model":"test"},{"kind":"on_device","id":"dev","name":"On this computer","active":false,"model":"nemotron_160ms"}]}}"#,
+    )
+    .unwrap();
+    assert!(needs_rebuild(&on_device, &streaming));
+
+    for press_during_loading in [false, true] {
+        LocalSet::new()
+            .run_until(async {
+                let (first_rec, _first_ctl) = FakeRecognizer::new();
+                let (second_rec, mut second_ctl) = FakeRecognizer::new();
+                second_ctl.fail("Could not reach the speech server.");
+
+                let (load_entered_tx, load_entered) = oneshot::channel();
+                let (load_release, load_release_rx) = oneshot::channel();
+                let (open_entered_tx, open_entered) = oneshot::channel();
+                let (open_release, open_release_rx) = oneshot::channel();
+                let lab = SwitchLab {
+                    recognizers: RefCell::new(VecDeque::from([first_rec, second_rec])),
+                    load_gate: RefCell::new(Some((load_entered_tx, load_release_rx))),
+                    open_gate: RefCell::new(Some((open_entered_tx, open_release_rx))),
+                    replace_gate: RefCell::new(None),
+                    loads: Cell::new(0),
+                };
+                let (link, ends, _) = EngineLink::wire(&on_device, false);
+                let mut status = link.status_updates();
+                let running = tokio::task::spawn_local(ends.run(
+                    on_device.clone(),
+                    false,
+                    lab,
+                    Arc::new(Delivery::new(TestHost::default())),
+                    Arc::new(History::at("unused-switch-history")),
+                    Arc::new(Drafts::default()),
+                ));
+
+                wait_status(&mut status, "initial recognizer ready", |s| {
+                    *s == Status::Listening
+                })
+                .await;
+
+                link.begin_rebuild();
+                link.send(Control::Apply(Box::new(streaming.clone())));
+                assert!(matches!(link.status(), Status::Loading { .. }));
+
+                tokio::time::timeout(Duration::from_secs(5), load_entered)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(link.status(), Status::Loading { .. }));
+                if press_during_loading {
+                    link.hold_input().set(true);
+                    link.hold_input().set(false);
+                }
+
+                load_release.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), open_entered)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(link.status(), Status::Loading { .. }));
+                open_release.send(()).unwrap();
+
+                if press_during_loading {
+                    wait_status(&mut status, "press during Loading refused", |s| {
+                        matches!(s, Status::Failed { headline, .. } if *headline == Refusal::MicrophoneClosed.headline())
+                    })
+                    .await;
+                } else {
+                    wait_status(&mut status, "switched recognizer ready", |s| {
+                        *s == Status::Listening
+                    })
+                    .await;
+                }
+
+                link.hold_input().set(true);
+                wait_status(&mut status, "hold reaches new recognizer", |s| {
+                    matches!(s, Status::Failed { notice, headline, .. }
+                        if notice.contains("Could not reach the speech server.")
+                        && *headline != Refusal::MicrophoneClosed.headline())
+                })
+                .await;
+                link.hold_input().set(false);
+
+                link.send(Control::Quit);
+                running.await.unwrap();
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn quit_stops_during_a_blocked_engine_rebuild_without_waiting_for_load() {
+    use std::collections::VecDeque;
+    use thalvi_desktop::recognizer::FakeRecognizer;
+
+    let initial =
+        DesktopConfig::from_json_str(r#"{"wake":{"capture":{"model":"hey_thalvi"}}}"#).unwrap();
+    let switched =
+        DesktopConfig::from_json_str(r#"{"wake":{"capture":{"model":"hey_jarvis"}}}"#).unwrap();
+
+    LocalSet::new()
+        .run_until(async {
+            let (first_rec, _first_ctl) = FakeRecognizer::new();
+            let (second_rec, _second_ctl) = FakeRecognizer::new();
+            let (load_entered_tx, load_entered) = oneshot::channel();
+            // Kept alive and never signalled: Quit must drop the load future instead of waiting.
+            let (_load_release, load_release_rx) = oneshot::channel();
+            let lab = SwitchLab {
+                recognizers: RefCell::new(VecDeque::from([first_rec, second_rec])),
+                load_gate: RefCell::new(Some((load_entered_tx, load_release_rx))),
+                open_gate: RefCell::new(None),
+                replace_gate: RefCell::new(None),
+                loads: Cell::new(0),
+            };
+            let (link, ends, _) = EngineLink::wire(&initial, false);
+            let mut status = link.status_updates();
+            let running = tokio::task::spawn_local(ends.run(
+                initial.clone(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at("unused-quit-rebuild-history")),
+                Arc::new(Drafts::default()),
+            ));
+
+            wait_status(&mut status, "initial recognizer ready", |s| {
+                *s == Status::Listening
+            })
+            .await;
+
+            link.begin_rebuild();
+            link.send(Control::Apply(Box::new(switched)));
+            tokio::time::timeout(Duration::from_secs(5), load_entered)
+                .await
+                .expect("rebuild entered load")
+                .expect("load_entered sender");
+
+            link.stop();
+            tokio::time::timeout(Duration::from_secs(2), running)
+                .await
+                .expect("quit stops without waiting for the blocked load")
+                .expect("runner exited cleanly");
+        })
+        .await;
+}
