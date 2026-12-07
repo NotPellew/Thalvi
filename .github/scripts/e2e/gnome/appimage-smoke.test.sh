@@ -23,8 +23,11 @@ out=$(mktemp -d)
 mount_dir=$out/mount
 mount_pid=
 attempts=0
+fixture_pid=$BASHPID
 
+# A background child inherits this EXIT trap until it execs; only the fixture's own shell cleans up.
 cleanup_fixture() {
+  [[ $BASHPID == "$fixture_pid" ]] || return 0
   if [[ -n $mount_pid ]]; then
     kill "$mount_pid" 2>/dev/null || true
     wait "$mount_pid" 2>/dev/null || true
@@ -62,6 +65,11 @@ while read -r scenario expected_status expected_method expected_gone expected_ev
   mkdir "$mount_dir"
   sleep infinity &
   mount_pid=$!
+  # Teardown's TERM must reach sleep itself: one that lands before the exec is lost, and its wait never returns.
+  for ((polls = 0; polls < 1000; polls++)); do
+    [[ $(ps -o comm= -p "$mount_pid") == sleep ]] && break
+  done
+  [[ $(ps -o comm= -p "$mount_pid") == sleep ]]
   status=0
   unmount_image 2>"$out/stderr" || status=$?
   printf '%s: exit=%s\n' "$scenario" "$status"
