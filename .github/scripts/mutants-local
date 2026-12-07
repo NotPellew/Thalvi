@@ -4,6 +4,8 @@ set -euo pipefail
 
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/mutants-isolated"
+# shellcheck source=/dev/null
+source "$(dirname "${BASH_SOURCE[0]}")/mutants-timeout"
 
 repo=$(git rev-parse --show-toplevel) || {
   echo "mutants-local: not inside a git checkout" >&2
@@ -29,4 +31,4 @@ diff=$(mktemp)
 trap 'rm -f "$diff"' EXIT
 git diff "$base_commit...HEAD" -- > "$diff"
 
-run_isolated cargo mutants --in-diff "$diff" "$@"
+run_isolated cargo mutants --in-diff "$diff" --timeout "$MUTANTS_TIMEOUT" "$@"

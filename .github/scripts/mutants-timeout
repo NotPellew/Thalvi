@@ -1,0 +1,4 @@
+# shellcheck shell=bash
+# The per-mutant test time limit, in seconds, that PR CI, Heavy and mutants-local pass as --timeout.
+# shellcheck disable=SC2034 # read by the scripts that source this file
+MUTANTS_TIMEOUT=120
