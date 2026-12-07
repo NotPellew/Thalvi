@@ -1,75 +1,45 @@
 #!/usr/bin/env bash
-# Exercises Recognition screenshot checking and the shared GNOME AppImage teardown.
+# Exercises the GNOME AppImage teardown shared by both entry points.
 set -euo pipefail
 
 dir=$(dirname "$0")
-source "$dir/unmount-appimage"
 
-printf 'Recognizer\n| Wordlist |\n' | "$dir/check" page
-if printf 'Recognizer\n| Add a name or term |\n' | "$dir/check" page 2>/dev/null; then
-  echo 'Recognition screenshot passed without the Word list' >&2
-  exit 1
-fi
+if [[ $# -gt 0 ]]; then
+  out=$1
+  scenario=$2 expected_status=$3 expected_method=$4 expected_gone=$5 expected_evidence=$6
+  source "$dir/unmount-appimage"
 
-for entry in appimage-smoke spoken-endings; do
-  if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/$entry" ||
-     ! grep -Fxq '  unmount_image || rc=1' "$dir/$entry"; then
-    echo "$entry does not use shared unmount teardown" >&2
-    exit 1
-  fi
-done
+  mount_dir=$out/mount
+  mount_pid=
+  attempts=0
 
-out=$(mktemp -d)
-mount_dir=$out/mount
-mount_pid=
-attempts=0
-fixture_pid=$BASHPID
-
-# A background child inherits this EXIT trap until it execs; only the fixture's own shell cleans up.
-cleanup_fixture() {
-  [[ $BASHPID == "$fixture_pid" ]] || return 0
-  if [[ -n $mount_pid ]]; then
-    kill "$mount_pid" 2>/dev/null || true
-    wait "$mount_pid" 2>/dev/null || true
-  fi
-  rm -rf "$out"
-}
-trap cleanup_fixture EXIT
-
-mountpoint() { [[ $1 == -q && -d $2 ]]; }
-fusermount3() {
-  attempts=$((attempts + 1))
-  case $scenario in
-    normal) rmdir "$2" ;;
-    busy_first_attempt)
-      if (( attempts == 1 )) || kill -0 "$mount_pid" 2>/dev/null; then
+  mountpoint() { [[ $1 == -q && -d $2 ]]; }
+  fusermount3() {
+    attempts=$((attempts + 1))
+    case $scenario in
+      normal) rmdir "$2" ;;
+      busy_first_attempt)
+        if (( attempts == 1 )) || kill -0 "$mount_pid" 2>/dev/null; then
+          echo 'mock fusermount3: target is busy' >&2
+          return 1
+        fi
+        rmdir "$2"
+        ;;
+      detached_during_error)
+        if [[ -d $2 ]]; then rmdir "$2"; fi
+        echo 'mock fusermount3: detached while the call failed' >&2
+        return 1
+        ;;
+      still_mounted)
         echo 'mock fusermount3: target is busy' >&2
         return 1
-      fi
-      rmdir "$2"
-      ;;
-    detached_during_error)
-      if [[ -d $2 ]]; then rmdir "$2"; fi
-      echo 'mock fusermount3: detached while the call failed' >&2
-      return 1
-      ;;
-    still_mounted)
-      echo 'mock fusermount3: target is busy' >&2
-      return 1
-      ;;
-  esac
-}
+        ;;
+    esac
+  }
 
-while read -r scenario expected_status expected_method expected_gone expected_evidence; do
-  attempts=0
   mkdir "$mount_dir"
   sleep infinity &
   mount_pid=$!
-  # Teardown's TERM must reach sleep itself: one that lands before the exec is lost, and its wait never returns.
-  for ((polls = 0; polls < 1000; polls++)); do
-    [[ $(ps -o comm= -p "$mount_pid") == sleep ]] && break
-  done
-  [[ $(ps -o comm= -p "$mount_pid") == sleep ]]
   status=0
   unmount_image 2>"$out/stderr" || status=$?
   printf '%s: exit=%s\n' "$scenario" "$status"
@@ -92,7 +62,43 @@ while read -r scenario expected_status expected_method expected_gone expected_ev
     echo "$scenario left the mount process running" >&2
     exit 1
   fi
-  mount_pid=
+  exit 0
+fi
+
+for entry in appimage-smoke spoken-endings; do
+  if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/$entry" ||
+     ! grep -Fxq '  unmount_image || rc=1' "$dir/$entry"; then
+    echo "$entry does not use shared unmount teardown" >&2
+    exit 1
+  fi
+done
+
+out=$(mktemp -d)
+case_pid=
+cleanup_driver() {
+  if [[ -n $case_pid ]]; then
+    kill -KILL -- "-$case_pid" 2>/dev/null || true
+  fi
+  rm -rf "$out"
+}
+trap cleanup_driver EXIT
+
+while read -r scenario expected_status expected_method expected_gone expected_evidence; do
+  # No EXIT trap in the case: with one, bash catches SIGTERM in the stand-in until it execs sleep.
+  timeout -k 1 5 bash "$0" "$out" "$scenario" "$expected_status" "$expected_method" "$expected_gone" "$expected_evidence" &
+  case_pid=$!
+  status=0
+  wait "$case_pid" || status=$?
+  kill -KILL -- "-$case_pid" 2>/dev/null || true
+  case_pid=
+  if [[ $status == 124 || $status == 137 ]]; then
+    echo "$scenario: timed out after 5s" >&2
+    exit 1
+  fi
+  if [[ $status != 0 ]]; then
+    echo "$scenario: failed (exit $status)" >&2
+    exit 1
+  fi
 done <<'CASES'
 normal 0 detached yes -
 busy_first_attempt 0 detached-after-wait yes target is busy

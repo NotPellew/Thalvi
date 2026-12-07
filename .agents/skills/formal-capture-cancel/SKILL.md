@@ -115,6 +115,9 @@ with only their restricted visibilities dropped:
 .agents/skills/formal-capture-cancel/scripts/repro.py
 ```
 
+The formal gate runs this replay whenever it selects this skill, after the
+check, self-test, chart and `test_check.py`.
+
 This copies tracked Rust sources to a new `/var/tmp/thalvi-cancel-repro-...`
 directory, runs the workspace's pinned Rust toolchain and locked Cargo
 dependencies offline, and builds only the desktop library test in a dedicated
