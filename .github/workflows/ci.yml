@@ -555,20 +555,20 @@ jobs:
           python-version-file: .python-version
       - id: plan
         run: python3 .github/scripts/formal-checks.py --plan >> "$GITHUB_OUTPUT"
-      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys')
+      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
         with:
           components: rustfmt, clippy
-      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys')
+      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: linux
           save-if: false
-      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys')
+      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
         run: |
           cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
-      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys')
+      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
         run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
       - if: steps.plan.outputs.skills != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
