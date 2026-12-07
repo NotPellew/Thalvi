@@ -221,6 +221,8 @@ describe("the settings stylesheets", () => {
     ["secondary text on a card", "--mut", "--surf", 3],
     ["accent on the window", "--neon", "--bg", 3],
     ["accent on a card", "--neon", "--surf", 3],
+    ["off switch's ring on a card", "--check-ring", "--surf", 3],
+    ["resting destructive label on its quiet fill", "--danger-text", "--soft-bg", 4.5],
   ] as const)("Plain's %s meets the contrast minimum in light and dark", (what, foreground, background, minimum) => {
     const [fgLight, fgDark] = pair(foreground);
     const [bgLight, bgDark] = pair(background);

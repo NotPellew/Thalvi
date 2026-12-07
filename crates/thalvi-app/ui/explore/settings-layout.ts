@@ -261,6 +261,39 @@ async function checkQuietReachable(page: Page, pass: Pass): Promise<void> {
   else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > Quiet before acting reachable: Tab shows its first control`);
 }
 
+/** In Plain, a confirm button's label stays legible on its own fill, at rest and under the pointer (WCAG AA, 4.5:1). */
+async function checkConfirmLegible(page: Page, pass: Pass): Promise<void> {
+  const region = page.getByRole("region", { name: "History & privacy", exact: true });
+  await region.getByRole("button", { name: "Clear history", exact: true }).click();
+  const yes = region.getByRole("button", { name: "Yes, clear history", exact: true });
+  const problems: string[] = [];
+  for (const state of ["at rest", "hovered"] as const) {
+    if (state === "hovered") await yes.hover();
+    else await park(page);
+    const ratio = await yes.evaluate((node) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const paint = canvas.getContext("2d", { willReadFrequently: true });
+      if (paint === null) throw new Error("no 2D canvas");
+      const luminance = (colour: string): number => {
+        paint.clearRect(0, 0, 1, 1);
+        paint.fillStyle = colour;
+        paint.fillRect(0, 0, 1, 1);
+        return Array.from(paint.getImageData(0, 0, 1, 1).data.slice(0, 3), (byte) => byte / 255)
+          .map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+          .reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0);
+      };
+      const style = getComputedStyle(node);
+      const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+      return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
+    });
+    if (ratio < 4.5) problems.push(`"Yes, clear history" ${state} has a ${ratio.toFixed(2)}:1 label on its fill`);
+  }
+  await region.getByRole("button", { name: "Keep history", exact: true }).click();
+  if (problems.length) fail(pass, "History & privacy > Clear history confirm", problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} History & privacy > Clear history confirm: legible at rest and hovered`);
+}
+
 function fail(pass: Pass, what: string, problems: readonly string[]): void {
   console.error(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${what}\n  ${problems.join("\n  ")}`);
   process.exitCode = 1;
@@ -519,6 +552,7 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       await page.keyboard.press("Escape");
       await page.getByRole("group", { name: "Edit Key 1" }).waitFor({ state: "hidden" });
     }
+    if (name === "History & privacy" && pass.look === "plain" && pass.mode === "normal") await checkConfirmLegible(page, pass);
     if (name === "Writing & formatting") {
       await checkOpeningAdd(page, pass);
       const prompt = page.getByRole("textbox", { name: "Writing prompt", exact: true });
