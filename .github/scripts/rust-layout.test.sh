@@ -43,6 +43,8 @@ check '' "lib.rs=$doc"'#[cfg(test)]\nmod x;\n' "x.rs=$doc"'mod y;\n' "x/y.rs=$do
 check 'crates/c/src/x.rs:2: OS cfg in shared code' "lib.rs=$doc"'mod x;\n' "x.rs=$doc$os_fn"
 check 'crates/c/src/x.rs:2: OS cfg in shared code' \
   "lib.rs=$doc"'#[cfg(test)]\nmod x;\n' "main.rs=$doc"'mod x;\n' "x.rs=$doc$os_fn"
+check 'crates/c/src/x.rs:2: OS cfg in shared code' \
+  "lib.rs=$doc"'#[cfg(test)]\nmod x;\n' "main.rs=$doc"'mod r#x;\n' "x.rs=$doc$os_fn"
 check '' "shared.rs=$doc"'#[cfg(test)]\nmod tests {\n    mod x;\n}\n' "shared/tests/x.rs=$doc$os_fn"
 
 # check_tree WANT FILE...: lays the files out in a fresh tree, each given as `path=content`
