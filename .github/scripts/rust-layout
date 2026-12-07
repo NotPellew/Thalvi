@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 OS_MODULES = {'linux', 'windows', 'gnome', 'hyprland'}
@@ -41,6 +42,8 @@ COMMENT_EDGE = re.compile(r'/\*|\*/')
 CFG = re.compile(r'#!?\[\s*(cfg|cfg_attr)\s*\(|(?<![\w])cfg\s*!\s*\(')
 TEST_MODULE = re.compile(r'^#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{', re.M)
 TEST_DECLARATION = re.compile(r'#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;')
+MOD_ITEM = re.compile(r'(?<!\w)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(;|\{)')
+CFG_TEST = re.compile(r'#\[cfg\(test\)\]\s*$')
 ATTRIBUTE = re.compile(r'\s*#\[')
 OS_ITEM = re.compile(r'\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod|use)\b')
 LIB_ITEM = re.compile(r'(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+\w+\s*;|use\b[^;]*;)')
@@ -143,6 +146,48 @@ def check_lib(masked: str) -> list[int]:
     return lines
 
 
+def module_declarations(masked: str) -> Iterator[tuple[tuple[str, ...], bool]]:
+    """Every `mod` item as (child path under the file's module directory, test-gated); children of
+    an inline module nest under its name, the way rustc resolves them for the 2018 edition."""
+
+    def scan(text: str, prefix: tuple[str, ...], test: bool) -> Iterator[tuple[tuple[str, ...], bool]]:
+        pos = 0
+        while m := MOD_ITEM.search(text, pos):
+            gated = CFG_TEST.search(text[pos : m.start()]) is not None
+            name, sep = m.groups()
+            if sep == ';':
+                yield (*prefix, name), test or gated
+                pos = m.end()
+            else:
+                end = closing(text, m.end() - 1)
+                yield from scan(text[m.end() : end - 1], (*prefix, name), test or gated)
+                pos = end
+
+    yield from scan(masked, (), False)
+
+
+def test_only_files(files: list[Path], masked: dict[Path, str]) -> set[Path]:
+    """The files every module declaration of which is test-gated, directly or through a
+    test-only parent; a file no declaration reaches stays production code."""
+    declared: dict[Path, list[tuple[Path, bool]]] = {}
+    for file in files:
+        module_dir = file.parent if file.name in ('lib.rs', 'main.rs', 'mod.rs') else file.parent / file.stem
+        for parts, test in module_declarations(masked[file]):
+            child = module_dir.joinpath(*parts)
+            for candidate in (child.with_name(f'{child.name}.rs'), child / 'mod.rs'):
+                if candidate in masked:
+                    declared.setdefault(candidate, []).append((file, test))
+    test_only: set[Path] = set()
+    growing = True
+    while growing:
+        growing = False
+        for child, declarations in declared.items():
+            if child not in test_only and all(test or parent in test_only for parent, test in declarations):
+                test_only.add(child)
+                growing = True
+    return test_only
+
+
 def check_dep_table(name: str, table: dict[str, object], problems: list[str]) -> None:
     """Every dependency must inherit its version from the workspace root; a version-free path spec is fine."""
     for dep, spec in sorted(table.items()):
@@ -213,24 +258,26 @@ def check_manifests(root: Path) -> list[str]:
 def main() -> int:
     root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
     problems: list[str] = check_manifests(root)
-    for file in sorted(root.glob('crates/*/src/**/*.rs')):
+    files = sorted(root.glob('crates/*/src/**/*.rs'))
+    masked = {file: mask(file.read_text()) for file in files}
+    test_only = test_only_files(files, masked)
+    for file in files:
         rel = file.relative_to(root)
         name = rel.as_posix()
-        src = file.read_text()
-        if not src.startswith('//!'):
+        if not file.read_text().startswith('//!'):
             problems.append(f'{name}:1: {DOC_LINE_FIX}')
-        masked = mask(src)
         if file.name == 'lib.rs':
-            problems += [f'{name}:{n}: {LIB_FIX}' for n in check_lib(masked)]
+            problems += [f'{name}:{n}: {LIB_FIX}' for n in check_lib(masked[file])]
         if OS_MODULES & {*rel.parts[:-1], file.stem}:
             continue
-        exempt_from = len(masked)
-        if tests := TEST_MODULE.search(masked):
+        exempt_from = len(masked[file])
+        if tests := TEST_MODULE.search(masked[file]):
             exempt_from = tests.start()
-            end = masked.find('\n}', tests.end())
-            if end < 0 or TEST_DECLARATION.sub('', masked[end + 2 :]).strip():
-                problems.append(f'{name}:{line_of(masked, tests.start())}: {TEST_MODULE_FIX}')
-        problems += [f'{name}:{n}: {OS_CFG_FIX}' for n in os_cfg_lines(masked, exempt_from)]
+            end = masked[file].find('\n}', tests.end())
+            if end < 0 or TEST_DECLARATION.sub('', masked[file][end + 2 :]).strip():
+                problems.append(f'{name}:{line_of(masked[file], tests.start())}: {TEST_MODULE_FIX}')
+        if file not in test_only:
+            problems += [f'{name}:{n}: {OS_CFG_FIX}' for n in os_cfg_lines(masked[file], exempt_from)]
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0
