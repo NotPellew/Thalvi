@@ -49,9 +49,10 @@ Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 | A watch whose changes are seen late (coalesced, or a cursor not polled) | Late mode: a look after any subset of arrivals, up to 7 events; only `EachPressCountedOnce` is judged there. |
 
 Not covered: `HoldHook` and `HoldHooks` (the Windows hook, which the
-`any_key_order_leaves_one_hold_at_a_time…` property test and the AltGr tests in `hold.rs` cover), the 200 ms timer thread in `apply`, the engine's pre-roll of the frames heard since the press (`engine.rs` `begin_capture`; `tests/engine.rs` covers it),
+`any_key_order_leaves_one_hold_at_a_time…` property test and the AltGr tests in `hold.rs` cover), the 200 ms timer thread in `apply`, the engine's pre-roll of the frames heard since the press (`engine/listen.rs` `begin_capture`; `tests/engine.rs` covers it),
 `Presses::skip` and the hand-offs between the engine's and the runner's cursors
-in `crates/thalvi-app/src/runner.rs` (`formal-capture-cancel`'s `repro.py` replays
+in `crates/thalvi-app/src/runner.rs` (`pressed`) and its `runner/run.rs`, `runner/apply.rs`,
+`runner/microphone.rs` and `runner/settle.rs` (`formal-capture-cancel`'s `repro.py` replays
 the shutdown, reload and hand-off cases), `Cutoff::precedes` against queued
 frames, `Cutoff::at`'s cut of a stopped capture (`tests/engine.rs`), and `Refusal`'s wording.
 
@@ -133,8 +134,9 @@ to make a run pass.
    `take_lost`, the 1 s overtake window (real wall time, not a fake clock), which
    arrivals Hyprland or the hook can produce per mode, and which presses the
    engine refuses. Read the engine's and runner's callers in
-   `crates/thalvi-desktop/src/engine.rs` (`scan`, `on_key`, `on_release`, `capture`) and
-   `crates/thalvi-app/src/runner.rs` if the way presses are looked at changed.
+   `crates/thalvi-desktop/src/engine/listen.rs` (`scan`), `engine/release.rs` (`on_key`, `on_release`), `engine/start.rs` (`capture`) and
+   `crates/thalvi-app/src/runner.rs` with `runner/run.rs`, `runner/apply.rs`, `runner/microphone.rs`
+   and `runner/settle.rs` if the way presses are looked at changed.
 2. Update `harness.rs` from the code **before** rerunning: a new key, a new mode,
    a new window, or a new way of looking at presses. Keep the bounds; report any
    reduction. Update each `MUTATIONS` entry whose text moved.

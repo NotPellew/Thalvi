@@ -20,8 +20,9 @@ use crate::realtime::{RealtimeRecognizer, RealtimeSession};
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
 };
+use crate::secondary::Language;
 use crate::transducer::{SpeechChoice, TransducerSource};
-use crate::whisper::{WhisperRecognizer, WhisperSession};
+use crate::whisper::{Launcher, ProcessLauncher, WhisperRecognizer, WhisperSession};
 
 /// A recognizer whose model loads on this computer, which can be loaded ahead of the first dictation.
 pub trait Preload: Send + Sync {
@@ -89,11 +90,11 @@ pub enum Chosen {
 }
 
 /// An open recognition of any kind.
-pub enum ChosenSession {
+pub enum ChosenSession<L: Launcher = ProcessLauncher> {
     Realtime(Box<RealtimeSession>),
     OpenAi(Box<OpenAiSession>),
     Local(LocalSession, SpeechSource),
-    Whisper(Box<WhisperSession>, SpeechSource),
+    Whisper(Box<WhisperSession<L>>, SpeechSource),
 }
 
 impl Chosen {
@@ -192,7 +193,7 @@ impl Recognizer for Chosen {
     }
 }
 
-impl RecognizerSession for ChosenSession {
+impl<L: Launcher> RecognizerSession for ChosenSession<L> {
     fn buffers_audio(&self) -> bool {
         matches!(self, Self::OpenAi(_) | Self::Whisper(..))
     }
@@ -259,6 +260,15 @@ impl RecognizerSession for ChosenSession {
                 .await
                 .map_err(|error| named(speech, error)),
             Self::Realtime(_) | Self::Local(..) => Ok(()),
+        }
+    }
+
+    fn language(&self) -> Option<Language> {
+        match self {
+            Self::Realtime(session) => session.language(),
+            Self::OpenAi(session) => session.language(),
+            Self::Local(session, _) => session.language(),
+            Self::Whisper(session, _) => session.language(),
         }
     }
 

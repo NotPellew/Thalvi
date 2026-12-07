@@ -46,3 +46,6 @@ pub mod wake_stats;
 pub mod whisper;
 mod whole_clip;
 pub mod writing;
+
+#[cfg(test)]
+mod contract;
