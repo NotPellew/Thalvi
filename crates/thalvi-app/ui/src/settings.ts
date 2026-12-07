@@ -3,7 +3,7 @@
 import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
-import { el } from "./dom.ts";
+import { banner, el } from "./dom.ts";
 import { applyLook } from "./look.ts";
 import { settingsPatch } from "./patch.ts";
 import {
@@ -32,19 +32,129 @@ interface Typing {
 
 type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
 
+/** The sidebar's groups, in route order: what a dictation does, and the desktop around it. */
+const NAV_GROUPS: ReadonlyArray<readonly [label: string, pageIds: readonly string[]]> = [
+  ["Dictation", ["listening", "recognition", "commands", "providers", "chat", "formatting"]],
+  ["Desktop", ["overlay", "history", "app"]],
+];
+
+const PAGE_ICONS: Readonly<Record<string, string>> = {
+  listening: "M9 10V5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5 10a7 7 0 0 0 14 0m-7 7v4m-3 0h6",
+  recognition: "M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4",
+  commands: "m4 6 5 5-5 5m8 1h8",
+  providers: "M4 3h16v7H4Zm0 11h16v7H4Zm3-7.5h.01M7 17.5h.01",
+  chat: "m4 16-1 5 5-1L20 8l-4-4L4 16Zm10-10 4 4",
+  formatting: "M4 5h16M4 9h11m-2 4-3 3 3 3m-3-3h10v-4",
+  overlay: "M3 5h18v14H3Zm5 7h8",
+  history: "M4 9a8 8 0 1 1 0 6M4 4v5h5m3-2v5l3 2",
+  app: "M4 4h16v16H4Zm0 5h16M7 6.5h.01",
+};
+
+function pageIcon(id: string): SVGSVGElement {
+  const namespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(namespace, "svg");
+  icon.setAttribute("class", "nav-icon");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", PAGE_ICONS[id] ?? "");
+  icon.append(path);
+  return icon;
+}
+
+/**
+ * A picker too narrow for its chosen option shows that option's full name just below it while the pointer is over it or
+ * the keyboard has focused it; a picker can't scroll its text, and a sighted user would otherwise never read the end.
+ */
+function showFullChoices(root: HTMLElement): void {
+  let hint: HTMLElement | null = null;
+  let shown: HTMLSelectElement | null = null;
+  const tooNarrow = (select: HTMLSelectElement): boolean => {
+    const option = select.selectedOptions[0];
+    if (option === undefined) return false;
+    const alone = select.cloneNode(false) as HTMLSelectElement;
+    alone.removeAttribute("id");
+    alone.append(option.cloneNode(true));
+    alone.style.cssText = "position:fixed;left:0;top:0;visibility:hidden;width:auto;min-width:0;max-width:none;flex:none";
+    select.after(alone);
+    const needs = alone.getBoundingClientRect().width;
+    alone.remove();
+    return needs > select.getBoundingClientRect().width + 1;
+  };
+  const hide = (): void => {
+    if (hint !== null) hint.hidden = true;
+    shown = null;
+  };
+  const place = (select: HTMLSelectElement): void => {
+    if (!tooNarrow(select)) {
+      hide();
+      return;
+    }
+    hint ??= root.appendChild(el("div", { class: "full-choice", "aria-hidden": "true" }));
+    hint.textContent = select.selectedOptions[0]?.textContent ?? "";
+    hint.hidden = false;
+    shown = select;
+    const box = select.getBoundingClientRect();
+    const own = hint.getBoundingClientRect();
+    const below = box.bottom + 4;
+    hint.style.left = `${String(Math.max(8, Math.min(box.left, innerWidth - own.width - 8)))}px`;
+    hint.style.top = `${String(below + own.height > innerHeight - 8 ? Math.max(8, box.top - 4 - own.height) : below)}px`;
+  };
+  const target = (event: Event): HTMLSelectElement | null => event.target instanceof HTMLSelectElement ? event.target : null;
+  root.addEventListener("pointerover", (event) => {
+    const select = target(event);
+    if (select !== null) place(select);
+  });
+  root.addEventListener("pointerout", (event) => {
+    if (shown !== null && target(event) === shown && !shown.matches(":focus-visible")) hide();
+  });
+  root.addEventListener("focusin", (event) => {
+    const select = target(event);
+    if (select?.matches(":focus-visible") === true) place(select);
+  });
+  root.addEventListener("focusout", (event) => {
+    const select = target(event);
+    if (select !== null && select === shown && !select.matches(":hover")) hide();
+  });
+  root.addEventListener("change", (event) => {
+    const select = target(event);
+    if (select !== null && select === shown) place(select);
+  });
+  addEventListener("scroll", () => {
+    if (shown !== null) place(shown);
+  }, { capture: true, passive: true });
+}
+
 export function mountSettings(root: HTMLElement, backend: Backend): void {
   const search = el("input", { type: "search", "aria-label": "Search settings", placeholder: "Search settings", class: "search" });
   const items = el("div", { class: "items" });
-  const nav = el("nav", { "aria-label": "Settings pages" }, el("span", { class: "brand" }, "THALVI"), search, items);
+  /** Where each page's button goes, keyed by page id; a page in no group lands directly in `items`. */
+  const groupButtons = new Map<string, HTMLElement>();
+  const groupLabels: HTMLElement[] = [];
+  for (const [label, pageIds] of NAV_GROUPS) {
+    const buttons = el("div", { class: "nav-group-items" });
+    const heading = el("span", { class: "nav-group-label" }, label);
+    groupLabels.push(heading);
+    items.append(el("div", { class: "nav-group", role: "group", "aria-label": label }, heading, buttons));
+    for (const id of pageIds) groupButtons.set(id, buttons);
+  }
+  /** The narrow window's page chooser: a native select right after the search, so Tab reaches it next, before the content. */
+  const pagePicker = el("select", { class: "page-picker", "aria-label": "Settings page" });
+  const nav = el("nav", { "aria-label": "Settings pages" }, el("span", { class: "brand" }, "THALVI"), search, pagePicker, items);
   const pagesNode = el("div", { class: "pages" });
   const empty = el("p", { class: "empty", hidden: true }, "No settings match your search.");
   const message = el("span", { class: "msg", role: "status" });
-  const failure = el("span", { class: "err", role: "alert" });
+  const failure = banner("error");
+  failure.classList.add("err");
+  // A long failure scrolls inside the narrow bar; a tab stop lets the keyboard scroll it.
+  failure.tabIndex = 0;
+  failure.setAttribute("aria-label", "Error message");
   const copy = el("button", { type: "button", class: "quiet" }, "Copy");
   const dismiss = el("button", { type: "button", class: "quiet", "aria-label": "Dismiss error" }, "×");
   const bar = el("footer", { class: "bar", hidden: true }, message, failure, copy, dismiss);
   const main = el("main", {}, pagesNode, empty, bar);
   root.append(el("div", { class: "app" }, nav, main));
+  showFullChoices(root);
 
   let pages: Page[] = [];
   let navButtons: HTMLButtonElement[] = [];
@@ -81,15 +191,18 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   };
   const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
 
-  /** A row, a nested field, or its hint matches. */
+  /** A row, a nested field, or its hint matches. Only the row's own hint, so a nested row matches on its own. */
   function matchesQuery(node: HTMLElement, query: string): boolean {
     if (query === "") return true;
     const label = node.dataset["label"] ?? "";
-    return label.toLowerCase().includes(query);
+    if (label.toLowerCase().includes(query)) return true;
+    return (node.querySelector(":scope > .what")?.textContent ?? "").toLowerCase().includes(query);
   }
 
   function applyView(): void {
     const query = search.value.trim().toLowerCase();
+    // A search can show several pages at once, and then each page keeps its heading; one shown page is named by the picker.
+    root.dataset["searching"] = String(query !== "");
     if (query === "") {
       for (const node of openedBySearch) {
         if (!touchedDuringSearch.has(node)) node.open = false;
@@ -97,9 +210,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       openedBySearch.clear();
       touchedDuringSearch.clear();
     }
+    for (const label of groupLabels) label.hidden = query !== "";
     let matches = 0;
     for (const page of pages) {
-      const rows = page.node.querySelectorAll<HTMLElement>(".row");
+      const rows = page.node.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer");
       let shown = 0;
       for (const row of rows) {
         const match = matchesQuery(row, query);
@@ -121,6 +235,14 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       for (const heading of page.node.querySelectorAll<HTMLElement>("[data-group]")) heading.hidden = query !== "";
       page.node.hidden = query === "" ? page.id !== current : shown === 0;
       matches += shown;
+    }
+    if (query !== "" && matches === 0) {
+      for (const page of pages) {
+        if (!`${page.title}\n${page.summary}`.toLowerCase().includes(query)) continue;
+        page.node.hidden = false;
+        for (const node of page.node.querySelectorAll<HTMLElement>(".row, .trow.add-recognizer, [data-group]")) node.hidden = false;
+        matches += 1;
+      }
     }
     empty.hidden = query === "" || matches > 0;
     for (const button of navButtons) {
@@ -146,11 +268,17 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
 
   function feedback(): void {
     const shownFailure = loadFailure || runtimeFailure;
+    if (failure.textContent === shownFailure && message.textContent === copyNote) return;
+    const active = document.activeElement;
+    const row = active instanceof HTMLElement && pagesNode.contains(active) ? active.closest(".row") ?? active : null;
+    const before = row?.getBoundingClientRect();
+    const viewport = before === undefined ? undefined : pagesNode.getBoundingClientRect();
     if (failure.textContent !== shownFailure) {
       copy.textContent = "Copy";
       copyNote = "";
     }
     failure.textContent = shownFailure;
+    failure.hidden = shownFailure === "";
     if (shownFailure === "" && bar.contains(document.activeElement)) {
       const target = pages.find((page) => page.id === current && !page.node.hidden)?.node
         ?? pages.find((page) => !page.node.hidden)?.node
@@ -161,6 +289,12 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     dismiss.hidden = shownFailure === "";
     message.textContent = copyNote;
     bar.hidden = shownFailure === "" && copyNote === "";
+    // A taller footer can clip the row the user was on even though it leaves keyboard focus there.
+    if (row !== null && before !== undefined && viewport !== undefined
+        && before.top >= viewport.top - 1 && before.bottom <= viewport.bottom + 1
+        && row.getBoundingClientRect().bottom > pagesNode.getBoundingClientRect().bottom + 1) {
+      row.scrollIntoView({ block: "nearest" });
+    }
   }
 
   let lastState: Status["state"] | null = null;
@@ -313,23 +447,26 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }
     settings = loaded;
     pageInputs = nextInputs;
+    root.dataset["colorScheme"] = loaded.color_scheme;
     showLook(loaded.look);
     live.opened = () => undefined;
     live.refresh = () => undefined;
     pages = buildPages({
-      ...nextInputs, settings: loaded, backend, open, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
+      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
     });
     pagesNode.replaceChildren(...pages.map((page) => page.node));
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
     if (navButtons.length === 0) {
       navButtons = pages.map((page) => {
-        const button = el("button", { type: "button", "data-page": page.id }, page.title);
+        const button = el("button", { type: "button", "data-page": page.id }, pageIcon(page.id), page.title);
         button.addEventListener("click", () => {
           open(page.id);
         });
+        (groupButtons.get(page.id) ?? items).append(button);
         return button;
       });
-      items.append(...navButtons);
+      pagePicker.replaceChildren(...pages.map((page) => el("option", { value: page.id }, page.title)));
+      pagePicker.value = current;
     }
     showAudio(audio);
     feedback();
@@ -354,6 +491,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       }
       for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
       Object.assign(settings, next);
+      if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
     };
     const result = queue.then(run);
     queue = result.catch(() => undefined);
@@ -370,12 +508,16 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       next.node.focus({ preventScroll: true });
     }
     current = id;
+    pagePicker.value = id;
     search.value = "";
     applyView();
     live.opened(id);
   }
 
   search.addEventListener("input", applyView);
+  pagePicker.addEventListener("change", () => {
+    open(pagePicker.value);
+  });
   const touchedByUser = (event: Event): void => {
     if (search.value.trim() === "") return;
     const node = event.target instanceof Element ? event.target.closest("details") : null;

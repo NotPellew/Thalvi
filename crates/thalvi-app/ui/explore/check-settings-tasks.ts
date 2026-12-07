@@ -47,11 +47,16 @@ interface Exception {
   reason: string;
 }
 
-/** Reviewed rows that get no task because they only show state. */
+/** Reviewed rows that show state or lead to another page's setting. */
 const EXCEPTIONS: readonly Exception[] = [
   { page: "listening", group: "Right now", row: "Active microphone", reason: "Status-only: names the device actually open right now; it holds no setting." },
   { page: "listening", group: "Right now", row: "Level", reason: "Status-only: live microphone level meter." },
   { page: "app", group: "About", row: "Version", reason: "Status-only: shows the installed version." },
+  { page: "recognition", group: null, row: "Add a recognizer", reason: "Shortcut to Add a speech server, which has its own task." },
+  { page: "providers", group: "Speech servers", row: "Choose a recognizer", reason: "Shortcut to Recognizer, which has its own task." },
+  { page: "chat", group: "Style & formatting", row: "Writing model setup", reason: "Shortcut to the model setup fields, which have their own tasks." },
+  { page: "chat", group: "Style & formatting", row: "Spoken formatting setup", reason: "Shortcut to the spoken controls, which have their own tasks." },
+  { page: "commands", group: null, row: "Opening phrase setup", reason: "Shortcut to Opening phrase prompts, which has its own task." },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {

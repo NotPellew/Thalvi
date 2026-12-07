@@ -68,6 +68,7 @@ export type SecondaryApi = "openai" | "meta";
 /** How a live OpenAI-compatible entry sends each capture. */
 export type OpenAiRequest = "transcriptions" | "chat";
 export type Look = "plain" | "gunmetal" | "holo" | "neon";
+export type ColorScheme = "system" | "light" | "dark";
 /** An overlay state the renderer can draw a preview for. */
 export type OverlayPreviewState = "live" | "quiet" | "working" | "pending" | "done" | "failed";
 export const OVERLAY_PREVIEW_STATES: readonly OverlayPreviewState[] = ["live", "quiet", "working", "pending", "done", "failed"];
@@ -194,7 +195,7 @@ export interface PhraseReplacement {
 
 /** The desktop config file with every field filled. */
 export interface Settings {
-  /** `enabled` is the Wake words switch: off, only the hold keys start a capture. */
+  /** `enabled` is the voice activation switch: off, only the hold keys start a capture. */
   wake: { capture: HeadSettings; enabled: boolean };
   cues: { wake: boolean; provisional: boolean; cancelled: boolean; accepted: boolean; error: boolean };
   ending_pause: { paste: number; submit: number; task: number };
@@ -215,6 +216,7 @@ export interface Settings {
   overlay: { show: boolean; draft: boolean };
   microphone: string | null;
   look: Look;
+  color_scheme: ColorScheme;
   update_channel: UpdateChannel;
   recordings: { metrics: boolean; text: boolean; audio: boolean };
   /** The keys Settings → Keys lists, in order. */

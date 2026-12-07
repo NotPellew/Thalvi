@@ -165,7 +165,7 @@ pub struct Exit(pub Option<i32>);
 #[derive(Debug, thiserror::Error)]
 pub enum HelperError {
     #[error(
-        "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Recognition.",
+        "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Speech & spelling.",
         .0.display()
     )]
     Missing(PathBuf),
@@ -185,7 +185,7 @@ pub enum HelperError {
     #[error("The Whisper helper started but could not transcribe its first request: {0}")]
     WarmUp(String),
     #[error(
-        "The Vulkan helper found no usable GPU, so Whisper would not run on one. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Recognition."
+        "The Vulkan helper found no usable GPU, so Whisper would not run on one. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling."
     )]
     NoGpu,
 }
@@ -201,7 +201,7 @@ impl HelperError {
 fn exit_message(backend: WhisperBackend, exit: Exit, tail: &[String]) -> String {
     let dll_not_found = exit.0.map(i32::cast_unsigned) == Some(STATUS_DLL_NOT_FOUND);
     if backend == WhisperBackend::Vulkan && dll_not_found {
-        return "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Recognition."
+        return "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling."
             .to_owned();
     }
     let how = exit
@@ -1190,7 +1190,7 @@ impl<L: Launcher> Drop for WhisperSession<L> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1653,13 +1653,13 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct Fake {
+    pub(crate) struct Fake {
         plans: Arc<Mutex<VecDeque<Plan>>>,
         helpers: Arc<Mutex<Vec<Arc<Helper>>>>,
         launched: Arc<watch::Sender<usize>>,
     }
 
-    struct FakeProcess {
+    pub(crate) struct FakeProcess {
         output: Vec<String>,
         exit: Arc<Mutex<Option<Exit>>>,
         server: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1833,6 +1833,83 @@ mod tests {
         [value; FRAME_SAMPLES]
     }
 
+    /// A recognizer on a scripted helper, for the recognizer contract in `crate::contract`.
+    pub(crate) struct Scripted {
+        fake: Fake,
+        recognizer: WhisperRecognizer<Fake>,
+        _scratch: Scratch,
+    }
+
+    impl Scripted {
+        /// A helper that answers the capture's one request with `text`, or with an HTTP error when
+        /// `text` is none, only once released when `held`; a GPU helper reads `preview` while the
+        /// capture lasts.
+        pub(crate) fn new(
+            preview: Option<&'static str>,
+            text: Option<&'static str>,
+            held: bool,
+        ) -> Self {
+            let scratch = Scratch::with_files("contract");
+            let answer = match text {
+                Some(text) if held => Reply::Held(text),
+                Some(text) => Reply::Text(text),
+                None => Reply::Status(500),
+            };
+            let backend = if preview.is_some() {
+                WhisperBackend::Vulkan
+            } else {
+                WhisperBackend::Cpu
+            };
+            let replies = preview
+                .map(Reply::Text)
+                .into_iter()
+                .chain([answer])
+                .collect();
+            let fake = Fake::new([Plan {
+                output: if preview.is_some() {
+                    GPU_OUTPUT.to_vec()
+                } else {
+                    Vec::new()
+                },
+                replies,
+                ..Plan::default()
+            }]);
+            let recognizer = recognizer(&fake, backend, &scratch);
+            Self {
+                fake,
+                recognizer,
+                _scratch: scratch,
+            }
+        }
+
+        pub(crate) async fn session(&self) -> Result<WhisperSession<Fake>, RecognizerError> {
+            within(self.recognizer.connect()).await
+        }
+
+        /// How many requests for a capture's final text the helper has received.
+        pub(crate) fn final_requests(&self) -> usize {
+            self.fake
+                .helper(0)
+                .seen()
+                .iter()
+                .filter(|seen| {
+                    seen.field("response_format") == Some("json")
+                        && seen.field("vad") != Some("false")
+                })
+                .count()
+        }
+
+        /// Lets the helper answer a held request.
+        pub(crate) fn release(&self) {
+            self.fake.helper(0).server.release.notify_one();
+        }
+
+        /// Whether the helper was ended, as it is when its request is abandoned.
+        pub(crate) fn killed(&self) -> bool {
+            self.fake.helper(0).killed.load(Ordering::SeqCst)
+        }
+    }
+
     /// Sends `frames` to a new session, ends it and takes its one event.
     async fn dictate<L: Launcher>(
         recognizer: &WhisperRecognizer<L>,
@@ -1922,7 +1999,7 @@ mod tests {
                 WhisperBackend::Vulkan,
                 Exit(Some(dll_not_found)),
                 tail.as_slice(),
-                "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Recognition.",
+                "vulkan-1.dll was not found; it comes with the graphics driver. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling.",
             ),
             (
                 "the same code from the CPU helper is not about Vulkan",
@@ -2292,7 +2369,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Recognition.",
+                "This Thalvi build has no Whisper helper (expected {}). Pick another model under Settings \u{2192} Speech & spelling.",
                 expected.display()
             )
         );

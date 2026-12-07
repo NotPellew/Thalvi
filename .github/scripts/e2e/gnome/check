@@ -30,17 +30,19 @@ PY
   page)
     text=$(cat)
     python3 - "$text" <<'PY'
+import re
 import sys
 
 text = sys.argv[1]
 folded = text.casefold()
-labels = ("recognition", "add a recognizer")
-missing = [label for label in labels if label not in folded]
+labels = ("recognizer", "word list")
+# OCR can omit spaces or wrap a label.
+missing = [label for label in labels if not re.search(r"\b" + r"\s*".join(label.split()) + r"\b", folded)]
 if not missing:
     print("recognition page shows its labels")
     raise SystemExit(0)
 shown = text.strip()
-if "recognition" not in folded:
+if "recognizer" in missing:
     detail = f": {shown!r}" if shown else ""
     raise SystemExit(f"Recognition page is blank{detail}")
 raise SystemExit(f"Recognition page is missing {', '.join(missing)}: {shown!r}")

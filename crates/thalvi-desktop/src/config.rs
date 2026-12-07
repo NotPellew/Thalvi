@@ -81,6 +81,7 @@ pub struct DesktopConfig {
     /// The input device to open; `None` is the system default.
     pub microphone: Option<String>,
     pub look: Look,
+    pub color_scheme: ColorScheme,
     /// Which builds the app updates itself to.
     pub update_channel: UpdateChannel,
     /// What is recorded on this computer; nothing unless the user turns it on.
@@ -131,6 +132,8 @@ struct RawDesktopConfig {
     #[serde(default)]
     look: Look,
     #[serde(default)]
+    color_scheme: ColorScheme,
+    #[serde(default)]
     update_channel: UpdateChannel,
     #[serde(default)]
     recordings: RecordKinds,
@@ -180,6 +183,16 @@ impl TryFrom<String> for Look {
             _ => Err("look must be plain, gunmetal, holo or neon.".to_owned()),
         }
     }
+}
+
+/// The colour scheme for the desktop looks that offer both schemes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorScheme {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// Which builds the app keeps itself on: `Stable` unless the user picks the development builds.
@@ -355,6 +368,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         overlay: raw.overlay,
         microphone,
         look: raw.look,
+        color_scheme: raw.color_scheme,
         update_channel: raw.update_channel,
         recordings: raw.recordings,
         history: raw.history,
@@ -598,6 +612,7 @@ struct FileForm<'a> {
     overlay: &'a OverlayConfig,
     microphone: Option<&'a str>,
     look: Look,
+    color_scheme: ColorScheme,
     update_channel: UpdateChannel,
     recordings: RecordKinds,
     history: HistoryConfig,
@@ -701,6 +716,7 @@ impl DesktopConfig {
             overlay: &self.overlay,
             microphone: self.microphone.as_deref(),
             look: self.look,
+            color_scheme: self.color_scheme,
             update_channel: self.update_channel,
             recordings: self.recordings,
             history: self.history,
@@ -763,6 +779,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "overlay",
     "microphone",
     "look",
+    "color_scheme",
     "update_channel",
     "recordings",
     "history",
@@ -2101,6 +2118,22 @@ mod tests {
             let again = parse(&written).unwrap();
             assert_eq!(serde_json::to_string_pretty(&again).unwrap(), written);
         }
+    }
+
+    #[test]
+    fn the_color_scheme_defaults_to_system_and_round_trips() {
+        assert_eq!(parse("{}").unwrap().color_scheme, ColorScheme::System);
+        for (scheme, value) in [
+            (ColorScheme::System, "system"),
+            (ColorScheme::Light, "light"),
+            (ColorScheme::Dark, "dark"),
+        ] {
+            let config = parse(&format!(r#"{{"color_scheme": "{value}"}}"#)).unwrap();
+            assert_eq!(config.color_scheme, scheme);
+            let written = serde_json::to_string(&config).unwrap();
+            assert_eq!(parse(&written).unwrap().color_scheme, scheme);
+        }
+        assert!(parse(r#"{"color_scheme": "automatic"}"#).is_err());
     }
 
     #[test]

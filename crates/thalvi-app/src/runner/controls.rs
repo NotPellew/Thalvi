@@ -1,22 +1,32 @@
 //! Explores runner controls across captures with a virtual clock and the engine's real fakes.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use proptest::prelude::*;
-use thalvi_desktop::audio::AudioError;
+use serde_json::json;
+use thalvi_desktop::audio::{AudioError, InputGate};
+use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::cues::{Cue, CueError, CueTiming, Mic};
-use thalvi_desktop::engine::MIN_HOLD;
 use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl};
+use thalvi_desktop::engine::{CuePlayer, EngineState, MIN_HOLD};
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
-use thalvi_desktop::recognizer::{FakeControl, FakeRecognizer, RecognizerError, RecognizerEvent};
+use thalvi_desktop::metrics::Metrics;
+use thalvi_desktop::recognizer::{
+    FakeControl, FakeRecognizer, Recognizer, RecognizerError, RecognizerEvent,
+};
 use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
+use super::rig::{Input, Loaded, follow};
+use super::run::backoff;
 use super::tests::TestHost;
 use super::*;
-use crate::status::LastError;
+use crate::status::{LastError, Mode};
 
 #[derive(Default)]
 struct Devices {

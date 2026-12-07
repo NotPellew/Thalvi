@@ -1,5 +1,7 @@
 //! Owns the streaming speech recognizer seam and the 16 to 24 kHz upsampler used by direct recognizers.
 
+pub mod echo;
+
 use std::{
     future::Future,
     sync::{
@@ -91,10 +93,10 @@ impl SpeechSource {
     pub(crate) fn fix(&self) -> &'static str {
         match self.place {
             Place::Direct(_) => {
-                "Check that it is running, or fix its address under Settings → Recognition."
+                "Check that it is running, or fix its address under Settings → Providers."
             }
             Place::OnDevice(_) => {
-                "Wait for it to finish loading, or pick another under Settings → Recognition."
+                "Wait for it to finish loading, or pick another under Settings → Speech & spelling."
             }
         }
     }
@@ -198,7 +200,7 @@ pub enum RecognizerError {
     )]
     TimedOut { speech: SpeechSource },
     #[error(
-        "{} sent something Thalvi did not understand. Check that its address under Settings → Recognition is {}.",
+        "{} sent something Thalvi did not understand. Check that its address under Settings → Providers is {}.",
         speech.subject(),
         speech.expected()
     )]
@@ -279,7 +281,8 @@ pub const REPLAYED_RELEASE_LIMIT: Duration = Duration::from_millis(400);
 
 /// One open recognition stream; it exists only after the recognizer said it is ready.
 pub trait RecognizerSession: Send {
-    /// Whether audio is buffered until the user ends the capture.
+    /// Whether audio is buffered until the user ends the capture; the answer never changes over the
+    /// session's life.
     fn buffers_audio(&self) -> bool {
         false
     }
@@ -313,10 +316,11 @@ pub trait RecognizerSession: Send {
     fn hold_released(&mut self) {}
 
     /// The release flush has been sent: the hold's audio is complete. A session that holds text
-    /// back answers with [`RecognizerEvent::Ended`] once it has produced the result for all of it.
+    /// back answers with [`RecognizerEvent::Ended`] once it has produced the result for all of it; no other
+    /// session ever answers it, a buffered one included. The engine sends no frame after it.
     fn input_ended(&mut self) {}
 
-    /// Signals that all audio for a buffered capture has arrived.
+    /// Signals that all audio for a buffered capture has arrived. The engine sends no frame after it.
     fn finish_audio(&mut self) -> impl Future<Output = Result<(), RecognizerError>> + Send {
         std::future::ready(Ok(()))
     }
@@ -327,7 +331,11 @@ pub trait RecognizerSession: Send {
         frame: &Frame,
     ) -> impl Future<Output = Result<(), RecognizerError>> + Send;
 
-    /// Waits for the next text event; safe to drop and call again.
+    /// Waits for the next text event; safe to drop and call again, which loses no event and repeats
+    /// none, and asks a buffered session's backend for nothing more. When the backend fails it
+    /// returns `Err` in bounded time, never `Ended`. A buffered session gives no `Final` before
+    /// [`finish_audio`](Self::finish_audio) (a preview is a `Partial`) and exactly one `Final` or one
+    /// `Err` after it.
     fn next_event(
         &mut self,
     ) -> impl Future<Output = Result<RecognizerEvent, RecognizerError>> + Send;
@@ -338,7 +346,8 @@ pub trait RecognizerSession: Send {
         None
     }
 
-    /// Abandons the capture and releases the stream; best effort.
+    /// Abandons the capture and releases the stream; best effort. The backend gets no further frame
+    /// or request, and a request in flight is abandoned.
     fn cancel(self) -> impl Future<Output = ()> + Send;
 
     /// Ends the stream normally and releases it; best effort.
@@ -829,7 +838,7 @@ mod tests {
             assert_eq!(
                 failure.to_string(),
                 format!(
-                    "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 ({words}). Check that it is running, or fix its address under Settings → Recognition."
+                    "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 ({words}). Check that it is running, or fix its address under Settings → Providers."
                 )
             );
             assert_eq!(
@@ -844,11 +853,11 @@ mod tests {
         let cases = [
             (
                 SpeechSource::direct("Office", "ws://127.0.0.1:9".to_owned()),
-                "Check that its address under Settings → Recognition is a realtime speech recognizer.",
+                "Check that its address under Settings → Providers is a realtime speech recognizer.",
             ),
             (
                 SpeechSource::on_device("Offline", "nemotron_160ms".to_owned()),
-                "Check that its address under Settings → Recognition is a speech model.",
+                "Check that its address under Settings → Providers is a speech model.",
             ),
         ];
         for (speech, expected) in cases {

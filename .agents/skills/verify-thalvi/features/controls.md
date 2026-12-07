@@ -16,8 +16,8 @@ Spec: none — no runner drives the real app; the hold-key state machine has the
 ## How to get to it (user POV)
 
 - Tray: **Pause listening** / **Resume listening**, **Cancel capture**, **Settings…**, **Quit**. The rig has no tray; `ctl` sends the same requests.
-- Hold keys: F9 and F10 on Hyprland, Alt+Z and Alt+X on Windows; Settings → **Listening** → **Hold keys**.
-- Settings → **Listening** → **Right now** → **Listening** switch.
+- Hold keys: F9 and F10 on Hyprland, Alt+Z and Alt+X on Windows; Settings → **Listening & keys** → **Keys**.
+- Settings → **Listening & keys** → **Right now** → **Listening** switch.
 - Spoken ending **never mind** cancels a wake capture.
 
 ## Driving it with the rig

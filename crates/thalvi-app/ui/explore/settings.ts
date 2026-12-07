@@ -22,7 +22,7 @@ type WakeStatus = "Downloading…" | "Ready";
 type Action =
   | { kind: "click"; n: number }
   | { kind: "click"; name: string }
-  | { kind: "focus"; name: string }
+  | { kind: "focus"; name: string; atBottom?: true }
   | { kind: "selectWake"; model: string }
   | { kind: "type"; text: string }
   | { kind: "key"; key: Key }
@@ -31,6 +31,7 @@ type Action =
 type Step = Action & {
   expect?: {
     downloadFocused?: true;
+    focusedRowInView?: true;
     wake?: { model: string; status: WakeStatus };
     refusal?: string;
   };
@@ -264,7 +265,8 @@ async function openContext(session: Session, viewport: { width: number; height: 
   page.on("response", (response) => {
     if (response.status() >= 400 && !response.url().endsWith("/favicon.ico")) errors.push(`http ${String(response.status())} ${response.url()}`);
   });
-  await page.clock.install({ time: EPOCH });
+  // The fake clock runs between these calls, before any app timers are installed.
+  await page.clock.install({ time: EPOCH - 60_000 });
   await page.clock.pauseAt(EPOCH + 1);
   return { context, page, errors };
 }
@@ -283,8 +285,10 @@ function checkWakeStatus(wake: Observation["wake"], status: WakeStatus, model?: 
   if (model !== undefined && wake.model !== model) {
     throw new Violation(`${property}: expected ${model} selected, saw "${wake.option}"`);
   }
-  if (wake.badge !== status || !wake.option.endsWith(` — ${status}`) || wake.canDownload) {
-    throw new Violation(`${property}: expected ${status} with Download unavailable, saw badge "${wake.badge}", option "${wake.option}", Download ${wake.canDownload ? "enabled" : "unavailable"}`);
+  // Plain hides the redundant Ready badge; any other badge beside "— Ready" contradicts it.
+  const badgeSays = wake.badge === status || (status === "Ready" && wake.badge === "");
+  if (!badgeSays || !wake.option.endsWith(` — ${status}`) || wake.canDownload) {
+    throw new Violation(`${property}: expected ${status} with ${status === "Ready" ? "badge Ready or absent" : "badge Downloading…"}, Download unavailable, saw badge "${wake.badge}", option "${wake.option}", Download ${wake.canDownload ? "enabled" : "unavailable"}`);
   }
 }
 
@@ -308,7 +312,9 @@ async function play(session: Session, steps: readonly Step[], query: string, log
           throw new Violation(`no visible control named ${step.name}`);
         }
       } else if (step.kind === "focus") {
-        await page.getByLabel(step.name, { exact: true }).focus();
+        const field = page.getByLabel(step.name, { exact: true });
+        await field.focus();
+        if (step.atBottom) await field.evaluate((node) => node.closest(".row")?.scrollIntoView({ block: "end" }));
       } else if (step.kind === "selectWake") {
         const picker = page.getByLabel(WAKE_LABEL, { exact: true });
         await picker.focus();
@@ -334,6 +340,14 @@ async function play(session: Session, steps: readonly Step[], query: string, log
       if (step.expect?.downloadFocused && !after.wake?.downloadFocused) {
         throw new Violation(`focusNotDropped: expected focus on Download after ${describe(step, what)}, saw ${after.focus}`);
       }
+      if (step.expect?.focusedRowInView && !await page.evaluate(() => {
+        const active = document.activeElement;
+        const row = active?.closest(".row")?.getBoundingClientRect();
+        const pages = active?.closest(".pages")?.getBoundingClientRect();
+        return row !== undefined && pages !== undefined && row.top >= pages.top - 1 && row.bottom <= pages.bottom + 1;
+      })) {
+        throw new Violation(`focusedRowInView: ${after.focus} has a clipped settings row`);
+      }
       progressSince = after.progress.length > 0 ? (progressSince ?? after.now) : null;
       if (progressSince !== null && after.now - progressSince > 20_000) throw new Violation(`progressEnds: ${after.progress.join(" | ")}`);
       const wake = after.wake;
@@ -356,7 +370,7 @@ async function play(session: Session, steps: readonly Step[], query: string, log
 const WAKE_DOWNLOADING = { model: "hey_mycroft", status: "Downloading…" } as const;
 const WAKE_READY = { ...WAKE_DOWNLOADING, status: "Ready" } as const;
 const WAKE_START: readonly Step[] = [
-  { kind: "click", name: "Listening" },
+  { kind: "click", name: "Listening & keys" },
   { kind: "selectWake", model: WAKE_DOWNLOADING.model, expect: { wake: WAKE_DOWNLOADING } },
 ];
 
@@ -372,7 +386,8 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 531,
     title: "Listening, Change…, Space (hold-key recorder)",
     steps: [
-      { kind: "click", name: "Listening" },
+      { kind: "click", name: "Listening & keys" },
+      { kind: "click", name: "Edit Key 1" },
       { kind: "click", name: "Change…" },
       { kind: "key", key: "Space" },
     ],
@@ -381,7 +396,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 532,
     title: "History, delete an entry",
     steps: [
-      { kind: "click", name: "History & recordings" },
+      { kind: "click", name: "History & privacy" },
       { kind: "click", name: "Delete the entry from" },
     ],
   },
@@ -389,7 +404,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 533,
     title: "Commands, Remove an app with Space",
     steps: [
-      { kind: "click", name: "Commands" },
+      { kind: "click", name: "Paste & actions" },
       { kind: "click", name: "New app name" },
       { kind: "key", key: "Shift+Tab" },
       { kind: "key", key: "Space" },
@@ -399,7 +414,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 534,
     title: "Discard the last dictation",
     steps: [
-      { kind: "click", name: "History & recordings" },
+      { kind: "click", name: "History & privacy" },
       { kind: "key", key: "Tab" },
       { kind: "click", name: "Discard last dictation" },
       { kind: "type", text: "." },
@@ -409,7 +424,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 535,
     title: "Check for updates",
     steps: [
-      { kind: "click", name: "App" },
+      { kind: "click", name: "App updates" },
       { kind: "click", name: "Check for updates" },
     ],
   },
@@ -417,7 +432,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 536,
     title: "speech-model Download, then the refresh when it finishes",
     steps: [
-      { kind: "click", name: "Add a recognizer" },
+      { kind: "click", name: "Speech & spelling" },
       { kind: "click", name: "Download Nemotron Streaming" },
       { kind: "key", key: "Tab" },
       { kind: "wait", ms: 5000 },
@@ -427,7 +442,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 546,
     title: "Commands, Remove an ending phrase",
     steps: [
-      { kind: "click", name: "Commands" },
+      { kind: "click", name: "Paste & actions" },
       { kind: "click", name: "Remove “never mind”" },
     ],
   },
@@ -435,7 +450,8 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 551,
     title: "Listening, Restore default after changing the hold key",
     steps: [
-      { kind: "click", name: "Listening" },
+      { kind: "click", name: "Listening & keys" },
+      { kind: "click", name: "Edit Key 1" },
       { kind: "click", name: "Change…" },
       { kind: "type", text: "q" },
       { kind: "click", name: "Restore default" },
@@ -445,7 +461,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 552,
     title: "Commands, Remove script 1",
     steps: [
-      { kind: "click", name: "Commands" },
+      { kind: "click", name: "Paste & actions" },
       { kind: "click", name: "Remove script 1" },
     ],
   },
@@ -453,7 +469,7 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     issue: 579,
     title: "Clear saved key in a speech server's form",
     steps: [
-      { kind: "click", name: "Recognition" },
+      { kind: "click", name: "Providers" },
       { kind: "click", name: "Edit LLM Gateway" },
       { kind: "click", name: "Clear saved key" },
     ],
@@ -486,8 +502,8 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "a refused save keeps keyboard focus and gives a reason",
     query: `${PINNED}&fail=save`,
     steps: [
-      { kind: "click", name: "Listening" },
-      { kind: "focus", name: "Wake words" },
+      { kind: "click", name: "Listening & keys" },
+      { kind: "focus", name: "Start dictation by voice" },
       { kind: "key", key: "Space", expect: { refusal: "The settings could not be saved: permission denied." } },
     ],
   },
@@ -511,6 +527,16 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     ],
   },
   {
+    issue: 620,
+    title: "a new Settings error leaves the focused History recording row visible",
+    query: "fake&long",
+    steps: [
+      { kind: "click", name: "History & privacy" },
+      { kind: "focus", name: "Text recording", atBottom: true, expect: { focusedRowInView: true } },
+      { kind: "wait", ms: 37_000, expect: { refusal: "could not reach the speech server", focusedRowInView: true } },
+    ],
+  },
+  {
     issue: 914,
     title: "failed wake-model download with the picker focused",
     query: `${PINNED}&${WAKE_FAULT}`,
@@ -523,16 +549,30 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     ],
   },
   {
+    issue: 1017,
+    title: "Cancel while search filters out the Add a speech server opener returns focus to the search",
+    steps: [
+      { kind: "click", name: "Providers" },
+      { kind: "click", name: "Add a speech server" },
+      // Typing "Kind" hides the opening Add a speech server row; Cancel must not drop focus to the body.
+      { kind: "click", name: "Search settings" },
+      { kind: "type", text: "Kind" },
+      { kind: "click", name: "Cancel" },
+    ],
+  },
+  {
     issue: 973,
     title: "restoring the default writing prompt keeps keyboard focus",
     steps: [
-      { kind: "click", name: "Chat model" },
+      { kind: "click", name: "Providers" },
       { kind: "focus", name: "Writing endpoint address" },
       { kind: "type", text: "http://127.0.0.1:9/v1" },
       { kind: "key", key: "Tab" },
-      { kind: "focus", name: "Writing model" },
+      { kind: "focus", name: "Model on this server" },
       { kind: "type", text: "writer" },
       { kind: "key", key: "Tab" },
+      { kind: "click", name: "Writing & formatting" },
+      { kind: "click", name: "Edit writing prompt" },
       { kind: "focus", name: "Writing prompt" },
       { kind: "type", text: "abc" },
       { kind: "key", key: "Tab" },
@@ -567,7 +607,7 @@ async function offerLayout(session: Session, size: { width: number; height: numb
   try {
     await page.goto(`${session.base}/settings.html?fake&offer`, { waitUntil: "commit" });
     await page.locator("nav[aria-label='Settings pages'] button").first().waitFor({ state: "visible" });
-    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Recognition", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Speech & spelling", exact: true }).click();
     await page.getByRole("button", { name: "Use Parakeet TDT v3 (lighter on this computer)", exact: true }).waitFor({ state: "visible" });
     await page.clock.runFor(500);
     await settle(page);

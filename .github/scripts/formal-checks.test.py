@@ -47,6 +47,17 @@ previous = ran.read_text() if ran.is_file() else ''
 ran.write_text(previous + 'HELPER\\n')
 raise SystemExit(int(os.environ.get('FORMAL_FAKE_EXIT_HELPER', '0')))
 """
+REPLAY_PY = """import os
+import sys
+from pathlib import Path
+
+skill = Path(__file__).resolve().parents[1]
+ran = skill / 'ran.txt'
+previous = ran.read_text() if ran.is_file() else ''
+ran.write_text(previous + 'REPLAY\\n')
+print('PASS: fake replay')
+raise SystemExit(int(os.environ.get('FORMAL_FAKE_EXIT_REPLAY', '0')))
+"""
 
 
 def git(repo, *args):
@@ -75,6 +86,7 @@ class Selection(unittest.TestCase):
             sources = [covered]
             if name == 'formal-capture-cancel':
                 sources.append('crates/thalvi-desktop/src/capture.rs')
+                (skill / 'scripts' / 'repro.py').write_text(REPLAY_PY)
             (skill / 'source.json').write_text(json.dumps({
                 'files': {path: {'sha256': '0' * 64} for path in sources},
             }))
@@ -108,7 +120,7 @@ class Selection(unittest.TestCase):
             'EVENT', 'SCOPE', 'BASE', 'HEAD', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
             'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
             'FORMAL_FAKE_STALE', 'FORMAL_FAKE_EXIT_CHECK', 'FORMAL_FAKE_EXIT_SELF_TEST',
-            'FORMAL_FAKE_EXIT_CHART', 'FORMAL_FAKE_EXIT_HELPER',
+            'FORMAL_FAKE_EXIT_CHART', 'FORMAL_FAKE_EXIT_HELPER', 'FORMAL_FAKE_EXIT_REPLAY',
         ):
             env.pop(key, None)
         env.update(EVENT=event, SCOPE=scope, BASE='' if base is None else base, HEAD='' if head is None else head)
@@ -146,29 +158,31 @@ class Selection(unittest.TestCase):
 
     def test_covered_pull_request_runs_only_the_matching_checker(self):
         cases = (
-            ('crates/thalvi-app/src/runner.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
-            ('crates/thalvi-desktop/src/capture.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\n'),
-            ('crates/thalvi-app/src/settings.rs', 'formal-config-save', 'CHECK\nSELF_TEST\nCHART\n'),
-            ('crates/thalvi-desktop/src/hold.rs', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
-            ('.agents/skills/formal-hold-keys/SKILL.md', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
+            ('crates/thalvi-app/src/runner.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\nREPLAY\n', 'PASS: fake replay'),
+            ('crates/thalvi-desktop/src/capture.rs', 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\nREPLAY\n', 'PASS: fake replay'),
+            ('crates/thalvi-app/src/settings.rs', 'formal-config-save', 'CHECK\nSELF_TEST\nCHART\n', None),
+            ('crates/thalvi-desktop/src/hold.rs', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n', None),
+            ('.agents/skills/formal-hold-keys/SKILL.md', 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n', None),
         )
-        for relative, chosen, expected in cases:
+        for relative, chosen, expected, replay_line in cases:
             with self.subTest(relative=relative):
                 for name in SKILLS:
                     ran = self.repo / '.agents' / 'skills' / name / 'ran.txt'
                     if ran.exists():
                         ran.unlink()
                 head = self.change(relative)
-                plan = self.invoke('pull_request', scope='all', base=self.base, head=head, plan=True)
+                base, self.base = self.base, head
+                plan = self.invoke('pull_request', scope='all', base=base, head=head, plan=True)
                 self.assertEqual(plan.returncode, 0, plan.stderr)
                 self.assertEqual(plan.stdout, f'skills={chosen}\n')
-                result = self.invoke('pull_request', scope='all', base=self.base, head=head)
+                result = self.invoke('pull_request', scope='all', base=base, head=head)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.ran(chosen), expected)
+                if replay_line is not None:
+                    self.assertIn(replay_line, result.stdout)
                 for name in SKILLS:
                     if name != chosen:
                         self.assertEqual(self.ran(name), '')
-                self.base = head
 
     def test_pull_request_plan_rejects_an_unusable_coverage_inventory(self):
         source = self.repo / '.agents' / 'skills' / 'formal-capture-cancel' / 'source.json'
@@ -231,11 +245,12 @@ class Selection(unittest.TestCase):
                 for name in SKILLS:
                     self.assertEqual(self.ran(name), '')
 
-    def test_a_failing_checker_self_test_or_helper_fails_the_run_and_stops_there(self):
+    def test_a_failing_checker_self_test_helper_or_replay_fails_the_run_and_stops_there(self):
         cases = (
             ('crates/thalvi-app/src/settings.rs', {'FORMAL_FAKE_EXIT_CHECK': '6', 'FORMAL_FAKE_EXIT_SELF_TEST': '5'}, 6, 'formal-config-save', 'CHECK\n'),
             ('crates/thalvi-app/src/runner.rs', {'FORMAL_FAKE_EXIT_SELF_TEST': '5'}, 5, 'formal-capture-cancel', 'CHECK\nSELF_TEST\n'),
             ('crates/thalvi-desktop/src/hold.rs', {'FORMAL_FAKE_EXIT_HELPER': '7'}, 7, 'formal-hold-keys', 'CHECK\nSELF_TEST\nHELPER\n'),
+            ('crates/thalvi-app/src/runner.rs', {'FORMAL_FAKE_EXIT_REPLAY': '2'}, 2, 'formal-capture-cancel', 'CHECK\nSELF_TEST\nCHART\nREPLAY\n'),
         )
         for relative, extra, code, chosen, expected in cases:
             with self.subTest(relative=relative):

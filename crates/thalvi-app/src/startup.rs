@@ -19,7 +19,7 @@ use linux as os;
 use windows as os;
 
 const TEST_BUILD_REASON: &str =
-    "A test build never changes the login entry; change it in the normal build (`try-pr --back`).";
+    "A test build never changes the login entry. Use your usual build to change it.";
 
 /// The name of the login entry, which the system's startup list shows.
 pub const APP_NAME: &str = "Thalvi";
@@ -530,7 +530,13 @@ mod tests {
 
         let os = Fake::default();
         for on in [true, false] {
-            assert_eq!(set(&os, on, test, remember), Err(StartupError::Unavailable("A test build never changes the login entry; change it in the normal build (`try-pr --back`).".to_owned())));
+            assert_eq!(
+                set(&os, on, test, remember),
+                Err(StartupError::Unavailable(
+                    "A test build never changes the login entry. Use your usual build to change it."
+                        .to_owned()
+                ))
+            );
         }
         assert_eq!(remembered.get(), 0);
         assert_eq!(
@@ -550,7 +556,9 @@ mod tests {
         assert_eq!(
             switch(&unreadable, None, test),
             Ok(SwitchState::Unavailable(Unavailable {
-                reason: "A test build never changes the login entry; change it in the normal build (`try-pr --back`).".to_owned(),
+                reason:
+                    "A test build never changes the login entry. Use your usual build to change it."
+                        .to_owned(),
                 line: None,
             })),
             "no switch is offered, and the OS is not even asked"

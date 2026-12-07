@@ -50,8 +50,9 @@ with the UI's fake backend:
 It needs `npm ci` in `crates/thalvi-app/ui` and the headless shell
 (`npm exec --prefix crates/thalvi-app/ui -- playwright-core install --only-shell chromium`).
 Each element is scrolled into view vertically only; it must be visible,
-unoccluded and wholly inside the window, and no two listed elements may
-overlap. Exit 1 names each failure. `PAGE>BUTTON` clicks that button after
+unoccluded and wholly inside the window, its painted text (a field's value or
+placeholder, a picker's chosen option) must fit its usable content box, and no
+two listed elements may overlap. Exit 1 names each failure. `PAGE>BUTTON` clicks that button after
 opening the page (a form: `Recognition>Add a streaming server`), and
 `LOOK=plain`, `LOOK=gunmetal`, `LOOK=holo` or `LOOK=neon` picks the look. Then check the same page in the real
 window at 400×680 by screenshot (desktop.md, Drive: Window size). Chromium
