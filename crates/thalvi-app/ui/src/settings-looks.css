@@ -11,10 +11,10 @@
 .lk:has(input:focus-visible) { outline: var(--focus-width) solid var(--neon); outline-offset: var(--focus-offset); }
 .lk .mini { display: block; position: relative; height: var(--lk-mini-height); margin-bottom: var(--lk-mini-gap); color-scheme: light dark; background: var(--lk-mini-bg); border: var(--hairline) solid var(--lk-mini-border); border-radius: var(--radius-pill); }
 .lk .mini::after { content: ""; position: absolute; left: var(--look-swatch-inset); right: var(--look-swatch-inset); top: var(--look-swatch-top); height: var(--lk-mini-line-h); background: var(--neon); }
-.lk:is([data-choice="holo"], [data-choice="gunmetal"]) .mini { border: 0; border-radius: 0; clip-path: polygon(0 0, 100% 0, calc(100% - var(--lk-chamfer)) 100%, var(--lk-chamfer) 100%); }
-.lk:is([data-choice="holo"], [data-choice="gunmetal"]) .mini::after { background: var(--lk-module-accent); box-shadow: var(--lk-module-glow); }
-.lk[data-choice="holo"] .mini { background: linear-gradient(to bottom, var(--lk-holo-1), var(--lk-holo-2)); outline: var(--hairline) solid var(--lk-holo-outline); outline-offset: var(--look-swatch-outline-inset); }
-.lk[data-choice="gunmetal"] .mini { background: linear-gradient(to bottom, var(--lk-gm-1), var(--lk-gm-2)); box-shadow: var(--lk-gm-shadow); }
+.lk:is([data-choice="holo"], [data-choice="gunmetal"]) .mini { border: 0; border-radius: 0; clip-path: polygon(0 0, 100% 0, calc(100% - var(--lk-chamfer)) 100%, var(--lk-chamfer) 100%); --lk-module-glow: 0 0 6px currentColor; }
+.lk:is([data-choice="holo"], [data-choice="gunmetal"]) .mini::after { background: currentColor; box-shadow: var(--lk-module-glow); }
+.lk[data-choice="holo"] .mini { color: var(--palette-holo-accent); background: linear-gradient(to bottom, var(--lk-holo-1), var(--lk-holo-2)); outline: var(--hairline) solid var(--lk-holo-outline); outline-offset: var(--look-swatch-outline-inset); }
+.lk[data-choice="gunmetal"] .mini { color: var(--palette-gunmetal-accent); background: linear-gradient(to bottom, var(--lk-gm-1), var(--lk-gm-2)); box-shadow: var(--lk-gm-shadow); }
 .lk[data-choice="plain"] .mini { background: var(--lk-plain-bg); border-color: var(--lk-plain-border); border-radius: var(--lk-plain-radius); }
 .lk[data-choice="plain"] .mini::after { background: var(--lk-plain-accent); }
 .lk[data-choice="neon"] .mini::after { background: var(--lk-neon-accent); }

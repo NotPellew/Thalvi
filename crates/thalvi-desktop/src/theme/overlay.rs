@@ -114,9 +114,6 @@ pub struct StateColors {
     pub failed: Rgba,
 }
 
-const MODULE_ACCENT: Rgba = Rgba::rgb(107, 248, 255);
-const MODULE_MUTED: Rgba = Rgba::rgb(143, 179, 196);
-const MODULE_TEXT: Rgba = Rgba::rgb(234, 255, 243);
 type Gradient<const N: usize> = [(f32, Rgba); N];
 
 const METAL: Gradient<3> = [
@@ -176,34 +173,36 @@ impl Module {
     pub fn resolve(style: &Style) -> Self {
         let scheme = &style.dark;
         let holo = style.look() == Look::Holo;
+        let palette = scheme.palette;
+        let quiet = Rgba::from(palette.quiet);
         Self {
             measures: Measures::of(scheme),
             state: StateColors {
-                live: MODULE_ACCENT,
-                quiet: MODULE_MUTED,
-                working: MODULE_ACCENT,
-                pending: scheme.pending.into(),
-                done: scheme.done.into(),
-                failed: scheme.failed.into(),
+                live: palette.live.into(),
+                quiet,
+                working: palette.working.into(),
+                pending: scheme.palette.pending.into(),
+                done: scheme.palette.done.into(),
+                failed: scheme.palette.failed.into(),
             },
-            accent: MODULE_ACCENT,
-            text: MODULE_TEXT,
-            muted: MODULE_MUTED,
+            accent: palette.accent.into(),
+            text: palette.text.into(),
+            muted: palette.muted.into(),
             shadow: BLACK.alpha(0.6),
             metal: METAL,
             face: FACE,
             bezel: BEZEL,
             glass: GLASS,
             field: FIELD,
-            rim: scheme.border.into(),
+            rim: scheme.palette.border.into(),
             button: BUTTON,
             button_outline: if holo {
-                MODULE_MUTED.alpha(0.4)
+                quiet.alpha(0.4)
             } else {
                 Rgba::rgb(0x6e, 0x6e, 0x72)
             },
             button_glyph: if holo {
-                MODULE_MUTED
+                quiet
             } else {
                 Rgba::rgb(0xe1, 0xe4, 0xe7)
             },
@@ -235,26 +234,26 @@ impl Neon {
     #[must_use]
     pub fn resolve(style: &Style, dark: bool) -> Self {
         let scheme = style.scheme(dark);
-        let line = Rgba::from(scheme.border);
+        let line = Rgba::from(scheme.palette.border);
         let plain = style.look() == Look::Plain;
         Self {
             measures: Measures::of(scheme),
             state: StateColors {
-                live: line,
-                quiet: scheme.quiet.into(),
-                working: Rgba::from(scheme.muted).alpha(0.6),
-                pending: scheme.pending.into(),
-                done: scheme.done.into(),
-                failed: scheme.failed.into(),
+                live: scheme.palette.live.into(),
+                quiet: scheme.palette.quiet.into(),
+                working: scheme.palette.working.into(),
+                pending: scheme.palette.pending.into(),
+                done: scheme.palette.done.into(),
+                failed: scheme.palette.failed.into(),
             },
             glass: Rgba::from(if dark {
-                scheme.background
+                scheme.palette.background
             } else {
-                scheme.surface
+                scheme.palette.surface
             })
             .faded(scheme.opacity),
             card: (if dark {
-                Rgba::from(scheme.surface)
+                Rgba::from(scheme.palette.surface)
             } else {
                 WHITE
             })
@@ -266,10 +265,10 @@ impl Neon {
                 0.96
             }),
             line,
-            fg: scheme.text.into(),
-            muted: scheme.muted.into(),
-            accent: scheme.accent.into(),
-            blue: scheme.secondary.into(),
+            fg: scheme.palette.text.into(),
+            muted: scheme.palette.muted.into(),
+            accent: scheme.palette.accent.into(),
+            blue: scheme.palette.secondary.into(),
             shadow: BLACK.alpha(if plain { 0.0 } else { 1.0 }),
             effects: !plain,
         }

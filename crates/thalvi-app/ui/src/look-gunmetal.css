@@ -1,5 +1,5 @@
 #settings[data-look="gunmetal"] {
-  --amber: #ffc24b;
+  --amber: var(--palette-gunmetal-pending);
   --app-bezel: 5px;
   --app-bg: linear-gradient(180deg, #0f1012, rgb(10, 11, 12)) padding-box, var(--edge);
   --app-edge: transparent;
@@ -21,8 +21,8 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: #0f1012;
-  --blue: #6bf8ff;
+  --bg: var(--palette-gunmetal-background);
+  --blue: var(--palette-gunmetal-secondary);
   --brand-color: #e2e6ea;
   --brand-pad-bottom: 4px;
   --brand-pad-top: 2px;
@@ -116,7 +116,7 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: #dfe9ef;
+  --fg: var(--palette-gunmetal-text);
   --field-bg: #05080b;
   --field-edge: #2a2b2e;
   --field-edge-bottom: #4a4a4e;
@@ -147,7 +147,7 @@
   --gm-metal-3: #2a2a2c;
   --gm-metal-4: #55555a;
   --group-bezel: 3px;
-  --group-bg: linear-gradient(180deg, color-mix(in srgb, rgb(20, 21, 23) 100%, transparent), rgb(16, 17, 19)) padding-box, var(--edge);
+  --group-bg: linear-gradient(180deg, var(--surf), rgb(16, 17, 19)) padding-box, var(--edge);
   --group-clip: polygon(var(--chamfer) 0, 100% 0, 100% calc(100% - var(--chamfer)), calc(100% - var(--chamfer)) 100%, 0 100%, 0 var(--chamfer));
   --group-edge: transparent;
   --group-margin-top: 10px;
@@ -185,7 +185,7 @@
   --inline-gap: 8px;
   --items-gap: 2px;
   --legend-inset: 6px;
-  --line: #3a3a3d;
+  --line: var(--palette-gunmetal-border);
   --line-height: 1.45;
   --lk-bg: #101113;
   --lk-chamfer: 8px;
@@ -195,21 +195,19 @@
   --lk-gm-shadow: inset 0 0 0 4px #4a4a4a, inset 0 0 0 30px #06111a;
   --lk-holo-1: #0f2530;
   --lk-holo-2: #081419;
-  --lk-holo-outline: #5d92b4;
+  --lk-holo-outline: var(--palette-holo-border);
   --lk-mini-bg: light-dark(#f7fbff, #04122e);
   --lk-mini-border: light-dark(#b9cbdd, #12315e);
   --lk-mini-gap: 5px;
   --lk-mini-height: 34px;
   --lk-mini-line-h: 2px;
-  --lk-module-accent: #6bf8ff;
-  --lk-module-glow: 0 0 6px var(--lk-module-accent);
-  --lk-neon-accent: light-dark(#007a43, #2bff88);
+  --lk-neon-accent: var(--palette-neon-accent);
   --lk-on-edge: color-mix(in srgb, rgb(107, 248, 255) 60%, transparent);
   --lk-on-shadow: none;
   --lk-pad: 6px;
-  --lk-plain-accent: light-dark(#265f95, #84bafd);
-  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
-  --lk-plain-border: light-dark(#d0d0d0, #525252);
+  --lk-plain-accent: var(--palette-plain-accent);
+  --lk-plain-bg: var(--palette-plain-surface);
+  --lk-plain-border: var(--palette-plain-border);
   --lk-plain-radius: 6px;
   --lk-text: #b8bcc0;
   --lk-width: 104px;
@@ -232,7 +230,7 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: #8ea7b5;
+  --mut: var(--palette-gunmetal-muted);
   --nav-bezel: 4px;
   --nav-bg: linear-gradient(180deg, rgb(18, 19, 21), rgb(13, 14, 16)) padding-box, var(--edge);
   --nav-button-pad-x: 12px;
@@ -253,10 +251,10 @@
   --nav-text: #a7acb1;
   --nav-text-hover: #e4e8eb;
   --nav-width: 190px;
-  --neon: #6bf8ff;
+  --neon: var(--palette-gunmetal-accent);
   --note-margin-top: 6px;
-  --ok-solid: #2bff88;
-  --on-accent: #6bf8ff;
+  --ok-solid: var(--palette-gunmetal-done);
+  --on-accent: var(--palette-gunmetal-on-accent);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
   --pages-pad-x: 22px;
@@ -312,7 +310,7 @@
   --server-kind-basis: 26em;
   --slider-w: 150px;
   --stack-gap: 6px;
-  --surf: #141517;
+  --surf: var(--palette-gunmetal-surface);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 6px;
@@ -326,7 +324,7 @@
   --track-choice: 0.14em;
   --track-page: 0.18em;
   --track-section: 0.16em;
-  --warn: #ff6b5e;
+  --warn: var(--palette-gunmetal-failed);
   --weight-label: 700;
   --why-margin-top: 4px;
 }

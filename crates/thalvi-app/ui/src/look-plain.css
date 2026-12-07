@@ -1,5 +1,5 @@
 #settings[data-look="plain"] {
-  --amber: light-dark(#7a4e00, #e3b25f);
+  --amber: var(--palette-plain-pending);
   --app-bezel: 0px;
   --app-bg: none;
   --app-edge: transparent;
@@ -21,8 +21,8 @@
   --bar-pad-bottom: 10px;
   --bar-pad-top: 10px;
   --bar-pad-x: 22px;
-  --bg: light-dark(#e9eef4, #14171d);
-  --blue: light-dark(#3a6ea5, #8fb3d4);
+  --bg: var(--palette-plain-background);
+  --blue: var(--palette-plain-secondary);
   --brand-color: var(--fg);
   --brand-pad-bottom: 6px;
   --brand-pad-top: 0px;
@@ -49,7 +49,8 @@
   --card-edge: var(--line-soft);
   --card-gap-x: 10px;
   --card-gap-y: 6px;
-  --card-lift: 0 1px 2px light-dark(rgb(30 45 66 / 0.07), transparent);
+  --card-lift: inset 0 1px light-dark(rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.11)),
+    0 1px 2px light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.24));
   --card-pad-x: 10px;
   --card-pad-y: 8px;
   --card-shadow: none;
@@ -57,11 +58,11 @@
   --chamfer: 0px;
   --chat-notice-inset: 4px;
   --check-bezel: 1px;
-  --check-bg: light-dark(#6a7586, #2b323e);
-  --check-bg-on: light-dark(#265f95, #4c8ddb);
-  --check-disabled-bg: light-dark(#d5dce5, #343b47);
-  --check-disabled-knob: light-dark(#f7f9fb, #687183);
-  --check-disabled-knob-edge: light-dark(#b3bfcc, transparent);
+  --check-bg: light-dark(#707070, #212121);
+  --check-bg-on: var(--neon);
+  --check-disabled-bg: light-dark(#dedede, #3c3c3c);
+  --check-disabled-knob: light-dark(#f8f8f8, #6e6e6e);
+  --check-disabled-knob-edge: light-dark(#acacac, transparent);
   --check-disabled-on-bg: color-mix(in srgb, var(--check-bg-on) 40%, var(--group-bg));
   --check-dot: transparent;
   --check-dot-blur: 1px;
@@ -77,21 +78,21 @@
   --check-edge-right-on: var(--neon);
   --check-h: 20px;
   --check-indicator-glow: none;
-  --check-knob: light-dark(#ffffff, #d3dae4);
+  --check-knob: light-dark(#ffffff, #d6d6d6);
   --check-knob-h: 16px;
   --check-knob-left: 2px;
-  --check-knob-on: #ffffff;
+  --check-knob-on: var(--on-accent);
   --check-knob-on-shadow: none;
-  --check-knob-radius: 50%;
+  --check-knob-radius: 3px;
   --check-knob-shadow: none;
   --check-knob-top: 2px;
   --check-knob-w: 16px;
-  --check-ring: light-dark(#6a7586, #97a3b6);
+  --check-ring: light-dark(#5f6b75, #a5afb8);
   --check-shadow: none;
   --check-shadow-on: none;
   --check-travel: 16px;
   --check-w: 36px;
-  --choice-on-bg: light-dark(#dfe9f3, #233a4e);
+  --choice-on-bg: light-dark(#e8f1fa, #263748);
   --choice-on-edge: var(--neon);
   --chip-gap: 2px;
   --chip-left: 6px;
@@ -111,7 +112,7 @@
   --danger-solid: light-dark(#b3261e, #b0392f);
   --danger-solid-hover: light-dark(#9e211a, #9b3229);
   --danger-text: light-dark(#9a2536, #ffaeb5);
-  --deep: light-dark(#eceff2, #2b323e);
+  --deep: var(--palette-plain-raised);
   --edge: none;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;
@@ -130,9 +131,9 @@
   --entry-note-pad-y: 4px;
   --feedback-gap: 10px;
   --feedback-max: 6.5em;
-  --fg: light-dark(#22242a, #f5f7fa);
-  --field-bg: light-dark(#fcfdff, #171c24);
-  --field-edge: light-dark(#748397, #8090a6);
+  --fg: var(--palette-plain-text);
+  --field-bg: light-dark(#f7f8f9, #1a1c1e);
+  --field-edge: light-dark(#79828a, #7a858f);
   --field-edge-bottom: var(--field-edge);
   --field-gap: 4px;
   --field-height: auto;
@@ -162,9 +163,9 @@
   --gm-metal-3: transparent;
   --gm-metal-4: transparent;
   --group-bezel: 1px;
-  --group-bg: light-dark(#ffffff, #242a34);
+  --group-bg: var(--palette-plain-surface);
   --group-clip: none;
-  --group-edge: light-dark(#a9b6c6, #46536a);
+  --group-edge: var(--line);
   --group-margin-top: 12px;
   --group-pad-narrow: 8px;
   --group-pad-x: 16px;
@@ -200,8 +201,8 @@
   --inline-gap: 8px;
   --items-gap: 2px;
   --legend-inset: 6px;
-  --line: light-dark(#b9b9b9, #525d70);
-  --line-soft: light-dark(#d6d6d6, #384152);
+  --line: var(--palette-plain-border);
+  --line-soft: light-dark(#d5d5d5, #3e3e3e);
   --line-height: 1.45;
   --lk-bg: transparent;
   --lk-chamfer: 8px;
@@ -211,21 +212,19 @@
   --lk-gm-shadow: inset 0 0 0 4px #4a4a4a, inset 0 0 0 30px #06111a;
   --lk-holo-1: #0f2530;
   --lk-holo-2: #081419;
-  --lk-holo-outline: #5d92b4;
+  --lk-holo-outline: var(--palette-holo-border);
   --lk-mini-bg: light-dark(#f7fbff, #04122e);
   --lk-mini-border: light-dark(#b9cbdd, #12315e);
   --lk-mini-gap: 5px;
   --lk-mini-height: 34px;
   --lk-mini-line-h: 2px;
-  --lk-module-accent: #6bf8ff;
-  --lk-module-glow: 0 0 6px var(--lk-module-accent);
-  --lk-neon-accent: light-dark(#007a43, #2bff88);
+  --lk-neon-accent: var(--palette-neon-accent);
   --lk-on-edge: var(--neon);
   --lk-on-shadow: none;
   --lk-pad: 6px;
-  --lk-plain-accent: light-dark(#265f95, #84bafd);
-  --lk-plain-bg: light-dark(#ffffff, #2a2a2a);
-  --lk-plain-border: light-dark(#d0d0d0, #525252);
+  --lk-plain-accent: var(--palette-plain-accent);
+  --lk-plain-bg: var(--palette-plain-surface);
+  --lk-plain-border: var(--palette-plain-border);
   --lk-plain-radius: 6px;
   --lk-text: var(--mut);
   --lk-width: 104px;
@@ -248,19 +247,19 @@
   --mini-gap: 2px;
   --module-row-height: 30px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --mut: light-dark(#4a505a, #bac3d0);
+  --mut: var(--palette-plain-muted);
   --nav-bezel: 1px;
-  --nav-bg: light-dark(#fafbfc, #1c2129);
+  --nav-bg: light-dark(#dddfe1, #1d1f21);
   --nav-button-pad-x: 8px;
   --nav-button-pad-y: 6px;
-  --nav-current-bg: color-mix(in srgb, var(--neon) 12%, var(--nav-bg));
+  --nav-current-bg: light-dark(#cdd2d7, #33373b);
   --nav-current-glow: transparent;
   --nav-current-shadow: none;
-  --nav-current-text: var(--neon);
-  --nav-divider: light-dark(#d6d6d6, #384152);
+  --nav-current-text: color-mix(in srgb, var(--neon) 82%, var(--fg));
+  --nav-divider: var(--line-soft);
   --nav-edge: var(--line-soft);
   --nav-gap: 12px;
-  --nav-hover-bg: light-dark(#edf1f7, #272e39);
+  --nav-hover-bg: light-dark(#d5d9dd, #292d31);
   --nav-marker-glow: none;
   --nav-narrow-pad-y: 8px;
   --nav-pad-right: 8px;
@@ -269,19 +268,19 @@
   --nav-text: var(--fg);
   --nav-text-hover: var(--fg);
   --nav-width: 200px;
-  --neon: light-dark(#265f95, #84bafd);
+  --neon: var(--palette-plain-accent);
   --note-margin-top: 6px;
-  --notice-info-bg: color-mix(in srgb, var(--neon) 8%, var(--group-bg));
-  --ok-solid: var(--neon);
-  --on-accent: light-dark(#ffffff, #1f1f1f);
+  --notice-info-bg: light-dark(#eff4fa, #2b333b);
+  --ok-solid: var(--palette-plain-done);
+  --on-accent: var(--palette-plain-on-accent);
   --pages-pad-narrow: 10px;
   --pages-pad-narrowest: 6px;
   --pages-pad-x: 24px;
   --pages-pad-y: 20px;
   --phrase-basis: 10em;
   --placeholder: var(--mut);
-  --primary-bg: light-dark(#1b4f86, #255fa3);
-  --primary-hover-bg: light-dark(#174677, #2c6cb6);
+  --primary-bg: var(--neon);
+  --primary-hover-bg: color-mix(in srgb, var(--primary-bg) 92%, var(--on-accent));
   --primary-edge: var(--primary-bg);
   --primary-text: #ffffff;
   --primary-shadow: none;
@@ -318,7 +317,7 @@
   --round: 50%;
   --row-gap: 16px;
   --row-pad-y: 10px;
-  --rowline: light-dark(#dce3eb, #364050);
+  --rowline: light-dark(#d7dde2, #444a50);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --scheme: light dark;
   --search-bg: var(--surf);
@@ -331,11 +330,11 @@
   --selection: var(--neon);
   --server-kind-basis: 26em;
   --slider-w: 150px;
-  --soft-bg: light-dark(#eaeff6, #323a48);
-  --soft-edge: light-dark(#b9c5d4, #5b687d);
-  --soft-hover-bg: light-dark(#e1e8f2, #3c4454);
+  --soft-bg: light-dark(#eef0f2, #33373b);
+  --soft-edge: light-dark(#9ea8b0, #6c7781);
+  --soft-hover-bg: light-dark(#e1e6eb, #40464c);
   --stack-gap: 6px;
-  --surf: light-dark(#ffffff, #242a34);
+  --surf: var(--palette-plain-surface);
   --table-row-inset: 2px;
   --textarea-pad-x: 10px;
   --textarea-pad-y: 4px;
@@ -349,7 +348,7 @@
   --track-choice: 0;
   --track-page: 0;
   --track-section: 0;
-  --warn: light-dark(#a3352b, #f09c91);
+  --warn: var(--palette-plain-failed);
   --weight-label: 600;
   --why-margin-top: 4px;
 }
@@ -371,7 +370,7 @@
 #settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) {
   padding: 2px var(--section-inset) 4px;
   border: var(--hairline) solid var(--group-edge);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   background: var(--group-bg);
   box-shadow: var(--card-lift);
 }
@@ -384,8 +383,10 @@
 }
 #settings[data-look="plain"] .grp > h4,
 #settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
-  font: 600 16px/1.25 var(--sans);
+  font: 600 var(--fs-body)/20px var(--mono);
   color: var(--h4-color);
+  letter-spacing: 0.055em;
+  font-variant-caps: all-small-caps;
 }
 #settings[data-look="plain"] .grp > h4 { margin: 0 0 var(--section-title-gap); }
 #settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) {
@@ -440,7 +441,7 @@
 }
 #settings[data-look="plain"] main button.destructive.confirm { border-color: var(--danger-solid); background: var(--danger-solid); color: var(--primary-text); }
 #settings[data-look="plain"] main button.destructive.confirm:hover { border-color: var(--danger-solid-hover); background: var(--danger-solid-hover); }
-#settings[data-look="plain"] main button.primary { border-color: var(--primary-edge); background: var(--primary-bg); color: var(--primary-text); }
+#settings[data-look="plain"] main button.primary { border-color: var(--primary-edge); background: var(--primary-bg); color: var(--on-accent); }
 #settings[data-look="plain"] main button.primary:not(:disabled, [aria-disabled="true"]):hover { border-color: var(--primary-hover-bg); background: var(--primary-hover-bg); }
 #settings[data-look="plain"] main button:disabled { opacity: 0.78; }
 /* Off is a ringed, unfilled track in both schemes, so it reads apart from the filled on track; a switch that can't change has neither. */
@@ -552,10 +553,9 @@
 #settings[data-look="plain"] .items { gap: 14px; }
 #settings[data-look="plain"] .nav-group { gap: 4px; }
 #settings[data-look="plain"] .nav-group-label {
-  font-size: var(--fs-12);
-  font-weight: 500;
-  letter-spacing: normal;
-  text-transform: none;
+  font: 600 var(--fs-12) var(--mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 /* The current page keeps the same weight as the rest, so its label never rewraps when chosen. */
 #settings[data-look="plain"] nav button { white-space: nowrap; }

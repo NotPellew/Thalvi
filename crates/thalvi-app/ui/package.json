@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "explore": "node explore/settings.ts",
-    "layout": "node explore/settings-layout.ts",
+    "layout": "node explore/settings-palette.ts && node explore/settings-layout.ts",
     "tauri": "tauri"
   },
   "dependencies": {
