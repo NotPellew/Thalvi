@@ -71,6 +71,12 @@ class Listing(unittest.TestCase):
         cases = [
             ("an untouched tree", {}, None, []),
             ("a configuration file", {"deny.toml": "a = 2\n"}, None, ["deny.toml"]),
+            (
+                "the file size limits",
+                {".github/scripts/file-sizes.toml": '"crates/demo/src/lib.rs" = 2000\n'},
+                None,
+                [".github/scripts/file-sizes.toml"],
+            ),
             ("a new workflow", {".github/workflows/new.yml": "name: n\n"}, None, [".github/workflows/new.yml"]),
             ("a hook", {".githooks/pre-push": "#!/bin/sh\nexit 0\n"}, None, [".githooks/pre-push"]),
             ("a checker script", {".github/scripts/gates": "#!/bin/bash\nset -e\n"}, None, [".github/scripts/gates"]),
