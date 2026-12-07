@@ -2,7 +2,13 @@
 """Check the Rust layout rules: flat workspace crates named after their directory, workspace lints and
 package metadata inherited from the root, dependency versions defined only at the workspace root
 (version-free local path specs are fine), OS cfg only selects OS modules, every module starts with
-`//!`, `lib.rs` only declares."""
+`//!`, `lib.rs` only declares.
+
+Also the size cap on every `.rs` file under `crates/*/src` and `crates/*/tests`, in lines as `wc -l`
+counts them: 1,500 for test code (under `tests/`, or only test modules declare it), 1,000 for every
+other file. `.github/scripts/file-sizes.toml` holds a limit for a file over its cap, one
+`"path" = lines` per line. A listed file fails when it is over its limit, more than 100 lines under it,
+at or under its cap, or missing."""
 import re
 import subprocess
 import sys
@@ -32,6 +38,20 @@ CRATE_NAME_FIX = 'crate directory name must equal [package].name in its Cargo.to
 WORKSPACE_LINTS_FIX = 'set `[lints] workspace = true` so lints are managed at the workspace root'
 WORKSPACE_PKG_FIX = 'inherit package metadata from the workspace root (`<field>.workspace = true`)'
 WORKSPACE_DEP_FIX = 'define dependency versions in the workspace root Cargo.toml and reference them with `workspace = true`'
+CODE_CAP = 1000
+TEST_CAP = 1500
+LIMIT_SLACK = 100
+SIZE_LIMITS = '.github/scripts/file-sizes.toml'
+SPLIT_FIX = 'split it by concern, one file per thing a reader looks for'
+NO_SQUEEZE_FIX = 'do not make it fit by cutting comments, joining lines or moving code into an unrelated file'
+OVER_CAP_FIX = f'{SPLIT_FIX}; {NO_SQUEEZE_FIX}'
+OVER_LIMIT_FIX = (
+    f'{SPLIT_FIX}, or raise the limit in {SIZE_LIMITS} and name that under Guard changes in the PR; {NO_SQUEEZE_FIX}'
+)
+UNDER_LIMIT_FIX = f'lower the limit in {SIZE_LIMITS} to'
+STALE_LIMIT_FIX = f'remove its entry from {SIZE_LIMITS}'
+BAD_LIMIT_FIX = 'not a limit: write one `"path" = lines` per line, the lines a positive whole number'
+TWICE_LIMIT_FIX = 'the path is listed twice: keep one entry'
 DEP_SECTIONS = ('dependencies', 'dev-dependencies', 'build-dependencies')
 PKG_WORKSPACE_FIELDS = ('edition', 'version', 'publish', 'license')
 
@@ -188,6 +208,53 @@ def test_only_files(files: list[Path], masked: dict[Path, str]) -> set[Path]:
     return test_only
 
 
+def size_limits(root: Path, problems: list[str]) -> dict[str, int]:
+    """The listed limits by path; a missing file lists none. A line that is not a new limit is a problem."""
+    path = root / SIZE_LIMITS
+    limits: dict[str, int] = {}
+    if not path.is_file():
+        return limits
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        try:
+            entries = tomllib.loads(line)
+        except tomllib.TOMLDecodeError:
+            problems.append(f'{SIZE_LIMITS}:{number}: {BAD_LIMIT_FIX}')
+            continue
+        for name, limit in entries.items():
+            if type(limit) is not int or limit < 1:
+                problems.append(f'{SIZE_LIMITS}:{number}: {BAD_LIMIT_FIX}')
+            elif name in limits:
+                problems.append(f'{SIZE_LIMITS}:{number}: {TWICE_LIMIT_FIX}')
+            else:
+                limits[name] = limit
+    return limits
+
+
+def check_sizes(root: Path, files: list[Path], test_only: set[Path]) -> list[str]:
+    """The size cap and listed limits, for `files` (the `src` files) and every file under `tests/`."""
+    problems: list[str] = []
+    limits = size_limits(root, problems)
+    tests = set(root.glob('crates/*/tests/**/*.rs'))
+    for file in sorted({*files, *tests}):
+        name = file.relative_to(root).as_posix()
+        size = file.read_bytes().count(b'\n')
+        cap = TEST_CAP if file in tests or file in test_only else CODE_CAP
+        limit = limits.pop(name, None)
+        if limit is None:
+            if size > cap:
+                problems.append(f'{name}:1: {size} lines, over the cap of {cap}: {OVER_CAP_FIX}')
+        elif size <= cap:
+            problems.append(f'{name}:1: {size} lines, at or under its cap of {cap}: {STALE_LIMIT_FIX}')
+        elif size > limit:
+            problems.append(f'{name}:1: {size} lines, over its limit of {limit}: {OVER_LIMIT_FIX}')
+        elif limit - size > LIMIT_SLACK:
+            problems.append(
+                f'{name}:1: {size} lines, more than {LIMIT_SLACK} under its limit of {limit}: {UNDER_LIMIT_FIX} {size}'
+            )
+    problems += [f'{name}:1: no such Rust file: {STALE_LIMIT_FIX}' for name in limits]
+    return problems
+
+
 def check_dep_table(name: str, table: dict[str, object], problems: list[str]) -> None:
     """Every dependency must inherit its version from the workspace root; a version-free path spec is fine."""
     for dep, spec in sorted(table.items()):
@@ -261,6 +328,7 @@ def main() -> int:
     files = sorted(root.glob('crates/*/src/**/*.rs'))
     masked = {file: mask(file.read_text()) for file in files}
     test_only = test_only_files(files, masked)
+    problems += check_sizes(root, files, test_only)
     for file in files:
         rel = file.relative_to(root)
         name = rel.as_posix()

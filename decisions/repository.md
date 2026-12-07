@@ -53,9 +53,9 @@ Branches, CI, checks and releases.
   34 s to 14 s, for a cold build 145 s to 167 s at 4 jobs, paid only on a cache miss. Rejected: a list of chosen
   crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
 - **Mutation testing gates six high-risk desktop modules.** PR and Heavy CI fail on survivors and timeouts in `examine_globs`.
-  PR CI shards its diff; Heavy uses the diff since `verified`.
-  Why: a curated scope keeps the gate focused on desktop state, capture, delivery and settings.
-  Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default.
+  PR CI shards its diff, Heavy the diff since `verified`; a mutant gets 120 s (`mutants-timeout`).
+  Why: a curated scope covers desktop state, capture, delivery and settings; one limit makes both agree.
+  Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default, a baseline-derived limit.
 - **Property tests only where event order is the rule.** The hold hook, runner controls across captures, one
   engine capture against an echo recognizer (`tests/capture_order.rs`) and Settings (`crates/thalvi-app/ui/explore`, fast-check).
   Why: random orders of presses, speech, releases, cancels and clicks find bugs beyond the bounded models and

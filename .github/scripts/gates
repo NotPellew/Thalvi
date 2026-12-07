@@ -161,13 +161,14 @@ gate_issue_sync() {
     .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
     .github/scripts/pre-push.test.sh .githooks/pre-push \
     .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh \
-    .github/scripts/mutants-isolated .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
+    .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
   step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
   step .github/scripts/commit-msg.test.sh
   step .github/scripts/break-it.test.sh
   step .github/scripts/capped.test.sh
   step .github/scripts/mutants-local.test.sh
+  step python3 .github/scripts/mutants-timeout.test.py
   step .github/scripts/changed.test.sh
   step .github/scripts/e2e/gnome/appimage-smoke.test.sh
   step python3 .github/scripts/required-checks.test.py
@@ -187,6 +188,7 @@ gate_release() {
   step .github/scripts/release-gate.test.sh
   step python3 -B .github/scripts/test-builds.test.py
   step python3 -B .github/scripts/e2e/upgrade-from-release.test.py
+  step python3 -B .github/scripts/e2e/update-fixture.test.py
   step npm ci --ignore-scripts --prefix crates/thalvi-app/ui
   step "${SHELLCHECK[@]}" .github/scripts/updater-feed .github/scripts/updater-feed.test.sh \
     .github/scripts/newer-version .github/scripts/newer-version.test.sh \
