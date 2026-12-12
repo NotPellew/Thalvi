@@ -29,7 +29,7 @@ Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste im
 
 On Hyprland and Windows, you can copy a recording without transcribing it. Go to **Settings → Listening & keys → Add keybind**, press an unused key, then choose **Edit → Action → Copy audio**. Hold the key to record and release to copy a WAV file. Press **Ctrl+V** in a chat that accepts file attachments. Review the attachment before sending.
 
-Copy audio skips Last dictation, History and recording logs. Thalvi deletes its temporary WAV after five minutes or on normal exit. The receiving app and clipboard history may keep their own copies.
+Copy audio skips Last dictation, History and recording logs. Thalvi deletes its temporary WAV after five minutes or on normal exit. After a crash or file lock, Thalvi retries expired files at startup and when you copy another recording. The receiving app and clipboard history may keep their own copies.
 
 ### Terminal safety & platform support
 
