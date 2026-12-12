@@ -401,12 +401,7 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
             script.wake.fire(WakeEvent::Capture);
             let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
             heard[1] = 1_500;
-            script
-                .feed
-                .borrow()
-                .as_ref()
-                .expect("the reopened microphone has no frames")
-                .send(heard);
+            script.send_frame(&heard);
             pump_until("the capture did not start", || {
                 matches!(&*script.status.borrow(), Status::Capturing { .. })
             })
@@ -502,88 +497,129 @@ fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
     );
 }
 
+async fn press_audio(script: &mut FedRun, t3: bool) -> thalvi_desktop::hold::KeyBind {
+    use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
+
+    let action = if t3 { Action::T3Audio } else { Action::Audio };
+    let audio = KeyBind::new(action, KeyMode::Hold, KeyName::f9());
+    script.link.hold_input().key(0, &audio, true);
+    status_until(&mut script.status, "audio hold", |status| {
+        matches!(status,
+            Status::RecordingAudio { preview: None, paste_in_t3 } if *paste_in_t3 == t3
+        )
+    })
+    .await;
+    audio
+}
+
+#[tokio::test(start_paused = true)]
+async fn held_audio_only_requests_a_preview_when_the_overlay_and_draft_are_visible() {
+    LocalSet::new()
+        .run_until(async {
+            for (show, draft, expected) in [
+                (true, true, true),
+                (true, false, false),
+                (false, true, false),
+                (false, false, false),
+            ] {
+                let mut options = FedOptions::default();
+                options.config.overlay = thalvi_desktop::config::OverlayConfig { show, draft };
+                let mut script = FedRun::configured(false, false, options);
+                yield_until("waiting for the microphone", || script.wake.resets() > 0).await;
+                let audio = press_audio(&mut script, false).await;
+                assert_eq!(
+                    script.server.preview_requested(),
+                    expected,
+                    "show={show}, draft={draft}"
+                );
+                script.link.send(Control::Cancel);
+                script.link.hold_input().key(0, &audio, false);
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_alone() {
     use thalvi_desktop::frame::FRAME_SAMPLES;
-    use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
 
     enum Attempt {
         Tap,
         Cancel,
         Busy(oneshot::Receiver<PathBuf>),
         Copied,
+        Pasted,
+        FocusLost,
     }
-    use Attempt::{Busy, Cancel, Copied, Tap};
+    use Attempt::{Busy, Cancel, Copied, FocusLost, Pasted, Tap};
 
     LocalSet::new()
         .run_until(async {
             let mut script = FedRun::start(false, false);
             yield_until("waiting for the microphone", || script.wake.resets() > 0).await;
             let key = script.link.hold_input();
-            let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
+
             let mut copied = Vec::new();
             let (send, rejected) = oneshot::channel();
-            *script.refuse_audio.lock().unwrap() = Some(send);
-            for attempt in [Tap, Cancel, Busy(rejected), Copied, Copied] {
-                key.key(0, &audio, true);
-                status_until(&mut script.status, "audio hold", |status| {
-                    matches!(status,
-                        Status::Capturing { notice: Some(text), .. } if text.contains("Recording audio")
-                    )
-                })
-                .await;
-                script
-                    .feed
-                    .borrow()
-                    .as_ref()
-                    .unwrap()
-                    .send([1234; FRAME_SAMPLES]);
+            *script.audio_fault.lock().unwrap() = Some(AudioFault::Busy(send));
+            for attempt in [Tap, Cancel, Busy(rejected), Copied, Pasted, FocusLost] {
+                let audio = press_audio(&mut script, matches!(attempt, Cancel | Pasted | FocusLost)).await;
+                if matches!(attempt, FocusLost) {
+                    *script.audio_fault.lock().unwrap() = Some(AudioFault::FocusLost);
+                }
+                script.send_frame(&[1234; FRAME_SAMPLES]);
                 let held_ms = if matches!(attempt, Tap) { 40 } else { 400 };
                 tokio::time::advance(Duration::from_millis(held_ms)).await;
                 if matches!(attempt, Cancel) {
                     script.link.send(Control::Cancel);
                 }
                 key.key(0, &audio, false);
-                if matches!(attempt, Tap) {
-                    status_until(&mut script.status, "short audio hold", |status| {
-                        matches!(status, Status::Failed { notice, .. } if notice.contains("Hold it longer"))
-                    })
-                    .await;
-                    assert_eq!(script.pasted(), Vec::<String>::new());
-                    script.link.send(Control::HoldKeyFailed("F8 unavailable".to_owned()));
-                    script.checkpoint().await;
-                    assert!(matches!(
-                        &*script.status.borrow(),
-                        Status::Failed { notice, .. } if notice.contains("Hold it longer")
-                    ));
-                    continue;
-                }
-                if matches!(attempt, Cancel) {
-                    status_until(&mut script.status, "pending shortcut warning", |status| {
-                        matches!(status, Status::Failed { notice, .. } if notice == "F8 unavailable")
-                    })
-                    .await;
-                    script.link.send(Control::HoldKeyWorks);
-                    status_until(&mut script.status, "shortcut recovery", |status| {
-                        matches!(status, Status::Listening)
-                    })
-                    .await;
-                    assert_eq!(script.pasted(), Vec::<String>::new());
-                    continue;
-                }
-                if let Busy(mut rejected) = attempt {
-                    status_until(&mut script.status, "audio copy failure", |status| {
-                        matches!(status, Status::Failed { headline, notice, .. }
-                            if headline == "Could not copy audio" && notice == "The clipboard is busy.")
-                    })
-                    .await;
-                    assert!(!rejected.try_recv().unwrap().exists());
-                    assert_eq!(script.pasted(), Vec::<String>::new());
-                    continue;
-                }
-                status_until(&mut script.status, "manual paste instruction", |status| {
+                let expected = match attempt {
+                    Tap => {
+                        status_until(&mut script.status, "short audio hold", |status| {
+                            matches!(status, Status::Failed { notice, .. } if notice.contains("Hold it longer"))
+                        })
+                        .await;
+                        assert_eq!(script.pasted(), Vec::<String>::new());
+                        script.link.send(Control::HoldKeyFailed("F8 unavailable".to_owned()));
+                        script.checkpoint().await;
+                        assert!(matches!(
+                            &*script.status.borrow(),
+                            Status::Failed { notice, .. } if notice.contains("Hold it longer")
+                        ));
+                        continue;
+                    }
+                    Cancel => {
+                        status_until(&mut script.status, "pending shortcut warning", |status| {
+                            matches!(status, Status::Failed { notice, .. } if notice == "F8 unavailable")
+                        })
+                        .await;
+                        script.link.send(Control::HoldKeyWorks);
+                        status_until(&mut script.status, "shortcut recovery", |status| {
+                            matches!(status, Status::Listening)
+                        })
+                        .await;
+                        assert_eq!(script.pasted(), Vec::<String>::new());
+                        continue;
+                    }
+                    Busy(mut rejected) => {
+                        status_until(&mut script.status, "audio copy failure", |status| {
+                            matches!(status, Status::Failed { headline, notice, .. }
+                                if headline == "Could not copy audio" && notice == "The clipboard is busy.")
+                        })
+                        .await;
+                        assert!(!rejected.try_recv().unwrap().exists());
+                        assert_eq!(script.pasted(), Vec::<String>::new());
+                        continue;
+                    }
+                    Copied => "Audio copied · Ctrl+V to attach within 5 min",
+                    Pasted => "Paste requested · Check your T3 draft",
+                    FocusLost => "Not pasted · Ctrl+V to attach within 5 min",
+                };
+                status_until(&mut script.status, "audio delivery notice", |status| {
                     matches!(status,
-                        Status::Done { notice, .. } if notice.contains("Ctrl+V")
+                        Status::Done { target: None, notice, .. } if notice == expected
                     )
                 })
                 .await;
@@ -599,10 +635,10 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             assert_eq!(script.server.calls(), []);
             assert_eq!(
                 *script.host_calls.lock().unwrap(),
-                ["copy_audio", "copy_audio", "copy_audio"]
+                ["audio_target", "copy_audio", "copy_audio", "audio_target", "paste_audio", "audio_target", "copy_audio"]
             );
             script.stop().await;
-            assert!(!copied[1].exists());
+            assert!(copied.iter().all(|path| !path.exists()));
         })
         .await;
 }

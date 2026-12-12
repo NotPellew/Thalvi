@@ -41,6 +41,13 @@ pub enum Status {
         #[serde(skip)]
         loading: bool,
     },
+    RecordingAudio {
+        #[serde(skip)]
+        paste_in_t3: bool,
+        /// Overlay only. Settings and control clients receive no transcript.
+        #[serde(skip)]
+        preview: Option<String>,
+    },
     Capturing {
         target: Option<String>,
         committed: String,
@@ -298,7 +305,7 @@ pub struct View {
     pub engine: EngineState,
     /// The window bound at the latest wake.
     pub target: Option<String>,
-    /// The desktop only copies dictation to the clipboard, so ending an action is a copy.
+    /// This capture only copies to the clipboard, without trying to paste.
     pub copies: bool,
     pub pauses: EndingPauses,
     /// What the speech model needs, while it loads.
@@ -392,6 +399,10 @@ impl View {
                 committed: committed.clone(),
                 partial: partial.clone(),
                 notice: notice.clone(),
+            },
+            EngineState::RecordingAudio { preview } => Status::RecordingAudio {
+                paste_in_t3: !self.copies,
+                preview: preview.clone(),
             },
             EngineState::PendingEnding {
                 route,
@@ -918,6 +929,13 @@ mod tests {
     /// The statuses up to the end of a capture and the JSON the UI reads for each.
     fn capture_statuses() -> Vec<(Status, serde_json::Value)> {
         vec![
+            (
+                Status::RecordingAudio {
+                    paste_in_t3: true,
+                    preview: Some("private words".to_owned()),
+                },
+                json!({"state": "recordingAudio"}),
+            ),
             (Status::Paused, json!({"state": "paused"})),
             (Status::Listening, json!({"state": "listening"})),
             (Status::KeyboardOnly, json!({"state": "keyboardOnly"})),
@@ -1085,6 +1103,7 @@ mod tests {
                 | Status::KeyboardOnly
                 | Status::Starting { .. }
                 | Status::Capturing { .. }
+                | Status::RecordingAudio { .. }
                 | Status::Pending { .. }
                 | Status::Writing { .. }
                 | Status::Thinking { .. }

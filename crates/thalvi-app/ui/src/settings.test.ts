@@ -2189,6 +2189,7 @@ describe("the next dictation summary and state words", () => {
   it.each([
     ["listening", { state: "listening" }, "Ready", "ready"],
     ["starting", { state: "starting", target: null }, "Ready", "ready"],
+    ["recording audio", { state: "recordingAudio" }, "Ready", "ready"],
     ["capturing", { state: "capturing", target: null, committed: "", partial: null, notice: null }, "Ready", "ready"],
     ["pending", { state: "pending", target: null, route: "paste", text: "hi", waitingForQuiet: false, pauseMs: 0, copies: false }, "Ready", "ready"],
     ["writing", { state: "writing", target: null, text: "" }, "Ready", "ready"],
@@ -3844,7 +3845,32 @@ describe("live controls", () => {
       expect(mode?.value).toBe("hold");
       expect(mode?.disabled).toBe(true);
       expect(row.textContent).toContain("Ctrl+V");
+      expect(row.textContent).toContain("Only audio is copied");
       expect(row.textContent).toContain("5 minutes");
+      within(row, "Edit").click();
+      const enable = within(row, "Enable T3 paste");
+      const warning = document.getElementById(enable.getAttribute("aria-describedby") ?? "");
+      expect(warning?.textContent).toContain("remote");
+      expect(warning?.textContent).toContain("before you press Enter");
+      expect(warning?.textContent).toContain("Switching threads");
+      expect(warning?.closest("[hidden]")).toBeNull();
+      stub.backend.saveSettings.mockRejectedValueOnce(new Error("Cannot save"));
+      enable.click();
+      await settle();
+      expect(row.textContent).toContain("Cannot save");
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Copy audio");
+      enable.click();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+        keys: [{ action: "t3_audio", mode: "hold", key: "Alt+KeyZ" }, WRITE],
+      });
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Paste audio in T3");
+      expect(mode?.disabled).toBe(true);
+      within(row, "Use manual paste").click();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+        keys: [{ action: "audio", mode: "hold", key: "Alt+KeyZ" }, WRITE],
+      });
       choose(control("Key 1", "select"), "dictate");
       await settle();
       expect(mode?.disabled).toBe(false);

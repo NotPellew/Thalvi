@@ -222,7 +222,7 @@ pub enum WakeTrigger {
     /// A key that starts a capture went down: the caller binds its capture target, then calls
     /// [`Engine::capture`], which ends with a Hold key's release or a Stop or Toggle press.
     Key,
-    /// Record only this press, with no recognition or window binding.
+    /// Record only this press, optionally binding T3 for a paste on release.
     Audio(AudioHold),
 }
 
@@ -235,6 +235,10 @@ pub enum EngineState {
     /// The wake cue has played and the dictation waits for the speech model to be read from disk;
     /// what the user says is kept.
     LoadingModel,
+    /// Ephemeral words for the overlay alone. None when recording without a local preview.
+    RecordingAudio {
+        preview: Option<String>,
+    },
     Capturing {
         committed: String,
         partial: Option<String>,

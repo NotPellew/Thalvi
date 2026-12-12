@@ -51,7 +51,7 @@ export const APPLIED_TEXT = "Applied.";
 export const APPLIED_LATER_TEXT = "Applied. From the next dictation.";
 
 /** While one of these runs, a change is held until the capture is over. */
-export const DURING_CAPTURE: readonly Status["state"][] = ["starting", "capturing", "pending", "writing", "thinking", "startingChat", "working", "transcribing", "finishing", "cleaningUp"];
+export const DURING_CAPTURE: readonly Status["state"][] = ["starting", "capturing", "recordingAudio", "pending", "writing", "thinking", "startingChat", "working", "transcribing", "finishing", "cleaningUp"];
 
 /** The settings as the desktop holds them: pages read them and change them only through `apply`. */
 type DeepReadonly<T> = T extends (infer U)[] ? readonly DeepReadonly<U>[] : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
@@ -155,7 +155,7 @@ const DRAFT_OUTCOMES: Record<DraftOutcome, string> = {
   maybePartial: "Thalvi may or may not have pasted this text. Check the window before trying again, or use Copy text.",
 };
 /** While one of these runs the status changes with every word; the draft is read again once it ends. */
-const CAPTURE_STATES: readonly Status["state"][] = ["starting", "capturing", "pending", "writing", "thinking", "working", "cleaningUp"];
+const CAPTURE_STATES: readonly Status["state"][] = ["starting", "capturing", "recordingAudio", "pending", "writing", "thinking", "working", "cleaningUp"];
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /**
@@ -879,11 +879,11 @@ function recordKey(
   start.addEventListener("blur", cancel);
 }
 
-const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Copy audio" };
+const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Copy audio", t3_audio: "Paste audio in T3" };
 const KEY_MODE_LABELS: Readonly<Record<KeyMode, string>> = { hold: "Hold", toggle: "Toggle", start: "Start", stop: "Stop" };
 const KEY_ACTIONS = (["dictate", "write", "audio"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
 const KEY_MODES = (["hold", "toggle", "start", "stop"] as const).map((mode) => [mode, KEY_MODE_LABELS[mode]] as const);
-const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], "audio">, Readonly<Record<KeyMode, string>>>> = {
+const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], "audio" | "t3_audio">, Readonly<Record<KeyMode, string>>>> = {
   dictate: {
     hold: "Hold it, speak, let go to paste.",
     toggle: "Press to start, press again to stop and paste.",
@@ -913,14 +913,32 @@ function keybindRow(
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
+  const warning = banner("warning", "T3 can upload your recording to the active thread’s environment, including a remote computer, before you press Enter. Switching threads in the same window can put your audio in the wrong draft.");
+  warning.id = `t3-warning-${String(index)}`;
+  const paste = button("", () => {
+    busy(paste, true);
+    void change((row) => ({
+      key: row.key, action: row.action === "audio" ? "t3_audio" : "audio", mode: "hold",
+    })).catch(failed).finally(() => { busy(paste, false); });
+  });
+  paste.setAttribute("aria-describedby", warning.id);
+  const setup = el("div", { class: "t3-paste" }, warning, paste);
   const describe = (saved: KeyBind): void => {
     shown.textContent = keyLabel(saved.key);
-    const how = saved.action === "audio" ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
+    const automatic = saved.action === "t3_audio";
+    const recording = saved.action === "audio" || automatic;
+    const how = recording ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
     meaning.textContent = `${how} · ${KEY_ACTION_LABELS[saved.action]}`;
-    hint.textContent = saved.action === "audio" ? "Hold to record. Let go to copy audio as WAV." : MODE_HINTS[saved.action][saved.mode];
+    hint.textContent = saved.action === "t3_audio" ? "Hold to record. Release to paste the WAV in T3."
+      : saved.action === "audio" ? "Hold to record. Let go to copy audio as WAV." : MODE_HINTS[saved.action][saved.mode];
     mode.field.value = saved.mode;
-    mode.field.disabled = saved.action === "audio";
-    say(audio, saved.action === "audio" ? "Press Ctrl+V to paste. Thalvi never transcribes or sends this recording. The file expires after 5 minutes or when you quit Thalvi. Clipboard history may keep a copy." : "");
+    mode.field.disabled = recording;
+    setup.hidden = !recording;
+    paste.textContent = automatic ? "Use manual paste" : "Enable T3 paste";
+    const instruction = automatic
+      ? "Click the T3 composer first. Thalvi presses Ctrl+V only if the same T3 window is focused on release. Check the draft before sending."
+      : "Press Ctrl+V to attach the WAV.";
+    say(audio, recording ? `${instruction} A loaded local speech model can preview words in the overlay. Only audio is copied. Thalvi deletes its temporary file after 5 minutes or on quit. T3 and clipboard history may keep copies.` : "");
   };
   const clear = (): void => {
     applied.textContent = "";
@@ -940,17 +958,17 @@ function keybindRow(
   const failed = (error: unknown): void => {
     say(problem, errorText(error));
     const saved = settings.keys[index] ?? bind;
-    action.field.value = saved.action;
+    action.field.value = saved.action === "t3_audio" ? "audio" : saved.action;
     describe(saved);
   };
-  const action = controls.draftSelect(KEY_ACTIONS, bind.action, (value) => {
+  const action = controls.draftSelect(KEY_ACTIONS, bind.action === "t3_audio" ? "audio" : bind.action, (value) => {
     mode.field.disabled = value === "audio";
     void change((row) => value === "audio"
       ? { key: row.key, action: value, mode: "hold" }
       : { ...row, action: value }).catch(failed);
   }, "Action");
   const mode = controls.draftSelect(KEY_MODES, bind.mode, (value) => {
-    void change((row) => row.action === "audio" ? row : { ...row, mode: value }).catch(failed);
+    void change((row) => row.action === "audio" || row.action === "t3_audio" ? row : { ...row, mode: value }).catch(failed);
   }, "Mode");
   describe(bind);
   const pick = button("Change…", () => {
@@ -978,6 +996,7 @@ function keybindRow(
   const editor = el("div", { class: "trow keys-editor", id: editorId, role: "group", "aria-label": `Edit ${label}`, hidden: true },
     el("span", { class: "keys-group" }, action.node, mode.node),
     el("span", { class: "keys-group keys-actions" }, pick, remove),
+    setup,
   );
   const toggle = button("Edit", () => {
     const opening = editor.hidden;
@@ -1396,6 +1415,7 @@ function speech(context: PageContext): SpeechRows {
       case "done":
         return "Ready";
       case "starting":
+      case "recordingAudio":
       case "capturing":
       case "pending":
       case "writing":

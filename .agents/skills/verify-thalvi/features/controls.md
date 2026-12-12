@@ -10,7 +10,7 @@ Spec: none — the packaged checks exercise keybinds and spoken cancellation sep
 
 - `controls-pause` pause closes the microphone and drops a running capture; resume reopens it; toggle flips between them.
 - `controls-hold` holding the dictate (F9) or write (F10) key captures while it is down.
-- `controls-audio` an optional Copy audio key records while held and leaves a WAV file for manual paste.
+- `controls-audio` an optional Copy audio key records while held and copies a WAV for manual paste or optional paste into T3.
 - `controls-cancel` cancel ends a capture without delivering anything.
 - `controls-overlay` the overlay shows the live wave during a capture, a label while loading or working, and **FAILED** or **NOT SENT** with a reason on failure.
 
@@ -37,8 +37,11 @@ Preconditions:
 
 Use offline Hyprland with a synthetic microphone. Start with the baseline recognizer. An unreachable [realtime entry](../desktop.md#a-self-hosted-recognizer) also works for checking independence from recognition. Set the first row to **Copy audio** under **Listening & keys**. Wait for `ctl state` to report `listening` before pressing the key. After a failed speech capture the recognizer can report `ready` while the microphone is closed. Run Doctor, pause and resume, then check for `listening` again.
 
-- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio · Release to copy**. Play a [padded tone](clipboard.md) with `say`, wait for the matching `played NAME` in `$R/out/mic.log` (use the `QUEUED=NAME` from this call) and release with `$H ctl "$R" key 0 up`.
+- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio** and **Release to copy audio**. Play a [padded tone](clipboard.md) with `say`, wait for the matching `played NAME` in `$R/out/mic.log` (use the `QUEUED=NAME` from this call) and release with `$H ctl "$R" key 0 up`.
 - **Paste.** Verify the Ctrl+V instruction. Read `$H sh "$R" wl-paste -n --type text/uri-list` and check the referenced WAV inside the sandbox for the tone. Check that no transcription, text delivery or history entry occurred. Ctrl+V in an offline composer should add one removable WAV beside the existing text. Remove it and verify the draft is unchanged.
+- **T3 paste.** In the key editor, check for the warning about wrong drafts and upload to a remote computer before Enter. Choose **Enable T3 paste**. Click an isolated offline T3 composer with existing text. Record as above. Check **T3 audio** and release without pressing Ctrl+V. Check for one removable WAV matching the clipboard file byte for byte, unchanged text and no send. Never test with a real recording or a connected environment.
+- **Fallback.** Switch windows while holding. Verify no focus change or input on release, a manual paste instruction and a new WAV on the clipboard. Cancel another hold and check the clipboard stays unchanged. Choose **Use manual paste** and repeat the manual check.
+- **Local preview.** Repeat offline with Nemotron loaded and the live draft enabled. Speak a synthetic phrase. Check **Audio only · Preview** and changing words on the overlay. Verify that only the WAV is copied, the transcript stays out of Settings, history and recordings, and Cancel or release clears the words. Disable live drafts and repeat to check recording without words.
 - **Cancel and expire.** Repeat with Cancel before release. The clipboard should be unchanged. Track the file from the successful copy until it disappears after five minutes. Make a fresh copy for the separate quit-before-expiry check. See [Clipboard](clipboard.md) for timing, interrupted writes and startup cleanup.
 
 ## Layout and timing

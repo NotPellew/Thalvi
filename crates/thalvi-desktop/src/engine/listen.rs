@@ -169,7 +169,9 @@ where
     /// Starts the capture, leaving the microphone open: the user talks from the press on.
     pub(super) fn begin_capture(&mut self, press: Press) -> WakeTrigger {
         let route = match press.action {
-            Action::Audio => return WakeTrigger::Audio(super::AudioHold::new(press)),
+            Action::Audio | Action::T3Audio => {
+                return WakeTrigger::Audio(super::AudioHold::new(press));
+            }
             Action::Dictate => crate::capture::CaptureRoute::Paste,
             Action::Write => crate::capture::CaptureRoute::Write,
         };

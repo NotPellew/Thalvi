@@ -13,7 +13,7 @@ use thalvi_desktop::engine::{AudioHold, CaptureError, CaptureOutcome};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
-use thalvi_desktop::host::Host;
+use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::RecognizerError;
@@ -193,8 +193,26 @@ impl<S: Rig> Runner<S> {
             hold_problem: self.hold_problem.take(),
             ..Requests::default()
         };
+        let paste = hold.paste_in_t3();
+        let metrics = engine.recorder().metrics();
+        let preview = self.config.overlay.show && self.config.overlay.draft;
+        let mut target = None;
         let outcome = drive(
-            engine.record_audio(frames, hold),
+            async {
+                let mut recording = pin!(engine.record_audio(frames, hold, preview));
+                // Never wait for a focus probe on release or let a late result trigger paste.
+                tokio::select! {
+                    biased;
+                    result = &mut recording => result,
+                    bound = self.delivery.audio_target(metrics), if paste => {
+                        if bound.is_some() {
+                            self.publisher.woke(None, false);
+                            target = bound;
+                        }
+                        recording.await
+                    }
+                }
+            },
             &mut self.control,
             || {
                 handle.cancel();
@@ -205,13 +223,29 @@ impl<S: Rig> Runner<S> {
         .await;
         let mode = match outcome {
             Some(Ok(Some(clip))) if !requests.ended => {
-                match self.delivery.copy_audio(engine.recorder(), clip).await {
-                    Ok(file) => {
+                match self
+                    .delivery
+                    .copy_audio(engine.recorder(), clip, target)
+                    .await
+                {
+                    Ok((file, delivery)) => {
                         while self.audio_copies.try_join_next().is_some() {}
                         self.audio_copies.spawn(file.expire());
                         Mode::Done {
                             route: CaptureRoute::Paste,
-                            notice: "Audio copied · Ctrl+V to paste within 5 min".to_owned(),
+                            notice: match delivery {
+                                AudioDelivery::Copied if paste => {
+                                    "Not pasted · Ctrl+V to attach within 5 min"
+                                }
+                                AudioDelivery::Copied => {
+                                    "Audio copied · Ctrl+V to attach within 5 min"
+                                }
+                                AudioDelivery::PasteRequested => {
+                                    "Paste requested · Check your T3 draft"
+                                }
+                                AudioDelivery::CheckDraft => "Check T3 before pasting again",
+                            }
+                            .to_owned(),
                         }
                     }
                     Err(error) => Mode::Failed(Failure {

@@ -412,6 +412,17 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
             target,
             loading: true,
         } => (Tone::Working, words("LOADING"), target.as_deref()),
+        Status::RecordingAudio {
+            preview,
+            paste_in_t3,
+        } => (
+            Tone::Live,
+            words(super::view::audio_label(
+                *paste_in_t3,
+                preview.is_some() && view.show_draft,
+            )),
+            None,
+        ),
         Status::Starting { target, .. } | Status::Capturing { target, .. } => {
             (Tone::Live, words("LISTENING"), target.as_deref())
         }
@@ -513,6 +524,13 @@ fn draft(view: &View) -> Option<Draft> {
             notice: true,
             ..words(notice, "", false)
         }),
+        Status::RecordingAudio {
+            preview: Some(text),
+            ..
+        } if view.show_draft && !text.is_empty() => Some(words("", text, false)),
+        Status::RecordingAudio { paste_in_t3, .. } => {
+            Some(words(super::view::audio_hint(*paste_in_t3), "", false))
+        }
         _ if !view.show_draft && !view.status.requires_final_preview() => None,
         Status::Capturing {
             committed, partial, ..
@@ -919,6 +937,10 @@ mod tests {
             partial: Some("wor".to_owned()),
             notice: notice.map(str::to_owned),
         };
+        let recording = |paste_in_t3, preview: Option<&str>| Status::RecordingAudio {
+            paste_in_t3,
+            preview: preview.map(str::to_owned),
+        };
         let pending = |waiting_for_quiet| Status::Pending {
             target: None,
             route: CaptureRoute::Submit,
@@ -943,6 +965,27 @@ mod tests {
                 capturing(Some("Speak up")),
                 true,
                 Some(("Speak up", "", true, false, None)),
+            ),
+            (
+                recording(false, Some("private")),
+                true,
+                Some(("", "private", false, false, None)),
+            ),
+            (
+                recording(false, Some("private")),
+                false,
+                Some(("Release to copy audio", "", false, false, None)),
+            ),
+            (
+                recording(true, None),
+                true,
+                Some((
+                    "Release to paste if T3 stays focused",
+                    "",
+                    false,
+                    false,
+                    None,
+                )),
             ),
             (capturing(None), false, None),
             (
@@ -1001,6 +1044,24 @@ mod tests {
             causes: Vec::new(),
         };
         for (status, tone, words, named) in [
+            (
+                Status::RecordingAudio {
+                    paste_in_t3: false,
+                    preview: Some("private".to_owned()),
+                },
+                Tone::Live,
+                "AUDIO ONLY · PREVIEW",
+                None,
+            ),
+            (
+                Status::RecordingAudio {
+                    preview: None,
+                    paste_in_t3: false,
+                },
+                Tone::Live,
+                "RECORDING AUDIO",
+                None,
+            ),
             (
                 Status::Transcribing {
                     target: target(),

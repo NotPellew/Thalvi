@@ -29,6 +29,23 @@ pub(super) const CANCEL: (f32, f32, f32, f32) = (SLOT.0 + SLOT_W - 24.0, SLOT.1 
 /// Longest target the countdown label spells out: "the focused window" needs 18.
 const MAX_TARGET: usize = 18;
 
+pub(super) fn audio_label(t3: bool, preview: bool) -> &'static str {
+    match (t3, preview) {
+        (true, true) => "T3 AUDIO · PREVIEW",
+        (true, false) => "T3 AUDIO",
+        (false, true) => "AUDIO ONLY · PREVIEW",
+        (false, false) => "RECORDING AUDIO",
+    }
+}
+
+pub(super) fn audio_hint(t3: bool) -> &'static str {
+    if t3 {
+        "Release to paste if T3 stays focused"
+    } else {
+        "Release to copy audio"
+    }
+}
+
 const HISTORY: usize = 40;
 const SAMPLE_S: f64 = 0.08;
 pub(super) const FRAME: Duration = Duration::from_millis(33);
@@ -289,6 +306,13 @@ impl View {
     pub fn set_draft(&mut self, show: bool) {
         self.show_draft = show;
         self.line = self.line_of(&self.status);
+        if let Status::RecordingAudio {
+            preview,
+            paste_in_t3,
+        } = &self.status
+        {
+            self.label = Some(audio_label(*paste_in_t3, preview.is_some() && show).to_owned());
+        }
     }
 
     fn working(&mut self, label: &str) {
@@ -306,6 +330,15 @@ impl View {
             Status::Paused | Status::Listening | Status::KeyboardOnly => self.tone = Tone::Live,
             Status::Starting { loading: true, .. } | Status::Loading { .. } => {
                 self.working("LOADING");
+            }
+            Status::RecordingAudio {
+                preview,
+                paste_in_t3,
+            } => {
+                self.tone = Tone::Live;
+                self.label = Some(
+                    audio_label(*paste_in_t3, preview.is_some() && self.show_draft).to_owned(),
+                );
             }
             Status::Starting { .. } | Status::Capturing { .. } => {
                 self.tone = Tone::Live;
@@ -398,6 +431,13 @@ impl View {
                 ..
             }
             | Status::Loading { notice, .. } => Line::Notice(notice.clone()),
+            Status::RecordingAudio {
+                preview: Some(text),
+                ..
+            } if self.show_draft && !text.is_empty() => words("", text, false),
+            Status::RecordingAudio { paste_in_t3, .. } => {
+                Line::Notice(audio_hint(*paste_in_t3).to_owned())
+            }
             Status::Starting { loading: true, .. } => Line::Notice(load_notice(Step::Reading)),
             Status::Capturing {
                 committed, partial, ..
@@ -433,6 +473,7 @@ impl View {
                 self.status,
                 Status::Starting { .. }
                     | Status::Capturing { .. }
+                    | Status::RecordingAudio { .. }
                     | Status::Pending { .. }
                     | Status::Writing { .. }
                     | Status::CleaningUp { .. }
@@ -875,6 +916,30 @@ mod tests {
                 capturing(Some("Speak up")),
                 true,
                 Line::Notice("Speak up".to_owned()),
+            ),
+            (
+                Status::RecordingAudio {
+                    paste_in_t3: false,
+                    preview: Some("private".to_owned()),
+                },
+                true,
+                words("", "private", false),
+            ),
+            (
+                Status::RecordingAudio {
+                    paste_in_t3: false,
+                    preview: Some("private".to_owned()),
+                },
+                false,
+                Line::Notice("Release to copy audio".to_owned()),
+            ),
+            (
+                Status::RecordingAudio {
+                    paste_in_t3: true,
+                    preview: None,
+                },
+                true,
+                Line::Notice("Release to paste if T3 stays focused".to_owned()),
             ),
             (capturing(None), false, Line::None),
             (capturing(None), true, words("hello", "wor", true)),

@@ -54,7 +54,9 @@ impl Icon {
             | Status::Done {
                 wake_words: false, ..
             } => Self::Keyboard,
-            Status::Starting { .. } | Status::Capturing { .. } => Self::Capturing,
+            Status::Starting { .. } | Status::Capturing { .. } | Status::RecordingAudio { .. } => {
+                Self::Capturing
+            }
             Status::Pending { .. } => Self::Pending,
             Status::Working { .. }
             | Status::Transcribing { .. }
@@ -170,7 +172,9 @@ pub fn title(status: &Status) -> String {
         | Status::Done {
             wake_words: false, ..
         } => "listening (hold keys only)".to_owned(),
-        Status::Starting { .. } | Status::Capturing { .. } => "capturing".to_owned(),
+        Status::Starting { .. } | Status::Capturing { .. } | Status::RecordingAudio { .. } => {
+            "capturing".to_owned()
+        }
         Status::Pending {
             route, pause_ms, ..
         } => format!(
@@ -213,6 +217,7 @@ pub fn can_cancel(status: &Status) -> bool {
         status,
         Status::Starting { .. }
             | Status::Capturing { .. }
+            | Status::RecordingAudio { .. }
             | Status::Pending { .. }
             | Status::Writing { .. }
             | Status::Thinking { .. }

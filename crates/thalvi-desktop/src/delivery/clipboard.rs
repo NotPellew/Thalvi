@@ -4,10 +4,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::Delivery;
+use super::{Delivery, call_host};
 use crate::engine::AudioClip;
-use crate::host::{Host, HostError};
-use crate::metrics::{Recorder, wav};
+use crate::host::{AudioDelivery, Host, HostError};
+use crate::metrics::{Metrics, Recorder, wav};
 use crate::private;
 
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -96,7 +96,20 @@ impl<H: Host + 'static> Delivery<H> {
             .await
     }
 
-    /// Publish the clip as a file, leaving the choice of destination to the user.
+    /// A failed or unsupported focus lookup leaves the recording in manual mode.
+    pub async fn audio_target(&self, metrics: Metrics) -> Option<H::Target> {
+        call_host(
+            std::sync::Arc::clone(&self.host),
+            &metrics,
+            "audio_target",
+            H::audio_target,
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Publish the clip and request paste only for a T3 window bound during the hold.
     ///
     /// # Errors
     /// Why the recording could not be written or put on the clipboard.
@@ -104,16 +117,22 @@ impl<H: Host + 'static> Delivery<H> {
         &self,
         recorder: &Recorder,
         clip: AudioClip,
-    ) -> Result<AudioFile, HostError> {
+        t3: Option<H::Target>,
+    ) -> Result<(AudioFile, AudioDelivery), HostError> {
         let _clipboard = self.clipboard.lock().await;
-        self.call(recorder, "copy_audio", move |host| {
+        let call = if t3.is_some() {
+            "paste_audio"
+        } else {
+            "copy_audio"
+        };
+        self.call(recorder, call, move |host| {
             let file = AudioFile::create(&clip).map_err(|error| {
                 HostError::NothingTyped(format!(
                     "Thalvi could not make a temporary WAV file: {error}"
                 ))
             })?;
-            host.copy_audio(&file.0)?;
-            Ok(file)
+            let outcome = host.copy_audio(&file.0, t3.as_ref())?;
+            Ok((file, outcome))
         })
         .await
     }

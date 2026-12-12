@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall, PasteKeys,
-    PasteText, Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
+    InputCall, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -487,7 +487,13 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         }
     }
 
-    fn copy_audio(&self, _path: &Path) -> Result<(), HostError> {
+    fn audio_target(&self) -> Result<Option<Target>, HostError> {
+        Err(HostError::Unsupported(
+            "GNOME Wayland cannot identify the focused T3 window.".to_owned(),
+        ))
+    }
+
+    fn copy_audio(&self, _path: &Path, _t3: Option<&Target>) -> Result<AudioDelivery, HostError> {
         Err(HostError::Unsupported(
             "GNOME Wayland cannot detect the release of the audio key.".to_owned(),
         ))

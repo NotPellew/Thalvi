@@ -15,7 +15,7 @@ use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::{CpalCuePlayer, FrameSource};
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::host::{Host, StatusAnnouncer, WindowApp};
+use thalvi_desktop::host::{AudioDelivery, Host, StatusAnnouncer, WindowApp};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
 use thalvi_desktop::wake::WakeEngine;
@@ -131,7 +131,12 @@ impl thalvi_desktop::learn::FieldProbe for TestProbe {
     }
 }
 
-type RefuseAudio = Arc<Mutex<Option<oneshot::Sender<std::path::PathBuf>>>>;
+enum AudioFault {
+    Busy(oneshot::Sender<std::path::PathBuf>),
+    FocusLost,
+}
+
+type NextAudioFault = Arc<Mutex<Option<AudioFault>>>;
 
 /// The window and the calls a host saw.
 #[derive(Clone, Default)]
@@ -140,7 +145,7 @@ pub(super) struct TestHost(
     pub(super) Arc<Mutex<Vec<String>>>,
     Arc<Mutex<Option<TestProbe>>>,
     Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
-    RefuseAudio,
+    NextAudioFault,
 );
 
 impl TestHost {
@@ -161,7 +166,7 @@ impl TestHost {
                 gate: Arc::new(Mutex::new(None)),
             }))),
             Arc::new(Mutex::new(None)),
-            RefuseAudio::default(),
+            NextAudioFault::default(),
         )
     }
 
@@ -174,7 +179,7 @@ impl TestHost {
                 gate: Arc::new(Mutex::new(Some(gate))),
             }))),
             Arc::new(Mutex::new(None)),
-            RefuseAudio::default(),
+            NextAudioFault::default(),
         )
     }
 
@@ -250,16 +255,31 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Delivered::InWindow)
     }
 
-    fn copy_audio(&self, path: &std::path::Path) -> Result<(), thalvi_desktop::host::HostError> {
-        self.called("copy_audio");
-        if let Some(refuse) = self.4.lock().unwrap().take() {
+    fn audio_target(&self) -> Result<Option<String>, thalvi_desktop::host::HostError> {
+        self.called("audio_target");
+        Ok(Some("T3 Code".to_owned()))
+    }
+
+    fn copy_audio(
+        &self,
+        path: &std::path::Path,
+        t3: Option<&String>,
+    ) -> Result<AudioDelivery, thalvi_desktop::host::HostError> {
+        let fault = self.4.lock().unwrap().take();
+        let paste = t3.is_some() && !matches!(fault, Some(AudioFault::FocusLost));
+        self.called(if paste { "paste_audio" } else { "copy_audio" });
+        if let Some(AudioFault::Busy(refuse)) = fault {
             refuse.send(path.to_owned()).unwrap();
             return Err(thalvi_desktop::host::HostError::NothingTyped(
                 "The clipboard is busy.".to_owned(),
             ));
         }
         self.1.lock().unwrap().push(path.display().to_string());
-        Ok(())
+        Ok(if paste {
+            AudioDelivery::PasteRequested
+        } else {
+            AudioDelivery::Copied
+        })
     }
 
     fn copy(&self, text: &str) -> Result<(), thalvi_desktop::host::HostError> {
@@ -531,7 +551,7 @@ struct FedRun {
     opens: Rc<Cell<u32>>,
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     host_calls: Arc<Mutex<Vec<&'static str>>>,
-    refuse_audio: RefuseAudio,
+    audio_fault: NextAudioFault,
     texts: Arc<Mutex<Vec<String>>>,
     status: watch::Receiver<Status>,
     audio: watch::Receiver<AudioStatus>,
@@ -615,13 +635,13 @@ impl FedRun {
         };
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let texts = Arc::new(Mutex::new(Vec::new()));
-        let refuse_audio = RefuseAudio::default();
+        let audio_fault = NextAudioFault::default();
         let host = TestHost(
             Arc::clone(&host_calls),
             Arc::clone(&texts),
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
-            Arc::clone(&refuse_audio),
+            Arc::clone(&audio_fault),
         );
         let status = link.status_updates();
         let audio = link.audio_updates();
@@ -642,12 +662,20 @@ impl FedRun {
             opens,
             feed,
             host_calls,
-            refuse_audio,
+            audio_fault,
             texts,
             status,
             audio,
             feeding,
         }
+    }
+
+    fn send_frame(&self, frame: &thalvi_desktop::frame::Frame) {
+        self.feed
+            .borrow()
+            .as_ref()
+            .expect("the microphone was not open")
+            .send(*frame);
     }
 
     /// Fails the open microphone's stream, as a device unplugged while listening.

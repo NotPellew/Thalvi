@@ -1,4 +1,4 @@
-//! Copying files and text without sending keystrokes.
+//! Manual copies and opt-in file paste.
 
 use super::*;
 
@@ -35,7 +35,7 @@ fn the_clipboard_gets_the_text_on_stdin_and_empty_text_leaves_it_alone() {
         panic!("a copy must never press keys")
     });
     desktop
-        .copy_audio(Path::new("/run/user/café #1.wav"))
+        .copy_audio(Path::new("/run/user/café #1.wav"), None)
         .unwrap();
     assert_eq!(
         clipboard.formats(),
@@ -43,5 +43,82 @@ fn the_clipboard_gets_the_text_on_stdin_and_empty_text_leaves_it_alone() {
             "text/uri-list",
             b"file:///run/user/caf%C3%A9%20%231.wav\r\n".to_vec()
         )]
+    );
+}
+
+#[test]
+fn audio_paste_requires_the_original_t3_window_and_clipboard_offer() {
+    let board = FakeClipboard::holding(Vec::new());
+    let t3 = "com.t3tools.T3Code";
+    let host = holding(board.clone(), vec![row("0x1", 1, t3, 0)], "0x1");
+    let bound = host.audio_target().unwrap().unwrap();
+    let clip = Path::new("/clip.wav");
+    for (address, pid, class, expected) in [
+        ("0x1", 1, t3, AudioDelivery::PasteRequested),
+        ("0x2", 1, t3, AudioDelivery::Copied),
+        ("0x1", 2, t3, AudioDelivery::Copied),
+        ("0x1", 1, "kitty", AudioDelivery::Copied),
+    ] {
+        let desktop = holding(board.clone(), vec![row(address, pid, class, 0)], address);
+        assert_eq!(desktop.audio_target().unwrap().is_some(), class == t3);
+        assert_eq!(desktop.copy_audio(clip, Some(&bound)), Ok(expected));
+        let input: Vec<_> = commands(&desktop)
+            .into_iter()
+            .filter(|cmd| cmd.contains("dispatch") || cmd.starts_with("wtype"))
+            .collect();
+        if expected == AudioDelivery::PasteRequested {
+            assert_eq!(
+                input,
+                ["hyprctl dispatch sendshortcut CTRL,code:55,address:0x1"]
+            );
+        } else {
+            assert_eq!(input, Vec::<String>::new());
+        }
+        assert_eq!(
+            board.formats(),
+            [Format::new(
+                "text/uri-list",
+                b"file:///clip.wav\r\n".to_vec()
+            )]
+        );
+    }
+    for (reply, expected) in [
+        (Ok("window missing".to_owned()), AudioDelivery::Copied),
+        (
+            Err(CommandError::TimedOut("hyprctl".to_owned())),
+            AudioDelivery::CheckDraft,
+        ),
+    ] {
+        let desktop = on(board.clone(), move |argv, _| {
+            if argv.last().is_some_and(|s| s == "activewindow") {
+                return Ok(row("0x1", 1, t3, 0));
+            }
+            if argv.iter().any(|arg| arg == "sendshortcut") {
+                return reply.clone();
+            }
+            Ok(String::new())
+        });
+        assert_eq!(desktop.copy_audio(clip, Some(&bound)), Ok(expected));
+        assert_eq!(
+            commands(&desktop)
+                .iter()
+                .filter(|cmd| cmd.contains("dispatch"))
+                .count(),
+            1
+        );
+    }
+    let desktop = on(board.clone(), move |argv, _| {
+        assert!(!argv.iter().any(|arg| arg == "dispatch"));
+        if argv.last().is_some_and(|s| s == "activewindow") {
+            board.copied(vec![Format::text("newer")]);
+            return Ok(row("0x1", 1, t3, 0));
+        }
+        Ok(String::new())
+    });
+    assert_eq!(
+        desktop.copy_audio(clip, Some(&bound)),
+        Err(HostError::NothingTyped(
+            "The clipboard changed. Record again.".to_owned()
+        ))
     );
 }

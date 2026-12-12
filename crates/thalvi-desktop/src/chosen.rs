@@ -165,6 +165,13 @@ fn named(speech: &SpeechSource, error: RecognizerError) -> RecognizerError {
 impl Recognizer for Chosen {
     type Session = ChosenSession;
 
+    fn audio_preview(&self) -> Option<crate::local::AudioPreview> {
+        match self {
+            Self::Local { recognizer, .. } => recognizer.audio_preview(),
+            Self::Realtime(_) | Self::OpenAi(_) | Self::Whisper { .. } => None,
+        }
+    }
+
     async fn connect(&self) -> Result<ChosenSession, RecognizerError> {
         match self {
             Self::Realtime(realtime) => realtime
