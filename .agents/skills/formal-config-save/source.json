@@ -27,7 +27,7 @@
     },
     "crates/thalvi-app/src/app.rs": {
       "items": {
-        "setup": "8d0ebaf20030be082bdbbf2408bce0e3df3f9906a9a5e88790464b229b096237",
+        "setup": "1613c8f96611401b5f39ce1c1b2d485a435dc7afc3041d2d52b0b9ac40553b67",
         "AppState::config": "1cb56df697b1de72da1744ae787b2bf26e67bc0b598a0d0d9e8fe3bab105a65a",
         "AppState::save_form": "86b1fd9dc3fabf94f8edc71a8d78c2dc0b9004e2b2214dd883af83d5a0de13c3",
         "SyncedConfig::save_form": "87fbaef629012ce7adfc746d93dcb9412281f46d3949f856715ad1ed223e0403",
