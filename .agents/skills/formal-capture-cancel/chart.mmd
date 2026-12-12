@@ -1,65 +1,71 @@
 stateDiagram-v2
-  state "dictation cleanup before Enter" as s1
-  state "ending cue plays, recognizer releases" as s2
-  state "ending interrupted audio input" as s3
-  state "explicit write request" as s4
-  state "listening [a stop was seen]" as s5
-  state "microphone failed, waiting for the recognizer" as s6
-  state "nothing goes out" as s7
-  state "reading controls queued before the capture" as s8
-  state "recognizer connecting or loading" as s9
-  state "sending queued microphone audio" as s10
-  state "settling [a stop was seen]" as s11
-  state "showing the text for approval" as s12
-  state "text goes out" as s13
-  state "waiting for the full text on screen" as s14
-  state "waiting for the last words" as s15
-  [*] --> s8
-  s1 --> listening: cleanup returns
-  s1 --> s11: cleanup returns
-  s1 --> s10: the microphone failed
-  s1 --> s15: the microphone failed
-  s2 --> s4: recognizer released
-  s2 --> settling: recognizer released
-  s2 --> s11: recognizer released
-  s3 --> s15: finishes recognizer input
-  s3 --> settling: recovery finishes
-  s3 --> s11: recovery finishes
-  s4 --> settling: write request returns
-  s4 --> s11: write request returns
-  listening --> s1: Enter ending needs cleanup
-  listening --> s14: full text is ready to preview
-  listening --> s5: reads a control
-  listening --> s10: the microphone failed
-  listening --> s15: the microphone failed
-  listening --> s2: user ends the dictation
-  s5 --> s11: capture cancelled
-  s6 --> s10: recognizer is ready
-  s6 --> settling: recovery finishes
-  s6 --> s11: recovery finishes
-  s8 --> listening: no controls left
-  s8 --> s7: no controls left
-  s8 --> s9: no controls left
-  s9 --> s11: capture cancelled
-  s9 --> settling: load fails
-  s9 --> listening: model ready
-  s9 --> s6: the microphone failed
-  s10 --> s3: queued audio reached the recognizer
-  s10 --> settling: recovery finishes
-  s10 --> s11: recovery finishes
-  settling --> s7: no controls left
-  settling --> s13: no controls left
-  settling --> s11: reads a queued control
-  s11 --> s7: no controls left
-  s12 --> s2: confirmation ends
-  s12 --> settling: confirmation ends
-  s12 --> s11: confirmation ends
-  s12 --> s10: the microphone failed
-  s12 --> s15: the microphone failed
-  s14 --> settling: preview is shown or unavailable
-  s14 --> s11: preview is shown or unavailable
-  s14 --> s12: preview is shown or unavailable
-  s14 --> s10: the microphone failed
-  s14 --> s15: the microphone failed
-  s15 --> settling: recovery finishes
-  s15 --> s11: recovery finishes
+  state "delivery admitted" as s1
+  state "dictation cleanup before Enter" as s2
+  state "ending cue plays, recognizer releases" as s3
+  state "ending interrupted audio input" as s4
+  state "explicit write request" as s5
+  state "listening [a stop was seen]" as s6
+  state "microphone failed, waiting for the recognizer" as s7
+  state "nothing goes out" as s8
+  state "reading controls queued before the capture" as s9
+  state "recognizer connecting or loading" as s10
+  state "recording [a stop was seen]" as s11
+  state "recording audio" as s12
+  state "sending queued microphone audio" as s13
+  state "settling [a stop was seen]" as s14
+  state "showing the text for approval" as s15
+  state "waiting for the full text on screen" as s16
+  state "waiting for the last words" as s17
+  [*] --> s9
+  s2 --> listening: cleanup returns
+  s2 --> s14: cleanup returns
+  s2 --> s13: the microphone failed
+  s2 --> s17: the microphone failed
+  s3 --> s5: recognizer released
+  s3 --> settling: recognizer released
+  s3 --> s14: recognizer released
+  s4 --> s17: finishes recognizer input
+  s4 --> settling: recovery finishes
+  s4 --> s14: recovery finishes
+  s5 --> settling: write request returns
+  s5 --> s14: write request returns
+  listening --> s2: Enter ending needs cleanup
+  listening --> s16: full text is ready to preview
+  listening --> s6: reads a control
+  listening --> s13: the microphone failed
+  listening --> s17: the microphone failed
+  listening --> s3: user ends the dictation
+  s6 --> s14: capture cancelled
+  s7 --> s13: recognizer is ready
+  s7 --> settling: recovery finishes
+  s7 --> s14: recovery finishes
+  s9 --> listening: no controls left
+  s9 --> s8: no controls left
+  s9 --> s10: no controls left
+  s9 --> s12: start recording
+  s10 --> s14: capture cancelled
+  s10 --> settling: load fails
+  s10 --> listening: model ready
+  s10 --> s7: the microphone failed
+  s11 --> s14: release, cancel or error
+  s12 --> s11: reads a control
+  s12 --> settling: release, cancel or error
+  s13 --> s4: queued audio reached the recognizer
+  s13 --> settling: recovery finishes
+  s13 --> s14: recovery finishes
+  settling --> s1: no controls left
+  settling --> s8: no controls left
+  settling --> s14: reads a queued control
+  s14 --> s8: no controls left
+  s15 --> s3: confirmation ends
+  s15 --> settling: confirmation ends
+  s15 --> s14: confirmation ends
+  s15 --> s13: the microphone failed
+  s15 --> s17: the microphone failed
+  s16 --> settling: preview is shown or unavailable
+  s16 --> s14: preview is shown or unavailable
+  s16 --> s15: preview is shown or unavailable
+  s16 --> s13: the microphone failed
+  s16 --> s17: the microphone failed
+  s17 --> settling: recovery finishes
+  s17 --> s14: recovery finishes

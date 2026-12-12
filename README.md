@@ -25,7 +25,11 @@ Start a capture by saying **"Hey Thalvi"** or holding a key (**F9** on Hyprland,
 
 ### Hold keys (push-to-talk)
 
-Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to run the writing model on release. Both keys are customizable in **Settings → Mic, wake, keys & limits** (including **AltGr** alone on Windows). Wake words can also be switched off for hold-key-only use.
+Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to run the writing model on release. Both keys are customizable in **Settings → Listening & keys** (including **AltGr** alone on Windows). Wake words can also be switched off for hold-key-only use.
+
+On Hyprland and Windows, you can copy a recording without transcribing it. Go to **Settings → Listening & keys → Add keybind**, press an unused key, then choose **Edit → Action → Copy audio**. Hold the key to record and release to copy a WAV file. Press **Ctrl+V** in a chat that accepts file attachments. Review the attachment before sending.
+
+Copy audio skips Last dictation, History and recording logs. Thalvi deletes its temporary WAV after five minutes or on normal exit. The receiving app and clipboard history may keep their own copies.
 
 ### Terminal safety & platform support
 
@@ -65,7 +69,7 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 
 - **Wake words** (**Settings → Mic, wake, keys & limits**): choose **Hey Thalvi**, **Hey Mycroft**, **Hey Jarvis**, or a custom `.onnx` model, tune thresholds and capture limits, or turn wake words off.
 - **Overlay, theme & sounds** (**Settings → Overlay, theme & sounds**): toggle the overlay pill, live draft preview, five audio cues, and pick between the fixed **Plain** (default), **Gunmetal**, **Holo**, and **Neon** looks.
-- **Last dictation, history & privacy** (**Settings → Last dictation, history & privacy**): **Last dictation** keeps the latest capture in memory (even if cancelled or failed) to edit and copy. Local **History** is on by default (last 200 entries, configurable 1–1000). Metrics, text, and audio recordings are all **off by default** and stay strictly on your computer (`~/.local/share/thalvi` on Linux, `%LOCALAPPDATA%\thalvi` on Windows).
+- **Last dictation, history & privacy** (**Settings → Last dictation, history & privacy**): **Last dictation** keeps the latest dictation in memory (even if cancelled or failed) to edit and copy. Local **History** is on by default (last 200 entries, configurable 1–1000). Metrics, text, and audio recordings are all **off by default** and stay strictly on your computer (`~/.local/share/thalvi` on Linux, `%LOCALAPPDATA%\thalvi` on Windows).
 - **Config:** stored in `desktop.json` under `~/.config/thalvi/` (Linux) or `%APPDATA%\thalvi\` (Windows).
 
 ## Self-hosted GPU recognizer (optional)

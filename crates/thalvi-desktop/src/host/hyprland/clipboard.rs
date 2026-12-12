@@ -201,7 +201,11 @@ impl Selection {
     /// # Errors
     /// Why the desktop did not take the offer.
     pub fn take(&self, text: &str) -> Result<Offer, Why> {
-        match self.raw.set(None, vec![Format::text(text)])? {
+        self.take_format(Format::text(text))
+    }
+
+    pub(super) fn take_format(&self, format: Format) -> Result<Offer, Why> {
+        match self.raw.set(None, vec![format])? {
             Set::Offered(Some(offer)) => Ok(offer),
             Set::Offered(None) | Set::Newer => Err(Why::Unreadable),
         }

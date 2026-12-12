@@ -21,12 +21,13 @@
     },
     "crates/thalvi-app/src/runner/settle.rs": {
       "items": {
-        "Runner::capture": "62382be7a07cfefd27fa480623c758bcf49b5406ae56d447cfe761feb3719d8d",
+        "Runner::capture": "af61828456984002c2fb72ae79746325acbb772638c19d17eb8fa774dde422cb",
         "Settling::settle": "1c204ed40b80e2cd979d5729cdad84d8f88c4f89656bb02497308ed96a48004b",
         "Settling": "6520b3df1dfb23f8e1183eebec7223010bc4b21f9d8e7b9e10e1bc4a2db4abba",
         "Settling::start_watch": "c8f4474c259e8448a8ed6df4f75626a96900640463a806706cb3611bf29a7522",
         "Settling::keep": "ff815b15707b8a78a12b200c3a1d1b5cca9587e037c65c26ccb4187057ecbc1d",
-        "while_delivering": "44c9ca88ffdc531549d0ad1a1458db28ed734fbd0019ea608a8fd7f469e5ec4e"
+        "while_delivering": "44c9ca88ffdc531549d0ad1a1458db28ed734fbd0019ea608a8fd7f469e5ec4e",
+        "Runner::audio_hold": "41b07be77df94c8a71f0c53c5235e1a7742a0b3b278201ec8a1d2977c5933cfd"
       }
     },
     "crates/thalvi-app/src/runner/apply.rs": {
@@ -93,8 +94,8 @@
     },
     "crates/thalvi-desktop/src/engine/start.rs": {
       "items": {
-        "Engine::capture": "f1249551389aac02f151bcefdc4913c276638f0fcf9b8a8e0d3b8f3366b9564d",
-        "Engine::start": "255695d56e0251d83e1653bacfbb29b4da3a53dc296ba9160952183cd4180b8c",
+        "Engine::capture": "e042ef1c9b768d9040eb286036d787190f2f9a1e203b2dd1248113599fe9d83a",
+        "Engine::start": "3edb1d91b4dd6edaa742b66c7d911bc6ebcfe9c20aec5d3772d2e6c694c47d08",
         "download_started": "8f78c2386e533c1605fa850ba3b405a3d673840b43288ef8ca6c4592efad281a"
       }
     },
@@ -157,6 +158,12 @@
     "crates/thalvi-desktop/src/feed.rs": {
       "items": {
         "Fed::failure": "3b5cf40edbcca64dfe42f563a4fda488327c2088f69ce49b79b3d9c85ddf9c80"
+      }
+    },
+    "crates/thalvi-desktop/src/engine/audio_hold.rs": {
+      "items": {
+        "Engine::record_audio": "4ff26ec41102e7f9b938a61bb214dbed1db9d910ff1fe088b60bbab19e4a1868",
+        "Engine::collect_audio": "db123726db20cb34029d098133cf57222b9764c209acbcdfdced0e7a7c222917"
       }
     }
   }

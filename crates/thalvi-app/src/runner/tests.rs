@@ -245,6 +245,12 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Delivered::InWindow)
     }
 
+    fn copy_audio(&self, path: &std::path::Path) -> Result<(), thalvi_desktop::host::HostError> {
+        self.called("copy_audio");
+        self.1.lock().unwrap().push(path.display().to_string());
+        Ok(())
+    }
+
     fn copy(&self, text: &str) -> Result<(), thalvi_desktop::host::HostError> {
         self.called("copy");
         self.1.lock().unwrap().push(text.to_owned());

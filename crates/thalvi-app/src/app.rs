@@ -1289,10 +1289,7 @@ impl Running for Live {
 
     fn hold(&self, kind: Action, down: bool) {
         let input = self.0.state::<AppState>().link.hold_input();
-        match kind {
-            Action::Dictate => input.set(down),
-            Action::Write => input.set_write(down),
-        }
+        input.set_action(kind, down);
     }
 
     fn key(&self, row: usize, down: bool) -> Result<thalvi_desktop::hold::KeyMode, String> {

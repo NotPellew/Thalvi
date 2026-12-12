@@ -489,3 +489,71 @@ async fn the_native_input_reports_the_open_microphone_and_closes_it_on_pause() {
         "{stdout}\n{stderr}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_alone() {
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+    use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
+
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("waiting for the microphone", || script.wake.resets() > 0).await;
+            let key = script.link.hold_input();
+            let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
+            let mut copied = Vec::new();
+            for cancel in [true, false, false] {
+                key.key(0, &audio, true);
+                status_until(&mut script.status, "audio hold", |status| {
+                    matches!(status,
+                        Status::Capturing { notice: Some(text), .. } if text.contains("Recording audio")
+                    )
+                })
+                .await;
+                script
+                    .feed
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .send([1234; FRAME_SAMPLES]);
+                tokio::time::advance(Duration::from_millis(400)).await;
+                if cancel {
+                    script.link.send(Control::Cancel);
+                }
+                key.key(0, &audio, false);
+                if cancel {
+                    status_until(&mut script.status, "cancel", |status| {
+                        matches!(status, Status::Listening)
+                    })
+                    .await;
+                    assert_eq!(script.pasted(), Vec::<String>::new());
+                    continue;
+                }
+                status_until(&mut script.status, "manual paste instruction", |status| {
+                    matches!(status,
+                        Status::Done { notice, .. } if notice.contains("Ctrl+V")
+                    )
+                })
+                .await;
+                let path = PathBuf::from(script.pasted().pop().unwrap());
+                let bytes = std::fs::read(&path).unwrap();
+                assert_eq!(&bytes[..4], b"RIFF");
+                assert_eq!(&bytes[8..12], b"WAVE");
+                assert_eq!(&bytes[44..], 1234_i16.to_le_bytes().repeat(FRAME_SAMPLES));
+                assert_ne!(copied.last(), Some(&path));
+                copied.push(path);
+                if copied.len() == 1 {
+                    tokio::time::advance(Duration::from_secs(301)).await;
+                    yield_until("expired recording", || !copied[0].exists()).await;
+                }
+            }
+            assert_eq!(script.server.calls(), []);
+            assert_eq!(
+                *script.host_calls.lock().unwrap(),
+                ["copy_audio", "copy_audio"]
+            );
+            script.stop().await;
+            assert!(!copied[1].exists());
+        })
+        .await;
+}

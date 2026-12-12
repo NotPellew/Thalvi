@@ -1219,13 +1219,10 @@ mod tests {
         fn hold(&self, kind: Action, down: bool) {
             let key = match kind {
                 Action::Dictate => "hold",
-                Action::Write => "write",
+                Action::Write | Action::Audio => kind.name(),
             };
             lock(&self.sent).push(format!("{key} {down}"));
-            match kind {
-                Action::Dictate => self.keys.set(down),
-                Action::Write => self.keys.set_write(down),
-            }
+            self.keys.set_action(kind, down);
             if self.ignoring.load(Ordering::SeqCst) {
                 return;
             }

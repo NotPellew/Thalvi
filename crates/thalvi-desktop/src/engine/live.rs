@@ -18,14 +18,14 @@ use crate::audio::AudioError;
 use crate::capture::{CaptureRequest, CaptureRoute, CaptureSession};
 use crate::cues::{Cue, CueError, CueTiming};
 use crate::frame::{Frame, Order, Queued};
-use crate::hold::{Action, Cutoff, KeyMode};
+use crate::hold::{Cutoff, KeyMode};
 use crate::metrics::{Dictation, Event, Metrics};
 use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
 
 /// A key press that opened a capture, and how a key ends it.
 pub(super) struct Started {
     pub(super) press: u64,
-    pub(super) action: Action,
+    pub(super) route: CaptureRoute,
     pub(super) mode: KeyMode,
     pub(super) at: Instant,
     /// Where the capture's audio ends: the Hold key's release, or the Stop or Toggle press that
@@ -37,11 +37,10 @@ pub(super) struct Started {
 }
 
 impl Started {
-    /// What the capture delivers.
-    pub(super) fn route(&self) -> CaptureRoute {
-        match self.action {
-            Action::Dictate => CaptureRoute::Paste,
-            Action::Write => CaptureRoute::Write,
+    pub(super) fn action_name(&self) -> &'static str {
+        match self.route {
+            CaptureRoute::Paste => "dictate",
+            route => route.name(),
         }
     }
 

@@ -88,6 +88,8 @@ pub(super) struct Runner<S: Rig> {
     pub(super) drafts: Arc<Drafts>,
     feeding: Arc<watch::Sender<bool>>,
     pub(super) rig: S,
+    /// Each clipboard WAV expires independently, including while a later capture runs.
+    pub(super) audio_copies: tokio::task::JoinSet<()>,
     /// Loads the current engine's speech model.
     loading: Option<JoinHandle<()>>,
     /// The hold key, for presses the engine is not listening for.
@@ -138,6 +140,7 @@ impl<S: Rig> Runner<S> {
             drafts: shared.drafts,
             feeding: shared.feeding,
             rig: shared.rig,
+            audio_copies: tokio::task::JoinSet::new(),
             loading: None,
             key: Presses::new(shared.key.clone()),
             key_state: shared.key,
@@ -158,6 +161,7 @@ impl<S: Rig> Runner<S> {
         self.set_paste_keys(config.gnome_paste);
         self.start(config).await;
         while let Flow::Continue = Box::pin(self.step()).await {}
+        self.audio_copies.shutdown().await;
         stop_watch(&mut self.watch_cancel);
         if let Some(loading) = self.loading.take() {
             loading.abort();
@@ -324,6 +328,7 @@ impl<S: Rig> Runner<S> {
                 self.end_unopened_feed();
                 Flow::Continue
             }
+            Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => Box::pin(self.audio_hold(hold)).await,
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
                 Box::pin(self.capture()).await
             }

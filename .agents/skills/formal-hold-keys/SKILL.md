@@ -40,10 +40,10 @@ Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 
 | Code | In the harness |
 | --- | --- |
-| `hold.rs`: `HoldInput::key`, `HoldInput::set`, `HoldInput::set_write`, `HoldInput::change`, `KeyState`, `KeyPhase`, `OVERTAKEN_PRESS` | Called for each arriving key event, in arrival order, through `key` with the row's `KeyBind` (the two virtual Hold rows for `set`/`set_write`). Every scenario runs within microseconds, so every early release is inside the 1 s window: the worst case for overtake credit. |
+| `hold.rs`: `HoldInput::key`, `HoldInput::set`, `HoldInput::set_write`, `HoldInput::set_action`, `HoldInput::change`, `KeyState`, `KeyPhase`, `OVERTAKEN_PRESS` | Called for each arriving key event, in arrival order, through `key` with the row's `KeyBind`. The legacy virtual keys delegate to `set_action` and share the same state transitions. Every scenario runs within microseconds, so every early release is inside the 1 s window: the worst case for overtake credit. |
 | `hold.rs`: `Presses::take`, `Presses::take_lost`, `Presses::is_over`, `Cutoff` | A "look" calls `is_over` on the open Hold, then `take` until it returns none and `take_lost`, as `Engine::scan` and `Engine::on_key` do after each change of the watch: a press still waiting makes the cursor ready at once, so the engine's next look takes it without waiting for another event. |
-| `hold.rs`: `HoldInput::apply`, `press_alone`, `confirm_alone`, `chord`, `release`, `AltGrWait` | A second family of sequences, `Step` in `harness.rs`: the dictate row is AltGr alone and the write row is a plain Hold. AltGr goes down alone (`press_alone`, as `apply(Maybe)` does before it starts its timer), another key joins it (`apply(Chord)`), the wait of the latest or of an earlier press runs out (`confirm_alone`, which the timer calls), it comes up (`apply(Up)`); the write row goes down and up (`key`). Every legal order of up to 8 steps, looked at after every step, and of up to 7 steps, looked at after any subset of them; only `EachPressCountedOnce` is judged there. The 200 ms of `ALONE_AFTER` is not modelled: a wait runs out at any point after its press. |
-| The four modes | Every family runs once per mode of the dictate row: Hold, Toggle, Start and Stop. The write row stays a Hold row, so its own promise and "one Hold at a time" are checked beside each mode. |
+| `hold.rs`: `HoldInput::apply`, `press_alone`, `confirm_alone`, `chord`, `release`, `AltGrWait` | A second family of sequences, `Step` in `harness.rs`: the dictate row is AltGr alone and the second row is a plain Hold for Write or Copy audio. AltGr goes down alone (`press_alone`, as `apply(Maybe)` does before it starts its timer), another key joins it (`apply(Chord)`), the wait of the latest or of an earlier press runs out (`confirm_alone`, which the timer calls), it comes up (`apply(Up)`); the write row goes down and up (`key`). Every legal order of up to 8 steps, looked at after every step, and of up to 7 steps, looked at after any subset of them; only `EachPressCountedOnce` is judged there. The 200 ms of `ALONE_AFTER` is not modelled: a wait runs out at any point after its press. |
+| The four modes | Every family runs once per mode of the dictate row: Hold, Toggle, Start and Stop. The second row runs once with Write and once with Copy audio, always in Hold mode, so its own promise and "one Hold at a time" are checked beside each mode. |
 | Hyprland binds (one process per press, and per release for a Hold row) | Every `key <row> down` and `key <row> up` request reaches `HoldInput::key` through `Running::key` (`agent.rs`), refused or not, as the Windows hook delivers every key event, so one arrival sequence covers both. An arrival order may swap a quick tap's press and release (`arrivals` in `harness.rs`). A Toggle, Start or Stop row gets only its press from Hyprland. |
 | `Engine::scan`'s biased `self.key.changed()` branch | Eager mode: a look after every arrival, up to 8 events. |
 | A watch whose changes are seen late (coalesced, or a cursor not polled) | Late mode: a look after any subset of arrivals, up to 7 events; only `EachPressCountedOnce` is judged there. |
@@ -78,7 +78,7 @@ Build output uses an existing `CARGO_TARGET_DIR`, otherwise
 never into the checkout. It needs the Cargo dependencies already fetched and the
 Linux build prerequisites listed in `.github/scripts/gates`. Nothing is installed.
 
-It runs 1,406,736 bounded scenarios, every family once per mode. Each run has a 600 s limit and
+It runs 2,813,472 bounded scenarios, every family once per mode and second action. Each run has a 600 s limit and
 prints `EVIDENCE=...`; `harness.txt` there holds the full output. Exit 0 prints
 `PASS`; exit 1 prints each broken property's shortest counterexample as numbered
 steps, then `FAIL`; exit 2 prints `BLOCKED` for source drift, a build failure or
@@ -159,10 +159,10 @@ Remove the worktree and confirm the checkout is unchanged.
 
 ## Scope
 
-Two rows, both up at the start, the dictate row in each of the four modes and the write row a Hold
+Two rows, both up at the start, the dictate row in each of the four modes and the second row a Write or Copy audio Hold
 row; physical histories of up to 8 key changes, looked at after every arrival, and up to 7 looked
 at after any subset of arrivals; every quick tap may arrive release first; every event within 1 s
-of the others. One `Presses` cursor that is never skipped. For AltGr alone beside a plain write
+of the others. One `Presses` cursor that is never skipped. For AltGr alone beside a plain Hold
 row: every legal order of up to 8 steps looked at after every step, and of up to 7 looked at after
 any subset; a wait may run out at any point after its press (the 200 ms is not modelled), and only
 the wait of the latest press or the oldest earlier one runs out at a time. A Stop row's cut of the

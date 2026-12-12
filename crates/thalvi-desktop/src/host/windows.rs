@@ -1,6 +1,7 @@
 //! Windows host: window identity, the clipboard and `SendInput` key presses, over a small Win32 seam.
 
 mod announce;
+mod clipboard;
 mod field;
 mod overlay;
 mod pipe;
@@ -18,6 +19,7 @@ use super::{
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
+use clipboard::dictation;
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
 pub use win32::Real;
 
@@ -143,21 +145,14 @@ pub enum ClipboardRefusal {
     Busy,
     #[error("it could not be emptied")]
     NotEmptied,
-    #[error("it would not keep the text out of clipboard history and cloud sync")]
+    #[error("it would not keep the copy out of clipboard history and cloud sync")]
     Unmarked,
-    #[error("it would not take the text")]
+    #[error("it would not take the copy")]
     Refused,
 }
 
 /// The most a snapshot copies; a larger clipboard is not put back.
 const SNAPSHOT_LIMIT: usize = 32 << 20;
-
-/// Markers that keep a copy out of clipboard history, cloud sync and clipboard monitors.
-const MARKS: [&str; 3] = [
-    "ExcludeClipboardContentFromMonitorProcessing",
-    "CanIncludeInClipboardHistory",
-    "CanUploadToCloudClipboard",
-];
 
 const CF_TEXT: u32 = 1;
 const CF_BITMAP: u32 = 2;
@@ -195,28 +190,6 @@ fn copied_as(format: u32, listed: &[u32]) -> CopiedAs {
         }
         _ => CopiedAs::Bytes,
     }
-}
-
-/// The clipboard as a dictation goes on it: the history markers first, then the text.
-fn dictation(text: &str) -> Vec<Clip> {
-    // Windows text uses CRLF line breaks, and some programs show a lone LF as one line.
-    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let utf16 = text
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    MARKS
-        .map(|name| Clip {
-            format: Format::Mark(name),
-            data: Data::Bytes(0u32.to_le_bytes().to_vec()),
-        })
-        .into_iter()
-        .chain([Clip {
-            format: Format::Id(CF_UNICODETEXT),
-            data: Data::Bytes(utf16),
-        }])
-        .collect()
 }
 
 /// What a paste replaced on the clipboard, waiting to be put back.
@@ -445,9 +418,8 @@ impl<A: Win32> Windows<A> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts `text` on the clipboard, marked out of history.
-    fn set_dictation(&self, text: &str) -> Result<u32, HostError> {
-        self.api.set_clipboard(&dictation(text)).map_err(|refusal| {
+    fn set_copy(&self, clips: &[Clip]) -> Result<u32, HostError> {
+        self.api.set_clipboard(clips).map_err(|refusal| {
             nothing_typed(&format!(
                 "Windows would not let Thalvi use the clipboard: {refusal}."
             ))
@@ -477,7 +449,7 @@ impl<A: Win32> Windows<A> {
         Ok(Pending {
             before,
             snapshot,
-            written: self.set_dictation(text)?,
+            written: self.set_copy(&dictation(text))?,
         })
     }
 
@@ -682,7 +654,11 @@ impl<A: Win32> Host for Windows<A> {
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
-        self.set_dictation(text).map(drop)
+        self.set_copy(&dictation(text)).map(drop)
+    }
+
+    fn copy_audio(&self, path: &Path) -> Result<(), HostError> {
+        self.set_copy(&clipboard::file(path)).map(drop)
     }
 
     fn paste_keys(&self, _on: bool) -> Result<(), HostError> {
@@ -1813,14 +1789,22 @@ mod tests {
             ["https://github.com/NotPellew/Thalvi", r"C:\Users\me\thalvi"]
         );
 
+        let recording = Path::new(r"C:\Temp\clip.wav");
+        desktop.copy_audio(recording).unwrap();
+        desktop.api.read(|state| {
+            assert_eq!(state.sent, Vec::<Vec<KeyEvent>>::new());
+            assert_eq!(state.focused, Vec::<Hwnd>::new());
+            assert_eq!(text_of(&state.clipboard), None);
+        });
+
         for (refusal, reason) in [
             (ClipboardRefusal::Busy, "another program is holding it"),
             (ClipboardRefusal::NotEmptied, "it could not be emptied"),
             (
                 ClipboardRefusal::Unmarked,
-                "it would not keep the text out of clipboard history and cloud sync",
+                "it would not keep the copy out of clipboard history and cloud sync",
             ),
-            (ClipboardRefusal::Refused, "it would not take the text"),
+            (ClipboardRefusal::Refused, "it would not take the copy"),
         ] {
             desktop
                 .api
@@ -1828,6 +1812,10 @@ mod tests {
             let notice = format!("Windows would not let Thalvi use the clipboard: {reason}.");
             assert_eq!(
                 nothing_typed_text(desktop.copy("lost").unwrap_err()),
+                notice
+            );
+            assert_eq!(
+                nothing_typed_text(desktop.copy_audio(recording).unwrap_err()),
                 notice
             );
             let target = desktop.capture_target().unwrap();
@@ -2003,7 +1991,7 @@ mod tests {
             let writes = desktop.api.read(|state| state.writes.clone());
             assert_eq!(
                 marked(&writes[0]),
-                MARKS,
+                clipboard::MARKS,
                 "{case:?}: the dictation is marked"
             );
             if matches!(expected, Restored::Back { .. }) {

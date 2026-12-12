@@ -706,11 +706,7 @@
 #settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge[data-state="paused"] { color: var(--mut); }
 #settings[data-look="plain"] .row[data-label="active microphone"] .ctl > .badge[data-state="missing"] { color: var(--warn); }
 #settings[data-look="plain"] section[data-page="commands"] .trow.add { justify-content: flex-start; }
-/* The keybind editor's action and mode pickers share one width. */
-#settings[data-look="plain"] .keys .keys-group { display: grid; align-items: center; gap: 5px; }
-#settings[data-look="plain"] .keys .keys-group:not(.keys-actions) { grid-template-columns: repeat(2, 6.25em); }
-#settings[data-look="plain"] .keys .keys-actions { grid-template-columns: max-content max-content; }
-#settings[data-look="plain"] .keys .keys-group > select { width: 100%; box-sizing: border-box; }
+#settings[data-look="plain"] .keys .keys-group { display: grid; grid-template-columns: max-content max-content; align-items: center; gap: 5px; }
 #settings[data-look="plain"] .keys kbd.key {
   min-width: 5.5ch;
   padding: 2px 8px;

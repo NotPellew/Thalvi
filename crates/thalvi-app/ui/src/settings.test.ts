@@ -3834,6 +3834,21 @@ describe("live controls", () => {
       expect(rowOf("Key 1").querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Toggle · Write");
       expect(Array.from(row.querySelectorAll('[role="alert"]:not([hidden])'), (alert) => alert.textContent)).not.toContain(missingEnd);
       expect(mode?.value).toBe("toggle");
+
+      choose(control("Key 1", "select"), "audio");
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+        keys: [{ action: "audio", mode: "hold", key: "Alt+KeyZ" }, WRITE],
+      });
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Copy audio");
+      expect(mode?.value).toBe("hold");
+      expect(mode?.disabled).toBe(true);
+      expect(row.textContent).toContain("Ctrl+V");
+      expect(row.textContent).toContain("5 minutes");
+      choose(control("Key 1", "select"), "dictate");
+      await settle();
+      expect(mode?.disabled).toBe(false);
+      expect(row.textContent).not.toContain("Ctrl+V");
     });
 
     it("removes a row and sends the rows that are left", async () => {

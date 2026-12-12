@@ -192,7 +192,7 @@ where
         }
         self.hold_end.get_or_insert("released");
         Done::Accepted(CaptureRequest {
-            route: held.map_or(CaptureRoute::Paste, Started::route),
+            route: held.map_or(CaptureRoute::Paste, |held| held.route),
             text,
         })
     }

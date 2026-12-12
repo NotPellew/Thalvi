@@ -10,14 +10,14 @@ description: Check that desktop cancellation, pause, and quit prevent a capture 
 An ending control queued before the capture's final control drain empties must
 prevent that capture's accepted result from entering delivery, even if a later
 control resumes listening. The CPU replay separately checks that the result's text is kept once, as cancelled.
-Breaking this promise can type text, press Enter, or execute a configured task
-after the user cancels or pauses.
+Breaking this promise can type text, press Enter, execute a configured task
+or copy a recording after the user cancels or pauses.
 
 ## Covers
 
 The mapped items and their hashes are recorded in `source.json`.
 
-Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs '.agents/skills/formal-capture-cancel/**'
+Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs crates/thalvi-desktop/src/engine/audio_hold.rs '.agents/skills/formal-capture-cancel/**'
 
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
@@ -41,6 +41,7 @@ Matching hashes establish synchronization only, not correctness of the model.
 | `crates/thalvi-app/src/runner.rs`: `Control`; `crates/thalvi-app/src/runner/requests.rs`: `Requests::take`, `Requests::read_queued` | `Send`, `DrainOne`, `NextOff`, `Ends`; one channel send or one receive plus runner-local state update. Every receive and drain accumulates ending decisions with OR into `Requests::ended`. `Apply` has no cancellation effect. |
 | Same file: `drive` | `PreEmpty`, `Receive`, `FinishEmpty`; pre-start drain, cancellation callback while capture is Pending, and completion drain. Biased polling starts the capture before a later control branch can run. `ended` is never reset inside the call, so a control consumed by `Receive` still counts at `FinishEmpty`. |
 | `crates/thalvi-app/src/runner/settle.rs`: `Runner::capture`, `Settling::settle` | `FinishEmpty` admits an Accepted result only if `ended` is clear. This is delivery admission at the last empty receive, not an atomic physical host effect. An ended capture skips `Delivery::finish` and is kept as cancelled. |
+| `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording with no recognizer. `Receive` can interrupt it. `AudioReturns` sends release, cancellation or failure to the final drain. Only an accepted result with no ending control at `FinishEmpty` can copy a WAV. |
 | `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`; `engine/start.rs`: `Engine::capture`; `engine/drive.rs`: `Engine::drive`, `Engine::on_event`, `Engine::on_quiet`; `engine/frames.rs`: `Engine::on_frame` | `cancelPending` represents the watch version change. Capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work and pauses for routes other than Submit. The upload final leaves the pending review inside the cancel-first capture loop. |
 | `engine/conclude.rs`: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release and never admit delivery. |
 | `engine/start.rs`: `Engine::start`, `download_started`; `recognizer.rs`: `Recognizer::loading`; `local.rs`: `LocalRecognizer::connect`, `loading` | `starting`, `Loaded`, `LoadFailed`; the wait for an on-device model is unbounded and polls cancellation first. `Accept` is enabled only after `Loaded`. A download or load failure is `LoadFailed`, a failed capture that delivers nothing. Frames read during that wait, including after a hold is released, are not a delivery or cancellation step. |
@@ -74,9 +75,9 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 63,688 distinct states (215,111 generated) with no
-error; a warm full check takes about 2 s, and the self-test about 5 s. The extra
-states are the submit's cleanup, preview and confirmation stages. Each TLC invocation has a 120 s limit and 512 MB heap limit.
+A faithful run here explores 65,040 distinct states (219,349 generated) with no
+error; a warm full check takes about 2 s, and the self-test about 5 s. The model includes
+submit cleanup, preview, confirmation and the separate audio hold. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.
 
 A passing run deletes its `/var/tmp/thalvi-formal-...` folder. A counterexample, a
@@ -162,70 +163,76 @@ Compare the chart with what the product should do before reading TLA+.
 
 ```mermaid
 stateDiagram-v2
-  state "dictation cleanup before Enter" as s1
-  state "ending cue plays, recognizer releases" as s2
-  state "ending interrupted audio input" as s3
-  state "explicit write request" as s4
-  state "listening [a stop was seen]" as s5
-  state "microphone failed, waiting for the recognizer" as s6
-  state "nothing goes out" as s7
-  state "reading controls queued before the capture" as s8
-  state "recognizer connecting or loading" as s9
-  state "sending queued microphone audio" as s10
-  state "settling [a stop was seen]" as s11
-  state "showing the text for approval" as s12
-  state "text goes out" as s13
-  state "waiting for the full text on screen" as s14
-  state "waiting for the last words" as s15
-  [*] --> s8
-  s1 --> listening: cleanup returns
-  s1 --> s11: cleanup returns
-  s1 --> s10: the microphone failed
-  s1 --> s15: the microphone failed
-  s2 --> s4: recognizer released
-  s2 --> settling: recognizer released
-  s2 --> s11: recognizer released
-  s3 --> s15: finishes recognizer input
-  s3 --> settling: recovery finishes
-  s3 --> s11: recovery finishes
-  s4 --> settling: write request returns
-  s4 --> s11: write request returns
-  listening --> s1: Enter ending needs cleanup
-  listening --> s14: full text is ready to preview
-  listening --> s5: reads a control
-  listening --> s10: the microphone failed
-  listening --> s15: the microphone failed
-  listening --> s2: user ends the dictation
-  s5 --> s11: capture cancelled
-  s6 --> s10: recognizer is ready
-  s6 --> settling: recovery finishes
-  s6 --> s11: recovery finishes
-  s8 --> listening: no controls left
-  s8 --> s7: no controls left
-  s8 --> s9: no controls left
-  s9 --> s11: capture cancelled
-  s9 --> settling: load fails
-  s9 --> listening: model ready
-  s9 --> s6: the microphone failed
-  s10 --> s3: queued audio reached the recognizer
-  s10 --> settling: recovery finishes
-  s10 --> s11: recovery finishes
-  settling --> s7: no controls left
-  settling --> s13: no controls left
-  settling --> s11: reads a queued control
-  s11 --> s7: no controls left
-  s12 --> s2: confirmation ends
-  s12 --> settling: confirmation ends
-  s12 --> s11: confirmation ends
-  s12 --> s10: the microphone failed
-  s12 --> s15: the microphone failed
-  s14 --> settling: preview is shown or unavailable
-  s14 --> s11: preview is shown or unavailable
-  s14 --> s12: preview is shown or unavailable
-  s14 --> s10: the microphone failed
-  s14 --> s15: the microphone failed
-  s15 --> settling: recovery finishes
-  s15 --> s11: recovery finishes
+  state "delivery admitted" as s1
+  state "dictation cleanup before Enter" as s2
+  state "ending cue plays, recognizer releases" as s3
+  state "ending interrupted audio input" as s4
+  state "explicit write request" as s5
+  state "listening [a stop was seen]" as s6
+  state "microphone failed, waiting for the recognizer" as s7
+  state "nothing goes out" as s8
+  state "reading controls queued before the capture" as s9
+  state "recognizer connecting or loading" as s10
+  state "recording [a stop was seen]" as s11
+  state "recording audio" as s12
+  state "sending queued microphone audio" as s13
+  state "settling [a stop was seen]" as s14
+  state "showing the text for approval" as s15
+  state "waiting for the full text on screen" as s16
+  state "waiting for the last words" as s17
+  [*] --> s9
+  s2 --> listening: cleanup returns
+  s2 --> s14: cleanup returns
+  s2 --> s13: the microphone failed
+  s2 --> s17: the microphone failed
+  s3 --> s5: recognizer released
+  s3 --> settling: recognizer released
+  s3 --> s14: recognizer released
+  s4 --> s17: finishes recognizer input
+  s4 --> settling: recovery finishes
+  s4 --> s14: recovery finishes
+  s5 --> settling: write request returns
+  s5 --> s14: write request returns
+  listening --> s2: Enter ending needs cleanup
+  listening --> s16: full text is ready to preview
+  listening --> s6: reads a control
+  listening --> s13: the microphone failed
+  listening --> s17: the microphone failed
+  listening --> s3: user ends the dictation
+  s6 --> s14: capture cancelled
+  s7 --> s13: recognizer is ready
+  s7 --> settling: recovery finishes
+  s7 --> s14: recovery finishes
+  s9 --> listening: no controls left
+  s9 --> s8: no controls left
+  s9 --> s10: no controls left
+  s9 --> s12: start recording
+  s10 --> s14: capture cancelled
+  s10 --> settling: load fails
+  s10 --> listening: model ready
+  s10 --> s7: the microphone failed
+  s11 --> s14: release, cancel or error
+  s12 --> s11: reads a control
+  s12 --> settling: release, cancel or error
+  s13 --> s4: queued audio reached the recognizer
+  s13 --> settling: recovery finishes
+  s13 --> s14: recovery finishes
+  settling --> s1: no controls left
+  settling --> s8: no controls left
+  settling --> s14: reads a queued control
+  s14 --> s8: no controls left
+  s15 --> s3: confirmation ends
+  s15 --> settling: confirmation ends
+  s15 --> s14: confirmation ends
+  s15 --> s13: the microphone failed
+  s15 --> s17: the microphone failed
+  s16 --> settling: preview is shown or unavailable
+  s16 --> s14: preview is shown or unavailable
+  s16 --> s15: preview is shown or unavailable
+  s16 --> s13: the microphone failed
+  s16 --> s17: the microphone failed
+  s17 --> settling: recovery finishes
+  s17 --> s14: recovery finishes
 ```
 
 ## Read a result
@@ -269,7 +276,7 @@ checkout must be unchanged.
 
 ## Scope
 
-One capture, initially listening, exactly one recognizer, one logical FIFO producer (representing
+One capture, initially listening, one recognizer for dictation or none for Copy audio, one logical FIFO producer (representing
 channel send order), and zero to three controls from Cancel, pause, resume,
 toggle, Apply, an update's restart request (never ending a capture: the engine answers busy) and Quit. Every combination of enabled and disabled writing,
 dictation cleanup and submit is explored. Each queue send, each receive, and each modeled awaited

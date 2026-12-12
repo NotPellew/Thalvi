@@ -665,7 +665,12 @@ impl Win32 for Real {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{MARKS, Windows, dictation};
+    use std::path::Path;
+
+    use ::windows::Win32::System::Ole::CF_HDROP;
+    use ::windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    use super::super::{Windows, clipboard::MARKS, dictation};
     use super::*;
     use crate::host::{Host, Restored};
 
@@ -722,6 +727,25 @@ mod tests {
             assert!(holds(&copied, registered(mark), &[0; 4]), "{mark}");
         }
         assert!(holds(&copied, unicode, &utf16("dictated")));
+
+        let recording = r"C:\Temp\Thälvi voice 🎤.wav";
+        desktop.copy_audio(Path::new(recording)).unwrap();
+        let copied = Real.snapshot_clipboard().unwrap();
+        for mark in MARKS {
+            assert!(holds(&copied, registered(mark), &[0; 4]), "{mark}");
+        }
+        assert!(!holds(&copied, unicode, &[]));
+        {
+            let _clipboard = Clipboard::open().unwrap();
+            // SAFETY: the clipboard owns this file list while open, and the buffer outlives the read.
+            unsafe {
+                let files = HDROP(GetClipboardData(CF_HDROP.0.into()).unwrap().0);
+                assert_eq!(DragQueryFileW(files, u32::MAX, None), 1);
+                let mut path = [0; 260];
+                let len = DragQueryFileW(files, 0, Some(&mut path)) as usize;
+                assert_eq!(String::from_utf16(&path[..len]).unwrap(), recording);
+            }
+        }
 
         for newer in [false, true] {
             assert_eq!(

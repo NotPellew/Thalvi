@@ -10,6 +10,7 @@ Spec: none — no runner drives the real app; the hold-key state machine has the
 
 - `controls-pause` pause closes the microphone and drops a running capture; resume reopens it; toggle flips between them.
 - `controls-hold` holding the dictate (F9) or write (F10) key captures while it is down.
+- `controls-audio` an optional Copy audio key records while held and leaves a WAV file for manual paste.
 - `controls-cancel` cancel ends a capture without delivering anything.
 - `controls-overlay` the overlay shows the live wave during a capture, a label while loading or working, and **FAILED** or **NOT SENT** with a reason on failure.
 
@@ -31,6 +32,14 @@ Preconditions:
 - **Hold.** Take `$H shot $R base`, count `desktop_transcription_ready` in `$MET`, then `$H ctl $R hold-start` and `$H burst $R hold 12 0.03`. Wait under `timeout 10` for a new ready event; `ctl state` shows `capturing`, overlay `listening`, and the frames show the overlay at top centre.
 - **Cancel.** `$H ctl $R cancel` replies `took_effect: true`, then **always** `$H ctl $R hold-end` (it replies `No capture is being taken.` and still releases the simulated key).
 - **Proof.** A new `desktop_capture_flow` with `outcome: cancelled`, `source: microphone`; `$R/out/typed.txt` unchanged; `ctl state` back to `listening`, overlay `hidden`.
+
+### Copy audio
+
+Use offline Hyprland with a synthetic microphone and an unreachable [realtime entry](../desktop.md#a-self-hosted-recognizer). Set a row to **Copy audio** under **Listening & keys**.
+
+- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio · Release to copy**. Play a tone with `say`, wait for its `played` line and release with `$H ctl "$R" key 0 up`.
+- **Paste.** Verify the Ctrl+V instruction. Read `$H sh "$R" wl-paste -n --type text/uri-list` and check the referenced WAV inside the sandbox for the tone. Check that no transcription, text delivery or history entry occurred. Ctrl+V in an offline composer should add one removable WAV beside the existing text. Remove it and verify the draft is unchanged.
+- **Cancel and expire.** Repeat with Cancel before release. The clipboard should be unchanged. Verify that the temporary file disappears after five minutes and that quitting earlier removes it too.
 
 ## Layout and timing
 

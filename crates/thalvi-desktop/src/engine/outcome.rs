@@ -39,7 +39,7 @@ pub enum CaptureError {
     MicStopped,
     #[error("{0} Nothing was pasted.")]
     Writing(WritingError),
-    #[error("The key was released too quickly to dictate. Nothing was pasted.")]
+    #[error("The key was released too quickly. Hold it longer and try again.")]
     HoldTooShort,
     #[error("No words were heard while the key was held. Nothing was pasted.")]
     NothingHeard,

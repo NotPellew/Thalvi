@@ -3,6 +3,7 @@
 //! One `!Send` owner runs on a current-thread runtime and `LocalSet`, so the voice activity and
 //! wake detectors never cross a thread and every timer follows the runtime's clock.
 
+mod audio_hold;
 mod conclude;
 mod drive;
 pub mod fakes;
@@ -44,6 +45,7 @@ use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeFrame};
 use crate::writing::Writing;
+pub use audio_hold::{AudioClip, AudioHold};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
 pub use submit_preview::{PreviewError, SubmitPreview};
@@ -213,13 +215,15 @@ impl CuePlayer for CpalCuePlayer {
 }
 
 /// What the engine does with a wake word, for the caller to act on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum WakeTrigger {
     /// The caller binds its capture target, then calls [`Engine::capture`].
     Capture,
     /// A key that starts a capture went down: the caller binds its capture target, then calls
     /// [`Engine::capture`], which ends with a Hold key's release or a Stop or Toggle press.
     Key,
+    /// Record only this press, with no recognition or window binding.
+    Audio(AudioHold),
 }
 
 /// What the engine is doing right now.

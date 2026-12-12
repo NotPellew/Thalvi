@@ -17,6 +17,9 @@ use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
+mod clipboard;
+pub use clipboard::AudioFile;
+
 #[cfg(test)]
 pub(crate) mod fakes;
 
@@ -412,16 +415,6 @@ where
         if let Some(earlier) = earlier {
             earlier.abort();
         }
-    }
-
-    /// Puts `text` on the clipboard.
-    ///
-    /// # Errors
-    /// Why the clipboard could not be set.
-    pub async fn copy_text(&self, recorder: &Recorder, text: &str) -> Result<(), HostError> {
-        let owned = text.to_owned();
-        self.call(recorder, "copy", move |host| host.copy(&owned))
-            .await
     }
 
     async fn run_task(&self, recorder: &Recorder, config: &DesktopConfig, text: &str) -> Finished {

@@ -1,10 +1,12 @@
-"""Chart view of CaptureCancel.tla: the stage of one capture and whether its text goes out."""
+"""Chart view of CaptureCancel.tla: the stage of one capture and whether delivery is admitted."""
 
 
 def state(variables: dict[str, str]) -> str:
     stage = variables['phase'].strip('"')
     if stage == 'done':
-        return 'text goes out' if variables['delivered'] == 'TRUE' else 'nothing goes out'
+        return 'delivery admitted' if variables['delivered'] == 'TRUE' else 'nothing goes out'
+    if stage == 'recording':
+        return 'recording [a stop was seen]' if variables['cancelPending'] == 'TRUE' else 'recording audio'
     if stage == 'active':
         if variables['starting'] == 'TRUE':
             return 'recognizer connecting or loading'
@@ -29,6 +31,8 @@ ACTIONS = {
     'Send': None,
     'DrainOne': 'reads a queued control',
     'PreEmpty': 'no controls left',
+    'BeginAudio': 'start recording',
+    'AudioReturns': 'release, cancel or error',
     'Receive': 'reads a control',
     'Loaded': 'model ready',
     'LoadFailed': 'load fails',

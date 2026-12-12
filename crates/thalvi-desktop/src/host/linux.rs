@@ -366,6 +366,13 @@ impl Host for Desktop {
         }
     }
 
+    fn copy_audio(&self, path: &Path) -> Result<(), HostError> {
+        match self {
+            Self::Hyprland(host) => host.copy_audio(path),
+            Self::Gnome(host) => host.copy_audio(path),
+        }
+    }
+
     fn copy(&self, text: &str) -> Result<(), HostError> {
         match self {
             Self::Hyprland(host) => host.copy(text),

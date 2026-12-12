@@ -557,7 +557,7 @@ fn backup(path: &Path, number: u8) -> PathBuf {
 }
 
 /// 16-bit mono PCM in a WAV container.
-fn wav(pcm: &[i16]) -> Vec<u8> {
+pub(crate) fn wav(pcm: &[i16]) -> Vec<u8> {
     let data_len = u32::try_from(pcm.len() * 2).unwrap_or(u32::MAX);
     let mut bytes = Vec::with_capacity(44 + pcm.len() * 2);
     bytes.extend_from_slice(b"RIFF");
