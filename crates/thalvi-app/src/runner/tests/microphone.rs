@@ -490,10 +490,30 @@ async fn the_native_input_reports_the_open_microphone_and_closes_it_on_pause() {
     );
 }
 
+fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    assert_eq!(
+        &bytes[44..],
+        sample
+            .to_le_bytes()
+            .repeat(thalvi_desktop::frame::FRAME_SAMPLES)
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_alone() {
     use thalvi_desktop::frame::FRAME_SAMPLES;
     use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
+
+    enum Attempt {
+        Tap,
+        Cancel,
+        Busy(oneshot::Receiver<PathBuf>),
+        Copied,
+    }
+    use Attempt::{Busy, Cancel, Copied, Tap};
 
     LocalSet::new()
         .run_until(async {
@@ -502,7 +522,9 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             let key = script.link.hold_input();
             let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
             let mut copied = Vec::new();
-            for (held_ms, cancel) in [(40, false), (400, true), (400, false), (400, false)] {
+            let (send, rejected) = oneshot::channel();
+            *script.refuse_audio.lock().unwrap() = Some(send);
+            for attempt in [Tap, Cancel, Busy(rejected), Copied, Copied] {
                 key.key(0, &audio, true);
                 status_until(&mut script.status, "audio hold", |status| {
                     matches!(status,
@@ -516,12 +538,13 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                     .as_ref()
                     .unwrap()
                     .send([1234; FRAME_SAMPLES]);
+                let held_ms = if matches!(attempt, Tap) { 40 } else { 400 };
                 tokio::time::advance(Duration::from_millis(held_ms)).await;
-                if cancel {
+                if matches!(attempt, Cancel) {
                     script.link.send(Control::Cancel);
                 }
                 key.key(0, &audio, false);
-                if held_ms == 40 {
+                if matches!(attempt, Tap) {
                     status_until(&mut script.status, "short audio hold", |status| {
                         matches!(status, Status::Failed { notice, .. } if notice.contains("Hold it longer"))
                     })
@@ -535,7 +558,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                     ));
                     continue;
                 }
-                if cancel {
+                if matches!(attempt, Cancel) {
                     status_until(&mut script.status, "pending shortcut warning", |status| {
                         matches!(status, Status::Failed { notice, .. } if notice == "F8 unavailable")
                     })
@@ -548,6 +571,16 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                     assert_eq!(script.pasted(), Vec::<String>::new());
                     continue;
                 }
+                if let Busy(mut rejected) = attempt {
+                    status_until(&mut script.status, "audio copy failure", |status| {
+                        matches!(status, Status::Failed { headline, notice, .. }
+                            if headline == "Could not copy audio" && notice == "The clipboard is busy.")
+                    })
+                    .await;
+                    assert!(!rejected.try_recv().unwrap().exists());
+                    assert_eq!(script.pasted(), Vec::<String>::new());
+                    continue;
+                }
                 status_until(&mut script.status, "manual paste instruction", |status| {
                     matches!(status,
                         Status::Done { notice, .. } if notice.contains("Ctrl+V")
@@ -555,10 +588,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                 })
                 .await;
                 let path = PathBuf::from(script.pasted().pop().unwrap());
-                let bytes = std::fs::read(&path).unwrap();
-                assert_eq!(&bytes[..4], b"RIFF");
-                assert_eq!(&bytes[8..12], b"WAVE");
-                assert_eq!(&bytes[44..], 1234_i16.to_le_bytes().repeat(FRAME_SAMPLES));
+                assert_single_frame_wav(&path, 1234);
                 assert_ne!(copied.last(), Some(&path));
                 copied.push(path);
                 if copied.len() == 1 {
@@ -569,7 +599,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             assert_eq!(script.server.calls(), []);
             assert_eq!(
                 *script.host_calls.lock().unwrap(),
-                ["copy_audio", "copy_audio"]
+                ["copy_audio", "copy_audio", "copy_audio"]
             );
             script.stop().await;
             assert!(!copied[1].exists());
