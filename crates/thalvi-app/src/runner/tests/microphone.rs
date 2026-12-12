@@ -502,6 +502,14 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             let key = script.link.hold_input();
             let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
             let mut copied = Vec::new();
+            for notice in ["F7 unavailable", "F8 unavailable"] {
+                script.link.send(Control::HoldKeyFailed(notice.to_owned()));
+            }
+            script.checkpoint().await;
+            assert!(matches!(
+                &*script.status.borrow(),
+                Status::Failed { notice, .. } if notice == "F7 unavailable"
+            ));
             for cancel in [true, false, false] {
                 key.key(0, &audio, true);
                 status_until(&mut script.status, "audio hold", |status| {
@@ -522,7 +530,12 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                 }
                 key.key(0, &audio, false);
                 if cancel {
-                    status_until(&mut script.status, "cancel", |status| {
+                    status_until(&mut script.status, "pending shortcut warning", |status| {
+                        matches!(status, Status::Failed { notice, .. } if notice == "F8 unavailable")
+                    })
+                    .await;
+                    script.link.send(Control::HoldKeyWorks);
+                    status_until(&mut script.status, "shortcut recovery", |status| {
                         matches!(status, Status::Listening)
                     })
                     .await;
