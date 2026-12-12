@@ -641,8 +641,8 @@ pub struct HoldInput(Arc<watch::Sender<KeyState>>);
 /// The rows the legacy `hold-start`, `hold-end`, `write-start` and `write-end` commands drive:
 /// one virtual Hold key per action, apart from every row Settings → Keys holds.
 const VIRTUAL_DICTATE: usize = usize::MAX;
-const VIRTUAL_WRITE: usize = usize::MAX - 1;
-const VIRTUAL_AUDIO: usize = usize::MAX - 2;
+const VIRTUAL_WRITE: usize = VIRTUAL_DICTATE - 1;
+const VIRTUAL_AUDIO: usize = VIRTUAL_WRITE - 1;
 
 impl HoldInput {
     #[must_use]
@@ -1707,15 +1707,22 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_release_that_overtook_its_press_belongs_to_the_same_key() {
-        let (input, state) = HoldInput::new();
-        let mut presses = Presses::new(state);
-        input.set_write(false);
-        input.set(true);
-        assert_eq!(
-            presses.take().map(|press| press.action),
-            Some(Action::Dictate),
-            "another key's early release does not cancel this press"
-        );
+        for released in Action::ALL {
+            for pressed in Action::ALL {
+                if pressed == released {
+                    continue;
+                }
+                let (input, state) = HoldInput::new();
+                let mut presses = Presses::new(state);
+                input.set_action(released, false);
+                input.set_action(pressed, true);
+                assert_eq!(
+                    presses.take().map(|press| press.action),
+                    Some(pressed),
+                    "an early release of {released:?} must not cancel {pressed:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
