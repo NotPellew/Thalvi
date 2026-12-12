@@ -526,7 +526,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                         matches!(status, Status::Failed { notice, .. } if notice.contains("Hold it longer"))
                     })
                     .await;
-                    assert!(script.pasted().is_empty());
+                    assert_eq!(script.pasted(), Vec::<String>::new());
                     script.link.send(Control::HoldKeyFailed("F8 unavailable".to_owned()));
                     script.checkpoint().await;
                     assert!(matches!(
