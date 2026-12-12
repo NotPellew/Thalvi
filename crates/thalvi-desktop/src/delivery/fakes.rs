@@ -308,6 +308,10 @@ impl Host for FakeHost {
         })
     }
 
+    fn copy_audio(&self, path: &std::path::Path) -> Result<(), HostError> {
+        self.record("copy_audio", format!("audio:{}", path.display()))
+    }
+
     fn copy(&self, text: &str) -> Result<(), HostError> {
         self.record("copy", format!("copy:{text:?}"))
     }

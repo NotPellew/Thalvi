@@ -20,3 +20,5 @@ Getting the words into the window, and the actions a capture can run.
   browser and app actions; execution receives a typed action. Why: a later model
   can choose the same actions. Rejected for now: a plugin runtime, speculative
   interfaces and open-ended computer use before the scripted flow works.
+- **A clipboard recording is a file.** Offer a private WAV as a file URI on Hyprland or a file drop on Windows. Remove it after five minutes or on quit. Retry expired files at startup and on the next copy.
+  Why: the receiving app needs a readable file when the user pastes. Rejected: copying a path as text, deleting the file on the first clipboard read, keeping recordings indefinitely, leaving a separate clipboard process offering a file after exit.

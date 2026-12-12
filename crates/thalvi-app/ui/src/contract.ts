@@ -481,19 +481,14 @@ export interface KeyDefaults {
   keys: KeyBind[];
 }
 
-/** What a keybind starts: the words pasted as dictated, or written out first. */
-export type KeyAction = "dictate" | "write";
-
 /** How a keybind works: held, pressed to start or end, or only starting or only ending. */
 export type KeyMode = "hold" | "toggle" | "start" | "stop";
 
-/** One row of Settings → Keys. */
-export interface KeyBind {
-  action: KeyAction;
-  mode: KeyMode;
+/** One row of Settings → Keys. Audio is recorded only while the key is held. */
+export type KeyBind = {
   /** The physical key, such as `Alt+KeyZ` or `F9`. */
   key: string;
-}
+} & ({ action: "dictate" | "write"; mode: KeyMode } | { action: "audio"; mode: "hold" });
 
 /** An OS setting Thalvi can switch, or the reason it offers no switch and a line to do it by hand. */
 export type SwitchState =

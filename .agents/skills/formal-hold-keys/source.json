@@ -11,8 +11,8 @@
         "Presses::take_lost": "b307637c8f6d0c8e5b97248881835d224ac06c9684ad3b184758f5ca4785b141",
         "Presses::is_over": "a774e7d65c10c78d381d0ac9be3d2e97555627803eea69a9256f7ab51d93c3b4",
         "HoldInput::key": "d8edb0e0f148ae388b462814cf00d8ebf249071d2990599e0bdee6c97668319e",
-        "HoldInput::set": "6e08fd857cb2e3e0fbb4195a0635bf20d673ae236e4660f9341f701e8e96c753",
-        "HoldInput::set_write": "a334aa477b2dd2787127ebfe138bad9538230515f51ed8f6c3033cce2fad4dad",
+        "HoldInput::set": "f63fd773a48f753460da29608ae660c2e30146026712fc41fad59381edc26e08",
+        "HoldInput::set_write": "f82d6fa271a2fc2f88a3eec7dad937a7681ab7beccf4eeed7064bbe44a9d6fff",
         "HoldInput::apply": "f06c83515f5a500f8a8ff3c08b8c3dc1b827f0795ab419a93e1a29ea57998158",
         "HoldInput::press_alone": "9f903684d3e01e417eeb9ea8a58a15f4de844fdc75eefc2a00d4c58001be0528",
         "HoldInput::confirm_alone": "cdc69df214c14692cfb664cb64bb5a2e8a6310496e70f5a71bc1c50b558c16cf",
@@ -21,7 +21,8 @@
         "HoldInput::change": "ce97cfa4524beec9fa15fcedbd15794f0824edbca09cf07ab0053df2bd0b2001",
         "HoldInput::step": "a77508982f4de6d100f62a6a9d54a3b35264ae2ec50178b0859c1cbdaad8c3ac",
         "OVERTAKEN_PRESS": "1739d3713fd5e33bf67424238e699c8c65c9b23dd7666f4765c5e6fd406b63ad",
-        "ALONE_AFTER": "b0dc4bc11b218be3e9fa80b4c92ecbd763202c1b875ec34f3636e48159caad3c"
+        "ALONE_AFTER": "b0dc4bc11b218be3e9fa80b4c92ecbd763202c1b875ec34f3636e48159caad3c",
+        "HoldInput::set_action": "4993173ae64ee0c191eaca5c8e541956ab9a0a6d0e0d30b81cb949aa4d43b156"
       }
     }
   }

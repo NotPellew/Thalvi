@@ -16,24 +16,24 @@ const MODES: [KeyMode; 4] = [
     KeyMode::Stop,
 ];
 
-/// The two rows every family drives: the dictate row in `mode`, and a plain Hold write row.
-fn binds(mode: KeyMode) -> [KeyBind; 2] {
+/// The two rows every family drives: the dictate row in `mode`, and a second Hold row.
+fn binds(mode: KeyMode, second: Action) -> [KeyBind; 2] {
     [
         KeyBind::new(Action::Dictate, mode, KeyName::f9()),
-        KeyBind::new(Action::Write, KeyMode::Hold, KeyName::f10()),
+        KeyBind::new(second, KeyMode::Hold, KeyName::f10()),
     ]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Key {
     Hold,
-    Write,
+    Other,
 }
 
 fn key_of(action: Action) -> Key {
     match action {
         Action::Dictate => Key::Hold,
-        Action::Write => Key::Write,
+        Action::Write | Action::Audio => Key::Other,
     }
 }
 
@@ -51,7 +51,7 @@ fn histories(events: usize) -> Vec<Vec<Event>> {
             let mut down = [false, false];
             let history = (0..length)
                 .map(|step| {
-                    let key = if choice >> step & 1 == 0 { Key::Hold } else { Key::Write };
+                    let key = if choice >> step & 1 == 0 { Key::Hold } else { Key::Other };
                     let slot = key as usize;
                     down[slot] = !down[slot];
                     Event { key, down: down[slot] }
@@ -90,7 +90,7 @@ fn describe(history: &[Event], order: &[usize], looks: u32, upto: usize, mode: K
         let event = history[at];
         let key = match event.key {
             Key::Hold => "dictate key",
-            Key::Write => "write key",
+            Key::Other => "other key",
         };
         let moved = if event.down { "down" } else { "up" };
         let late = if !event.down && at != step { " (overtook its press)" } else { "" };
@@ -103,12 +103,13 @@ fn describe(history: &[Event], order: &[usize], looks: u32, upto: usize, mode: K
 /// Plays one arrival order, looking where `looks` says; the first broken property and its step.
 fn play(
     mode: KeyMode,
+    second: Action,
     history: &[Event],
     order: &[usize],
     looks: u32,
     eager: bool,
 ) -> Option<(&'static str, usize, String)> {
-    let rows = binds(mode);
+    let rows = binds(mode, second);
     let (input, state) = HoldInput::new();
     let counted = state.clone();
     let mut presses = Presses::new(state);
@@ -139,6 +140,9 @@ fn play(
         let free = hold.is_none();
         let mut waiting = Vec::new();
         while let Some(press) = presses.take() {
+            if press.action != rows[press.row].action {
+                return Some(("FreeKeyStartsCapture", step, "the press changed action".to_owned()));
+            }
             taken += 1;
             waiting.push(press);
         }
@@ -167,8 +171,8 @@ fn play(
         }
         let mode_of = |key: Key| if key == Key::Hold { mode } else { KeyMode::Hold };
         let other = match event.key {
-            Key::Hold => Key::Write,
-            Key::Write => Key::Hold,
+            Key::Hold => Key::Other,
+            Key::Other => Key::Hold,
         };
         if eager && event.down && at == step {
             // A Hold row waits for the other Hold key to be up; every other mode reports each press
@@ -191,7 +195,7 @@ fn play(
 }
 
 /// One arrival at `HoldInput` when the dictate key is AltGr alone, which waits to be told from a
-/// chord, and the write key is a plain key.
+/// chord, and the other key is a plain key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     /// AltGr goes down with nothing else down: the hook reports `Maybe`.
@@ -204,8 +208,8 @@ enum Step {
     ConfirmOld,
     /// AltGr comes up: the hook reports `Up`.
     Release,
-    WriteDown,
-    WriteUp,
+    OtherDown,
+    OtherUp,
 }
 
 /// What a correct `HoldInput` has to make of the steps so far.
@@ -219,7 +223,7 @@ struct Model {
     current: bool,
     /// Waits of earlier presses that have not run out.
     old: u32,
-    write: bool,
+    other: bool,
 }
 
 impl Model {
@@ -230,8 +234,8 @@ impl Model {
             Step::Confirm => self.current,
             Step::ConfirmOld => self.old > 0,
             Step::Release => self.down,
-            Step::WriteDown => !self.write,
-            Step::WriteUp => self.write,
+            Step::OtherDown => !self.other,
+            Step::OtherUp => self.other,
         }
     }
 
@@ -244,7 +248,7 @@ impl Model {
         match step {
             Step::Press => {
                 self.old += u32::from(self.current);
-                *self = Self { down: true, current: true, old: self.old, write: self.write, ..Self::default() };
+                *self = Self { down: true, current: true, old: self.old, other: self.other, ..Self::default() };
             }
             Step::Chord => self.chord_sent = true,
             Step::Confirm => {
@@ -256,8 +260,8 @@ impl Model {
                 self.down = false;
                 self.confirmed = false;
             }
-            Step::WriteDown => self.write = true,
-            Step::WriteUp => self.write = false,
+            Step::OtherDown => self.other = true,
+            Step::OtherUp => self.other = false,
         }
     }
 
@@ -268,7 +272,7 @@ impl Model {
 }
 
 const STEPS: [Step; 7] =
-    [Step::Press, Step::Chord, Step::Confirm, Step::ConfirmOld, Step::Release, Step::WriteDown, Step::WriteUp];
+    [Step::Press, Step::Chord, Step::Confirm, Step::ConfirmOld, Step::Release, Step::OtherDown, Step::OtherUp];
 
 /// Every legal sequence of up to `events` steps.
 fn step_histories(events: usize) -> Vec<Vec<Step>> {
@@ -302,8 +306,8 @@ fn describe_steps(history: &[Step], looks: u32, upto: usize, mode: KeyMode) -> S
             Step::Confirm => "the wait of the latest press runs out",
             Step::ConfirmOld => "the wait of an earlier press runs out",
             Step::Release => "AltGr up",
-            Step::WriteDown => "write key down",
-            Step::WriteUp => "write key up",
+            Step::OtherDown => "other key down",
+            Step::OtherUp => "other key up",
         };
         let look = if looks >> step & 1 == 1 { ", then the engine looks" } else { "" };
         text.push_str(&format!("\n{}. {what}{look}", step + 1));
@@ -314,11 +318,12 @@ fn describe_steps(history: &[Step], looks: u32, upto: usize, mode: KeyMode) -> S
 /// Plays one sequence of the AltGr family; the first broken property and its step.
 fn play_alone(
     mode: KeyMode,
+    second: Action,
     history: &[Step],
     looks: u32,
     eager: bool,
 ) -> Option<(&'static str, usize, String)> {
-    let rows = binds(mode);
+    let rows = binds(mode, second);
     let altgr = &rows[0];
     let (input, state) = HoldInput::new();
     let counted = state.clone();
@@ -330,7 +335,7 @@ fn play_alone(
     let mut hold: Option<(Key, u64)> = None;
     for (step, &event) in history.iter().enumerate() {
         let starts = model.starts(event);
-        let write_before = model.write;
+        let other_before = model.other;
         match event {
             Step::Press => {
                 let wait = input.press_alone(0);
@@ -350,8 +355,8 @@ fn play_alone(
                 input.confirm_alone(0, altgr, wait);
             }
             Step::Release => input.apply(0, altgr, HoldChange::Up),
-            Step::WriteDown => input.key(1, &rows[1], true),
-            Step::WriteUp => input.key(1, &rows[1], false),
+            Step::OtherDown => input.key(1, &rows[1], true),
+            Step::OtherUp => input.key(1, &rows[1], false),
         }
         model.apply(event);
         if looks >> step & 1 == 0 {
@@ -359,7 +364,7 @@ fn play_alone(
         }
         let expected_open = |key: Key| match key {
             Key::Hold => mode == KeyMode::Hold && model.holding(),
-            Key::Write => model.write,
+            Key::Other => model.other,
         };
         if let Some((key, number)) = hold {
             let over = presses.is_over(number);
@@ -374,6 +379,9 @@ fn play_alone(
         let free = hold.is_none();
         let mut waiting = Vec::new();
         while let Some(press) = presses.take() {
+            if press.action != rows[press.row].action {
+                return Some(("FreeKeyStartsCapture", step, "the press changed action".to_owned()));
+            }
             taken += 1;
             waiting.push(press);
         }
@@ -399,7 +407,7 @@ fn play_alone(
         }
         if eager {
             let started = press.as_ref().map(|press| (key_of(press.action), press.mode));
-            let wanted = starts && (mode != KeyMode::Hold || !write_before);
+            let wanted = starts && (mode != KeyMode::Hold || !other_before);
             if wanted && started != Some((Key::Hold, mode)) {
                 return Some((
                     "FreeKeyStartsCapture",
@@ -407,11 +415,11 @@ fn play_alone(
                     format!("AltGr stayed alone until its wait ran out with no hold open, and the engine got {started:?} and {refused} refused"),
                 ));
             }
-            if event == Step::WriteDown && !model.holding() && started != Some((Key::Write, KeyMode::Hold)) {
+            if event == Step::OtherDown && !model.holding() && started != Some((Key::Other, KeyMode::Hold)) {
                 return Some((
                     "FreeKeyStartsCapture",
                     step,
-                    format!("the write key went down with no hold open, and the engine got {started:?} and {refused} refused"),
+                    format!("the other key went down with no hold open, and the engine got {started:?} and {refused} refused"),
                 ));
             }
         }
@@ -423,12 +431,12 @@ fn play_alone(
 fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
     let mut found: Vec<(&'static str, String)> = Vec::new();
     let mut scenarios = 0u64;
-    for mode in MODES {
+    for (mode, second) in MODES.into_iter().flat_map(|mode| [Action::Write, Action::Audio].map(|action| (mode, action))) {
         let record = |found: &mut Vec<(&'static str, String)>, history: &[Event], order: &[usize], looks: u32, eager: bool| {
-            if let Some((property, step, what)) = play(mode, history, order, looks, eager)
+            if let Some((property, step, what)) = play(mode, second, history, order, looks, eager)
                 && !found.iter().any(|(known, _)| *known == property)
             {
-                found.push((property, format!("{}\n=> {what}", describe(history, order, looks, step, mode))));
+                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe(history, order, looks, step, mode))));
             }
         };
         for history in histories(EAGER_EVENTS) {
@@ -447,19 +455,19 @@ fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
         }
         for history in step_histories(EAGER_EVENTS) {
             scenarios += 1;
-            if let Some((property, step, what)) = play_alone(mode, &history, u32::MAX, true)
+            if let Some((property, step, what)) = play_alone(mode, second, &history, u32::MAX, true)
                 && !found.iter().any(|(known, _)| *known == property)
             {
-                found.push((property, format!("{}\n=> {what}", describe_steps(&history, u32::MAX, step, mode))));
+                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, u32::MAX, step, mode))));
             }
         }
         for history in step_histories(LATE_EVENTS) {
             for looks in 0..(1u32 << history.len()) {
                 scenarios += 1;
-                if let Some((property, step, what)) = play_alone(mode, &history, looks, false)
+                if let Some((property, step, what)) = play_alone(mode, second, &history, looks, false)
                     && !found.iter().any(|(known, _)| *known == property)
                 {
-                    found.push((property, format!("{}\n=> {what}", describe_steps(&history, looks, step, mode))));
+                    found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, looks, step, mode))));
                 }
             }
         }

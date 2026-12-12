@@ -159,3 +159,58 @@ async fn a_toggle_that_waited_to_be_told_from_a_chord_keeps_the_words_said_meanw
         })
         .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn copy_audio_only_keeps_frames_inside_the_hold_and_never_opens_recognition() {
+    LocalSet::new()
+        .run_until(async {
+            enum End {
+                Release,
+                Cancel,
+                Tap,
+                MicStopped,
+            }
+            for end in [End::Release, End::Cancel, End::Tap, End::MicStopped] {
+                let (rig, mut engine, mut frames) = Rig::new("{}");
+                let audio = bind(Action::Audio, KeyMode::Hold, "F8");
+                let task = tokio::task::spawn_local(async move {
+                    let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
+                        panic!("expected an audio hold");
+                    };
+                    engine.record_audio(&mut frames, hold).await
+                });
+                settle().await;
+                rig.feed.send([1; FRAME_SAMPLES]);
+                rig.press_row(0, &audio).await;
+                rig.feed.send([2; FRAME_SAMPLES]);
+                settle().await;
+                rig.at(match end {
+                    End::Tap => 100,
+                    End::MicStopped => 3100,
+                    _ => 400,
+                })
+                .await;
+                if !matches!(end, End::MicStopped) {
+                    rig.feed.send([3; FRAME_SAMPLES]);
+                    if matches!(end, End::Cancel) {
+                        rig.handle.cancel();
+                    }
+                    rig.key.key(0, &audio, false);
+                    rig.feed.send([4; FRAME_SAMPLES]);
+                }
+                let clip = finished(task).await;
+                match end {
+                    End::Release => assert_eq!(
+                        clip.unwrap().unwrap().samples(),
+                        [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat()
+                    ),
+                    End::Tap => assert!(matches!(clip, Err(CaptureError::HoldTooShort))),
+                    End::Cancel => assert!(clip.unwrap().is_none()),
+                    End::MicStopped => assert!(matches!(clip, Err(CaptureError::MicStopped))),
+                }
+                assert_eq!(rig.server.calls(), []);
+                assert_eq!(rig.state(), EngineState::Listening);
+            }
+        })
+        .await;
+}

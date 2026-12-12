@@ -71,6 +71,10 @@ impl Host for RecordingHost {
         self.called("deliver");
         Ok(Delivered::InWindow)
     }
+    fn copy_audio(&self, _: &std::path::Path) -> Result<(), HostError> {
+        self.called("copy_audio");
+        Ok(())
+    }
     fn copy(&self, _: &str) -> Result<(), HostError> {
         self.called("copy");
         Ok(())

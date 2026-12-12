@@ -12,7 +12,7 @@ use crate::capture::{CaptureLimits, EndingPauses, Endings};
 use crate::cues::Cues;
 use crate::entries::{Entries, EntryError, RawStt};
 use crate::history::HistoryConfig;
-use crate::hold::{Action, KeyBind, KeyMode, KeyName};
+use crate::hold::{Action, KeyBind, KeyMode, KeyName, validate_keys};
 use crate::host::{App, Desktop, HostError, Modifier, Shortcut, WebUrl};
 use crate::metrics::RecordKinds;
 use crate::phrases::WordList;
@@ -263,40 +263,6 @@ fn default_keys((hold, write): &KeyDefaults) -> Vec<KeyBind> {
 /// changes.
 fn stored_keys<'a>(keys: &'a [KeyBind], defaults: &KeyDefaults) -> Option<&'a [KeyBind]> {
     (keys != default_keys(defaults)).then_some(keys)
-}
-
-/// Why key rows cannot be used, in the words Settings shows: each key only once, and each action
-/// with a row that can start it and one that can end it.
-fn validate_keys(keys: &[KeyBind]) -> Result<(), String> {
-    let mut known: Vec<&KeyName> = Vec::new();
-    for bind in keys {
-        if known.contains(&&bind.key) {
-            return Err(format!(
-                "The key {} is bound more than once. Give each keybind its own key.",
-                bind.key
-            ));
-        }
-        known.push(&bind.key);
-    }
-    for action in Action::ALL {
-        let rows: Vec<&KeyBind> = keys.iter().filter(|bind| bind.action == action).collect();
-        if rows.is_empty() {
-            continue;
-        }
-        if !rows.iter().any(|bind| bind.mode.starts()) {
-            return Err(format!(
-                "The {} keys can end a capture but none can start one. Give a row Hold or Toggle mode, or add a Start key.",
-                action.label()
-            ));
-        }
-        if !rows.iter().any(|bind| bind.mode.ends()) {
-            return Err(format!(
-                "The {} keys can start a capture but none can end it. Give a row Hold or Toggle mode, or add a Stop key.",
-                action.label()
-            ));
-        }
-    }
-    Ok(())
 }
 
 impl TryFrom<RawDesktopConfig> for DesktopConfig {
@@ -1227,6 +1193,10 @@ mod tests {
         let keys = |json: &str| loaded(json, &HYPRLAND());
         for (json, expected) in [
             (
+                r#"{"keys": [{"action": "audio", "mode": "toggle", "key": "F7"}]}"#,
+                "Copy audio requires Hold mode",
+            ),
+            (
                 r#"{"keys": [{"action": "dictate", "mode": "stop", "key": "F7"}]}"#,
                 "The Dictate keys can end a capture but none can start one. Give a row Hold or Toggle mode, or add a Start key.",
             ),
@@ -1239,6 +1209,7 @@ mod tests {
             assert!(error.contains(expected), "{json}: {error}");
         }
         for good in [
+            r#"{"keys": [{"action": "audio", "mode": "hold", "key": "F7"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "start", "key": "F7"},
                          {"action": "dictate", "mode": "stop", "key": "F8"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "toggle", "key": "F7"}]}"#,

@@ -438,6 +438,12 @@ pub trait Host: Send + Sync {
     /// Why the clipboard could not be set.
     fn copy(&self, text: &str) -> Result<(), HostError>;
 
+    /// Offers a temporary WAV as a file for the user to paste, without pressing any keys.
+    ///
+    /// # Errors
+    /// Why the desktop could not copy the file.
+    fn copy_audio(&self, path: &Path) -> Result<(), HostError>;
+
     /// Turns the opt-in switch that makes Thalvi press the paste keys itself on or off. Call at
     /// start with the config value and whenever the setting changes. Turning it on clears a
     /// sticky refusal, so off→on asks the desktop again. Desktops that always paste themselves

@@ -10,7 +10,7 @@ use super::{
     WakeDetector, WakeTrigger, loudness, millis,
 };
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
-use crate::hold::{KeyMode, Press, Refusal};
+use crate::hold::{Action, KeyMode, Press, Refusal};
 use crate::metrics::{Dictation, Event};
 use crate::recognizer::Recognizer;
 use crate::wake::{WakeEvent, WakeFrame};
@@ -68,7 +68,9 @@ where
             self.cancel_tx
                 .send_modify(|count| *count = count.wrapping_add(1));
             while self.ending_cues.join_next().await.is_some() {}
-            if matches!(heard, Ok(WakeTrigger::Key)) && !self.gate.is_enabled() {
+            if matches!(heard, Ok(WakeTrigger::Key | WakeTrigger::Audio(_)))
+                && !self.gate.is_enabled()
+            {
                 self.gate.set_enabled(true);
             }
         }
@@ -99,8 +101,7 @@ where
                             self.refuse_key(Refusal::NothingToStop, 1, Some(press.mode));
                         }
                         Some(press) => {
-                            self.begin_capture(press);
-                            return Ok(WakeTrigger::Key);
+                            return Ok(self.begin_capture(press));
                         }
                         None => self.ignore_lost(),
                     }
@@ -166,7 +167,12 @@ where
     }
 
     /// Starts the capture, leaving the microphone open: the user talks from the press on.
-    pub(super) fn begin_capture(&mut self, press: Press) {
+    pub(super) fn begin_capture(&mut self, press: Press) -> WakeTrigger {
+        let route = match press.action {
+            Action::Audio => return WakeTrigger::Audio(super::AudioHold::new(press)),
+            Action::Dictate => crate::capture::CaptureRoute::Paste,
+            Action::Write => crate::capture::CaptureRoute::Write,
+        };
         let at = Instant::now();
         let heard = if let Some(since) = press.since {
             self.wake_clip
@@ -180,7 +186,7 @@ where
         };
         self.held = Some(Started {
             press: press.number,
-            action: press.action,
+            route,
             mode: press.mode,
             at,
             end: press.release,
@@ -191,6 +197,7 @@ where
             dictation: self.recorder.begin(),
         });
         self.level.send_replace(0.0);
+        WakeTrigger::Key
     }
 
     fn latency_line(&self, summary: LatencySummary) {

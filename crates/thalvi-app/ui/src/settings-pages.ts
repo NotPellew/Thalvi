@@ -879,11 +879,11 @@ function recordKey(
   start.addEventListener("blur", cancel);
 }
 
-const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write" };
+const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Copy audio" };
 const KEY_MODE_LABELS: Readonly<Record<KeyMode, string>> = { hold: "Hold", toggle: "Toggle", start: "Start", stop: "Stop" };
-const KEY_ACTIONS = (["dictate", "write"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
+const KEY_ACTIONS = (["dictate", "write", "audio"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
 const KEY_MODES = (["hold", "toggle", "start", "stop"] as const).map((mode) => [mode, KEY_MODE_LABELS[mode]] as const);
-const MODE_HINTS: Readonly<Record<KeyBind["action"], Readonly<Record<KeyMode, string>>>> = {
+const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], "audio">, Readonly<Record<KeyMode, string>>>> = {
   dictate: {
     hold: "Hold it, speak, let go to paste.",
     toggle: "Press to start, press again to stop and paste.",
@@ -909,25 +909,29 @@ function keybindRow(
   const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(bind.key));
   const meaning = el("span", { class: "keys-meaning" });
   const hint = el("small", {});
+  const audio = el("small", { class: "note ok keybind-audio" });
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
   const describe = (saved: KeyBind): void => {
     shown.textContent = keyLabel(saved.key);
-    meaning.textContent = ` · ${KEY_MODE_LABELS[saved.mode]} · ${KEY_ACTION_LABELS[saved.action]}`;
-    hint.textContent = MODE_HINTS[saved.action][saved.mode];
+    const how = saved.action === "audio" ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
+    meaning.textContent = `${how} · ${KEY_ACTION_LABELS[saved.action]}`;
+    hint.textContent = saved.action === "audio" ? "Hold to record. Let go to copy audio as WAV." : MODE_HINTS[saved.action][saved.mode];
+    mode.field.value = saved.mode;
+    mode.field.disabled = saved.action === "audio";
+    say(audio, saved.action === "audio" ? "Press Ctrl+V to paste. Thalvi never transcribes or sends this recording. The file expires after 5 minutes or when you quit Thalvi. Clipboard history may keep a copy." : "");
   };
-  describe(bind);
   const clear = (): void => {
     applied.textContent = "";
     say(problem, "");
   };
-  const change = (edit: (row: KeyBind) => void, explain?: (reason: string) => string): Promise<void> => {
+  const change = (edit: (row: KeyBind) => KeyBind, explain?: (reason: string) => string): Promise<void> => {
     clear();
     return apply((next) => {
       const row = next.keys[index];
       if (row === undefined) return;
-      edit(row);
+      next.keys[index] = edit(row);
     }, explain === undefined ? {} : { explain }).then(() => {
       applied.textContent = APPLIED_TEXT;
       describe(settings.keys[index] ?? bind);
@@ -937,28 +941,25 @@ function keybindRow(
     say(problem, errorText(error));
     const saved = settings.keys[index] ?? bind;
     action.field.value = saved.action;
-    mode.field.value = saved.mode;
     describe(saved);
   };
   const action = controls.draftSelect(KEY_ACTIONS, bind.action, (value) => {
-    void change((row) => {
-      row.action = value;
-    }).catch(failed);
+    mode.field.disabled = value === "audio";
+    void change((row) => value === "audio"
+      ? { key: row.key, action: value, mode: "hold" }
+      : { ...row, action: value }).catch(failed);
   }, "Action");
   const mode = controls.draftSelect(KEY_MODES, bind.mode, (value) => {
-    void change((row) => {
-      row.mode = value;
-    }).catch(failed);
+    void change((row) => row.action === "audio" ? row : { ...row, mode: value }).catch(failed);
   }, "Mode");
+  describe(bind);
   const pick = button("Change…", () => {
     recordKey(
       pick,
       shown,
       [problem, applied],
       (name) => {
-        void change((row) => {
-          row.key = name;
-        }, (reason) => keyNotice(reason, name)).catch(failed);
+        void change((row) => ({ ...row, key: name }), (reason) => keyNotice(reason, name)).catch(failed);
       },
       () => {
         describe(settings.keys[index] ?? bind);
@@ -1004,6 +1005,7 @@ function keybindRow(
       applied,
       problem,
     )),
+    audio,
   );
 }
 
@@ -1023,7 +1025,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
       if (settings.keys.length === 0) add.focus();
     }));
     if (rows.length === 0) {
-      rows.push(row("Keys", "No keys yet. Add one to dictate with the keyboard.", el("span", {})));
+      rows.push(row("Keys", "No keys yet. Add one to get started.", el("span", {})));
     }
     list.replaceChildren(...rows);
     if (focus !== null) {
@@ -1070,7 +1072,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
   render();
   return {
     rows: [list],
-    add: [row("Add a keybind", "Any number of keys can work one action.", el("span", { class: "stack" }, add, restore, applied, problem))],
+    add: [row("Add a keybind", "Edit a key to dictate, write or copy audio.", el("span", { class: "stack" }, add, restore, applied, problem))],
   };
 }
 

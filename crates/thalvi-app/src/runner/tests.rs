@@ -131,6 +131,8 @@ impl thalvi_desktop::learn::FieldProbe for TestProbe {
     }
 }
 
+type RefuseAudio = Arc<Mutex<Option<oneshot::Sender<std::path::PathBuf>>>>;
+
 /// The window and the calls a host saw.
 #[derive(Clone, Default)]
 pub(super) struct TestHost(
@@ -138,6 +140,7 @@ pub(super) struct TestHost(
     pub(super) Arc<Mutex<Vec<String>>>,
     Arc<Mutex<Option<TestProbe>>>,
     Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
+    RefuseAudio,
 );
 
 impl TestHost {
@@ -158,6 +161,7 @@ impl TestHost {
                 gate: Arc::new(Mutex::new(None)),
             }))),
             Arc::new(Mutex::new(None)),
+            RefuseAudio::default(),
         )
     }
 
@@ -170,6 +174,7 @@ impl TestHost {
                 gate: Arc::new(Mutex::new(Some(gate))),
             }))),
             Arc::new(Mutex::new(None)),
+            RefuseAudio::default(),
         )
     }
 
@@ -243,6 +248,18 @@ impl Host for TestHost {
         self.called("deliver");
         self.1.lock().unwrap().push(text.as_str().to_owned());
         Ok(thalvi_desktop::host::Delivered::InWindow)
+    }
+
+    fn copy_audio(&self, path: &std::path::Path) -> Result<(), thalvi_desktop::host::HostError> {
+        self.called("copy_audio");
+        if let Some(refuse) = self.4.lock().unwrap().take() {
+            refuse.send(path.to_owned()).unwrap();
+            return Err(thalvi_desktop::host::HostError::NothingTyped(
+                "The clipboard is busy.".to_owned(),
+            ));
+        }
+        self.1.lock().unwrap().push(path.display().to_string());
+        Ok(())
     }
 
     fn copy(&self, text: &str) -> Result<(), thalvi_desktop::host::HostError> {
@@ -514,6 +531,7 @@ struct FedRun {
     opens: Rc<Cell<u32>>,
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     host_calls: Arc<Mutex<Vec<&'static str>>>,
+    refuse_audio: RefuseAudio,
     texts: Arc<Mutex<Vec<String>>>,
     status: watch::Receiver<Status>,
     audio: watch::Receiver<AudioStatus>,
@@ -597,11 +615,13 @@ impl FedRun {
         };
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let texts = Arc::new(Mutex::new(Vec::new()));
+        let refuse_audio = RefuseAudio::default();
         let host = TestHost(
             Arc::clone(&host_calls),
             Arc::clone(&texts),
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
+            Arc::clone(&refuse_audio),
         );
         let status = link.status_updates();
         let audio = link.audio_updates();
@@ -622,6 +642,7 @@ impl FedRun {
             opens,
             feed,
             host_calls,
+            refuse_audio,
             texts,
             status,
             audio,

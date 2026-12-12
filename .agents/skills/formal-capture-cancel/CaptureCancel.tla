@@ -63,11 +63,27 @@ PreEmpty == /\ phase = "pre" /\ queue = <<>>
                            stopRequested, cancelPending, cueDone, cueAccepted,
                            closeDone, writing, cleaning, submit, result, delivered, starting>>
 
+\* The same pre-start drain admits a recording, which never loads a recognizer.
+BeginAudio == /\ phase = "pre" /\ queue = <<>> /\ ~preEnds
+              /\ ~starting /\ ~writing /\ ~cleaning /\ ~submit
+              /\ phase' = "recording"
+              /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                             stopRequested, cancelPending, cueDone, cueAccepted,
+                             closeDone, writing, cleaning, submit, result, delivered, starting>>
+
+\* Each microphone frame stutters. Release or failure returns directly to drive's final drain.
+AudioReturns(ok) == /\ phase = "recording" /\ phase' = "finish"
+                    /\ result' = IF cancelPending THEN "cancelled"
+                                 ELSE IF ok THEN "accepted" ELSE "failed"
+                    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                                   stopRequested, cancelPending, cueDone, cueAccepted,
+                                   closeDone, writing, cleaning, submit, delivered, starting>>
+
 FaultPhases == {"fault_connect", "fault_frames", "fault_input_end", "fault_final"}
 
 \* The engine is Pending here: capture, fault recovery, cleanup, the preview and review pause,
 \* recognizer release or writing.
-Receive == /\ phase \in ({"active", "cleaning", "ending", "preview", "confirm", "writing"} \cup FaultPhases)
+Receive == /\ phase \in ({"recording", "active", "cleaning", "ending", "preview", "confirm", "writing"} \cup FaultPhases)
            /\ ~quit /\ Len(queue) > 0
            /\ (~cancelPending \/ phase = "ending")
            /\ (Scenario = "all" \/ ~cueDone)
@@ -229,14 +245,15 @@ FinishEmpty == /\ phase = "finish" /\ queue = <<>> /\ phase' = "done"
                               stopRequested, cancelPending, cueDone, cueAccepted,
                               closeDone, writing, cleaning, submit, result, starting>>
 
-Next == (\E c \in Commands : Send(c)) \/ DrainOne \/ PreEmpty \/ Receive
+Next == (\E c \in Commands : Send(c)) \/ DrainOne \/ PreEmpty \/ BeginAudio \/ Receive
+        \/ (\E ok \in BOOLEAN : AudioReturns(ok))
         \/ Loaded \/ LoadFailed \/ Prepare \/ CleanupReturns \/ ShowSubmit \/ Accept \/ ActiveCancelled
         \/ FaultConnected \/ FaultAudioSent \/ FaultInputEnded \/ FaultReturns \/ CueReturns \/ CloseReturns
         \/ WritingReturns \/ FinishEmpty
         \/ (\E shown \in BOOLEAN : PreviewReturns(shown) \/ ConfirmReturns(shown) \/ AudioFault(shown))
 Spec == Init /\ [][Next]_vars
 \* The shape of every variable; the chart command checks only this.
-TypeOK == /\ phase \in ({"pre", "active", "cleaning", "ending", "preview", "confirm", "writing", "finish", "done"} \cup FaultPhases)
+TypeOK == /\ phase \in ({"pre", "recording", "active", "cleaning", "ending", "preview", "confirm", "writing", "finish", "done"} \cup FaultPhases)
           /\ queue \in Seq(Commands) /\ Len(queue) <= MaxControls /\ sent \in 0..MaxControls
           /\ \A b \in {off, quit, preEnds, ended, intentOff, stopRequested, cancelPending, cueDone,
                        cueAccepted, closeDone, writing, cleaning, submit, delivered, starting} : b \in BOOLEAN

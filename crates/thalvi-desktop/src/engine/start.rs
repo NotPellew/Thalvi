@@ -138,7 +138,7 @@ where
                 None,
                 json!({
                     "dictation": woke.dictation.to_string(),
-                    "action": held.as_ref().map_or("dictate", |held| held.action.name()),
+                    "action": held.as_ref().map_or("dictate", Started::action_name),
                     "mode": held.as_ref().map_or("hold", |held| held.mode.name()),
                 }),
             );
@@ -197,7 +197,7 @@ where
                 Some(self.held_for.take().unwrap_or_else(|| held.at.elapsed())),
                 json!({
                     "dictation": woke.dictation.to_string(),
-                    "action": held.action.name(),
+                    "action": held.action_name(),
                     "mode": held.mode.name(),
                 }),
             );
@@ -418,7 +418,7 @@ where
             cues: FuturesUnordered::new(),
             release: held.map_or(Release::Over, |_| Release::Down),
             cutoff: held.map(|held| held.end.clone()),
-            hold_route: held.map(Started::route),
+            hold_route: held.map(|held| held.route),
             notice: None,
             submit_preview: None,
         };

@@ -1,5 +1,10 @@
 //! The hold-to-dictate key: its name in the config and the signal that it is down.
 
+mod action;
+
+pub use action::Action;
+pub(crate) use action::validate_keys;
+
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -216,40 +221,6 @@ impl<'de> Deserialize<'de> for KeyName {
 impl Serialize for KeyName {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
-    }
-}
-
-/// What a key started: the words are pasted as dictated, or written out as proper text first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    /// The dictation action: the words are pasted as dictated.
-    #[default]
-    Dictate,
-    /// The writing action: the words are written out as proper text, then pasted.
-    Write,
-}
-
-impl Action {
-    /// Both actions, in the order the config and Settings list a row when neither is named.
-    pub const ALL: [Self; 2] = [Self::Dictate, Self::Write];
-
-    /// The name the config file and the metrics use.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Dictate => "dictate",
-            Self::Write => "write",
-        }
-    }
-
-    /// The name Settings shows.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Dictate => "Dictate",
-            Self::Write => "Write",
-        }
     }
 }
 
@@ -670,7 +641,8 @@ pub struct HoldInput(Arc<watch::Sender<KeyState>>);
 /// The rows the legacy `hold-start`, `hold-end`, `write-start` and `write-end` commands drive:
 /// one virtual Hold key per action, apart from every row Settings → Keys holds.
 const VIRTUAL_DICTATE: usize = usize::MAX;
-const VIRTUAL_WRITE: usize = usize::MAX - 1;
+const VIRTUAL_WRITE: usize = VIRTUAL_DICTATE - 1;
+const VIRTUAL_AUDIO: usize = VIRTUAL_WRITE - 1;
 
 impl HoldInput {
     #[must_use]
@@ -683,12 +655,22 @@ impl HoldInput {
     /// commands report it; a repeated press changes nothing, so key auto-repeat starts nothing
     /// extra. A release while up is the next press's, which it overtook.
     pub fn set(&self, down: bool) {
-        self.change(VIRTUAL_DICTATE, Action::Dictate, KeyMode::Hold, down, None);
+        self.set_action(Action::Dictate, down);
     }
 
     /// The virtual writing Hold key, as [`set`](Self::set) for the dictation one.
     pub fn set_write(&self, down: bool) {
-        self.change(VIRTUAL_WRITE, Action::Write, KeyMode::Hold, down, None);
+        self.set_action(Action::Write, down);
+    }
+
+    /// A virtual Hold press or release, independent of configured rows.
+    pub fn set_action(&self, action: Action, down: bool) {
+        let row = match action {
+            Action::Dictate => VIRTUAL_DICTATE,
+            Action::Write => VIRTUAL_WRITE,
+            Action::Audio => VIRTUAL_AUDIO,
+        };
+        self.change(row, action, KeyMode::Hold, down, None);
     }
 
     /// Row `row` of `binds` went down or up, as a compositor bind or the legacy agent command
@@ -1725,15 +1707,22 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_release_that_overtook_its_press_belongs_to_the_same_key() {
-        let (input, state) = HoldInput::new();
-        let mut presses = Presses::new(state);
-        input.set_write(false);
-        input.set(true);
-        assert_eq!(
-            presses.take().map(|press| press.action),
-            Some(Action::Dictate),
-            "another key's early release does not cancel this press"
-        );
+        for released in Action::ALL {
+            for pressed in Action::ALL {
+                if pressed == released {
+                    continue;
+                }
+                let (input, state) = HoldInput::new();
+                let mut presses = Presses::new(state);
+                input.set_action(released, false);
+                input.set_action(pressed, true);
+                assert_eq!(
+                    presses.take().map(|press| press.action),
+                    Some(pressed),
+                    "an early release of {released:?} must not cancel {pressed:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1745,10 +1734,7 @@ mod tests {
         ] {
             let (input, state) = HoldInput::new();
             let mut presses = Presses::new(state);
-            let set = |kind: Action, down: bool| match kind {
-                Action::Dictate => input.set(down),
-                Action::Write => input.set_write(down),
-            };
+            let set = |kind, down| input.set_action(kind, down);
             set(held, true);
             assert_eq!(
                 presses.take().map(|press| press.action),

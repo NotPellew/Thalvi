@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::{Draft, Drafts};
-use thalvi_desktop::engine::{CaptureError, CaptureOutcome};
+use thalvi_desktop::engine::{AudioHold, CaptureError, CaptureOutcome};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
@@ -151,17 +151,6 @@ impl<S: Rig> Runner<S> {
                 }
             }
         };
-        if let Some(config) = requests.pending.take() {
-            self.pending = Some(config);
-        }
-        self.hold_problem = requests.hold_problem;
-        if requests.quit {
-            // Nothing is delivered after a quit; what was dictated is already kept.
-            return Flow::Quit;
-        }
-        if let Some(model) = requests.reload {
-            self.reload_speech_model(model);
-        }
         let lighter = if behind {
             lighter_model(&self.config)
         } else {
@@ -183,6 +172,79 @@ impl<S: Rig> Runner<S> {
         } else {
             None
         };
+        self.after_capture(requests, mode, offer)
+    }
+
+    pub(super) async fn audio_hold(&mut self, hold: AudioHold) -> Flow {
+        stop_watch(&mut self.watch_cancel);
+        let Some(Session {
+            engine,
+            handle,
+            frames: Some(frames),
+            feeder,
+            ..
+        }) = &mut self.session
+        else {
+            return Flow::Continue;
+        };
+        self.publisher.woke(None, true);
+        self.publisher.mode(Mode::Idle);
+        let mut requests = Requests {
+            hold_problem: self.hold_problem.take(),
+            ..Requests::default()
+        };
+        let outcome = drive(
+            engine.record_audio(frames, hold),
+            &mut self.control,
+            || {
+                handle.cancel();
+                feeder.cancel();
+            },
+            &mut requests,
+        )
+        .await;
+        let mode = match outcome {
+            Some(Ok(Some(clip))) if !requests.ended => {
+                match self.delivery.copy_audio(engine.recorder(), clip).await {
+                    Ok(file) => {
+                        while self.audio_copies.try_join_next().is_some() {}
+                        self.audio_copies.spawn(file.expire());
+                        Mode::Done {
+                            route: CaptureRoute::Paste,
+                            notice: "Audio copied · Ctrl+V to paste within 5 min".to_owned(),
+                        }
+                    }
+                    Err(error) => Mode::Failed(Failure {
+                        headline: "Could not copy audio".to_owned(),
+                        ..Failure::of(&error)
+                    }),
+                }
+            }
+            Some(Err(error)) => Mode::Failed(Failure::of(&error)),
+            _ => {
+                feeder.cancel();
+                Mode::Idle
+            }
+        };
+        self.after_capture(requests, mode, None)
+    }
+
+    fn after_capture(
+        &mut self,
+        mut requests: Requests,
+        mode: Mode,
+        offer: Option<LighterModel>,
+    ) -> Flow {
+        if let Some(config) = requests.pending.take() {
+            self.pending = Some(config);
+        }
+        self.hold_problem = requests.hold_problem;
+        if requests.quit {
+            return Flow::Quit;
+        }
+        if let Some(model) = requests.reload {
+            self.reload_speech_model(model);
+        }
         self.publisher.mode_with(mode, offer);
         if requests.listening_off {
             self.pause();
