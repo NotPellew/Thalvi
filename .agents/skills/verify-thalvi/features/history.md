@@ -1,0 +1,73 @@
+# History and privacy
+
+Separate the editable last dictation, saved history and diagnostic files.
+Turning off one of them must not silently erase the others.
+
+Spec: none — the package checks do not drive draft recovery, deletion and restart together.
+
+## Sub-features
+
+- `history-recover` edit, copy and reset the last text without sending it.
+- `history-retain` enforce the entry limit and keep earlier rows when saving stops.
+- `history-delete` confirm removal of one entry or the entire log.
+- `history-recordings` control metrics, diagnostic text and audio independently of history.
+
+## How to get to it (user POV)
+
+Open **Settings → History & privacy**. **Last dictation** holds the latest
+draft. **Recent dictations** lists saved entries newest first. Diagnostic
+recordings have their own switches below the list.
+
+## Driving it with the rig
+
+Preconditions: [disposable targets](README.md#disposable-targets). Use a
+fresh private home. Let `D=$R/home/.local/share/thalvi`. Keep evidence outside
+the run and inspect only this run's synthetic data.
+
+1. With **Keep a history** on, make three captures, including a
+   [cancelled final preview](submit.md). Compare outcomes, text, target and
+   IDs in `$D/history.json` against the UI. Match by ID and time, since two
+   rows can have identical words. The file is oldest first.
+2. Set **Entries to keep** to 2. Only the newest two IDs survive. Try
+   `$H ctl "$R" settings set '{"history":{"limit":0}}'`. Expect rejection,
+   unchanged rows and 2 in both the saved and running settings.
+3. Enable **Metrics**, **Text** and **Audio recording** for a synthetic
+   capture. Check for new metrics and the capture's `text.txt`, `speech.wav`
+   and `wake.wav` below `$D/recordings`. Record the paths and sizes and
+   preserve the two history entries.
+4. Turn off all three switches and **Keep a history**. Once applied, feed a
+   different sentence and check the target bytes. Nothing in the recordings
+   inventory grows and the history file is byte-identical. The new text
+   still appears in **Last dictation**. There is no new metric to wait for.
+5. Edit that draft to **Draft 1**. Neither target nor clipboard changes.
+   Activate **Copy text**, read the exact clipboard bytes, then **Reset to
+   original**. The original draft returns. Saved history stays unchanged.
+6. On the newest row select **Delete**. Check **Keep** has focus. Confirm
+   **Yes, delete** and verify just that ID disappears. Select **Clear history**
+   and accept the default **Keep history** first. Reopen and choose **Yes,
+   clear history**. Expect **Nothing has been kept yet.**, no history file,
+   and unchanged diagnostic files.
+7. [Restart without replacing the config](settings.md). Check the empty list,
+   **Nothing to recover yet**, limit 2 and all four switches off. Compare
+   `.settings | {history,recordings}` from `ctl settings get` with
+   `{history,recordings}` from the run's `desktop.json` using `jq`.
+
+## Layout and timing
+
+Use [the three sizes](README.md#layout-checks) on **History & privacy** with
+`switch=Keep a history`, `spinbutton=Entries to keep`, `button=Clear history`,
+`switch=Metrics recording`, `switch=Text recording` and `switch=Audio recording`.
+On `History & privacy>Clear history` check `button=Keep history` and
+`button=Yes, clear history`. In the real window check the editor, row text,
+Copy and Delete, and both confirmation choices with populated data.
+
+Use the [Settings](settings.md) open and save checks. On 2026-12-12 Return on
+**Copy text** to exact clipboard readback took 49, 51 and 47 ms for three
+different drafts. Limit 200 ms. A copy error or stale text fails the check.
+
+## Gotchas
+
+- Deleting history does not remove recordings or clear the in-memory draft.
+  Verify each separately. Never exercise deletion against a developer profile.
+- A cancellation before any words are available is a poor recovery fixture.
+  Wait for the complete sentence in the preview before cancelling.

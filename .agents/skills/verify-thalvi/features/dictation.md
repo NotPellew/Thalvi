@@ -4,20 +4,20 @@ The user says the wake phrase, dictates, and ends with a spoken ending such as
 **Finish dictation**; Thalvi recognizes the words and delivers them, without
 the ending, into the window that had focus when the capture began.
 
-Spec: none — no runner drives the real app; recognition, endings and delivery are unit-tested in `crates/thalvi-desktop`
+Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation. The exact file-to-victim journey and timing below remain manual.
 
 ## Sub-features
 
 - `dictation-wake` the wake phrase starts a capture (a hold key does too: [controls.md](controls.md)).
 - `dictation-recognize` the on-device model turns speech into text as it arrives.
 - `dictation-ending` **Finish dictation** ends the capture after a short quiet and is removed from the text.
-- `dictation-deliver` the text is pasted into the focused window (GNOME: copied, with **Copied — press Ctrl+V to paste**).
+- `dictation-deliver` the text is pasted into the focused window (GNOME by default: copied, with **Copied — press Ctrl+V to paste**).
 
 ## How to get to it (user POV)
 
 - Say **Hey Thalvi**, speak, say **Finish dictation**.
 - Hold the dictate key (F9 on Hyprland), speak, release.
-- Settings → **Paste commands** → **Endings** lists the ending phrases.
+- Settings → **Paste & actions** → **Ending phrases** lists the ending phrases.
 
 ## Driving it with the rig
 
@@ -43,7 +43,7 @@ Smaller screens are unverified for the overlay.
 ## Gotchas
 
 - At normal speed the Ryan voice's `Finish dictation.` was heard as `Finish vacation` and the capture stayed open; `--length-scale 1.25` ended it 7 of 7 times. Close a capture that never ends with `ctl cancel`.
-- `ctl state` shows `copy_error: true` after any capture in the rig: the cue sound fails on the null audio device (`Audio feedback failed. Check the output device. The capture continues.`). It is not a delivery failure.
-- `desktop_ready_cue` and `desktop_end_cue` report `outcome: error` for the same reason.
+- `ctl state` shows `copy_error: true` when a cue fails in a run without a working output: the cue sound fails on the null audio device (`Audio feedback failed. Check the output device. The capture continues.`). It is not a delivery failure.
+- Check `desktop_ready_cue` and `desktop_end_cue` for the cue outcome. A private PipeWire sink can play cues silently.
 - The text has no trailing space; repeated runs run together in `typed.txt`. Compare the tail.
 - `--hosted` is required for delivery: Thalvi finds the target window by PID.

@@ -1,6 +1,6 @@
 ---
 name: verify-thalvi
-description: Launch and drive Thalvi's real desktop app in an isolated Hyprland or GNOME sandbox, or a Windows test account, and capture evidence. Covers the overlay, native Settings, downloads, recognition, endings and delivery. Use to confirm user-visible desktop behavior beyond unit tests.
+description: Launch and drive Thalvi's real desktop app in an isolated Hyprland or GNOME sandbox, or a Windows test account, and capture evidence. Covers the overlay, native Settings, downloads, recognition, Submit, history, writing and clipboard delivery. Use to confirm user-visible desktop behavior beyond unit tests.
 ---
 
 # Verify Thalvi
@@ -17,18 +17,39 @@ developer involved:
   cleanup.
 - [synthetic-audio.md](synthetic-audio.md): what synthetic audio proves, and
   when to ask the developer for a physical-audio check.
-- [features/](features/README.md): one recipe per user-facing feature
-  (Settings, dictation, listening controls, Recognition, model downloads), each
-  with its layout checks and measured waits. Start a feature check there.
+- [Feature map](features/README.md) for individual journeys. Start with
+  [Submit](features/submit.md) for destination or Enter changes,
+  [History](features/history.md) for privacy and recovery,
+  [Writing](features/writing.md) for wording and prompt selection, or
+  [Clipboard](features/clipboard.md) for restoration and temporary audio.
 
 `.agents/skills/verify-thalvi/scripts/settings-boxes PAGE 400x680,780x680,1280x900 OUT.json ROLE=NAME...`
 checks a Settings page's layout in Chromium (the real window exposes no DOM);
 [features/README.md](features/README.md) says how.
 
-Specs: no runner drives the real app, so these journeys are agent-driven.
-PR CI runs the UI's Vitest suite (jsdom) and the Playwright Settings explorer
-(`npm run explore`, fake backend) in the `desktop-ui` gate; neither renders
-the real window. Adding a journey runner is a separate change.
+For writing, run `python3 /home/rig/writing-fixture.py` only inside the
+offline rig as [described here](features/writing.md). It serves canned replies
+for synthetic speech on loopback. Teardown stops it with the compositor.
+
+## Specs
+
+Use the [feature map](features/README.md) for the debug build. The packaged
+checks below exercise parts of these journeys. A pass covers only the steps
+the script asserts. Use a fresh output directory for each run.
+
+- Linux package CI on affected PRs runs `.github/scripts/e2e/gnome/appimage-smoke APPIMAGE OUT_DIR`
+  for Settings, file dictation, clipboard and manual paste, and
+  `.github/scripts/e2e/gnome/spoken-endings APPIMAGE OUT_DIR` for spoken
+  endings, including cancellation. See [prerequisites](desktop.md#mounted-appimage-smoke-test)
+  and the voice requirements at the top of the second script.
+- Windows package CI on affected PRs runs
+  `.github/scripts/windows-smoke.ps1 -Installer INSTALLER -OutDir OUT_DIR`
+  on a fresh test account for Settings and dictation into Notepad.
+- Heavy runs `.github/scripts/e2e-linux APPIMAGE OUT_DIR` on Hyprland for
+  keybinds after restart, local and realtime dictation, and Settings.
+- The PR `desktop-ui` gate runs Vitest and the fake-backend Playwright
+  checks (`npm run layout` and `npm run explore` in `crates/thalvi-app/ui`).
+  They do not drive the installed window.
 
 A run still needs the affected gates before pushing (AGENTS.md, Gates: `TESTS`
 narrows them). A desktop PR names each desktop it was used

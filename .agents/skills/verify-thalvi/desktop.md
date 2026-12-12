@@ -25,6 +25,12 @@ with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); a VM 
 `pipewire`, `wireplumber`, `ffmpeg`, `xdpyinfo`, python3 with `gi` and GTK 3, and
 `wl-clipboard` for tests.
 
+Start with [Build](#build-the-commit), [Launch](#launch) and [Doctor](#doctor).
+Then choose [Settings](#drive), [file input](#feed-a-file-instead-of-speaking),
+[synthetic microphone](#speak-type-and-go-offline-hyprland) or [GNOME](#gnome).
+The [feature map](features/README.md) gives the expected results.
+Finish with [Evidence](#evidence) and [Teardown](#teardown).
+
 ## Build the commit
 
 Build in the change's own worktree, never in a checkout someone else uses. Keep
@@ -405,8 +411,10 @@ Afterwards `$R/out/victim.txt` holds the pasted text (once per paste) and
 
 ### GNOME recognition and clipboard check
 
-GNOME delivers to the clipboard and shows **Copied — press Ctrl+V to paste**.
-It does not automatically paste into a window, and physical hold shortcuts are
+Start with **Paste & actions → Paste into the focused window (at your own risk)**
+off (the default). GNOME then delivers to the clipboard and shows the manual
+paste notice. The opt-in RemoteDesktop paste path needs a separate check in
+a disposable editor. A portal grant alone does not prove delivery. Physical hold shortcuts are
 unavailable on GNOME Wayland. The CLI hold controls below exercise the engine;
 they do not establish a working keyboard shortcut.
 
