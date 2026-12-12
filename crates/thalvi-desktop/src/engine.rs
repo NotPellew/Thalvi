@@ -222,7 +222,7 @@ pub enum WakeTrigger {
     /// A key that starts a capture went down: the caller binds its capture target, then calls
     /// [`Engine::capture`], which ends with a Hold key's release or a Stop or Toggle press.
     Key,
-    /// Record only this press, with no recognition or window binding.
+    /// Record only this press, optionally binding T3 for a paste on release.
     Audio(AudioHold),
 }
 

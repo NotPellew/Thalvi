@@ -27,7 +27,7 @@ fn copying_sets_the_clipboard_and_empty_text_leaves_it_alone() {
     host.copy("kept").unwrap();
     host.copy("").unwrap();
     assert!(matches!(
-        host.copy_audio(Path::new("/clip.wav")),
+        host.copy_audio(Path::new("/clip.wav"), None),
         Err(HostError::Unsupported(_))
     ));
     assert_eq!(clipboard(&host), ["kept"]);

@@ -42,6 +42,8 @@ pub enum Status {
         loading: bool,
     },
     RecordingAudio {
+        #[serde(skip)]
+        paste_in_t3: bool,
         /// Overlay only. Settings and control clients receive no transcript.
         #[serde(skip)]
         preview: Option<String>,
@@ -303,7 +305,7 @@ pub struct View {
     pub engine: EngineState,
     /// The window bound at the latest wake.
     pub target: Option<String>,
-    /// The desktop only copies dictation to the clipboard, so ending an action is a copy.
+    /// This capture only copies to the clipboard, without trying to paste.
     pub copies: bool,
     pub pauses: EndingPauses,
     /// What the speech model needs, while it loads.
@@ -399,6 +401,7 @@ impl View {
                 notice: notice.clone(),
             },
             EngineState::RecordingAudio { preview } => Status::RecordingAudio {
+                paste_in_t3: !self.copies,
                 preview: preview.clone(),
             },
             EngineState::PendingEnding {
@@ -928,6 +931,7 @@ mod tests {
         vec![
             (
                 Status::RecordingAudio {
+                    paste_in_t3: true,
                     preview: Some("private words".to_owned()),
                 },
                 json!({"state": "recordingAudio"}),

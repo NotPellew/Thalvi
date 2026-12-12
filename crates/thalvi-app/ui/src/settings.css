@@ -93,6 +93,8 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .keys-bind > kbd.key { min-width: 0; color: var(--fg); white-space: normal; }
 .keys > .row > .ctl > .stack > :is(.keys-editor, .keybind-applied, .keybind-note) { grid-column: 1 / -1; justify-self: end; text-align: right; }
 .keys-group { display: contents; }
+.t3-paste { flex-basis: 100%; text-align: left; }
+.t3-paste > .banner { margin: 0 0 8px; }
 .trow.keys-editor { flex-wrap: wrap; justify-content: flex-end; }
 .trow.pick { min-width: 0; max-width: 100%; }
 .trow.pick > .stack { min-width: 0; max-width: 100%; }
@@ -380,6 +382,7 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   /* A row whose only control is a switch keeps the switch on its line, right where it fits. */
   .row:has(> .ctl input[type="checkbox"]):not(:has(> .ctl :is(input:not([type="checkbox"]), select, textarea, button))) { flex-direction: row; align-items: center; flex-wrap: wrap; }
   .what { max-width: none; }
+  .keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content; }
   .row[data-label="live recognizer"] > .what { flex: none; }
   .ctl { flex: none; justify-content: flex-start; }
   .looks { flex-wrap: wrap; }

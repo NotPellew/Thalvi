@@ -29,7 +29,9 @@ Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste im
 
 On Hyprland and Windows, go to **Settings → Listening & keys → Add keybind**, press an unused key, then choose **Edit → Action → Copy audio**. Hold the key to record and release to copy a WAV file. Press **Ctrl+V** in a chat that accepts file attachments. In T3, check the thread's environment before pasting. T3 can upload the WAV to that computer as soon as you paste, even if you never send the message.
 
-With the overlay and live draft enabled, a loaded on-device Nemotron or Parakeet model shows **Audio only · Preview** while you speak. Only the recording goes on the clipboard. If the preview falls behind or you use Whisper or a speech server, recording continues without a preview. Cancel discards both.
+For automatic paste, edit that key, read the warning and choose **Enable T3 paste**. Click the T3 Code desktop composer before holding the key. Release requests **Ctrl+V** only if the same T3 window is focused. Otherwise paste manually. **Switching threads or fields inside that window can paste into the wrong place. T3 can upload the audio to a remote environment before you press Enter.** Check the attachment and remove it if needed. Thalvi never presses Enter for audio. Choose **Use manual paste** to turn this off.
+
+With the overlay and live draft enabled, a loaded on-device Nemotron or Parakeet model shows **Audio only · Preview** or **T3 audio · Preview** while you speak. Only the recording goes on the clipboard. If the preview falls behind or you use Whisper or a speech server, recording continues without a preview. Cancel discards both.
 
 Copy audio skips Last dictation, History and recording logs. Thalvi deletes its temporary WAV after five minutes or on normal exit. After a crash or file lock, Thalvi retries expired files at startup and when you copy another recording. The receiving app and clipboard history may keep their own copies.
 

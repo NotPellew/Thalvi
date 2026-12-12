@@ -15,8 +15,8 @@ use xkbcommon::xkb::{self, Keycode, Keysym};
 use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall,
-    MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
+    InputCall, MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
 };
 
 use crate::hold::{HoldChange, KeyBind, KeyName};
@@ -336,6 +336,28 @@ fn key_arguments(shortcut: &Shortcut) -> Vec<&str> {
 }
 
 impl<R: CommandRunner> Hyprland<R> {
+    fn paste_shortcut(&self, target: &Window, key: &str) -> Result<(), HostError> {
+        // The compositor sends the keys with its own keymap; GTK 3 ignores a Ctrl shortcut
+        // that wtype sends with its own.
+        let shortcut = format!(
+            "{},{},address:{}",
+            paste_modifiers(target),
+            key,
+            target.address
+        );
+        let reply = self
+            .run
+            .run("hyprctl", &["dispatch", "sendshortcut", &shortcut], None)
+            .map_err(|error| key_failure(&error))?;
+        if reply.trim() != "ok" {
+            return Err(HostError::NothingTyped(format!(
+                "The desktop would not press the paste keys: {}. Nothing was pasted.",
+                reply.trim().trim_end_matches('.')
+            )));
+        }
+        Ok(())
+    }
+
     fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -517,24 +539,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         self.focus(target, FocusWarp::Prevent)
             .map_err(nothing_typed)?;
         if paste {
-            // The compositor sends the keys with its own keymap; GTK 3 ignores a Ctrl shortcut
-            // that wtype sends with its own.
-            let shortcut = format!(
-                "{},{},address:{}",
-                paste_modifiers(target),
-                self.v_key(),
-                target.address
-            );
-            let reply = self
-                .run
-                .run("hyprctl", &["dispatch", "sendshortcut", &shortcut], None)
-                .map_err(|error| key_failure(&error))?;
-            if reply.trim() != "ok" {
-                return Err(HostError::NothingTyped(format!(
-                    "The desktop would not press the paste keys: {}. Nothing was pasted.",
-                    reply.trim().trim_end_matches('.')
-                )));
-            }
+            self.paste_shortcut(target, &self.v_key())?;
         }
         if enter {
             // Terminal agents read an Enter that arrives right after a paste as a new line.
@@ -559,15 +564,39 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         Ok(Delivered::InWindow)
     }
 
-    fn copy_audio(&self, path: &Path) -> Result<(), HostError> {
+    fn audio_target(&self) -> Result<Option<Window>, HostError> {
+        let window = self.active()?;
+        Ok(window
+            .class
+            .eq_ignore_ascii_case("com.t3tools.T3Code")
+            .then_some(window))
+    }
+
+    fn copy_audio(&self, path: &Path, t3: Option<&Window>) -> Result<AudioDelivery, HostError> {
         let url = reqwest::Url::from_file_path(path).map_err(|()| {
             HostError::NothingTyped("The recording needs an absolute file path.".to_owned())
         })?;
         let file = clipboard::Format::new("text/uri-list", format!("{url}\r\n").into_bytes());
-        self.selection
+        let offer = self
+            .selection
             .take_format(file)
-            .map(|_| ())
-            .map_err(clipboard_write_failed)
+            .map_err(clipboard_write_failed)?;
+        let Some(target) = t3 else {
+            return Ok(AudioDelivery::Copied);
+        };
+        let key = self.v_key();
+        let focused = self.audio_target().ok().flatten();
+        if !self.selection.current(&offer) {
+            return Err(HostError::NothingTyped(
+                "The clipboard changed. Record again.".to_owned(),
+            ));
+        }
+        if focused.as_ref() != Some(target) {
+            return Ok(AudioDelivery::Copied);
+        }
+        Ok(AudioDelivery::after_paste(
+            &self.paste_shortcut(target, &key),
+        ))
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {

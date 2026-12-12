@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, InputCall,
-    OverlayEvent, OverlayFrame, PasteKeys, PasteText, RequestServer, Restored, WebUrl, WindowApp,
-    channel,
+    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
+    InputCall, OverlayEvent, OverlayFrame, PasteKeys, PasteText, RequestServer, Restored, WebUrl,
+    WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -366,10 +366,20 @@ impl Host for Desktop {
         }
     }
 
-    fn copy_audio(&self, path: &Path) -> Result<(), HostError> {
+    fn audio_target(&self) -> Result<Option<Target>, HostError> {
         match self {
-            Self::Hyprland(host) => host.copy_audio(path),
-            Self::Gnome(host) => host.copy_audio(path),
+            Self::Hyprland(host) => host.audio_target().map(|t| t.map(Target::Window)),
+            Self::Gnome(host) => host.audio_target().map(|t| t.map(Target::Gnome)),
+        }
+    }
+
+    fn copy_audio(&self, path: &Path, t3: Option<&Target>) -> Result<AudioDelivery, HostError> {
+        match (self, t3) {
+            (Self::Hyprland(host), Some(Target::Window(window))) => {
+                host.copy_audio(path, Some(window))
+            }
+            (Self::Hyprland(host), _) => host.copy_audio(path, None),
+            (Self::Gnome(host), _) => host.copy_audio(path, None),
         }
     }
 

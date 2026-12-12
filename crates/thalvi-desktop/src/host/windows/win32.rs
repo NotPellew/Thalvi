@@ -729,7 +729,7 @@ mod tests {
         assert!(holds(&copied, unicode, &utf16("dictated")));
 
         let recording = r"C:\Temp\Thälvi voice 🎤.wav";
-        desktop.copy_audio(Path::new(recording)).unwrap();
+        desktop.copy_audio(Path::new(recording), None).unwrap();
         let copied = Real.snapshot_clipboard().unwrap();
         for mark in MARKS {
             assert!(holds(&copied, registered(mark), &[0; 4]), "{mark}");

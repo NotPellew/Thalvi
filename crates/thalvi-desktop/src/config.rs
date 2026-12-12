@@ -1193,6 +1193,10 @@ mod tests {
         let keys = |json: &str| loaded(json, &HYPRLAND());
         for (json, expected) in [
             (
+                r#"{"keys": [{"action": "t3_audio", "mode": "toggle", "key": "F7"}]}"#,
+                "Paste audio in T3 requires Hold mode",
+            ),
+            (
                 r#"{"keys": [{"action": "audio", "mode": "toggle", "key": "F7"}]}"#,
                 "Copy audio requires Hold mode",
             ),
@@ -1209,7 +1213,8 @@ mod tests {
             assert!(error.contains(expected), "{json}: {error}");
         }
         for good in [
-            r#"{"keys": [{"action": "audio", "mode": "hold", "key": "F7"}]}"#,
+            r#"{"keys": [{"action": "audio", "mode": "hold", "key": "F7"},
+                         {"action": "t3_audio", "mode": "hold", "key": "F8"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "start", "key": "F7"},
                          {"action": "dictate", "mode": "stop", "key": "F8"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "toggle", "key": "F7"}]}"#,

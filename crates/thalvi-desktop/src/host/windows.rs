@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, Delivered, HoldReport, HoldSource, Host, HostError, MAYBE_PASTED, Modifier,
-    PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
+    MAYBE_PASTED, Modifier, PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -657,8 +657,40 @@ impl<A: Win32> Host for Windows<A> {
         self.set_copy(&dictation(text)).map(drop)
     }
 
-    fn copy_audio(&self, path: &Path) -> Result<(), HostError> {
-        self.set_copy(&clipboard::file(path)).map(drop)
+    fn audio_target(&self) -> Result<Option<Target>, HostError> {
+        let Some(window) = self.api.foreground() else {
+            return Ok(None);
+        };
+        let Some(process) = self.api.process(window) else {
+            return Ok(None);
+        };
+        if !["T3 Code.exe", "T3 Code (Nightly).exe"]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&process.identity.executable))
+        {
+            return Ok(None);
+        }
+        self.check_input_reaches(&process)?;
+        Ok(Some(self.bind(window, process.identity)))
+    }
+
+    fn copy_audio(&self, path: &Path, t3: Option<&Target>) -> Result<AudioDelivery, HostError> {
+        let written = self.set_copy(&clipboard::file(path))?;
+        let Some(target) = t3 else {
+            return Ok(AudioDelivery::Copied);
+        };
+        let focused = self.audio_target().ok().flatten();
+        if self.api.clipboard_sequence() != written {
+            return Err(HostError::NothingTyped(
+                "The clipboard changed. Record again.".to_owned(),
+            ));
+        }
+        if focused.as_ref() != Some(target) || self.api.foreground() != target.window() {
+            return Ok(AudioDelivery::Copied);
+        }
+        Ok(AudioDelivery::after_paste(
+            &self.send(&paste_events(true, false), MAYBE_PASTED),
+        ))
     }
 
     fn paste_keys(&self, _on: bool) -> Result<(), HostError> {
@@ -1253,6 +1285,40 @@ mod tests {
     }
 
     #[test]
+    fn audio_paste_never_refocuses_or_submits_the_draft() {
+        for (window, reused, expected) in [
+            (Some(EDITOR), false, AudioDelivery::PasteRequested),
+            (Some(EDITOR), true, AudioDelivery::Copied),
+            (Some(OTHER), false, AudioDelivery::Copied),
+            (Some(NOTEPAD), false, AudioDelivery::Copied),
+            (None, false, AudioDelivery::Copied),
+        ] {
+            let desktop = windows(Fake::desktop());
+            assert_eq!(desktop.audio_target().unwrap(), None);
+            desktop.api.with(|state| state.foreground = Some(EDITOR));
+            let bound = desktop.audio_target().unwrap().unwrap();
+            desktop.api.with(|state| {
+                state.foreground = window;
+                if reused {
+                    state.processes.get_mut(&EDITOR).unwrap().identity.started += 1;
+                }
+            });
+            assert_eq!(
+                desktop.copy_audio(Path::new(r"C:\clip.wav"), Some(&bound)),
+                Ok(expected)
+            );
+            desktop.api.read(|state| {
+                assert_eq!(state.focused, Vec::<Hwnd>::new());
+                if expected == AudioDelivery::PasteRequested {
+                    assert_eq!(state.sent, [ctrl_v()]);
+                } else {
+                    assert_eq!(state.sent, Vec::<Vec<KeyEvent>>::new());
+                }
+            });
+        }
+    }
+
+    #[test]
     fn pasting_into_the_bound_foreground_sets_the_clipboard_with_crlf_and_sends_one_batch() {
         let return_key = virtual_tap(VK_RETURN).to_vec();
         for (words, enter, copied, events) in [
@@ -1790,7 +1856,7 @@ mod tests {
         );
 
         let recording = Path::new(r"C:\Temp\clip.wav");
-        desktop.copy_audio(recording).unwrap();
+        desktop.copy_audio(recording, None).unwrap();
         desktop.api.read(|state| {
             assert_eq!(state.sent, Vec::<Vec<KeyEvent>>::new());
             assert_eq!(state.focused, Vec::<Hwnd>::new());
@@ -1815,7 +1881,7 @@ mod tests {
                 notice
             );
             assert_eq!(
-                nothing_typed_text(desktop.copy_audio(recording).unwrap_err()),
+                nothing_typed_text(desktop.copy_audio(recording, None).unwrap_err()),
                 notice
             );
             let target = desktop.capture_target().unwrap();

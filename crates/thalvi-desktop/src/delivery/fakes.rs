@@ -9,8 +9,8 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, Delivered, Host, HostError, InputCall, PasteKeys, PasteText, Restored,
-    WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, PasteKeys, PasteText,
+    Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -308,8 +308,18 @@ impl Host for FakeHost {
         })
     }
 
-    fn copy_audio(&self, path: &std::path::Path) -> Result<(), HostError> {
-        self.record("copy_audio", format!("audio:{}", path.display()))
+    fn audio_target(&self) -> Result<Option<FakeWindow>, HostError> {
+        self.record("audio_target", "audio_target".to_owned())?;
+        Ok(Some(FakeWindow("T3 Code")))
+    }
+
+    fn copy_audio(&self, path: &Path, t3: Option<&FakeWindow>) -> Result<AudioDelivery, HostError> {
+        self.record("copy_audio", format!("audio:{}", path.display()))?;
+        Ok(if t3.is_some() {
+            AudioDelivery::PasteRequested
+        } else {
+            AudioDelivery::Copied
+        })
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {

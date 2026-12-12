@@ -1227,7 +1227,7 @@ mod tests {
         fn hold(&self, kind: Action, down: bool) {
             let key = match kind {
                 Action::Dictate => "hold",
-                Action::Write | Action::Audio => kind.name(),
+                Action::Write | Action::Audio | Action::T3Audio => kind.name(),
             };
             lock(&self.sent).push(format!("{key} {down}"));
             self.keys.set_action(kind, down);

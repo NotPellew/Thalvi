@@ -15,7 +15,7 @@ use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::{CpalCuePlayer, FrameSource};
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::host::{Host, StatusAnnouncer, WindowApp};
+use thalvi_desktop::host::{AudioDelivery, Host, StatusAnnouncer, WindowApp};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
 use thalvi_desktop::wake::WakeEngine;
@@ -250,8 +250,21 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Delivered::InWindow)
     }
 
-    fn copy_audio(&self, path: &std::path::Path) -> Result<(), thalvi_desktop::host::HostError> {
-        self.called("copy_audio");
+    fn audio_target(&self) -> Result<Option<String>, thalvi_desktop::host::HostError> {
+        self.called("audio_target");
+        Ok(Some("T3 Code".to_owned()))
+    }
+
+    fn copy_audio(
+        &self,
+        path: &std::path::Path,
+        t3: Option<&String>,
+    ) -> Result<AudioDelivery, thalvi_desktop::host::HostError> {
+        self.called(if t3.is_some() {
+            "paste_audio"
+        } else {
+            "copy_audio"
+        });
         if let Some(refuse) = self.4.lock().unwrap().take() {
             refuse.send(path.to_owned()).unwrap();
             return Err(thalvi_desktop::host::HostError::NothingTyped(
@@ -259,7 +272,11 @@ impl Host for TestHost {
             ));
         }
         self.1.lock().unwrap().push(path.display().to_string());
-        Ok(())
+        Ok(if t3.is_some() {
+            AudioDelivery::PasteRequested
+        } else {
+            AudioDelivery::Copied
+        })
     }
 
     fn copy(&self, text: &str) -> Result<(), thalvi_desktop::host::HostError> {
@@ -648,6 +665,14 @@ impl FedRun {
             audio,
             feeding,
         }
+    }
+
+    fn send_frame(&self, frame: &thalvi_desktop::frame::Frame) {
+        self.feed
+            .borrow()
+            .as_ref()
+            .expect("the microphone was not open")
+            .send(*frame);
     }
 
     /// Fails the open microphone's stream, as a device unplugged while listening.

@@ -559,6 +559,11 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       await action.selectOption({ label: "Copy audio" });
       await page.locator(".keys").getByText(/Press Ctrl\+V to attach the WAV.*Only audio is copied/).waitFor();
       await check(page, `${name} > Copy audio`, pass);
+      const keys = page.getByRole("group", { name: "Edit Key 1", exact: true });
+      await keys.getByText(/remote.*before you press Enter/).waitFor();
+      await keys.getByRole("button", { name: "Enable T3 paste" }).click();
+      await keys.getByRole("button", { name: "Use manual paste" }).waitFor();
+      await check(page, `${name} > Paste audio in T3`, pass);
       await action.focus();
       await page.keyboard.press("Escape");
       await page.getByRole("group", { name: "Edit Key 1" }).waitFor({ state: "hidden" });
