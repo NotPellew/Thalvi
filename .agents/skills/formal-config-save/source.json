@@ -22,7 +22,8 @@
       "items": {
         "save_settings": "3ee72a6b00d8ea3f90818ed3945999d26133fbdad06e2505fdbc9450a1bed762",
         "save": "39833ad9a2a9f0b63670eb2605b68ea6be4c3795371d1e13e267e716c149b871",
-        "settings_patch": "253af6c6746b29ed40739edbe514a5d362473c71ccb3c18e35ef8e1023c23bf1"
+        "settings_patch": "253af6c6746b29ed40739edbe514a5d362473c71ccb3c18e35ef8e1023c23bf1",
+        "download_wake": "f8672603ebb76d4319885a6beedbff5f51bd398fd400996a68b4196a388d0e91"
       }
     },
     "crates/thalvi-app/src/app.rs": {
@@ -40,7 +41,9 @@
         "serve_requests": "0ccca824b2f2bfba134c9fc215ebc35107b02d1272892311cdfd8954073ffba9",
         "Live::save": "d4b1996ee5b67b71ff3626034204841e40ec87bc8a7458760c5d7b5acf16e242",
         "Live::set_switch": "cf55a803de8a3f5de9c12a914ffb591031cc980e8185bead345e35f05d980ab1",
-        "SyncedConfig::set": "b5ad12a4a7858263350717c4507085276684987c76e49060327a2b64f91d76af"
+        "SyncedConfig::set": "b5ad12a4a7858263350717c4507085276684987c76e49060327a2b64f91d76af",
+        "SyncedConfig::wake_head_downloaded": "ea538888286c1cbcda964d470b5116332e35dafeeabd750b1954d6789f0b2d70",
+        "AppState::wake_head_downloaded": "2050e981e18cf12f71756f0a7431d18c42ab54fb38f31ce8ca20f059be3733a1"
       }
     },
     "crates/thalvi-app/src/agent.rs": {

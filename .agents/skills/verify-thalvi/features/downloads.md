@@ -4,7 +4,7 @@ Choosing a wake or speech model that is not on the computer downloads it; the
 user sees that a download is running, then **Ready**, or the reason it failed
 in plain words, and can try again with **Download**.
 
-Spec: none — no runner drives the real app; download, hashing and timeouts are unit-tested in `crates/thalvi-desktop`
+Spec: none — the package checks do not drive the failed wake download and retry in Settings.
 
 ## Sub-features
 
@@ -24,10 +24,10 @@ Spec: none — no runner drives the real app; download, hashing and timeouts are
 Preconditions:
 
 - A run started **without** `--offline`, with only the files `downloads-start` names copied in, so `hey_mycroft` and `hey_jarvis` are absent (`ctl models` shows `downloaded: false`).
-- `scripts/throttle-proxy.py 18081 0` started with `setsid`; record the PID that `ss -ltnp` shows on port 18081 (the launched PID exits). The app started with `--env HTTPS_PROXY=http://127.0.0.1:18081`.
+- Start `.agents/skills/verify-thalvi/scripts/throttle-proxy.py 18081 0` on a free port in a separate managed command. Wait for `ready` and verify the listener belongs to this run with `ss -ltnp`. Stop only that process. Start the app with `--env HTTPS_PROXY=http://127.0.0.1:18081`.
 
 - **Start clean.** The app reaches `listening` with recognizer `ready` and its log has no `Downloading` line.
-- **Choose a model, and fail.** `$H ctl $R show listening`, focus Settings, 12 Tabs to **Wake model (dictation)**, `Down`. The row shows **Hey Mycroft — Downloading…**, **Downloading…** and **Applied.**, with no **Download**; the overlay shows **LOADING / Downloading the wake word model.** 2 s later the row returns to **Not downloaded** with **Download** and `Could not download the wake model hey_mycroft_v0.1.onnx: could not connect to github.com. Check the internet connection and try again.` under it and in the error bar; focus moves from the drop-down to **Download**, with its focus ring. `$MET` has `desktop_wake_load` `model: hey_mycroft`, `source: settings_download`, `outcome: error`.
+- **Choose a model, and fail.** `$H ctl $R show listening`, focus Settings, Tab until **Wake model (dictation)** has the focus ring, `Down`. The row shows **Hey Mycroft — Downloading…**, **Downloading…** and **Applied.**, with no **Download**; the overlay shows **LOADING / Downloading the wake word model.** 2 s later the row returns to **Not downloaded** with **Download** and `Could not download the wake model hey_mycroft_v0.1.onnx: could not connect to github.com. Check the internet connection and try again.` under it and in the error bar; focus moves from the drop-down to **Download**, with its focus ring. `$MET` has `desktop_wake_load` `model: hey_mycroft`, `source: settings_download`, `outcome: error`.
 - **Download, and fail.** `Return` on **Download**: **Downloading…** with focus on the drop-down, then the same failure with focus back on **Download**.
 - **Download again.** Stop the proxy by its PID, start `throttle-proxy.py 18081 250000` on the same port, `Return`. **Downloading…** with no message under the row, then **Hey Mycroft — Ready** and **Ready** (3.7 s at that rate). The error bar goes, `ctl state` returns to `listening`, and Hey Mycroft wakes Thalvi while Hey Thalvi no longer does.
 - **Choose a model, and succeed.** With the proxy still at `250000`, `Down` to **Hey Jarvis**. **Hey Jarvis — Downloading…** and **Downloading…** with no **Download**; the models folder holds a single `hey_jarvis*.part`, one download for the app and Settings together. Then **Hey Jarvis — Ready** and **Ready** (about 4 s).
@@ -55,6 +55,7 @@ All three sizes pass for the Listening page.
 ## Gotchas
 
 - `ctl model-download` downloads and replies but shows no notice; use the Settings path to see what the user sees.
+- At 400×680 the error bar can cover the focused retry button. Capture the failure before scrolling or resizing to inspect the button. A successful Return alone does not prove the focus ring was visible.
 - Cached files are accepted by their pinned size, not rehashed; a damaged file of the right size passes the check.
 - A refused tunnel (rate `0`) fails after 2 s, long enough to see **Downloading…**.
 - The proxy setting is fixed when the app starts; change what listens on the port, not the app's environment.

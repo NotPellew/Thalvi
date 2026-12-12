@@ -5,6 +5,13 @@ description: Check that desktop cancellation, pause, and quit prevent a capture 
 
 # Formal capture cancellation
 
+Run `.agents/skills/formal-capture-cancel/scripts/check.py` from the repository root.
+See [Run](#run) for prerequisites and negative controls.
+
+TLC checks one capture with up to three queued controls. A pass covers
+cancellation through the final delivery decision. Check the [Submit preview
+and destination](../verify-thalvi/features/submit.md) separately on the desktop.
+
 ## Property
 
 An ending control queued before the capture's final control drain empties must

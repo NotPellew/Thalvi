@@ -4,7 +4,7 @@ The **Speech & spelling** page lists every recognizer once, On this computer fir
 a radio for the one in use; when the chosen server cannot be reached, a capture
 fails at once and says so in plain words with where to fix it.
 
-Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings.test.ts` (Vitest, jsdom, run by PR CI) covers the page's logic
+Spec: none — the packaged checks cover successful recognition. The refused connection and provider editor below remain manual.
 
 ## Sub-features
 

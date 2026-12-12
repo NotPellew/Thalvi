@@ -78,8 +78,7 @@ from the original settings.
 ## Settings
 
 Run `show overlay` on the test-owned app, then capture its fully rendered
-Settings window. Select another look and use the build's save control if
-present. Check that the window and `look` in the test config reflect the change.
+Settings window. Select another look and wait for **Applied.** Check that the window and `look` in the test config reflect the change.
 Quit, wait for its PID to exit, restart with the same config path, reopen
 Settings and capture the persisted choice.
 
@@ -89,7 +88,7 @@ in the tested single-monitor session). Check the image's actual pixel size.
 Verify the target window's process ID and foreground handle immediately
 before input, and release every pressed input in `finally`. Stop on focus
 drift. A screenshot taken with an unaware driver can crop the screen and hide
-the Save footer. Wait for the screenshot task to finish before copying its
+controls. Wait for the screenshot task to finish before copying its
 PNG; copying a file still being written can produce an invalid image.
 
 ## Recognition and paste destination

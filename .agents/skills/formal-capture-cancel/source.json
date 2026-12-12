@@ -108,7 +108,8 @@
     },
     "crates/thalvi-desktop/src/recognizer.rs": {
       "items": {
-        "RecognizerSession": "1e5288c6849c6ec50230964ab85c09a91a436628e5e5f9e0b4a00376979eaaaf"
+        "RecognizerSession": "1e5288c6849c6ec50230964ab85c09a91a436628e5e5f9e0b4a00376979eaaaf",
+        "Recognizer::loading": "d1264596ea8b3cccb0d703c8885d87d1867dea7ffcad9fa4d1e173e5e6f771f4"
       }
     },
     "crates/thalvi-desktop/src/delivery.rs": {
