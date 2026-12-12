@@ -211,7 +211,7 @@ impl<S: Rig> Runner<S> {
                         self.audio_copies.spawn(file.expire());
                         Mode::Done {
                             route: CaptureRoute::Paste,
-                            notice: "Audio copied · Ctrl+V to paste within 5 min".to_owned(),
+                            notice: "Audio copied · Ctrl+V to attach within 5 min".to_owned(),
                         }
                     }
                     Err(error) => Mode::Failed(Failure {

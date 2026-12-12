@@ -583,7 +583,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                 }
                 status_until(&mut script.status, "manual paste instruction", |status| {
                     matches!(status,
-                        Status::Done { notice, .. } if notice.contains("Ctrl+V")
+                        Status::Done { notice, .. } if notice.contains("Ctrl+V to attach")
                     )
                 })
                 .await;
