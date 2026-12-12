@@ -1,9 +1,16 @@
 ---
 name: formal-config-save
-description: Check that concurrent saves of the desktop config (the Settings window, agent settings requests on their own threads, and the login or menu switches) leave desktop.json whole, the running app equal to the file, and each setting at its last reported save. Use on any change to crates/thalvi-app/src/settings.rs (Store::save, write_atomically), commands.rs (save), app.rs (AppState::remember, apply, serve_requests), agent.rs (settings_set) or the request servers' threads in crates/thalvi-desktop/src/host; update the source-mapped TLA+ model before rerunning when that code changes.
+description: Check that concurrent Settings, agent and switch saves keep desktop.json whole, preserve independent edits and agree with the running config. Use when changing the files in source.json, including wake-model reactivation and the request servers.
 ---
 
 # Formal config save
+
+Run `.agents/skills/formal-config-save/scripts/check.py` from the repository root.
+See [Run](#run) for prerequisites and negative controls.
+
+TLC checks one save each from Settings, the agent and the switch. A pass
+covers whole files and agreement after all three finish. It assumes atomic
+replacement and ordered updates. Wake-model reactivation is mapped separately.
 
 ## Property
 
@@ -57,7 +64,7 @@ Covers: crates/thalvi-app/src/settings.rs crates/thalvi-desktop/src/private.rs c
 | `crates/thalvi-desktop/src/private.rs`: `write_new` (from `write_atomically`, which `settings.rs`'s `write_atomically` calls after creating the folder) | `RmTmp` (`remove_file` of the shared name), `Create` (`create_new`; fails if the name exists), `Write` (`write_all` into the opened file). Under the save lock these steps cannot interleave with another writer's. |
 | Same file: `write_atomically` | `Rename` (moves whatever `desktop.json.tmp` names now; fails if it names nothing). On any error it removes the shared name and returns Err. |
 | `crates/thalvi-app/src/app.rs`: `AppState::apply` | `Apply`: `SyncedConfig::set` updates `current` under its mutex while the separate save lock remains held. `Send`: `Control::Apply` to the runner, which takes them in order. |
-| `crates/thalvi-app/src/app.rs`: `SyncedConfig::wake_head_downloaded` (from `AppState::wake_head_downloaded`, which `commands::download_wake` calls after a wake download, #616) | Not a writer: under the save lock it reads `current` and, when it selects the downloaded head, sends it as `Control::Apply`. That is the `Send` of a save that changed nothing; it writes neither the file nor `current`, and what it sends is what both already hold, so it cannot reorder behind a save. |
+| `crates/thalvi-app/src/app.rs`: `SyncedConfig::wake_head_downloaded` (from `AppState::wake_head_downloaded`, which `commands::download_wake` calls after a wake download, #616) | The model omits this redundant send. The save lock spans the read of `current` and the conditional `Control::Apply` send. Neither the file nor `current` changes. If the lock stops covering both steps, model this path explicitly because an older config could be enqueued after a newer save. |
 | `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | A first start writes the defaults through `Store::write`. A file with an unreadable setting is copied to `desktop.json.ignored` without rewriting the config. Both operations are outside the model because they happen before `setup` registers the state, serves requests or opens Settings. |
 | `crates/thalvi-app/src/update.rs`: `Marker::write` and update-channel reads | Not a config writer: the updater's atomic write targets the separate `update.json` marker. The channel is read from `AppState::config`; changing it is covered by the Settings form writer above. |
 | `crates/thalvi-desktop/src/host/channel.rs`: `accept`, `Serving::drop`; `windows/pipe.rs`: `accept`, `answer` | `A` and `L` run on independent request threads. On Linux, shutting down the listening socket stops acceptance and lets existing request threads finish independently. |
