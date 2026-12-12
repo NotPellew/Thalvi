@@ -502,15 +502,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             let key = script.link.hold_input();
             let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
             let mut copied = Vec::new();
-            for notice in ["F7 unavailable", "F8 unavailable"] {
-                script.link.send(Control::HoldKeyFailed(notice.to_owned()));
-            }
-            script.checkpoint().await;
-            assert!(matches!(
-                &*script.status.borrow(),
-                Status::Failed { notice, .. } if notice == "F7 unavailable"
-            ));
-            for cancel in [true, false, false] {
+            for (held_ms, cancel) in [(40, false), (400, true), (400, false), (400, false)] {
                 key.key(0, &audio, true);
                 status_until(&mut script.status, "audio hold", |status| {
                     matches!(status,
@@ -524,11 +516,25 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                     .as_ref()
                     .unwrap()
                     .send([1234; FRAME_SAMPLES]);
-                tokio::time::advance(Duration::from_millis(400)).await;
+                tokio::time::advance(Duration::from_millis(held_ms)).await;
                 if cancel {
                     script.link.send(Control::Cancel);
                 }
                 key.key(0, &audio, false);
+                if held_ms == 40 {
+                    status_until(&mut script.status, "short audio hold", |status| {
+                        matches!(status, Status::Failed { notice, .. } if notice.contains("Hold it longer"))
+                    })
+                    .await;
+                    assert!(script.pasted().is_empty());
+                    script.link.send(Control::HoldKeyFailed("F8 unavailable".to_owned()));
+                    script.checkpoint().await;
+                    assert!(matches!(
+                        &*script.status.borrow(),
+                        Status::Failed { notice, .. } if notice.contains("Hold it longer")
+                    ));
+                    continue;
+                }
                 if cancel {
                     status_until(&mut script.status, "pending shortcut warning", |status| {
                         matches!(status, Status::Failed { notice, .. } if notice == "F8 unavailable")
