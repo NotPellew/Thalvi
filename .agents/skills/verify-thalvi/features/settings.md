@@ -4,7 +4,7 @@ The Settings window has nine pages in a sidebar or a narrow page picker.
 A switch, drop-down or text field saves itself when changed and says
 **Applied.** beside it. The saved value survives a restart.
 
-Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings.test.ts` (Vitest, jsdom, run by PR CI) covers the page logic, and `npm run explore` (Playwright, fake backend) explores focus and progress
+Spec: none — the packaged smoke checks open Settings but do not change Wake sound and verify it after restart. The UI tests use a fake backend.
 
 ## Sub-features
 
@@ -17,7 +17,7 @@ Spec: none — no runner drives the real app; `crates/thalvi-app/ui/src/settings
 
 - Tray **Settings…**; tray **Last dictation…** opens History & privacy.
 - Starting Thalvi again while it runs opens the window.
-- `thalvi-desktop show overlay` (any page: `listening`, `recognition`, `commands`, `chat`, `overlay`, `history`, `app`).
+- `thalvi-desktop show overlay` (any page: `listening`, `recognition`, `commands`, `providers`, `chat`, `formatting`, `overlay`, `history`, `app`).
 
 ## Driving it with the rig
 
@@ -26,7 +26,7 @@ Preconditions:
 - Baseline from [README.md](README.md); a fresh config (Wake sound on).
 
 - **Open a page.** `$H ctl $R show overlay`. Reply `{"ok":true,"took_effect":true}`; the screenshot shows the **Overlay & sounds** heading, with **Show the overlay** and **Show the draft** as the two rows in the Overlay group.
-- **Reach a switch.** Focus Settings, then `$H sh $R wtype -k Tab` through Search settings, the sidebar (the page picker at 400 px), **Show the overlay**, **Show the draft**, and the **Look** group. Confirm the focus ring on **Wake sound** before pressing Space.
+- **Reach a switch.** Focus Settings, then `$H sh $R wtype -k Tab` through Search settings, the sidebar (the page picker at 400 px), **Show the overlay**, **Show the draft**, and the **Appearance** group (Look and Theme in Plain). Confirm the focus ring on **Wake sound** before pressing Space.
 - **Change it.** `$H sh $R wtype -k space`. The switch turns off and **Applied.** appears under it within a frame.
 - **Read it back.** `$H ctl $R settings get` shows `settings.cues.wake: false`, and `$R/home/.config/thalvi/desktop.json` has `cues.wake: false`. Read only that key.
 - **Restart.** `$H ctl $R quit` (log ends `Stopped.`), `$H app-stop $R`, then `app-start` the same binary **without** `--config`, which would overwrite the file. Wait for `ctl status` to leave `unavailable`/`loading`.

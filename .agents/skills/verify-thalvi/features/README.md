@@ -1,8 +1,7 @@
 # Thalvi verification map
 
-One recipe per user-facing feature of the desktop app, driven in the sandboxed
-Hyprland rig of [desktop.md](../desktop.md). Read that guide's Build, Launch
-and Doctor first; every recipe starts from a run it describes.
+Start with Build, Launch and Doctor in [the desktop guide](../desktop.md).
+These journeys use its sandboxed Hyprland session.
 
 ## Baseline preconditions
 
@@ -21,13 +20,45 @@ and Doctor first; every recipe starts from a run it describes.
   activates, `space` flips a switch, `Down` changes a drop-down. Focus Settings
   first with `$H hypr $R dispatch focuswindow "title:^Thalvi settings\$"`.
 - Take a screenshot (`$H shot $R NAME`) after each key and read the focus ring
-  before the next one; Tab counts below are what a fresh run needed, not a
-  contract.
+  before the next one. Use the focused label to decide when to stop.
 - Wait for an observable event (a metric line, `ctl state`, a changed frame)
   under `timeout`, never a fixed sleep.
 - Time a wait with `$H burst $R NAME N 0.03` started right after the action,
   stamped with `$EPOCHREALTIME` before it; compare each frame's crop with a
   frame taken before the action.
+
+## Disposable targets
+
+For Submit, Writing, History and Clipboard, start a fresh `--offline --mic`
+Hyprland run with the baseline models. Use only synthetic text and audio.
+Make the [dictation clip](dictation.md) with **Please book the green room for
+Tuesday afternoon.** as the sentence. Set `WAV` to its absolute path. First
+prove a plain Paste produces that exact sentence, including the period.
+
+Create these two recording windows once per run, before the baseline Paste. Both use foot, so the app
+name alone cannot tell you which one got the text. Never target a real shell,
+chat or recipient.
+
+```sh
+$H victim "$R"
+$H hypr "$R" dispatch exec "foot -T other sh -c 'stty raw -echo; exec cat >> /tmp/out/other.txt'"
+$H hypr "$R" clients
+$H hypr "$R" dispatch focuswindow 'title:^victim$'
+$H hypr "$R" activewindow
+```
+
+Wait for both titles, then verify the active title before every feed. Note the
+byte lengths of `$R/out/typed.txt` (victim) and `$R/out/other.txt`. Compare
+**all** the bytes added by each capture, including line endings, with
+`tail -c +$((old+1)) "$file" | od -c`. Do not run `victim` again, it truncates
+the evidence. For clipboard checks use `$H hypr "$R" dispatch exec 'wl-copy marker'`
+and verify with `$H sh "$R" wl-paste -n` inside the same run.
+
+After a settings patch, wait for `ctl state` to show `listening`, recognizer
+`ready`, and `feeding: false`. Use a 20 s deadline. A successful feed reply
+only means that the file ended. Wait for the new outcome, the target bytes
+and any expected restore before starting another case. After an unexpected
+failure run [Doctor](../desktop.md#doctor) and preserve the failed attempt.
 
 ## Proof and skip reporting
 
@@ -53,7 +84,7 @@ Each element is scrolled into view vertically only; it must be visible,
 unoccluded and wholly inside the window, its painted text (a field's value or
 placeholder, a picker's chosen option) must fit its usable content box, and no
 two listed elements may overlap. Exit 1 names each failure. `PAGE>BUTTON` clicks that button after
-opening the page (a form: `Recognition>Add a streaming server`), and
+opening the page (a form: `Providers>Add a speech server`), and
 `LOOK=plain`, `LOOK=gunmetal`, `LOOK=holo` or `LOOK=neon` picks the look. Then check the same page in the real
 window at 400×680 by screenshot (desktop.md, Drive: Window size). Chromium
 loads each size fresh, but the real window can keep a layout from its previous
@@ -73,5 +104,9 @@ Each file: an H1 and one paragraph, a `Spec:` line, then `Sub-features`,
 - [Settings](settings.md): open, keyboard navigation, autosave with **Applied.**, persistence across restarts.
 - [Dictation](dictation.md): wake word or file feed, recognition, spoken ending, delivery into the focused window.
 - [Listening controls](controls.md): pause, resume, toggle, hold, cancel and the overlay that shows them.
-- [Recognition](recognition.md): the Recognition page, streaming servers and what a capture does when one is unreachable.
+- [Recognition](recognition.md): Speech & spelling, Providers and what a capture does when one is unreachable.
 - [Model downloads](downloads.md): the wake model Download button, its notices, failure and success through the proxy.
+- [Submit](submit.md) checks the preview, cancellation and Enter in the right window.
+- [History & privacy](history.md) checks recovery, retention, deletion and diagnostic files.
+- [Writing & formatting](writing.md) checks replacements, spoken commands, prompts and cleanup.
+- [Clipboard](clipboard.md) checks restoration, newer copies and the lifetime of a copied WAV.

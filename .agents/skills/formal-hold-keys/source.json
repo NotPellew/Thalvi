@@ -22,7 +22,11 @@
         "HoldInput::step": "a77508982f4de6d100f62a6a9d54a3b35264ae2ec50178b0859c1cbdaad8c3ac",
         "OVERTAKEN_PRESS": "1739d3713fd5e33bf67424238e699c8c65c9b23dd7666f4765c5e6fd406b63ad",
         "ALONE_AFTER": "b0dc4bc11b218be3e9fa80b4c92ecbd763202c1b875ec34f3636e48159caad3c",
-        "HoldInput::set_action": "4993173ae64ee0c191eaca5c8e541956ab9a0a6d0e0d30b81cb949aa4d43b156"
+        "HoldInput::set_action": "4993173ae64ee0c191eaca5c8e541956ab9a0a6d0e0d30b81cb949aa4d43b156",
+        "AltGrWait": "b03e3839920b8a5b6d440c5a0928db1b08f41773067ef6ee6d2d376ae48bd5a9",
+        "KeyPhase": "a96258fbecb6307e650b0d719a67258cfda94f34a6bb74d0ee2f3740a4a04d35",
+        "KeyState::push": "853bad0688a346e7532745760302107be8842f08dcf28e5b00df8be8955bfa41",
+        "FORGOTTEN": "814ed91599c7c29fdc9626b43dda47e6b48dd068c3b96a617d6ca1903f368616"
       }
     }
   }

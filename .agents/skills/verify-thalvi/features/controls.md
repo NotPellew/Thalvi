@@ -4,7 +4,7 @@ The user can pause and resume listening, start a capture with a hold key, and
 cancel any capture; the overlay at the top of the screen shows a capture while
 it runs and hides when Thalvi is idle or paused.
 
-Spec: none — no runner drives the real app; the hold-key state machine has the `formal-hold-keys` harness and capture cancellation the `formal-capture-cancel` model
+Spec: none — the packaged checks exercise keybinds and spoken cancellation separately. The pause, hold, cancel and Copy audio paths below remain manual.
 
 ## Sub-features
 
@@ -35,11 +35,11 @@ Preconditions:
 
 ### Copy audio
 
-Use offline Hyprland with a synthetic microphone and an unreachable [realtime entry](../desktop.md#a-self-hosted-recognizer). Set a row to **Copy audio** under **Listening & keys**.
+Use offline Hyprland with a synthetic microphone. Start with the baseline recognizer. An unreachable [realtime entry](../desktop.md#a-self-hosted-recognizer) also works for checking independence from recognition. Set the first row to **Copy audio** under **Listening & keys**. Wait for `ctl state` to report `listening` before pressing the key. After a failed speech capture the recognizer can report `ready` while the microphone is closed. Run Doctor, pause and resume, then check for `listening` again.
 
-- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio · Release to copy**. Play a tone with `say`, wait for its `played` line and release with `$H ctl "$R" key 0 up`.
+- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio · Release to copy**. Play a [padded tone](clipboard.md) with `say`, wait for the matching `played NAME` in `$R/out/mic.log` (use the `QUEUED=NAME` from this call) and release with `$H ctl "$R" key 0 up`.
 - **Paste.** Verify the Ctrl+V instruction. Read `$H sh "$R" wl-paste -n --type text/uri-list` and check the referenced WAV inside the sandbox for the tone. Check that no transcription, text delivery or history entry occurred. Ctrl+V in an offline composer should add one removable WAV beside the existing text. Remove it and verify the draft is unchanged.
-- **Cancel and expire.** Repeat with Cancel before release. The clipboard should be unchanged. Verify that the temporary file disappears after five minutes and that quitting earlier removes it too.
+- **Cancel and expire.** Repeat with Cancel before release. The clipboard should be unchanged. Track the file from the successful copy until it disappears after five minutes. Make a fresh copy for the separate quit-before-expiry check. See [Clipboard](clipboard.md) for timing, interrupted writes and startup cleanup.
 
 ## Layout and timing
 

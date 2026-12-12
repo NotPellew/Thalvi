@@ -2,8 +2,8 @@
 # Layout check of one Settings page in Chromium (the UI's fake backend), at each window size:
 # every listed element, scrolled into view vertically, is visible, wholly inside the window and unoccluded,
 # and no two listed elements overlap. Exit 1 on a failed check.
-# Usage: settings-boxes PAGE WxH[,WxH...] OUT.json ROLE=NAME...   (PAGE is the sidebar button's name;
-# PAGE>BUTTON>... then clicks those buttons in order, such as Recognition>Add a streaming server). LOOK=plain, gunmetal, holo or neon picks the look.
+# Usage: settings-boxes PAGE WxH[,WxH...] OUT.json ROLE=NAME...   (PAGE is the page label in the sidebar or narrow picker;
+# PAGE>BUTTON>... then clicks those buttons in order, such as Providers>Add a speech server). LOOK=plain, gunmetal, holo or neon picks the look.
 set -euo pipefail
 [ $# -ge 4 ] || { sed -n 2,6p "$0" >&2; exit 2; }
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -34,7 +34,12 @@ try {
     const [width, height] = size.split("x").map(Number);
     const tab = await browser.newPage({ viewport: { width, height } });
     await tab.goto(`${server.resolvedUrls.local[0]}settings.html?fake&at=0&look=${process.env.LOOK ?? "plain"}`);
-    await tab.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: page, exact: true }).click();
+    const nav = tab.getByRole("navigation", { name: "Settings pages" });
+    await nav.getByRole("button", { includeHidden: true }).first().waitFor({ state: "attached" });
+    const picker = nav.getByRole("combobox", { name: "Settings page" });
+    if (await picker.isVisible()) await picker.selectOption({ label: page });
+    else await nav.getByRole("button", { name: page, exact: true }).click();
+    await tab.getByRole("region", { name: page, exact: true }).waitFor();
     for (const name of clicks) await tab.getByRole("button", { name, exact: true }).click();
     await tab.evaluate(() => document.fonts.ready.then(() => undefined));
     const handles = await Promise.all(wanted.map(async ({ role, name }) => {
