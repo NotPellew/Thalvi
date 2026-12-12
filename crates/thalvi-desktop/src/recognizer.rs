@@ -467,6 +467,7 @@ pub struct FakeRecognizer {
     ready: ReadySlot,
     events: EventsSlot,
     calls: Arc<Mutex<Vec<FakeCall>>>,
+    preview_requested: Arc<AtomicBool>,
     stalled: Arc<AtomicBool>,
     buffers: Arc<AtomicBool>,
     flushes_on_end: Arc<AtomicBool>,
@@ -484,6 +485,7 @@ pub struct FakeControl {
     events: mpsc::UnboundedSender<Result<RecognizerEvent, RecognizerError>>,
     slots: (ReadySlot, EventsSlot),
     calls: Arc<Mutex<Vec<FakeCall>>>,
+    preview_requested: Arc<AtomicBool>,
     stalled: Arc<AtomicBool>,
     buffers: Arc<AtomicBool>,
     flushes_on_end: Arc<AtomicBool>,
@@ -530,6 +532,7 @@ impl FakeRecognizer {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let preview_requested = Arc::new(AtomicBool::new(false));
         let stalled = Arc::new(AtomicBool::new(false));
         let buffers = Arc::new(AtomicBool::new(false));
         let flushes_on_end = Arc::new(AtomicBool::new(false));
@@ -549,6 +552,7 @@ impl FakeRecognizer {
                 ready: Arc::clone(&ready),
                 events: Arc::clone(&events),
                 calls: Arc::clone(&calls),
+                preview_requested: Arc::clone(&preview_requested),
                 stalled: Arc::clone(&stalled),
                 buffers: Arc::clone(&buffers),
                 flushes_on_end: Arc::clone(&flushes_on_end),
@@ -564,6 +568,7 @@ impl FakeRecognizer {
                 events: events_tx,
                 slots: (ready, events),
                 calls,
+                preview_requested,
                 stalled,
                 buffers,
                 flushes_on_end,
@@ -608,12 +613,23 @@ impl Recognizer for FakeRecognizer {
         })
     }
 
+    fn audio_preview(&self) -> Option<crate::local::AudioPreview> {
+        self.preview_requested.store(true, Ordering::Relaxed);
+        None
+    }
+
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         self.load.clone()
     }
 }
 
 impl FakeControl {
+    /// Whether the engine asked for a local preview, even if none was available.
+    #[must_use]
+    pub fn preview_requested(&self) -> bool {
+        self.preview_requested.load(Ordering::Relaxed)
+    }
+
     /// Moves the load of an [`on_device`](FakeRecognizer::on_device) recognizer to `step`.
     pub fn step(&self, step: Step) {
         if let Some(load) = &self.load {
