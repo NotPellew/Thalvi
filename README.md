@@ -27,7 +27,7 @@ Start a capture by saying **"Hey Thalvi"** or holding a key (**F9** on Hyprland,
 
 Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to run the writing model on release. Both keys are customizable in **Settings → Listening & keys** (including **AltGr** alone on Windows). Wake words can also be switched off for hold-key-only use.
 
-On Hyprland and Windows, you can copy a recording as a WAV file. Go to **Settings → Listening & keys → Add keybind**, press an unused key, then choose **Edit → Action → Copy audio**. Hold the key to record and release to copy a WAV file. Press **Ctrl+V** in a chat that accepts file attachments. Review the attachment before sending.
+On Hyprland and Windows, go to **Settings → Listening & keys → Add keybind**, press an unused key, then choose **Edit → Action → Copy audio**. Hold the key to record and release to copy a WAV file. Press **Ctrl+V** in a chat that accepts file attachments. In T3, check the thread's environment before pasting. T3 can upload the WAV to that computer as soon as you paste, even if you never send the message.
 
 With the overlay and live draft enabled, a loaded on-device Nemotron or Parakeet model shows **Audio only · Preview** while you speak. Only the recording goes on the clipboard. If the preview falls behind or you use Whisper or a speech server, recording continues without a preview. Cancel discards both.
 
