@@ -194,7 +194,11 @@ impl<S: Rig> Runner<S> {
             ..Requests::default()
         };
         let outcome = drive(
-            engine.record_audio(frames, hold),
+            engine.record_audio(
+                frames,
+                hold,
+                self.config.overlay.show && self.config.overlay.draft,
+            ),
             &mut self.control,
             || {
                 handle.cancel();

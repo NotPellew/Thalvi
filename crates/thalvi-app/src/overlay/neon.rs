@@ -412,6 +412,13 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
             target,
             loading: true,
         } => (Tone::Working, words("LOADING"), target.as_deref()),
+        Status::RecordingAudio { preview } => (
+            Tone::Live,
+            words(super::view::audio_label(
+                preview.is_some() && view.show_draft,
+            )),
+            None,
+        ),
         Status::Starting { target, .. } | Status::Capturing { target, .. } => {
             (Tone::Live, words("LISTENING"), target.as_deref())
         }
@@ -513,6 +520,10 @@ fn draft(view: &View) -> Option<Draft> {
             notice: true,
             ..words(notice, "", false)
         }),
+        Status::RecordingAudio {
+            preview: Some(text),
+        } if view.show_draft && !text.is_empty() => Some(words("", text, false)),
+        Status::RecordingAudio { .. } => Some(words("Release to copy audio", "", false)),
         _ if !view.show_draft && !view.status.requires_final_preview() => None,
         Status::Capturing {
             committed, partial, ..
@@ -944,6 +955,20 @@ mod tests {
                 true,
                 Some(("Speak up", "", true, false, None)),
             ),
+            (
+                Status::RecordingAudio {
+                    preview: Some("private".to_owned()),
+                },
+                true,
+                Some(("", "private", false, false, None)),
+            ),
+            (
+                Status::RecordingAudio {
+                    preview: Some("private".to_owned()),
+                },
+                false,
+                Some(("Release to copy audio", "", false, false, None)),
+            ),
             (capturing(None), false, None),
             (
                 capturing(None),
@@ -1001,6 +1026,20 @@ mod tests {
             causes: Vec::new(),
         };
         for (status, tone, words, named) in [
+            (
+                Status::RecordingAudio {
+                    preview: Some("private".to_owned()),
+                },
+                Tone::Live,
+                "AUDIO ONLY · PREVIEW",
+                None,
+            ),
+            (
+                Status::RecordingAudio { preview: None },
+                Tone::Live,
+                "RECORDING AUDIO",
+                None,
+            ),
             (
                 Status::Transcribing {
                     target: target(),

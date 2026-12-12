@@ -383,11 +383,8 @@ impl<S: ModelSource> Shared<S> {
     }
 }
 
-impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
-    type Session = LocalSession;
-
-    async fn connect(&self) -> Result<LocalSession, RecognizerError> {
-        let model = self.model().await?;
+impl<S: ModelSource> LocalRecognizer<S> {
+    fn session(&self, model: Arc<S::Model>) -> Result<LocalSession, RecognizerError> {
         let release_limit = model.release_limit();
         let (frames_tx, frames_rx) = mpsc::channel();
         let (events_tx, events_rx) = events::unbounded_channel();
@@ -423,6 +420,21 @@ impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
             model: self.shared.title.clone(),
         })
     }
+}
+
+impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
+    type Session = LocalSession;
+
+    async fn connect(&self) -> Result<LocalSession, RecognizerError> {
+        self.session(self.model().await?)
+    }
+
+    fn audio_preview(&self) -> Option<AudioPreview> {
+        Some(AudioPreview {
+            session: self.session(self.shared.loaded()?).ok()?,
+            committed: String::new(),
+        })
+    }
 
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         Some(self.steps())
@@ -448,6 +460,55 @@ pub struct LocalSession {
 
 fn stopped() -> RecognizerError {
     RecognizerError::said("Speech recognition stopped unexpectedly. Nothing was delivered.")
+}
+
+/// Display-only local recognition. Dropping it discards pending frames without requesting a final.
+pub struct AudioPreview {
+    session: LocalSession,
+    committed: String,
+}
+
+impl AudioPreview {
+    /// Queue a frame without waiting on the model.
+    ///
+    /// # Errors
+    /// The worker stopped or fell behind. The caller should discard the preview.
+    pub fn push(&self, frame: &Frame) -> Result<(), RecognizerError> {
+        self.session.enqueue(frame)
+    }
+
+    /// The latest display text, or none when recognition is no longer available.
+    pub async fn next_text(&mut self) -> Option<String> {
+        let event = self.session.next_event().await.ok()?;
+        let words = match &event {
+            RecognizerEvent::Ended => return None,
+            RecognizerEvent::Partial(words) | RecognizerEvent::Final(words) => words.trim(),
+        };
+        let mut line = self.committed.clone();
+        if !line.is_empty() && !words.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(words);
+        if matches!(event, RecognizerEvent::Final(_)) {
+            self.committed.clone_from(&line);
+        }
+        Some(line)
+    }
+}
+
+impl Drop for AudioPreview {
+    fn drop(&mut self) {
+        self.session.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl LocalSession {
+    fn enqueue(&self, frame: &Frame) -> Result<(), RecognizerError> {
+        self.backlog.send(&self.model)?;
+        self.frames
+            .send(Order::Frame(Instant::now(), Box::new(*frame)))
+            .map_err(|_| stopped())
+    }
 }
 
 impl RecognizerSession for LocalSession {
@@ -476,12 +537,7 @@ impl RecognizerSession for LocalSession {
         &mut self,
         frame: &Frame,
     ) -> impl Future<Output = Result<(), RecognizerError>> + Send {
-        let sent = self.backlog.send(&self.model).and_then(|()| {
-            self.frames
-                .send(Order::Frame(Instant::now(), Box::new(*frame)))
-                .map_err(|_| stopped())
-        });
-        std::future::ready(sent)
+        std::future::ready(self.enqueue(frame))
     }
 
     async fn next_event(&mut self) -> Result<RecognizerEvent, RecognizerError> {

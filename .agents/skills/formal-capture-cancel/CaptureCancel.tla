@@ -71,7 +71,7 @@ BeginAudio == /\ phase = "pre" /\ queue = <<>> /\ ~preEnds
                              stopRequested, cancelPending, cueDone, cueAccepted,
                              closeDone, writing, cleaning, submit, result, delivered, starting>>
 
-\* Each microphone frame stutters. Release or failure returns directly to drive's final drain.
+\* Each microphone frame and local preview event stutters. Release or failure returns directly to drive's final drain.
 AudioReturns(ok) == /\ phase = "recording" /\ phase' = "finish"
                     /\ result' = IF cancelPending THEN "cancelled"
                                  ELSE IF ok THEN "accepted" ELSE "failed"

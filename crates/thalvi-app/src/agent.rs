@@ -413,7 +413,9 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
             wake_words: false, ..
         } => "keyboard",
         Status::Starting { loading: true, .. } | Status::Loading { .. } => "loading",
-        Status::Starting { .. } | Status::Capturing { .. } => "capturing",
+        Status::Starting { .. } | Status::Capturing { .. } | Status::RecordingAudio { .. } => {
+            "capturing"
+        }
         Status::Pending { .. } => "pending",
         Status::Transcribing { .. } | Status::Finishing { .. } => "transcribing",
         Status::CleaningUp { .. } => "cleaning",
@@ -438,7 +440,9 @@ fn overlay_word(status: &Status, on: bool) -> &'static str {
         Status::Starting { loading: true, .. }
         | Status::Loading { .. }
         | Status::StartingChat { .. } => "loading",
-        Status::Starting { .. } | Status::Capturing { .. } => "listening",
+        Status::Starting { .. } | Status::Capturing { .. } | Status::RecordingAudio { .. } => {
+            "listening"
+        }
         Status::Pending {
             waiting_for_quiet: true,
             ..
@@ -550,6 +554,7 @@ fn capturing(status: &Status) -> bool {
         status,
         Status::Starting { .. }
             | Status::Capturing { .. }
+            | Status::RecordingAudio { .. }
             | Status::Pending { .. }
             | Status::Writing { .. }
             | Status::Thinking { .. }
@@ -562,7 +567,10 @@ fn capturing(status: &Status) -> bool {
 
 /// Whether the engine has not ended a capture's recording of the user's speech.
 fn speaking(status: &Status) -> bool {
-    matches!(status, Status::Starting { .. } | Status::Capturing { .. })
+    matches!(
+        status,
+        Status::Starting { .. } | Status::Capturing { .. } | Status::RecordingAudio { .. }
+    )
 }
 
 async fn reached<T>(

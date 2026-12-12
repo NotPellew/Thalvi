@@ -2189,6 +2189,7 @@ describe("the next dictation summary and state words", () => {
   it.each([
     ["listening", { state: "listening" }, "Ready", "ready"],
     ["starting", { state: "starting", target: null }, "Ready", "ready"],
+    ["recording audio", { state: "recordingAudio" }, "Ready", "ready"],
     ["capturing", { state: "capturing", target: null, committed: "", partial: null, notice: null }, "Ready", "ready"],
     ["pending", { state: "pending", target: null, route: "paste", text: "hi", waitingForQuiet: false, pauseMs: 0, copies: false }, "Ready", "ready"],
     ["writing", { state: "writing", target: null, text: "" }, "Ready", "ready"],
@@ -3844,6 +3845,7 @@ describe("live controls", () => {
       expect(mode?.value).toBe("hold");
       expect(mode?.disabled).toBe(true);
       expect(row.textContent).toContain("Ctrl+V");
+      expect(row.textContent).toContain("Only audio is copied");
       expect(row.textContent).toContain("5 minutes");
       choose(control("Key 1", "select"), "dictate");
       await settle();

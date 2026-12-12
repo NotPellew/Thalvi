@@ -528,7 +528,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                 key.key(0, &audio, true);
                 status_until(&mut script.status, "audio hold", |status| {
                     matches!(status,
-                        Status::Capturing { notice: Some(text), .. } if text.contains("Recording audio")
+                        Status::RecordingAudio { preview: None }
                     )
                 })
                 .await;

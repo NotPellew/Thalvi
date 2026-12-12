@@ -235,6 +235,10 @@ pub enum EngineState {
     /// The wake cue has played and the dictation waits for the speech model to be read from disk;
     /// what the user says is kept.
     LoadingModel,
+    /// Ephemeral words for the overlay alone. None when recording without a local preview.
+    RecordingAudio {
+        preview: Option<String>,
+    },
     Capturing {
         committed: String,
         partial: Option<String>,

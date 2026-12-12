@@ -51,7 +51,7 @@ export const APPLIED_TEXT = "Applied.";
 export const APPLIED_LATER_TEXT = "Applied. From the next dictation.";
 
 /** While one of these runs, a change is held until the capture is over. */
-export const DURING_CAPTURE: readonly Status["state"][] = ["starting", "capturing", "pending", "writing", "thinking", "startingChat", "working", "transcribing", "finishing", "cleaningUp"];
+export const DURING_CAPTURE: readonly Status["state"][] = ["starting", "capturing", "recordingAudio", "pending", "writing", "thinking", "startingChat", "working", "transcribing", "finishing", "cleaningUp"];
 
 /** The settings as the desktop holds them: pages read them and change them only through `apply`. */
 type DeepReadonly<T> = T extends (infer U)[] ? readonly DeepReadonly<U>[] : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
@@ -155,7 +155,7 @@ const DRAFT_OUTCOMES: Record<DraftOutcome, string> = {
   maybePartial: "Thalvi may or may not have pasted this text. Check the window before trying again, or use Copy text.",
 };
 /** While one of these runs the status changes with every word; the draft is read again once it ends. */
-const CAPTURE_STATES: readonly Status["state"][] = ["starting", "capturing", "pending", "writing", "thinking", "working", "cleaningUp"];
+const CAPTURE_STATES: readonly Status["state"][] = ["starting", "capturing", "recordingAudio", "pending", "writing", "thinking", "working", "cleaningUp"];
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /**
@@ -920,7 +920,7 @@ function keybindRow(
     hint.textContent = saved.action === "audio" ? "Hold to record. Let go to copy audio as WAV." : MODE_HINTS[saved.action][saved.mode];
     mode.field.value = saved.mode;
     mode.field.disabled = saved.action === "audio";
-    say(audio, saved.action === "audio" ? "Press Ctrl+V to paste. Thalvi never transcribes or sends this recording. The file expires after 5 minutes or when you quit Thalvi. Clipboard history may keep a copy." : "");
+    say(audio, saved.action === "audio" ? "Press Ctrl+V to attach the WAV. A loaded local speech model can preview words in the overlay. Only audio is copied. The file expires after 5 minutes or when you quit Thalvi. Clipboard history may keep a copy." : "");
   };
   const clear = (): void => {
     applied.textContent = "";
@@ -1396,6 +1396,7 @@ function speech(context: PageContext): SpeechRows {
       case "done":
         return "Ready";
       case "starting":
+      case "recordingAudio":
       case "capturing":
       case "pending":
       case "writing":

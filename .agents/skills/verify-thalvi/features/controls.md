@@ -37,8 +37,9 @@ Preconditions:
 
 Use offline Hyprland with a synthetic microphone and an unreachable [realtime entry](../desktop.md#a-self-hosted-recognizer). Set a row to **Copy audio** under **Listening & keys**.
 
-- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio · Release to copy**. Play a tone with `say`, wait for its `played` line and release with `$H ctl "$R" key 0 up`.
+- **Record.** Run `$H ctl "$R" key 0 down` for the first row. Verify **Recording audio** and **Release to copy audio**. Play a tone with `say`, wait for its `played` line and release with `$H ctl "$R" key 0 up`.
 - **Paste.** Verify the Ctrl+V instruction. Read `$H sh "$R" wl-paste -n --type text/uri-list` and check the referenced WAV inside the sandbox for the tone. Check that no transcription, text delivery or history entry occurred. Ctrl+V in an offline composer should add one removable WAV beside the existing text. Remove it and verify the draft is unchanged.
+- **Local preview.** Repeat offline with Nemotron loaded and the live draft enabled. Speak a synthetic phrase. Check **Audio only · Preview** and changing words on the overlay. Verify that only the WAV is copied, the transcript stays out of Settings, history and recordings, and Cancel or release clears the words. Disable live drafts and repeat to check recording without words.
 - **Cancel and expire.** Repeat with Cancel before release. The clipboard should be unchanged. Verify that the temporary file disappears after five minutes and that quitting earlier removes it too.
 
 ## Layout and timing

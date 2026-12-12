@@ -177,7 +177,7 @@ async fn copy_audio_only_keeps_frames_inside_the_hold_and_never_opens_recognitio
                     let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
                         panic!("expected an audio hold");
                     };
-                    engine.record_audio(&mut frames, hold).await
+                    engine.record_audio(&mut frames, hold, true).await
                 });
                 settle().await;
                 rig.feed.send([1; FRAME_SAMPLES]);

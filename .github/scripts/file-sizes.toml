@@ -1,16 +1,16 @@
 # Limits in lines for the Rust files over the size cap that .github/scripts/rust-layout checks.
 # A listed file may shrink but not grow. A raised limit is named under Guard changes in the PR.
-"crates/thalvi-app/src/agent.rs" = 3175
+"crates/thalvi-app/src/agent.rs" = 3180
 "crates/thalvi-app/src/app.rs" = 2119
 "crates/thalvi-app/src/commands.rs" = 1291
-"crates/thalvi-app/src/overlay.rs" = 1448
+"crates/thalvi-app/src/overlay.rs" = 1449
 "crates/thalvi-app/src/overlay/module.rs" = 1376
-"crates/thalvi-app/src/overlay/neon.rs" = 1285
+"crates/thalvi-app/src/overlay/neon.rs" = 1324
 "crates/thalvi-app/src/overlay/paint.rs" = 1420
 "crates/thalvi-app/src/overlay/painter.rs" = 1079
-"crates/thalvi-app/src/overlay/view.rs" = 1038
+"crates/thalvi-app/src/overlay/view.rs" = 1072
 "crates/thalvi-app/src/settings.rs" = 1701
-"crates/thalvi-app/src/status.rs" = 1186
+"crates/thalvi-app/src/status.rs" = 1201
 "crates/thalvi-app/src/update.rs" = 1799
 "crates/thalvi-desktop/src/capture.rs" = 2032
 "crates/thalvi-desktop/src/chat.rs" = 1030

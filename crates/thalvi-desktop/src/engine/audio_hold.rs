@@ -1,4 +1,4 @@
-//! A push-to-talk recording, bounded by the key events and independent of speech recognition.
+//! A push-to-talk recording with a disposable on-device preview.
 
 use serde_json::json;
 use tokio::time::Instant;
@@ -10,6 +10,7 @@ use super::{
 };
 use crate::frame::{Order, Queued};
 use crate::hold::{Cutoff, Press, Refusal};
+use crate::local::AudioPreview;
 use crate::metrics::Event;
 use crate::recognizer::Recognizer;
 
@@ -68,21 +69,25 @@ where
         &mut self,
         frames: &mut impl FrameSource,
         hold: AudioHold,
+        show_preview: bool,
     ) -> Result<Option<AudioClip>, CaptureError> {
         self.cancel.borrow_and_update();
-        self.set_state(&EngineState::Capturing {
-            committed: String::new(),
-            partial: None,
-            notice: Some("Recording audio · Release to copy".to_owned()),
-        });
         let started = Instant::now();
+        let preview = if show_preview {
+            self.recognizer.audio_preview()
+        } else {
+            None
+        };
+        self.set_state(&EngineState::RecordingAudio {
+            preview: preview.as_ref().map(|_| String::new()),
+        });
         self.recorder.metric(
             Event::HoldStart,
             "ok",
             None,
             json!({"action":"audio","mode":"hold"}),
         );
-        let result = self.collect_audio(frames, &hold, started).await;
+        let result = self.collect_audio(frames, &hold, started, preview).await;
         self.level.send_replace(0.0);
         self.set_state(&EngineState::Listening);
         let outcome = match &result {
@@ -99,15 +104,32 @@ where
         result
     }
 
+    fn append_audio(
+        &self,
+        pcm: &mut Vec<i16>,
+        preview: &mut Option<AudioPreview>,
+        queued: &Queued,
+    ) {
+        pcm.extend_from_slice(&queued.frame);
+        if preview
+            .as_ref()
+            .is_some_and(|stream| stream.push(&queued.frame).is_err())
+        {
+            *preview = None;
+            self.set_state(&EngineState::RecordingAudio { preview: None });
+        }
+    }
+
     async fn collect_audio(
         &mut self,
         frames: &mut impl FrameSource,
         hold: &AudioHold,
         started: Instant,
+        mut preview: Option<AudioPreview>,
     ) -> Result<Option<AudioClip>, CaptureError> {
         let mut pcm = Vec::new();
         for queued in self.wake_clip.iter().filter(|q| hold.includes(q)) {
-            pcm.extend_from_slice(&queued.frame);
+            self.append_audio(&mut pcm, &mut preview, queued);
         }
         let limit = self.limits.max();
         let mut last_frame = started;
@@ -134,8 +156,19 @@ where
                     last_frame = Instant::now();
                     if hold.includes(&queued) {
                         self.level.send_replace(loudness(&queued.frame));
-                        pcm.extend_from_slice(&queued.frame);
+                        self.append_audio(&mut pcm, &mut preview, &queued);
                     }
+                }
+                words = async {
+                    match &mut preview {
+                        Some(stream) => stream.next_text().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if words.is_none() {
+                        preview = None;
+                    }
+                    self.set_state(&EngineState::RecordingAudio { preview: words });
                 }
             }
         }

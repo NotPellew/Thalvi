@@ -357,6 +357,11 @@ pub trait RecognizerSession: Send {
 pub trait Recognizer: Send + Sync {
     type Session: RecognizerSession;
 
+    /// An already loaded, on-device stream for the audio overlay. Never connects to a server.
+    fn audio_preview(&self) -> Option<crate::local::AudioPreview> {
+        None
+    }
+
     /// Resolves once the recognizer is ready for audio.
     fn connect(&self) -> impl Future<Output = Result<Self::Session, RecognizerError>> + Send;
 

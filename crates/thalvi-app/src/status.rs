@@ -41,6 +41,11 @@ pub enum Status {
         #[serde(skip)]
         loading: bool,
     },
+    RecordingAudio {
+        /// Overlay only. Settings and control clients receive no transcript.
+        #[serde(skip)]
+        preview: Option<String>,
+    },
     Capturing {
         target: Option<String>,
         committed: String,
@@ -392,6 +397,9 @@ impl View {
                 committed: committed.clone(),
                 partial: partial.clone(),
                 notice: notice.clone(),
+            },
+            EngineState::RecordingAudio { preview } => Status::RecordingAudio {
+                preview: preview.clone(),
             },
             EngineState::PendingEnding {
                 route,
@@ -918,6 +926,12 @@ mod tests {
     /// The statuses up to the end of a capture and the JSON the UI reads for each.
     fn capture_statuses() -> Vec<(Status, serde_json::Value)> {
         vec![
+            (
+                Status::RecordingAudio {
+                    preview: Some("private words".to_owned()),
+                },
+                json!({"state": "recordingAudio"}),
+            ),
             (Status::Paused, json!({"state": "paused"})),
             (Status::Listening, json!({"state": "listening"})),
             (Status::KeyboardOnly, json!({"state": "keyboardOnly"})),
@@ -1085,6 +1099,7 @@ mod tests {
                 | Status::KeyboardOnly
                 | Status::Starting { .. }
                 | Status::Capturing { .. }
+                | Status::RecordingAudio { .. }
                 | Status::Pending { .. }
                 | Status::Writing { .. }
                 | Status::Thinking { .. }

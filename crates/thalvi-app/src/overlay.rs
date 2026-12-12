@@ -107,6 +107,7 @@ impl Visibility {
             } => Self::Hide,
             Status::Starting { .. }
             | Status::Capturing { .. }
+            | Status::RecordingAudio { .. }
             | Status::Pending { .. }
             | Status::Writing { .. }
             | Status::Thinking { .. }

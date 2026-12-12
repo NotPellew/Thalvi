@@ -8,6 +8,7 @@ export type Route = "paste" | "write" | "submit" | "task";
 export type FailureKind = "delivery" | "recognizer" | "other";
 
 export type Status =
+  | { state: "recordingAudio" }
   | { state: "paused" }
   | { state: "listening" }
   | { state: "keyboardOnly" } // listening with wake words off: only the hold keys start a capture
