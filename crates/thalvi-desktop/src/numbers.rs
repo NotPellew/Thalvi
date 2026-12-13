@@ -5,6 +5,13 @@ use std::ops::Range;
 
 use crate::secondary::Language;
 
+mod german;
+
+use german::{
+    german_clock_word, german_estimate, german_hyphen_digits, german_replacement, german_value,
+    german_word,
+};
+
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
 /// never recorded, only the count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,41 +355,6 @@ fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last:
     }
 }
 
-/// Whether the number word at `at` is half of an estimate such as "zwei, drei Tage" or "zwei oder
-/// drei": two numbers up to twelve beside each other, which German writes as words.
-fn german_estimate(text: &str, tokens: &[Word], at: usize) -> bool {
-    let small =
-        |word: &Word| german_value(&word.lower).is_some_and(|value| (1..=12).contains(&value));
-    let beside = |before: &Word, after: &Word| {
-        text[before.end..after.start]
-            .trim_start_matches(',')
-            .chars()
-            .all(char::is_whitespace)
-    };
-    let pair = |first: usize, second: usize| {
-        let (Some(before), Some(after)) = (tokens.get(first), tokens.get(second)) else {
-            return false;
-        };
-        small(before)
-            && small(after)
-            && ((second == first + 1 && beside(before, after))
-                || (second == first + 2
-                    && tokens[first + 1].lower == "oder"
-                    && whitespace_between(text, before, &tokens[first + 1])
-                    && whitespace_between(text, &tokens[first + 1], after)))
-    };
-    let earlier = |distance: usize| {
-        at.checked_sub(distance)
-            .is_some_and(|first| pair(first, at))
-    };
-    pair(at, at + 1) || pair(at, at + 2) || earlier(1) || earlier(2)
-}
-
-/// A clock hour, or `halb`, that a relative German clock phrase counts towards.
-fn german_clock_word(word: &str) -> bool {
-    word == "halb" || german_value(word).is_some_and(|value| (1..=12).contains(&value))
-}
-
 /// Whether `word` can begin a number phrase, so a token that cannot is not scanned at all.
 fn starts_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
@@ -648,198 +620,6 @@ fn english_number_word(word: Option<&str>) -> bool {
             || english_scale(word).is_some()
             || matches!(word, "hundred" | "and" | "a" | "point")
     })
-}
-
-const GERMAN_WORDS: [(&str, u64); 39] = [
-    ("null", 0),
-    ("eins", 1),
-    ("ein", 1),
-    ("eine", 1),
-    ("einer", 1),
-    ("eines", 1),
-    ("einem", 1),
-    ("zwei", 2),
-    ("drei", 3),
-    ("vier", 4),
-    ("fünf", 5),
-    ("sechs", 6),
-    ("sieben", 7),
-    ("acht", 8),
-    ("neun", 9),
-    ("zehn", 10),
-    ("elf", 11),
-    ("zwölf", 12),
-    ("dreizehn", 13),
-    ("vierzehn", 14),
-    ("fünfzehn", 15),
-    ("sechzehn", 16),
-    ("siebzehn", 17),
-    ("achtzehn", 18),
-    ("neunzehn", 19),
-    ("zwanzig", 20),
-    ("dreißig", 30),
-    ("vierzig", 40),
-    ("fünfzig", 50),
-    ("sechzig", 60),
-    ("siebzig", 70),
-    ("achtzig", 80),
-    ("neunzig", 90),
-    ("hundert", 100),
-    ("tausend", 1000),
-    ("million", 1_000_000),
-    ("millionen", 1_000_000),
-    ("milliarde", 1_000_000_000),
-    ("milliarden", 1_000_000_000),
-];
-
-fn german_word(word: &str) -> Option<u64> {
-    GERMAN_WORDS
-        .iter()
-        .find_map(|(known, value)| (*known == word).then_some(*value))
-}
-
-fn german_below_100(word: &str) -> Option<u64> {
-    if let Some(value) = german_word(word) {
-        return Some(value);
-    }
-    let (unit, ten) = word.split_once("und")?;
-    let unit = german_word(unit)?;
-    let ten = german_word(ten)?;
-    (unit < 10 && (20..=90).contains(&ten) && ten % 10 == 0).then_some(unit + ten)
-}
-
-fn german_below_1000(word: &str) -> Option<u64> {
-    if let Some((hundreds, rest)) = word.split_once("hundert") {
-        let hundreds = if hundreds.is_empty() {
-            1
-        } else {
-            german_below_100(hundreds).filter(|value| *value < 10)?
-        };
-        let rest = if rest.is_empty() {
-            0
-        } else {
-            german_below_100(rest)?
-        };
-        return hundreds.checked_mul(100)?.checked_add(rest);
-    }
-    german_below_100(word)
-}
-
-fn german_value(word: &str) -> Option<u64> {
-    if let Some(value) = german_word(word).filter(|value| *value >= 1000) {
-        return Some(value);
-    }
-    if let Some((left, right)) = word.split_once("tausend") {
-        let left = if left.is_empty() {
-            1
-        } else {
-            german_below_1000(left)?
-        };
-        let right = if right.is_empty() {
-            0
-        } else {
-            german_below_1000(right)?
-        };
-        return left.checked_mul(1000)?.checked_add(right);
-    }
-    german_below_1000(word)
-}
-
-fn german_minute(word: &str) -> Option<u64> {
-    let value = german_part(word)?;
-    (value <= 59).then_some(value)
-}
-
-/// One number of a clock time or version: a number word, or "eins" but never an article.
-fn german_part(word: &str) -> Option<u64> {
-    (word == "eins")
-        .then_some(1)
-        .or_else(|| german_cardinal(word))
-}
-
-fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
-    let first = *words.first()?;
-    if let Some(digits) = german_hyphen_digits(first) {
-        return Some((1, digits));
-    }
-    // Two digit words are two numbers ("zwei drei Tage"); a longer run is one ("vier sieben eins").
-    if let Some((digits, used)) = digit_run(words, german_unit)
-        && used >= 3
-    {
-        return Some((used, digits));
-    }
-    // DIN 5008: "14:30 Uhr". "ein Uhr" is the hour; "eine Uhr" is a clock.
-    if let [hour, "uhr", minute, ..] = words
-        && let Some(hour) = (*hour == "ein")
-            .then_some(1)
-            .or_else(|| german_cardinal(hour))
-        && hour <= 23
-        && let Some(minute) = german_minute(minute)
-    {
-        return Some((3, format!("{hour}:{minute:02} Uhr")));
-    }
-    if let Some(version) = german_version(words) {
-        return Some(version);
-    }
-    if german_keeps_word(first) {
-        return None;
-    }
-    if let [number, "prozent", ..] = words
-        && let Some(value) = german_value(number)
-    {
-        return Some((2, format!("{} %", grouped(value, '.'))));
-    }
-    if let [number, "komma", rest @ ..] = words
-        && let Some(value) = german_value(number)
-    {
-        let (fraction, used) = digit_run(rest, german_unit)?;
-        return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
-    }
-    german_value(first).map(|value| (1, grouped(value, '.')))
-}
-
-/// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1".
-fn german_version(words: &[&str]) -> Option<(usize, String)> {
-    let mut version = german_part(words.first()?)?.to_string();
-    let mut used = 1;
-    while let ["punkt", next, ..] = &words[used..]
-        && let Some(value) = german_part(next)
-    {
-        version.push('.');
-        version.push_str(&value.to_string());
-        used += 2;
-    }
-    (used > 1).then_some((used, version))
-}
-
-/// The value of a number word that is not kept as a word.
-fn german_cardinal(word: &str) -> Option<u64> {
-    if german_keeps_word(word) {
-        return None;
-    }
-    german_value(word)
-}
-
-/// Single digit words joined by hyphens, as a recognizer writes a spoken code: "sieben-fünf".
-fn german_hyphen_digits(word: &str) -> Option<String> {
-    let mut digits = String::new();
-    for part in word.split('-') {
-        digits.push(char::from_digit(
-            u32::try_from(german_unit(part)?).ok()?,
-            10,
-        )?);
-    }
-    (digits.len() >= 2).then_some(digits)
-}
-
-/// The standalone German words kept as words: articles, pronouns, ordinals and fractions,
-/// whose spellings are not number compounds this rule knows.
-fn german_keeps_word(word: &str) -> bool {
-    matches!(word, "ein" | "eine" | "einer" | "eines" | "einem" | "eins")
-}
-
-fn german_unit(word: &str) -> Option<u64> {
-    german_word(word).filter(|value| *value < 10)
 }
 
 /// A run of single digits said as words: the digits, and how many words they used.
