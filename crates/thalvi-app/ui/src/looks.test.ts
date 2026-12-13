@@ -257,6 +257,67 @@ describe("the settings stylesheets", () => {
     expect(contrast(fgDark, bgDark), `${what} dark`).toBeGreaterThanOrEqual(minimum);
   });
 
+  it("keeps holo and gunmetal layout sizing tokens aligned", () => {
+    const varsOf = (css: string): Map<string, string> =>
+      new Map(Array.from(css.matchAll(/^\s*(--[\w-]+):\s*([^;]+);$/gm), ([, name = "", value = ""]) => [name, value.trim()]));
+    const px = (map: Map<string, string>, name: string): number => {
+      const value = map.get(name);
+      if (value === undefined || !value.endsWith("px")) throw new Error(`${name} is not px: ${String(value)}`);
+      return parseFloat(value);
+    };
+    const holo = varsOf(holoCss);
+    const gunmetal = varsOf(gunmetalCss);
+    expect(Array.from(holo.keys()).sort()).toEqual(Array.from(gunmetal.keys()).sort());
+    const pairedBezelPadding = [
+      ["--app-bezel", "--app-pad"],
+      ["--bar-bezel", "--bar-pad-top"],
+      ["--group-bezel", "--group-pad-x"],
+      ["--group-bezel", "--group-pad-y"],
+      ["--nav-bezel", "--nav-pad-right"],
+    ] as const;
+    for (const [bezel, pad] of pairedBezelPadding) {
+      expect(px(holo, bezel) + px(holo, pad), `${bezel} + ${pad}`).toBe(px(gunmetal, bezel) + px(gunmetal, pad));
+    }
+    const pairedNames = new Set<string>(pairedBezelPadding.flat());
+    const paintOnly = new Set([
+      "--amber", "--applied", "--arrow", "--bg", "--blue", "--button-1", "--button-2", "--button-hover-1",
+      "--button-hover-2", "--button-quiet", "--button-text", "--check-knob", "--check-knob-on", "--corner-display",
+      "--deep", "--edge", "--fg", "--gm-metal-1", "--gm-metal-2", "--gm-metal-3", "--gm-metal-4", "--group-clip",
+      "--h3-rule", "--line", "--lk-text", "--mut", "--nav-current-text", "--nav-text", "--nav-text-hover", "--neon",
+      "--ok-solid", "--on-accent", "--range-base", "--range-rule", "--rowline", "--search-text", "--surf", "--thumb",
+      "--thumb-1", "--thumb-2", "--thumb-stripe", "--warn",
+    ]);
+    // Visual trim differences in holo (chamfered fields, angular corners/knobs, thinner range thumb); mid-size holo
+    // normal layout passes still sweep rendered boxes across every breakpoint band.
+    const shapeExceptions = new Set([
+      "--chamfer", "--check-knob-radius", "--radius-badge", "--radius-button", "--radius-check", "--radius-input",
+      "--radius-thumb", "--range-thumb-h", "--range-thumb-margin", "--range-thumb-w",
+    ]);
+    const isAllowedDiff = (name: string): boolean =>
+      paintOnly.has(name) || shapeExceptions.has(name) || /(?:color|bg|edge|shadow|glow|dot)(?:$|-)/.test(name);
+    const unexpected = Array.from(holo.keys()).filter((name) =>
+      !pairedNames.has(name) && !isAllowedDiff(name) && holo.get(name) !== gunmetal.get(name),
+    );
+    expect(unexpected).toEqual([]);
+  });
+
+  it("uses a dark surface for the attached editor in gunmetal and holo", () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = settingsCss + settingsLooksCss;
+    try {
+      const rules = Array.from(style.sheet?.cssRules ?? []).filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule);
+      const rule = rules.find((candidate) => candidate.selectorText === ".choices > .editor");
+      expect(rule?.style.getPropertyValue("background")).toBe("var(--editor-bg)");
+    } finally {
+      style.remove();
+    }
+    for (const [look, css] of [["gunmetal", gunmetalCss], ["holo", holoCss]] as const) {
+      const editorBg = /^\s*--editor-bg:\s*(#[0-9a-fA-F]{6});$/m.exec(css)?.[1];
+      if (editorBg === undefined) throw new Error(`${look} --editor-bg is not a hex colour`);
+      expect(luminance(editorBg), `${look} --editor-bg`).toBeLessThan(0.05);
+    }
+  });
+
   it("keeps Neon's light and dark colours in the built window", async () => {
     const output = await build({ configFile: "vite.config.ts", logLevel: "silent", build: { write: false } });
     const bundles = Array.isArray(output) ? output : [output];

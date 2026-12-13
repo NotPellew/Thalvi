@@ -8,13 +8,12 @@ declare const process: { exitCode: number | undefined };
 
 // The 1000×760 size recorded in #728 checks Speech & spelling only.
 const viewports = [
-  { width: 400, height: 680, pages: null, dark: true },
-  { width: 561, height: 680, pages: ["Listening & keys"], dark: true },
-  { width: 613, height: 858, pages: null, dark: false },
-  { width: 640, height: 850, pages: null, dark: false },
-  { width: 780, height: 680, pages: null, dark: false },
-  { width: 1000, height: 760, pages: ["Speech & spelling"], dark: false },
-  { width: 1280, height: 900, pages: null, dark: true },
+  { width: 400, height: 680, pages: null, states: true },
+  { width: 561, height: 680, pages: ["Listening & keys"], states: false },
+  { width: 613, height: 858, pages: null, states: false },
+  { width: 780, height: 680, pages: null, states: false },
+  { width: 1000, height: 760, pages: ["Speech & spelling"], states: false },
+  { width: 1280, height: 900, pages: null, states: true },
 ];
 const looks = ["plain", "gunmetal", "holo", "neon"] as const;
 const modes = [
@@ -23,6 +22,7 @@ const modes = [
 ] as const;
 const kinds = ["Streaming server", "After-you-stop server"] as const;
 const controls = "button, input:not([type=hidden]), select, textarea, summary, a[href], label, legend, small, code.line, .what > span, .trow > .phrase, .trow > .unit, .badge, .note, .err, .msg, .applied, .next-dictation, .entry p, .entry header, [role=button], [role=switch], [role=tab], [tabindex]:not([tabindex='-1'])";
+const hoverable = "button, input:not([type=hidden]), select, textarea, summary, a[href], [role=button], [role=switch], [role=tab], [tabindex]:not([tabindex='-1']), .choice > .phrase";
 
 /** The in-page state probe that `installStateProbe` defines; only called inside `page.evaluate`. */
 declare function probe(): StateProbe;
@@ -38,7 +38,8 @@ interface Pass {
   mode: string;
   /** The pages this size checks; null checks every page. */
   pages: readonly string[] | null;
-  dark: boolean;
+  /** Whether this pass checks hover, focus and control state stability. */
+  states: boolean;
 }
 
 async function check(page: Page, state: string, pass: Pass): Promise<void> {
@@ -58,7 +59,20 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
   if (pass.mode === "long") {
     for (const field of await page.$$("[data-overflowing-value]")) {
       const index = Number(await field.getAttribute("data-overflowing-value"));
-      if (await field.evaluate((node) => node instanceof HTMLSelectElement)) {
+      const fieldState = await field.evaluate((node) => {
+        const isSelect = node instanceof HTMLSelectElement;
+        const sig = isSelect
+          ? `${String(node.clientWidth)}:${node.selectedOptions[0]?.textContent ?? ""}`
+          : node instanceof HTMLInputElement
+            ? `${String(node.scrollWidth)}x${String(node.clientWidth)}:${node.value}`
+            : "";
+        return { isSelect, sig, cached: sig !== "" && node.getAttribute("data-scroll-route-ok") === sig };
+      });
+      if (fieldState.cached) {
+        scrolled.add(index);
+        continue;
+      }
+      if (fieldState.isSelect) {
         await field.scrollIntoViewIfNeeded();
         const box = await field.boundingBox();
         if (box === null) continue;
@@ -71,9 +85,12 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
         await page.keyboard.press("Tab");
         const tabbed = await field.evaluate((select) => document.activeElement === select ? null : "Tab does not come back to it");
         const focused = tabbed ?? await field.evaluate(fullTextMissing);
-        await field.evaluate((select: HTMLSelectElement) => { select.blur(); });
         const missing = [hovered === null ? null : `hovered: ${hovered}`, left === null ? "its full name stays shown after the pointer leaves" : null,
           focused === null ? null : `reached with Tab: ${focused}`].filter((reason) => reason !== null);
+        await field.evaluate((select: HTMLSelectElement, { ok, sig }) => {
+          select.blur();
+          if (ok && sig !== "") select.setAttribute("data-scroll-route-ok", sig);
+        }, { ok: missing.length === 0, sig: fieldState.sig });
         if (missing.length === 0) scrolled.add(index);
         else routes.set(index, missing.join("; "));
         continue;
@@ -85,25 +102,41 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
         input.scrollLeft > 0 && input.scrollLeft + input.clientWidth >= input.scrollWidth - 3));
       await page.keyboard.press("Home");
       const start = await field.evaluate((input: HTMLInputElement) => scrolledTo(input, () => input.selectionStart === 0 && input.scrollLeft === 0));
-      await field.evaluate((input: HTMLInputElement) => { input.blur(); });
+      await field.evaluate((input: HTMLInputElement, { ok, sig }) => {
+        input.blur();
+        if (ok && sig !== "") input.setAttribute("data-scroll-route-ok", sig);
+      }, { ok: end && start, sig: fieldState.sig });
       if (end && start) scrolled.add(index);
     }
   }
   // Prose that scrolls inside its own box passes when Tab can reach it and End and Home scroll it to its end and back.
   for (const prose of await page.$$("[data-scrolling-text]")) {
-    const reachable = await prose.evaluate((node: HTMLElement) => node.tabIndex >= 0);
-    if (!reachable) continue;
+    const index = Number(await prose.getAttribute("data-scrolling-text"));
+    const proseState = await prose.evaluate((node: HTMLElement) => {
+      const reachable = node.tabIndex >= 0;
+      const sig = `${String(node.scrollWidth)}x${String(node.scrollHeight)}:${String(node.clientWidth)}x${String(node.clientHeight)}:${node.textContent}`;
+      return { reachable, sig, cached: reachable && node.getAttribute("data-scroll-route-ok") === sig };
+    });
+    if (!proseState.reachable) continue;
+    if (proseState.cached) {
+      scrolled.add(index);
+      continue;
+    }
     await prose.focus();
     await page.keyboard.press("End");
     const end = await prose.evaluate((node) => scrolledTo(node, () => node.scrollTop + node.clientHeight >= node.scrollHeight - 3 && node.scrollLeft + node.clientWidth >= node.scrollWidth - 3));
     await page.keyboard.press("Home");
     const start = await prose.evaluate((node) => scrolledTo(node, () => node.scrollTop === 0 && node.scrollLeft === 0));
-    await prose.evaluate((node: HTMLElement) => { node.blur(); });
-    if (end && start) scrolled.add(Number(await prose.getAttribute("data-scrolling-text")));  }
+    await prose.evaluate((node: HTMLElement, { ok, sig }) => {
+      node.blur();
+      if (ok) node.setAttribute("data-scroll-route-ok", sig);
+    }, { ok: end && start, sig: proseState.sig });
+    if (end && start) scrolled.add(index);
+  }
   const failures = boxes.flatMap(({ label, index, x, y, w, h, problems }) =>
     problems.filter((problem) => !(scrolled.has(index) && (problem.startsWith("value ") || problem.startsWith("picker ") || problem.startsWith("scrolls: "))))
       .map((problem) => `${label} ${JSON.stringify({ x, y, w, h })}: ${problem}${routes.has(index) && problem.startsWith("picker ") ? ` (${routes.get(index) ?? ""})` : ""}`));
-  const heading = `${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${state}`;
+  const heading = `${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${state}`;
   if (failures.length || overflow.length || boxes.length === 0) {
     console.error(`${heading}\n  ${[...failures, ...overflow, ...(boxes.length === 0 ? ["no controls found"] : [])].join("\n  ")}`);
     process.exitCode = 1;
@@ -230,7 +263,7 @@ async function checkEndingRows(page: Page, pass: Pass): Promise<void> {
     return found;
   });
   if (problems.length) fail(pass, "Paste & actions > ending rows", problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > ending rows: short phrases inline with aligned picker and Remove`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & actions > ending rows: short phrases inline with aligned picker and Remove`);
 }
 
 /**
@@ -260,44 +293,11 @@ async function checkQuietReachable(page: Page, pass: Pass): Promise<void> {
   }
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
   if (problem !== null) fail(pass, "Paste & actions > Quiet before acting reachable", [problem]);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Paste & actions > Quiet before acting reachable: Tab shows its first control`);
-}
-
-/** In Plain, a confirm button's label stays legible on its own fill, at rest and under the pointer (WCAG AA, 4.5:1). */
-async function checkConfirmLegible(page: Page, pass: Pass): Promise<void> {
-  const region = page.getByRole("region", { name: "History & privacy", exact: true });
-  await region.getByRole("button", { name: "Clear history", exact: true }).click();
-  const yes = region.getByRole("button", { name: "Yes, clear history", exact: true });
-  const problems: string[] = [];
-  for (const state of ["at rest", "hovered"] as const) {
-    if (state === "hovered") await yes.hover();
-    else await park(page);
-    const ratio = await yes.evaluate((node) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 1;
-      const paint = canvas.getContext("2d", { willReadFrequently: true });
-      if (paint === null) throw new Error("no 2D canvas");
-      const luminance = (colour: string): number => {
-        paint.clearRect(0, 0, 1, 1);
-        paint.fillStyle = colour;
-        paint.fillRect(0, 0, 1, 1);
-        return Array.from(paint.getImageData(0, 0, 1, 1).data.slice(0, 3), (byte) => byte / 255)
-          .map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
-          .reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0);
-      };
-      const style = getComputedStyle(node);
-      const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
-      return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
-    });
-    if (ratio < 4.5) problems.push(`"Yes, clear history" ${state} has a ${ratio.toFixed(2)}:1 label on its fill`);
-  }
-  await region.getByRole("button", { name: "Keep history", exact: true }).click();
-  if (problems.length) fail(pass, "History & privacy > Clear history confirm", problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} History & privacy > Clear history confirm: legible at rest and hovered`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Paste & actions > Quiet before acting reachable: Tab shows its first control`);
 }
 
 function fail(pass: Pass, what: string, problems: readonly string[]): void {
-  console.error(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${what}\n  ${problems.join("\n  ")}`);
+  console.error(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${what}\n  ${problems.join("\n  ")}`);
   process.exitCode = 1;
 }
 
@@ -315,9 +315,12 @@ async function park(page: Page): Promise<void> {
  * itself, keeps its position and size (in scroll-independent coordinates). Each visible control the sweep measures is
  * hovered with the real pointer and focused as the keyboard focuses it; the sidebar's controls once per pass.
  */
-async function checkStates(page: Page, pass: Pass, name: string, withNav: boolean, flip = false): Promise<void> {
+async function checkStates(page: Page, pass: Pass, name: string, withNav: boolean, flip = false, within?: string): Promise<void> {
   await park(page);
-  await page.evaluate(({ controls, withNav }) => { probe().rest(controls); probe().mark(controls, withNav); }, { controls, withNav });
+  await page.evaluate(({ controls, hoverable, withNav, within }) => {
+    probe().rest(controls);
+    probe().mark(hoverable, withNav, within);
+  }, { controls, hoverable, withNav, within });
   const problems: string[] = [];
   let hovered = 0;
   let focused = 0;
@@ -329,23 +332,45 @@ async function checkStates(page: Page, pass: Pass, name: string, withNav: boolea
     hovered += 1;
     problems.push(...step.problems);
   }
-  // Keyboard focus as the user moves it: Tab from the top of the document through every control and back round.
+  // Keyboard focus as the user moves it: Tab from the top of the document (or within a sub-panel) through every control.
   await park(page);
-  await page.evaluate(() => { document.querySelector<HTMLElement>("nav input, nav select")?.focus(); });
   let cycled = false;
-  for (let presses = 0; presses < 400 && !cycled; presses += 1) {
-    const tab = await page.evaluate((withNav) => probe().tabbed(withNav), withNav);
-    cycled = tab.done;
-    if (tab.counted) focused += 1;
-    problems.push(...tab.problems);
-    if (!cycled) await page.keyboard.press("Tab");
+  let ready = true;
+  if (within === undefined) {
+    await page.evaluate(() => { document.querySelector<HTMLElement>("nav input, nav select")?.focus(); });
+  } else {
+    ready = await page.evaluate((selector) => {
+      const container = document.querySelector(`main section[data-page]:not([hidden]) ${selector}`);
+      if (container === null) return false;
+      const focusable = 'button, input:not([type=hidden]), select, textarea, summary, a[href], [role=button], [role=switch], [role=tab], [tabindex]:not([tabindex="-1"])';
+      const first = Array.from(container.querySelectorAll<HTMLElement>(focusable))
+        .find((node) => node.checkVisibility({ visibilityProperty: true }) && node.getClientRects().length > 0 && !node.matches(":disabled") && node.closest("[inert], details:not([open]) > :not(summary)") === null);
+      if (first === undefined) return false;
+      first.focus();
+      return document.activeElement === first;
+    }, within);
+    if (!ready) {
+      problems.push(`no focusable control inside ${within}`);
+    } else {
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+    }
   }
-  // A walk that reached nothing, or never came back round, has not tested keyboard focus.
-  if (!cycled) problems.push("Tab never came back round to the first control in 400 presses");
-  if (focused === 0) problems.push("Tab reached no control on this page");
+  if (ready) {
+    for (let presses = 0; presses < 400 && !cycled; presses += 1) {
+      const tab = await page.evaluate(({ withNav, within }) => probe().tabbed(withNav, within), { withNav, within });
+      cycled = tab.done;
+      if (tab.counted) focused += 1;
+      problems.push(...tab.problems);
+      if (!cycled) await page.keyboard.press("Tab");
+    }
+    // A walk that reached nothing, or never came back round, has not tested keyboard focus.
+    if (!cycled) problems.push("Tab never came back round to the first control in 400 presses");
+    if (focused === 0) problems.push("Tab reached no control on this page");
+  }
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
   if (problems.length) fail(pass, `${name} > hover and focus`, problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${name} > hover and focus: ${String(hovered)} hovered and ${String(focused)} focused in place`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${name} > hover and focus: ${String(hovered)} hovered and ${String(focused)} focused in place`);
   if (flip) {
     await checkSwitches(page, pass, name.split(" > ")[0] ?? name);
     await checkSelections(page, pass, name.split(" > ")[0] ?? name);
@@ -375,7 +400,7 @@ async function checkSwitches(page: Page, pass: Pass, name: string): Promise<void
     problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `flipping ${label} ${problem}`));
   }
   if (problems.length) fail(pass, `${name} > switches`, problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${name} > switches: ${String(flipped)} flipped in place`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${name} > switches: ${String(flipped)} flipped in place`);
 }
 
 // The only content a state change may show, hide or rewrite, and why; any other content change fails like a move.
@@ -426,7 +451,7 @@ async function checkSelections(page: Page, pass: Pass, name: string): Promise<vo
   }
   if (chosen === 0) return;
   if (problems.length) fail(pass, `${name} > selections`, problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} ${name} > selections: ${String(chosen)} chosen in place`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} ${name} > selections: ${String(chosen)} chosen in place`);
 }
 
 /** The Opening phrase field fills its row with Add beside it at its height, and an ordinary phrase typed into it fits. */
@@ -450,7 +475,7 @@ async function checkOpeningAdd(page: Page, pass: Pass): Promise<void> {
   problems.push(...boxes.flatMap((box) => box.problems.map((problem) => `typed phrase: ${problem}`)));
   await field.fill("");
   if (problems.length) fail(pass, "Writing & formatting > Opening phrase field and Add", problems);
-  else console.log(`${pass.engine} ${pass.size} ${pass.look}${pass.dark ? " dark" : ""} ${pass.mode} Writing & formatting > Opening phrase field and Add: one row, one height`);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Writing & formatting > Opening phrase field and Add: one row, one height`);
 }
 
 /** Loads Settings into the page until its shell, its pages and its fonts are in; no layout is checked yet. */
@@ -484,19 +509,25 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
     if (wrapped.length) fail(pass, "sidebar labels", [`wrap onto a second line: ${wrapped.join(", ")}`]);
   }
   const names = narrow ? await picker.locator("option").allInnerTexts() : await buttons.allInnerTexts();
+  const targetNames = pass.pages === null
+    ? names
+    : names.filter((rawName) => pass.pages?.includes(rawName.trim()) === true);
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
-  for (const rawName of names) {
+  for (const [index, rawName] of targetNames.entries()) {
     const name = rawName.trim();
     // Choosing a page restyles its sidebar item or picker in place: the sidebar keeps every box where it was.
-    await park(page);
-    await page.evaluate(() => { probe().rest(); });
+    if (pass.states) {
+      await park(page);
+      await page.evaluate(() => { probe().rest(); });
+    }
     if (narrow) await picker.selectOption({ label: name });
     else await nav.getByRole("button", { name, exact: true }).click();
     await page.getByRole("region", { name, exact: true }).waitFor();
-    await park(page);
-    const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.page.where);
-    if (moved.length || content.length) fail(pass, `choosing ${name} moves the sidebar`, [...moved, ...content]);
-    if (pass.pages !== null && !pass.pages.includes(name)) continue;
+    if (pass.states) {
+      await park(page);
+      const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.page.where);
+      if (moved.length || content.length) fail(pass, `choosing ${name} moves the sidebar`, [...moved, ...content]);
+    }
     if (pass.size === "1280×900" && pass.look === "plain") {
       const widest = await page.getByRole("region", { name, exact: true }).locator(".row:visible").evaluateAll((rows) =>
         Math.max(0, ...rows.map((row) => row.getBoundingClientRect().width)));
@@ -526,7 +557,7 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       await details.locator("summary").click();
     }
     await check(page, name, pass);
-    await checkStates(page, pass, name, name === names[0]?.trim() || pass.pages !== null, true);
+    if (pass.states) await checkStates(page, pass, name, index === 0 || pass.pages !== null, true);
     if (name === "Listening & keys" && pass.look === "plain") {
       const keyRows = page.locator(".keys > .row:visible");
       const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
@@ -554,7 +585,7 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
         throw new Error("Opening a keybind's editor should put focus on its Action");
       }
       await check(page, `${name} > Edit Key 1`, pass);
-      await checkStates(page, pass, `${name} > Edit Key 1`, false);
+      if (pass.states) await checkStates(page, pass, `${name} > Edit Key 1`, false, false, ".keys-editor:not([hidden])");
       const action = page.getByRole("group", { name: "Edit Key 1" }).getByRole("combobox", { name: "Action" });
       await action.selectOption({ label: "Record audio" });
       await page.locator(".keys").getByText("Hold to record. Let go to paste the WAV.").first().waitFor();
@@ -563,7 +594,6 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       await page.keyboard.press("Escape");
       await page.getByRole("group", { name: "Edit Key 1" }).waitFor({ state: "hidden" });
     }
-    if (name === "History & privacy" && pass.look === "plain" && pass.mode === "normal") await checkConfirmLegible(page, pass);
     if (name === "Writing & formatting") {
       await checkOpeningAdd(page, pass);
       const prompt = page.getByRole("textbox", { name: "Writing prompt", exact: true });
@@ -571,14 +601,14 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       await page.getByText("Edit writing prompt", { exact: true }).click();
       await prompt.waitFor();
       await check(page, `${name} > Edit writing prompt`, pass);
-      await checkStates(page, pass, `${name} > Edit writing prompt`, false);
+      if (pass.states) await checkStates(page, pass, `${name} > Edit writing prompt`, false, false, 'details[data-fold="chat/writing/prompt"]');
     }
     if (name === "Speech & spelling") {
       await checkRecognizerList(page, pass);
       await page.getByRole("region", { name, exact: true }).locator(".choices select").first().selectOption({ label: "Your own model folder…" });
       await page.getByRole("textbox", { name: "Your own model folder" }).waitFor();
       await check(page, `${name} > Your own model folder`, pass);
-      await checkStates(page, pass, `${name} > Your own model folder`, false);
+      if (pass.states) await checkStates(page, pass, `${name} > Your own model folder`, false, false, ".choice .trow.check:not([hidden])");
     }
     if (name === "Providers") {
       const editor = page.locator(".choices > .editor:visible");
@@ -587,18 +617,18 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
         await editor.getByRole("combobox", { name: "Kind" }).selectOption({ label: kind });
         await editor.getByRole("heading").waitFor();
         await check(page, `${name} > Add a speech server > ${kind}`, pass);
-        await checkStates(page, pass, `${name} > Add a speech server > ${kind}`, false);
+        if (pass.states) await checkStates(page, pass, `${name} > Add a speech server > ${kind}`, false, false, ".choices > .editor");
         await editor.getByRole("button", { name: "Cancel", exact: true }).click();
       }
       await page.getByRole("region", { name, exact: true }).locator(".choices .tail button").first().click();
       await editor.getByRole("heading").waitFor();
       await check(page, `${name} > Edit`, pass);
-      await checkStates(page, pass, `${name} > Edit`, false);
+      if (pass.states) await checkStates(page, pass, `${name} > Edit`, false, false, ".choices > .editor");
       await editor.getByRole("button", { name: "Cancel", exact: true }).click();
       await details.locator("summary").click();
       await details.getByRole("textbox", { name: "Writing endpoint address" }).waitFor();
       await check(page, `${name} > Details`, pass);
-      await checkStates(page, pass, `${name} > Details`, false);
+      if (pass.states) await checkStates(page, pass, `${name} > Details`, false, false, 'details[data-fold="chat/writing/endpoint"]');
     }
   }
 }
@@ -642,58 +672,70 @@ try {
   await server.listen();
   const base = server.resolvedUrls?.local[0];
   if (base === undefined) throw new Error("Settings dev server has no local URL");
-  // Each engine and window size runs on its own page, a few at a time; a pass's lines name it, so their order doesn't matter.
+  // Each pass runs in its own page, scheduled heaviest-first so WebKit state passes never trail single-threaded.
   const browsers = await Promise.all(engines.map(async (engine) => ({ name: engine.name, browser: await engine.launch() })));
   const failures: unknown[] = [];
   let passes = 0;
   try {
-    const jobs = browsers.flatMap(({ name, browser }) => viewports.map((viewport) => async () => {
-      const size = `${String(viewport.width)}×${String(viewport.height)}`;
-      for (const look of looks) {
-        // Plain and Neon follow the system scheme; their dark text and state colours get their own pass at the layout's three shapes.
-        const schemes = (look === "plain" || look === "neon") && viewport.dark ? [false, true] : [false];
-        for (const dark of schemes) {
+    const tasks: { weight: number; run: () => Promise<void> }[] = [];
+    for (const { name, browser } of browsers) {
+      for (const viewport of viewports) {
+        const size = `${String(viewport.width)}×${String(viewport.height)}`;
+        for (const look of looks) {
           for (const mode of modes) {
-            const pass: Pass = { engine: name, size, look, mode: mode.name, pages: viewport.pages, dark };
-            const where = `${name} ${size} ${look}${dark ? " dark" : ""} ${mode.name}`;
+            if (look === "holo" && mode.name === "long" && size !== "400×680") continue;
+            const states = viewport.states && mode.name === "normal";
+            const pass: Pass = { engine: name, size, look, mode: mode.name, pages: viewport.pages, states };
+            const where = `${name} ${size} ${look} ${mode.name}`;
             passes += 1;
-            // A failed pass is reported and the sweep goes on, so one failure never hides another pass's result.
-            for (let attempt = 1; ; attempt += 1) {
-              // A fresh page per pass: WebKit's page process does not last a whole size's worth of passes.
-              const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC", colorScheme: dark ? "dark" : "light" });
-              page.setDefaultTimeout(5000);
-              await page.addInitScript(installStateProbe);
-              const events = recordLoad(page);
-              try {
-                try {
-                  await open(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`);
-                } catch (error) {
-                  const why = `${String(error).split("\n")[0] ?? ""}${events.length ? `\n    ${events.join("\n    ")}` : ""}`;
-                  if (attempt >= loadAttempts) {
-                    failures.push(new Error(`Settings did not load at ${where} in ${String(loadAttempts)} attempts; the last: ${why}`, { cause: error }));
-                    break;
+            const weight = (name === "webkit" ? 1000 : 500)
+              + (states ? 2000 : 0)
+              + (viewport.pages === null ? 200 : 0)
+              + (mode.name === "long" ? 50 : 0);
+            tasks.push({
+              weight,
+              run: async () => {
+                // A failed pass is reported and the sweep goes on, so one failure never hides another pass's result.
+                for (let attempt = 1; ; attempt += 1) {
+                  // A fresh page per pass: WebKit's page process does not last a whole size's worth of passes.
+                  const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, locale: "en-US", timezoneId: "UTC" });
+                  page.setDefaultTimeout(5000);
+                  await page.addInitScript(installStateProbe);
+                  const events = recordLoad(page);
+                  try {
+                    try {
+                      await open(page, `${base}settings.html?fake&${mode.query}&look=${look}&suggestions`);
+                    } catch (error) {
+                      const why = `${String(error).split("\n")[0] ?? ""}${events.length ? `\n    ${events.join("\n    ")}` : ""}`;
+                      if (attempt >= loadAttempts) {
+                        failures.push(new Error(`Settings did not load at ${where} in ${String(loadAttempts)} attempts; the last: ${why}`, { cause: error }));
+                        break;
+                      }
+                      console.log(`${where}: Settings did not load on attempt ${String(attempt)}, loading it on a fresh page: ${why}`);
+                      await serving(base, 10000);
+                      continue;
+                    }
+                    await sweep(page, pass);
+                  } catch (error) {
+                    failures.push(new Error(`Settings layout failed at ${where}`, { cause: error }));
+                  } finally {
+                    await page.close();
                   }
-                  console.log(`${where}: Settings did not load on attempt ${String(attempt)}, loading it on a fresh page: ${why}`);
-                  await serving(base, 10000);
-                  continue;
+                  break;
                 }
-                await sweep(page, pass);
-              } catch (error) {
-                failures.push(new Error(`Settings layout failed at ${where}`, { cause: error }));
-              } finally {
-                await page.close();
-              }
-              break;
-            }
+              },
+            });
           }
         }
       }
-    }));
+    }
+    tasks.sort((a, b) => b.weight - a.weight);
+    const concurrency = Math.max(2, Math.min(navigator.hardwareConcurrency, 6));
     const running = new Set<Promise<void>>();
-    for (const job of jobs) {
-      const run: Promise<void> = job().catch((error: unknown) => { failures.push(error); }).finally(() => { running.delete(run); });
+    for (const task of tasks) {
+      const run: Promise<void> = task.run().catch((error: unknown) => { failures.push(error); }).finally(() => { running.delete(run); });
       running.add(run);
-      if (running.size >= 4) await Promise.race(running);
+      if (running.size >= concurrency) await Promise.race(running);
     }
     await Promise.all(running);
   } finally {

@@ -4921,28 +4921,6 @@ describe("last dictation", () => {
   });
 });
 
-describe("attached editor contrast", () => {
-  it.each(["gunmetal", "holo"])("uses a dark surface for the %s look", async (look) => {
-    const style = document.head.appendChild(document.createElement("style"));
-    style.textContent = settingsCss + settingsLooksCss;
-    try {
-      await open();
-      root.dataset["look"] = look;
-      goTo("providers");
-      providers().querySelector<HTMLButtonElement>('.server button[aria-label^="Edit "]')?.click();
-      const editor = providers().querySelector<HTMLElement>(".choices > .editor");
-      if (!editor) throw new Error("no attached editor");
-      // jsdom does not resolve custom properties, so the rule names the token and the Rust test
-      // holds the value the look model resolves for it.
-      const rules = Array.from(style.sheet?.cssRules ?? []).filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule);
-      const rule = rules.find((candidate) => candidate.selectorText === ".choices > .editor");
-      expect(rule?.style.getPropertyValue("background")).toBe("var(--editor-bg)");
-    } finally {
-      style.remove();
-    }
-  });
-});
-
 describe("switch colours", () => {
   it.each(["neon", "holo", "gunmetal"])("draws an off switch in %s without the error colour, and an on switch keeps its on colour", (look) => {
     const style = document.head.appendChild(document.createElement("style"));

@@ -1,6 +1,6 @@
 // Compare the rendered Settings colours with the colours the overlay consumes.
 import { createServer } from "vite";
-import { chromium } from "playwright-core";
+import { chromium, type Page } from "playwright-core";
 import palettes from "../palette.json" with { type: "json" };
 
 const tokens = [
@@ -15,6 +15,40 @@ const tokens = [
   ["pending", "--amber"],
   ["failed", "--warn"],
 ] as const;
+
+/** In Plain, a confirm button's label stays legible on its own fill, at rest and under the pointer (WCAG AA, 4.5:1). */
+async function checkConfirmLegible(page: Page): Promise<string[]> {
+  const region = page.getByRole("region", { name: "History & privacy", exact: true });
+  await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "History & privacy", exact: true }).click();
+  await region.waitFor();
+  await region.getByRole("button", { name: "Clear history", exact: true }).click();
+  const yes = region.getByRole("button", { name: "Yes, clear history", exact: true });
+  const problems: string[] = [];
+  for (const state of ["at rest", "hovered"] as const) {
+    if (state === "hovered") await yes.hover();
+    else await page.mouse.move(0, 0);
+    const ratio = await yes.evaluate((node) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const paint = canvas.getContext("2d", { willReadFrequently: true });
+      if (paint === null) throw new Error("no 2D canvas");
+      const luminance = (colour: string): number => {
+        paint.clearRect(0, 0, 1, 1);
+        paint.fillStyle = colour;
+        paint.fillRect(0, 0, 1, 1);
+        return Array.from(paint.getImageData(0, 0, 1, 1).data.slice(0, 3), (byte) => byte / 255)
+          .map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+          .reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0);
+      };
+      const style = getComputedStyle(node);
+      const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+      return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
+    });
+    if (ratio < 4.5) problems.push(`"Yes, clear history" ${state} has a ${ratio.toFixed(2)}:1 label on its fill`);
+  }
+  await region.getByRole("button", { name: "Keep history", exact: true }).click();
+  return problems;
+}
 
 const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "silent" });
 try {
@@ -49,6 +83,10 @@ try {
             return differences;
           }, { values: palette, aliases: tokens });
           mismatches.push(...differences.map((difference) => `${look} ${theme} ${difference}`));
+          if (look === "plain") {
+            const confirmProblems = await checkConfirmLegible(page);
+            mismatches.push(...confirmProblems.map((problem) => `${look} ${theme} ${problem}`));
+          }
         } finally {
           await page.close();
         }

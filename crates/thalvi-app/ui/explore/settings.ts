@@ -8,6 +8,7 @@ const EPOCH = new Date("2026-11-17T12:00:00Z").getTime();
 const DEFAULT_SEED = 1;
 const DEFAULT_RUNS = 40;
 const TIME_LIMIT_MS = 150_000;
+const CONCURRENCY = Math.max(2, Math.min(navigator.hardwareConcurrency, 6));
 const LOCALE = "en-US";
 const TIME_ZONE = "UTC";
 const PINNED = "fake&at=0";
@@ -99,8 +100,19 @@ const action: fc.Arbitrary<Action> = fc.oneof(
 );
 const trace = fc.array(action, { minLength: 1, maxLength: 60, size: "max" });
 
-/** What the properties look at. Runs in the page, so its helpers live inside it. */
-function observe(): Observation {
+/** Waits two real animation frames, pops any clicked element, and snapshots the page. Runs in the page. */
+async function settleAndObserve(): Promise<{ landed: { what: string; control: boolean }; observation: Observation }> {
+  await new Promise<void>((resolve) => {
+    const raf = Reflect.get(window, "__raf") as (callback: () => void) => void;
+    raf(() => { raf(() => { resolve(); }); });
+  });
+  const rawPressed: unknown = Reflect.get(window, "__pressed");
+  Reflect.deleteProperty(window, "__pressed");
+  const landed = typeof rawPressed === "object" && rawPressed !== null &&
+    "what" in rawPressed && typeof rawPressed.what === "string" &&
+    "control" in rawPressed && typeof rawPressed.control === "boolean"
+    ? { what: rawPressed.what, control: rawPressed.control }
+    : { what: "nothing", control: false };
   const textOf = (node: Node | null): string => node?.textContent?.trim() ?? "";
   const attr = (el: Element, name: string): string => el.getAttribute(name)?.trim() ?? "";
   const doc = document;
@@ -157,7 +169,7 @@ function observe(): Observation {
       downloadFocused: canDownload && active === download,
     };
   }
-  return { focus, onBody, progress, silent, unnamed, wake, now: Date.now() };
+  return { landed, observation: { focus, onBody, progress, silent, unnamed, wake, now: Date.now() } };
 }
 
 /** Scrolls the n-th visible control into view. Runs in the page. */
@@ -177,15 +189,6 @@ function target(n: number): Target | null {
     y: box.top + box.height / 2,
     what: `${el.tagName.toLowerCase()}${el.id === "" ? "" : `#${el.id}`} "${label}"`,
   };
-}
-
-/** What the last press landed on, and whether that can take focus. Runs in the page. */
-function pressed(): { what: string; control: boolean } {
-  const node: unknown = Reflect.get(window, "__pressed");
-  Reflect.deleteProperty(window, "__pressed");
-  if (!(node instanceof Element)) return { what: "nothing", control: false };
-  const control = node.closest("button, input, select, textarea, summary, a[href], [role=button], [role=switch], [role=tab], [tabindex]") !== null;
-  return { what: node.tagName.toLowerCase(), control };
 }
 
 /** Clicks the visible control whose accessible name or text is `wanted`. Runs in the page. */
@@ -242,7 +245,15 @@ async function openContext(session: Session, viewport: { width: number; height: 
   const context = await session.browser.newContext({ viewport, locale: LOCALE, timezoneId: TIME_ZONE });
   await context.addInitScript(() => {
     Reflect.set(window, "__raf", window.requestAnimationFrame.bind(window));
-    document.addEventListener("pointerdown", (event) => { Reflect.set(window, "__pressed", event.target); }, true);
+    document.addEventListener("pointerdown", (event) => {
+      const target = event.target;
+      Reflect.set(window, "__pressed", target instanceof Element
+        ? {
+            what: target.tagName.toLowerCase(),
+            control: target.closest("button, input, select, textarea, summary, a[href], [role=button], [role=switch], [role=tab], [tabindex]") !== null,
+          }
+        : { what: "nothing", control: false });
+    }, true);
     let state = 0x2545f491;
     Math.random = () => {
       state = (state + 0x6d2b79f5) | 0;
@@ -276,7 +287,6 @@ async function gotoSettings(page: Page, base: string, query: string): Promise<vo
   await page.goto(`${base}/settings.html?${query}`, { waitUntil: "commit" });
   await page.locator("nav[aria-label='Settings pages'] button").first().waitFor({ state: "visible" });
   await page.clock.runFor(500);
-  await settle(page);
 }
 
 function checkWakeStatus(wake: Observation["wake"], status: WakeStatus, model?: string): void {
@@ -296,18 +306,16 @@ async function play(session: Session, steps: readonly Step[], query: string, log
   const { context, page, errors } = await openContext(session);
   try {
     await gotoSettings(page, session.base, query);
-    let before = await page.evaluate(observe);
+    let { observation: before } = await page.evaluate(settleAndObserve);
     let progressSince: number | null = null;
     for (const step of steps) {
       let what = "";
-      let pressedPlain = false;
+      let clickedWhat: string | null = null;
       if (step.kind === "click") {
         const hit = "name" in step ? await page.evaluate(targetNamed, step.name) : await page.evaluate(target, step.n);
         if (hit !== null) {
           await page.mouse.click(hit.x, hit.y);
-          const landed = await page.evaluate(pressed);
-          pressedPlain = !landed.control;
-          what = pressedPlain && !hit.what.startsWith("label") ? `${hit.what} (pressed ${landed.what})` : hit.what;
+          clickedWhat = hit.what;
         } else if ("name" in step) {
           throw new Violation(`no visible control named ${step.name}`);
         }
@@ -327,8 +335,11 @@ async function play(session: Session, steps: readonly Step[], query: string, log
         await page.clock.runFor(step.ms);
       }
       await page.clock.runFor(16);
-      await settle(page);
-      const after = await page.evaluate(observe);
+      const { landed, observation: after } = await page.evaluate(settleAndObserve);
+      const pressedPlain = clickedWhat !== null && !landed.control;
+      if (clickedWhat !== null) {
+        what = pressedPlain && !clickedWhat.startsWith("label") ? `${clickedWhat} (pressed ${landed.what})` : clickedWhat;
+      }
       log?.push(`${describe(step, what)}  -> focus ${after.focus}`);
       // A click is the user moving focus only when it presses something that can't take focus: a label hands focus
       // to its control, plain content takes it to the body. A layout shift during the press can put plain content there.
@@ -632,16 +643,62 @@ async function offerLayout(session: Session, size: { width: number; height: numb
   }
 }
 
-async function regressions(session: Session): Promise<void> {
-  for (const regression of REGRESSIONS) {
-    const log: string[] = [];
-    try {
-      await play(session, regression.steps, regression.query ?? PINNED, log);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`#${String(regression.issue)} (${regression.title}) failed: ${message}\n${log.map((line, index) => `  ${String(index + 1)}. ${line}`).join("\n")}`);
+async function runPool(
+  tasks: readonly (() => Promise<void>)[],
+  concurrency: number,
+  deadline?: number,
+  onTimeout?: () => Error,
+): Promise<void> {
+  if (tasks.length === 0) return;
+  let next = 0;
+  const outcome: { stopped: boolean; failures: Error[] } = { stopped: false, failures: [] };
+  const stopped = (): boolean => outcome.stopped;
+  const worker = async (): Promise<void> => {
+    while (!stopped()) {
+      if (deadline !== undefined && Date.now() >= deadline) {
+        outcome.stopped = true;
+        outcome.failures.push(onTimeout?.() ?? new Error(`Timed out after ${String(TIME_LIMIT_MS / 1000)} s`));
+        return;
+      }
+      const index = next;
+      next += 1;
+      const task = tasks[index];
+      if (task === undefined) return;
+      try {
+        await task();
+      } catch (error) {
+        outcome.stopped = true;
+        outcome.failures.push(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
     }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+  if (outcome.failures.length === 0) return;
+  const traceFailures = outcome.failures.filter((error): error is TraceFailure => error instanceof TraceFailure);
+  if (traceFailures.length > 0) {
+    traceFailures.sort((a, b) => a.specIndex - b.specIndex || a.index - b.index);
+    const earliest = traceFailures[0];
+    if (earliest !== undefined) throw earliest;
   }
+  const [firstFailure] = outcome.failures;
+  if (firstFailure !== undefined) throw firstFailure;
+}
+
+async function regressions(session: Session): Promise<void> {
+  const tasks: (() => Promise<void>)[] = [
+    ...REGRESSIONS.map((regression) => async () => {
+      const log: string[] = [];
+      try {
+        await play(session, regression.steps, regression.query ?? PINNED, log);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`#${String(regression.issue)} (${regression.title}) failed: ${message}\n${log.map((line, index) => `  ${String(index + 1)}. ${line}`).join("\n")}`);
+      }
+    }),
+    () => offerLayout(session, { width: 613, height: 858 }),
+  ];
+  await runPool(tasks, CONCURRENCY);
 }
 
 function thrownMessage(error: unknown): string {
@@ -677,6 +734,73 @@ async function explore(session: Session, inputs: Inputs, query: string, start: r
   console.log(`?${query}, seed ${String(inputs.seed)}: ${String(details.numRuns)} runs in ${seconds.toFixed(1)} s`);
 }
 
+interface ExploreSpec {
+  query: string;
+  start: readonly Step[];
+}
+
+class TraceFailure extends Error {
+  readonly specIndex: number;
+  readonly spec: ExploreSpec;
+  readonly index: number;
+  readonly original: unknown;
+
+  constructor(specIndex: number, spec: ExploreSpec, index: number, original: unknown) {
+    super(original instanceof Error ? original.message : String(original));
+    this.specIndex = specIndex;
+    this.spec = spec;
+    this.index = index;
+    this.original = original;
+  }
+}
+
+async function exploreParallel(session: Session, inputs: Inputs, specs: readonly ExploreSpec[]): Promise<void> {
+  const batches = specs.map((spec) => {
+    const traces: Action[][] = [];
+    fc.check(fc.property(trace, (steps) => { traces.push(steps); }), {
+      seed: inputs.seed,
+      numRuns: inputs.numRuns,
+    });
+    return { spec, traces, started: null as number | null, done: 0, ended: null as number | null };
+  });
+  const tasks = batches.flatMap((batch, specIndex) =>
+    batch.traces.map((steps, index) => async () => {
+      batch.started ??= Date.now();
+      try {
+        await play(session, [...batch.spec.start, ...steps], batch.spec.query);
+      } catch (error) {
+        throw new TraceFailure(specIndex, batch.spec, index, error);
+      }
+      batch.done += 1;
+      if (batch.done === batch.traces.length) batch.ended = Date.now();
+    }),
+  );
+  try {
+    await runPool(
+      tasks,
+      CONCURRENCY,
+      Date.now() + TIME_LIMIT_MS,
+      () => new Error(reportFailure(inputs.seed, null, specs.map((spec) => spec.query).join(" & "), `Timed out after ${String(TIME_LIMIT_MS / 1000)} s`, [])),
+    );
+  } catch (caught) {
+    if (!(caught instanceof TraceFailure)) throw caught;
+    const { specIndex, spec, index, original } = caught;
+    const steps = batches[specIndex]?.traces[index] ?? [];
+    const log: string[] = [];
+    let message = thrownMessage(original);
+    try {
+      await play(session, [...spec.start, ...steps], spec.query, log);
+    } catch (replayError) {
+      if (message === "") message = thrownMessage(replayError);
+    }
+    throw new Error(reportFailure(inputs.seed, String(index), spec.query, message, log));
+  }
+  for (const batch of batches) {
+    const seconds = batch.started !== null && batch.ended !== null ? (batch.ended - batch.started) / 1000 : 0;
+    console.log(`?${batch.spec.query}, seed ${String(inputs.seed)}: ${String(batch.traces.length)} runs in ${seconds.toFixed(1)} s`);
+  }
+}
+
 async function serve(): Promise<{ server: ViteDevServer; base: string }> {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "silent" });
   await server.listen();
@@ -693,9 +817,15 @@ async function main(): Promise<void> {
     browser = await chromium.launch({ headless: true });
     const session: Session = { browser, base };
     await regressions(session);
-    await offerLayout(session, { width: 613, height: 858 });
-    await explore(session, inputs, "fake");
-    await explore(session, inputs, `fake&${WAKE_FAULT}`, WAKE_START);
+    const specs: readonly ExploreSpec[] = [
+      { query: "fake", start: [] },
+      { query: `fake&${WAKE_FAULT}`, start: WAKE_START },
+    ];
+    if (inputs.path === undefined) {
+      await exploreParallel(session, inputs, specs);
+    } else {
+      for (const spec of specs) await explore(session, inputs, spec.query, spec.start);
+    }
   } finally {
     await browser?.close();
     await server.close();
