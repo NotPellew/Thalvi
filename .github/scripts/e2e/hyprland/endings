@@ -54,7 +54,7 @@ feed_clip() {
 # it takes no CPU from the on-device model. The overlay is read once, in the background, when the
 # countdown first shows.
 trace_submit() {
-  local clip=$1 tag=$2 done=$3 feed watcher stamper started ocr='' typed='' tick=0
+  local clip=$1 tag=$2 done=$3 feed watcher stamper load started ocr='' typed='' tick=0
   local states=$out/states-$tag.tsv log=$out/typed-$tag.tsv fifo=$probe/watch-$tag
   cp "$probe/clips/$clip.wav" "$run/home/e2e/$clip.wav"
   : > "$log"
@@ -63,6 +63,9 @@ trace_submit() {
   watcher=$!
   while IFS= read -r line; do printf '%s\t%s\n' "$EPOCHREALTIME" "$line"; done < "$fifo" > "$states" &
   stamper=$!
+  # Per-thread CPU across the case, to tell what starves the on-device decoder when it falls behind.
+  top -H -b -d 0.5 -w 200 | awk '/^top -/ { n = 0 } { if (n++ < 22) { print; fflush() } }' > "$out/top-trace-$tag.txt" &
+  load=$!
   timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/$clip.wav" > "$out/feed-$tag.json" &
   feed=$!
   started=$SECONDS
@@ -75,11 +78,11 @@ trace_submit() {
         ocr=$!
       fi
       ! kill -0 "$feed" 2> /dev/null && "$done" "$states" && break
-      (( SECONDS - started < 60 )) || { kill "$watcher"; echo "$tag: the capture did not settle" >&2; return 1; }
+      (( SECONDS - started < 60 )) || { kill "$watcher" "$load"; echo "$tag: the capture did not settle" >&2; return 1; }
     fi
     sleep 0.05
   done
-  kill "$watcher"
+  kill "$watcher" "$load"
   wait "$stamper" || true
   rm -f "$fifo"
   [[ -z $ocr ]] || wait "$ocr" || true
