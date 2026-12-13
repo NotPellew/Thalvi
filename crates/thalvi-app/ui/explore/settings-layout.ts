@@ -1,7 +1,7 @@
 // Sweep the rendered Settings controls, labels and messages at the supported window sizes, in every look and content mode.
 
 import { createServer } from "vite";
-import { chromium, webkit, type Browser, type Page } from "playwright-core";
+import { chromium, webkit, type Browser, type Locator, type Page } from "playwright-core";
 import { fullTextMissing, installStateProbe, measureSettingsBoxes, type StateProbe } from "./settings-boxes.ts";
 
 declare const process: { exitCode: number | undefined };
@@ -38,8 +38,10 @@ interface Pass {
   mode: string;
   /** The pages this size checks; null checks every page. */
   pages: readonly string[] | null;
-  /** Whether this pass checks hover, focus and control state stability. */
+  /** Whether this pass checks hover, focus and control state stability across page and sub-panels. */
   states: boolean;
+  /** Whether this pass checks compact-sidebar hover, focus and page selection without full page state sweeps. */
+  sidebarStates: boolean;
 }
 
 async function check(page: Page, state: string, pass: Pass): Promise<void> {
@@ -61,11 +63,9 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
       const index = Number(await field.getAttribute("data-overflowing-value"));
       const fieldState = await field.evaluate((node) => {
         const isSelect = node instanceof HTMLSelectElement;
-        const sig = isSelect
-          ? `${String(node.clientWidth)}:${node.selectedOptions[0]?.textContent ?? ""}`
-          : node instanceof HTMLInputElement
-            ? `${String(node.scrollWidth)}x${String(node.clientWidth)}:${node.value}`
-            : "";
+        const sig = !isSelect && node instanceof HTMLInputElement
+          ? `${String(node.scrollWidth)}x${String(node.clientWidth)}:${node.value}`
+          : "";
         return { isSelect, sig, cached: sig !== "" && node.getAttribute("data-scroll-route-ok") === sig };
       });
       if (fieldState.cached) {
@@ -85,12 +85,9 @@ async function check(page: Page, state: string, pass: Pass): Promise<void> {
         await page.keyboard.press("Tab");
         const tabbed = await field.evaluate((select) => document.activeElement === select ? null : "Tab does not come back to it");
         const focused = tabbed ?? await field.evaluate(fullTextMissing);
+        await field.evaluate((select: HTMLSelectElement) => { select.blur(); });
         const missing = [hovered === null ? null : `hovered: ${hovered}`, left === null ? "its full name stays shown after the pointer leaves" : null,
           focused === null ? null : `reached with Tab: ${focused}`].filter((reason) => reason !== null);
-        await field.evaluate((select: HTMLSelectElement, { ok, sig }) => {
-          select.blur();
-          if (ok && sig !== "") select.setAttribute("data-scroll-route-ok", sig);
-        }, { ok: missing.length === 0, sig: fieldState.sig });
         if (missing.length === 0) scrolled.add(index);
         else routes.set(index, missing.join("; "));
         continue;
@@ -336,7 +333,7 @@ async function checkStates(page: Page, pass: Pass, name: string, withNav: boolea
   await park(page);
   let cycled = false;
   let ready = true;
-  if (within === undefined) {
+  if (within === undefined || within === "nav") {
     await page.evaluate(() => { document.querySelector<HTMLElement>("nav input, nav select")?.focus(); });
   } else {
     ready = await page.evaluate((selector) => {
@@ -377,9 +374,14 @@ async function checkStates(page: Page, pass: Pass, name: string, withNav: boolea
   }
 }
 
-/** Two animation frames: long enough for a click's restyle and any text it sets to land. */
-async function settle(page: Page): Promise<void> {
-  await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); }));
+async function clickCenter(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  const box = await target.boundingBox();
+  if (box === null) {
+    await target.click();
+    return;
+  }
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
 /** A switch saves and flips: once its Applied confirmation is shown, flipping it back and forth moves nothing. */
@@ -391,12 +393,14 @@ async function checkSwitches(page: Page, pass: Pass, name: string): Promise<void
     if (!await toggle.isVisible() || !await toggle.isEnabled()) continue;
     flipped += 1;
     const label = await toggle.evaluate((node) => node.closest(".row")?.getAttribute("data-label") ?? node.getAttribute("aria-label") ?? "?");
-    await toggle.click();
-    await settle(page);
-    await page.evaluate((controls) => { probe().rest(controls); }, controls);
-    await toggle.click();
-    await settle(page);
-    const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.switches[label]?.where);
+    await clickCenter(page, toggle);
+    await page.evaluate((selector) => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => { requestAnimationFrame(() => { probe().rest(selector); resolve(); }); });
+    }), controls);
+    await clickCenter(page, toggle);
+    const { problems: moved, content } = await page.evaluate((where) => new Promise<ReturnType<StateProbe["moved"]>>((resolve) => {
+      requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(probe().moved(where)); }); });
+    }), stateContent.switches[label]?.where);
     problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `flipping ${label} ${problem}`));
   }
   if (problems.length) fail(pass, `${name} > switches`, problems);
@@ -440,13 +444,15 @@ async function checkSelections(page: Page, pass: Pass, name: string): Promise<vo
     const label = await choice.evaluate((node) => (node instanceof HTMLInputElement ? node.labels?.[0]?.textContent : node.textContent)?.trim().slice(0, 48) ?? "?");
     const where = await choice.evaluate((node, groups) => groups.find(({ group }) => node.closest(group) !== null)?.where, stateContent.choices);
     chosen += 1;
-    await choice.click();
-    await settle(page);
-    await page.evaluate((controls) => { probe().rest(controls); }, controls);
-    await page.locator("[data-original-choice]").click();
-    await settle(page);
+    await clickCenter(page, choice);
+    await page.evaluate((selector) => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => { requestAnimationFrame(() => { probe().rest(selector); resolve(); }); });
+    }), controls);
+    await clickCenter(page, page.locator("[data-original-choice]"));
     await page.locator("[data-original-choice]").evaluate((node) => { node.removeAttribute("data-original-choice"); });
-    const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), where);
+    const { problems: moved, content } = await page.evaluate((targetWhere) => new Promise<ReturnType<StateProbe["moved"]>>((resolve) => {
+      requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(probe().moved(targetWhere)); }); });
+    }), where);
     problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `choosing ${label} ${problem}`));
   }
   if (chosen === 0) return;
@@ -516,14 +522,14 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
   for (const [index, rawName] of targetNames.entries()) {
     const name = rawName.trim();
     // Choosing a page restyles its sidebar item or picker in place: the sidebar keeps every box where it was.
-    if (pass.states) {
+    if (pass.states || pass.sidebarStates) {
       await park(page);
       await page.evaluate(() => { probe().rest(); });
     }
     if (narrow) await picker.selectOption({ label: name });
-    else await nav.getByRole("button", { name, exact: true }).click();
+    else await clickCenter(page, nav.getByRole("button", { name, exact: true }));
     await page.getByRole("region", { name, exact: true }).waitFor();
-    if (pass.states) {
+    if (pass.states || pass.sidebarStates) {
       await park(page);
       const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.page.where);
       if (moved.length || content.length) fail(pass, `choosing ${name} moves the sidebar`, [...moved, ...content]);
@@ -558,6 +564,7 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
     }
     await check(page, name, pass);
     if (pass.states) await checkStates(page, pass, name, index === 0 || pass.pages !== null, true);
+    else if (pass.sidebarStates && index === 0) await checkStates(page, pass, "sidebar", true, false, "nav");
     if (name === "Listening & keys" && pass.look === "plain") {
       const keyRows = page.locator(".keys > .row:visible");
       const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
@@ -633,10 +640,12 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
   }
 }
 
-const engines: { name: string; launch: () => Promise<Browser> }[] = [
-  { name: "chromium", launch: () => chromium.launch() },
-  { name: "webkit", launch: () => webkit.launch() },
-];
+type EngineName = "chromium" | "webkit";
+
+const engines: Record<EngineName, () => Promise<Browser>> = {
+  chromium: () => chromium.launch(),
+  webkit: () => webkit.launch(),
+};
 
 /** What a page reported while loading: failed and refused requests, error responses, script errors and crashes. */
 function recordLoad(page: Page): string[] {
@@ -672,29 +681,35 @@ try {
   await server.listen();
   const base = server.resolvedUrls?.local[0];
   if (base === undefined) throw new Error("Settings dev server has no local URL");
-  // Each pass runs in its own page, scheduled heaviest-first so WebKit state passes never trail single-threaded.
-  const browsers = await Promise.all(engines.map(async (engine) => ({ name: engine.name, browser: await engine.launch() })));
+  // Each worker owns its own dedicated browser per engine so concurrent WebKit passes do not contend on one UIProcess.
+  const concurrency = Math.max(2, Math.min(navigator.hardwareConcurrency, 6));
+  const workerSlots = Array.from({ length: concurrency }, () => new Map<EngineName, Browser>());
   const failures: unknown[] = [];
   let passes = 0;
   try {
-    const tasks: { weight: number; run: () => Promise<void> }[] = [];
-    for (const { name, browser } of browsers) {
+    const tasks: { engine: EngineName; weight: number; run: (browser: Browser) => Promise<void> }[] = [];
+    for (const name of ["chromium", "webkit"] as const) {
       for (const viewport of viewports) {
         const size = `${String(viewport.width)}×${String(viewport.height)}`;
         for (const look of looks) {
           for (const mode of modes) {
             if (look === "holo" && mode.name === "long" && size !== "400×680") continue;
-            const states = viewport.states && mode.name === "normal";
-            const pass: Pass = { engine: name, size, look, mode: mode.name, pages: viewport.pages, states };
+            const states = (viewport.states && mode.name === "normal")
+              || (mode.name === "long" && ((look === "plain" && size === "400×680") || (look === "gunmetal" && size === "1280×900")));
+            const sidebarStates = !states && mode.name === "normal" && (size === "561×680" || size === "613×858");
+            const pass: Pass = { engine: name, size, look, mode: mode.name, pages: viewport.pages, states, sidebarStates };
             const where = `${name} ${size} ${look} ${mode.name}`;
             passes += 1;
             const weight = (name === "webkit" ? 1000 : 500)
               + (states ? 2000 : 0)
+              + (states && (look === "gunmetal" || look === "holo") ? 300 : 0)
+              + (sidebarStates ? 400 : 0)
               + (viewport.pages === null ? 200 : 0)
               + (mode.name === "long" ? 50 : 0);
             tasks.push({
+              engine: name,
               weight,
-              run: async () => {
+              run: async (browser) => {
                 // A failed pass is reported and the sweep goes on, so one failure never hides another pass's result.
                 for (let attempt = 1; ; attempt += 1) {
                   // A fresh page per pass: WebKit's page process does not last a whole size's worth of passes.
@@ -730,16 +745,27 @@ try {
       }
     }
     tasks.sort((a, b) => b.weight - a.weight);
-    const concurrency = Math.max(2, Math.min(navigator.hardwareConcurrency, 6));
-    const running = new Set<Promise<void>>();
-    for (const task of tasks) {
-      const run: Promise<void> = task.run().catch((error: unknown) => { failures.push(error); }).finally(() => { running.delete(run); });
-      running.add(run);
-      if (running.size >= concurrency) await Promise.race(running);
-    }
-    await Promise.all(running);
+    let nextTask = 0;
+    const worker = async (slot: Map<EngineName, Browser>): Promise<void> => {
+      for (;;) {
+        const task = tasks[nextTask];
+        nextTask += 1;
+        if (task === undefined) return;
+        let browser = slot.get(task.engine);
+        if (browser === undefined) {
+          browser = await engines[task.engine]();
+          slot.set(task.engine, browser);
+        }
+        try {
+          await task.run(browser);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    };
+    await Promise.all(workerSlots.map(worker));
   } finally {
-    await Promise.all(browsers.map(({ browser }) => browser.close()));
+    await Promise.all(workerSlots.flatMap((slot) => Array.from(slot.values(), (browser) => browser.close())));
   }
   console.log(`${String(passes)} passes run`);
   if (failures.length) throw new AggregateError(failures, "Settings layout sweep failed");

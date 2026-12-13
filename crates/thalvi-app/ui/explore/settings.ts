@@ -673,16 +673,37 @@ async function runPool(
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
-  if (outcome.failures.length === 0) return;
-  const traceFailures = outcome.failures.filter((error): error is TraceFailure => error instanceof TraceFailure);
-  if (traceFailures.length > 0) {
-    traceFailures.sort((a, b) => a.specIndex - b.specIndex || a.index - b.index);
-    const earliest = traceFailures[0];
-    if (earliest !== undefined) throw earliest;
+  const workers = Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+  let timedOutError: Error | undefined;
+  if (deadline === undefined) {
+    await workers;
+  } else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        outcome.stopped = true;
+        reject(onTimeout?.() ?? new Error(`Timed out after ${String(TIME_LIMIT_MS / 1000)} s`));
+      }, Math.max(0, deadline - Date.now()));
+    });
+    try {
+      await Promise.race([workers, timeout]);
+    } catch (error) {
+      timedOutError = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  const [firstFailure] = outcome.failures;
-  if (firstFailure !== undefined) throw firstFailure;
+  if (outcome.failures.length > 0) {
+    const traceFailures = outcome.failures.filter((error): error is TraceFailure => error instanceof TraceFailure);
+    if (traceFailures.length > 0) {
+      traceFailures.sort((a, b) => a.specIndex - b.specIndex || a.index - b.index);
+      const earliest = traceFailures[0];
+      if (earliest !== undefined) throw earliest;
+    }
+    const [firstFailure] = outcome.failures;
+    if (firstFailure !== undefined) throw firstFailure;
+  }
+  if (timedOutError !== undefined) throw timedOutError;
 }
 
 async function regressions(session: Session): Promise<void> {

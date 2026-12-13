@@ -452,6 +452,8 @@ export function installStateProbe(): void {
   const targets = (): Element[] => Array.from(document.querySelectorAll("[data-state-probe]"))
     .sort((a, b) => Number(a.getAttribute("data-state-probe")) - Number(b.getAttribute("data-state-probe")));
   const follows = (first: Element, second: Element): boolean => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const scopeRoot = (within?: string): (ParentNode & Node) | null =>
+    within === undefined ? document : within === "nav" ? document.querySelector("nav") : document.querySelector(`main section[data-page]:not([hidden]) ${within}`);
   const probe: StateProbe = {
     rest(controls) {
       cache.clear();
@@ -537,7 +539,7 @@ export function installStateProbe(): void {
     mark(selector, withNav, within) {
       firstTabbed = null;
       for (const element of document.querySelectorAll("[data-state-probe]")) element.removeAttribute("data-state-probe");
-      const root = within === undefined ? document : document.querySelector(`main section[data-page]:not([hidden]) ${within}`);
+      const root = scopeRoot(within);
       if (root === null) {
         marked = [];
         return 0;
@@ -567,7 +569,7 @@ export function installStateProbe(): void {
       const target = document.activeElement;
       if (target === null || target === document.body) return { problems: [], counted: false, done: false };
       if (within !== undefined) {
-        const container = document.querySelector(`main section[data-page]:not([hidden]) ${within}`);
+        const container = scopeRoot(within);
         if (container === null || !container.contains(target) || (firstTabbed !== null && target === firstTabbed)) {
           firstTabbed = null;
           return { problems: [], counted: false, done: true };
