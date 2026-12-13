@@ -1,0 +1,190 @@
+# shellcheck shell=bash disable=SC2154  # the variables and helpers of e2e-linux
+# The write key, the spoken endings Hyprland delivers differently from GNOME, and a clean quit:
+# case functions that .github/scripts/e2e-linux runs through run_case once its on-device app listens
+# for its wake word, the loopback writing model listens and the speech clips exist. Wake captures
+# are fed with `ctl feed`. Quit goes last.
+
+writing_requests() {
+  [[ -s $run/out/openai.jsonl ]] || { echo 0; return; }
+  jq -s '[.[] | select(.path == "/v1/chat/completions")] | length' "$run/out/openai.jsonl"
+}
+
+# The writing model got exactly ADDED requests since it had BEFORE.
+expect_writing_requests() {
+  local before=$1 added=$2 tag=$3 count
+  count=$(writing_requests)
+  (( count - before == added )) ||
+    { echo "$tag: the writing model got $((count - before)) requests, expected $added" >&2; return 1; }
+}
+
+typed_any() { [[ -s $run/out/typed.txt ]]; }
+
+# The victim holds exactly the writing model's rewrite of the words in its last request.
+rewritten() {
+  python3 -c '
+import json
+import sys
+
+typed = open(sys.argv[1], encoding="utf-8").read().strip()
+words = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8")][-1]["words"].strip()
+raise SystemExit(typed != words.upper() or typed == words)
+' "$run/out/typed.txt" "$run/out/openai.jsonl"
+}
+
+typed_rewrite() {
+  local tag=$1
+  await 60 "the rewrite to be typed ($tag)" typed_any
+  await 10 "the whole rewrite ($tag)" rewritten
+  cp "$run/out/typed.txt" "$out/typed-$tag.txt"
+}
+
+typed_is() { "$check" transcript "$1" "$(cat "$run/out/typed.txt")" > /dev/null 2>&1; }
+
+# Feeds CLIP as the microphone and waits for the feed to end.
+feed_clip() {
+  local clip=$1 tag=$2
+  cp "$probe/clips/$clip.wav" "$run/home/e2e/$clip.wav"
+  timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/$clip.wav" > "$out/feed-$tag.json"
+  jq -e '.ok == true' "$out/feed-$tag.json" > /dev/null
+}
+
+# Feeds a submit clip and samples state and the victim's bytes until the feed has ended and DONE
+# holds, one tab-separated line per sample: epoch seconds, state JSON, the bytes typed as hex. The
+# overlay is read once, at the first sample that shows the countdown.
+trace_submit() {
+  local clip=$1 tag=$2 done=$3 feed started
+  cp "$probe/clips/$clip.wav" "$run/home/e2e/$clip.wav"
+  timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/$clip.wav" > "$out/feed-$tag.json" &
+  feed=$!
+  started=$SECONDS
+  : > "$out/trace-$tag.tsv"
+  while kill -0 "$feed" 2> /dev/null || ! "$done"; do
+    (( SECONDS - started < 60 )) || { echo "$tag: the capture did not settle" >&2; return 1; }
+    printf '%s\t%s\t%s\n' "$(date +%s.%N)" \
+      "$(timeout 3 "$rig" ctl "$run" state | jq -c '{state, awaiting: (.awaiting_confirmation // false), overlay}')" \
+      "$(od -An -tx1 "$run/out/typed.txt" | tr -d ' \n')" >> "$out/trace-$tag.tsv"
+    if [[ ! -s $out/countdown-$tag.txt ]] && tail -n1 "$out/trace-$tag.tsv" | grep -q '"awaiting":true'; then
+      overlay_text "countdown-$tag" || true
+    fi
+  done
+  wait "$feed"
+}
+
+entered() { grep -q $'\r' "$run/out/typed.txt" && state_has '.state == "listening"'; }
+settled() { state_has '.state == "listening" or .state == "capturing"'; }
+
+# write key: F10's exact binds around speech; the writing model's rewrite arrives, not the words.
+case_write_key() {
+  local before
+  before=$(writing_requests)
+  : > "$run/out/typed.txt"
+  hold_clip F10 "$probe/clips/write-key.wav" write-key
+  typed_rewrite write-key
+  expect_writing_requests "$before" 1 write-key
+}
+
+# write that out: the wake word, words, then the ending; the rewrite arrives.
+case_write_that_out() {
+  local before
+  before=$(writing_requests)
+  : > "$run/out/typed.txt"
+  feed_clip write-that-out write-that-out
+  typed_rewrite write-that-out
+  expect_writing_requests "$before" 1 write-that-out
+}
+
+# paste that: the words themselves, and no writing request.
+case_paste_that() {
+  local before
+  before=$(writing_requests)
+  : > "$run/out/typed.txt"
+  feed_clip paste-that paste-that
+  await 30 "the words to be pasted" typed_any
+  await 10 "the whole sentence" typed_is "Please call me back"
+  cp "$run/out/typed.txt" "$out/typed-paste-that.txt"
+  expect_writing_requests "$before" 0 paste-that
+}
+
+# submit: the countdown shows the words with nothing typed; the words, then one Enter, arrive only
+# once the submit pause has passed.
+case_submit() {
+  local before
+  before=$(writing_requests)
+  : > "$run/out/typed.txt"
+  trace_submit submit submit entered
+  expect_writing_requests "$before" 0 submit
+  python3 - "$out/trace-submit.tsv" "$submit_pause" <<'EOF'
+import json
+import sys
+
+samples = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    at, state, typed = line.rstrip("\n").split("\t")
+    samples.append((float(at), json.loads(state), bytes.fromhex(typed)))
+waiting = [s for s in samples if s[1]["awaiting"]]
+if not waiting:
+    raise SystemExit("submit: the countdown never showed")
+early = [s for s in waiting if s[2]]
+if early:
+    raise SystemExit(f"submit: {early[0][2]!r} was typed during the countdown")
+entered = [s for s in samples if b"\r" in s[2]]
+if not entered:
+    raise SystemExit("submit: Enter never arrived")
+typed = samples[-1][2]
+if typed.count(b"\r") != 1 or not typed.endswith(b"\r") or not typed[:-1].strip():
+    raise SystemExit(f"submit: expected the words, then one Enter, got {typed!r}")
+shown = entered[0][0] - waiting[0][0]
+# The countdown is first seen up to one sample after it starts, so a second of the pause is spared.
+if shown < float(sys.argv[2]) - 1:
+    raise SystemExit(f"submit: Enter came {shown:.2f} s after the countdown appeared")
+print(f"submit: Enter {shown:.2f} s after the countdown appeared")
+EOF
+  grep -qi 'hello there' "$out/countdown-submit.txt" ||
+    { echo "submit: the countdown overlay did not show the words: $(cat "$out/countdown-submit.txt")" >&2; return 1; }
+  "$check" transcript "Hello there," "$(tr -d '\r' < "$run/out/typed.txt")"
+  cp "$run/out/typed.txt" "$out/typed-submit.txt"
+}
+
+# submit, then more talking: speech during the pause withdraws the submit; nothing is typed, and by
+# the end of the feed the pause has long passed.
+case_submit_more() {
+  local before
+  before=$(writing_requests)
+  : > "$run/out/typed.txt"
+  trace_submit submit-more submit-more settled
+  python3 - "$out/trace-submit-more.tsv" <<'EOF'
+import json
+import sys
+
+samples = [line.rstrip("\n").split("\t") for line in open(sys.argv[1], encoding="utf-8")]
+if not any(json.loads(state)["awaiting"] for _, state, _ in samples):
+    raise SystemExit("submit-more: the submit was never armed, so speech during its pause was not tested")
+if samples[-1][2]:
+    raise SystemExit(f"submit-more: {bytes.fromhex(samples[-1][2])!r} was typed")
+EOF
+  if state_has '.state == "capturing"'; then
+    timeout 12 "$rig" ctl "$run" cancel | jq -e '.took_effect == true' > /dev/null
+  fi
+  typed_nothing submit-more
+  expect_writing_requests "$before" 0 submit-more
+}
+
+# clean quit: the process exits, its hold binds go and its request socket is removed.
+case_quit() {
+  local pid
+  pid=$(sed -n 's/^pid=//p' "$out/executable-proof-$cur_tag.txt")
+  "$rig" hypr "$run" binds -j > "$out/binds-before-quit.json"
+  check_four_binds "$out/binds-before-quit.json" "$mount_at/usr/bin/thalvi-desktop"
+  timeout 12 "$rig" ctl "$run" quit | jq -e '.took_effect == true' > /dev/null
+  hypr_exec "quit-$cur_tag" "deadline=\$((SECONDS + 20))
+while kill -0 '$pid' 2>/dev/null; do
+  (( SECONDS < deadline )) || exit 1
+  sleep 0.1
+done
+echo exited > /tmp/out/quit-$cur_tag.txt"
+  await 25 "the app to exit after quit" test -s "$run/out/quit-$cur_tag.txt"
+  "$rig" hypr "$run" binds -j > "$out/binds-after-quit.json"
+  jq -e '[.[] | select(.key == "F9" or .key == "F10" or (.arg | contains("thalvi-desktop")))] | length == 0' \
+    "$out/binds-after-quit.json" > /dev/null || { echo "quit: hold binds remain" >&2; return 1; }
+  [[ ! -e $run/rt/thalvi.sock ]] || { echo "quit: the request socket remains" >&2; return 1; }
+}

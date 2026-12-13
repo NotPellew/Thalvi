@@ -1,0 +1,209 @@
+# shellcheck shell=bash disable=SC2154  # the variables and helpers of e2e-linux
+# Pause, cancel and recognizer failures on Hyprland: case functions that .github/scripts/e2e-linux
+# runs through run_case once its app answers with wake words on, the loopback fakes listen and the
+# speech clips exist. Every case ends with a normal F9 dictation, which proves the session recovered.
+
+normal_entry() {
+  printf '{"kind":"realtime","id":"fake","name":"Fake","active":true,"address":"ws://127.0.0.1:%s","model":"fake"}' "$fake_port"
+}
+
+# Makes ENTRY the only speech entry and waits until the app takes keys with it. A failed last
+# capture leaves its status up, which does not keep the next capture from starting.
+use_entry() {
+  local entry=$1 name
+  name=$(jq -r .name <<< "$entry")
+  timeout 12 "$rig" ctl "$run" settings set "{\"stt\":{\"entries\":[$entry]}}" | jq -e '.ok' > /dev/null
+  await 30 "the entry $name to be in use" state_has \
+    ".state != \"loading\" and .state != \"capturing\" and .recognizer.status != \"loading\" and .recognizer.name == \"$name\""
+}
+
+captures() {
+  local metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
+  [[ -s $metrics ]] || { echo 0; return; }
+  jq -s '[.[] | select(.event == "desktop_capture_flow")] | length' "$metrics"
+}
+
+typed_nothing() {
+  [[ ! -s $run/out/typed.txt ]] || {
+    echo "$1: the victim received $(od -An -c "$run/out/typed.txt" | tr -s ' ')" >&2
+    return 1
+  }
+}
+
+# The overlay's text by OCR, kept as NAME.png and NAME.txt in OUT_DIR.
+overlay_text() {
+  local name=$1
+  "$rig" hypr "$run" layers -j | jq -e \
+    'first(.. | objects | select(.namespace? == "Thalvi overlay") | {x, y, w, h})' > "$probe/overlay.json" || return 1
+  timeout 10 "$rig" shot "$run" "$name" > /dev/null || return 1
+  python3 - "$run/out/$name.png" "$out/$name.png" "$probe/overlay.json" <<'PY' || return 1
+import json
+import sys
+
+from PIL import Image
+
+box = json.load(open(sys.argv[3], encoding="utf-8"))
+with Image.open(sys.argv[1]) as shot:
+    overlay = shot.crop((box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"])).convert("L")
+    # The overlay's small type reads reliably only when enlarged.
+    overlay.resize((overlay.width * 3, overlay.height * 3), Image.LANCZOS).save(sys.argv[2])
+PY
+  tesseract "$out/$name.png" stdout 2> /dev/null | tr -s '\n' ' ' > "$out/$name.txt"
+}
+
+overlay_says() {
+  overlay_text "$1" && grep -qiF "$2" "$out/$1.txt"
+}
+
+# The overlay is hidden, and a screenshot of where it was no longer shows TEXT.
+overlay_hidden() {
+  state_has '.overlay.state == "hidden"' || return 1
+  if overlay_text "$1"; then
+    ! grep -qiF "$2" "$out/$1.txt"
+  fi
+}
+
+# A failure the app shows after a hold: its state, overlay headline and OCR of the overlay.
+await_failure() {
+  local tag=$1 headline=$2 seconds=$3
+  await "$seconds" "the $tag failure \"$headline\"" state_has \
+    ".state == \"failed\" and .failure.headline == \"$headline\" and .overlay.headline == \"$headline\""
+  await 10 "the overlay to show \"$headline\"" overlay_says "failure-$tag" "${headline%% — *}"
+  timeout 8 "$rig" ctl "$run" state > "$out/state-$tag.json"
+}
+
+# Polls `status`, which must answer at once while a connection hangs, until the capture failed.
+responsive_until_failed() {
+  timeout 3 "$rig" ctl "$run" status > "$probe/status.json" ||
+    { echo "never answers: the app stopped answering its socket" >&2; exit 1; }
+  jq -c . "$probe/status.json" >> "$out/never-answers-status.jsonl"
+  state_has '.state == "failed"'
+}
+
+sessions_over() { (( $(grep -c 'session outcome' "$run/out/fake-asr.log") > $1 )); }
+
+# pause: the microphone closes, so neither a hold nor a wake word starts a capture.
+case_pause() {
+  local before
+  use_entry "$(normal_entry)"
+  await 60 "the app to listen for its wake word" state_has '.state == "listening"'
+  dictation pause-before
+  before=$(captures)
+  : > "$run/out/typed.txt"
+  timeout 12 "$rig" ctl "$run" pause > "$out/pause.json"
+  jq -e '.took_effect == true' "$out/pause.json" > /dev/null
+  state_has '.state == "paused" and .paused == true and .overlay.state == "hidden"'
+  timeout 30 "$rig" ctl "$run" feed /home/rig/e2e/wake.wav > "$out/pause-feed.json" || true
+  jq -e '.took_effect == false and .error == "Thalvi is paused."' "$out/pause-feed.json" > /dev/null
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
+  await 15 "the paused app to refuse F9" state_has \
+    '.paused == true and .failure.headline == "Paused — key ignored"'
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
+  timeout 8 "$rig" ctl "$run" state > "$out/state-paused.json"
+  jq -e '.paused == true and .state != "capturing"' "$out/state-paused.json" > /dev/null
+  typed_nothing pause
+  [[ $(captures) == "$before" ]] || { echo "pause: a capture ran while paused" >&2; return 1; }
+  timeout 12 "$rig" ctl "$run" resume | jq -e '.took_effect == true' > /dev/null
+  await 30 "the app to listen again after resume" state_has '.state == "listening" and .paused == false'
+  dictation pause-recovery
+}
+
+# cancel mid-capture: half the fixture, cancel, then the hold ends; nothing is typed.
+case_cancel_capture() {
+  local sessions queued
+  use_entry "$(normal_entry)"
+  : > "$run/out/typed.txt"
+  sessions=$(grep -c 'session outcome' "$run/out/fake-asr.log" || true)
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
+  await 15 "F9 to start capture (cancel)" capturing
+  queued=$("$rig" say "$run" "$probe/half-feed.wav")
+  await 30 "half the fixture to play" played "${queued#QUEUED=}"
+  await 10 "the overlay to show the capture" overlay_says cancel-capturing listening
+  timeout 12 "$rig" ctl "$run" cancel > "$out/cancel-capture.json"
+  jq -e '.took_effect == true' "$out/cancel-capture.json" > /dev/null
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
+  await 15 "the overlay to hide after cancel" overlay_hidden cancel-hidden listening
+  await 15 "the cancelled session to end at the server" sessions_over "$sessions"
+  jq -se 'map(select(.event == "desktop_capture_flow"))[-1] | .outcome == "cancelled"' \
+    "$run/home/.local/share/thalvi/recordings/metrics.jsonl" > /dev/null
+  typed_nothing cancel-capture
+  dictation cancel-capture-recovery keep
+}
+
+# cancel while delivering: the transcription server holds its final until after the cancel. An
+# upload entry waits seconds for its final; a realtime entry pastes what it has 250 ms after release.
+case_cancel_delivery() {
+  local reply=$run/out/openai.reply
+  printf 'Cancelled words must never appear.\n' > "$reply"
+  : > "$run/out/openai.hold"
+  : > "$run/out/typed.txt"
+  use_entry '{"kind":"open_ai","id":"upload","name":"Upload","active":true,"address":"http://127.0.0.1:18083/v1","model":"fake"}'
+  hold_clip F9 "$probe/dictation-feed.wav" cancel-delivery
+  await 30 "the app to wait for the held final" state_has '.state == "transcribing"'
+  await 10 "the server to hold the upload" grep -q '"held": true' "$run/out/openai.jsonl"
+  timeout 12 "$rig" ctl "$run" cancel > "$out/cancel-delivery.json"
+  jq -e '.took_effect == true' "$out/cancel-delivery.json" > /dev/null
+  state_has '.state == "listening"'
+  rm "$run/out/openai.hold"
+  await 15 "the held final to be sent" grep -q '"answered"' "$run/out/openai.jsonl"
+  typed_nothing cancel-delivery
+  printf '%s\n' "$expected" > "$reply"
+  # Kept: a late delivery of the cancelled words would show before the recovery's transcript.
+  dictation cancel-delivery-recovery keep
+}
+
+# server gone: the realtime server is cut off after its partial, mid-hold; it serves the next one.
+case_server_gone() {
+  local queued
+  : > "$run/out/typed.txt"
+  use_entry "{\"kind\":\"realtime\",\"id\":\"drop\",\"name\":\"Drop\",\"active\":true,\"address\":\"ws://127.0.0.1:$drop_port\",\"model\":\"fake\"}"
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
+  await 15 "F9 to start capture (server gone)" capturing
+  queued=$("$rig" say "$run" "$probe/dictation-feed.wav")
+  await 30 "the server to drop the connection" grep -q 'dropping the connection' "$run/out/fake-drop.log"
+  await 30 "the fixture to play" played "${queued#QUEUED=}"
+  await_failure server-gone "Speech server hung up — Settings" 20
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
+  await 10 "the hold to end" state_has '.state != "capturing"'
+  typed_nothing server-gone
+  dictation server-gone-recovery keep
+}
+
+# key refused: the recognizer answers the handshake with a refusal of the key.
+case_key_refused() {
+  local keyed
+  keyed="{\"kind\":\"realtime\",\"id\":\"keyed\",\"name\":\"Keyed\",\"active\":true,\"address\":\"ws://127.0.0.1:$key_port\",\"model\":\"fake\",\"api_key\":"
+  : > "$run/out/typed.txt"
+  use_entry "$keyed\"wrong-key\"}"
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
+  await_failure key-refused "Speech recognition failed — Settings" 30
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
+  state_has '.recognizer.status == "failed"'
+  # A recognizer's own words stay out of `state`; Copy error carries them.
+  timeout 12 "$rig" ctl "$run" copy-error | jq -e '.took_effect == true' > /dev/null
+  "$rig" sh "$run" wl-paste -n > "$out/copied-error-key-refused.txt"
+  grep -qF 'reported a problem: The API key was refused.' "$out/copied-error-key-refused.txt"
+  grep -q 'outcome=refused_key' "$run/out/fake-key.log"
+  typed_nothing key-refused
+  use_entry "$keyed\"e2e-key\"}"
+  dictation key-refused-recovery keep
+}
+
+# never answers: the port accepts the connection and never replies; the app gives up in time and
+# answers its socket throughout.
+case_never_answers() {
+  local t0
+  : > "$run/out/typed.txt"
+  use_entry "{\"kind\":\"realtime\",\"id\":\"silent\",\"name\":\"Silent\",\"active\":true,\"address\":\"ws://127.0.0.1:$silent_port\",\"model\":\"fake\"}"
+  t0=$SECONDS
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
+  # The app's connect limit is 8 s; the margin covers a loaded runner.
+  await 15 "a failure for the silent server" responsive_until_failed
+  printf 'failed after %s s\n' "$((SECONDS - t0))" > "$out/never-answers-time.txt"
+  await_failure never-answers "Speech server not ready — Settings" 5
+  "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
+  grep -q 'never answered' "$run/out/fake-silent.log"
+  typed_nothing never-answers
+  use_entry "$(normal_entry)"
+  dictation never-answers-recovery keep
+}

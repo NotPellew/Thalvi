@@ -3,7 +3,7 @@
 Check what actually arrives in the target after a correction, spoken command,
 rewrite or cleanup. Use different canned replies to identify the selected rule.
 
-Spec: none — the package checks do not exercise writing prompt selection or cleanup failure.
+Spec: `.github/scripts/e2e-linux` (Hyprland, `e2e/hyprland/endings`) covers the write key and **Write that out** against a loopback model. Prompt selection and cleanup failure remain manual.
 
 ## Sub-features
 

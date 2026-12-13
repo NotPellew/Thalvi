@@ -1,0 +1,59 @@
+# shellcheck shell=bash disable=SC2154  # probe and out are the sourcing script's
+# Generated speech for the packaged-app e2e scripts: the pinned Piper voice and the clip helpers.
+# Source it after setting `probe` (a scratch folder) and `out` (the evidence folder).
+#
+# PIPER may name a Piper 1.8.0 command; by default `uvx --from piper-tts==1.8.0 piper` is used.
+# THALVI_VOICE_CACHE holds the pinned voice files, which are downloaded if absent. Clips are made at
+# test time in $probe/clips: no audio, model or voice is committed.
+
+# Piper's en_US-kristin-medium voice is public domain: its MODEL_CARD names LibriVox as the
+# dataset and "public domain" as the licence, and says it was trained from scratch. The card is at
+# https://huggingface.co/rhasspy/piper-voices/blob/v1.0.0/en/en_US/kristin/medium/MODEL_CARD
+# The voice is fetched at test time and never committed; ryan's CC BY-NC-SA voice is not used.
+voice_dir=${THALVI_VOICE_CACHE:-$probe/voice}
+voice_url=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/kristin/medium
+voice_sha=5849957f929cbf720c258f8458692d6103fff2f0e3d3b19c8259474bb06a18d4
+config_sha=5681426d4aead22195de70531eeeeddb46493cfaffc5764b2ea3db73428b651c
+piper_cmd=(uvx --from piper-tts==1.8.0 piper)
+[[ -z ${PIPER:-} ]] || read -r -a piper_cmd <<< "$PIPER"
+
+voice_ready() {
+  local dir=$1
+  [[ -s $dir/kristin.onnx && -s $dir/kristin.onnx.json ]] &&
+    [[ $(sha256sum "$dir/kristin.onnx" | cut -d' ' -f1) == "$voice_sha" ]] &&
+    [[ $(sha256sum "$dir/kristin.onnx.json" | cut -d' ' -f1) == "$config_sha" ]]
+}
+
+# Prints whether the voice came from the cache or a download, and records where it came from.
+prepare_voice() {
+  mkdir -p "$voice_dir" "$probe/clips"
+  if voice_ready "$voice_dir"; then
+    printf 'voice=cache\n'
+  else
+    curl -fsSL -o "$voice_dir/kristin.onnx" "$voice_url/en_US-kristin-medium.onnx"
+    curl -fsSL -o "$voice_dir/kristin.onnx.json" "$voice_url/en_US-kristin-medium.onnx.json"
+    voice_ready "$voice_dir" || { echo "the downloaded voice did not match its pinned checksum" >&2; return 1; }
+    printf 'voice=download\n'
+  fi
+  printf 'voice_url=%s\nmodel_url=https://huggingface.co/rhasspy/piper-voices/blob/v1.0.0/en/en_US/kristin/medium/MODEL_CARD\n' "$voice_url" > "$out/voice.txt"
+}
+
+# Each segment is synthesized separately so the pause before an ending is silence in the capture,
+# not speech. Piper's raw WAV is resampled to the 16 kHz mono PCM16 that `ctl feed` and `say` take.
+segment() {
+  local name=$1 text=$2 scale=$3 pad=$4
+  printf '%s' "$text" | "${piper_cmd[@]}" -m "$voice_dir/kristin.onnx" --length-scale "$scale" \
+    --noise-scale 0 --noise-w-scale 0 -f "$probe/clips/$name.raw.wav" > /dev/null
+  ffmpeg -y -loglevel error -i "$probe/clips/$name.raw.wav" \
+    -af "apad=pad_dur=$pad" -ar 16000 -ac 1 -c:a pcm_s16le "$probe/clips/$name.wav"
+}
+
+clip() {
+  local name=$1
+  shift
+  local list=$probe/clips/$name.list part
+  : > "$list"
+  for part in "$@"; do printf "file '%s/%s.wav'\n" "$probe/clips" "$part" >> "$list"; done
+  ffmpeg -y -loglevel error -f concat -safe 0 -i "$list" -c copy "$probe/clips/$name.wav"
+  printf '%s  %s\n' "$(sha256sum "$probe/clips/$name.wav" | cut -d' ' -f1)" "$name.wav" >> "$out/clips.sha256"
+}

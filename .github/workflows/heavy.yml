@@ -450,9 +450,21 @@ jobs:
             break
           done
           test -s e2e-evidence/vgem-card
+      # Piper's en_US-kristin-medium is public domain (LibriVox, trained from scratch); its MODEL_CARD
+      # is at rhasspy/piper-voices v1.0.0. The voice is downloaded at run time, never committed.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: voice-cache
+          key: kristin-medium
+      - name: Install the speech synthesizer
+        run: |
+          python3 -m venv voice-venv
+          voice-venv/bin/pip install piper-tts==1.8.0
       - name: Run the AppImage end to end on Hyprland
         env:
           THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
+          THALVI_VOICE_CACHE: ${{ github.workspace }}/voice-cache
+          PIPER: ${{ github.workspace }}/voice-venv/bin/piper
         run: |
           image=$(find package -name '*.AppImage' -print -quit)
           test -n "$image"

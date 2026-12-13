@@ -3,8 +3,8 @@
 #
 #   .github/scripts/e2e-linux APPIMAGE OUT_DIR
 #
-# Starts the verify-thalvi Hyprland rig with a microphone, then holds three tests, each with a fresh
-# FUSE mount of the AppImage and a fresh app started with `app-start --hosted` from that mount:
+# Starts the verify-thalvi Hyprland rig with a microphone, then holds these tests, each group with a
+# fresh FUSE mount of the AppImage and a fresh app started with `app-start --hosted` from that mount:
 #
 #   restart   the app's F9/F10 press and release binds are read from `hyprctl binds -j`; the app is
 #             SIGKILLed and the mount torn down; a second mount and app must rebind all four binds to
@@ -16,6 +16,15 @@
 #             (offline) network namespace, answering only after it has actually heard the fixture.
 #   settings  `ctl show recognition` must map the real Settings window; a screenshot must hold more
 #             than one color (Pillow) and show the Recognition page (OCR).
+#   interrupts (e2e/hyprland/interrupts) pause, cancel mid-capture and while the final is awaited,
+#             and recognizers that drop the connection, refuse the key or never answer, each
+#             followed by a normal dictation.
+#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that`, `submit` with
+#             its pause, `submit` withdrawn by more speech, and a clean `ctl quit`.
+#
+# Speech for the last two groups is generated with Piper (e2e/speech: PIPER, THALVI_VOICE_CACHE).
+# The fakes run in the compositor's offline network namespace: realtime recognizers (e2e/fake-asr)
+# and an OpenAI-compatible writing model and transcription endpoint (e2e/fake-openai).
 #
 # The AppImage is mounted outside the sandbox with TMPDIR inside a disposable host directory that the
 # rig binds read-only at /tmp/appimages (THALVI_RIG_APPIMAGES), so each FUSE mount appears in every
@@ -34,10 +43,16 @@ rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 fake_asr=$root/.github/scripts/e2e/fake-asr
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
+source "$root/.github/scripts/e2e/hyprland/interrupts"
+source "$root/.github/scripts/e2e/hyprland/endings"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
 expected=${expected%$'\n'}
 fake_port=8912
+drop_port=8913
+key_port=8914
+silent_port=8915
+openai_port=18083
 # The interpreter that runs the fake recognizer inside the sandbox; the default is the system python3,
 # which CI provides with numpy and websockets.
 fake_python=${THALVI_E2E_PYTHON:-python3}
@@ -53,6 +68,7 @@ mount_at=
 cur_tag=
 
 mkdir -p "$out" "$appimages"
+source "$root/.github/scripts/e2e/speech"
 export THALVI_RIG_BASE=$probe/rig
 export THALVI_RIG_APPIMAGES=$appimages
 
@@ -178,6 +194,25 @@ image=$probe/Thalvi.AppImage
 sha256sum "$image" > "$out/package.sha256"
 # The source also says the wake phrase and "paste that". A hold dictates every word it hears.
 ffmpeg -v error -ss 1.30 -i "$wav_src" -af 'atrim=duration=1.35,apad=pad_dur=0.8' "$probe/dictation-feed.wav"
+ffmpeg -v error -i "$probe/dictation-feed.wav" -t 0.9 "$probe/half-feed.wav"
+
+# Clips for the interrupts and endings tests. Endings are spoken slower so Nemotron hears them
+# whole; the submit pause outlasts the gap before "more", so that speech lands inside the pause.
+voice=$(prepare_voice)
+printf '%s\n' "$voice" >> "$out/voice.txt"
+segment wake 'Hey Thalvi.' 1 0.7
+segment write-key 'Remind me to buy milk.' 1 0.8
+segment lead-write 'Remind me to buy milk.' 1 1.4
+segment write 'Write that out.' 1.25 2
+segment lead-paste 'Please call me back.' 1 1.4
+segment paste 'Paste that.' 1.25 2
+segment submit-end 'Hello there, submit.' 1.25 2
+segment submit-gap 'Hello there, submit.' 1.25 1.6
+segment more 'And one more thing to add before it goes.' 1 2.5
+clip write-that-out wake lead-write write
+clip paste-that wake lead-paste paste
+clip submit wake submit-end
+clip submit-more wake submit-gap more
 
 # The on-device model: copied in and the run goes offline when the cache holds it, otherwise the app
 # downloads it once and the cache is saved back.
@@ -352,34 +387,88 @@ typed_matches() {
     "$check" transcript "$expected" "$(cat "$run/out/typed.txt")" > /dev/null 2>&1
 }
 
-recognizer_ready() { timeout 8 "$rig" ctl "$run" state 2>/dev/null | jq -e '.recognizer.status == "ready"' > /dev/null; }
-capturing() { timeout 8 "$rig" ctl "$run" state 2>/dev/null | jq -e '.state == "capturing"' > /dev/null; }
+state_has() { timeout 8 "$rig" ctl "$run" state 2>/dev/null | jq -e "$1" > /dev/null; }
+# Not loading a model or applying settings; a failed last capture still takes the next one.
+recognizer_ready() { state_has '.state != "loading" and .recognizer.status != "loading"'; }
+capturing() { state_has '.state == "capturing"'; }
 
-# Holds F9 through its exact binds (press command, fixture audio, release command) and waits for the
-# transcript to be typed into the victim terminal.
+# The exec command of KEY's press (false) or release (true) bind, as Hyprland runs it.
+bind_command() {
+  "$rig" hypr "$run" binds -j | jq -er --arg key "$1" --argjson release "$2" \
+    'first(.[] | select(.key == $key and .release == $release and .dispatcher == "exec") | .arg)'
+}
+
+# Holds KEY through its exact binds: press command, CLIP into the microphone, release command.
+hold_clip() {
+  local key=$1 clip=$2 tag=$3 press release queued
+  press=$(bind_command "$key" false)
+  release=$(bind_command "$key" true)
+  printf 'press: %s\nrelease: %s\n' "$press" "$release" > "$out/$key-$tag.txt"
+  "$rig" hypr "$run" dispatch exec "$press" > /dev/null
+  await 15 "$key to start capture ($tag)" capturing
+  queued=$("$rig" say "$run" "$clip")
+  queued=${queued#QUEUED=}
+  await 30 "the clip to play ($tag, $queued)" played "$queued"
+  "$rig" hypr "$run" dispatch exec "$release" > /dev/null
+}
+
+# Holds F9 over the fixture and waits for its transcript in the victim terminal. The terminal is
+# cleared first unless KEEP is given, so a test can prove that nothing else reached it before.
 dictation() {
-  local tag=$1
+  local tag=$1 keep=${2:-}
   await 20 "the victim terminal to take focus" victim_focused
-  : > "$run/out/typed.txt"
+  [[ -n $keep ]] || : > "$run/out/typed.txt"
   await 600 "the recognizer to be ready" recognizer_ready
   "$rig" hypr "$run" binds -j > "$out/binds-$tag.json"
-  local press release queued
-  press=$(jq -r '.[] | select(.key == "F9" and .release == false and .dispatcher == "exec") | .arg' "$out/binds-$tag.json")
-  release=$(jq -r '.[] | select(.key == "F9" and .release == true and .dispatcher == "exec") | .arg' "$out/binds-$tag.json")
-  [[ -n $press && -n $release ]]
-  printf 'press: %s\nrelease: %s\n' "$press" "$release" > "$out/f9-$tag.txt"
-  "$rig" hypr "$run" dispatch exec "$press" > /dev/null
-  await 15 "F9 to start capture ($tag)" capturing
-  queued=$("$rig" say "$run" "$probe/dictation-feed.wav")
-  queued=${queued#QUEUED=}
-  await 30 "the fixture to play ($queued)" played "$queued"
-  "$rig" hypr "$run" dispatch exec "$release" > /dev/null
+  hold_clip F9 "$probe/dictation-feed.wav" "$tag"
   await 90 "the transcript to be typed into the victim" typed_matches
   "$check" transcript "$expected" "$(cat "$run/out/typed.txt")"
   cp "$run/out/typed.txt" "$out/typed-$tag.txt"
 }
 
-# --- the three tests ---------------------------------------------------------------------------------
+# --- cases: one failure does not hide the next ------------------------------------------------------
+
+failed_cases=()
+
+# Runs case_NAME in a subshell that stops at its first failing command. A failure is recorded in
+# cases.txt and the app is brought back to rest; the run fails after the last case.
+run_case() {
+  local name=$1 rc saved
+  printf -- '--- %s\n' "$name"
+  saved=$(trap -p ERR)
+  trap - ERR
+  set +e
+  (
+    set -eE
+    trap 'printf "%s failed at %s:%s: %s\n" "$name" "${BASH_SOURCE[0]##*/}" "$LINENO" "$BASH_COMMAND" >&2' ERR
+    "case_${name//-/_}"
+  )
+  rc=$?
+  set -e
+  eval "$saved"
+  if (( rc == 0 )); then
+    printf '%s passed\n' "$name" >> "$out/cases.txt"
+    return
+  fi
+  printf '%s failed\n' "$name" | tee -a "$out/cases.txt" >&2
+  failed_cases+=("$name")
+  settle_app
+}
+
+# Ends whatever a failed case left running: a held key, a pause, a capture or a held final.
+settle_app() {
+  local key
+  rm -f "$run/out/openai.hold"
+  for key in F9 F10; do
+    "$rig" hypr "$run" dispatch exec "$(bind_command "$key" true)" > /dev/null 2>&1 || true
+  done
+  timeout 12 "$rig" ctl "$run" resume > /dev/null 2>&1 || true
+  timeout 12 "$rig" ctl "$run" cancel > /dev/null 2>&1 || true
+  await 30 "the app to rest after a failed case" state_has \
+    '.state != "capturing" and .state != "pending" and .state != "transcribing" and .state != "loading"' || true
+}
+
+# --- the tests ---------------------------------------------------------------------------------------
 
 on_device_config=$probe/desktop-ondevice.json
 printf '%s\n' '{"wake":{"enabled":false},"recordings":{"metrics":true},"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]}}' > "$on_device_config"
@@ -461,6 +550,51 @@ PY
 }
 await 35 "Recognition page text to render" recognition_rendered || { cat "$out/recognition-ocr.txt" >&2; exit 1; }
 cat "$out/recognition-ocr.txt"
+kill_app fourth
+unmount_image_tag fourth
+
+# The failure fakes and the OpenAI-compatible server join the realtime fake in the compositor.
+cp "$root/.github/scripts/e2e/fake-openai" "$probe/clips/wake.wav" "$run/home/e2e/"
+hypr_exec start-fake-drop \
+  "exec '$fake_python' /home/rig/e2e/fake-asr --port $drop_port --wav /home/rig/e2e/dictation-feed.wav --transcript '$expected' --drop-after-partial --ready /tmp/out/fake-drop.ready > /tmp/out/fake-drop.log 2>&1"
+hypr_exec start-fake-key \
+  "exec '$fake_python' /home/rig/e2e/fake-asr --port $key_port --wav /home/rig/e2e/dictation-feed.wav --transcript '$expected' --key e2e-key --ready /tmp/out/fake-key.ready > /tmp/out/fake-key.log 2>&1"
+hypr_exec start-fake-silent \
+  "exec '$fake_python' /home/rig/e2e/fake-asr --port $silent_port --silent --ready /tmp/out/fake-silent.ready > /tmp/out/fake-silent.log 2>&1"
+hypr_exec start-fake-openai \
+  "exec '$fake_python' /home/rig/e2e/fake-openai --port $openai_port --log /tmp/out/openai.jsonl --ready /tmp/out/openai.ready --hold /tmp/out/openai.hold --reply /tmp/out/openai.reply > /tmp/out/openai.err 2>&1"
+for fake in fake-drop fake-key fake-silent openai; do
+  await 20 "the $fake server to listen" test -s "$run/out/$fake.ready"
+done
+
+# interrupts: a realtime entry with wake words on, so pausing has a wake word to ignore.
+interrupts_config=$probe/desktop-interrupts.json
+printf '%s\n' "{\"wake\":{\"enabled\":true},\"recordings\":{\"metrics\":true},\"stt\":{\"entries\":[{\"kind\":\"realtime\",\"id\":\"fake\",\"name\":\"Fake\",\"active\":true,\"address\":\"ws://127.0.0.1:$fake_port\",\"model\":\"fake\"}]}}" > "$interrupts_config"
+mount_image fifth
+start_app fifth "$interrupts_config"
+await 20 "the victim terminal to take focus" victim_focused
+for name in pause cancel-capture cancel-delivery server-gone key-refused never-answers; do
+  run_case "$name"
+done
+kill_app fifth
+unmount_image_tag fifth
+
+# endings: the on-device model hears generated speech, and writing goes to the loopback model.
+endings_config=$probe/desktop-endings.json
+printf '%s\n' "{\"wake\":{\"enabled\":true},\"recordings\":{\"metrics\":true},\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"ci\",\"name\":\"On this computer\",\"active\":true,\"model\":\"nemotron_160ms\"}]},\"writing\":{\"url\":\"http://127.0.0.1:$openai_port/v1\",\"model\":\"fake\"}}" > "$endings_config"
+mount_image sixth
+start_app sixth "$endings_config"
+submit_pause=2.5
+await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
+await 20 "the victim terminal to take focus" victim_focused
+for name in write-key write-that-out paste-that submit submit-more quit; do
+  run_case "$name"
+done
+if (( ${#failed_cases[@]} )); then
+  echo "e2e-linux failed cases: ${failed_cases[*]} (see cases.txt)" >&2
+  exit 1
+fi
+unmount_image_tag sixth
 
 save_run_diagnostics
 echo "e2e-linux passed"

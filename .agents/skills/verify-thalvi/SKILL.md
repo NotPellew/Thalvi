@@ -46,7 +46,9 @@ the script asserts. Use a fresh output directory for each run.
   `.github/scripts/windows-smoke.ps1 -Installer INSTALLER -OutDir OUT_DIR`
   on a fresh test account for Settings and dictation into Notepad.
 - Heavy runs `.github/scripts/e2e-linux APPIMAGE OUT_DIR` on Hyprland for
-  keybinds after restart, local and realtime dictation, and Settings.
+  keybinds after restart, local and realtime dictation, Settings, pause, cancel,
+  recognizer failures, the write key, spoken endings with the submit pause and
+  a clean quit. It needs the GNOME script's Piper and voice.
 - The PR `desktop-ui` gate runs Vitest and the fake-backend Playwright
   checks (`npm run layout` and `npm run explore` in `crates/thalvi-app/ui`).
   They do not drive the installed window.
