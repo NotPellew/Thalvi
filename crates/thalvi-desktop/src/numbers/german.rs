@@ -181,13 +181,7 @@ fn german_part(word: &str) -> Option<u64> {
         .or_else(|| german_cardinal(word))
 }
 
-/// The digits for the German number words at the start of `words`, and how many words they used.
-/// `counts_noun` says whether the word at an index counts the noun after the phrase's words, so it
-/// cannot end a clock time or version.
-pub(super) fn german_replacement(
-    words: &[&str],
-    counts_noun: impl Fn(usize) -> bool,
-) -> Option<(usize, String)> {
+pub(super) fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
     let first = *words.first()?;
     if let Some(digits) = german_hyphen_digits(first) {
         return Some((1, digits));
@@ -205,14 +199,13 @@ pub(super) fn german_replacement(
             .or_else(|| german_cardinal(hour))
         && hour <= 23
         && let Some(minute) = german_minute(minute)
-        && !counts_noun(2)
     {
         return Some((3, format!("{hour}:{minute:02} Uhr")));
     }
     if let ["ein", "uhr", ..] = words {
         return Some((1, "1".to_owned()));
     }
-    if let Some(version) = german_version(words, counts_noun) {
+    if let Some(version) = german_version(words) {
         return Some(version);
     }
     if german_keeps_word(first) {
@@ -233,12 +226,11 @@ pub(super) fn german_replacement(
 }
 
 /// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1".
-fn german_version(words: &[&str], counts_noun: impl Fn(usize) -> bool) -> Option<(usize, String)> {
+fn german_version(words: &[&str]) -> Option<(usize, String)> {
     let mut version = german_version_part(words.first()?)?;
     let mut used = 1;
     while let ["punkt", next, ..] = &words[used..]
         && let Some(part) = german_version_part(next)
-        && !counts_noun(used + 1)
     {
         version.push('.');
         version.push_str(&part);

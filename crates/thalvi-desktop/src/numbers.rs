@@ -244,9 +244,7 @@ fn replacement(
         .collect();
     let (used, digits) = match tongue {
         Tongue::English => english_replacement(&lower)?,
-        Tongue::German => {
-            german_replacement(&lower, |index| counts_noun(text, tokens, at + index))?
-        }
+        Tongue::German => german_replacement(&lower)?,
         Tongue::Other => return None,
     };
     let last = at + used.checked_sub(1)?;
@@ -280,16 +278,6 @@ fn stands_alone(text: &str, word: &Word) -> bool {
         character.is_some_and(|character| character.is_alphanumeric() || character == '-')
     };
     !glued(text[..word.start].chars().next_back()) && !glued(text[word.end..].chars().next())
-}
-
-/// Whether the German word at `index` counts the noun right after it, as in "fünf Minuten": German
-/// capitalizes nouns, and the words of a number phrase are not counted.
-fn counts_noun(text: &str, tokens: &[Word], index: usize) -> bool {
-    tokens.get(index + 1).is_some_and(|next| {
-        whitespace_between(text, &tokens[index], next)
-            && text[next.start..].starts_with(char::is_uppercase)
-            && !german_continues(&next.lower)
-    })
 }
 
 fn whitespace_between(text: &str, before: &Word, after: &Word) -> bool {
@@ -390,7 +378,6 @@ fn kept_in_context(
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
-                    && at == last
                     && next.is_none_or(|next| next == "uhr"))
         }
         Tongue::Other => false,
@@ -847,24 +834,6 @@ mod tests {
             ("Version 2.5 Punkt eins", "Version 2.5 Punkt eins"),
             ("Cybrex2 Punkt eins", "Cybrex2 Punkt eins"),
             ("5 Prozent", "5 Prozent"),
-            ("gegen 9 Uhr fünf", "gegen 9:05 Uhr"),
-            ("vor neun Uhr fünf", "vor 9:05 Uhr"),
-            // A last number that counts the noun after it belongs to that noun.
-            ("um 9 Uhr fünf Kilometer", "um 9 Uhr 5 Kilometer"),
-            ("um neun Uhr fünf Minuten", "um 9 Uhr 5 Minuten"),
-            (
-                "Version drei Punkt 10 Dateien",
-                "Version 3 Punkt 10 Dateien",
-            ),
-            (
-                "Version drei Punkt zehn Dateien",
-                "Version 3 Punkt 10 Dateien",
-            ),
-            ("1 Punkt vier Punkte fehlten", "1 Punkt 4 Punkte fehlten"),
-            (
-                "1234 Punkt Fünf Minuten später",
-                "1234 Punkt 5 Minuten später",
-            ),
             // Versions are written with points.
             ("Version zwei Punkt vier", "Version 2.4"),
             ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
