@@ -48,38 +48,48 @@ feed_clip() {
   jq -e '.ok == true' "$out/feed-$tag.json" > /dev/null
 }
 
-# Feeds a submit clip and samples state and the victim's bytes until the feed has ended and DONE
-# holds, one tab-separated line per sample: epoch seconds, state JSON, the bytes typed as hex. The
-# overlay is read once, in the background, at the first sample that shows the countdown.
+# Feeds a submit clip and records, with epoch times, every state the app reports (`ctl watch --json`
+# polls every 250 ms) in states-TAG.tsv, and the victim's byte count and whether it holds Enter every
+# 50 ms in typed-TAG.tsv, until the feed has ended and DONE holds. The sampling starts no process, so
+# it takes no CPU from the on-device model. The overlay is read once, in the background, when the
+# countdown first shows.
 trace_submit() {
-  local clip=$1 tag=$2 done=$3 feed started ocr=
+  local clip=$1 tag=$2 done=$3 feed watcher stamper started ocr='' typed='' tick=0
+  local states=$out/states-$tag.tsv log=$out/typed-$tag.tsv fifo=$probe/watch-$tag
   cp "$probe/clips/$clip.wav" "$run/home/e2e/$clip.wav"
+  : > "$log"
+  mkfifo "$fifo"
+  "$rig" ctl "$run" watch --json > "$fifo" 2> /dev/null &
+  watcher=$!
+  while IFS= read -r line; do printf '%s\t%s\n' "$EPOCHREALTIME" "$line"; done < "$fifo" > "$states" &
+  stamper=$!
   timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/$clip.wav" > "$out/feed-$tag.json" &
   feed=$!
   started=$SECONDS
-  : > "$out/trace-$tag.tsv"
-  while kill -0 "$feed" 2> /dev/null || ! "$done"; do
-    (( SECONDS - started < 60 )) || { echo "$tag: the capture did not settle" >&2; return 1; }
-    trace_sample "$tag"
-    if [[ -z $ocr ]] && tail -n1 "$out/trace-$tag.tsv" | grep -q '"awaiting":true'; then
-      overlay_text "countdown-$tag" &
-      ocr=$!
+  while :; do
+    IFS= read -r -d '' typed < "$run/out/typed.txt" || true
+    printf '%s\t%s\t%s\n' "$EPOCHREALTIME" "${#typed}" "$([[ $typed == *$'\r'* ]] && echo 1 || echo 0)" >> "$log"
+    if (( tick++ % 10 == 0 )); then
+      if [[ -z $ocr ]] && grep -q '"awaiting_confirmation":true' "$states"; then
+        overlay_text "countdown-$tag" &
+        ocr=$!
+      fi
+      ! kill -0 "$feed" 2> /dev/null && "$done" "$states" && break
+      (( SECONDS - started < 60 )) || { kill "$watcher"; echo "$tag: the capture did not settle" >&2; return 1; }
     fi
+    sleep 0.05
   done
-  # The state DONE saw, as the last sample.
-  trace_sample "$tag"
+  kill "$watcher"
+  wait "$stamper" || true
+  rm -f "$fifo"
   [[ -z $ocr ]] || wait "$ocr" || true
   wait "$feed"
 }
 
-trace_sample() {
-  printf '%s\t%s\t%s\n' "$(date +%s.%N)" \
-    "$(timeout 3 "$rig" ctl "$run" state | jq -c '{state, awaiting: (.awaiting_confirmation // false), overlay}')" \
-    "$(od -An -tx1 "$run/out/typed.txt" | tr -d ' \n')" >> "$out/trace-$1.tsv"
-}
-
-entered() { grep -q $'\r' "$run/out/typed.txt" && state_has '.state == "listening"'; }
-settled() { state_has '.state == "listening" or .state == "capturing"'; }
+# The last state STATES recorded is one of the jq conditions in $2.
+last_state() { tail -n 1 "$1" | cut -f2 | jq -e "$2" > /dev/null; }
+entered() { grep -q $'\r' "$run/out/typed.txt" && last_state "$1" '.state == "listening"'; }
+settled() { last_state "$1" '.state == "listening" or .state == "capturing"'; }
 
 # write key: F10's exact binds around speech; the writing model's rewrite arrives, not the words.
 case_write_key() {
@@ -121,33 +131,26 @@ case_submit() {
   : > "$run/out/typed.txt"
   trace_submit submit submit entered
   expect_writing_requests "$before" 0 submit
-  python3 - "$out/trace-submit.tsv" "$submit_pause" <<'EOF'
+  python3 - "$out/states-submit.tsv" "$out/typed-submit.tsv" "$submit_pause" <<'EOF'
 import json
 import sys
 
-samples = []
-for line in open(sys.argv[1], encoding="utf-8"):
-    at, state, typed = line.rstrip("\n").split("\t")
-    samples.append((float(at), json.loads(state), bytes.fromhex(typed)))
-counting = [s for s in samples if s[1]["overlay"]["state"] == "countdown"]
+states = [(float(at), json.loads(state)) for at, state in (line.rstrip("\n").split("\t", 1) for line in open(sys.argv[1], encoding="utf-8"))]
+typed = [(float(at), int(count), cr == "1") for at, count, cr in (line.split() for line in open(sys.argv[2], encoding="utf-8"))]
+counting = [at for at, state in states if state.get("overlay", {}).get("state") == "countdown"]
 if not counting:
     raise SystemExit("submit: the countdown never showed")
-early = [s for s in samples if s[1]["awaiting"] and s[2]]
-if early:
-    raise SystemExit(f"submit: {early[0][2]!r} was typed during the countdown")
-if not any(b"\r" in s[2] for s in samples):
+if not any(cr for _, _, cr in typed):
     raise SystemExit("submit: Enter never arrived")
-typed = samples[-1][2]
-if typed.count(b"\r") != 1 or not typed.endswith(b"\r") or not typed[:-1].strip():
-    raise SystemExit(f"submit: expected the words, then one Enter, got {typed!r}")
-# A lower bound: Enter had not arrived at the last sample without it, which came this long after
-# the countdown was first seen. Sampling can hide up to two sample gaps of the pause.
-before_enter = [s for s in samples if b"\r" not in s[2]][-1]
-held = before_enter[0] - counting[0][0]
-if held < float(sys.argv[2]) - 0.75:
-    raise SystemExit(f"submit: Enter came within {held:.2f} s of the countdown")
-print(f"submit: no Enter for {held:.2f} s after the countdown appeared")
+# A lower bound: nothing was typed at the last empty sample, this long after the countdown was
+# first reported. The report lags the countdown by up to one 250 ms poll, so 0.75 s is spared.
+held = [at for at, count, _ in typed if count == 0][-1] - counting[0]
+if held < float(sys.argv[3]) - 0.75:
+    raise SystemExit(f"submit: typing began within {held:.2f} s of the countdown")
+print(f"submit: nothing typed for {held:.2f} s after the countdown appeared")
 EOF
+  [[ $(tr -cd '\r' < "$run/out/typed.txt" | wc -c) == 1 && $(tail -c 1 "$run/out/typed.txt") == $'\r' ]] ||
+    { echo "submit: expected the words, then one Enter: $(od -An -c "$run/out/typed.txt")" >&2; return 1; }
   grep -qi 'hello there' "$out/countdown-submit.txt" ||
     { echo "submit: the countdown overlay did not show the words: $(cat "$out/countdown-submit.txt")" >&2; return 1; }
   "$check" transcript "Hello there," "$(tr -d '\r' < "$run/out/typed.txt")"
@@ -161,15 +164,16 @@ case_submit_more() {
   before=$(writing_requests)
   : > "$run/out/typed.txt"
   trace_submit submit-more submit-more settled
-  python3 - "$out/trace-submit-more.tsv" <<'EOF'
+  python3 - "$out/states-submit-more.tsv" "$out/typed-submit-more.tsv" <<'EOF'
 import json
 import sys
 
-samples = [line.rstrip("\n").split("\t") for line in open(sys.argv[1], encoding="utf-8")]
-if not any(json.loads(state)["awaiting"] for _, state, _ in samples):
+states = [json.loads(line.rstrip("\n").split("\t", 1)[1]) for line in open(sys.argv[1], encoding="utf-8")]
+if not any(state.get("awaiting_confirmation") for state in states):
     raise SystemExit("submit-more: the submit was never armed, so speech during its pause was not tested")
-if samples[-1][2]:
-    raise SystemExit(f"submit-more: {bytes.fromhex(samples[-1][2])!r} was typed")
+counts = [int(line.split()[1]) for line in open(sys.argv[2], encoding="utf-8")]
+if any(counts):
+    raise SystemExit(f"submit-more: {max(counts)} bytes were typed")
 EOF
   if state_has '.state == "capturing"'; then
     timeout 12 "$rig" ctl "$run" cancel | jq -e '.took_effect == true' > /dev/null
