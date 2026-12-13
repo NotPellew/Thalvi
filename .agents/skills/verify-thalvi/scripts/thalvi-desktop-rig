@@ -347,6 +347,12 @@ fi
 sed -n 's/.*Using public X11 display :\([0-9]*\),.*/\1/p' /tmp/out/gnome-shell.log > /tmp/out/x11.number
 (cd "$RUN" && ls .mutter-Xwaylandauth.* | head -1) > /tmp/out/x11.auth
 export DISPLAY="unix:/tmp/.X11-unix/X$(cat /tmp/out/x11.number)" XAUTHORITY="$RUN/$(cat /tmp/out/x11.auth)"
+stage 'Xwayland without MIT-SHM'
+extensions=$(xdpyinfo -queryExtensions) || exit 1
+if grep -q '^ *MIT-SHM ' <<< "$extensions"; then
+  echo 'Xwayland offers MIT-SHM, so GNOME Shell did not start it through the rig wrapper at /usr/bin/Xwayland' >&2
+  exit 1
+fi
 # Commands run through the exec socket share this namespace and environment: the bus can attribute their
 # PID (xdg-desktop-portal refuses callers it cannot), and portal clients see the same display.
 stage 'the exec socket'
@@ -359,9 +365,14 @@ stage ready
 wait
 EOF
   chmod +x "$r/supervisor.sh"
+  # Each sandbox has its own SysV IPC, so an MIT-SHM attach names a segment in another namespace: a client whose
+  # probe hits a same-numbered segment there keeps using MIT-SHM, and its next attach kills it with BadAccess (#1098).
+  printf '#!/bin/sh\nexec /tmp/xwayland "$@" -extension MIT-SHM\n' > "$r/xwayland"
+  chmod +x "$r/xwayland"
   local -a args
   mapfile -d '' args < <(sandbox_args "$r")
   start_supervised "$r" "$startup_timeout" gnome bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
+    --ro-bind /usr/bin/Xwayland /tmp/xwayland --ro-bind "$r/xwayland" /usr/bin/Xwayland \
     --bind "$r/supervisor.sh" /tmp/supervisor.sh /tmp/supervisor.sh
   cp "$r/out/inner.display" "$r/inner.display"; cp "$r/out/x11.number" "$r/x11.number"; cp "$r/out/x11.auth" "$r/x11.auth"
   echo "RUN_DIR=$r"

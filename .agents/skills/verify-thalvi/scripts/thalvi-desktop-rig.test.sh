@@ -150,9 +150,10 @@ test_hyprland_startup() {
   fi
 }
 
-# shell: seconds until GNOME Shell logs its start-up message, or never (it hangs) or exit (it crashes).
+# shell: seconds until GNOME Shell logs its start-up message, or never (it hangs) or exit (it crashes);
+# shm: 1 when its Xwayland still offers MIT-SHM.
 test_gnome_startup() {
-  local shell=$1 deadline=$2 fixture stub start elapsed rc=0 pid=
+  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 pid=
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
   stub=$fixture/stubs
   mkdir "$stub"
@@ -176,6 +177,9 @@ case ${0##*/} in
   pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
   wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
   gdbus) echo '(true,)' ;;
+  xdpyinfo)
+    echo '    BIG-REQUESTS  (opcode: 133)'
+    [ "$RIG_TEST_SHM" = 0 ] || echo '    MIT-SHM  (opcode: 130, base event: 65, base error: 128)' ;;
   grep)
     if [[ $RIG_TEST_SHELL = 16 && ${2:-} = 'GNOME Shell started' ]]; then
       probes=0
@@ -206,16 +210,26 @@ esac
 STUB
   chmod +x "$stub/bwrap" "$stub/gnome-fixture"
   local command
-  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus grep helper gnome-shell; do
+  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep helper gnome-shell; do
     ln -s gnome-fixture "$stub/$command"
   done
 
   start=$(monotonic_ms)
-  env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT="$deadline" RIG_TEST_SHELL="$shell" RIG_TEST_PAUSE=0 \
+  env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT="$deadline" RIG_TEST_SHELL="$shell" RIG_TEST_SHM="$shm" RIG_TEST_PAUSE=0 \
     timeout --kill-after=1s 30s "$rig" up --gnome --software \
     > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
   elapsed=$(( $(monotonic_ms) - start ))
   [ ! -s "$stub/compositor.pid" ] || IFS= read -r pid < "$stub/compositor.pid"
+  if [ "$shm" = 1 ]; then
+    if [ "$rc" = 1 ] && grep -Fq 'exited early while waiting for Xwayland without MIT-SHM' "$THALVI_RIG_BASE/stderr" &&
+        grep -Fq 'did not start it through the rig wrapper' "$THALVI_RIG_BASE/stderr"; then
+      pass 'GNOME up refuses an Xwayland that offers MIT-SHM across the sandboxes'"'"' IPC namespaces'
+    else
+      cat "$THALVI_RIG_BASE/stderr" >&2
+      fail "GNOME up accepted an Xwayland that offers MIT-SHM (exit $rc)"
+    fi
+    return
+  fi
   local description='GNOME up waits for a shell that starts after the old 15 s limit and returns RUN_DIR'
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
     if [ "$rc" = 0 ] && [ "$elapsed" -ge 16000 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout"; then
@@ -337,6 +351,7 @@ test_hyprland_startup 4000 3 1
 test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
+test_gnome_startup 0 '' 1
 test_render_node_choice render-node
 test_render_node_choice vgem
 test_render_node_choice primary-only

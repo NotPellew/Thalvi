@@ -181,8 +181,11 @@ class UpgradeDesktop(update.Desktop):
         return reply["settings"] if reply and reply.get("ok") else None
 
     def stop(self, label, release_tag=None):
-        require(self.cli("quit"), f"The {label} app did not acknowledge quit")
         app = self.app
+        if not self.cli("quit"):
+            exited = app.poll()
+            raise RuntimeError(f"The {label} app did not acknowledge quit" + (
+                "" if exited is None else f" and had exited with code {exited}; see app-{label}.log"))
         forced = False
         try:
             code = app.wait(timeout=QUIT_WAIT)

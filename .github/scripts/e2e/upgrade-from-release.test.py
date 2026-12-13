@@ -68,6 +68,20 @@ class UpgradeStop(unittest.TestCase):
                 self.assertTrue(all(call.kwargs == {"timeout": 10} for call in app.wait.call_args_list))
                 desktop.cli.assert_called_once_with("quit")
 
+    def test_an_unacknowledged_quit_says_whether_the_app_had_already_exited(self):
+        for exited, message in [
+            (None, r"^The current app did not acknowledge quit$"),
+            (1, r"^The current app did not acknowledge quit and had exited with code 1; see app-current\.log$"),
+        ]:
+            with self.subTest(exited=exited):
+                desktop = object.__new__(upgrade.UpgradeDesktop)
+                app = desktop.app = Mock()
+                app.poll.return_value = exited
+                desktop.cli = Mock(return_value=None)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    desktop.stop("current")
+                app.wait.assert_not_called()
+
 
 class RetiredReportedKeys(unittest.TestCase):
     def test_only_live_words_may_disappear_from_the_settings_report(self):
