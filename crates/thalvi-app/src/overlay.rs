@@ -1,11 +1,12 @@
 //! Runs the overlay thread, draws frames on the CPU and sends them to the desktop surface.
 
+mod aurora;
 mod module;
 mod neon;
 mod paint;
 mod painter;
-mod recording;
 mod view;
+mod wave;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -291,9 +292,16 @@ impl Overlay {
         self.send(Message::Recordings(kinds));
     }
 
-    /// The microphone's loudness, 0 to 1; the wave picks it up on its next frame.
+    /// The microphone's loudness, 0 to 1; wakes a settled wave on onset so speech appears without
+    /// waiting for the next quiet poll.
     pub fn level(&self, level: f32) {
-        self.level.store(level.to_bits(), Ordering::Relaxed);
+        let previous = f32::from_bits(self.level.swap(level.to_bits(), Ordering::Relaxed));
+        if previous < view::SETTLED_BELOW
+            && level >= view::SETTLED_BELOW
+            && let Some(waker) = &*self.waker.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            waker.wake();
+        }
     }
 
     fn send(&self, message: Message) {
@@ -352,6 +360,7 @@ fn run(thread: Thread, cancel: &dyn Fn()) {
             overlay.take(message, Instant::now());
         }
         let level = f32::from_bits(level.load(Ordering::Relaxed));
+        overlay.wake_for_level(level);
         let outcome = overlay.settle(&mut surface, &mut painter, level, Instant::now());
         match outcome {
             Draw::Shown => {
@@ -535,6 +544,12 @@ impl Overlaying {
     fn mark_stale(&mut self) {
         if let Shown::Showing { stale } = &mut self.shown {
             *stale = true;
+        }
+    }
+
+    fn wake_for_level(&mut self, level: f32) {
+        if self.view.wakes_on(level) {
+            self.mark_stale();
         }
     }
 
@@ -1447,3 +1462,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod motion_tests;
