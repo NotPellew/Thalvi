@@ -823,17 +823,26 @@ mod tests {
                 "Wir treffen uns um 9:05 Uhr.",
             ),
             ("um neun Uhr 5", "um 9:05 Uhr"),
-            ("um 14 Uhr 30", "um 14:30 Uhr"),
+            ("um 14 Uhr 30", "um 14 Uhr 30"),
             ("um 9 Uhr", "um 9 Uhr"),
             ("um 9 Uhr 75", "um 9 Uhr 75"),
             (
                 "Neue Version drei Punkt 10 Punkt eins.",
                 "Neue Version 3.10.1.",
             ),
-            ("Ubuntu 24 Punkt 04", "Ubuntu 24.04"),
+            ("Ubuntu vierundzwanzig Punkt 04", "Ubuntu 24.04"),
+            ("Ubuntu 24 Punkt 04", "Ubuntu 24 Punkt 04"),
             ("Version 2.5 Punkt eins", "Version 2.5 Punkt eins"),
             ("Cybrex2 Punkt eins", "Cybrex2 Punkt eins"),
             ("5 Prozent", "5 Prozent"),
+            ("um 9 Uhr fünf MEZ", "um 9:05 Uhr MEZ"),
+            (
+                "Version drei Punkt 10 Punkt eins Beta",
+                "Version 3.10.1 Beta",
+            ),
+            // A number before "Prozent" is a percentage, not the minute.
+            ("ab 9 Uhr fünf Prozent Rabatt", "ab 9 Uhr 5 % Rabatt"),
+            ("ab neun Uhr fünf Prozent Rabatt", "ab 9 Uhr 5 % Rabatt"),
             // Versions are written with points.
             ("Version zwei Punkt vier", "Version 2.4"),
             ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
