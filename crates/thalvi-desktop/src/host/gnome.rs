@@ -489,11 +489,11 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
 
     fn audio_target(&self) -> Result<Option<Target>, HostError> {
         Err(HostError::Unsupported(
-            "GNOME Wayland cannot identify the focused T3 window.".to_owned(),
+            "GNOME Wayland cannot identify the focused window.".to_owned(),
         ))
     }
 
-    fn copy_audio(&self, _path: &Path, _t3: Option<&Target>) -> Result<AudioDelivery, HostError> {
+    fn copy_audio(&self, _path: &Path, _into: Option<&Target>) -> Result<AudioDelivery, HostError> {
         Err(HostError::Unsupported(
             "GNOME Wayland cannot detect the release of the audio key.".to_owned(),
         ))

@@ -18,7 +18,6 @@ use crate::recognizer::Recognizer;
 #[derive(Debug)]
 pub struct AudioHold {
     number: u64,
-    action: Action,
     start: Order,
     release: Cutoff,
 }
@@ -35,16 +34,9 @@ impl AudioHold {
     pub(super) fn new(press: Press) -> Self {
         Self {
             number: press.number,
-            action: press.action,
             start: press.since.unwrap_or(press.at),
             release: press.release,
         }
-    }
-
-    /// Whether this key opted into pasting the WAV in T3.
-    #[must_use]
-    pub fn paste_in_t3(&self) -> bool {
-        self.action == Action::T3Audio
     }
 
     fn includes(&self, queued: &Queued) -> bool {
@@ -93,7 +85,7 @@ where
             Event::HoldStart,
             "ok",
             None,
-            json!({"action":hold.action.name(),"mode":"hold"}),
+            json!({"action":Action::Audio.name(),"mode":"hold"}),
         );
         let result = self.collect_audio(frames, &hold, started, preview).await;
         self.level.send_replace(0.0);
@@ -107,7 +99,7 @@ where
             Event::HoldEnd,
             outcome,
             Some(started.elapsed()),
-            json!({"action":hold.action.name(),"mode":"hold"}),
+            json!({"action":Action::Audio.name(),"mode":"hold"}),
         );
         result
     }

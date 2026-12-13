@@ -879,11 +879,11 @@ function recordKey(
   start.addEventListener("blur", cancel);
 }
 
-const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Copy audio", t3_audio: "Paste audio in T3" };
+const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Record audio" };
 const KEY_MODE_LABELS: Readonly<Record<KeyMode, string>> = { hold: "Hold", toggle: "Toggle", start: "Start", stop: "Stop" };
 const KEY_ACTIONS = (["dictate", "write", "audio"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
 const KEY_MODES = (["hold", "toggle", "start", "stop"] as const).map((mode) => [mode, KEY_MODE_LABELS[mode]] as const);
-const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], "audio" | "t3_audio">, Readonly<Record<KeyMode, string>>>> = {
+const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], "audio">, Readonly<Record<KeyMode, string>>>> = {
   dictate: {
     hold: "Hold it, speak, let go to paste.",
     toggle: "Press to start, press again to stop and paste.",
@@ -909,36 +909,17 @@ function keybindRow(
   const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(bind.key));
   const meaning = el("span", { class: "keys-meaning" });
   const hint = el("small", {});
-  const audio = el("small", { class: "note ok keybind-audio" });
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
-  const warning = banner("warning", "T3 can upload your recording to the active thread’s environment, including a remote computer, before you press Enter. Switching threads in the same window can put your audio in the wrong draft.");
-  warning.id = `t3-warning-${String(index)}`;
-  const paste = button("", () => {
-    busy(paste, true);
-    void change((row) => ({
-      key: row.key, action: row.action === "audio" ? "t3_audio" : "audio", mode: "hold",
-    })).catch(failed).finally(() => { busy(paste, false); });
-  });
-  paste.setAttribute("aria-describedby", warning.id);
-  const setup = el("div", { class: "t3-paste" }, warning, paste);
   const describe = (saved: KeyBind): void => {
     shown.textContent = keyLabel(saved.key);
-    const automatic = saved.action === "t3_audio";
-    const recording = saved.action === "audio" || automatic;
+    const recording = saved.action === "audio";
     const how = recording ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
     meaning.textContent = `${how} · ${KEY_ACTION_LABELS[saved.action]}`;
-    hint.textContent = saved.action === "t3_audio" ? "Hold to record. Release to paste the WAV in T3."
-      : saved.action === "audio" ? "Hold to record. Let go to copy audio as WAV." : MODE_HINTS[saved.action][saved.mode];
+    hint.textContent = saved.action === "audio" ? "Hold to record. Let go to paste the WAV." : MODE_HINTS[saved.action][saved.mode];
     mode.field.value = saved.mode;
     mode.field.disabled = recording;
-    setup.hidden = !recording;
-    paste.textContent = automatic ? "Use manual paste" : "Enable T3 paste";
-    const instruction = automatic
-      ? "Click the T3 composer first. Thalvi presses Ctrl+V only if the same T3 window is focused on release. Check the draft before sending."
-      : "Press Ctrl+V to attach the WAV.";
-    say(audio, recording ? `${instruction} A loaded local speech model can preview words in the overlay. Only audio is copied. Thalvi deletes its temporary file after 5 minutes or on quit. T3 and clipboard history may keep copies.` : "");
   };
   const clear = (): void => {
     applied.textContent = "";
@@ -958,17 +939,17 @@ function keybindRow(
   const failed = (error: unknown): void => {
     say(problem, errorText(error));
     const saved = settings.keys[index] ?? bind;
-    action.field.value = saved.action === "t3_audio" ? "audio" : saved.action;
+    action.field.value = saved.action;
     describe(saved);
   };
-  const action = controls.draftSelect(KEY_ACTIONS, bind.action === "t3_audio" ? "audio" : bind.action, (value) => {
+  const action = controls.draftSelect(KEY_ACTIONS, bind.action, (value) => {
     mode.field.disabled = value === "audio";
     void change((row) => value === "audio"
       ? { key: row.key, action: value, mode: "hold" }
       : { ...row, action: value }).catch(failed);
   }, "Action");
   const mode = controls.draftSelect(KEY_MODES, bind.mode, (value) => {
-    void change((row) => row.action === "audio" || row.action === "t3_audio" ? row : { ...row, mode: value }).catch(failed);
+    void change((row) => row.action === "audio" ? row : { ...row, mode: value }).catch(failed);
   }, "Mode");
   describe(bind);
   const pick = button("Change…", () => {
@@ -996,7 +977,6 @@ function keybindRow(
   const editor = el("div", { class: "trow keys-editor", id: editorId, role: "group", "aria-label": `Edit ${label}`, hidden: true },
     el("span", { class: "keys-group" }, action.node, mode.node),
     el("span", { class: "keys-group keys-actions" }, pick, remove),
-    setup,
   );
   const toggle = button("Edit", () => {
     const opening = editor.hidden;
@@ -1024,7 +1004,6 @@ function keybindRow(
       applied,
       problem,
     )),
-    audio,
   );
 }
 
@@ -1091,8 +1070,82 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
   render();
   return {
     rows: [list],
-    add: [row("Add a keybind", "Edit a key to dictate, write or copy audio.", el("span", { class: "stack" }, add, restore, applied, problem))],
+    add: [row("Add a keybind", "Edit a key to dictate, write or record audio.", el("span", { class: "stack" }, add, restore, applied, problem))],
   };
+}
+
+/** Where the Record audio key pastes: a switch for every app and a list of apps that only get a copy. */
+function audioPaste({ holdKeyUnavailable, settings, controls, apply, backend }: PageContext): HTMLElement[] {
+  if (holdKeyUnavailable !== null) return [];
+  const problem = note();
+  const setAudio = (change: (audio: Settings["audio"]) => Settings["audio"]): Promise<void> => {
+    say(problem, "");
+    return apply((next) => { next.audio = change(next.audio); }).then(render, (error: unknown) => {
+      say(problem, errorText(error));
+    });
+  };
+  const toggle = controls.toggle(settings.audio.paste, (wanted) => apply((next) => {
+    next.audio = { ...next.audio, paste: wanted };
+  }));
+  const warning = banner("warning", "Some apps, T3 among them, upload a pasted file right away, before you press Send, sometimes to another computer. Apps and clipboard history may keep copies.");
+  const pasteRow = row("Paste recordings", [
+    "Pastes the WAV into the app you were in.",
+    "Terminals and listed apps get a copy only.",
+  ], toggle, warning);
+
+  const list = el("div", { class: "stack wide" });
+  const removeButtons = (): HTMLButtonElement[] => Array.from(list.querySelectorAll<HTMLButtonElement>("button"));
+  function render(): void {
+    const focused = removeButtons().findIndex((node) => node === document.activeElement);
+    list.replaceChildren(...settings.audio.skip.map((app) => {
+      const remove = button("Remove", () => {
+        void setAudio((audio) => ({ ...audio, skip: audio.skip.filter((other) => other !== app) }));
+      }, "destructive");
+      remove.setAttribute("aria-label", `Remove “${app}”`);
+      return el("div", { class: "trow server" }, el("span", { class: "phrase" }, app), remove);
+    }));
+    if (focused !== -1) focusAfterRemoval(removeButtons(), focused, byName);
+  }
+  const name = controls.draftText("", () => undefined, { label: "App that gets no paste", placeholder: "Slack.exe or firefox" });
+  const nameInput = name.field as HTMLInputElement;
+  const add = (app: string): void => {
+    if (app === "") {
+      say(problem, "Type the app name to add first.");
+      return;
+    }
+    if (settings.audio.skip.some((other) => other.toLowerCase() === app.toLowerCase())) {
+      say(problem, `${app} is already on the list.`);
+      return;
+    }
+    void setAudio((audio) => ({ ...audio, skip: [...audio.skip, app] })).then(() => {
+      nameInput.value = "";
+      addRow.hidden = true;
+    });
+  };
+  const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", name), button("Add", () => { add(nameInput.value.trim()); }));
+  const byName = button("Add by name", () => {
+    say(problem, "");
+    nameInput.value = "";
+    addRow.hidden = false;
+    nameInput.focus();
+  }, "quiet");
+  const current = button("Add the app you're in now", () => {
+    say(problem, "");
+    void backend.getCurrentApp().then((app) => {
+      if (app === null) {
+        say(problem, "Thalvi doesn't know which app you were in yet. Choose Add by name, or switch to the app and try again.");
+        return;
+      }
+      add(app.app);
+    }, (error: unknown) => {
+      say(problem, errorText(error));
+    });
+  }, "quiet");
+  render();
+  return [
+    pasteRow,
+    row("Don't paste in", "These apps get the recording as a copy only.", el("div", { class: "stack wide" }, list, el("div", { class: "trow kind-add" }, current, byName), addRow, problem)),
+  ];
 }
 
 function commands(context: PageContext): {
@@ -3482,6 +3535,7 @@ export function buildPages(context: PageContext): Page[] {
   const paste = pasteKeysRow(context);
   const wakeHead = wakeHeads(context);
   const keys = keybinds(context);
+  const recorded = audioPaste(context);
   const captureLimits = limits(context);
   const cmds = commands(context);
   const overlayRows = overlay(context);
@@ -3512,6 +3566,7 @@ export function buildPages(context: PageContext): Page[] {
         keys.rows,
         keys.add,
       ] },
+      { heading: "Recorded audio", rows: [recorded] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],
     ["recognition", "Speech & spelling", "Choose a speech recognizer and manage words and corrections.", [

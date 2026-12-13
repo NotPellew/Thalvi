@@ -899,8 +899,8 @@ mod tests {
             partial: Some("wor".to_owned()),
             notice: notice.map(str::to_owned),
         };
-        let recording = |paste_in_t3, preview: Option<&str>| Status::RecordingAudio {
-            paste_in_t3,
+        let recording = |pastes, preview: Option<&str>| Status::RecordingAudio {
+            pastes,
             preview: preview.map(str::to_owned),
         };
         let pending = |waiting_for_quiet| Status::Pending {
@@ -995,7 +995,7 @@ mod tests {
         for (status, tone, words, named) in [
             (
                 Status::RecordingAudio {
-                    paste_in_t3: true,
+                    pastes: true,
                     preview: Some(String::new()),
                 },
                 Tone::Recording,
@@ -1005,7 +1005,7 @@ mod tests {
             (
                 Status::RecordingAudio {
                     preview: None,
-                    paste_in_t3: false,
+                    pastes: false,
                 },
                 Tone::Recording,
                 "RECORDING AUDIO",

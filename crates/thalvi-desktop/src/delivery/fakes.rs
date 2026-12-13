@@ -313,9 +313,13 @@ impl Host for FakeHost {
         Ok(Some(FakeWindow("T3 Code")))
     }
 
-    fn copy_audio(&self, path: &Path, t3: Option<&FakeWindow>) -> Result<AudioDelivery, HostError> {
+    fn copy_audio(
+        &self,
+        path: &Path,
+        into: Option<&FakeWindow>,
+    ) -> Result<AudioDelivery, HostError> {
         self.record("copy_audio", format!("audio:{}", path.display()))?;
-        Ok(if t3.is_some() {
+        Ok(if into.is_some() {
             AudioDelivery::PasteRequested
         } else {
             AudioDelivery::Copied

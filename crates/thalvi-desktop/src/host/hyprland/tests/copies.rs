@@ -47,20 +47,23 @@ fn the_clipboard_gets_the_text_on_stdin_and_empty_text_leaves_it_alone() {
 }
 
 #[test]
-fn audio_paste_requires_the_original_t3_window_and_clipboard_offer() {
+fn audio_paste_requires_the_original_window_and_clipboard_offer() {
     let board = FakeClipboard::holding(Vec::new());
-    let t3 = "com.t3tools.T3Code";
-    let host = holding(board.clone(), vec![row("0x1", 1, t3, 0)], "0x1");
+    let app = "firefox";
+    let host = holding(board.clone(), vec![row("0x1", 1, app, 0)], "0x1");
     let bound = host.audio_target().unwrap().unwrap();
     let clip = Path::new("/clip.wav");
     for (address, pid, class, expected) in [
-        ("0x1", 1, t3, AudioDelivery::PasteRequested),
-        ("0x2", 1, t3, AudioDelivery::Copied),
-        ("0x1", 2, t3, AudioDelivery::Copied),
+        ("0x1", 1, app, AudioDelivery::PasteRequested),
+        ("0x2", 1, app, AudioDelivery::Copied),
+        ("0x1", 2, app, AudioDelivery::Copied),
         ("0x1", 1, "kitty", AudioDelivery::Copied),
     ] {
         let desktop = holding(board.clone(), vec![row(address, pid, class, 0)], address);
-        assert_eq!(desktop.audio_target().unwrap().is_some(), class == t3);
+        assert_eq!(
+            desktop.audio_target().unwrap().as_ref() == Some(&bound),
+            expected == AudioDelivery::PasteRequested
+        );
         assert_eq!(desktop.copy_audio(clip, Some(&bound)), Ok(expected));
         let input: Vec<_> = commands(&desktop)
             .into_iter()
@@ -91,7 +94,7 @@ fn audio_paste_requires_the_original_t3_window_and_clipboard_offer() {
     ] {
         let desktop = on(board.clone(), move |argv, _| {
             if argv.last().is_some_and(|s| s == "activewindow") {
-                return Ok(row("0x1", 1, t3, 0));
+                return Ok(row("0x1", 1, app, 0));
             }
             if argv.iter().any(|arg| arg == "sendshortcut") {
                 return reply.clone();
@@ -111,7 +114,7 @@ fn audio_paste_requires_the_original_t3_window_and_clipboard_offer() {
         assert!(!argv.iter().any(|arg| arg == "dispatch"));
         if argv.last().is_some_and(|s| s == "activewindow") {
             board.copied(vec![Format::text("newer")]);
-            return Ok(row("0x1", 1, t3, 0));
+            return Ok(row("0x1", 1, app, 0));
         }
         Ok(String::new())
     });

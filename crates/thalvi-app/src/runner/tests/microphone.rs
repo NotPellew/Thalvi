@@ -497,15 +497,15 @@ fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
     );
 }
 
-async fn press_audio(script: &mut FedRun, t3: bool) -> thalvi_desktop::hold::KeyBind {
+/// Presses the audio key and waits until the recording shows whether it will be pasted.
+async fn press_audio(script: &mut FedRun, pastes: bool) -> thalvi_desktop::hold::KeyBind {
     use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
 
-    let action = if t3 { Action::T3Audio } else { Action::Audio };
-    let audio = KeyBind::new(action, KeyMode::Hold, KeyName::f9());
+    let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
     script.link.hold_input().key(0, &audio, true);
     status_until(&mut script.status, "audio hold", |status| {
         matches!(status,
-            Status::RecordingAudio { preview: None, paste_in_t3 } if *paste_in_t3 == t3
+            Status::RecordingAudio { preview: None, pastes: bound } if *bound == pastes
         )
     })
     .await;
@@ -526,7 +526,7 @@ async fn held_audio_only_requests_a_preview_when_the_overlay_and_draft_are_visib
                 options.config.overlay = thalvi_desktop::config::OverlayConfig { show, draft };
                 let mut script = FedRun::configured(false, false, options);
                 yield_until("waiting for the microphone", || script.wake.resets() > 0).await;
-                let audio = press_audio(&mut script, false).await;
+                let audio = press_audio(&mut script, true).await;
                 assert_eq!(
                     script.server.preview_requested(),
                     expected,
@@ -539,6 +539,28 @@ async fn held_audio_only_requests_a_preview_when_the_overlay_and_draft_are_visib
         })
         .await;
 }
+
+/// Turns automatic paste off, as the Paste recordings switch does, once the runner has it.
+async fn paste_off(script: &FedRun) {
+    script.link.send(Control::Apply(Box::new(DesktopConfig {
+        audio: serde_json::from_str(r#"{"paste": false}"#).unwrap(),
+        ..feed_config()
+    })));
+    script.checkpoint().await;
+}
+
+/// The host calls of a tap, a cancel, a busy clipboard, a paste, a lost focus and a copy.
+const AUDIO_CALLS: [&str; 9] = [
+    "audio_target",
+    "audio_target",
+    "audio_target",
+    "paste_audio",
+    "audio_target",
+    "paste_audio",
+    "audio_target",
+    "copy_audio",
+    "copy_audio",
+];
 
 #[tokio::test(start_paused = true)]
 async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_alone() {
@@ -563,8 +585,11 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             let mut copied = Vec::new();
             let (send, rejected) = oneshot::channel();
             *script.audio_fault.lock().unwrap() = Some(AudioFault::Busy(send));
-            for attempt in [Tap, Cancel, Busy(rejected), Copied, Pasted, FocusLost] {
-                let audio = press_audio(&mut script, matches!(attempt, Cancel | Pasted | FocusLost)).await;
+            for attempt in [Tap, Cancel, Busy(rejected), Pasted, FocusLost, Copied] {
+                if matches!(attempt, Copied) {
+                    paste_off(&script).await;
+                }
+                let audio = press_audio(&mut script, !matches!(attempt, Copied)).await;
                 if matches!(attempt, FocusLost) {
                     *script.audio_fault.lock().unwrap() = Some(AudioFault::FocusLost);
                 }
@@ -614,7 +639,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
                         continue;
                     }
                     Copied => "Audio copied · Ctrl+V to attach within 5 min",
-                    Pasted => "Paste requested · Check your T3 draft",
+                    Pasted => "Paste requested · Check the app",
                     FocusLost => "Not pasted · Ctrl+V to attach within 5 min",
                 };
                 status_until(&mut script.status, "audio delivery notice", |status| {
@@ -635,7 +660,7 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             assert_eq!(script.server.calls(), []);
             assert_eq!(
                 *script.host_calls.lock().unwrap(),
-                ["audio_target", "copy_audio", "copy_audio", "audio_target", "paste_audio", "audio_target", "copy_audio"]
+                AUDIO_CALLS
             );
             script.stop().await;
             assert!(copied.iter().all(|path| !path.exists()));

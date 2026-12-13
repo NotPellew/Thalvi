@@ -34,10 +34,7 @@ impl ModelSource for Installed {
 async fn installed(config: &DesktopConfig, store: &ModelStore) -> Option<CatalogSpeech> {
     if !config.overlay.show
         || !config.overlay.draft
-        || !config
-            .keys
-            .iter()
-            .any(|key| matches!(key.action, Action::Audio | Action::T3Audio))
+        || !config.keys.iter().any(|key| key.action == Action::Audio)
     {
         return None;
     }
@@ -122,7 +119,6 @@ mod tests {
         }
         for (action, show, draft, server, expected) in [
             ("audio", true, true, true, Some(model)),
-            ("t3_audio", true, true, true, Some(model)),
             ("dictate", true, true, true, None),
             ("audio", false, true, true, None),
             ("audio", true, false, true, None),

@@ -741,13 +741,13 @@ mod tests {
     #[test]
     fn the_form_shows_the_keys_in_effect_and_the_file_keeps_only_changed_rows() {
         let (store, dir) = store("hold-keys");
-        let (hold, write) = Desktop::default_hold_keys();
+        let (dictate, audio) = Desktop::default_hold_keys();
         let mut settings = settings_json(&store_defaults()).unwrap();
         assert_eq!(
             settings["keys"],
             json!([
-                {"action": "dictate", "mode": "hold", "key": hold.to_string()},
-                {"action": "write", "mode": "hold", "key": write.to_string()},
+                {"action": "dictate", "mode": "hold", "key": dictate.to_string()},
+                {"action": "audio", "mode": "hold", "key": audio.to_string()},
             ])
         );
 

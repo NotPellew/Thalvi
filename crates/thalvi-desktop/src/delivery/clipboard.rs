@@ -4,6 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::{Delivery, call_host};
 use crate::engine::AudioClip;
 use crate::host::{AudioDelivery, Host, HostError};
@@ -11,6 +13,70 @@ use crate::metrics::{Metrics, Recorder, wav};
 use crate::private;
 
 const LIFETIME: Duration = Duration::from_secs(300);
+
+/// Where a recording is pasted: the window bound at key-down, unless paste is off, its app is
+/// skipped or it is a terminal. Every app by default.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "RawAudio")]
+pub struct AudioConfig {
+    paste: bool,
+    /// Hyprland classes or Windows executables, trimmed.
+    skip: Vec<String>,
+}
+
+impl AudioConfig {
+    #[must_use]
+    pub fn paste(&self) -> bool {
+        self.paste
+    }
+
+    fn skips(&self, app: &str) -> bool {
+        self.skip
+            .iter()
+            .any(|skipped| skipped.eq_ignore_ascii_case(app))
+    }
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            paste: true,
+            skip: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAudio {
+    #[serde(default = "on")]
+    paste: bool,
+    #[serde(default)]
+    skip: Vec<String>,
+}
+
+impl TryFrom<RawAudio> for AudioConfig {
+    type Error = &'static str;
+
+    fn try_from(raw: RawAudio) -> Result<Self, Self::Error> {
+        let skip = raw
+            .skip
+            .iter()
+            .map(|app| match app.trim() {
+                "" => Err("audio.skip needs an app name in each entry."),
+                app => Ok(app.to_owned()),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            paste: raw.paste,
+            skip,
+        })
+    }
+}
+
+const fn on() -> bool {
+    true
+}
 
 fn directory() -> io::Result<PathBuf> {
     dirs::runtime_dir()
@@ -96,20 +162,32 @@ impl<H: Host + 'static> Delivery<H> {
             .await
     }
 
-    /// A failed or unsupported focus lookup leaves the recording in manual mode.
-    pub async fn audio_target(&self, metrics: Metrics) -> Option<H::Target> {
+    /// The window a recording may be pasted into, as `config` allows. A failed or unsupported
+    /// focus lookup leaves the recording on the clipboard.
+    pub async fn audio_target(&self, metrics: Metrics, config: &AudioConfig) -> Option<H::Target> {
+        if !config.paste {
+            return None;
+        }
+        let config = config.clone();
         call_host(
             std::sync::Arc::clone(&self.host),
             &metrics,
             "audio_target",
-            H::audio_target,
+            move |host| {
+                Ok(host.audio_target()?.filter(|target| {
+                    !host.is_terminal(target)
+                        && host
+                            .writing_target(target)
+                            .is_ok_and(|window| !config.skips(window.app()))
+                }))
+            },
         )
         .await
         .ok()
         .flatten()
     }
 
-    /// Publish the clip and request paste only for a T3 window bound during the hold.
+    /// Publish the clip and request paste only for a window bound during the hold.
     ///
     /// # Errors
     /// Why the recording could not be written or put on the clipboard.
@@ -117,10 +195,10 @@ impl<H: Host + 'static> Delivery<H> {
         &self,
         recorder: &Recorder,
         clip: AudioClip,
-        t3: Option<H::Target>,
+        target: Option<H::Target>,
     ) -> Result<(AudioFile, AudioDelivery), HostError> {
         let _clipboard = self.clipboard.lock().await;
-        let call = if t3.is_some() {
+        let call = if target.is_some() {
             "paste_audio"
         } else {
             "copy_audio"
@@ -131,7 +209,7 @@ impl<H: Host + 'static> Delivery<H> {
                     "Thalvi could not make a temporary WAV file: {error}"
                 ))
             })?;
-            let outcome = host.copy_audio(&file.0, t3.as_ref())?;
+            let outcome = host.copy_audio(&file.0, target.as_ref())?;
             Ok((file, outcome))
         })
         .await
@@ -175,4 +253,91 @@ fn cleanup_only_removes_expired_audio_copies_and_interrupted_writes() {
     }
     assert!(fresh.exists());
     remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::AudioConfig;
+    use crate::delivery::Delivery;
+    use crate::delivery::fakes::FakeHost;
+    use crate::host::HostError;
+    use crate::metrics::Recorder;
+
+    fn audio(json: serde_json::Value) -> AudioConfig {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn audio_pastes_into_every_app_unless_set_otherwise() {
+        for (read, paste, written) in [
+            (json!({}), true, json!({"paste": true, "skip": []})),
+            (
+                json!({"paste": false}),
+                false,
+                json!({"paste": false, "skip": []}),
+            ),
+            (
+                json!({"skip": [" Slack.exe "]}),
+                true,
+                json!({"paste": true, "skip": ["Slack.exe"]}),
+            ),
+        ] {
+            let config = audio(read.clone());
+            assert_eq!(config.paste(), paste, "{read}");
+            assert_eq!(serde_json::to_value(&config).unwrap(), written, "{read}");
+            assert_eq!(audio(written), config, "{read}");
+        }
+        for bad in [
+            json!({"skip": ["  "]}),
+            json!({"paste": "no"}),
+            json!({"apps": []}),
+        ] {
+            assert!(
+                serde_json::from_value::<AudioConfig>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recording_is_pasted_into_the_focused_app_unless_paste_is_off_the_app_is_skipped_or_it_is_a_terminal()
+     {
+        let gone = HostError::NothingTyped("No window is focused.".to_owned());
+        for (host, config, pastes, asked) in [
+            (FakeHost::default(), json!({}), true, true),
+            (FakeHost::default(), json!({"paste": false}), false, false),
+            (
+                FakeHost::default(),
+                json!({"skip": ["t3 code"]}),
+                false,
+                true,
+            ),
+            (
+                FakeHost::default(),
+                json!({"skip": ["Slack.exe"]}),
+                true,
+                true,
+            ),
+            (FakeHost::default().terminal(), json!({}), false, true),
+            (
+                FakeHost::default().failing("audio_target", gone),
+                json!({}),
+                false,
+                true,
+            ),
+        ] {
+            let delivery = Delivery::new(host);
+            let target = delivery
+                .audio_target(Recorder::disabled().metrics(), &audio(config.clone()))
+                .await;
+            assert_eq!(target.is_some(), pastes, "{config}");
+            assert_eq!(
+                delivery.host.calls().contains(&"audio_target".to_owned()),
+                asked,
+                "{config}"
+            );
+        }
+    }
 }

@@ -33,7 +33,7 @@ enum Key {
 fn key_of(action: Action) -> Key {
     match action {
         Action::Dictate => Key::Hold,
-        Action::Write | Action::Audio | Action::T3Audio => Key::Other,
+        Action::Write | Action::Audio => Key::Other,
     }
 }
 
@@ -431,7 +431,7 @@ fn play_alone(
 fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
     let mut found: Vec<(&'static str, String)> = Vec::new();
     let mut scenarios = 0u64;
-    for (mode, second) in MODES.into_iter().flat_map(|mode| [Action::Write, Action::Audio, Action::T3Audio].map(|action| (mode, action))) {
+    for (mode, second) in MODES.into_iter().flat_map(|mode| [Action::Write, Action::Audio].map(|action| (mode, action))) {
         let record = |found: &mut Vec<(&'static str, String)>, history: &[Event], order: &[usize], looks: u32, eager: bool| {
             if let Some((property, step, what)) = play(mode, second, history, order, looks, eager)
                 && !found.iter().any(|(known, _)| *known == property)

@@ -10,6 +10,7 @@ use serde_json::value::RawValue;
 
 use crate::capture::{CaptureLimits, EndingPauses, Endings};
 use crate::cues::Cues;
+use crate::delivery::AudioConfig;
 use crate::entries::{Entries, EntryError, RawStt};
 use crate::history::HistoryConfig;
 use crate::hold::{Action, KeyBind, KeyMode, KeyName, validate_keys};
@@ -97,6 +98,8 @@ pub struct DesktopConfig {
     /// The keys Settings → Keys lists, in order: each an action, how its key works, and the key.
     /// The desktop's default rows unless the config names others.
     pub keys: Vec<KeyBind>,
+    /// Where the audio key's recording is pasted.
+    pub audio: AudioConfig,
     /// The chat endpoint that writes dictation out; without one, asking for it says where to set it up.
     pub writing: Option<Writing>,
     /// Whether a GNOME user lets Thalvi press the paste keys itself through the `RemoteDesktop`
@@ -146,6 +149,8 @@ struct RawDesktopConfig {
     /// Read as written, validated in `build`.
     #[serde(default)]
     keys: Option<Vec<KeyBind>>,
+    #[serde(default)]
+    audio: AudioConfig,
     #[serde(default)]
     writing: Option<Writing>,
     #[serde(default)]
@@ -248,14 +253,14 @@ impl Default for OverlayConfig {
     }
 }
 
-/// The hold and write keys the running desktop starts with.
+/// The dictate and audio keys the running desktop starts with.
 type KeyDefaults = (KeyName, KeyName);
 
-/// The key rows a desktop starts with: its hold key and write key, both in Hold mode.
-fn default_keys((hold, write): &KeyDefaults) -> Vec<KeyBind> {
+/// The key rows a desktop starts with: its dictate key and audio key, both in Hold mode.
+fn default_keys((dictate, audio): &KeyDefaults) -> Vec<KeyBind> {
     vec![
-        KeyBind::new(Action::Dictate, KeyMode::Hold, hold.clone()),
-        KeyBind::new(Action::Write, KeyMode::Hold, write.clone()),
+        KeyBind::new(Action::Dictate, KeyMode::Hold, dictate.clone()),
+        KeyBind::new(Action::Audio, KeyMode::Hold, audio.clone()),
     ]
 }
 
@@ -341,6 +346,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         start_at_login: raw.start_at_login,
         show_in_menu: raw.show_in_menu,
         keys,
+        audio: raw.audio,
         writing: raw.writing.filter(|writing| {
             writing.has_endpoint()
                 || writing.style() != Style::AsSaid
@@ -586,6 +592,7 @@ struct FileForm<'a> {
     show_in_menu: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     keys: Option<&'a [KeyBind]>,
+    audio: &'a AudioConfig,
     writing: &'a Option<Writing>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     gnome_paste: bool,
@@ -689,6 +696,7 @@ impl DesktopConfig {
             start_at_login: self.start_at_login,
             show_in_menu: self.show_in_menu,
             keys: stored_keys(&self.keys, defaults),
+            audio: &self.audio,
             writing: &self.writing,
             gnome_paste: self.gnome_paste,
         }
@@ -752,6 +760,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "start_at_login",
     "show_in_menu",
     "keys",
+    "audio",
     "writing",
     "gnome_paste",
 ];
@@ -1151,13 +1160,13 @@ mod tests {
             (
                 HYPRLAND,
                 "{}",
-                &["dictate hold F9", "write hold F10"],
+                &["dictate hold F9", "audio hold F10"],
                 false,
             ),
             (
                 WINDOWS,
                 "{}",
-                &["dictate hold Alt+KeyZ", "write hold Alt+KeyX"],
+                &["dictate hold Alt+KeyZ", "audio hold Alt+KeyX"],
                 false,
             ),
             (
@@ -1170,9 +1179,9 @@ mod tests {
                 HYPRLAND,
                 r#"{"keys": [
                     {"action": "dictate", "mode": "hold", "key": "F9"},
-                    {"action": "write", "mode": "hold", "key": "F10"}
+                    {"action": "audio", "mode": "hold", "key": "F10"}
                 ]}"#,
-                &["dictate hold F9", "write hold F10"],
+                &["dictate hold F9", "audio hold F10"],
                 false,
             ),
         ];
@@ -1193,12 +1202,12 @@ mod tests {
         let keys = |json: &str| loaded(json, &HYPRLAND());
         for (json, expected) in [
             (
-                r#"{"keys": [{"action": "t3_audio", "mode": "toggle", "key": "F7"}]}"#,
-                "Paste audio in T3 requires Hold mode",
+                r#"{"keys": [{"action": "t3_audio", "mode": "hold", "key": "F7"}]}"#,
+                "unknown variant `t3_audio`",
             ),
             (
                 r#"{"keys": [{"action": "audio", "mode": "toggle", "key": "F7"}]}"#,
-                "Copy audio requires Hold mode",
+                "Record audio requires Hold mode",
             ),
             (
                 r#"{"keys": [{"action": "dictate", "mode": "stop", "key": "F7"}]}"#,
@@ -1214,7 +1223,7 @@ mod tests {
         }
         for good in [
             r#"{"keys": [{"action": "audio", "mode": "hold", "key": "F7"},
-                         {"action": "t3_audio", "mode": "hold", "key": "F8"}]}"#,
+                         {"action": "write", "mode": "hold", "key": "F8"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "start", "key": "F7"},
                          {"action": "dictate", "mode": "stop", "key": "F8"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "toggle", "key": "F7"}]}"#,
