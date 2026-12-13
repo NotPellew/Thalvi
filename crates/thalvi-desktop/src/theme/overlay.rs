@@ -383,16 +383,27 @@ pub mod neon {
     pub const CANCEL_SIZE: f32 = 20.0;
 
     pub const BARS: usize = 9;
+    pub const BAR_CENTER: f32 = 4.0;
     pub const STRIP: f32 = 17.0 * BAR_W;
     pub const FLAT: f32 = 4.0 / BAR_H;
-    pub const ENVELOPE: [f32; BARS] = [0.45, 0.65, 0.82, 0.95, 1.0, 0.95, 0.82, 0.65, 0.45];
+    pub const ENVELOPE: [f32; BARS] = [0.38, 0.58, 0.78, 0.94, 1.0, 0.94, 0.78, 0.58, 0.38];
     pub const DRAFT_LINES: f32 = 3.0;
-    pub const MILLIS_PER_SECOND: f64 = 1000.0;
     pub const BAR_RATE: f32 = 60.0;
     pub const BAR_RADIUS: f32 = 1.5;
-    pub const BAR_GAIN: f32 = 1.2;
-    pub const BAR_WOBBLE: (f32, f32, f32, f32) = (0.75, 0.25, 110.0, 1.3);
-    pub const BAR_EASING: (f32, f32, f64) = (0.6, 0.2, 0.1);
+    /// Delay per bar step outward from the centre, in seconds.
+    pub const BAR_LAG_S: f32 = 0.044;
+    /// Voice-coupled variation (scaled by active speech energy, zero in silence).
+    pub const BAR_TEXTURE: f32 = 0.14;
+    pub const BAR_TEXTURE_RATE: f32 = 1.6;
+    pub const BAR_PHASES: [f32; BARS] = [0.4, 2.1, 3.8, 1.1, 2.7, 4.9, 1.6, 3.4, 5.3];
+    /// Per-bar 60 Hz easing: attack, release, max frame delta (s), rest threshold.
+    pub const BAR_EASING: (f32, f32, f64, f32) = (0.55, 0.16, 0.05, 0.004);
+    /// Recording strip geometry and continuous history spacing.
+    pub const REC_BARS: u8 = 13;
+    pub const REC_BAR_W: f32 = 2.5;
+    pub const REC_BAR_PITCH: f32 = 4.0;
+    pub const REC_STEP_S: f32 = 0.068;
+    pub const REC_TAIL_TAPER: [f32; 3] = [0.86, 0.68, 0.48];
     pub const DOT_PULSE: (f64, f32) = (1.0, 0.65);
     pub const DOT_HALO: (f32, f32, f32) = (4.0, 9.0, 0.25);
     pub const BASE_EDGE: f32 = 1.0;

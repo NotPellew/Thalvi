@@ -15,12 +15,19 @@ pub(super) fn marks(
     let ink = Fill::Solid(red);
     let radius = art::DOT / 2.0;
     canvas.rect((left, middle - radius, art::DOT, art::DOT), radius, &ink);
-    let bar = 2.5;
+    let bar = art::REC_BAR_W;
     let newest = left + art::DOT + gap + art::STRIP - bar;
-    for (age, level) in (0u8..13).zip(wave.history.iter().rev()) {
-        let x = newest - f32::from(age) * 4.0;
-        // The meter is already logarithmic. Leave room to see syllables in loud speech.
-        let height = bar + (art::BAR_H - bar) * level.powi(3);
+    let count = art::REC_BARS;
+    let tail_start = count - u8::try_from(art::REC_TAIL_TAPER.len()).unwrap_or(0);
+    for age in 0..count {
+        let x = newest - f32::from(age) * art::REC_BAR_PITCH;
+        let energy = wave.trail_at(f32::from(age) * art::REC_STEP_S);
+        let taper = if age >= tail_start {
+            art::REC_TAIL_TAPER[usize::from(age - tail_start)]
+        } else {
+            1.0
+        };
+        let height = bar + (art::BAR_H - bar) * (energy * taper).min(1.0);
         canvas.rect((x, middle - height / 2.0, bar, height), bar / 2.0, &ink);
     }
 }

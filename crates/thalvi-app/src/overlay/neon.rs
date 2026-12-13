@@ -16,11 +16,11 @@ use super::view::{
 };
 use crate::status::Status;
 
-/// The neon look's state between frames: its theme, the bars' eased level, and where it last
+/// The neon look's state between frames: its theme, each bar's eased level, and where it last
 /// drew its cancel button.
 pub(super) struct Neon {
     theme: Theme,
-    shown: f32,
+    pub(super) bars: [f32; art::BARS],
     last: Option<f64>,
     pub(super) cancel: Option<(f32, f32, f32, f32)>,
     built_in_cancel: Option<CancelAnchor>,
@@ -30,7 +30,7 @@ impl Neon {
     pub(super) fn new(theme: Theme) -> Self {
         Self {
             theme,
-            shown: 0.0,
+            bars: [0.0; art::BARS],
             last: None,
             cancel: None,
             built_in_cancel: None,
@@ -46,22 +46,43 @@ impl Neon {
 
     pub(super) fn draw(&mut self, canvas: &mut Canvas, text: &mut Text, view: &View) -> bool {
         canvas.clear();
-        let elapsed = self.last.map_or(0.0, |last| {
-            (view.clock - last).clamp(0.0, art::BAR_EASING.2)
-        });
+        let first = self.last.is_none();
+        let (attack, release, max_dt, rest) = art::BAR_EASING;
+        let elapsed = self
+            .last
+            .map_or(0.0, |last| (view.clock - last).clamp(0.0, max_dt));
         self.last = Some(view.clock);
         let moving = matches!(view.tone, Tone::Live | Tone::Quiet) && view.wave.is_some();
-        if moving {
-            let rate = if view.level > self.shown {
-                art::BAR_EASING.0
-            } else {
-                art::BAR_EASING.1
-            };
-            #[expect(clippy::cast_possible_truncation, reason = "a fraction of a second")]
-            let pace = 1.0 - (1.0f32 - rate).powf(elapsed as f32 * art::BAR_RATE);
-            self.shown += (view.level - self.shown) * pace;
+        if let (true, Some(wave)) = (moving, &view.wave) {
+            for (index, ((shown, envelope), phase_offset)) in self
+                .bars
+                .iter_mut()
+                .zip(art::ENVELOPE)
+                .zip(art::BAR_PHASES)
+                .enumerate()
+            {
+                let distance =
+                    (f32::from(u8::try_from(index).unwrap_or(0)) - art::BAR_CENTER).abs();
+                let energy = wave.trail_at(distance * art::BAR_LAG_S);
+                let modulation = 1.0
+                    + art::BAR_TEXTURE
+                        * energy
+                        * (wave.phase * art::BAR_TEXTURE_RATE + phase_offset).sin();
+                let target = (energy * envelope * modulation).clamp(0.0, 1.0);
+                if first {
+                    *shown = target;
+                } else {
+                    let rate = if target > *shown { attack } else { release };
+                    #[expect(clippy::cast_possible_truncation, reason = "a fraction of a second")]
+                    let pace = 1.0 - (1.0f32 - rate).powf(elapsed as f32 * art::BAR_RATE);
+                    *shown += (target - *shown) * pace;
+                }
+                if target == 0.0 && *shown < rest {
+                    *shown = 0.0;
+                }
+            }
         } else {
-            self.shown = 0.0;
+            self.bars = [0.0; art::BARS];
         }
         let pill = self.pill(canvas, text, view, moving);
         draft(view).is_some_and(|words| {
@@ -237,17 +258,9 @@ impl Neon {
             Tone::Quiet => theme.state.quiet,
             _ => theme.muted,
         };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "monotonic Duration milliseconds fit f32; only a rounded bar phase is needed"
-        )]
-        let now_ms = (view.clock * art::MILLIS_PER_SECOND) as f32;
-        for (index, envelope) in (0u8..).zip(art::ENVELOPE) {
+        for (index, shown) in (0u8..).zip(self.bars) {
             let share = if moving {
-                let (base, amplitude, period, phase) = art::BAR_WOBBLE;
-                let wobble = base + amplitude * (now_ms / period + f32::from(index) * phase).sin();
-                art::FLAT
-                    + (1.0 - art::FLAT) * (self.shown * envelope * wobble * art::BAR_GAIN).min(1.0)
+                art::FLAT + (1.0 - art::FLAT) * shown
             } else {
                 art::FLAT
             };
