@@ -8,8 +8,8 @@ use crate::secondary::Language;
 mod german;
 
 use german::{
-    german_clock_word, german_estimate, german_hyphen_digits, german_replacement, german_value,
-    german_word,
+    german_clock_word, german_continues, german_estimate, german_hyphen_digits, german_replacement,
+    german_value,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -383,9 +383,7 @@ fn continues_number(tongue: Tongue, word: &str) -> bool {
                 || english_number_word(Some(word))
                 || english_starts_number(word)
         }
-        Tongue::German => {
-            german_word(word).is_some() || matches!(word, "uhr" | "komma" | "prozent" | "punkt")
-        }
+        Tongue::German => german_continues(word),
         Tongue::Other => false,
     }
 }
@@ -781,6 +779,8 @@ mod tests {
             ("um ein Uhr dreißig", "um 1:30 Uhr"),
             ("null Uhr fünfzehn", "0:15 Uhr"),
             ("um vierzehn Uhr", "um 14 Uhr"),
+            ("um ein Uhr", "um 1 Uhr"),
+            ("um zwei Uhr einundzwanzig", "um 2:21 Uhr"),
             ("eine Uhr zwanzig Euro", "eine Uhr 20 Euro"),
             ("um drei Uhr eine Stunde", "um 3 Uhr eine Stunde"),
             ("drei Uhr eins", "3:01 Uhr"),
@@ -788,6 +788,10 @@ mod tests {
             ("Version zwei Punkt vier", "Version 2.4"),
             ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
             ("Version eins Punkt zwei", "Version 1.2"),
+            (
+                "Version neun Punkt einundzwanzig Punkt zwei",
+                "Version 9.21.2",
+            ),
             ("um drei Punkt.", "um 3 Punkt."),
             ("Punkt drei Uhr", "Punkt 3 Uhr"),
             // An estimate of two small numbers stays words; two digits are never joined.
@@ -797,6 +801,11 @@ mod tests {
             ("ein, zwei Tage", "ein, zwei Tage"),
             ("zehn, zwölf Leute", "zehn, zwölf Leute"),
             ("zwei, zwanzig Leute", "2, 20 Leute"),
+            ("null oder zwei Treffer", "null oder zwei Treffer"),
+            ("elf , zwölf Leute", "elf , zwölf Leute"),
+            // Only two numbers that stand alone are an estimate.
+            ("zwei oder drei Prozent", "2 oder 3 %"),
+            ("vier sieben eins eins, zwei Tage", "4711, 2 Tage"),
             ("vier sieben eins eins", "4711"),
             ("sieben-fünf", "75"),
             ("zweitausendsechsundzwanzig", "2026"),

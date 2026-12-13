@@ -3,15 +3,22 @@
 use super::{Word, digit_run, grouped, whitespace_between};
 
 /// Whether the number word at `at` is half of an estimate such as "zwei, drei Tage" or "zwei oder
-/// drei": two numbers up to twelve beside each other, which German writes as words.
+/// drei": two numbers up to twelve beside each other, which German writes as words. Both must
+/// stand alone, so "zwei oder drei Prozent" and a digit run before a comma are numbers.
 pub(super) fn german_estimate(text: &str, tokens: &[Word], at: usize) -> bool {
     let small =
-        |word: &Word| german_value(&word.lower).is_some_and(|value| (1..=12).contains(&value));
-    let beside = |before: &Word, after: &Word| {
-        text[before.end..after.start]
-            .trim_start_matches(',')
-            .chars()
-            .all(char::is_whitespace)
+        |word: &Word| german_value(&word.lower).is_some_and(|value| (0..=12).contains(&value));
+    let beside =
+        |before: &Word, after: &Word| matches!(text[before.end..after.start].trim(), "" | ",");
+    // Whether the number word at `number` runs on into a number word or "Uhr" at `other`.
+    let joined = |number: usize, other: Option<usize>| {
+        other
+            .and_then(|other| tokens.get(other).map(|word| (other, word)))
+            .is_some_and(|(other, word)| {
+                let (before, after) = (number.min(other), number.max(other));
+                german_continues(&word.lower)
+                    && whitespace_between(text, &tokens[before], &tokens[after])
+            })
     };
     let pair = |first: usize, second: usize| {
         let (Some(before), Some(after)) = (tokens.get(first), tokens.get(second)) else {
@@ -19,6 +26,8 @@ pub(super) fn german_estimate(text: &str, tokens: &[Word], at: usize) -> bool {
         };
         small(before)
             && small(after)
+            && !joined(first, first.checked_sub(1))
+            && !joined(second, Some(second + 1))
             && ((second == first + 1 && beside(before, after))
                 || (second == first + 2
                     && tokens[first + 1].lower == "oder"
@@ -30,6 +39,12 @@ pub(super) fn german_estimate(text: &str, tokens: &[Word], at: usize) -> bool {
             .is_some_and(|first| pair(first, at))
     };
     pair(at, at + 1) || pair(at, at + 2) || earlier(1) || earlier(2)
+}
+
+/// Whether a German number phrase may go on with `word`: a number word, or a word that makes a
+/// clock time, decimal, percentage or version.
+pub(super) fn german_continues(word: &str) -> bool {
+    german_value(word).is_some() || matches!(word, "uhr" | "komma" | "prozent" | "punkt")
 }
 
 /// A clock hour, or `halb`, that a relative German clock phrase counts towards.
@@ -79,7 +94,7 @@ const GERMAN_WORDS: [(&str, u64); 39] = [
     ("milliarden", 1_000_000_000),
 ];
 
-pub(super) fn german_word(word: &str) -> Option<u64> {
+fn german_word(word: &str) -> Option<u64> {
     GERMAN_WORDS
         .iter()
         .find_map(|(known, value)| (*known == word).then_some(*value))
@@ -164,6 +179,9 @@ pub(super) fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
         && let Some(minute) = german_minute(minute)
     {
         return Some((3, format!("{hour}:{minute:02} Uhr")));
+    }
+    if let ["ein", "uhr", ..] = words {
+        return Some((1, "1".to_owned()));
     }
     if let Some(version) = german_version(words) {
         return Some(version);
