@@ -155,21 +155,18 @@ impl Rig for DesktopRig {
         );
         let wake = wake.map_err(|error| Failure::of(&error))?;
         let metrics = recorder.metrics();
-        let chosen = |entry, store| {
-            Chosen::new(
-                entry,
-                store,
-                self.http.clone(),
-                metrics.clone(),
-                &config.stt.phrases,
-                self.devices.adapters(),
-                &self.whisper_helpers,
-            )
-        };
         let chat = (config.writing.as_ref())
             .and_then(thalvi_desktop::writing::Writing::on_computer)
             .map(|requested| thalvi_desktop::chat::Chat::on_computer(store.clone(), requested));
-        let recognizer = chosen(config.stt.entries.active_live(), store);
+        let recognizer = Chosen::new(
+            config,
+            store,
+            self.http.clone(),
+            metrics,
+            self.devices.adapters(),
+            &self.whisper_helpers,
+        )
+        .await;
         let local = recognizer.local();
         self.devices.use_recognizer(local.clone());
         Ok(Loaded {

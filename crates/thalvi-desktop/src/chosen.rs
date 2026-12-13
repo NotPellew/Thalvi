@@ -1,5 +1,7 @@
 //! Owns the choice of recognizer that the active live entry makes.
 
+mod preview;
+
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -8,14 +10,14 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use crate::config::DesktopConfig;
 use crate::device::{Adapters, Device, Step};
-use crate::entries::{LiveEntry, LiveKind};
+use crate::entries::LiveKind;
 use crate::frame::Frame;
 use crate::local::{LocalRecognizer, LocalSession, ModelSource};
 use crate::metrics::Metrics;
 use crate::models::ModelStore;
 use crate::openai_live::{OpenAiRecognizer, OpenAiSession};
-use crate::phrases::WordList;
 use crate::realtime::{RealtimeRecognizer, RealtimeSession};
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
@@ -76,7 +78,12 @@ impl<S: ModelSource> Preload for LocalRecognizer<S> {
 }
 
 /// The recognizer a config asks for.
-pub enum Chosen {
+pub struct Chosen {
+    active: Dictation,
+    preview: Option<Arc<LocalRecognizer<preview::Installed>>>,
+}
+
+enum Dictation {
     Realtime(RealtimeRecognizer),
     OpenAi(OpenAiRecognizer),
     Local {
@@ -98,37 +105,36 @@ pub enum ChosenSession<L: Launcher = ProcessLauncher> {
 }
 
 impl Chosen {
-    /// The recognizer for `entry`; nothing is fetched or loaded until [`Self::local`]'s `load`
-    /// or the first dictation. `adapters` keeps what the load's check of the graphics adapter finds;
-    /// `helpers` holds the `cpu` and `vulkan` folders of the Whisper helpers that the build packages.
-    #[must_use]
-    pub fn new(
-        entry: &LiveEntry,
+    /// Prepare dictation and, when needed, warm a separate local model for audio keys.
+    pub async fn new(
+        config: &DesktopConfig,
         store: ModelStore,
         http: reqwest::Client,
         metrics: Metrics,
-        phrases: &WordList,
         adapters: Adapters,
         helpers: &Path,
     ) -> Self {
-        match &entry.kind {
+        let entry = config.stt.entries.active_live();
+        let phrases = &config.stt.phrases;
+        let preview = preview::prepare(config, &store, &metrics).await;
+        let active = match &entry.kind {
             LiveKind::Realtime(realtime) => {
-                Self::Realtime(RealtimeRecognizer::new(&entry.name, realtime, phrases))
+                Dictation::Realtime(RealtimeRecognizer::new(&entry.name, realtime, phrases))
             }
-            LiveKind::OpenAi(live) => Self::OpenAi(OpenAiRecognizer::new(
+            LiveKind::OpenAi(live) => Dictation::OpenAi(OpenAiRecognizer::new(
                 &entry.name,
                 live.clone(),
                 http,
                 metrics,
                 phrases,
             )),
-            LiveKind::OnDevice(SpeechChoice::Whisper(backend)) => Self::Whisper {
+            LiveKind::OnDevice(SpeechChoice::Whisper(backend)) => Dictation::Whisper {
                 recognizer: Arc::new(WhisperRecognizer::new(
                     *backend, helpers, store, metrics, phrases,
                 )),
                 speech: entry.source(),
             },
-            LiveKind::OnDevice(choice) => Self::Local {
+            LiveKind::OnDevice(choice) => Dictation::Local {
                 recognizer: Arc::new(LocalRecognizer::new(
                     TransducerSource::new(store, choice.clone(), phrases, adapters),
                     choice.label(),
@@ -137,16 +143,19 @@ impl Chosen {
                 )),
                 speech: entry.source(),
             },
-        }
+        };
+        Self { active, preview }
     }
 
     /// The recognizer that loads a model on this computer, to load it ahead of the first dictation.
     #[must_use]
     pub fn local(&self) -> Option<Arc<dyn Preload>> {
-        match self {
-            Self::Local { recognizer, .. } => Some(Arc::clone(recognizer) as Arc<dyn Preload>),
-            Self::Whisper { recognizer, .. } => Some(Arc::clone(recognizer) as Arc<dyn Preload>),
-            Self::Realtime(_) | Self::OpenAi(_) => None,
+        match &self.active {
+            Dictation::Local { recognizer, .. } => Some(Arc::clone(recognizer) as Arc<dyn Preload>),
+            Dictation::Whisper { recognizer, .. } => {
+                Some(Arc::clone(recognizer) as Arc<dyn Preload>)
+            }
+            Dictation::Realtime(_) | Dictation::OpenAi(_) => None,
         }
     }
 }
@@ -166,28 +175,28 @@ impl Recognizer for Chosen {
     type Session = ChosenSession;
 
     fn audio_preview(&self) -> Option<crate::local::AudioPreview> {
-        match self {
-            Self::Local { recognizer, .. } => recognizer.audio_preview(),
-            Self::Realtime(_) | Self::OpenAi(_) | Self::Whisper { .. } => None,
+        match &self.active {
+            Dictation::Local { recognizer, .. } => recognizer.audio_preview(),
+            _ => self.preview.as_ref()?.audio_preview(),
         }
     }
 
     async fn connect(&self) -> Result<ChosenSession, RecognizerError> {
-        match self {
-            Self::Realtime(realtime) => realtime
+        match &self.active {
+            Dictation::Realtime(realtime) => realtime
                 .connect()
                 .await
                 .map(|session| ChosenSession::Realtime(Box::new(session))),
-            Self::OpenAi(recognizer) => recognizer
+            Dictation::OpenAi(recognizer) => recognizer
                 .connect()
                 .await
                 .map(|session| ChosenSession::OpenAi(Box::new(session))),
-            Self::Local { recognizer, speech } => recognizer
+            Dictation::Local { recognizer, speech } => recognizer
                 .connect()
                 .await
                 .map(|session| ChosenSession::Local(session, speech.clone()))
                 .map_err(|error| named(speech, error)),
-            Self::Whisper { recognizer, speech } => recognizer
+            Dictation::Whisper { recognizer, speech } => recognizer
                 .connect()
                 .await
                 .map(|session| ChosenSession::Whisper(Box::new(session), speech.clone()))
