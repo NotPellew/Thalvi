@@ -103,6 +103,7 @@ const SETTINGS: Settings = {
     { action: "dictate", mode: "hold", key: "Alt+KeyZ" },
     { action: "write", mode: "hold", key: "Alt+KeyX" },
   ],
+  audio: { paste: true, skip: [] },
   writing: null,
   writing_default_prompt: "Write what I dictated as clear text.",
   history: { enabled: true, limit: 200 },
@@ -414,7 +415,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
       Promise.resolve({
         keys: [
           { action: "dictate", mode: "hold", key: text("Alt+KeyZ") },
-          { action: "write", mode: "hold", key: text("Alt+KeyX") },
+          { action: "audio", mode: "hold", key: text("Alt+KeyX") },
         ],
       }),
     getStartAtLogin: () =>

@@ -193,7 +193,7 @@ impl<S: Rig> Runner<S> {
             hold_problem: self.hold_problem.take(),
             ..Requests::default()
         };
-        let paste = hold.paste_in_t3();
+        let audio = self.config.audio.clone();
         let metrics = engine.recorder().metrics();
         let preview = self.config.overlay.show && self.config.overlay.draft;
         let mut target = None;
@@ -204,7 +204,7 @@ impl<S: Rig> Runner<S> {
                 tokio::select! {
                     biased;
                     result = &mut recording => result,
-                    bound = self.delivery.audio_target(metrics), if paste => {
+                    bound = self.delivery.audio_target(metrics, &audio), if audio.paste() => {
                         if bound.is_some() {
                             self.publisher.woke(None, false);
                             target = bound;
@@ -223,6 +223,7 @@ impl<S: Rig> Runner<S> {
         .await;
         let mode = match outcome {
             Some(Ok(Some(clip))) if !requests.ended => {
+                let pasting = target.is_some();
                 match self
                     .delivery
                     .copy_audio(engine.recorder(), clip, target)
@@ -234,16 +235,14 @@ impl<S: Rig> Runner<S> {
                         Mode::Done {
                             route: CaptureRoute::Paste,
                             notice: match delivery {
-                                AudioDelivery::Copied if paste => {
+                                AudioDelivery::Copied if pasting => {
                                     "Not pasted · Ctrl+V to attach within 5 min"
                                 }
                                 AudioDelivery::Copied => {
                                     "Audio copied · Ctrl+V to attach within 5 min"
                                 }
-                                AudioDelivery::PasteRequested => {
-                                    "Paste requested · Check your T3 draft"
-                                }
-                                AudioDelivery::CheckDraft => "Check T3 before pasting again",
+                                AudioDelivery::PasteRequested => "Paste requested · Check the app",
+                                AudioDelivery::CheckDraft => "Check the app before pasting again",
                             }
                             .to_owned(),
                         }

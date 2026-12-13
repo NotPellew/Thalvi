@@ -1227,7 +1227,7 @@ mod tests {
         fn hold(&self, kind: Action, down: bool) {
             let key = match kind {
                 Action::Dictate => "hold",
-                Action::Write | Action::Audio | Action::T3Audio => kind.name(),
+                Action::Write | Action::Audio => kind.name(),
             };
             lock(&self.sent).push(format!("{key} {down}"));
             self.keys.set_action(kind, down);
@@ -2111,7 +2111,7 @@ mod tests {
         assert_eq!(*lock(&rig.fake.sent), ["key 1 down"]);
         let press = lock(&rig.fake.presses).take().expect("a press");
         assert_eq!(press.row, 1);
-        assert_eq!(press.action, Action::Write);
+        assert_eq!(press.action, Action::Audio);
         let refused = rig.ask(&Request::Key { row: 9, down: true });
         assert_eq!(refused["took_effect"], false);
         assert_eq!(

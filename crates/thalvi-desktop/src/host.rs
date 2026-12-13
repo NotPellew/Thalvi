@@ -364,7 +364,7 @@ pub struct App {
     pub shortcut: Option<Shortcut>,
 }
 
-/// The outcome after publishing the WAV. A paste shortcut has no receipt from T3.
+/// The outcome after publishing the WAV. A paste shortcut has no receipt from the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioDelivery {
     Copied,
@@ -456,20 +456,21 @@ pub trait Host: Send + Sync {
     /// Why the clipboard could not be set.
     fn copy(&self, text: &str) -> Result<(), HostError>;
 
-    /// The focused T3 window, without the shell fallback used for dictation.
+    /// The focused window a recording may be pasted into, without the shell fallback used for
+    /// dictation.
     ///
     /// # Errors
     /// Why the desktop could not identify the foreground window.
     fn audio_target(&self) -> Result<Option<Self::Target>, HostError>;
 
-    /// Copies the WAV. Only a still-focused T3 target can receive Ctrl+V. Never focus or submit.
+    /// Copies the WAV. Only a still-focused `into` window receives the paste keys. Never focus or submit.
     ///
     /// # Errors
     /// Why the desktop could not copy the file.
     fn copy_audio(
         &self,
         path: &Path,
-        t3: Option<&Self::Target>,
+        into: Option<&Self::Target>,
     ) -> Result<AudioDelivery, HostError>;
 
     /// Turns the opt-in switch that makes Thalvi press the paste keys itself on or off. Call at

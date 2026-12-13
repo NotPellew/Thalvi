@@ -51,7 +51,7 @@ fn capturing() -> Status {
 fn recording() -> Status {
     Status::RecordingAudio {
         preview: Some(String::new()),
-        paste_in_t3: true,
+        pastes: true,
     }
 }
 

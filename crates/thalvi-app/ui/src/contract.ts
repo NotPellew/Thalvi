@@ -222,6 +222,8 @@ export interface Settings {
   recordings: { metrics: boolean; text: boolean; audio: boolean };
   /** The keys Settings → Keys lists, in order. */
   keys: KeyBind[];
+  /** Whether the Record audio key pastes, and the apps (Hyprland class or Windows program file) that only get a copy. */
+  audio: { paste: boolean; skip: string[] };
   /** The chat endpoint that writes dictation out; null until one is set up. */
   writing: WritingSettings | null;
   /** The writing prompt used until the user sets their own; read only. */
@@ -489,7 +491,7 @@ export type KeyMode = "hold" | "toggle" | "start" | "stop";
 export type KeyBind = {
   /** The physical key, such as `Alt+KeyZ` or `F9`. */
   key: string;
-} & ({ action: "dictate" | "write"; mode: KeyMode } | { action: "audio"; mode: "hold" } | { action: "t3_audio"; mode: "hold" });
+} & ({ action: "dictate" | "write"; mode: KeyMode } | { action: "audio"; mode: "hold" });
 
 /** An OS setting Thalvi can switch, or the reason it offers no switch and a line to do it by hand. */
 export type SwitchState =

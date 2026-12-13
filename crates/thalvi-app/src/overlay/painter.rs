@@ -178,7 +178,7 @@ mod tests {
     fn recording(words: String) -> Status {
         Status::RecordingAudio {
             preview: Some(words),
-            paste_in_t3: true,
+            pastes: true,
         }
     }
 

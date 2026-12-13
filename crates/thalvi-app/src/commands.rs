@@ -1038,10 +1038,10 @@ pub fn get_current_app(state: State<'_, AppState>) -> Option<CurrentApp> {
 /// The key rows this desktop starts with, as the settings name them.
 #[tauri::command]
 pub fn get_key_defaults() -> Value {
-    let (hold, write) = Desktop::default_hold_keys();
+    let (dictate, audio) = Desktop::default_hold_keys();
     json!({"keys": [
-        {"action": "dictate", "mode": "hold", "key": hold.to_string()},
-        {"action": "write", "mode": "hold", "key": write.to_string()},
+        {"action": "dictate", "mode": "hold", "key": dictate.to_string()},
+        {"action": "audio", "mode": "hold", "key": audio.to_string()},
     ]})
 }
 
@@ -1163,12 +1163,12 @@ mod tests {
 
     #[test]
     fn the_defaults_the_ui_restores_are_this_desktops_keys_as_the_settings_name_them() {
-        let (hold, write) = Desktop::default_hold_keys();
+        let (dictate, audio) = Desktop::default_hold_keys();
         assert_eq!(
             get_key_defaults(),
             json!({"keys": [
-                {"action": "dictate", "mode": "hold", "key": hold.to_string()},
-                {"action": "write", "mode": "hold", "key": write.to_string()},
+                {"action": "dictate", "mode": "hold", "key": dictate.to_string()},
+                {"action": "audio", "mode": "hold", "key": audio.to_string()},
             ]})
         );
     }

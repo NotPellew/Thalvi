@@ -18,7 +18,7 @@ use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
 mod clipboard;
-pub use clipboard::AudioFile;
+pub use clipboard::{AudioConfig, AudioFile};
 
 #[cfg(test)]
 pub(crate) mod fakes;

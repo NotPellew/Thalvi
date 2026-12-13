@@ -327,7 +327,7 @@ impl Windows {
         pipe::serve(Arc::new(handler))
     }
 
-    /// The keys a config without hold keys gets on this desktop: the hold key, then the write key.
+    /// The keys a config without hold keys gets on this desktop: the dictate key, then the audio key.
     #[must_use]
     pub fn default_hold_keys() -> (KeyName, KeyName) {
         (KeyName::alt_z(), KeyName::alt_x())
@@ -664,19 +664,13 @@ impl<A: Win32> Host for Windows<A> {
         let Some(process) = self.api.process(window) else {
             return Ok(None);
         };
-        if !["T3 Code.exe", "T3 Code (Nightly).exe"]
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(&process.identity.executable))
-        {
-            return Ok(None);
-        }
         self.check_input_reaches(&process)?;
         Ok(Some(self.bind(window, process.identity)))
     }
 
-    fn copy_audio(&self, path: &Path, t3: Option<&Target>) -> Result<AudioDelivery, HostError> {
+    fn copy_audio(&self, path: &Path, into: Option<&Target>) -> Result<AudioDelivery, HostError> {
         let written = self.set_copy(&clipboard::file(path))?;
-        let Some(target) = t3 else {
+        let Some(target) = into else {
             return Ok(AudioDelivery::Copied);
         };
         let focused = self.audio_target().ok().flatten();
@@ -1294,7 +1288,8 @@ mod tests {
             (None, false, AudioDelivery::Copied),
         ] {
             let desktop = windows(Fake::desktop());
-            assert_eq!(desktop.audio_target().unwrap(), None);
+            let notepad = desktop.audio_target().unwrap();
+            assert_eq!(notepad.and_then(|target| target.window()), Some(NOTEPAD));
             desktop.api.with(|state| state.foreground = Some(EDITOR));
             let bound = desktop.audio_target().unwrap().unwrap();
             desktop.api.with(|state| {

@@ -800,7 +800,7 @@ mod tests {
             ),
             (
                 Status::RecordingAudio {
-                    paste_in_t3: false,
+                    pastes: false,
                     preview: Some("private".to_owned()),
                 },
                 true,
@@ -808,7 +808,7 @@ mod tests {
             ),
             (
                 Status::RecordingAudio {
-                    paste_in_t3: false,
+                    pastes: false,
                     preview: Some("private".to_owned()),
                 },
                 false,
@@ -816,7 +816,7 @@ mod tests {
             ),
             (
                 Status::RecordingAudio {
-                    paste_in_t3: true,
+                    pastes: true,
                     preview: None,
                 },
                 true,
