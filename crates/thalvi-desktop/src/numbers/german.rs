@@ -246,8 +246,12 @@ fn german_version(words: &[&str]) -> Option<(usize, String)> {
     (used > 1 && spoken).then_some((used, version))
 }
 
-/// One number of a version, with digits kept as written so "24 Punkt 04" is "24.04".
+/// One number of a version, with digits kept as written so "24 Punkt 04" is "24.04", or a spoken
+/// digit code such as "neun-null".
 fn german_version_part(word: &str) -> Option<String> {
+    if let Some(digits) = german_hyphen_digits(word) {
+        return Some(digits);
+    }
     let value = german_part(word)?;
     Some(if german_digits(word).is_some() {
         word.to_owned()

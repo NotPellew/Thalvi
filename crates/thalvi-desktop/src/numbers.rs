@@ -235,6 +235,8 @@ fn replacement(
         && whitespace_between(text, &tokens[end - 1], next)
         && !protected.contains(&next.lower)
         && continues_number(tongue, &next.lower)
+        // Digits glued to a letter or hyphen ("5G", "10-12") are an identifier, not a number.
+        && (next.lower.starts_with(char::is_alphabetic) || stands_alone(text, next))
     {
         end += 1;
     }
@@ -408,7 +410,7 @@ fn english_starts_number(word: &str) -> bool {
 }
 
 /// Whether a number phrase may go on with `word`: the number words themselves, the words that
-/// make a decimal, a percentage or a spoken digit run, and in German digits.
+/// make a decimal, a percentage or a spoken digit run, and in German digits and digit codes.
 fn continues_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
         Tongue::English => {
@@ -416,7 +418,11 @@ fn continues_number(tongue: Tongue, word: &str) -> bool {
                 || english_number_word(Some(word))
                 || english_starts_number(word)
         }
-        Tongue::German => german_continues(word) || german_digits(word).is_some(),
+        Tongue::German => {
+            german_continues(word)
+                || german_digits(word).is_some()
+                || german_hyphen_digits(word).is_some()
+        }
         Tongue::Other => false,
     }
 }
@@ -835,6 +841,9 @@ mod tests {
             ("Version 2.5 Punkt eins", "Version 2.5 Punkt eins"),
             ("Cybrex2 Punkt eins", "Cybrex2 Punkt eins"),
             ("5 Prozent", "5 Prozent"),
+            ("um neun Uhr 5G bleibt", "um 9 Uhr 5G bleibt"),
+            ("Version drei Punkt 10-12", "Version 3 Punkt 10-12"),
+            ("Version eins Punkt neun-null", "Version 1.90"),
             ("um 9 Uhr fünf MEZ", "um 9:05 Uhr MEZ"),
             (
                 "Version drei Punkt 10 Punkt eins Beta",
