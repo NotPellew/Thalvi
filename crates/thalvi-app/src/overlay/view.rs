@@ -113,7 +113,6 @@ pub struct View {
     pub(super) line: Line,
     pub(super) show_draft: bool,
     pub(super) takes_clicks: bool,
-    pub(super) level: f32,
     pub(super) wave: Option<Wave>,
     pub(super) countdown: Option<Countdown>,
     pub(super) sweep: bool,
@@ -129,7 +128,6 @@ impl View {
             line: Line::None,
             show_draft: true,
             takes_clicks,
-            level: 0.0,
             wave: None,
             countdown: None,
             sweep: false,
@@ -185,7 +183,6 @@ impl View {
             },
         };
         view.set_status(status, 1.0);
-        view.level = 0.5;
         if let Some(wave) = &mut view.wave {
             wave.smoothed = 0.5;
             wave.live = speech_energy(0.68);
@@ -389,16 +386,10 @@ impl View {
             return None;
         }
         self.clock = clock;
-        let level = if self.wave.is_some() {
-            level.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.level = level;
         let next = self
             .wave
             .as_mut()
-            .map_or(FRAME, |wave| wave.step(clock, level));
+            .map_or(FRAME, |wave| wave.step(clock, level.clamp(0.0, 1.0)));
         if let Some(running) = self.countdown.clone() {
             self.label = Some(countdown_label(&running, self.left_ms(&running)));
         }

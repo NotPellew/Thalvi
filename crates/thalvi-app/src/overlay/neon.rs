@@ -1,4 +1,4 @@
-//! The neon and plain looks: a pill with a dot, level bars, a label and the target, and under
+//! The neon and plain looks: a pill with a light, a voice ribbon, a label and the target, and under
 //! it a card with the last lines of the draft; in the system's light or dark colours.
 
 use std::f32::consts::PI;
@@ -9,6 +9,7 @@ use thalvi_desktop::theme::overlay::{
     CONFIRMATION, DRAFT, LABEL, NEON_CANCEL, Neon as Theme, TARGET, neon as art,
 };
 
+use super::aurora::{Aurora, Mode};
 use super::paint::{Canvas, Fill, Layout, Rgba, Style, Text, TextBounds};
 use super::view::{
     HEIGHT, SUBMIT_DRAFT_SURFACE, SUBMIT_DRAFT_TEXT, Tone, View, WIDTH, copies_text, done_message,
@@ -16,12 +17,9 @@ use super::view::{
 };
 use crate::status::Status;
 
-/// The neon look's state between frames: its theme, each bar's eased level, and where it last
-/// drew its cancel button.
+/// The pill theme and hit targets from the last frame.
 pub(super) struct Neon {
     theme: Theme,
-    pub(super) bars: [f32; art::BARS],
-    last: Option<f64>,
     pub(super) cancel: Option<(f32, f32, f32, f32)>,
     built_in_cancel: Option<CancelAnchor>,
 }
@@ -30,8 +28,6 @@ impl Neon {
     pub(super) fn new(theme: Theme) -> Self {
         Self {
             theme,
-            bars: [0.0; art::BARS],
-            last: None,
             cancel: None,
             built_in_cancel: None,
         }
@@ -46,45 +42,7 @@ impl Neon {
 
     pub(super) fn draw(&mut self, canvas: &mut Canvas, text: &mut Text, view: &View) -> bool {
         canvas.clear();
-        let first = self.last.is_none();
-        let (attack, release, max_dt, rest) = art::BAR_EASING;
-        let elapsed = self
-            .last
-            .map_or(0.0, |last| (view.clock - last).clamp(0.0, max_dt));
-        self.last = Some(view.clock);
-        let moving = matches!(view.tone, Tone::Live | Tone::Quiet) && view.wave.is_some();
-        if let (true, Some(wave)) = (moving, &view.wave) {
-            for (index, ((shown, envelope), phase_offset)) in self
-                .bars
-                .iter_mut()
-                .zip(art::ENVELOPE)
-                .zip(art::BAR_PHASES)
-                .enumerate()
-            {
-                let distance =
-                    (f32::from(u8::try_from(index).unwrap_or(0)) - art::BAR_CENTER).abs();
-                let energy = wave.trail_at(distance * art::BAR_LAG_S);
-                let modulation = 1.0
-                    + art::BAR_TEXTURE
-                        * energy
-                        * (wave.phase * art::BAR_TEXTURE_RATE + phase_offset).sin();
-                let target = (energy * envelope * modulation).clamp(0.0, 1.0);
-                if first {
-                    *shown = target;
-                } else {
-                    let rate = if target > *shown { attack } else { release };
-                    #[expect(clippy::cast_possible_truncation, reason = "a fraction of a second")]
-                    let pace = 1.0 - (1.0f32 - rate).powf(elapsed as f32 * art::BAR_RATE);
-                    *shown += (target - *shown) * pace;
-                }
-                if target == 0.0 && *shown < rest {
-                    *shown = 0.0;
-                }
-            }
-        } else {
-            self.bars = [0.0; art::BARS];
-        }
-        let pill = self.pill(canvas, text, view, moving);
+        let pill = self.pill(canvas, text, view);
         draft(view).is_some_and(|words| {
             card(
                 canvas,
@@ -98,13 +56,7 @@ impl Neon {
     }
 
     /// Draws the pill; its rectangle.
-    fn pill(
-        &mut self,
-        canvas: &mut Canvas,
-        text: &mut Text,
-        view: &View,
-        moving: bool,
-    ) -> (f32, f32, f32, f32) {
+    fn pill(&mut self, canvas: &mut Canvas, text: &mut Text, view: &View) -> (f32, f32, f32, f32) {
         let theme = &self.theme;
         let style = theme.measures;
         let scale = canvas.scale_of();
@@ -174,7 +126,7 @@ impl Neon {
         let middle = top + height / 2.0;
         let mut x = left + art::BASE_EDGE + left_inset;
         if !ends {
-            self.marks(canvas, view, tone, moving, (x, middle));
+            self.marks(canvas, view, tone, (x, middle), rect);
             x += art::DOT + gap + art::STRIP + gap;
         }
         #[cfg(test)]
@@ -205,24 +157,25 @@ impl Neon {
         rect
     }
 
-    /// The dot and the nine level bars, starting at `x` around `middle`.
     fn marks(
         &self,
         canvas: &mut Canvas,
         view: &View,
         tone: Tone,
-        moving: bool,
         (x, middle): (f32, f32),
+        rect: (f32, f32, f32, f32),
     ) {
         let theme = &self.theme;
-        if let (Tone::Recording, Some(wave)) = (tone, &view.wave) {
-            super::recording::marks(
-                canvas,
-                wave,
-                theme.state.failed,
-                (x, middle),
-                art::PART_GAP * theme.measures.spacing,
-            );
+        let ribbon = match tone {
+            Tone::Recording => Some((Mode::Recording, theme.recording)),
+            Tone::Live => Some((Mode::Dictation, theme.dictation)),
+            Tone::Quiet => Some((Mode::Dictation, [theme.state.quiet; 4])),
+            _ => None,
+        };
+        if let (Some((mode, colors)), Some(wave)) = (ribbon, &view.wave) {
+            let aurora = Aurora::new(wave, mode, colors);
+            aurora.rim(canvas, rect);
+            aurora.marks(canvas, (x, middle), art::PART_GAP * theme.measures.spacing);
             return;
         }
         let dot = match tone {
@@ -258,13 +211,8 @@ impl Neon {
             Tone::Quiet => theme.state.quiet,
             _ => theme.muted,
         };
-        for (index, shown) in (0u8..).zip(self.bars) {
-            let share = if moving {
-                art::FLAT + (1.0 - art::FLAT) * shown
-            } else {
-                art::FLAT
-            };
-            let bar = art::BAR_H * share;
+        let bar = art::BAR_H * art::FLAT;
+        for index in 0..art::BARS {
             canvas.rect(
                 (
                     bars + f32::from(index) * 2.0 * art::BAR_W,
@@ -1251,8 +1199,7 @@ mod tests {
             headline: "No words heard".to_owned(),
             causes: Vec::new(),
         };
-        // The dot spans about 10 columns; the nine bars add 27 more.
-        // The bars start 31 points into the pill and span 51; the label sits inside its border.
+        // The voice strip starts 31 points into the pill and spans 51.
         let bars = |pixels: &[[u8; 4]]| {
             let (left, _, _) = pill(pixels);
             left + 31..left + 31 + 51
@@ -1273,7 +1220,7 @@ mod tests {
             (
                 "live",
                 &live,
-                Some(dark().accent),
+                Some(art::BLUE_DARK[3]),
                 bars(&live),
                 dark().state.pending,
             ),

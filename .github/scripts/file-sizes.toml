@@ -5,7 +5,7 @@
 "crates/thalvi-app/src/commands.rs" = 1291
 "crates/thalvi-app/src/overlay.rs" = 1467
 "crates/thalvi-app/src/overlay/module.rs" = 1376
-"crates/thalvi-app/src/overlay/neon.rs" = 1347
+"crates/thalvi-app/src/overlay/neon.rs" = 1346
 "crates/thalvi-app/src/overlay/paint.rs" = 1420
 "crates/thalvi-app/src/overlay/painter.rs" = 1079
 "crates/thalvi-app/src/settings.rs" = 1701

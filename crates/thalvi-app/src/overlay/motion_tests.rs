@@ -1,4 +1,4 @@
-//! Motion behavior tests for live dictation bars, recording waveforms and onset wakeups.
+//! Motion behavior tests for live dictation ribbons, recording waveforms and onset wakeups.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,19 +55,14 @@ fn recording() -> Status {
     }
 }
 
-fn pixels(canvas: &Canvas) -> Vec<[u8; 4]> {
-    let mut frame = OverlayFrame::default();
-    canvas.frame_into(&mut frame);
-    frame.bgra.as_chunks::<4>().0.to_vec()
-}
-
 #[test]
-fn neons_live_bars_ripple_outwards_on_speech_decay_naturally_and_stay_still_in_silence() {
+fn live_ribbons_and_rim_respond_to_speech_then_return_to_stillness() {
     let mut text = Text::new();
     for (look_kind, is_dark) in [
         (Look::Plain, true),
         (Look::Plain, false),
         (Look::Neon, true),
+        (Look::Neon, false),
     ] {
         let theme = overlay::Neon::resolve(&Style::of(look_kind), is_dark);
         let mut neon = Neon::new(theme);
@@ -78,63 +73,74 @@ fn neons_live_bars_ripple_outwards_on_speech_decay_naturally_and_stay_still_in_s
             shown.poll(clock, level);
             let mut canvas = Canvas::new(WIDTH, HEIGHT, 1.0).unwrap();
             neon.draw(&mut canvas, &mut text, &shown);
-            (pixels(&canvas), neon.bars)
+            let mut frame = OverlayFrame::default();
+            canvas.frame_into(&mut frame);
+            frame
         };
 
-        let (silent_a, bars_a) = render(0.0, 0.0);
-        let (silent_b, bars_b) = render(0.25, 0.05);
-        assert_eq!(bars_a, [0.0; overlay::neon::BARS]);
-        assert_eq!(bars_b, [0.0; overlay::neon::BARS]);
+        let silent = render(0.0, 0.0);
         assert_eq!(
-            silent_a, silent_b,
-            "{look_kind:?} dark={is_dark}: silence and room floor must not animate"
+            silent.bgra,
+            render(0.25, 0.05).bgra,
+            "room noise must not animate"
         );
-
         let mut clock = 0.25;
-        let mut bars = [0.0; overlay::neon::BARS];
-        for _ in 0..3 {
+        let mut advance = |level| {
             clock += 1.0 / 60.0;
-            bars = render(clock, 0.85).1;
+            render(clock, level)
+        };
+        let mut onset = advance(0.85);
+        for _ in 0..2 {
+            onset = advance(0.85);
         }
-        assert!(
-            bars[4] > 0.25 && bars[4] > bars[0] * 2.0,
-            "{look_kind:?} dark={is_dark}: centre leads onset: {bars:?}"
-        );
-
-        for _ in 0..20 {
-            clock += 1.0 / 60.0;
-            bars = render(clock, 0.85).1;
+        let columns = usize::try_from(silent.width).unwrap();
+        let changed = |frame: &OverlayFrame, rows: std::ops::Range<usize>| {
+            frame
+                .bgra
+                .as_chunks::<4>()
+                .0
+                .chunks_exact(columns)
+                .zip(silent.bgra.as_chunks::<4>().0.chunks_exact(columns))
+                .enumerate()
+                .filter(|(y, _)| rows.contains(y))
+                .flat_map(|(_, (a, b))| a.iter().zip(b))
+                .filter(|(a, b)| a.iter().zip(*b).any(|(l, r)| l.abs_diff(*r) > 24))
+                .count()
+        };
+        let mut speech = advance(0.85);
+        for _ in 0..19 {
+            speech = advance(0.85);
         }
-        let peak_centre = bars[4];
+        let glow = changed(&speech, 26..28) + changed(&speech, 60..62);
         assert!(
-            bars[0] > 0.15 && peak_centre > 0.55,
-            "{look_kind:?} dark={is_dark}: bars alive during speech: {bars:?}"
+            glow > 12,
+            "{look_kind:?} dark={is_dark}: the rim should light up on speech"
         );
-
-        clock += 1.0 / 60.0;
-        let (_, after_one) = render(clock, 0.0);
+        let peak = changed(&speech, 33..55);
+        let rise = changed(&onset, 33..55);
         assert!(
-            after_one[4] > 0.3 && after_one[4] < peak_centre,
-            "{look_kind:?} dark={is_dark}: natural decay after one silent frame: {} from {peak_centre}",
-            after_one[4]
+            rise > 10 && peak > rise,
+            "{look_kind:?}: {rise} on onset, {peak} in speech"
         );
-        let mut final_pixels = Vec::new();
+        let decay = advance(0.0);
+        assert_ne!(decay.bgra, speech.bgra);
+        assert!(
+            changed(&decay, 33..55) > 50,
+            "the first quiet frame should still show the trail"
+        );
+        let mut final_pixels = decay;
         for _ in 0..80 {
-            clock += 1.0 / 60.0;
-            let (frame, settled) = render(clock, 0.0);
-            final_pixels = frame;
-            bars = settled;
+            final_pixels = advance(0.0);
         }
-        assert_eq!(bars, [0.0; overlay::neon::BARS]);
         assert_eq!(
-            final_pixels, silent_a,
+            final_pixels.bgra, silent.bgra,
             "{look_kind:?} dark={is_dark}: returns cleanly to exact silent frame"
         );
     }
 }
 
 #[test]
-fn recording_bars_glide_between_audio_ticks_and_settle_calmly_in_silence() {
+fn recording_ribbons_glide_between_audio_ticks_and_settle_calmly_in_silence() {
     for (look, dark) in [(Look::Plain, true), (Look::Gunmetal, true)] {
         let mut painter = Painter::new(1.0, Arc::new(Style::of(look)), dark).unwrap();
         let mut shown = View::new(false);

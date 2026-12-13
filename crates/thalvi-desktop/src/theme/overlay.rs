@@ -217,6 +217,8 @@ impl Module {
 /// Colours and measures for Neon and Plain in the requested system scheme.
 #[derive(Debug)]
 pub struct Neon {
+    pub recording: [Rgba; 4],
+    pub dictation: [Rgba; 4],
     pub measures: Measures,
     pub state: StateColors,
     pub glass: Rgba,
@@ -237,6 +239,16 @@ impl Neon {
         let line = Rgba::from(scheme.palette.border);
         let plain = style.look() == Look::Plain;
         Self {
+            recording: if dark {
+                neon::JADE_DARK
+            } else {
+                neon::JADE_LIGHT
+            },
+            dictation: if dark {
+                neon::BLUE_DARK
+            } else {
+                neon::BLUE_LIGHT
+            },
             measures: Measures::of(scheme),
             state: StateColors {
                 live: scheme.palette.live.into(),
@@ -382,28 +394,37 @@ pub mod neon {
     pub const CARD_RADIUS: f32 = 12.0;
     pub const CANCEL_SIZE: f32 = 20.0;
 
-    pub const BARS: usize = 9;
-    pub const BAR_CENTER: f32 = 4.0;
+    pub const BARS: u8 = 9;
     pub const STRIP: f32 = 17.0 * BAR_W;
     pub const FLAT: f32 = 4.0 / BAR_H;
-    pub const ENVELOPE: [f32; BARS] = [0.38, 0.58, 0.78, 0.94, 1.0, 0.94, 0.78, 0.58, 0.38];
     pub const DRAFT_LINES: f32 = 3.0;
-    pub const BAR_RATE: f32 = 60.0;
     pub const BAR_RADIUS: f32 = 1.5;
-    /// Delay per bar step outward from the centre, in seconds.
-    pub const BAR_LAG_S: f32 = 0.044;
-    /// Voice-coupled variation (scaled by active speech energy, zero in silence).
-    pub const BAR_TEXTURE: f32 = 0.14;
-    pub const BAR_TEXTURE_RATE: f32 = 1.6;
-    pub const BAR_PHASES: [f32; BARS] = [0.4, 2.1, 3.8, 1.1, 2.7, 4.9, 1.6, 3.4, 5.3];
-    /// Per-bar 60 Hz easing: attack, release, max frame delta (s), rest threshold.
-    pub const BAR_EASING: (f32, f32, f64, f32) = (0.55, 0.16, 0.05, 0.004);
-    /// Recording strip geometry and continuous history spacing.
-    pub const REC_BARS: u8 = 13;
-    pub const REC_BAR_W: f32 = 2.5;
-    pub const REC_BAR_PITCH: f32 = 4.0;
-    pub const REC_STEP_S: f32 = 0.068;
-    pub const REC_TAIL_TAPER: [f32; 3] = [0.86, 0.68, 0.48];
+
+    use super::Rgba;
+    pub const JADE_DARK: [Rgba; 4] = [
+        Rgba::rgb(20, 123, 142),
+        Rgba::rgb(0, 214, 179),
+        Rgba::rgb(159, 255, 224),
+        Rgba::rgb(41, 227, 150),
+    ];
+    pub const JADE_LIGHT: [Rgba; 4] = [
+        Rgba::rgb(0, 86, 107),
+        Rgba::rgb(11, 158, 112),
+        Rgba::rgb(4, 104, 84),
+        Rgba::rgb(0, 135, 124),
+    ];
+    pub const BLUE_DARK: [Rgba; 4] = [
+        Rgba::rgb(46, 71, 226),
+        Rgba::rgb(68, 123, 255),
+        Rgba::rgb(156, 204, 255),
+        Rgba::rgb(119, 183, 255),
+    ];
+    pub const BLUE_LIGHT: [Rgba; 4] = [
+        Rgba::rgb(33, 35, 165),
+        Rgba::rgb(50, 79, 222),
+        Rgba::rgb(68, 124, 222),
+        Rgba::rgb(39, 92, 197),
+    ];
     pub const DOT_PULSE: (f64, f32) = (1.0, 0.65);
     pub const DOT_HALO: (f32, f32, f32) = (4.0, 9.0, 0.25);
     pub const BASE_EDGE: f32 = 1.0;

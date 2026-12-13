@@ -1,6 +1,6 @@
 # Exact counts of lint names in #[expect] attributes under crates/.
 
-"clippy::cast_possible_truncation" = 43
+"clippy::cast_possible_truncation" = 42
 "clippy::cast_possible_wrap" = 2
 "clippy::cast_precision_loss" = 27
 "clippy::cast_sign_loss" = 26

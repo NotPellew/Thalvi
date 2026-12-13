@@ -599,15 +599,6 @@ mod tests {
 
     #[test]
     fn each_look_shows_each_state_in_its_tone() {
-        let pending = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: "hello".to_owned(),
-            waiting_for_quiet: false,
-            pause_ms: 2500,
-            copies: false,
-            final_confirmation: None,
-        };
         let done = Status::Done {
             target: None,
             route: CaptureRoute::Paste,
@@ -624,9 +615,12 @@ mod tests {
         for (look, dark, at, tones) in tone_cases() {
             let mut painter = painter(1.0, look, dark);
             let frame = painter.draw(&view(&recording(String::new()), false), 0.0);
-            let red = pixels_in_tone(frame, tones[3]);
-            assert!(red > 50, "{look:?} dark {dark}: missing recording light");
-            for (status, want) in [capturing(), pending.clone(), done.clone(), failed.clone()]
+            let jade = if dark { [41, 227, 150] } else { [0, 135, 124] };
+            assert!(
+                pixels_in_tone(frame, jade) > 50,
+                "{look:?} dark {dark}: missing recording light"
+            );
+            for (status, want) in [capturing(), pending(2500), done.clone(), failed.clone()]
                 .iter()
                 .zip(tones)
             {
@@ -710,13 +704,13 @@ mod tests {
         }
     }
 
-    fn pending() -> Status {
+    fn pending(pause_ms: u64) -> Status {
         Status::Pending {
             target: None,
             route: CaptureRoute::Paste,
             text: "hello".to_owned(),
             waiting_for_quiet: false,
-            pause_ms: 2000,
+            pause_ms,
             copies: false,
             final_confirmation: None,
         }
@@ -733,7 +727,7 @@ mod tests {
             [0x8a, 0x5a, 0x00],
         ]) {
             let mut painter = painter(1.0, look, dark);
-            let mut shown = view(&pending(), false);
+            let mut shown = view(&pending(2000), false);
             let mut toned = |clock: f64| {
                 shown.poll(clock, 0.0);
                 pixels_in_tone(painter.draw(&shown, clock), tone)
@@ -750,7 +744,7 @@ mod tests {
     fn flipping_the_draft_switch_redraws_a_pending_countdown_in_every_look() {
         for (look, dark) in looks() {
             let mut painter = painter(1.0, look, dark);
-            let mut shown = view(&pending(), false);
+            let mut shown = view(&pending(2000), false);
             shown.poll(1.0, 0.0);
             let with = painter.draw(&shown, 1.0).bgra.clone();
             shown.set_draft(false);

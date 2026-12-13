@@ -94,7 +94,7 @@ impl Module {
         )]
         let seconds = view.clock as f32;
         if let (Tone::Recording, Some(wave), Some(label)) = (view.tone, &view.wave, &view.label) {
-            super::recording::module(canvas, text, theme, wave, label, wave_top);
+            super::aurora::module(canvas, text, theme, wave, label, wave_top);
         } else {
             if let Some(wave) = &view.wave {
                 if let Some(glow) = glow(&mut self.glows, view.tone, tone_color, canvas.scale_of())

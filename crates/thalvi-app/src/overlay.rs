@@ -1,10 +1,10 @@
 //! Runs the overlay thread, draws frames on the CPU and sends them to the desktop surface.
 
+mod aurora;
 mod module;
 mod neon;
 mod paint;
 mod painter;
-mod recording;
 mod view;
 mod wave;
 
