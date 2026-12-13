@@ -27,7 +27,7 @@ pub(super) enum Finish {
 
 fn color(theme: &Theme, tone: Tone) -> Rgba {
     match tone {
-        Tone::Live => theme.state.live,
+        Tone::Live | Tone::Recording => theme.state.live,
         Tone::Working => theme.state.working,
         Tone::Quiet => theme.state.quiet,
         Tone::Pending => theme.state.pending,
@@ -93,25 +93,25 @@ impl Module {
             reason = "monotonic Duration seconds fit f32; the wave only needs a rounded phase"
         )]
         let seconds = view.clock as f32;
-        if let Some(wave) = &view.wave {
-            if let Some(glow) = glow(&mut self.glows, view.tone, tone_color, canvas.scale_of()) {
-                halo(canvas, glow, wave_top, wave.smoothed);
+        if let (Tone::Recording, Some(wave), Some(label)) = (view.tone, &view.wave, &view.label) {
+            super::recording::module(canvas, text, theme, wave, label, wave_top);
+        } else {
+            if let Some(wave) = &view.wave {
+                if let Some(glow) = glow(&mut self.glows, view.tone, tone_color, canvas.scale_of())
+                {
+                    halo(canvas, glow, wave_top, wave.smoothed);
+                }
+                let origin = (SLOT.0 + art::WAVE_LEFT, wave_top);
+                let strands = if view.tone == Tone::Quiet {
+                    theme.state.quiet
+                } else {
+                    theme.state.live
+                };
+                draw_wave(canvas, view, strands, seconds, origin);
             }
-            let strands = if view.tone == Tone::Quiet {
-                theme.state.quiet
-            } else {
-                theme.state.live
-            };
-            draw_wave(
-                canvas,
-                view,
-                strands,
-                seconds,
-                (SLOT.0 + art::WAVE_LEFT, wave_top),
-            );
-        }
-        if let Some(label) = &view.label {
-            tag(canvas, text, label, tone_color, wave_top, theme);
+            if let Some(label) = &view.label {
+                tag(canvas, text, label, tone_color, wave_top, theme);
+            }
         }
         let complete = if let Status::Done {
             target,
