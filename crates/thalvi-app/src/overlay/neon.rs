@@ -1,4 +1,4 @@
-//! The neon and plain looks: a pill with a dot, nine level bars, a label and the target, and under
+//! The neon and plain looks: a pill with a dot, level bars, a label and the target, and under
 //! it a card with the last lines of the draft; in the system's light or dark colours.
 
 use std::f32::consts::PI;
@@ -194,6 +194,16 @@ impl Neon {
         (x, middle): (f32, f32),
     ) {
         let theme = &self.theme;
+        if let (Tone::Recording, Some(wave)) = (tone, &view.wave) {
+            super::recording::marks(
+                canvas,
+                wave,
+                theme.state.failed,
+                (x, middle),
+                art::PART_GAP * theme.measures.spacing,
+            );
+            return;
+        }
         let dot = match tone {
             Tone::Quiet => theme.state.quiet,
             Tone::Pending => theme.state.pending,
@@ -269,7 +279,7 @@ fn pill_label(theme: &Theme, tone: Tone) -> (Style, Rgba) {
 
 fn pill_surface(canvas: &mut Canvas, theme: &Theme, tone: Tone, rect: (f32, f32, f32, f32)) {
     let border = match tone {
-        Tone::Live => theme.state.live,
+        Tone::Live | Tone::Recording => theme.state.live,
         Tone::Pending => theme.state.pending,
         Tone::Done => theme.state.done,
         Tone::Failed => theme.state.failed,
@@ -412,15 +422,9 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
             target,
             loading: true,
         } => (Tone::Working, words("LOADING"), target.as_deref()),
-        Status::RecordingAudio {
-            preview,
-            paste_in_t3,
-        } => (
-            Tone::Live,
-            words(super::view::audio_label(
-                *paste_in_t3,
-                preview.is_some() && view.show_draft,
-            )),
+        Status::RecordingAudio { .. } => (
+            Tone::Recording,
+            view.label.clone().unwrap_or_default(),
             None,
         ),
         Status::Starting { target, .. } | Status::Capturing { target, .. } => {
@@ -528,9 +532,6 @@ fn draft(view: &View) -> Option<Draft> {
             preview: Some(text),
             ..
         } if view.show_draft && !text.is_empty() => Some(words("", text, false)),
-        Status::RecordingAudio { paste_in_t3, .. } => {
-            Some(words(super::view::audio_hint(*paste_in_t3), "", false))
-        }
         _ if !view.show_draft && !view.status.requires_final_preview() => None,
         Status::Capturing {
             committed, partial, ..
@@ -971,22 +972,9 @@ mod tests {
                 true,
                 Some(("", "private", false, false, None)),
             ),
-            (
-                recording(false, Some("private")),
-                false,
-                Some(("Release to copy audio", "", false, false, None)),
-            ),
-            (
-                recording(true, None),
-                true,
-                Some((
-                    "Release to paste if T3 stays focused",
-                    "",
-                    false,
-                    false,
-                    None,
-                )),
-            ),
+            (recording(false, Some("private")), false, None),
+            (recording(true, None), true, None),
+            (recording(true, Some("")), true, None),
             (capturing(None), false, None),
             (
                 capturing(None),
@@ -1046,10 +1034,10 @@ mod tests {
         for (status, tone, words, named) in [
             (
                 Status::RecordingAudio {
-                    paste_in_t3: false,
-                    preview: Some("private".to_owned()),
+                    paste_in_t3: true,
+                    preview: Some(String::new()),
                 },
-                Tone::Live,
+                Tone::Recording,
                 "AUDIO ONLY · PREVIEW",
                 None,
             ),
@@ -1058,7 +1046,7 @@ mod tests {
                     preview: None,
                     paste_in_t3: false,
                 },
-                Tone::Live,
+                Tone::Recording,
                 "RECORDING AUDIO",
                 None,
             ),

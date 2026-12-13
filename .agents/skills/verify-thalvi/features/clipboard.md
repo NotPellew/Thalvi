@@ -61,7 +61,7 @@ the new value was observed is a failure.
 
 ## Layout and timing
 
-At 1920×1080 check the top-centre **Recording audio · Release to copy** and
+At 1920×1080 with live drafts off, check the red dot, waveform, **Recording audio** and, after release,
 **Audio copied · Ctrl+V to paste within 5 min** without overlap or clipping.
 On 2026-12-12 press to recording frame took 121, 93 and 119 ms, release to
 copied frame 90, 110 and 101 ms. Limit 450 ms each. Fail on error or stale URI.

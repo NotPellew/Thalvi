@@ -1,10 +1,10 @@
-//! The status overlay: when it shows, and its own thread, which draws it on the CPU and hands each
-//! frame to the desktop's overlay surface.
+//! Runs the overlay thread, draws frames on the CPU and sends them to the desktop surface.
 
 mod module;
 mod neon;
 mod paint;
 mod painter;
+mod recording;
 mod view;
 
 use std::sync::atomic::{AtomicU32, Ordering};

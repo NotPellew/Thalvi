@@ -175,6 +175,13 @@ mod tests {
     }
     use crate::status::{FailureKind, Status};
 
+    fn recording(words: String) -> Status {
+        Status::RecordingAudio {
+            preview: Some(words),
+            paste_in_t3: true,
+        }
+    }
+
     fn capturing() -> Status {
         Status::Capturing {
             target: Some("kitty".to_owned()),
@@ -199,6 +206,16 @@ mod tests {
         )]
         let at = (y as usize * frame.width as usize + x as usize) * 4;
         [frame.bgra[at + 2], frame.bgra[at + 1], frame.bgra[at]]
+    }
+
+    fn pixels_in_tone(frame: &OverlayFrame, tone: [u8; 3]) -> usize {
+        frame
+            .bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|&&[b, g, r, _]| near([r, g, b], tone))
+            .count()
     }
 
     fn near(got: [u8; 3], want: [u8; 3]) -> bool {
@@ -281,6 +298,10 @@ mod tests {
 
     fn early_statuses(w: &Words) -> Vec<(&'static str, Status)> {
         let target = || Some(w.target.clone());
+        let starting = |loading| Status::Starting {
+            target: target(),
+            loading,
+        };
         let capturing = |partial, notice| Status::Capturing {
             target: target(),
             committed: w.committed.clone(),
@@ -291,20 +312,9 @@ mod tests {
             ("paused", Status::Paused),
             ("listening", Status::Listening),
             ("keyboard only", Status::KeyboardOnly),
-            (
-                "starting",
-                Status::Starting {
-                    target: target(),
-                    loading: false,
-                },
-            ),
-            (
-                "starting and loading",
-                Status::Starting {
-                    target: target(),
-                    loading: true,
-                },
-            ),
+            ("starting", starting(false)),
+            ("starting and loading", starting(true)),
+            ("audio preview", recording(w.partial.clone())),
             ("capturing", capturing(Some(w.partial.clone()), None)),
             (
                 "capturing with a notice",
@@ -326,6 +336,10 @@ mod tests {
             copies: false,
             final_confirmation: preview,
         };
+        let chat = |again| Status::StartingChat {
+            target: target(),
+            again,
+        };
         let final_preview = submit_preview(&w.confirmation).final_preview().cloned();
         vec![
             (
@@ -345,20 +359,8 @@ mod tests {
                 },
             ),
             ("thinking", Status::Thinking { target: target() }),
-            (
-                "starting chat",
-                Status::StartingChat {
-                    target: target(),
-                    again: false,
-                },
-            ),
-            (
-                "restarting chat",
-                Status::StartingChat {
-                    target: target(),
-                    again: true,
-                },
-            ),
+            ("starting chat", chat(false)),
+            ("restarting chat", chat(true)),
             (
                 "transcribing",
                 Status::Transcribing {
@@ -621,6 +623,9 @@ mod tests {
         };
         for (look, dark, at, tones) in tone_cases() {
             let mut painter = painter(1.0, look, dark);
+            let frame = painter.draw(&view(&recording(String::new()), false), 0.0);
+            let red = pixels_in_tone(frame, tones[3]);
+            assert!(red > 50, "{look:?} dark {dark}: missing recording light");
             for (status, want) in [capturing(), pending.clone(), done.clone(), failed.clone()]
                 .iter()
                 .zip(tones)
@@ -644,28 +649,30 @@ mod tests {
                 .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24))
                 .count()
         };
-        for (look, dark) in looks() {
-            let [without, quiet, loud] = [None, Some(0.0), Some(1.0)].map(|level| {
-                let mut painter = painter(1.0, look, dark);
-                let mut shown = view(&capturing(), false);
-                for step in 0..15 {
-                    let clock = f64::from(step) * 0.033;
-                    shown.poll(clock, level.unwrap_or(0.0));
-                    if level.is_none() {
-                        shown.wave = None;
+        for status in [capturing(), recording(String::new())] {
+            for (look, dark) in looks() {
+                let [without, quiet, loud] = [None, Some(0.0), Some(1.0)].map(|level| {
+                    let mut painter = painter(1.0, look, dark);
+                    let mut shown = view(&status, false);
+                    for step in 0..15 {
+                        let clock = f64::from(step) * 0.033;
+                        shown.poll(clock, level.unwrap_or(0.0));
+                        if level.is_none() {
+                            shown.wave = None;
+                        }
+                        painter.draw(&shown, clock);
                     }
-                    painter.draw(&shown, clock);
-                }
-                painter.frame.bgra.clone()
-            });
-            let silent = differing(&without, &quiet);
-            let flat_bars_either_way = look == Look::Neon || look == plain();
-            assert!(
-                flat_bars_either_way || silent > 150,
-                "{look:?}: the silent wave drew {silent} pixels"
-            );
-            let moved = differing(&quiet, &loud);
-            assert!(moved > 150, "{look:?} dark {dark}: {moved} pixels moved");
+                    painter.frame.bgra.clone()
+                });
+                let silent = differing(&without, &quiet);
+                let flat_bars_either_way = look == Look::Neon || look == plain();
+                assert!(
+                    flat_bars_either_way || silent > 150,
+                    "{look:?}: the silent wave drew {silent} pixels"
+                );
+                let moved = differing(&quiet, &loud);
+                assert!(moved > 150, "{look:?} dark {dark}: {moved} pixels moved");
+            }
         }
     }
 
@@ -729,14 +736,7 @@ mod tests {
             let mut shown = view(&pending(), false);
             let mut toned = |clock: f64| {
                 shown.poll(clock, 0.0);
-                painter
-                    .draw(&shown, clock)
-                    .bgra
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|[b, g, r, _]| near([*r, *g, *b], tone))
-                    .count()
+                pixels_in_tone(painter.draw(&shown, clock), tone)
             };
             let (full, half) = (toned(0.0), toned(1.0));
             assert!(
