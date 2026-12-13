@@ -3,7 +3,7 @@
 Submit shows the final words and destination before pasting and pressing Enter.
 Use two disposable windows so a focus change cannot hide a misdelivery.
 
-Spec: none — packaged dictation checks do not compare two destinations and the final preview.
+Spec: `.github/scripts/e2e-linux` (Hyprland, `e2e/hyprland/endings`) covers the preview, Enter only after the pause, and speech during the pause. Two destinations and a closed window remain manual.
 
 ## Sub-features
 

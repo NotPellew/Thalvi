@@ -4,7 +4,7 @@ The user can pause and resume listening, start a capture with a hold key, and
 cancel any capture; the overlay at the top of the screen shows a capture while
 it runs and hides when Thalvi is idle or paused.
 
-Spec: none — the packaged checks exercise keybinds and spoken cancellation separately. The pause, hold, cancel and Record audio paths below remain manual.
+Spec: `.github/scripts/e2e-linux` (Hyprland, `e2e/hyprland/interrupts`) covers pause, cancel during a hold and while the final is awaited, and a clean quit. Toggle, the Settings switch, Copy audio and Record audio remain manual.
 
 ## Sub-features
 

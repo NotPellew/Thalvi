@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""A loopback OpenAI-compatible server for e2e tests: a writing model and a transcription endpoint.
+
+Run inside the compositor's sandbox (same offline network namespace as the app):
+
+    python3 .github/scripts/e2e/fake-openai --port 18083 --log /tmp/out/openai.jsonl \
+        --ready /tmp/out/openai.ready --hold /tmp/out/openai.hold --reply /tmp/out/openai.reply
+
+POST /v1/chat/completions streams the user's words in upper case, in the shape the app's writing
+model tests fake, so a rewrite is told apart from the words themselves. POST
+/v1/audio/transcriptions answers {"text": <the --reply file>} once the --hold file is gone, so a
+test can act while the app waits for the final. Every request is one JSON line in --log, and
+every transcription answer adds another once it is sent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock
+
+HOLD_LIMIT_S = 120
+
+
+class Handler(BaseHTTPRequestHandler):
+    log_file: Path
+    hold: Path
+    reply: Path
+    lock = Lock()
+
+    def record(self, entry: dict) -> None:
+        with self.lock, self.log_file.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry) + "\n")
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/v1/chat/completions":
+            self.chat(json.loads(body))
+        elif self.path == "/v1/audio/transcriptions":
+            self.transcribe(len(body))
+        else:
+            self.record({"path": self.path})
+            self.send_error(404)
+
+    def chat(self, request: dict) -> None:
+        words = request["messages"][-1]["content"]
+        self.record({"path": self.path, "model": request["model"], "words": words})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        data = json.dumps({"choices": [{"delta": {"content": words.upper()}}]})
+        self.wfile.write(f"data: {data}\n\ndata: [DONE]\n\n".encode())
+
+    def transcribe(self, size: int) -> None:
+        self.record({"path": self.path, "bytes": size, "held": self.hold.exists()})
+        deadline = time.monotonic() + HOLD_LIMIT_S
+        while self.hold.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        text = self.reply.read_text(encoding="utf-8").strip()
+        body = json.dumps({"text": text}).encode()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+        self.record({"path": self.path, "answered": text})
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--ready", type=Path, required=True)
+    parser.add_argument("--hold", type=Path, required=True, help="transcriptions wait while it exists")
+    parser.add_argument("--reply", type=Path, required=True, help="the text a transcription answers")
+    args = parser.parse_args()
+    Handler.log_file, Handler.hold, Handler.reply = args.log, args.hold, args.reply
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        args.ready.write_text(f"http://127.0.0.1:{args.port}/v1\n", encoding="utf-8")
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

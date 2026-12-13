@@ -4,7 +4,7 @@ The user says the wake phrase, dictates, and ends with a spoken ending such as
 **Finish dictation**; Thalvi recognizes the words and delivers them, without
 the ending, into the window that had focus when the capture began.
 
-Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation. The exact file-to-victim journey and timing below remain manual.
+Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation and recovery after recognizer failures. The exact file-to-victim journey and timing below remain manual.
 
 ## Sub-features
 

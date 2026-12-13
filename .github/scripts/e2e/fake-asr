@@ -10,12 +10,18 @@ Run inside the compositor's sandbox (same offline network namespace as the app, 
 The scripted stream counts the 16 kHz samples it is fed and emits its partial halfway through the
 fixture's duration and its final at the end of it (or when the stream ends after sound), so a
 capture that never played sound gets no transcript. --ready is written once the socket listens.
+
+Failure modes, one per server: --key refuses a handshake whose token is not "Bearer KEY" with an
+error message; --drop-after-partial cuts the first session that receives its partial off without a
+close frame, and serves later sessions normally; --silent accepts connections and never answers,
+not even the WebSocket upgrade (a closed port is refused at once, so it would not reach a timeout).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 import wave
@@ -25,9 +31,10 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[3] / "speech" / "asr"))
 
 import numpy as np  # noqa: E402
-from websockets.asyncio.server import serve  # noqa: E402
+from websockets.asyncio.server import ServerConnection, serve  # noqa: E402
+from websockets.exceptions import ConnectionClosed  # noqa: E402
 
-from thalvi_asr import MODEL_RATE, Server, Step  # noqa: E402
+from thalvi_asr import HANDSHAKE_TIMEOUT_S, MODEL_RATE, Server, Step  # noqa: E402
 
 log = logging.getLogger("fake-asr")
 VOICE_FLOOR = 0.01
@@ -84,9 +91,80 @@ def wav_samples(path: str) -> tuple[int, int]:
     return frames, max(1, voiced // 2)
 
 
-async def run(model: ScriptedModel, host: str, port: int, ready: str) -> None:
+class Replayed:
+    """One connection as the real Server sees it: the handshake already read is replayed, and a
+    session marked to drop is cut off right after it receives its partial."""
+
+    def __init__(self, socket: ServerConnection, first: str | bytes, drop: Drop | None) -> None:
+        self.socket = socket
+        self.first: str | bytes | None = first
+        self.drop = drop
+
+    async def recv(self) -> str | bytes:
+        if self.first is not None:
+            first, self.first = self.first, None
+            return first
+        return await self.socket.recv()
+
+    def __aiter__(self):
+        return self.socket.__aiter__()
+
+    async def send(self, message: str) -> None:
+        await self.socket.send(message)
+        if self.drop and not self.drop.done and json.loads(message).get("type") == "transcript":
+            self.drop.done = True
+            log.info("dropping the connection after its partial")
+            self.socket.transport.abort()
+
+    async def close(self) -> None:
+        await self.socket.close()
+
+
+class Drop:
+    """Whether the one session to cut off has been cut off."""
+
+    done = False
+
+
+def handler(server: Server, key: str | None, drop: Drop | None):
+    async def handle(socket: ServerConnection) -> None:
+        try:
+            first = await asyncio.wait_for(socket.recv(), HANDSHAKE_TIMEOUT_S)
+        except (TimeoutError, ConnectionClosed):
+            return
+        if key is not None:
+            try:
+                token = json.loads(first)["authorization"]["accessToken"]
+            except (ValueError, KeyError, TypeError):
+                token = None
+            if token != f"Bearer {key}":
+                log.info("session outcome=refused_key")
+                await socket.send(json.dumps({"type": "error", "message": "The API key was refused."}))
+                await socket.close()
+                return
+        await server.handle(Replayed(socket, first, drop))  # type: ignore[arg-type]
+
+    return handle
+
+
+async def silent(host: str, port: int, ready: str) -> None:
+    async def hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        log.info("connection accepted, never answered")
+        while await reader.read(4096):
+            pass
+        writer.close()
+
+    server = await asyncio.start_server(hold, host, port)
+    async with server:
+        Path(ready).write_text(f"ws://{host}:{port}\n", encoding="utf-8")
+        log.info("listening silently on %s:%d", host, port)
+        await server.serve_forever()
+
+
+async def run(model: ScriptedModel, host: str, port: int, ready: str, key: str | None, drop: bool) -> None:
     server = Server(model)
-    async with serve(server.handle, host, port, max_size=1 << 20) as running:
+    handle = handler(server, key, Drop() if drop else None)
+    async with serve(handle, host, port, max_size=1 << 20) as running:
         Path(ready).write_text(f"ws://{host}:{port}\n", encoding="utf-8")
         log.info("listening on ws://%s:%d, fixture %d samples", host, port, model.audio_samples)
         await running.serve_forever()
@@ -96,13 +174,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--wav", required=True, help="the fixture whose audio the script answers")
-    parser.add_argument("--transcript", required=True)
+    parser.add_argument("--wav", help="the fixture whose audio the script answers")
+    parser.add_argument("--transcript")
     parser.add_argument("--ready", required=True, help="file to write once the socket listens")
+    failure = parser.add_mutually_exclusive_group()
+    failure.add_argument("--key", help="the only API key accepted")
+    failure.add_argument("--drop-after-partial", action="store_true")
+    failure.add_argument("--silent", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.silent:
+        asyncio.run(silent(args.host, args.port, args.ready))
+        return
+    if not (args.wav and args.transcript):
+        parser.error("--wav and --transcript are required unless --silent")
     model = ScriptedModel(args.transcript, *wav_samples(args.wav))
-    asyncio.run(run(model, args.host, args.port, args.ready))
+    asyncio.run(run(model, args.host, args.port, args.ready, args.key, args.drop_after_partial))
 
 
 if __name__ == "__main__":
