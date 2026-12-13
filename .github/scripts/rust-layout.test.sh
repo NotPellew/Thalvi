@@ -123,4 +123,32 @@ done
 check_tree "$limits:3: the path is listed twice: keep one entry" \
   "$big=$(lines 1200)" "${listed}1200\n\"$big\" = 1200\n"
 
+
+# modules DIR N: `path=content` specs for N modules directly in DIR.
+modules() {
+  local i
+  for ((i = 1; i <= $2; i++)); do printf '%s\n' "$1/m$i.rs=$doc"; done
+}
+
+src='crates/c/src'
+folder="$limits=# Limits.\n\"$src\" = "
+group='move related files into a module folder named after their AGENTS.md area'
+mapfile -t at_cap < <(modules "$src" 40)
+mapfile -t over_cap < <(modules "$src" 41)
+mapfile -t at_limit < <(modules "$src" 45)
+mapfile -t over_limit < <(modules "$src" 46)
+mapfile -t under_limit < <(modules "$src" 44)
+mapfile -t tests_over < <(modules crates/c/tests 41)
+
+check_tree '' "${at_cap[@]}"
+check_tree "$src: 41 Rust files, over the cap of 40: $group; do not merge unrelated files or add a \`util/\`-style folder to fit" \
+  "${over_cap[@]}"
+check_tree 'crates/c/tests: 41 Rust files, over the cap of 40' "${tests_over[@]}"
+check_tree '' "${at_limit[@]}" "${folder}45\n"
+check_tree "$src: 46 Rust files, over its limit of 45: $group, or raise the limit in $limits and name that under Guard changes in the PR" \
+  "${over_limit[@]}" "${folder}45\n"
+check_tree "$src: 44 Rust files, under its limit of 45: lower the limit in $limits to 44" "${under_limit[@]}" "${folder}45\n"
+check_tree "$src: 40 Rust files, at or under its cap of 40: remove its entry from $limits" "${at_cap[@]}" "${folder}41\n"
+check_tree "crates/c/gone: no such Rust folder: remove its entry from $limits" "$limits=\"crates/c/gone\" = 45\n"
+
 [[ $status == 0 ]] || exit 1
