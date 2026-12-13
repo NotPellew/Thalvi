@@ -580,11 +580,9 @@ done
 kill_app fifth
 unmount_image_tag fifth
 
-# endings: the on-device model hears generated speech, and writing goes to the loopback model. The
-# overlay is off: the submit preview shows regardless, and redrawing the live overlay in software
-# twice (Hyprland inside KWin) left the hosted runner's model too far behind the microphone.
+# endings: the on-device model hears generated speech, and writing goes to the loopback model.
 endings_config=$probe/desktop-endings.json
-printf '%s\n' "{\"wake\":{\"enabled\":true},\"overlay\":{\"show\":false},\"recordings\":{\"metrics\":true},\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"ci\",\"name\":\"On this computer\",\"active\":true,\"model\":\"nemotron_160ms\"}]},\"writing\":{\"url\":\"http://127.0.0.1:$openai_port/v1\",\"model\":\"fake\"}}" > "$endings_config"
+printf '%s\n' "{\"wake\":{\"enabled\":true},\"recordings\":{\"metrics\":true},\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"ci\",\"name\":\"On this computer\",\"active\":true,\"model\":\"nemotron_160ms\"}]},\"writing\":{\"url\":\"http://127.0.0.1:$openai_port/v1\",\"model\":\"fake\"}}" > "$endings_config"
 mount_image sixth
 start_app sixth "$endings_config"
 submit_pause=2.5

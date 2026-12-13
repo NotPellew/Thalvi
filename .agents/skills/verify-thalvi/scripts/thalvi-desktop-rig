@@ -515,7 +515,9 @@ if [ -d /home/rig/mic-queue ]; then
 fi
 outer=rig-outer
 echo 'the KWin display socket' >> /tmp/out/supervisor.log
-kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --width "$RIG_W" --height "$RIG_H" --socket "$outer" > /tmp/out/kwin.log 2>&1 &
+# KWin only hosts the nested Hyprland, whose own output the checks read. In software (Mesa llvmpipe) it took every
+# core of a 4-core runner (358 % CPU) and starved the app, so it gets one rasterizer thread; hardware GL ignores it.
+LP_NUM_THREADS=1 kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --width "$RIG_W" --height "$RIG_H" --socket "$outer" > /tmp/out/kwin.log 2>&1 &
 until [ -S "$RUN/$outer" ]; do sleep 0.1; done
 echo "$outer" > /tmp/out/outer.display
 echo 'the KWin output (wl_output)' >> /tmp/out/supervisor.log
