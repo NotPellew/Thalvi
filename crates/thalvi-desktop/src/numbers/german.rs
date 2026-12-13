@@ -174,7 +174,7 @@ fn german_minute(word: &str) -> Option<u64> {
     (value <= 59).then_some(value)
 }
 
-/// One number of a clock time or version: a number word, or "eins" but never an article.
+/// One number of a clock time or version: digits, a number word, or "eins" but never an article.
 fn german_part(word: &str) -> Option<u64> {
     (word == "eins")
         .then_some(1)
@@ -227,24 +227,40 @@ pub(super) fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
 
 /// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1".
 fn german_version(words: &[&str]) -> Option<(usize, String)> {
-    let mut version = german_part(words.first()?)?.to_string();
+    let mut version = german_version_part(words.first()?)?;
     let mut used = 1;
     while let ["punkt", next, ..] = &words[used..]
-        && let Some(value) = german_part(next)
+        && let Some(part) = german_version_part(next)
     {
         version.push('.');
-        version.push_str(&value.to_string());
+        version.push_str(&part);
         used += 2;
     }
     (used > 1).then_some((used, version))
 }
 
-/// The value of a number word that is not kept as a word.
+/// One number of a version, with digits kept as written so "24 Punkt 04" is "24.04".
+fn german_version_part(word: &str) -> Option<String> {
+    let value = german_part(word)?;
+    Some(if german_digits(word).is_some() {
+        word.to_owned()
+    } else {
+        value.to_string()
+    })
+}
+
+/// The value of a number word that is not kept as a word, or of digits.
 fn german_cardinal(word: &str) -> Option<u64> {
     if german_keeps_word(word) {
         return None;
     }
-    german_value(word)
+    german_value(word).or_else(|| german_digits(word))
+}
+
+/// The value of a token of digits the recognizer wrote in place of a number word. A token with a
+/// point, comma or colon in it is a number already written out, so it has none.
+pub(super) fn german_digits(word: &str) -> Option<u64> {
+    word.parse().ok()
 }
 
 /// Single digit words joined by hyphens, as a recognizer writes a spoken code: "sieben-fünf".

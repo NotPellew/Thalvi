@@ -8,8 +8,8 @@ use crate::secondary::Language;
 mod german;
 
 use german::{
-    german_clock_word, german_continues, german_estimate, german_hyphen_digits, german_replacement,
-    german_value,
+    german_clock_word, german_continues, german_digits, german_estimate, german_hyphen_digits,
+    german_replacement, german_value,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -128,7 +128,7 @@ fn write_numbers(
     protected: &BTreeSet<String>,
     out: &mut String,
 ) -> usize {
-    let tokens = tokenize(text);
+    let tokens = tokenize(text, tongue);
     let mut copied = 0;
     let mut rewritten = 0;
     let mut at = 0;
@@ -160,29 +160,50 @@ fn protected_words(words: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Every run of letters in `text`, with its span. A hyphen between two letters stays in the word,
-/// so "twenty-two" is one compound and "twenty-second" never has its first half rewritten.
-fn tokenize(text: &str) -> Vec<Word> {
+/// Every run of letters in `text`, with its span, and in German every run of digits too, so a
+/// clock time or version may mix digits and words. A hyphen between two letters stays in the word,
+/// so "twenty-two" is one compound and "twenty-second" never has its first half rewritten; a point,
+/// comma or colon between two digits stays in the number, so "2.5" is never read as two numbers.
+fn tokenize(text: &str, tongue: Tongue) -> Vec<Word> {
+    enum Run {
+        Letters,
+        Digits,
+    }
+    let digits = matches!(tongue, Tongue::German);
     let mut tokens = Vec::new();
-    let mut start = None;
+    let mut open: Option<(usize, Run)> = None;
     let mut characters = text.char_indices().peekable();
     while let Some((offset, character)) = characters.next() {
-        let inside_hyphen = character == '-'
-            && start.is_some()
-            && characters
-                .peek()
-                .is_some_and(|(_, next)| next.is_alphabetic());
-        if character.is_alphabetic() || inside_hyphen {
-            start.get_or_insert(offset);
-        } else if let Some(begin) = start.take() {
+        let next = characters.peek().map(|(_, next)| *next);
+        let continues = match open {
+            Some((_, Run::Letters)) => {
+                character.is_alphabetic()
+                    || (character == '-' && next.is_some_and(char::is_alphabetic))
+            }
+            Some((_, Run::Digits)) => {
+                character.is_ascii_digit()
+                    || (matches!(character, '.' | ',' | ':')
+                        && next.is_some_and(|next| next.is_ascii_digit()))
+            }
+            None => false,
+        };
+        if continues {
+            continue;
+        }
+        if let Some((begin, _)) = open.take() {
             tokens.push(Word {
                 lower: text[begin..offset].to_lowercase(),
                 start: begin,
                 end: offset,
             });
         }
+        if character.is_alphabetic() {
+            open = Some((offset, Run::Letters));
+        } else if digits && character.is_ascii_digit() {
+            open = Some((offset, Run::Digits));
+        }
     }
-    if let Some(begin) = start {
+    if let Some((begin, _)) = open {
         tokens.push(Word {
             lower: text[begin..].to_lowercase(),
             start: begin,
@@ -367,7 +388,11 @@ fn kept_in_context(
 fn starts_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
         Tongue::English => english_starts_number(word),
-        Tongue::German => german_value(word).is_some() || german_hyphen_digits(word).is_some(),
+        Tongue::German => {
+            german_value(word).is_some()
+                || german_hyphen_digits(word).is_some()
+                || german_digits(word).is_some()
+        }
         Tongue::Other => false,
     }
 }
@@ -382,8 +407,8 @@ fn english_starts_number(word: &str) -> bool {
         || english_ten(word).is_some()
 }
 
-/// Whether a number phrase may go on with `word`: the number words themselves and the words that
-/// make a decimal, a percentage or a spoken digit run.
+/// Whether a number phrase may go on with `word`: the number words themselves, the words that
+/// make a decimal, a percentage or a spoken digit run, and in German digits.
 fn continues_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
         Tongue::English => {
@@ -391,7 +416,7 @@ fn continues_number(tongue: Tongue, word: &str) -> bool {
                 || english_number_word(Some(word))
                 || english_starts_number(word)
         }
-        Tongue::German => german_continues(word),
+        Tongue::German => german_continues(word) || german_digits(word).is_some(),
         Tongue::Other => false,
     }
 }
@@ -792,6 +817,23 @@ mod tests {
             ("eine Uhr zwanzig Euro", "eine Uhr 20 Euro"),
             ("um drei Uhr eine Stunde", "um 3 Uhr eine Stunde"),
             ("drei Uhr eins", "3:01 Uhr"),
+            // A recognizer may write some numbers of the phrase as digits.
+            (
+                "Wir treffen uns um 9 Uhr fünf.",
+                "Wir treffen uns um 9:05 Uhr.",
+            ),
+            ("um neun Uhr 5", "um 9:05 Uhr"),
+            ("um 14 Uhr 30", "um 14:30 Uhr"),
+            ("um 9 Uhr", "um 9 Uhr"),
+            ("um 9 Uhr 75", "um 9 Uhr 75"),
+            (
+                "Neue Version drei Punkt 10 Punkt eins.",
+                "Neue Version 3.10.1.",
+            ),
+            ("Ubuntu 24 Punkt 04", "Ubuntu 24.04"),
+            ("Version 2.5 Punkt eins", "Version 2.5 Punkt eins"),
+            ("Cybrex2 Punkt eins", "Cybrex2 Punkt eins"),
+            ("5 Prozent", "5 Prozent"),
             // Versions are written with points.
             ("Version zwei Punkt vier", "Version 2.4"),
             ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
