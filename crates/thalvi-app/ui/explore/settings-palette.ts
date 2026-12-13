@@ -117,7 +117,7 @@ try {
     ]);
     const mismatches = [...chromiumProblems, ...webkitProblems];
     if (mismatches.length) throw new Error(mismatches.join("\n"));
-    console.log("Settings and overlay colours agree in all four looks and both schemes (Chromium and WebKit).");
+    console.log("Settings and overlay colours agree in all four looks and both schemes (Chromium), and Plain confirm contrast passes in Chromium and WebKit.");
   } finally {
     await Promise.all([chromiumBrowser.close(), webkitBrowser.close()]);
   }

@@ -375,13 +375,22 @@ async function checkStates(page: Page, pass: Pass, name: string, withNav: boolea
 }
 
 async function clickCenter(page: Page, target: Locator): Promise<void> {
-  await target.scrollIntoViewIfNeeded();
-  const box = await target.boundingBox();
-  if (box === null) {
+  const hit = await target.evaluate((node) => {
+    node.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    const box = node.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return null;
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const top = document.elementFromPoint(x, y);
+    const reachable = top !== null && (node.contains(top) ||
+      (node instanceof HTMLInputElement && Array.from(node.labels ?? []).some((label) => label.contains(top))));
+    return reachable ? { x, y } : null;
+  });
+  if (hit === null) {
     await target.click();
     return;
   }
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.click(hit.x, hit.y);
 }
 
 /** A switch saves and flips: once its Applied confirmation is shown, flipping it back and forth moves nothing. */
@@ -393,14 +402,22 @@ async function checkSwitches(page: Page, pass: Pass, name: string): Promise<void
     if (!await toggle.isVisible() || !await toggle.isEnabled()) continue;
     flipped += 1;
     const label = await toggle.evaluate((node) => node.closest(".row")?.getAttribute("data-label") ?? node.getAttribute("aria-label") ?? "?");
+    const wasChecked = await toggle.evaluate((node) => node instanceof HTMLInputElement ? node.checked : node.getAttribute("aria-checked") === "true");
     await clickCenter(page, toggle);
-    await page.evaluate((selector) => new Promise<void>((resolve) => {
-      requestAnimationFrame(() => { requestAnimationFrame(() => { probe().rest(selector); resolve(); }); });
-    }), controls);
+    const toggled = await toggle.evaluate(async (node, { before, selector }) => {
+      await new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); });
+      probe().rest(selector);
+      const now = node instanceof HTMLInputElement ? node.checked : node.getAttribute("aria-checked") === "true";
+      return now !== before;
+    }, { before: wasChecked, selector: controls });
+    if (!toggled) problems.push(`flipping ${label} did not change state on the first click`);
     await clickCenter(page, toggle);
-    const { problems: moved, content } = await page.evaluate((where) => new Promise<ReturnType<StateProbe["moved"]>>((resolve) => {
-      requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(probe().moved(where)); }); });
-    }), stateContent.switches[label]?.where);
+    const { restored, result: { problems: moved, content } } = await toggle.evaluate(async (node, { before, targetWhere }) => {
+      await new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); });
+      const now = node instanceof HTMLInputElement ? node.checked : node.getAttribute("aria-checked") === "true";
+      return { restored: now === before, result: probe().moved(targetWhere) };
+    }, { before: wasChecked, targetWhere: stateContent.switches[label]?.where });
+    if (!restored) problems.push(`flipping ${label} did not restore state on the second click`);
     problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `flipping ${label} ${problem}`));
   }
   if (problems.length) fail(pass, `${name} > switches`, problems);
@@ -445,14 +462,20 @@ async function checkSelections(page: Page, pass: Pass, name: string): Promise<vo
     const where = await choice.evaluate((node, groups) => groups.find(({ group }) => node.closest(group) !== null)?.where, stateContent.choices);
     chosen += 1;
     await clickCenter(page, choice);
-    await page.evaluate((selector) => new Promise<void>((resolve) => {
-      requestAnimationFrame(() => { requestAnimationFrame(() => { probe().rest(selector); resolve(); }); });
-    }), controls);
+    const selected = await choice.evaluate(async (node, selector) => {
+      await new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); });
+      probe().rest(selector);
+      return node instanceof HTMLInputElement ? node.checked : node.getAttribute("aria-selected") === "true";
+    }, controls);
+    if (!selected) problems.push(`choosing ${label} did not select it`);
     await clickCenter(page, page.locator("[data-original-choice]"));
-    await page.locator("[data-original-choice]").evaluate((node) => { node.removeAttribute("data-original-choice"); });
-    const { problems: moved, content } = await page.evaluate((targetWhere) => new Promise<ReturnType<StateProbe["moved"]>>((resolve) => {
-      requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(probe().moved(targetWhere)); }); });
-    }), where);
+    const { restored, result: { problems: moved, content } } = await page.locator("[data-original-choice]").evaluate(async (node, targetWhere) => {
+      await new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); });
+      node.removeAttribute("data-original-choice");
+      const now = node instanceof HTMLInputElement ? node.checked : node.getAttribute("aria-selected") === "true";
+      return { restored: now, result: probe().moved(targetWhere) };
+    }, where);
+    if (!restored) problems.push(`choosing ${label} did not restore the original choice`);
     problems.push(...[...moved.map((problem) => `moves ${problem}`), ...content].map((problem) => `choosing ${label} ${problem}`));
   }
   if (chosen === 0) return;
@@ -515,7 +538,7 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
     if (wrapped.length) fail(pass, "sidebar labels", [`wrap onto a second line: ${wrapped.join(", ")}`]);
   }
   const names = narrow ? await picker.locator("option").allInnerTexts() : await buttons.allInnerTexts();
-  const targetNames = pass.pages === null
+  const targetNames = pass.pages === null || pass.sidebarStates
     ? names
     : names.filter((rawName) => pass.pages?.includes(rawName.trim()) === true);
   const details = page.locator('details[data-fold="chat/writing/endpoint"]');
@@ -534,6 +557,8 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       const { problems: moved, content } = await page.evaluate((where) => probe().moved(where), stateContent.page.where);
       if (moved.length || content.length) fail(pass, `choosing ${name} moves the sidebar`, [...moved, ...content]);
     }
+    if (pass.sidebarStates && index === 0) await checkStates(page, pass, "sidebar", true, false, "nav");
+    if (pass.pages !== null && !pass.pages.includes(name)) continue;
     if (pass.size === "1280×900" && pass.look === "plain") {
       const widest = await page.getByRole("region", { name, exact: true }).locator(".row:visible").evaluateAll((rows) =>
         Math.max(0, ...rows.map((row) => row.getBoundingClientRect().width)));
@@ -564,7 +589,6 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
     }
     await check(page, name, pass);
     if (pass.states) await checkStates(page, pass, name, index === 0 || pass.pages !== null, true);
-    else if (pass.sidebarStates && index === 0) await checkStates(page, pass, "sidebar", true, false, "nav");
     if (name === "Listening & keys" && pass.look === "plain") {
       const keyRows = page.locator(".keys > .row:visible");
       const positions = await keyRows.evaluateAll((rows) => rows.map((row) =>
