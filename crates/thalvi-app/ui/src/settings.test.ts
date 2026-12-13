@@ -198,6 +198,7 @@ describe("pages", () => {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "start dictation by voice", "threshold (dictation)"],
           Keys: ["key 1", "key 2", "add a keybind"],
+          "Recorded audio": ["paste recordings", "don't paste in"],
           "Capture limits": ["stop after silence", "stop after"],
         },
       },
@@ -3669,6 +3670,7 @@ describe("live controls", () => {
       expect(keys.querySelectorAll("h4")).toHaveLength(1);
       expect(() => rowOf("Keys")).toThrow("no row Keys");
       expect(() => rowOf("Key 1")).toThrow("no row Key 1");
+      expect(() => rowOf("Paste recordings")).toThrow("no row Paste recordings");
       // A search filters it like any group without a matching row.
       typeIn(root.querySelector<HTMLInputElement>('input[type="search"]') as HTMLInputElement, "microphone");
       expect(getComputedStyle(keys).display).toBe("none");
@@ -3841,40 +3843,48 @@ describe("live controls", () => {
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
         keys: [{ action: "audio", mode: "hold", key: "Alt+KeyZ" }, WRITE],
       });
-      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Copy audio");
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Record audio");
       expect(mode?.value).toBe("hold");
       expect(mode?.disabled).toBe(true);
-      expect(row.textContent).toContain("Ctrl+V");
-      expect(row.textContent).toContain("Only audio is copied");
-      expect(row.textContent).toContain("5 minutes");
-      within(row, "Edit").click();
-      const enable = within(row, "Enable T3 paste");
-      const warning = document.getElementById(enable.getAttribute("aria-describedby") ?? "");
-      expect(warning?.textContent).toContain("remote");
-      expect(warning?.textContent).toContain("before you press Enter");
-      expect(warning?.textContent).toContain("Switching threads");
-      expect(warning?.closest("[hidden]")).toBeNull();
-      stub.backend.saveSettings.mockRejectedValueOnce(new Error("Cannot save"));
-      enable.click();
-      await settle();
-      expect(row.textContent).toContain("Cannot save");
-      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Copy audio");
-      enable.click();
-      await settle();
-      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
-        keys: [{ action: "t3_audio", mode: "hold", key: "Alt+KeyZ" }, WRITE],
-      });
-      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Paste audio in T3");
-      expect(mode?.disabled).toBe(true);
-      within(row, "Use manual paste").click();
-      await settle();
-      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
-        keys: [{ action: "audio", mode: "hold", key: "Alt+KeyZ" }, WRITE],
-      });
+      expect(row.textContent).toContain("Let go to paste the WAV.");
+      expect(Array.from(row.querySelectorAll("option"), (option) => option.textContent)).toEqual(["Dictate", "Write", "Record audio", "Hold", "Toggle", "Start", "Stop"]);
+      expect(Array.from(row.querySelectorAll("button"), (node) => node.textContent)).toEqual(["Edit", "Change…", "Remove"]);
       choose(control("Key 1", "select"), "dictate");
       await settle();
       expect(mode?.disabled).toBe(false);
-      expect(row.textContent).not.toContain("Ctrl+V");
+      expect(row.textContent).not.toContain("WAV");
+    });
+
+    it("pastes recordings into every app unless switched off, and keeps listed apps to a copy", async () => {
+      const stub = await open();
+      stub.backend.getCurrentApp.mockResolvedValue({ app: "firefox", title: "Gmail" });
+      goTo("listening");
+      const paste = control("Paste recordings", "input");
+      expect(paste.checked).toBe(true);
+      expect(rowOf("Paste recordings").textContent).toContain("before you press Send");
+      expect(root.textContent.split("upload a pasted file").length).toBe(2);
+      flip(paste);
+      await settle();
+      within(rowOf("Don't paste in"), "Add by name").click();
+      typeIn(rowOf("Don't paste in").querySelector("input") as HTMLInputElement, " Slack.exe ");
+      within(rowOf("Don't paste in"), "Add").click();
+      await settle();
+      within(rowOf("Don't paste in"), "Add the app you're in now").click();
+      await settle();
+      within(rowOf("Don't paste in"), "Add the app you're in now").click();
+      await settle();
+      expect(rowOf("Don't paste in").textContent).toContain("firefox is already on the list.");
+      rowOf("Don't paste in").querySelector<HTMLButtonElement>('button[aria-label="Remove “Slack.exe”"]')?.click();
+      await settle();
+
+      expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([
+        { audio: { paste: false } },
+        { audio: { skip: ["Slack.exe"] } },
+        { audio: { skip: ["Slack.exe", "firefox"] } },
+        { audio: { skip: ["firefox"] } },
+      ]);
+      expect(sent(stub).audio).toEqual({ paste: false, skip: ["firefox"] });
+      expect(rowOf("Don't paste in").querySelector(".phrase")?.textContent).toBe("firefox");
     });
 
     it("removes a row and sends the rows that are left", async () => {
@@ -3895,9 +3905,9 @@ describe("live controls", () => {
       button("Restore defaults").click();
       await settle();
 
-      expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ keys: [DICTATE, WRITE] }]);
+      expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ keys: [DICTATE, { action: "audio", mode: "hold", key: "Alt+KeyX" }] }]);
       expect(rowOf("Key 1").querySelector("kbd")?.textContent).toBe("Alt+Z");
-      expect(rowOf("Key 2").querySelector("kbd")?.textContent).toBe("Alt+X");
+      expect(rowOf("Key 2").querySelector(".keys-bind")?.textContent).toBe("Alt+X · Record audio");
     });
   });
 

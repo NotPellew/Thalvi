@@ -208,7 +208,7 @@ impl Desktop {
         channel::ask_at(dir, request, timeout)
     }
 
-    /// The keys a config without hold keys gets on this desktop: the hold key, then the write key.
+    /// The keys a config without hold keys gets on this desktop: the dictate key, then the audio key.
     /// GNOME offers no hold key, so these are Hyprland's.
     #[must_use]
     pub fn default_hold_keys() -> (KeyName, KeyName) {
@@ -373,8 +373,8 @@ impl Host for Desktop {
         }
     }
 
-    fn copy_audio(&self, path: &Path, t3: Option<&Target>) -> Result<AudioDelivery, HostError> {
-        match (self, t3) {
+    fn copy_audio(&self, path: &Path, into: Option<&Target>) -> Result<AudioDelivery, HostError> {
+        match (self, into) {
             (Self::Hyprland(host), Some(Target::Window(window))) => {
                 host.copy_audio(path, Some(window))
             }

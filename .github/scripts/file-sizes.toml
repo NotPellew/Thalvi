@@ -3,12 +3,11 @@
 "crates/thalvi-app/src/agent.rs" = 3180
 "crates/thalvi-app/src/app.rs" = 2119
 "crates/thalvi-app/src/commands.rs" = 1291
-"crates/thalvi-app/src/overlay.rs" = 1449
+"crates/thalvi-app/src/overlay.rs" = 1467
 "crates/thalvi-app/src/overlay/module.rs" = 1376
 "crates/thalvi-app/src/overlay/neon.rs" = 1346
 "crates/thalvi-app/src/overlay/paint.rs" = 1420
 "crates/thalvi-app/src/overlay/painter.rs" = 1079
-"crates/thalvi-app/src/overlay/view.rs" = 1103
 "crates/thalvi-app/src/settings.rs" = 1701
 "crates/thalvi-app/src/status.rs" = 1205
 "crates/thalvi-app/src/update.rs" = 1799
@@ -26,7 +25,6 @@
 "crates/thalvi-desktop/src/host/windows/field.rs" = 1117
 "crates/thalvi-desktop/src/metrics.rs" = 1371
 "crates/thalvi-desktop/src/models.rs" = 1711
-"crates/thalvi-desktop/src/numbers.rs" = 1013
 "crates/thalvi-desktop/src/transducer.rs" = 2972
 "crates/thalvi-desktop/src/whisper.rs" = 3707
 "crates/thalvi-desktop/src/writing.rs" = 1095

@@ -49,8 +49,8 @@ Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 | --- | --- |
 | `hold.rs`: `HoldInput::key`, `HoldInput::set`, `HoldInput::set_write`, `HoldInput::set_action`, `HoldInput::change`, `HoldInput::step`, `KeyState`, `KeyState::push`, `FORGOTTEN`, `KeyPhase`, `OVERTAKEN_PRESS` | Called for each arriving key event, in arrival order, through `key` with the row's `KeyBind`. The legacy virtual keys delegate to `set_action` and share the same state transitions. Every scenario runs within microseconds, so every early release is inside the 1 s window: the worst case for overtake credit. |
 | `hold.rs`: `Presses::take`, `Presses::take_lost`, `Presses::is_over`, `Cutoff` | A "look" calls `is_over` on the open Hold, then `take` until it returns none and `take_lost`, as `Engine::scan` and `Engine::on_key` do after each change of the watch: a press still waiting makes the cursor ready at once, so the engine's next look takes it without waiting for another event. |
-| `hold.rs`: `HoldInput::apply`, `press_alone`, `confirm_alone`, `chord`, `release`, `AltGrWait` | A second family of sequences, `Step` in `harness.rs`: the dictate row is AltGr alone and the second row is a plain Hold for Write, Copy audio or Paste audio in T3. AltGr goes down alone (`press_alone`, as `apply(Maybe)` does before it starts its timer), another key joins it (`apply(Chord)`), the wait of the latest or of an earlier press runs out (`confirm_alone`, which the timer calls), it comes up (`apply(Up)`); the other row goes down and up (`key`). Every legal order of up to 8 steps, looked at after every step, and of up to 7 steps, looked at after any subset of them; only `EachPressCountedOnce` is judged there. The 200 ms of `ALONE_AFTER` is not modelled: a wait runs out at any point after its press. |
-| The four modes | Every family runs once per mode of the dictate row: Hold, Toggle, Start and Stop. The second row runs once each with Write, Copy audio and Paste audio in T3, always in Hold mode, so its own promise and "one Hold at a time" are checked beside each mode. |
+| `hold.rs`: `HoldInput::apply`, `press_alone`, `confirm_alone`, `chord`, `release`, `AltGrWait` | A second family of sequences, `Step` in `harness.rs`: the dictate row is AltGr alone and the second row is a plain Hold for Write or Record audio. AltGr goes down alone (`press_alone`, as `apply(Maybe)` does before it starts its timer), another key joins it (`apply(Chord)`), the wait of the latest or of an earlier press runs out (`confirm_alone`, which the timer calls), it comes up (`apply(Up)`); the other row goes down and up (`key`). Every legal order of up to 8 steps, looked at after every step, and of up to 7 steps, looked at after any subset of them; only `EachPressCountedOnce` is judged there. The 200 ms of `ALONE_AFTER` is not modelled: a wait runs out at any point after its press. |
+| The four modes | Every family runs once per mode of the dictate row: Hold, Toggle, Start and Stop. The second row runs once each with Write and Record audio, always in Hold mode, so its own promise and "one Hold at a time" are checked beside each mode. |
 | Hyprland binds (one process per press, and per release for a Hold row) | Every `key <row> down` and `key <row> up` request reaches `HoldInput::key` through `Running::key` (`agent.rs`), refused or not, as the Windows hook delivers every key event, so one arrival sequence covers both. An arrival order may swap a quick tap's press and release (`arrivals` in `harness.rs`). A Toggle, Start or Stop row gets only its press from Hyprland. |
 | `Engine::scan`'s biased `self.key.changed()` branch | Eager mode: a look after every arrival, up to 8 events. |
 | A watch whose changes are seen late (coalesced, or a cursor not polled) | Late mode: a look after any subset of arrivals, up to 7 events; only `EachPressCountedOnce` is judged there. |
@@ -62,8 +62,8 @@ in `crates/thalvi-app/src/runner.rs` (`pressed`) and its `runner/run.rs`, `runne
 `runner/microphone.rs` and `runner/settle.rs` (`formal-capture-cancel`'s `repro.py` replays
 the shutdown, reload and hand-off cases), `Cutoff::precedes` against queued
 frames, the Stop or Toggle press boundary in `engine/release.rs` (`Engine::on_release`), and `Refusal`'s wording.
-`tests/engine/keys.rs` checks the resulting text and action. It does not queue
-audio on both sides of that press to check the cut (#1073).
+`tests/engine/keys.rs`'s `a_stop_key_ends_a_capture_started_by_another_rows_action_and_delivers_that_action`
+queues audio on both sides of a Stop press and checks the cut.
 
 ## Run
 
@@ -168,14 +168,15 @@ Remove the worktree and confirm the checkout is unchanged.
 
 ## Scope
 
-Two rows, both up at the start, the dictate row in each of the four modes and the second row a Write, Copy audio or Paste audio in T3 Hold
+Two rows, both up at the start, the dictate row in each of the four modes and the second row a Write or Record audio Hold
 row; physical histories of up to 8 key changes, looked at after every arrival, and up to 7 looked
 at after any subset of arrivals; every quick tap may arrive release first; every event within 1 s
 of the others. One `Presses` cursor that is never skipped. For AltGr alone beside a plain Hold
 row: every legal order of up to 8 steps looked at after every step, and of up to 7 looked at after
 any subset; a wait may run out at any point after its press (the 200 ms is not modelled), and only
 the wait of the latest press or the oldest earlier one runs out at a time. A Stop row's cut of the
-capture's audio at its press (`Cutoff::at`) is not part of these properties.
+capture's audio at its press (`Cutoff::at`) is not part of these properties; that engine test
+covers it.
 
 The 32-entry press log cannot overflow within eight events. The bounded
 check does not verify eviction.

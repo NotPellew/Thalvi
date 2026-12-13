@@ -25,15 +25,15 @@ Start a capture by saying **"Hey Thalvi"** or holding a key (**F9** on Hyprland,
 
 ### Hold keys (push-to-talk)
 
-Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to run the writing model on release. Both keys are customizable in **Settings → Listening & keys** (including **AltGr** alone on Windows). Wake words can also be switched off for hold-key-only use.
+Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to record audio. Writing has no default key: add one with **Add keybind** and the **Write** action. All keys are customizable in **Settings → Listening & keys** (including **AltGr** alone on Windows). Wake words can also be switched off for hold-key-only use.
 
-On Hyprland and Windows, go to **Settings → Listening & keys → Add keybind**, press an unused key, then choose **Edit → Action → Copy audio**. Hold the key to record and release to copy a WAV file. Press **Ctrl+V** in a chat that accepts file attachments. In T3, check the thread's environment before pasting. T3 can upload the WAV to that computer as soon as you paste, even if you never send the message.
+Hold the **Record audio** key and release it to paste a WAV file into the app you were in, such as a chat that accepts attachments. Thalvi presses **Ctrl+V** only if that same window is still focused when you let go; otherwise the WAV stays on the clipboard for you to paste. Thalvi never presses Enter for audio. **Some apps upload a pasted file right away, before you press Send. T3 uploads it to the thread's environment, which can be a remote computer.** Check the attachment and remove it if needed.
 
-For automatic paste, edit that key, read the warning and choose **Enable T3 paste**. Click the T3 Code desktop composer before holding the key. Release requests **Ctrl+V** only if the same T3 window is focused. Otherwise paste manually. **Switching threads or fields inside that window can paste into the wrong place. T3 can upload the audio to a remote environment before you press Enter.** Check the attachment and remove it if needed. Thalvi never presses Enter for audio. Choose **Use manual paste** to turn this off.
+Terminals never get a pasted recording. Under **Recorded audio**, turn off **Paste recordings** to only copy the WAV everywhere, or add apps to **Don't paste in** to only copy it there.
 
-A red dot and waveform show that you’re recording audio. With live drafts enabled and a local preview model available, **Audio only · Preview** appears above the words, even when you use a server for dictation. Only the WAV goes on the clipboard. If preview is unavailable or falls behind, **Recording audio** stays on screen and recording continues. Cancel discards both the recording and the preview.
+Moving jade ribbons show that you’re recording audio. With live drafts enabled and a local preview model available, **Audio only · Preview** appears above the words, even when you use a server for dictation. Only the WAV goes on the clipboard. If preview is unavailable or falls behind, **Recording audio** stays on screen and recording continues. Cancel discards both the recording and the preview.
 
-Copy audio skips Last dictation, History and recording logs. Thalvi deletes its temporary WAV after five minutes or on normal exit. After a crash or file lock, Thalvi retries expired files at startup and when you copy another recording. The receiving app and clipboard history may keep their own copies.
+Recorded audio skips Last dictation, History and recording logs. Thalvi deletes its temporary WAV after five minutes or on normal exit. After a crash or file lock, Thalvi retries expired files at startup and when you copy another recording. The receiving app and clipboard history may keep their own copies.
 
 ### Terminal safety & platform support
 

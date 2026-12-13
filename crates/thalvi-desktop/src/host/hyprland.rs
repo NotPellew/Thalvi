@@ -79,7 +79,7 @@ impl Hyprland {
         }
     }
 
-    /// The keys a config without hold keys gets: the hold key, then the write key. Hyprland takes
+    /// The keys a config without hold keys gets: the dictate key, then the audio key. Hyprland takes
     /// no modifier on them.
     #[must_use]
     pub fn default_hold_keys() -> (KeyName, KeyName) {
@@ -565,14 +565,10 @@ impl<R: CommandRunner> Host for Hyprland<R> {
     }
 
     fn audio_target(&self) -> Result<Option<Window>, HostError> {
-        let window = self.active()?;
-        Ok(window
-            .class
-            .eq_ignore_ascii_case("com.t3tools.T3Code")
-            .then_some(window))
+        self.active().map(Some)
     }
 
-    fn copy_audio(&self, path: &Path, t3: Option<&Window>) -> Result<AudioDelivery, HostError> {
+    fn copy_audio(&self, path: &Path, into: Option<&Window>) -> Result<AudioDelivery, HostError> {
         let url = reqwest::Url::from_file_path(path).map_err(|()| {
             HostError::NothingTyped("The recording needs an absolute file path.".to_owned())
         })?;
@@ -581,7 +577,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
             .selection
             .take_format(file)
             .map_err(clipboard_write_failed)?;
-        let Some(target) = t3 else {
+        let Some(target) = into else {
             return Ok(AudioDelivery::Copied);
         };
         let key = self.v_key();
@@ -751,7 +747,7 @@ mod tests {
             hand_written.is_empty(),
             "Thalvi would refuse these binds as its own: {hand_written:?}"
         );
-        assert!(conf.contains("Thalvi binds the hold and write keys itself"));
+        assert!(conf.contains("Thalvi binds its keys itself"));
     }
 
     use std::sync::Mutex;

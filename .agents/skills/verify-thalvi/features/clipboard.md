@@ -1,7 +1,7 @@
 # Clipboard and temporary audio
 
 A successful paste should give back the previous clipboard unless the user
-copied something newer. Copy audio offers a temporary file for manual paste.
+copied something newer. Record audio pastes or copies a temporary file.
 
 Spec: none — package paste checks do not race a newer copy or inspect expired WAV files.
 
@@ -13,9 +13,9 @@ Spec: none — package paste checks do not race a newer copy or inspect expired 
 
 ## How to get to it (user POV)
 
-Copy text, dictate into an editor and paste again. For a recording, assign
-**Copy audio** under **Listening & keys → Keys**, hold it while speaking and
-release. Paste the file manually within five minutes.
+Copy text, dictate into an editor and paste again. For a recording, hold the
+**Record audio** key (F10 on Hyprland by default) while speaking and release.
+With **Paste recordings** off, paste the file manually within five minutes.
 
 ## Driving it with the rig
 
@@ -42,7 +42,7 @@ Check for `outcome: newer` and read back **newer** after that event. A
 `restored` event before the copy means the race was missed. A restore after
 the new value was observed is a failure.
 
-3. Follow [Copy audio](controls.md#copy-audio). For the tone use
+3. Follow [Record audio](controls.md#record-audio). For the tone use
    `ffmpeg -f lavfi -i sine=frequency=530:duration=1 -af apad=pad_dur=1.5 -ar 16000 -ac 1 "$TONE"`
    with a fresh scratch WAV path. Read the `text/uri-list` offer, strip CRLF
    and find its basename in `$R/rt/thalvi/clipboard`. Check mono 16 kHz PCM16,
@@ -61,7 +61,7 @@ the new value was observed is a failure.
 
 ## Layout and timing
 
-At 1920×1080 with live drafts off, check the red dot, waveform, **Recording audio** and, after release,
+At 1920×1080 with live drafts off, check the jade waveform, **Recording audio** and, after release,
 **Audio copied · Ctrl+V to paste within 5 min** without overlap or clipping.
 On 2026-12-12 press to recording frame took 121, 93 and 119 ms, release to
 copied frame 90, 110 and 101 ms. Limit 450 ms each. Fail on error or stale URI.

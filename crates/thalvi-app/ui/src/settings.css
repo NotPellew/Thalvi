@@ -86,15 +86,12 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .keys { display: grid; grid-template-columns: minmax(min(6em, 30%), 1fr) minmax(0, max-content) max-content; column-gap: var(--row-gap); }
 .keys > .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; row-gap: var(--inline-gap); }
 .keys > .row > .what { max-width: none; }
-.keys > .row > .keybind-audio { grid-column: 1 / -1; margin: 0; }
 .keys > .row:not(:has(.keys-summary)) > .ctl { grid-column: 2 / -1; }
 .keys > .row > .ctl:has(.keys-summary), .keys > .row > .ctl > .stack:has(> .keys-summary), .keys-summary { display: contents; }
 .keys-bind { display: flex; align-items: center; min-width: 0; max-width: 24em; color: var(--mut); font-size: var(--fs-13); white-space: pre-wrap; }
 .keys-bind > kbd.key { min-width: 0; color: var(--fg); white-space: normal; }
 .keys > .row > .ctl > .stack > :is(.keys-editor, .keybind-applied, .keybind-note) { grid-column: 1 / -1; justify-self: end; text-align: right; }
 .keys-group { display: contents; }
-.t3-paste { flex-basis: 100%; text-align: left; }
-.t3-paste > .banner { margin: 0 0 8px; }
 .trow.keys-editor { flex-wrap: wrap; justify-content: flex-end; }
 .trow.pick { min-width: 0; max-width: 100%; }
 .trow.pick > .stack { min-width: 0; max-width: 100%; }

@@ -263,10 +263,10 @@ impl Host for TestHost {
     fn copy_audio(
         &self,
         path: &std::path::Path,
-        t3: Option<&String>,
+        into: Option<&String>,
     ) -> Result<AudioDelivery, thalvi_desktop::host::HostError> {
         let fault = self.4.lock().unwrap().take();
-        let paste = t3.is_some() && !matches!(fault, Some(AudioFault::FocusLost));
+        let paste = into.is_some() && !matches!(fault, Some(AudioFault::FocusLost));
         self.called(if paste { "paste_audio" } else { "copy_audio" });
         if let Some(AudioFault::Busy(refuse)) = fault {
             refuse.send(path.to_owned()).unwrap();

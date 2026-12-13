@@ -18,7 +18,7 @@ The chat model: writing, cleanup and prompts.
 - **Spoken formatting and symbols are opt-in.** Both lists match whole English and German phrases without regard to case or the selected language. The longer command wins.
   Paste, submit and write use the commands after replacements and before numbers. Why: everyday dictation can say “new line” or “colon” as words.
 - **Local rules format dictated numbers as digits.** `writing.numbers_as_digits` defaults to on for English and German paste, submit, and write.
-  Tasks, live partials, word-list tokens, and other languages pass through unchanged.
+  Tasks, live partials, word-list tokens, and other languages pass through unchanged. German estimates ("zwei, drei Tage") stay words.
   Why: recognizers vary in how they write numbers. Local rules produce consistent digits offline, including without a chat endpoint.
   Rejected: relying on the cleanup prompt or encoding number style in the word list.
 - **Dictation styles are local rules.** After replacements, spoken formatting, numbers and any cleanup, `writing.style` shapes paste and submit text before delivery and the submit confirmation. As said leaves the text unchanged.

@@ -108,6 +108,7 @@ describe("the settings window's look", () => {
       "Right now",
       "Wake phrase & activation",
       "Keys",
+      "Recorded audio",
       "Capture limits",
     ]);
     expect(headings("commands")).toEqual(["Ending phrases", "Quiet before acting", "Apps", "Scripts"]);

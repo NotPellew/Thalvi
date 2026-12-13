@@ -13,16 +13,13 @@ pub enum Action {
     Dictate,
     /// The writing action: the words are written out as proper text, then pasted.
     Write,
-    /// Copy the held recording as a WAV file for manual paste.
+    /// Record while held, then copy the WAV and paste it where [`AudioConfig`](crate::delivery::AudioConfig) allows.
     Audio,
-    /// Copy the WAV and request a paste into the same focused T3 window.
-    #[serde(rename = "t3_audio")]
-    T3Audio,
 }
 
 impl Action {
     /// Actions offered in Settings.
-    pub const ALL: [Self; 4] = [Self::Dictate, Self::Write, Self::Audio, Self::T3Audio];
+    pub const ALL: [Self; 3] = [Self::Dictate, Self::Write, Self::Audio];
 
     /// The name the config file and the metrics use.
     #[must_use]
@@ -31,7 +28,6 @@ impl Action {
             Self::Dictate => "dictate",
             Self::Write => "write",
             Self::Audio => "audio",
-            Self::T3Audio => "t3_audio",
         }
     }
 
@@ -41,8 +37,7 @@ impl Action {
         match self {
             Self::Dictate => "Dictate",
             Self::Write => "Write",
-            Self::Audio => "Copy audio",
-            Self::T3Audio => "Paste audio in T3",
+            Self::Audio => "Record audio",
         }
     }
 }
@@ -58,9 +53,9 @@ pub(crate) fn validate_keys(keys: &[KeyBind]) -> Result<(), String> {
                 bind.key
             ));
         }
-        if matches!(bind.action, Action::Audio | Action::T3Audio) && bind.mode != KeyMode::Hold {
+        if bind.action == Action::Audio && bind.mode != KeyMode::Hold {
             return Err(format!(
-                "{} requires Hold mode. Release the key to copy the recording.",
+                "{} requires Hold mode. Release the key to paste the recording.",
                 bind.action.label()
             ));
         }

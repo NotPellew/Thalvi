@@ -643,7 +643,6 @@ pub struct HoldInput(Arc<watch::Sender<KeyState>>);
 const VIRTUAL_DICTATE: usize = usize::MAX;
 const VIRTUAL_WRITE: usize = VIRTUAL_DICTATE - 1;
 const VIRTUAL_AUDIO: usize = VIRTUAL_WRITE - 1;
-const VIRTUAL_T3_AUDIO: usize = VIRTUAL_AUDIO - 1;
 
 impl HoldInput {
     #[must_use]
@@ -670,7 +669,6 @@ impl HoldInput {
             Action::Dictate => VIRTUAL_DICTATE,
             Action::Write => VIRTUAL_WRITE,
             Action::Audio => VIRTUAL_AUDIO,
-            Action::T3Audio => VIRTUAL_T3_AUDIO,
         };
         self.change(row, action, KeyMode::Hold, down, None);
     }

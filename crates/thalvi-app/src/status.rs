@@ -43,7 +43,7 @@ pub enum Status {
     },
     RecordingAudio {
         #[serde(skip)]
-        paste_in_t3: bool,
+        pastes: bool,
         /// Overlay only. Settings and control clients receive no transcript.
         #[serde(skip)]
         preview: Option<String>,
@@ -401,7 +401,7 @@ impl View {
                 notice: notice.clone(),
             },
             EngineState::RecordingAudio { preview } => Status::RecordingAudio {
-                paste_in_t3: !self.copies,
+                pastes: !self.copies,
                 preview: preview.clone(),
             },
             EngineState::PendingEnding {
@@ -931,7 +931,7 @@ mod tests {
         vec![
             (
                 Status::RecordingAudio {
-                    paste_in_t3: true,
+                    pastes: true,
                     preview: Some("private words".to_owned()),
                 },
                 json!({"state": "recordingAudio"}),

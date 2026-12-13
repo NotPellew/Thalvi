@@ -58,12 +58,24 @@ async fn a_stop_key_ends_a_capture_started_by_another_rows_action_and_delivers_t
             settle().await;
             rig.at(230).await;
             rig.say(300, Say::Final("dear team")).await;
-            rig.press_row(1, &stop).await;
+            rig.feed.send(quiet(90));
+            rig.key.key(1, &stop, true);
+            rig.feed.send(quiet(91));
+            rig.feed.send(quiet(92));
             rig.at(700).await;
             assert_eq!(
                 finished(task).await,
                 accepted(CaptureRoute::Paste, "dear team"),
                 "the Stop row is a Write row, but the capture started as Dictate"
+            );
+            let sent = tags(&rig.sent());
+            assert!(
+                sent.contains(&90),
+                "audio before the press is heard: {sent:?}"
+            );
+            assert!(
+                !sent.contains(&91) && !sent.contains(&92),
+                "audio queued after the Stop press is cut: {sent:?}"
             );
         })
         .await;

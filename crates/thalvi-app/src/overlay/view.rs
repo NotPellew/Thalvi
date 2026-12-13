@@ -5,8 +5,11 @@ use std::time::Duration;
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::device::Step;
-use thalvi_desktop::theme::overlay::{Rgba, WAVE_H, module};
+use thalvi_desktop::theme::overlay::{Rgba, module};
 
+#[cfg(test)]
+use super::wave::SETTLED_FRAME;
+pub(super) use super::wave::{FRAME, HISTORY, SETTLED_BELOW, TRAIL, Wave, speech_energy};
 use crate::status::{FailureKind, Status, load_notice};
 
 /// The overlay surface, in points; every look draws inside it.
@@ -36,12 +39,6 @@ fn audio_label(preview: bool) -> &'static str {
         "RECORDING AUDIO"
     }
 }
-
-const HISTORY: usize = 40;
-const SAMPLE_S: f64 = 0.08;
-pub(super) const FRAME: Duration = Duration::from_millis(33);
-const SETTLED_FRAME: Duration = Duration::from_millis(100);
-const SETTLED_BELOW: f32 = 0.015;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone {
@@ -108,104 +105,6 @@ pub(super) struct Countdown {
     pub(super) started: f64,
 }
 
-/// The mic wave's recent loudness and motion, stepped by the overlay's poll.
-#[derive(Clone, Debug)]
-pub(super) struct Wave {
-    pub(super) history: [f32; HISTORY],
-    pub(super) smoothed: f32,
-    pub(super) phase: f32,
-    pub(super) last_frame: Option<f64>,
-    pub(super) last_sample: Option<f64>,
-}
-
-impl Default for Wave {
-    fn default() -> Self {
-        Self {
-            history: [0.0; HISTORY],
-            smoothed: 0.0,
-            phase: 0.0,
-            last_frame: None,
-            last_sample: None,
-        }
-    }
-}
-
-impl Wave {
-    fn settled(&self, level: f32) -> bool {
-        self.smoothed < SETTLED_BELOW
-            && level < SETTLED_BELOW
-            && self.history.iter().all(|sample| *sample < SETTLED_BELOW)
-    }
-
-    /// Advances to `now` (seconds); the time to wait for the next frame.
-    fn step(&mut self, now: f64, level: f32) -> Duration {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "frame delta is clamped to 0–50 ms"
-        )]
-        let elapsed = self
-            .last_frame
-            .map_or(0.0, |last| (now - last).clamp(0.0, 0.05)) as f32;
-        self.last_frame = Some(now);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "floor counts whole intervals; only the first 40 matter, and negative deltas saturate to zero"
-        )]
-        let due = self
-            .last_sample
-            .map_or(HISTORY, |last| ((now - last) / SAMPLE_S).floor() as usize);
-        if due > 0 {
-            let fresh = due.min(HISTORY);
-            self.history.rotate_left(fresh);
-            for sample in &mut self.history[HISTORY - fresh..] {
-                *sample = level;
-            }
-            self.last_sample = Some(match self.last_sample {
-                Some(last) if due <= HISTORY => {
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "due is at most HISTORY (40) here"
-                    )]
-                    let advanced = last + due as f64 * SAMPLE_S;
-                    advanced
-                }
-                _ => now,
-            });
-        }
-        let pace = |rate: f32| 1.0 - (1.0 - rate).powf(elapsed * 60.0);
-        let rate = if level > self.smoothed { 0.35 } else { 0.08 };
-        self.smoothed += (level - self.smoothed) * pace(rate);
-        self.phase += elapsed * (1.1 + 3.2 * self.smoothed);
-        if self.settled(level) {
-            SETTLED_FRAME
-        } else {
-            FRAME
-        }
-    }
-
-    pub(super) fn amplitude(&self, x: f32, seconds: f32) -> f32 {
-        let distance = (x - 0.5).abs() * 2.0;
-        #[expect(clippy::cast_precision_loss, reason = "HISTORY is 40")]
-        let at = (HISTORY - 1) as f32 - distance * 14.0;
-        let index = at.floor();
-        let share = at - index;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "index is within 25..39"
-        )]
-        let index = index as usize;
-        let sample = |i: usize| self.history.get(i).copied().unwrap_or(0.0);
-        let recent = sample(index) * (1.0 - share) + sample(index + 1) * share;
-        let breathing = 0.035 + 0.012 * (seconds * 2.2).sin();
-        let envelope = (-((x - 0.5) / 0.27).powi(2)).exp();
-        WAVE_H
-            * 0.47
-            * envelope
-            * (breathing + 0.95 * (self.smoothed * (1.0 - distance * 0.6)).max(recent))
-    }
-}
 /// What the overlay shows, fed from the engine's status, its level and the settings.
 pub struct View {
     pub(super) status: Status,
@@ -214,7 +113,6 @@ pub struct View {
     pub(super) line: Line,
     pub(super) show_draft: bool,
     pub(super) takes_clicks: bool,
-    pub(super) level: f32,
     pub(super) wave: Option<Wave>,
     pub(super) countdown: Option<Countdown>,
     pub(super) sweep: bool,
@@ -230,7 +128,6 @@ impl View {
             line: Line::None,
             show_draft: true,
             takes_clicks,
-            level: 0.0,
             wave: None,
             countdown: None,
             sweep: false,
@@ -286,11 +183,12 @@ impl View {
             },
         };
         view.set_status(status, 1.0);
-        view.level = 0.5;
         if let Some(wave) = &mut view.wave {
             wave.smoothed = 0.5;
+            wave.live = speech_energy(0.68);
             wave.phase = 1.0;
             wave.history = [0.5; HISTORY];
+            wave.trail = [wave.live; TRAIL];
         }
         view
     }
@@ -471,6 +369,13 @@ impl View {
     pub fn animating(&self) -> bool {
         self.wave.is_some() || self.countdown.is_some() || self.sweep
     }
+
+    /// Whether a newly arrived `level` should wake a settled wave immediately on speech onset.
+    pub(super) fn wakes_on(&self, level: f32) -> bool {
+        self.wave
+            .as_ref()
+            .is_some_and(|wave| wave.settled && level >= SETTLED_BELOW)
+    }
 }
 
 impl View {
@@ -481,16 +386,10 @@ impl View {
             return None;
         }
         self.clock = clock;
-        let level = if self.wave.is_some() {
-            level.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.level = level;
         let next = self
             .wave
             .as_mut()
-            .map_or(FRAME, |wave| wave.step(clock, level));
+            .map_or(FRAME, |wave| wave.step(clock, level.clamp(0.0, 1.0)));
         if let Some(running) = self.countdown.clone() {
             self.label = Some(countdown_label(&running, self.left_ms(&running)));
         }
@@ -559,6 +458,7 @@ pub(super) fn done_message(route: CaptureRoute, target: Option<&str>, notice: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use thalvi_desktop::theme::overlay::WAVE_H;
 
     fn counting(route: CaptureRoute, target: Option<&str>, copies: bool) -> Countdown {
         Countdown {
@@ -900,7 +800,7 @@ mod tests {
             ),
             (
                 Status::RecordingAudio {
-                    paste_in_t3: false,
+                    pastes: false,
                     preview: Some("private".to_owned()),
                 },
                 true,
@@ -908,7 +808,7 @@ mod tests {
             ),
             (
                 Status::RecordingAudio {
-                    paste_in_t3: false,
+                    pastes: false,
                     preview: Some("private".to_owned()),
                 },
                 false,
@@ -916,7 +816,7 @@ mod tests {
             ),
             (
                 Status::RecordingAudio {
-                    paste_in_t3: true,
+                    pastes: true,
                     preview: None,
                 },
                 true,
