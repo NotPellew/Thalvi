@@ -146,7 +146,7 @@ if not counting:
 if not any(cr for _, _, cr in typed):
     raise SystemExit("submit: Enter never arrived")
 # A lower bound: nothing was typed at the last empty sample, this long after the countdown was
-# first reported. The report lags the countdown by up to one 250 ms poll, so 0.75 s is spared.
+# first reported. The watch line and the 50 ms samples each arrive a little late, so 0.75 s is spared.
 held = [at for at, count, _ in typed if count == 0][-1] - counting[0]
 if held < float(sys.argv[3]) - 0.75:
     raise SystemExit(f"submit: typing began within {held:.2f} s of the countdown")
