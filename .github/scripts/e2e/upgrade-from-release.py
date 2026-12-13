@@ -174,7 +174,13 @@ class UpgradeDesktop(update.Desktop):
         path = self.out / f"app-{label}.log"
         with path.open("wb") as log:
             self.app = subprocess.Popen([self.launch], stdout=log, stderr=subprocess.STDOUT, env=self.env)
-        update.wait_for(f"{label} to answer settings get", self.get)
+
+        def answered():
+            code = self.app.poll()
+            require(code is None, f"The {label} app exited with code {code} before it answered settings get; see {path.name}")
+            return self.get()
+
+        update.wait_for(f"{label} to answer settings get", answered)
 
     def get(self):
         reply = self.reply("settings", "get")
