@@ -259,7 +259,8 @@ fn whitespace_between(text: &str, before: &Word, after: &Word) -> bool {
 }
 
 /// Whether the number phrase from `at` to `last` stays words: a lone English "one" outside a
-/// "to" range, or a phrase the grammar keeps in either language ("the other two", "halb drei").
+/// "to" range, or a phrase the grammar keeps in either language ("the other two", "halb drei",
+/// "zwei, drei Tage").
 fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last: usize) -> bool {
     let word = |index: Option<usize>| {
         index
@@ -336,7 +337,8 @@ fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last:
                     && matches!(before, Some("half" | "quarter")))
         }
         Tongue::German => {
-            matches!(previous, Some("halb"))
+            (at == last && german_estimate(text, tokens, at))
+                || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
@@ -344,6 +346,36 @@ fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last:
         }
         Tongue::Other => false,
     }
+}
+
+/// Whether the number word at `at` is half of an estimate such as "zwei, drei Tage" or "zwei oder
+/// drei": two numbers up to twelve beside each other, which German writes as words.
+fn german_estimate(text: &str, tokens: &[Word], at: usize) -> bool {
+    let small =
+        |word: &Word| german_value(&word.lower).is_some_and(|value| (1..=12).contains(&value));
+    let beside = |before: &Word, after: &Word| {
+        text[before.end..after.start]
+            .trim_start_matches(',')
+            .chars()
+            .all(char::is_whitespace)
+    };
+    let pair = |first: usize, second: usize| {
+        let (Some(before), Some(after)) = (tokens.get(first), tokens.get(second)) else {
+            return false;
+        };
+        small(before)
+            && small(after)
+            && ((second == first + 1 && beside(before, after))
+                || (second == first + 2
+                    && tokens[first + 1].lower == "oder"
+                    && whitespace_between(text, before, &tokens[first + 1])
+                    && whitespace_between(text, &tokens[first + 1], after)))
+    };
+    let earlier = |distance: usize| {
+        at.checked_sub(distance)
+            .is_some_and(|first| pair(first, at))
+    };
+    pair(at, at + 1) || pair(at, at + 2) || earlier(1) || earlier(2)
 }
 
 /// A clock hour, or `halb`, that a relative German clock phrase counts towards.
@@ -355,7 +387,7 @@ fn german_clock_word(word: &str) -> bool {
 fn starts_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
         Tongue::English => english_starts_number(word),
-        Tongue::German => german_value(word).is_some(),
+        Tongue::German => german_value(word).is_some() || german_hyphen_digits(word).is_some(),
         Tongue::Other => false,
     }
 }
@@ -380,7 +412,7 @@ fn continues_number(tongue: Tongue, word: &str) -> bool {
                 || english_starts_number(word)
         }
         Tongue::German => {
-            german_word(word).is_some() || matches!(word, "uhr" | "komma" | "prozent")
+            german_word(word).is_some() || matches!(word, "uhr" | "komma" | "prozent" | "punkt")
         }
         Tongue::Other => false,
     }
@@ -714,26 +746,43 @@ fn german_value(word: &str) -> Option<u64> {
 }
 
 fn german_minute(word: &str) -> Option<u64> {
-    let value = german_value(word)?;
+    let value = german_part(word)?;
     (value <= 59).then_some(value)
+}
+
+/// One number of a clock time or version: a number word, or "eins" but never an article.
+fn german_part(word: &str) -> Option<u64> {
+    (word == "eins")
+        .then_some(1)
+        .or_else(|| german_cardinal(word))
 }
 
 fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
     let first = *words.first()?;
+    if let Some(digits) = german_hyphen_digits(first) {
+        return Some((1, digits));
+    }
+    // Two digit words are two numbers ("zwei drei Tage"); a longer run is one ("vier sieben eins").
     if let Some((digits, used)) = digit_run(words, german_unit)
-        && used >= 2
+        && used >= 3
     {
         return Some((used, digits));
     }
-    if german_keeps_word(first) {
-        return None;
-    }
+    // DIN 5008: "14:30 Uhr". "ein Uhr" is the hour; "eine Uhr" is a clock.
     if let [hour, "uhr", minute, ..] = words
-        && let Some(hour) = german_value(hour)
-        && (1..=12).contains(&hour)
+        && let Some(hour) = (*hour == "ein")
+            .then_some(1)
+            .or_else(|| german_cardinal(hour))
+        && hour <= 23
         && let Some(minute) = german_minute(minute)
     {
-        return Some((3, format!("{hour}:{minute:02}")));
+        return Some((3, format!("{hour}:{minute:02} Uhr")));
+    }
+    if let Some(version) = german_version(words) {
+        return Some(version);
+    }
+    if german_keeps_word(first) {
+        return None;
     }
     if let [number, "prozent", ..] = words
         && let Some(value) = german_value(number)
@@ -747,6 +796,40 @@ fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
         return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
     }
     german_value(first).map(|value| (1, grouped(value, '.')))
+}
+
+/// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1".
+fn german_version(words: &[&str]) -> Option<(usize, String)> {
+    let mut version = german_part(words.first()?)?.to_string();
+    let mut used = 1;
+    while let ["punkt", next, ..] = &words[used..]
+        && let Some(value) = german_part(next)
+    {
+        version.push('.');
+        version.push_str(&value.to_string());
+        used += 2;
+    }
+    (used > 1).then_some((used, version))
+}
+
+/// The value of a number word that is not kept as a word.
+fn german_cardinal(word: &str) -> Option<u64> {
+    if german_keeps_word(word) {
+        return None;
+    }
+    german_value(word)
+}
+
+/// Single digit words joined by hyphens, as a recognizer writes a spoken code: "sieben-fünf".
+fn german_hyphen_digits(word: &str) -> Option<String> {
+    let mut digits = String::new();
+    for part in word.split('-') {
+        digits.push(char::from_digit(
+            u32::try_from(german_unit(part)?).ok()?,
+            10,
+        )?);
+    }
+    (digits.len() >= 2).then_some(digits)
 }
 
 /// The standalone German words kept as words: articles, pronouns, ordinals and fractions,
@@ -910,7 +993,32 @@ mod tests {
                 "Ich habe 15 offene Tickets.",
             ),
             ("zwei Komma fünf", "2,5"),
-            ("drei Uhr dreißig", "3:30"),
+            ("drei Uhr dreißig", "3:30 Uhr"),
+            // DIN 5008 clock times: colon, two-digit minutes and "Uhr" after them.
+            ("um drei Uhr dreißig", "um 3:30 Uhr"),
+            ("um vierzehn Uhr dreißig", "um 14:30 Uhr"),
+            ("neun Uhr fünf", "9:05 Uhr"),
+            ("um ein Uhr dreißig", "um 1:30 Uhr"),
+            ("null Uhr fünfzehn", "0:15 Uhr"),
+            ("um vierzehn Uhr", "um 14 Uhr"),
+            ("eine Uhr zwanzig Euro", "eine Uhr 20 Euro"),
+            ("um drei Uhr eine Stunde", "um 3 Uhr eine Stunde"),
+            ("drei Uhr eins", "3:01 Uhr"),
+            // Versions are written with points.
+            ("Version zwei Punkt vier", "Version 2.4"),
+            ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
+            ("Version eins Punkt zwei", "Version 1.2"),
+            ("um drei Punkt.", "um 3 Punkt."),
+            ("Punkt drei Uhr", "Punkt 3 Uhr"),
+            // An estimate of two small numbers stays words; two digits are never joined.
+            ("in zwei, drei Tagen", "in zwei, drei Tagen"),
+            ("in zwei drei Tagen", "in zwei drei Tagen"),
+            ("zwei oder drei Tage", "zwei oder drei Tage"),
+            ("ein, zwei Tage", "ein, zwei Tage"),
+            ("zehn, zwölf Leute", "zehn, zwölf Leute"),
+            ("zwei, zwanzig Leute", "2, 20 Leute"),
+            ("vier sieben eins eins", "4711"),
+            ("sieben-fünf", "75"),
             ("zweitausendsechsundzwanzig", "2026"),
             ("fünfzehn Prozent", "15 %"),
             ("zwei Laufwerke", "2 Laufwerke"),
