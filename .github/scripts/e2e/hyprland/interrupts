@@ -63,21 +63,26 @@ overlay_hidden() {
   fi
 }
 
-# A failure the app shows after a hold: its state, overlay headline and OCR of the overlay.
+captures_over() { (( $(captures) > $1 )); }
+
+# A failure the app shows for the capture after the first BEFORE: its capture record, state,
+# overlay headline and OCR of the overlay. A failure left from an earlier case does not count.
 await_failure() {
-  local tag=$1 headline=$2 seconds=$3
-  await "$seconds" "the $tag failure \"$headline\"" state_has \
+  local tag=$1 headline=$2 seconds=$3 before=$4
+  await "$seconds" "the $tag capture to end" captures_over "$before"
+  await 5 "the $tag failure \"$headline\"" state_has \
     ".state == \"failed\" and .failure.headline == \"$headline\" and .overlay.headline == \"$headline\""
   await 10 "the overlay to show \"$headline\"" overlay_says "failure-$tag" "${headline%% — *}"
   timeout 8 "$rig" ctl "$run" state > "$out/state-$tag.json"
 }
 
-# Polls `status`, which must answer at once while a connection hangs, until the capture failed.
-responsive_until_failed() {
+# Polls `status`, which must answer at once while a connection hangs, until the capture after the
+# first BEFORE has ended.
+responsive_until_ended() {
   timeout 3 "$rig" ctl "$run" status > "$probe/status.json" ||
     { echo "never answers: the app stopped answering its socket" >&2; exit 1; }
   jq -c . "$probe/status.json" >> "$out/never-answers-status.jsonl"
-  state_has '.state == "failed"'
+  captures_over "$1"
 }
 
 sessions_over() { (( $(grep -c 'session outcome' "$run/out/fake-asr.log") > $1 )); }
@@ -175,15 +180,16 @@ case_cancel_delivery() {
 
 # server gone: the realtime server is cut off after its partial, mid-hold; it serves the next one.
 case_server_gone() {
-  local queued
+  local queued before
   : > "$run/out/typed.txt"
   use_entry "{\"kind\":\"realtime\",\"id\":\"drop\",\"name\":\"Drop\",\"active\":true,\"address\":\"ws://127.0.0.1:$drop_port\",\"model\":\"fake\"}"
+  before=$(captures)
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
   await 15 "F9 to start capture (server gone)" capturing
   queued=$("$rig" say "$run" "$probe/dictation-feed.wav")
   await 30 "the server to drop the connection" grep -q 'dropping the connection' "$run/out/fake-drop.log"
   await 30 "the fixture to play" played "${queued#QUEUED=}"
-  await_failure server-gone "Speech server hung up — Settings" 20
+  await_failure server-gone "Speech server hung up — Settings" 20 "$before"
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
   await 10 "the hold to end" state_has '.state != "capturing"'
   typed_nothing server-gone
@@ -192,12 +198,13 @@ case_server_gone() {
 
 # key refused: the recognizer answers the handshake with a refusal of the key.
 case_key_refused() {
-  local keyed
+  local keyed before
   keyed="{\"kind\":\"realtime\",\"id\":\"keyed\",\"name\":\"Keyed\",\"active\":true,\"address\":\"ws://127.0.0.1:$key_port\",\"model\":\"fake\",\"api_key\":"
   : > "$run/out/typed.txt"
   use_entry "$keyed\"wrong-key\"}"
+  before=$(captures)
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
-  await_failure key-refused "Speech recognition failed — Settings" 30
+  await_failure key-refused "Speech recognition failed — Settings" 30 "$before"
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
   state_has '.recognizer.status == "failed"'
   # A recognizer's own words stay out of `state`; Copy error carries them.
@@ -213,15 +220,16 @@ case_key_refused() {
 # never answers: the port accepts the connection and never replies; the app gives up in time and
 # answers its socket throughout.
 case_never_answers() {
-  local t0
+  local t0 before
   : > "$run/out/typed.txt"
   use_entry "{\"kind\":\"realtime\",\"id\":\"silent\",\"name\":\"Silent\",\"active\":true,\"address\":\"ws://127.0.0.1:$silent_port\",\"model\":\"fake\"}"
+  before=$(captures)
   t0=$SECONDS
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
   # The app's connect limit is 8 s; the margin covers a loaded runner.
-  await 15 "a failure for the silent server" responsive_until_failed
+  await 15 "the silent server's capture to end" responsive_until_ended "$before"
   printf 'failed after %s s\n' "$((SECONDS - t0))" > "$out/never-answers-time.txt"
-  await_failure never-answers "Speech server not ready — Settings" 5
+  await_failure never-answers "Speech server not ready — Settings" 5 "$before"
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 true)" > /dev/null
   grep -q 'never answered' "$run/out/fake-silent.log"
   typed_nothing never-answers
