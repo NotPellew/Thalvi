@@ -12,7 +12,6 @@ use thalvi_desktop::device::Adapters;
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::ModelStore;
-use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
     RELEASE_LIMIT, Recognizer, RecognizerEvent, RecognizerSession, UPSAMPLED_SAMPLES,
 };
@@ -22,18 +21,18 @@ use tokio_tungstenite::tungstenite::Message;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn chosen(entry: &Value) -> Chosen {
+async fn chosen(entry: &Value) -> Chosen {
     let config = DesktopConfig::from_json_str(&json!({"stt": {"entries": [entry]}}).to_string())
         .expect("config");
     Chosen::new(
-        config.stt.entries.active_live(),
+        &config,
         ModelStore::in_dir(env!("CARGO_TARGET_TMPDIR")),
         reqwest::Client::new(),
         Recorder::disabled().metrics(),
-        &WordList::new(Vec::new()).expect("list"),
         Adapters::default(),
         std::path::Path::new("unused"),
     )
+    .await
 }
 
 fn realtime(address: &str) -> Value {
@@ -81,7 +80,7 @@ const ENDS: [(&str, End); 2] = [
 async fn audio_reaches_the_entry_and_closing_or_cancelling_ends_its_stream() {
     for (how, end) in ENDS {
         let (address, mut seen) = serve().await;
-        let mut session = tokio::time::timeout(WAIT, chosen(&realtime(&address)).connect())
+        let mut session = tokio::time::timeout(WAIT, chosen(&realtime(&address)).await.connect())
             .await
             .expect("connects")
             .expect("ready");
@@ -180,7 +179,11 @@ async fn a_buffered_entry_sends_its_audio_once_finished_and_closing_or_cancellin
     for end in [None, Some(ENDS[0]), Some(ENDS[1])] {
         let how = end.map_or("answer", |(how, _)| how);
         let (address, mut seen, answer) = serve_transcription().await;
-        let mut session = chosen(&entry(&address)).connect().await.expect("connects");
+        let mut session = chosen(&entry(&address))
+            .await
+            .connect()
+            .await
+            .expect("connects");
         assert!(session.buffers_audio(), "{how}");
         session
             .send_frame(&[100; FRAME_SAMPLES])
@@ -228,14 +231,21 @@ async fn a_buffered_entry_sends_its_audio_once_finished_and_closing_or_cancellin
     }
 }
 
-#[test]
-fn only_an_on_device_entry_has_a_preloadable_recognizer_and_a_whisper_one_is_named_by_its_model() {
+#[tokio::test]
+async fn only_an_on_device_entry_has_a_preloadable_recognizer_and_a_whisper_one_is_named_by_its_model()
+ {
     let on_device = json!({"kind": "on_device", "id": "d", "name": "Device", "active": true});
-    assert!(chosen(&on_device).local().is_some());
-    assert!(chosen(&realtime("ws://127.0.0.1:9")).local().is_none());
+    assert!(chosen(&on_device).await.local().is_some());
+    assert!(
+        chosen(&realtime("ws://127.0.0.1:9"))
+            .await
+            .local()
+            .is_none()
+    );
     for model in ["whisper_turbo_cpu", "whisper_turbo_vulkan"] {
         let chosen = chosen(&json!({"kind": "on_device", "id": "w", "name": "Whisper",
-                                    "active": true, "model": model}));
+                                    "active": true, "model": model}))
+        .await;
         let local = chosen.local().expect("an on-device entry loads a model");
         assert_eq!(local.name(), model);
         assert_eq!(
