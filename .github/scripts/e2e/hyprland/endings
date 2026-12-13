@@ -50,9 +50,9 @@ feed_clip() {
 
 # Feeds a submit clip and samples state and the victim's bytes until the feed has ended and DONE
 # holds, one tab-separated line per sample: epoch seconds, state JSON, the bytes typed as hex. The
-# overlay is read once, at the first sample that shows the countdown.
+# overlay is read once, in the background, at the first sample that shows the countdown.
 trace_submit() {
-  local clip=$1 tag=$2 done=$3 feed started
+  local clip=$1 tag=$2 done=$3 feed started ocr=
   cp "$probe/clips/$clip.wav" "$run/home/e2e/$clip.wav"
   timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/$clip.wav" > "$out/feed-$tag.json" &
   feed=$!
@@ -60,14 +60,22 @@ trace_submit() {
   : > "$out/trace-$tag.tsv"
   while kill -0 "$feed" 2> /dev/null || ! "$done"; do
     (( SECONDS - started < 60 )) || { echo "$tag: the capture did not settle" >&2; return 1; }
-    printf '%s\t%s\t%s\n' "$(date +%s.%N)" \
-      "$(timeout 3 "$rig" ctl "$run" state | jq -c '{state, awaiting: (.awaiting_confirmation // false), overlay}')" \
-      "$(od -An -tx1 "$run/out/typed.txt" | tr -d ' \n')" >> "$out/trace-$tag.tsv"
-    if [[ ! -s $out/countdown-$tag.txt ]] && tail -n1 "$out/trace-$tag.tsv" | grep -q '"awaiting":true'; then
-      overlay_text "countdown-$tag" || true
+    trace_sample "$tag"
+    if [[ -z $ocr ]] && tail -n1 "$out/trace-$tag.tsv" | grep -q '"awaiting":true'; then
+      overlay_text "countdown-$tag" &
+      ocr=$!
     fi
   done
+  # The state DONE saw, as the last sample.
+  trace_sample "$tag"
+  [[ -z $ocr ]] || wait "$ocr" || true
   wait "$feed"
+}
+
+trace_sample() {
+  printf '%s\t%s\t%s\n' "$(date +%s.%N)" \
+    "$(timeout 3 "$rig" ctl "$run" state | jq -c '{state, awaiting: (.awaiting_confirmation // false), overlay}')" \
+    "$(od -An -tx1 "$run/out/typed.txt" | tr -d ' \n')" >> "$out/trace-$1.tsv"
 }
 
 entered() { grep -q $'\r' "$run/out/typed.txt" && state_has '.state == "listening"'; }
@@ -121,23 +129,24 @@ samples = []
 for line in open(sys.argv[1], encoding="utf-8"):
     at, state, typed = line.rstrip("\n").split("\t")
     samples.append((float(at), json.loads(state), bytes.fromhex(typed)))
-waiting = [s for s in samples if s[1]["awaiting"]]
-if not waiting:
+counting = [s for s in samples if s[1]["overlay"]["state"] == "countdown"]
+if not counting:
     raise SystemExit("submit: the countdown never showed")
-early = [s for s in waiting if s[2]]
+early = [s for s in samples if s[1]["awaiting"] and s[2]]
 if early:
     raise SystemExit(f"submit: {early[0][2]!r} was typed during the countdown")
-entered = [s for s in samples if b"\r" in s[2]]
-if not entered:
+if not any(b"\r" in s[2] for s in samples):
     raise SystemExit("submit: Enter never arrived")
 typed = samples[-1][2]
 if typed.count(b"\r") != 1 or not typed.endswith(b"\r") or not typed[:-1].strip():
     raise SystemExit(f"submit: expected the words, then one Enter, got {typed!r}")
-shown = entered[0][0] - waiting[0][0]
-# The countdown is first seen up to one sample after it starts, so a second of the pause is spared.
-if shown < float(sys.argv[2]) - 1:
-    raise SystemExit(f"submit: Enter came {shown:.2f} s after the countdown appeared")
-print(f"submit: Enter {shown:.2f} s after the countdown appeared")
+# A lower bound: Enter had not arrived at the last sample without it, which came this long after
+# the countdown was first seen. Sampling can hide up to two sample gaps of the pause.
+before_enter = [s for s in samples if b"\r" not in s[2]][-1]
+held = before_enter[0] - counting[0][0]
+if held < float(sys.argv[2]) - 0.75:
+    raise SystemExit(f"submit: Enter came within {held:.2f} s of the countdown")
+print(f"submit: no Enter for {held:.2f} s after the countdown appeared")
 EOF
   grep -qi 'hello there' "$out/countdown-submit.txt" ||
     { echo "submit: the countdown overlay did not show the words: $(cat "$out/countdown-submit.txt")" >&2; return 1; }

@@ -82,9 +82,23 @@ responsive_until_failed() {
 
 sessions_over() { (( $(grep -c 'session outcome' "$run/out/fake-asr.log") > $1 )); }
 
-# pause: the microphone closes, so neither a hold nor a wake word starts a capture.
+# The rig's microphone plays a queued clip only while an app reads it. QUEUED staying unplayed for
+# SECONDS, with no capture and the app still paused, shows the paused app's microphone is closed.
+unheard_while_paused() {
+  local seconds=$1 queued=$2 before=$3 deadline=$((SECONDS + $1))
+  while (( SECONDS < deadline )); do
+    if played "$queued"; then echo "pause: the microphone took the wake word while paused" >&2; return 1; fi
+    [[ $(captures) == "$before" ]] || { echo "pause: a capture ran while paused" >&2; return 1; }
+    state_has '.paused == true and .state != "capturing"' ||
+      { echo "pause: the app left its pause" >&2; return 1; }
+    sleep 0.2
+  done
+}
+
+# pause: the microphone closes, so neither a hold nor a wake word starts a capture; the same wake
+# word, heard after resume, does start one.
 case_pause() {
-  local before
+  local before queued
   use_entry "$(normal_entry)"
   await 60 "the app to listen for its wake word" state_has '.state == "listening"'
   dictation pause-before
@@ -95,6 +109,10 @@ case_pause() {
   state_has '.state == "paused" and .paused == true and .overlay.state == "hidden"'
   timeout 30 "$rig" ctl "$run" feed /home/rig/e2e/wake.wav > "$out/pause-feed.json" || true
   jq -e '.took_effect == false and .error == "Thalvi is paused."' "$out/pause-feed.json" > /dev/null
+  queued=$("$rig" say "$run" "$probe/clips/wake.wav")
+  queued=${queued#QUEUED=}
+  # The clip is under 2 s long.
+  unheard_while_paused 6 "$queued" "$before"
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
   await 15 "the paused app to refuse F9" state_has \
     '.paused == true and .failure.headline == "Paused — key ignored"'
@@ -104,6 +122,9 @@ case_pause() {
   typed_nothing pause
   [[ $(captures) == "$before" ]] || { echo "pause: a capture ran while paused" >&2; return 1; }
   timeout 12 "$rig" ctl "$run" resume | jq -e '.took_effect == true' > /dev/null
+  await 30 "the held wake word to play after resume" played "$queued"
+  await 15 "the wake word to start a capture after resume" capturing
+  timeout 12 "$rig" ctl "$run" cancel | jq -e '.took_effect == true' > /dev/null
   await 30 "the app to listen again after resume" state_has '.state == "listening" and .paused == false'
   dictation pause-recovery
 }
