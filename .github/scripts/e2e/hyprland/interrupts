@@ -32,11 +32,21 @@ typed_nothing() {
 
 # The overlay's text by OCR, kept as NAME.png and NAME.txt in OUT_DIR.
 overlay_text() {
+  overlay_shot "$1" && overlay_read "$1"
+}
+
+# The screen and the overlay's place on it, cheap enough to take while the app decodes speech.
+overlay_shot() {
   local name=$1
   "$rig" hypr "$run" layers -j | jq -e \
-    'first(.. | objects | select(.namespace? == "Thalvi overlay") | {x, y, w, h})' > "$probe/overlay.json" || return 1
-  timeout 10 "$rig" shot "$run" "$name" > /dev/null || return 1
-  python3 - "$run/out/$name.png" "$out/$name.png" "$probe/overlay.json" <<'PY' || return 1
+    'first(.. | objects | select(.namespace? == "Thalvi overlay") | {x, y, w, h})' > "$probe/$name.json" || return 1
+  timeout 10 "$rig" shot "$run" "$name" > /dev/null
+}
+
+# One OCR thread: tesseract's default thread pool starves the on-device decoder on a 4-core runner.
+overlay_read() {
+  local name=$1
+  python3 - "$run/out/$name.png" "$out/$name.png" "$probe/$name.json" <<'PY' || return 1
 import json
 import sys
 
@@ -48,7 +58,7 @@ with Image.open(sys.argv[1]) as shot:
     # The overlay's small type reads reliably only when enlarged.
     overlay.resize((overlay.width * 3, overlay.height * 3), Image.LANCZOS).save(sys.argv[2])
 PY
-  tesseract "$out/$name.png" stdout 2> /dev/null | tr -s '\n' ' ' > "$out/$name.txt"
+  OMP_THREAD_LIMIT=1 tesseract "$out/$name.png" stdout 2> /dev/null | tr -s '\n' ' ' > "$out/$name.txt"
 }
 
 overlay_says() {

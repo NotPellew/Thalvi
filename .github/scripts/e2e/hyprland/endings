@@ -74,7 +74,7 @@ trace_submit() {
     printf '%s\t%s\t%s\n' "$EPOCHREALTIME" "${#typed}" "$([[ $typed == *$'\r'* ]] && echo 1 || echo 0)" >> "$log"
     if (( tick++ % 10 == 0 )); then
       if [[ -z $ocr ]] && grep -q '"awaiting_confirmation":true' "$states"; then
-        overlay_text "countdown-$tag" &
+        overlay_shot "countdown-$tag" &
         ocr=$!
       fi
       ! kill -0 "$feed" 2> /dev/null && "$done" "$states" && break
@@ -85,7 +85,7 @@ trace_submit() {
   kill "$watcher" "$load"
   wait "$stamper" || true
   rm -f "$fifo"
-  [[ -z $ocr ]] || wait "$ocr" || true
+  [[ -z $ocr ]] || { wait "$ocr" && overlay_read "countdown-$tag"; } || true
   wait "$feed"
 }
 
