@@ -56,7 +56,7 @@ fn recording() -> Status {
 }
 
 #[test]
-fn live_ribbons_and_rim_respond_to_speech_then_return_to_stillness() {
+fn live_ribbons_breathe_at_idle_grow_on_quiet_speech_and_dim_after_speech() {
     let mut text = Text::new();
     for (look_kind, is_dark) in [
         (Look::Plain, true),
@@ -79,20 +79,12 @@ fn live_ribbons_and_rim_respond_to_speech_then_return_to_stillness() {
         };
 
         let silent = render(0.0, 0.0);
-        assert_eq!(
-            silent.bgra,
-            render(0.25, 0.05).bgra,
-            "room noise must not animate"
-        );
+        let idle = render(0.25, 0.05);
         let mut clock = 0.25;
         let mut advance = |level| {
             clock += 1.0 / 60.0;
             render(clock, level)
         };
-        let mut onset = advance(0.85);
-        for _ in 0..2 {
-            onset = advance(0.85);
-        }
         let columns = usize::try_from(silent.width).unwrap();
         let changed = |frame: &OverlayFrame, rows: std::ops::Range<usize>| {
             frame
@@ -107,6 +99,30 @@ fn live_ribbons_and_rim_respond_to_speech_then_return_to_stillness() {
                 .filter(|(a, b)| a.iter().zip(*b).any(|(l, r)| l.abs_diff(*r) > 24))
                 .count()
         };
+        let outside_idle = |f| changed(f, 26..40) + changed(f, 48..62);
+        assert!(changed(&idle, 40..48) > 0, "listening ribbons should drift");
+        assert_eq!(
+            outside_idle(&idle),
+            0,
+            "room noise must not light the rim or lift the wave"
+        );
+
+        let mut quiet = advance(0.2);
+        for _ in 0..24 {
+            quiet = advance(0.2);
+        }
+        let wings = |f| changed(f, 33..40) + changed(f, 48..55);
+        assert!(
+            wings(&quiet) > 5,
+            "soft speech at -50 dBFS should lift the ribbons beyond idle"
+        );
+        for _ in 0..60 {
+            advance(0.0);
+        }
+        let mut onset = advance(0.85);
+        for _ in 0..2 {
+            onset = advance(0.85);
+        }
         let mut speech = advance(0.85);
         for _ in 0..19 {
             speech = advance(0.85);
@@ -115,6 +131,10 @@ fn live_ribbons_and_rim_respond_to_speech_then_return_to_stillness() {
         assert!(
             glow > 12,
             "{look_kind:?} dark={is_dark}: the rim should light up on speech"
+        );
+        assert!(
+            wings(&speech) > wings(&quiet),
+            "keep headroom for louder speech"
         );
         let peak = changed(&speech, 33..55);
         let rise = changed(&onset, 33..55);
@@ -133,9 +153,11 @@ fn live_ribbons_and_rim_respond_to_speech_then_return_to_stillness() {
             final_pixels = advance(0.0);
         }
         assert_eq!(
-            final_pixels.bgra, silent.bgra,
-            "{look_kind:?} dark={is_dark}: returns cleanly to exact silent frame"
+            outside_idle(&final_pixels),
+            0,
+            "return to a dim, narrow wave"
         );
+        assert!(changed(&final_pixels, 40..48) > 0);
     }
 }
 
@@ -151,10 +173,9 @@ fn recording_ribbons_glide_between_audio_ticks_and_settle_calmly_in_silence() {
 
         clock = 0.3;
         shown.poll(clock, 0.04);
-        assert_eq!(
-            painter.draw(&shown, clock).bgra,
-            silent,
-            "{look:?}: quiet recording must stay still"
+        assert!(
+            painter.draw(&shown, clock).bgra != silent,
+            "{look:?}: a quiet recording should breathe"
         );
 
         for _ in 0..12 {
@@ -176,10 +197,12 @@ fn recording_ribbons_glide_between_audio_ticks_and_settle_calmly_in_silence() {
             clock += 1.0 / 60.0;
             shown.poll(clock, 0.0);
         }
-        assert_eq!(
-            painter.draw(&shown, clock).bgra,
-            silent,
-            "{look:?}: recording waveform settles back to calm silence"
+        let resting = painter.draw(&shown, clock).bgra.clone();
+        clock += 0.3;
+        shown.poll(clock, 0.0);
+        assert!(
+            painter.draw(&shown, clock).bgra != resting,
+            "{look:?}: breathing resumes after speech"
         );
     }
 }

@@ -83,22 +83,16 @@ impl<'a> Aurora<'a> {
                 canvas.rect(disk(radius), radius, &Fill::Solid(dot));
             }
         }
-        let x = left + art::DOT + gap;
-        let fade = (self.strength * 5.0).min(1.0);
-        if fade < 1.0 {
-            let dots = Fill::Solid(dot.faded(1.0 - fade));
-            for i in 0..13u8 {
-                canvas.rect((x + 4.0 * f32::from(i), middle - 1.5, 3.0, 3.0), 1.5, &dots);
-            }
-        }
-        if fade > 0.0 {
-            self.ribbons(canvas, x, middle, fade);
-        }
+        self.ribbons(canvas, left + art::DOT + gap, middle);
     }
 
-    fn ribbons(&self, canvas: &mut Canvas, x: f32, middle: f32, fade: f32) {
+    fn ribbons(&self, canvas: &mut Canvas, x: f32, middle: f32) {
         const STEPS: u8 = 52;
         const POINTS: usize = STEPS as usize + 1;
+        let phase = self.phase();
+        let idle = 0.24 + 0.05 * (phase * 1.4).sin();
+        let lift = idle + (0.53 - idle) * self.strength;
+        let fade = 0.65 + 0.35 * self.strength;
         let mut profile = [(0.0, 0.0); POINTS];
         for (i, sample) in (0..=STEPS).zip(&mut profile) {
             let u = f32::from(i) / f32::from(STEPS);
@@ -109,20 +103,17 @@ impl<'a> Aurora<'a> {
             let energy = self.wave.trail_at(delay) * 0.51
                 + self.wave.trail_at(delay + 0.055) * 0.29
                 + self.wave.trail_at(delay + 0.132) * 0.2;
-            let taper = (PI * u).sin().max(0.0).powf(1.28);
-            *sample = (
-                u,
-                art::BAR_H * 0.5 * taper * (0.25 * self.strength + 0.71 * energy),
-            );
+            let taper = (PI * u).sin().max(0.0);
+            *sample = (u, art::BAR_H * 0.5 * taper * (lift + 0.45 * energy));
         }
         let [base, body, tip, accent] = self.colors;
-        let phase = self.phase();
         let pitch = 8.4 + 2.4 * (self.wave.live - self.wave.trail_at(0.12)).abs();
+        let glint = 0.55 + 0.23 * (phase * 1.3).sin();
         for (layer, highlight) in [(0.0, accent), (1.0, tip), (2.0, body)] {
             let stops = [
                 (0.0, base.faded(fade)),
-                (0.35, body.faded(fade)),
-                (0.62, highlight.faded(fade)),
+                (glint - 0.25, body.faded(fade)),
+                (glint, highlight.faded(fade)),
                 (1.0, accent.faded(fade)),
             ];
             let ink = Fill::Linear {

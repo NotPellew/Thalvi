@@ -9,7 +9,7 @@ const SAMPLE_S: f64 = 0.08;
 pub(super) const TRAIL: usize = 32;
 const TRAIL_S: f32 = 0.05;
 const QUIET_FLOOR: f32 = 0.06;
-const SPEECH_CURVE: f32 = 2.3;
+const SPEECH_CURVE: f32 = 0.85;
 const LIVE_ATTACK: f32 = 0.58;
 const LIVE_RELEASE: f32 = 0.28;
 const LIVE_REST: f32 = 0.003;
@@ -74,11 +74,12 @@ impl Wave {
     pub(super) fn step(&mut self, now: f64, level: f32) -> Duration {
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "frame delta is clamped to 0–50 ms"
+            reason = "frame delta is bounded by the idle frame interval"
         )]
-        let elapsed = self
-            .last_frame
-            .map_or(0.0, |last| (now - last).clamp(0.0, 0.05)) as f32;
+        let drift = self.last_frame.map_or(0.0, |last| {
+            (now - last).clamp(0.0, SETTLED_FRAME.as_secs_f64())
+        }) as f32;
+        let elapsed = drift.min(0.05);
         self.last_frame = Some(now);
         #[expect(
             clippy::cast_possible_truncation,
@@ -112,7 +113,7 @@ impl Wave {
         let pace = |rate: f32| 1.0 - (1.0 - rate).powf(elapsed * 60.0);
         let rate = if level > self.smoothed { 0.35 } else { 0.08 };
         self.smoothed += (level - self.smoothed) * pace(rate);
-        self.phase += elapsed * (1.1 + 3.2 * self.smoothed);
+        self.phase += 1.1 * drift + elapsed * 3.2 * self.smoothed;
         let energy = speech_energy(level);
         if elapsed > 0.0 {
             let live_rate = if energy > self.live {
