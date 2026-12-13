@@ -379,8 +379,12 @@ fn kept_in_context(
                 || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
+                // A punctuation mark after the hour ends the phrase like the end of the text.
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
-                    && next.is_none_or(|next| next == "uhr"))
+                    && tokens
+                        .get(at + 1)
+                        .filter(|word| whitespace_between(text, &tokens[at], word))
+                        .is_none_or(|next| next.lower == "uhr"))
         }
         Tongue::Other => false,
     }
@@ -897,6 +901,8 @@ mod tests {
             ("halb drei", "halb drei"),
             ("Viertel nach drei", "Viertel nach drei"),
             ("gegen fünf Uhr", "gegen fünf Uhr"),
+            ("vor fünf. 2026 geht es los", "vor fünf. 2026 geht es los"),
+            ("fünf nach neun. 10:30 Uhr", "fünf nach neun. 10:30 Uhr"),
             ("fünf vor drei", "fünf vor drei"),
             ("zehn nach acht", "zehn nach acht"),
             ("fünf vor halb drei", "fünf vor halb drei"),
