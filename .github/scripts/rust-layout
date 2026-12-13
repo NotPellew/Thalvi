@@ -8,11 +8,16 @@ Also the size cap on every `.rs` file under `crates/*/src` and `crates/*/tests`,
 counts them: 1,500 for test code (under `tests/`, or only test modules declare it), 1,000 for every
 other file. `.github/scripts/file-sizes.toml` holds a limit for a file over its cap, one
 `"path" = lines` per line. A listed file fails when it is over its limit, more than 100 lines under it,
-at or under its cap, or missing."""
+at or under its cap, or missing.
+
+Also the cap of 40 direct `.rs` files in every folder under `crates/*/src` and `crates/*/tests`. The same
+file holds a limit for a folder over it, as `"folder" = files`. A listed folder fails when it holds more
+or fewer files than its limit, when it or its limit is at 40 or under, or when it is missing."""
 import re
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -52,6 +57,13 @@ UNDER_LIMIT_FIX = f'lower the limit in {SIZE_LIMITS} to'
 STALE_LIMIT_FIX = f'remove its entry from {SIZE_LIMITS}'
 BAD_LIMIT_FIX = 'not a limit: write one `"path" = lines` per line, the lines a positive whole number'
 TWICE_LIMIT_FIX = 'the path is listed twice: keep one entry'
+FOLDER_CAP = 40
+GROUP_FIX = 'move related files into a module folder named after their AGENTS.md area'
+NO_PILE_FIX = 'do not merge unrelated files or add a `util/`-style folder to fit'
+OVER_FOLDER_CAP_FIX = f'{GROUP_FIX}; {NO_PILE_FIX}'
+OVER_FOLDER_LIMIT_FIX = (
+    f'{GROUP_FIX}, or raise the limit in {SIZE_LIMITS} and name that under Guard changes in the PR; {NO_PILE_FIX}'
+)
 DEP_SECTIONS = ('dependencies', 'dev-dependencies', 'build-dependencies')
 PKG_WORKSPACE_FIELDS = ('edition', 'version', 'publish', 'license')
 
@@ -231,10 +243,13 @@ def size_limits(root: Path, problems: list[str]) -> dict[str, int]:
 
 
 def check_sizes(root: Path, files: list[Path], test_only: set[Path]) -> list[str]:
-    """The size cap and listed limits, for `files` (the `src` files) and every file under `tests/`."""
+    """The file and folder caps and their listed limits, for `files` (the `src` files) and every file
+    under `tests/`."""
     problems: list[str] = []
     limits = size_limits(root, problems)
+    folder_limits = {name: limits.pop(name) for name in list(limits) if not name.endswith('.rs')}
     tests = set(root.glob('crates/*/tests/**/*.rs'))
+    problems += check_folders(root, Counter(file.parent for file in {*files, *tests}), folder_limits)
     for file in sorted({*files, *tests}):
         name = file.relative_to(root).as_posix()
         size = file.read_bytes().count(b'\n')
@@ -252,6 +267,27 @@ def check_sizes(root: Path, files: list[Path], test_only: set[Path]) -> list[str
                 f'{name}:1: {size} lines, more than {LIMIT_SLACK} under its limit of {limit}: {UNDER_LIMIT_FIX} {size}'
             )
     problems += [f'{name}:1: no such Rust file: {STALE_LIMIT_FIX}' for name in limits]
+    return problems
+
+
+def check_folders(root: Path, counts: Counter[Path], limits: dict[str, int]) -> list[str]:
+    """The folder cap and listed folder limits, from the direct `.rs` files each folder holds."""
+    problems: list[str] = []
+    for folder, count in sorted(counts.items()):
+        name = folder.relative_to(root).as_posix()
+        limit = limits.pop(name, None)
+        if limit is None:
+            if count > FOLDER_CAP:
+                problems.append(f'{name}: {count} Rust files, over the cap of {FOLDER_CAP}: {OVER_FOLDER_CAP_FIX}')
+        elif limit <= FOLDER_CAP:
+            problems.append(f'{name}: limit of {limit} at or under the cap of {FOLDER_CAP}: {STALE_LIMIT_FIX}')
+        elif count <= FOLDER_CAP:
+            problems.append(f'{name}: {count} Rust files, at or under its cap of {FOLDER_CAP}: {STALE_LIMIT_FIX}')
+        elif count > limit:
+            problems.append(f'{name}: {count} Rust files, over its limit of {limit}: {OVER_FOLDER_LIMIT_FIX}')
+        elif count < limit:
+            problems.append(f'{name}: {count} Rust files, under its limit of {limit}: {UNDER_LIMIT_FIX} {count}')
+    problems += [f'{name}: no folder with Rust files directly in it: {STALE_LIMIT_FIX}' for name in limits]
     return problems
 
 
