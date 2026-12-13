@@ -227,3 +227,49 @@ fn a_settled_wave_wakes_immediately_when_speech_arrives() {
     assert_eq!(surface.calls, ["show", "present"]);
     assert_eq!(overlay.deadline(), Some(at(12) + view::FRAME));
 }
+
+#[test]
+fn the_voice_strip_flows_through_changes_in_syllable_volume() {
+    use super::aurora::{Aurora, Mode};
+    let mut canvas = Canvas::new(72.0, 24.0, 1.0).unwrap();
+    let mut frame = OverlayFrame::default();
+    for mode in [Mode::Recording, Mode::Dictation] {
+        let mut wave = view::Wave::default();
+        let mut previous = Vec::<u32>::new();
+        let mut clock = 0.0;
+        // The microphone supplies one loudness value per 80 ms, five active frames.
+        for level in [0.85, 0.95, 0.48, 0.98, 0.55, 0.9, 0.0, 0.85, 0.95] {
+            for _ in 0..5 {
+                clock += wave.step(clock, level).as_secs_f64();
+                canvas.clear();
+                Aurora::new(&wave, mode, overlay::neon::JADE_DARK).marks(
+                    &mut canvas,
+                    (0.0, 12.0),
+                    10.0,
+                );
+                canvas.frame_into(&mut frame);
+                let alpha = frame
+                    .bgra
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| u32::from(p[3]))
+                    .collect::<Vec<_>>();
+                assert!(
+                    (1..70).all(|x| alpha[x..].iter().step_by(72).any(|&a| a > 0)),
+                    "the strip should be continuous without a detached dot"
+                );
+                let lost = previous
+                    .iter()
+                    .zip(&alpha)
+                    .map(|(&old, &now)| old.saturating_sub(now))
+                    .sum::<u32>();
+                assert!(
+                    lost * 5 <= previous.iter().sum::<u32>(),
+                    "more than a fifth of the ribbon disappeared in a frame at {clock}s"
+                );
+                previous = alpha;
+            }
+        }
+    }
+}

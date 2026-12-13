@@ -1199,7 +1199,7 @@ mod tests {
             headline: "No words heard".to_owned(),
             causes: Vec::new(),
         };
-        // The voice strip starts 31 points into the pill and spans 51.
+        // The last 51 points hold bars in status screens and part of the live ribbon.
         let bars = |pixels: &[[u8; 4]]| {
             let (left, _, _) = pill(pixels);
             left + 31..left + 31 + 51

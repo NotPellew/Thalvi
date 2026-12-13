@@ -1,4 +1,4 @@
-//! Aurora's three voice-driven ribbons, recording light and travelling pill highlights.
+//! Aurora's voice-driven ribbons and travelling pill highlights.
 
 use std::f32::consts::PI;
 
@@ -22,8 +22,9 @@ pub(super) struct Aurora<'a> {
 
 impl<'a> Aurora<'a> {
     pub(super) fn new(wave: &'a Wave, mode: Mode, colors: [Rgba; 4]) -> Self {
-        let strength = wave.live
-            + 0.72 * wave.trail_at(0.09)
+        let strength = 0.55 * wave.live
+            + 0.55 * wave.trail_at(0.05)
+            + 0.62 * wave.trail_at(0.09)
             + 0.55 * wave.trail_at(0.16)
             + 0.4 * wave.trail_at(0.32)
             + 0.12 * wave.trail_at(0.41);
@@ -69,30 +70,14 @@ impl<'a> Aurora<'a> {
         }
     }
 
-    pub(super) fn marks(&self, canvas: &mut Canvas, (left, middle): (f32, f32), gap: f32) {
-        let dot = self.colors[3];
-        let radius = art::DOT / 2.0;
-        let centre = left + radius;
-        let disk = |r: f32| (centre - r, middle - r, r * 2.0, r * 2.0);
-        match self.mode {
-            Mode::Recording => {
-                canvas.outline(disk(radius + 1.0), radius + 1.0, dot, 1.5);
-                canvas.rect(disk(3.0), 3.0, &Fill::Solid(dot));
-            }
-            Mode::Dictation => {
-                canvas.rect(disk(radius), radius, &Fill::Solid(dot));
-            }
-        }
-        self.ribbons(canvas, left + art::DOT + gap, middle);
-    }
-
-    fn ribbons(&self, canvas: &mut Canvas, x: f32, middle: f32) {
-        const STEPS: u8 = 52;
+    pub(super) fn marks(&self, canvas: &mut Canvas, (x, middle): (f32, f32), gap: f32) {
+        const STEPS: u8 = 72;
         const POINTS: usize = STEPS as usize + 1;
+        let width = art::DOT + gap + art::STRIP;
         let phase = self.phase();
         let idle = 0.24 + 0.05 * (phase * 1.4).sin();
         let lift = idle + (0.53 - idle) * self.strength;
-        let fade = 0.65 + 0.35 * self.strength;
+        let fade = 0.86 + 0.14 * self.strength;
         let mut profile = [(0.0, 0.0); POINTS];
         for (i, sample) in (0..=STEPS).zip(&mut profile) {
             let u = f32::from(i) / f32::from(STEPS);
@@ -107,7 +92,7 @@ impl<'a> Aurora<'a> {
             *sample = (u, art::BAR_H * 0.5 * taper * (lift + 0.45 * energy));
         }
         let [base, body, tip, accent] = self.colors;
-        let pitch = 8.4 + 2.4 * (self.wave.live - self.wave.trail_at(0.12)).abs();
+        let pitch = 8.8 + 0.4 * (phase * 0.45).sin();
         let glint = 0.55 + 0.23 * (phase * 1.3).sin();
         for (layer, highlight) in [(0.0, accent), (1.0, tip), (2.0, body)] {
             let stops = [
@@ -118,7 +103,7 @@ impl<'a> Aurora<'a> {
             ];
             let ink = Fill::Linear {
                 from: (x, middle),
-                to: (x + art::STRIP, middle),
+                to: (x + width, middle),
                 stops: &stops,
             };
             let mut front = [(0.0, 0.0); POINTS];
@@ -128,7 +113,7 @@ impl<'a> Aurora<'a> {
                     + phase * (0.73 + layer * 0.076)
                     + layer * 2.08
                     + 0.38 * (u * 2.0 * PI + self.wave.phase * 0.43 + layer).sin();
-                let px = x + u * art::STRIP;
+                let px = x + u * width;
                 *a = (
                     px,
                     middle + amplitude * (0.78 * angle.sin() + 0.19 * (angle * 1.63 + layer).cos()),

@@ -616,9 +616,10 @@ mod tests {
             let mut painter = painter(1.0, look, dark);
             let frame = painter.draw(&view(&recording(String::new()), false), 0.0);
             let jade = if dark { [41, 227, 150] } else { [0, 135, 124] };
+            let pixels = pixels_in_tone(frame, jade);
             assert!(
-                pixels_in_tone(frame, jade) > 50,
-                "{look:?} dark {dark}: missing recording light"
+                pixels > 50,
+                "{look:?} dark {dark}: missing jade recording ribbon ({pixels} pixels)"
             );
             for (status, want) in [capturing(), pending(2500), done.clone(), failed.clone()]
                 .iter()
