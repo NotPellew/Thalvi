@@ -1,38 +1,60 @@
 //! The German number grammar: number words, DIN 5008 clock times, versions and estimates.
 
+use std::collections::BTreeSet;
+
 use super::{Word, digit_run, grouped, whitespace_between};
 
 /// Whether the number word at `at` is half of an estimate such as "zwei, drei Tage" or "zwei oder
-/// drei": two numbers up to twelve beside each other, which German writes as words. Both must
-/// stand alone, so "zwei oder drei Prozent" and a digit run before a comma are numbers.
-pub(super) fn german_estimate(text: &str, tokens: &[Word], at: usize) -> bool {
-    let small =
-        |word: &Word| german_value(&word.lower).is_some_and(|value| (0..=12).contains(&value));
-    let beside =
-        |before: &Word, after: &Word| matches!(text[before.end..after.start].trim(), "" | ",");
-    // Whether the number word at `number` runs on into a number word or "Uhr" at `other`.
-    let joined = |number: usize, other: Option<usize>| {
-        other
-            .and_then(|other| tokens.get(other).map(|word| (other, word)))
-            .is_some_and(|(other, word)| {
-                let (before, after) = (number.min(other), number.max(other));
-                german_continues(&word.lower)
-                    && whitespace_between(text, &tokens[before], &tokens[after])
-            })
+/// drei Prozent": two numbers up to twelve beside each other, which German writes as words. Both
+/// stand alone: neither runs on into a clock time, decimal, version or digit run, is a word-list
+/// token, or belongs to a list of three or more ("Seite zwei, drei und vier").
+pub(super) fn german_estimate(
+    text: &str,
+    tokens: &[Word],
+    at: usize,
+    protected: &BTreeSet<String>,
+) -> bool {
+    let small = |index: usize| {
+        tokens.get(index).is_some_and(|word| {
+            !protected.contains(&word.lower)
+                && german_value(&word.lower).is_some_and(|value| value <= 12)
+        })
     };
+    // Whether two small numbers are next to each other, or with one of `words` between them.
+    let linked = |first: usize, second: usize, words: &[&str]| {
+        small(first)
+            && small(second)
+            && match second.checked_sub(first) {
+                Some(1) => matches!(
+                    text[tokens[first].end..tokens[second].start].trim(),
+                    "" | ","
+                ),
+                Some(2) => {
+                    words.contains(&tokens[first + 1].lower.as_str())
+                        && whitespace_between(text, &tokens[first], &tokens[first + 1])
+                        && whitespace_between(text, &tokens[first + 1], &tokens[second])
+                }
+                _ => false,
+            }
+    };
+    let runs_on = |from: usize, to: usize, word: &str| {
+        german_continues(word) && whitespace_between(text, &tokens[from], &tokens[to])
+    };
+    let list = ["und", "oder"];
     let pair = |first: usize, second: usize| {
-        let (Some(before), Some(after)) = (tokens.get(first), tokens.get(second)) else {
-            return false;
-        };
-        small(before)
-            && small(after)
-            && !joined(first, first.checked_sub(1))
-            && !joined(second, Some(second + 1))
-            && ((second == first + 1 && beside(before, after))
-                || (second == first + 2
-                    && tokens[first + 1].lower == "oder"
-                    && whitespace_between(text, before, &tokens[first + 1])
-                    && whitespace_between(text, &tokens[first + 1], after)))
+        linked(first, second, &["oder"])
+            && first.checked_sub(1).is_none_or(|before| {
+                !runs_on(before, first, &tokens[before].lower)
+                    && !linked(before, first, &list)
+                    && before
+                        .checked_sub(1)
+                        .is_none_or(|outer| !linked(outer, first, &list))
+            })
+            && tokens.get(second + 1).is_none_or(|after| {
+                after.lower == "prozent" || !runs_on(second, second + 1, &after.lower)
+            })
+            && !linked(second, second + 1, &list)
+            && !linked(second, second + 2, &list)
     };
     let earlier = |distance: usize| {
         at.checked_sub(distance)

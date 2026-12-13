@@ -227,7 +227,7 @@ fn replacement(
         Tongue::Other => return None,
     };
     let last = at + used.checked_sub(1)?;
-    if kept_in_context(tongue, text, tokens, at, last) {
+    if kept_in_context(tongue, text, tokens, at, last, protected) {
         return None;
     }
     if !stands_alone(text, &tokens[last]) {
@@ -268,7 +268,14 @@ fn whitespace_between(text: &str, before: &Word, after: &Word) -> bool {
 /// Whether the number phrase from `at` to `last` stays words: a lone English "one" outside a
 /// "to" range, or a phrase the grammar keeps in either language ("the other two", "halb drei",
 /// "zwei, drei Tage").
-fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last: usize) -> bool {
+fn kept_in_context(
+    tongue: Tongue,
+    text: &str,
+    tokens: &[Word],
+    at: usize,
+    last: usize,
+    protected: &BTreeSet<String>,
+) -> bool {
     let word = |index: Option<usize>| {
         index
             .and_then(|index| tokens.get(index))
@@ -344,7 +351,8 @@ fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last:
                     && matches!(before, Some("half" | "quarter")))
         }
         Tongue::German => {
-            (at == last && german_estimate(text, tokens, at))
+            ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
+                && german_estimate(text, tokens, at, protected))
                 || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
@@ -804,7 +812,10 @@ mod tests {
             ("null oder zwei Treffer", "null oder zwei Treffer"),
             ("elf , zwölf Leute", "elf , zwölf Leute"),
             // Only two numbers that stand alone are an estimate.
-            ("zwei oder drei Prozent", "2 oder 3 %"),
+            ("zwei oder drei Prozent", "zwei oder drei Prozent"),
+            ("ein oder zwei Prozent", "ein oder zwei Prozent"),
+            ("Seite zwei, drei und vier", "Seite 2, 3 und 4"),
+            ("zwei, drei, vier Tage", "2, 3, 4 Tage"),
             ("vier sieben eins eins, zwei Tage", "4711, 2 Tage"),
             ("vier sieben eins eins", "4711"),
             ("sieben-fünf", "75"),
@@ -874,6 +885,11 @@ mod tests {
             "four terabyte 2"
         );
         assert_eq!(format("three four", language("en"), &words).text, "3 four");
+        let house = ["Haus Drei".to_owned()];
+        assert_eq!(
+            format("Haus Drei, vier Mieter", language("de"), &house).text,
+            "Haus Drei, 4 Mieter"
+        );
     }
 
     #[test]
