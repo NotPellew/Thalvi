@@ -9,6 +9,7 @@ mod build;
 mod client;
 mod commands;
 mod control;
+mod exit;
 mod launch;
 mod menu_entry;
 mod model_switch;

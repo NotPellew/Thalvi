@@ -5239,6 +5239,7 @@ version = "0.1.5"
 dependencies = [
  "cosmic-text",
  "dirs 7.0.0",
+ "libc",
  "proptest",
  "reqwest 0.12.28",
  "semver",
