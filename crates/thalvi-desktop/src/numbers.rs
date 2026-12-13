@@ -5,6 +5,13 @@ use std::ops::Range;
 
 use crate::secondary::Language;
 
+mod german;
+
+use german::{
+    german_clock_word, german_continues, german_estimate, german_hyphen_digits, german_replacement,
+    german_value,
+};
+
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
 /// never recorded, only the count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,7 +227,7 @@ fn replacement(
         Tongue::Other => return None,
     };
     let last = at + used.checked_sub(1)?;
-    if kept_in_context(tongue, text, tokens, at, last) {
+    if kept_in_context(tongue, text, tokens, at, last, protected) {
         return None;
     }
     if !stands_alone(text, &tokens[last]) {
@@ -259,8 +266,16 @@ fn whitespace_between(text: &str, before: &Word, after: &Word) -> bool {
 }
 
 /// Whether the number phrase from `at` to `last` stays words: a lone English "one" outside a
-/// "to" range, or a phrase the grammar keeps in either language ("the other two", "halb drei").
-fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last: usize) -> bool {
+/// "to" range, or a phrase the grammar keeps in either language ("the other two", "halb drei",
+/// "zwei, drei Tage").
+fn kept_in_context(
+    tongue: Tongue,
+    text: &str,
+    tokens: &[Word],
+    at: usize,
+    last: usize,
+    protected: &BTreeSet<String>,
+) -> bool {
     let word = |index: Option<usize>| {
         index
             .and_then(|index| tokens.get(index))
@@ -336,7 +351,9 @@ fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last:
                     && matches!(before, Some("half" | "quarter")))
         }
         Tongue::German => {
-            matches!(previous, Some("halb"))
+            ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
+                && german_estimate(text, tokens, at, protected))
+                || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
@@ -346,16 +363,11 @@ fn kept_in_context(tongue: Tongue, text: &str, tokens: &[Word], at: usize, last:
     }
 }
 
-/// A clock hour, or `halb`, that a relative German clock phrase counts towards.
-fn german_clock_word(word: &str) -> bool {
-    word == "halb" || german_value(word).is_some_and(|value| (1..=12).contains(&value))
-}
-
 /// Whether `word` can begin a number phrase, so a token that cannot is not scanned at all.
 fn starts_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
         Tongue::English => english_starts_number(word),
-        Tongue::German => german_value(word).is_some(),
+        Tongue::German => german_value(word).is_some() || german_hyphen_digits(word).is_some(),
         Tongue::Other => false,
     }
 }
@@ -379,9 +391,7 @@ fn continues_number(tongue: Tongue, word: &str) -> bool {
                 || english_number_word(Some(word))
                 || english_starts_number(word)
         }
-        Tongue::German => {
-            german_word(word).is_some() || matches!(word, "uhr" | "komma" | "prozent")
-        }
+        Tongue::German => german_continues(word),
         Tongue::Other => false,
     }
 }
@@ -618,147 +628,6 @@ fn english_number_word(word: Option<&str>) -> bool {
     })
 }
 
-const GERMAN_WORDS: [(&str, u64); 39] = [
-    ("null", 0),
-    ("eins", 1),
-    ("ein", 1),
-    ("eine", 1),
-    ("einer", 1),
-    ("eines", 1),
-    ("einem", 1),
-    ("zwei", 2),
-    ("drei", 3),
-    ("vier", 4),
-    ("fünf", 5),
-    ("sechs", 6),
-    ("sieben", 7),
-    ("acht", 8),
-    ("neun", 9),
-    ("zehn", 10),
-    ("elf", 11),
-    ("zwölf", 12),
-    ("dreizehn", 13),
-    ("vierzehn", 14),
-    ("fünfzehn", 15),
-    ("sechzehn", 16),
-    ("siebzehn", 17),
-    ("achtzehn", 18),
-    ("neunzehn", 19),
-    ("zwanzig", 20),
-    ("dreißig", 30),
-    ("vierzig", 40),
-    ("fünfzig", 50),
-    ("sechzig", 60),
-    ("siebzig", 70),
-    ("achtzig", 80),
-    ("neunzig", 90),
-    ("hundert", 100),
-    ("tausend", 1000),
-    ("million", 1_000_000),
-    ("millionen", 1_000_000),
-    ("milliarde", 1_000_000_000),
-    ("milliarden", 1_000_000_000),
-];
-
-fn german_word(word: &str) -> Option<u64> {
-    GERMAN_WORDS
-        .iter()
-        .find_map(|(known, value)| (*known == word).then_some(*value))
-}
-
-fn german_below_100(word: &str) -> Option<u64> {
-    if let Some(value) = german_word(word) {
-        return Some(value);
-    }
-    let (unit, ten) = word.split_once("und")?;
-    let unit = german_word(unit)?;
-    let ten = german_word(ten)?;
-    (unit < 10 && (20..=90).contains(&ten) && ten % 10 == 0).then_some(unit + ten)
-}
-
-fn german_below_1000(word: &str) -> Option<u64> {
-    if let Some((hundreds, rest)) = word.split_once("hundert") {
-        let hundreds = if hundreds.is_empty() {
-            1
-        } else {
-            german_below_100(hundreds).filter(|value| *value < 10)?
-        };
-        let rest = if rest.is_empty() {
-            0
-        } else {
-            german_below_100(rest)?
-        };
-        return hundreds.checked_mul(100)?.checked_add(rest);
-    }
-    german_below_100(word)
-}
-
-fn german_value(word: &str) -> Option<u64> {
-    if let Some(value) = german_word(word).filter(|value| *value >= 1000) {
-        return Some(value);
-    }
-    if let Some((left, right)) = word.split_once("tausend") {
-        let left = if left.is_empty() {
-            1
-        } else {
-            german_below_1000(left)?
-        };
-        let right = if right.is_empty() {
-            0
-        } else {
-            german_below_1000(right)?
-        };
-        return left.checked_mul(1000)?.checked_add(right);
-    }
-    german_below_1000(word)
-}
-
-fn german_minute(word: &str) -> Option<u64> {
-    let value = german_value(word)?;
-    (value <= 59).then_some(value)
-}
-
-fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
-    let first = *words.first()?;
-    if let Some((digits, used)) = digit_run(words, german_unit)
-        && used >= 2
-    {
-        return Some((used, digits));
-    }
-    if german_keeps_word(first) {
-        return None;
-    }
-    if let [hour, "uhr", minute, ..] = words
-        && let Some(hour) = german_value(hour)
-        && (1..=12).contains(&hour)
-        && let Some(minute) = german_minute(minute)
-    {
-        return Some((3, format!("{hour}:{minute:02}")));
-    }
-    if let [number, "prozent", ..] = words
-        && let Some(value) = german_value(number)
-    {
-        return Some((2, format!("{} %", grouped(value, '.'))));
-    }
-    if let [number, "komma", rest @ ..] = words
-        && let Some(value) = german_value(number)
-    {
-        let (fraction, used) = digit_run(rest, german_unit)?;
-        return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
-    }
-    german_value(first).map(|value| (1, grouped(value, '.')))
-}
-
-/// The standalone German words kept as words: articles, pronouns, ordinals and fractions,
-/// whose spellings are not number compounds this rule knows.
-fn german_keeps_word(word: &str) -> bool {
-    matches!(word, "ein" | "eine" | "einer" | "eines" | "einem" | "eins")
-}
-
-fn german_unit(word: &str) -> Option<u64> {
-    german_word(word).filter(|value| *value < 10)
-}
-
 /// A run of single digits said as words: the digits, and how many words they used.
 fn digit_run(words: &[&str], value_of: impl Fn(&str) -> Option<u64>) -> Option<(String, usize)> {
     let mut digits = String::new();
@@ -910,7 +779,46 @@ mod tests {
                 "Ich habe 15 offene Tickets.",
             ),
             ("zwei Komma fünf", "2,5"),
-            ("drei Uhr dreißig", "3:30"),
+            ("drei Uhr dreißig", "3:30 Uhr"),
+            // DIN 5008 clock times: colon, two-digit minutes and "Uhr" after them.
+            ("um drei Uhr dreißig", "um 3:30 Uhr"),
+            ("um vierzehn Uhr dreißig", "um 14:30 Uhr"),
+            ("neun Uhr fünf", "9:05 Uhr"),
+            ("um ein Uhr dreißig", "um 1:30 Uhr"),
+            ("null Uhr fünfzehn", "0:15 Uhr"),
+            ("um vierzehn Uhr", "um 14 Uhr"),
+            ("um ein Uhr", "um 1 Uhr"),
+            ("um zwei Uhr einundzwanzig", "um 2:21 Uhr"),
+            ("eine Uhr zwanzig Euro", "eine Uhr 20 Euro"),
+            ("um drei Uhr eine Stunde", "um 3 Uhr eine Stunde"),
+            ("drei Uhr eins", "3:01 Uhr"),
+            // Versions are written with points.
+            ("Version zwei Punkt vier", "Version 2.4"),
+            ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
+            ("Version eins Punkt zwei", "Version 1.2"),
+            (
+                "Version neun Punkt einundzwanzig Punkt zwei",
+                "Version 9.21.2",
+            ),
+            ("um drei Punkt.", "um 3 Punkt."),
+            ("Punkt drei Uhr", "Punkt 3 Uhr"),
+            // An estimate of two small numbers stays words; two digits are never joined.
+            ("in zwei, drei Tagen", "in zwei, drei Tagen"),
+            ("in zwei drei Tagen", "in zwei drei Tagen"),
+            ("zwei oder drei Tage", "zwei oder drei Tage"),
+            ("ein, zwei Tage", "ein, zwei Tage"),
+            ("zehn, zwölf Leute", "zehn, zwölf Leute"),
+            ("zwei, zwanzig Leute", "2, 20 Leute"),
+            ("null oder zwei Treffer", "null oder zwei Treffer"),
+            ("elf , zwölf Leute", "elf , zwölf Leute"),
+            // Only two numbers that stand alone are an estimate.
+            ("zwei oder drei Prozent", "zwei oder drei Prozent"),
+            ("ein oder zwei Prozent", "ein oder zwei Prozent"),
+            ("Seite zwei, drei und vier", "Seite 2, 3 und 4"),
+            ("zwei, drei, vier Tage", "2, 3, 4 Tage"),
+            ("vier sieben eins eins, zwei Tage", "4711, 2 Tage"),
+            ("vier sieben eins eins", "4711"),
+            ("sieben-fünf", "75"),
             ("zweitausendsechsundzwanzig", "2026"),
             ("fünfzehn Prozent", "15 %"),
             ("zwei Laufwerke", "2 Laufwerke"),
@@ -977,6 +885,11 @@ mod tests {
             "four terabyte 2"
         );
         assert_eq!(format("three four", language("en"), &words).text, "3 four");
+        let house = ["Haus Drei".to_owned()];
+        assert_eq!(
+            format("Haus Drei, vier Mieter", language("de"), &house).text,
+            "Haus Drei, 4 Mieter"
+        );
     }
 
     #[test]
