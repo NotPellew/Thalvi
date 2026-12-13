@@ -149,6 +149,7 @@ check_tree "$src: 46 Rust files, over its limit of 45: $group, or raise the limi
   "${over_limit[@]}" "${folder}45\n"
 check_tree "$src: 44 Rust files, under its limit of 45: lower the limit in $limits to 44" "${under_limit[@]}" "${folder}45\n"
 check_tree "$src: 40 Rust files, at or under its cap of 40: remove its entry from $limits" "${at_cap[@]}" "${folder}41\n"
-check_tree "crates/c/gone: no such Rust folder: remove its entry from $limits" "$limits=\"crates/c/gone\" = 45\n"
+check_tree "$src: limit of 40 at or under the cap of 40: remove its entry from $limits" "${over_cap[@]}" "${folder}40\n"
+check_tree "crates/c/gone: no folder with Rust files directly in it: remove its entry from $limits" "$limits=\"crates/c/gone\" = 45\n"
 
 [[ $status == 0 ]] || exit 1

@@ -12,7 +12,7 @@ at or under its cap, or missing.
 
 Also the cap of 40 direct `.rs` files in every folder under `crates/*/src` and `crates/*/tests`. The same
 file holds a limit for a folder over it, as `"folder" = files`. A listed folder fails when it holds more
-or fewer files than its limit, holds 40 or fewer, or is missing."""
+or fewer files than its limit, when it or its limit is at 40 or under, or when it is missing."""
 import re
 import subprocess
 import sys
@@ -279,13 +279,15 @@ def check_folders(root: Path, counts: Counter[Path], limits: dict[str, int]) -> 
         if limit is None:
             if count > FOLDER_CAP:
                 problems.append(f'{name}: {count} Rust files, over the cap of {FOLDER_CAP}: {OVER_FOLDER_CAP_FIX}')
+        elif limit <= FOLDER_CAP:
+            problems.append(f'{name}: limit of {limit} at or under the cap of {FOLDER_CAP}: {STALE_LIMIT_FIX}')
         elif count <= FOLDER_CAP:
             problems.append(f'{name}: {count} Rust files, at or under its cap of {FOLDER_CAP}: {STALE_LIMIT_FIX}')
         elif count > limit:
             problems.append(f'{name}: {count} Rust files, over its limit of {limit}: {OVER_FOLDER_LIMIT_FIX}')
         elif count < limit:
             problems.append(f'{name}: {count} Rust files, under its limit of {limit}: {UNDER_LIMIT_FIX} {count}')
-    problems += [f'{name}: no such Rust folder: {STALE_LIMIT_FIX}' for name in limits]
+    problems += [f'{name}: no folder with Rust files directly in it: {STALE_LIMIT_FIX}' for name in limits]
     return problems
 
 
