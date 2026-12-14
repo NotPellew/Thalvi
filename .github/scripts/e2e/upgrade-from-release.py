@@ -174,15 +174,24 @@ class UpgradeDesktop(update.Desktop):
         path = self.out / f"app-{label}.log"
         with path.open("wb") as log:
             self.app = subprocess.Popen([self.launch], stdout=log, stderr=subprocess.STDOUT, env=self.env)
-        update.wait_for(f"{label} to answer settings get", self.get)
+
+        def answered():
+            code = self.app.poll()
+            require(code is None, f"The {label} app exited with code {code} before it answered settings get; see {path.name}")
+            return self.get()
+
+        update.wait_for(f"{label} to answer settings get", answered)
 
     def get(self):
         reply = self.reply("settings", "get")
         return reply["settings"] if reply and reply.get("ok") else None
 
     def stop(self, label, release_tag=None):
-        require(self.cli("quit"), f"The {label} app did not acknowledge quit")
         app = self.app
+        if not self.cli("quit"):
+            exited = app.poll()
+            raise RuntimeError(f"The {label} app did not acknowledge quit" + (
+                "" if exited is None else f" and had exited with code {exited}; see app-{label}.log"))
         forced = False
         try:
             code = app.wait(timeout=QUIT_WAIT)

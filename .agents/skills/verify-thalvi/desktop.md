@@ -312,7 +312,8 @@ a render node keeps using that render node.
 `$H up --gnome` starts a headless `gnome-shell` instead of kwin and Hyprland, in the
 same sandbox. Apps see `XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`,
 Wayland `rig-gnome` and Xwayland (`DISPLAY` names the socket file, with the run's
-`XAUTHORITY`). `proof`, `app-start`, `app-stop`, `ctl`, `sh`, `shot` and `down`
+`XAUTHORITY`). That Xwayland offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
+IPC, so a shared-memory attach would name another sandbox's segment and can kill the app (#1098). `proof`, `app-start`, `app-stop`, `ctl`, `sh`, `shot` and `down`
 work as above; `hypr` and `burst` do not exist.
 
 | Need | Command |

@@ -68,6 +68,24 @@ class UpgradeStop(unittest.TestCase):
                 self.assertTrue(all(call.kwargs == {"timeout": 10} for call in app.wait.call_args_list))
                 desktop.cli.assert_called_once_with("quit")
 
+    def test_an_app_that_stops_answering_says_whether_it_had_exited(self):
+        for stage, exited, message in [
+            ("start", 1, r"^The current app exited with code 1 before it answered settings get; see app-current\.log$"),
+            ("quit", None, r"^The current app did not acknowledge quit$"),
+            ("quit", 1, r"^The current app did not acknowledge quit and had exited with code 1; see app-current\.log$"),
+        ]:
+            with self.subTest(stage=stage, exited=exited), tempfile.TemporaryDirectory() as scratch, \
+                    patch.object(upgrade.subprocess, "Popen") as popen:
+                desktop = object.__new__(upgrade.UpgradeDesktop)
+                desktop.out, desktop.launch, desktop.env = Path(scratch), "thalvi", {}
+                app = desktop.app = popen.return_value
+                app.poll.return_value = exited
+                desktop.cli = Mock(return_value=None)
+                desktop.get = Mock(return_value=None)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    desktop.start("current") if stage == "start" else desktop.stop("current")
+                app.wait.assert_not_called()
+
 
 class RetiredReportedKeys(unittest.TestCase):
     def test_only_live_words_may_disappear_from_the_settings_report(self):
