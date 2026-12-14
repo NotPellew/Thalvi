@@ -36,6 +36,7 @@ accesskit_unix = "0.24"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 jiff = "1.0.3"
+libc = "0.2"
 cpal = "0.18"
 dirs = "7"
 futures-util = { version = "0.3", features = ["sink"] }

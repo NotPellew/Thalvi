@@ -35,6 +35,7 @@ use crate::agent::{self, Catalog, ModelRow, Running, Switch};
 use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
+use crate::exit;
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
@@ -836,7 +837,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
         })
         .build(tauri::generate_context!())
         .map_err(|error| error.to_string())?;
-    app.run(|_, event| {
+    let code = app.run_return(|_, event| {
         // The tray keeps the app alive when no window is open.
         if let RunEvent::ExitRequested {
             api, code: None, ..
@@ -845,7 +846,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             api.prevent_exit();
         }
     });
-    Ok(())
+    exit::now(code)
 }
 
 /// Reads the config and starts the engine, the tray and the windows.
