@@ -5,8 +5,8 @@ use thalvi_desktop::chosen::Preload;
 use super::AudioStatus;
 use super::requests::Requests;
 use super::rig::{Input, Rig, Session};
-use super::run::Runner;
-use crate::status::{Failure, Mode};
+use super::run::{Reopen, Runner};
+use crate::status::{Failure, FailureKind, Mode};
 
 impl<S: Rig> Session<S> {
     fn active_device(&self) -> Option<String> {
@@ -112,7 +112,7 @@ impl<S: Rig> Runner<S> {
             self.publish_audio();
             return;
         }
-        if self.reopen_failures.is_none() {
+        if self.reopen.is_none() {
             self.publisher.mode(Mode::Starting);
         }
         self.publish_audio();
@@ -121,7 +121,7 @@ impl<S: Rig> Runner<S> {
         };
         match session.open_microphone(&self.rig).await {
             Ok(()) => {
-                self.reopen_failures = None;
+                self.reopen = None;
                 self.open_failure = None;
                 let model_unloaded = session
                     .local
@@ -134,15 +134,22 @@ impl<S: Rig> Runner<S> {
         self.publish_audio();
     }
 
-    /// Shows why listening has no microphone and schedules the next attempt to reopen it.
+    /// Shows why listening has no microphone, unless the status already says so or still says
+    /// where a capture's words went, and schedules the next attempt to reopen it.
     fn microphone_failed(&mut self, failure: Failure) {
-        if self.reopen_failures.is_none() {
-            self.fail(failure.clone());
-        } else {
-            tracing::warn!(notice = failure.notice, "microphone still unavailable");
+        let failures = self.reopen.as_ref().map_or(0, |reopen| reopen.failures + 1);
+        match self.publisher.failure() {
+            Some(shown) if shown == failure => {
+                tracing::warn!(notice = failure.notice, "microphone still unavailable");
+            }
+            // The overlay shows a failure for 5 s; the attempts at 1 s and 3 s leave a capture's up.
+            Some(shown) if shown.kind != FailureKind::Other && failures < 3 => {
+                tracing::warn!(notice = failure.notice, "microphone still unavailable");
+            }
+            _ => self.fail(failure.clone()),
         }
         self.open_failure = Some(failure);
-        self.reopen_failures = Some(self.reopen_failures.map_or(0, |failures| failures + 1));
+        self.reopen = Some(Reopen::after(failures));
     }
 
     /// A clip is the only input: the microphone is not open.

@@ -146,7 +146,7 @@ async fn pasted_twice(mut script: FedRun, mut ended: oneshot::Receiver<FeedEnd>,
     .await;
     assert!(script.audio.borrow().active.is_none(), "{label}");
     let opens = script.opens.get();
-    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::advance(crate::runner::run::backoff(u32::MAX)).await;
     yield_until(&format!("{label}: the microphone was not retried"), || {
         script.opens.get() > opens
     })

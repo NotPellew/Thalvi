@@ -91,6 +91,23 @@ impl std::error::Error for AudioError {
 }
 
 impl AudioError {
+    /// A stable name for metrics.
+    #[must_use]
+    pub(crate) const fn code(&self) -> &'static str {
+        match self {
+            Self::NoDevice => "no_device",
+            Self::DeviceMissing(_) => "device_missing",
+            Self::PermissionDenied => "permission_denied",
+            Self::Busy => "busy",
+            Self::OpenFailed(_) => "open_failed",
+            Self::DeviceLost => "device_lost",
+            Self::DeviceChanged => "device_changed",
+            Self::Dropped => "dropped",
+            Self::StreamFailed(_) => "stream_failed",
+            Self::Closed => "closed",
+        }
+    }
+
     /// The notice for a stream that failed after words had already been heard.
     #[must_use]
     pub fn kept_notice(&self) -> Option<String> {

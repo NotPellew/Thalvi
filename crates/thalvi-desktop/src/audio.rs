@@ -3,6 +3,7 @@
 mod error;
 mod framer;
 mod gate;
+mod open;
 
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,17 +12,15 @@ use std::task::Poll;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{
-    ErrorKind, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig, StreamInstant,
-    SupportedStreamConfig, SupportedStreamConfigRange,
-};
+use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamInstant};
 use futures_util::task::AtomicWaker;
 use rtrb::{Consumer, Producer, RingBuffer};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub use error::AudioError;
 pub use framer::Framer;
 pub use gate::InputGate;
+use open::{StartFailure, build_stream, pick_config};
 
 use crate::frame::{Frame, Queued};
 use crate::metrics::{Event, Metrics};
@@ -379,21 +378,58 @@ impl Microphone {
         }
     }
 
+    /// Opens the device and records how long that took and how it ended.
     fn start(&self) -> Result<Started, AudioError> {
+        let began = std::time::Instant::now();
+        let result = self.try_start();
+        let device = if self.device.is_some() {
+            "chosen"
+        } else {
+            "default"
+        };
+        let (outcome, fields) = match &result {
+            Ok(_) => ("ok", json!({"device": device})),
+            Err(failure) => (
+                failure.error.code(),
+                json!({
+                    "device": device,
+                    "stage": failure.stage,
+                    "cause": failure.cause.as_ref().map(ToString::to_string),
+                }),
+            ),
+        };
+        self.metrics.metric(
+            Event::MicrophoneOpen,
+            outcome,
+            Some(began.elapsed()),
+            fields,
+        );
+        result.map_err(|failure| {
+            tracing::warn!(
+                stage = failure.stage,
+                cause = failure.cause.as_ref().map(ToString::to_string),
+                "the microphone could not be opened"
+            );
+            failure.error
+        })
+    }
+
+    fn try_start(&self) -> Result<Started, StartFailure> {
         let host = cpal::default_host();
         let device = match &self.device {
             Some(name) => named(
                 host.input_devices()
-                    .map_err(AudioError::from_open)?
+                    .map_err(StartFailure::at("list"))?
                     .map(|device| (device.to_string(), device)),
                 name,
-            )?,
+            )
+            .map_err(StartFailure::from)?,
             None => host.default_input_device().ok_or(AudioError::NoDevice)?,
         };
         let active = device.to_string();
         let default = device
             .default_input_config()
-            .map_err(AudioError::from_open)?;
+            .map_err(StartFailure::at("config"))?;
         let ranges = device
             .supported_input_configs()
             .map(Iterator::collect)
@@ -412,8 +448,8 @@ impl Microphone {
             channels: chosen.channels().max(1),
             shared: Arc::clone(&shared),
         };
-        let stream = build_stream(&device, &chosen, sink).map_err(AudioError::from_open)?;
-        stream.play().map_err(AudioError::from_open)?;
+        let stream = build_stream(&device, &chosen, sink).map_err(StartFailure::at("build"))?;
+        stream.play().map_err(StartFailure::at("play"))?;
         Ok(Started {
             stream,
             shared,
@@ -440,69 +476,11 @@ impl Drop for Microphone {
     }
 }
 
-fn build_stream(
-    device: &cpal::Device,
-    chosen: &SupportedStreamConfig,
-    sink: Sink,
-) -> Result<Stream, cpal::Error> {
-    let config: StreamConfig = chosen.config();
-    let shared = Arc::clone(&sink.shared);
-    let on_error = move |error| shared.report(error);
-    match chosen.sample_format() {
-        SampleFormat::F32 => build::<f32>(device, config, sink, on_error),
-        SampleFormat::I16 => build::<i16>(device, config, sink, on_error),
-        SampleFormat::I32 => build::<i32>(device, config, sink, on_error),
-        SampleFormat::U16 => build::<u16>(device, config, sink, on_error),
-        SampleFormat::F64 => build::<f64>(device, config, sink, on_error),
-        other => Err(cpal::Error::with_message(
-            ErrorKind::UnsupportedConfig,
-            format!("microphone sample format {other} is not supported"),
-        )),
-    }
-}
-
-fn build<T>(
-    device: &cpal::Device,
-    config: StreamConfig,
-    mut sink: Sink,
-    on_error: impl FnMut(cpal::Error) + Send + 'static,
-) -> Result<Stream, cpal::Error>
-where
-    T: SizedSample,
-    f32: FromSample<T>,
-{
-    device.build_input_stream(
-        config,
-        move |data: &[T], info| {
-            let stamp = info.timestamp();
-            sink.feed(data, stamp.callback, stamp.capture);
-        },
-        on_error,
-        Some(OPEN_TIMEOUT),
-    )
-}
-
-/// Picks the fewest channels at 48 kHz in a format we convert, else the device default.
-fn pick_config(
-    ranges: Vec<SupportedStreamConfigRange>,
-    default: SupportedStreamConfig,
-) -> SupportedStreamConfig {
-    ranges
-        .into_iter()
-        .filter_map(|range| range.try_with_sample_rate(PREFERRED_RATE))
-        .filter_map(|config| {
-            let rank = FORMATS.iter().position(|f| *f == config.sample_format())?;
-            Some((config.channels(), rank, config))
-        })
-        .min_by_key(|(channels, rank, _)| (*channels, *rank))
-        .map_or(default, |(_, _, config)| config)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use cpal::SupportedBufferSize;
+    use cpal::{SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
 
     use super::*;
     use crate::frame::FRAME_SAMPLES;
@@ -848,10 +826,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_device_that_is_not_connected_is_refused_when_replacing_and_stays_selected() {
-        let mut microphone =
-            Microphone::new(InputGate::default(), None, Recorder::disabled().metrics());
+    #[tokio::test]
+    async fn a_device_that_is_not_connected_is_refused_when_replacing_stays_selected_and_is_recorded_without_its_name()
+     {
+        let dir = std::env::temp_dir().join(format!("thalvi-audio-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let recorder = Recorder::in_dir(
+            RecordKinds {
+                metrics: true,
+                text: false,
+                audio: false,
+            },
+            &dir,
+        )
+        .unwrap();
+        let mut microphone = Microphone::new(InputGate::default(), None, recorder.metrics());
         microphone.select(Some("No such microphone".to_owned()));
         assert_eq!(
             microphone.replace().err(),
@@ -859,6 +848,21 @@ mod tests {
         );
         assert!(!microphone.is_open());
         assert_eq!(microphone.active_name(), None);
+        recorder.finish().await;
+
+        let written = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!written.contains("No such microphone"), "{written}");
+        let opens: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["event"] == "desktop_microphone_open")
+            .collect();
+        assert_eq!(opens.len(), 1, "{written}");
+        assert_eq!(opens[0]["outcome"], "device_missing");
+        assert_eq!(opens[0]["device"], "chosen");
+        assert_eq!(opens[0]["stage"], "find");
+        assert!(opens[0]["duration_ms"].is_number());
     }
 
     /// Replaces the open default microphone by one that is not there, which must leave the first

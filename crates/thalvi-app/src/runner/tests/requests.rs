@@ -277,20 +277,30 @@ fn desktop_only_settings_and_the_wake_switch_do_not_rebuild_the_engine() {
 async fn the_microphone_is_reopened_when_its_time_comes_unless_a_control_comes_first() {
     let (sender, mut control) = mpsc::unbounded_channel();
     let started = tokio::time::Instant::now();
+    let due = Some(started + Duration::from_secs(2));
 
-    let (_input, state) = HoldInput::new();
+    let (input, state) = HoldInput::new();
     let mut key = Presses::new(state);
-    let reopen = tokio::time::timeout(
-        Duration::from_secs(10),
-        next(&mut control, &mut key, Some(Duration::from_secs(2))),
-    )
-    .await
-    .expect("the microphone was never reopened");
+    let pressing = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        input.set(true);
+    };
+    let (pressed, ()) = tokio::join!(next(&mut control, &mut key, due), pressing);
+    assert!(matches!(pressed, Next::Key));
+    key.skip();
+    let reopen = tokio::time::timeout(Duration::from_secs(10), next(&mut control, &mut key, due))
+        .await
+        .expect("the microphone was never reopened");
     assert!(matches!(reopen, Next::Reopen));
-    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(2),
+        "a hold key press does not put the reopen off"
+    );
 
     sender.send(Control::Quit).unwrap();
-    let quit = next(&mut control, &mut key, Some(Duration::from_secs(2))).await;
+    let later = Some(started + Duration::from_secs(4));
+    let quit = next(&mut control, &mut key, later).await;
     assert!(matches!(quit, Next::Control(Some(Control::Quit))));
     assert_eq!(
         started.elapsed(),

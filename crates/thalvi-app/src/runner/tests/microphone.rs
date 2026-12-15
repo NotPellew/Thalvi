@@ -369,6 +369,7 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
                 script.audio.borrow().active.as_deref(),
                 Some("Test microphone")
             );
+            script.missing.set(true);
             script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
             pump_until("the microphone failure was not reported", || {
                 matches!(
@@ -382,8 +383,21 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
                 script.audio.borrow().active.is_none(),
                 "a microphone that stopped was left open"
             );
+            pump_until("a failed reopen did not say why", || script.missing_mic()).await;
+            script.link.send(Control::SetListening(false));
+            pump_until("listening did not pause", || {
+                matches!(&*script.status.borrow(), Status::Paused)
+            })
+            .await;
+            let opens = script.opens.get();
+            script.link.send(Control::SetListening(true));
+            pump_until("the same failure after resuming did not say why", || {
+                script.opens.get() > opens && script.missing_mic()
+            })
+            .await;
+            script.missing.set(false);
             pump_until("the microphone was not reopened", || {
-                script.opens.get() == 2
+                script.feed.borrow().is_some()
             })
             .await;
             pump_until("the reopened microphone did not listen again", || {
@@ -420,6 +434,20 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
             .await;
             assert_eq!(script.pasted(), ["so far"]);
             assert_eq!(*script.host_calls.lock().unwrap(), ["copy"]);
+            script.missing.set(true);
+            let opens = script.opens.get();
+            pump_until("the microphone was not retried", || {
+                script.opens.get() == opens + 2
+            })
+            .await;
+            assert!(
+                !script.missing_mic(),
+                "the first retries replaced where the words went"
+            );
+            pump_until("a later failed reopen did not say why", || {
+                script.missing_mic()
+            })
+            .await;
             script.stop().await;
         })
         .await;

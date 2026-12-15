@@ -16,6 +16,7 @@ use thalvi_desktop::learn::Learning;
 use thalvi_desktop::models::{ListedSpeech, ModelStore};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::publisher::{Publisher, load_showing};
 use super::rig::{Rig, Session, build_session};
@@ -66,8 +67,8 @@ pub(super) struct Runner<S: Rig> {
     pub(super) session: Option<Session<S>>,
     pub(super) paused: bool,
     pub(super) stopping: bool,
-    /// Set while listening wants a microphone it does not have: how many reopen attempts failed.
-    pub(super) reopen_failures: Option<u32>,
+    /// Set while listening wants a microphone it does not have.
+    pub(super) reopen: Option<Reopen>,
     /// Why the microphone could not be opened. Kept so a file played instead does not clear it.
     pub(super) open_failure: Option<Failure>,
     /// Why the selected microphone could not be opened while another stays open.
@@ -125,7 +126,7 @@ impl<S: Rig> Runner<S> {
             session: None,
             paused: shared.paused,
             stopping: false,
-            reopen_failures: None,
+            reopen: None,
             open_failure: None,
             microphone_problem: None,
             pending: None,
@@ -286,9 +287,9 @@ impl<S: Rig> Runner<S> {
         ) = (self.paused, self.session.as_mut())
         else {
             let retry = (!self.paused && self.session.is_some())
-                .then_some(self.reopen_failures)
+                .then_some(self.reopen.as_ref())
                 .flatten()
-                .map(backoff);
+                .map(|reopen| reopen.at);
             self.key.skip();
             return match next(&mut self.control, &mut self.key, retry).await {
                 Next::Control(Some(control)) => self.handle(control).await,
@@ -343,7 +344,7 @@ impl<S: Rig> Runner<S> {
                 if !self.publisher.failed() {
                     self.fail(Failure::of(&error));
                 }
-                self.reopen_failures = Some(0);
+                self.reopen = Some(Reopen::after(0));
                 Flow::Continue
             }
         }
@@ -512,7 +513,7 @@ impl<S: Rig> Runner<S> {
 
     pub(super) fn pause(&mut self) {
         self.paused = true;
-        self.reopen_failures = None;
+        self.reopen = None;
         self.close_microphone();
         self.publisher.mode(Mode::Paused);
     }
@@ -555,6 +556,23 @@ pub(super) fn backoff(failures: u32) -> Duration {
     Duration::from_secs(STEPS.get(failures as usize).copied().unwrap_or(5))
 }
 
+/// The next attempt to reopen the microphone; its time holds however often the runner wakes before it.
+pub(super) struct Reopen {
+    /// Reopen attempts that failed so far.
+    pub(super) failures: u32,
+    pub(super) at: Instant,
+}
+
+impl Reopen {
+    /// The attempt that follows `failures` failed ones, after their [`backoff`].
+    pub(super) fn after(failures: u32) -> Self {
+        Self {
+            failures,
+            at: Instant::now() + backoff(failures),
+        }
+    }
+}
+
 pub(super) enum Next {
     Control(Option<Control>),
     Reopen,
@@ -562,15 +580,15 @@ pub(super) enum Next {
     Key,
 }
 
-/// Waits for the next control or hold key change, or until `retry` has passed.
+/// Waits for the next control or hold key change, or until `retry` comes.
 pub(super) async fn next(
     control: &mut mpsc::UnboundedReceiver<Control>,
     key: &mut Presses,
-    retry: Option<Duration>,
+    retry: Option<Instant>,
 ) -> Next {
     let reopen = async {
         match retry {
-            Some(delay) => tokio::time::sleep(delay).await,
+            Some(at) => tokio::time::sleep_until(at).await,
             None => std::future::pending().await,
         }
     };

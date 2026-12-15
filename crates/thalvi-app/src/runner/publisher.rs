@@ -142,6 +142,20 @@ impl Publisher {
         });
     }
 
+    /// The failure the status shows, if any.
+    pub(super) fn failure(&self) -> Option<Failure> {
+        match &self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .view
+            .mode
+        {
+            Mode::Failed(failure) => Some(failure.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn failed(&self) -> bool {
         matches!(
             self.state
