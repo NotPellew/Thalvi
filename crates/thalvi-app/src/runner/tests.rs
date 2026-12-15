@@ -549,6 +549,8 @@ struct FedRun {
     wake: thalvi_desktop::engine::fakes::WakeControl,
     server: thalvi_desktop::recognizer::FakeControl,
     opens: Rc<Cell<u32>>,
+    /// Whether the next open finds no microphone.
+    missing: Rc<Cell<bool>>,
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     host_calls: Arc<Mutex<Vec<&'static str>>>,
     audio_fault: NextAudioFault,
@@ -612,6 +614,7 @@ impl FedRun {
             cue_control.set_length(cue, Duration::ZERO);
         }
         let opens = Rc::new(Cell::new(0));
+        let missing = Rc::new(Cell::new(missing));
         let feed = Rc::new(RefCell::new(None));
         let (link, ends, _) = EngineLink::wire_with(
             &options.config,
@@ -622,7 +625,7 @@ impl FedRun {
         );
         let lab = MicLab {
             opens: Rc::clone(&opens),
-            missing: Rc::new(Cell::new(missing)),
+            missing: Rc::clone(&missing),
             feed: Rc::clone(&feed),
             wake: RefCell::new(Some(wake_detector)),
             recognizer: RefCell::new(Some(recognizer)),
@@ -660,6 +663,7 @@ impl FedRun {
             wake,
             server,
             opens,
+            missing,
             feed,
             host_calls,
             audio_fault,

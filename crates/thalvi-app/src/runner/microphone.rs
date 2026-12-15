@@ -5,7 +5,7 @@ use thalvi_desktop::chosen::Preload;
 use super::AudioStatus;
 use super::requests::Requests;
 use super::rig::{Input, Rig, Session};
-use super::run::Runner;
+use super::run::{Reopen, Runner};
 use crate::status::{Failure, Mode};
 
 impl<S: Rig> Session<S> {
@@ -112,7 +112,7 @@ impl<S: Rig> Runner<S> {
             self.publish_audio();
             return;
         }
-        if self.reopen_failures.is_none() {
+        if self.reopen.is_none() {
             self.publisher.mode(Mode::Starting);
         }
         self.publish_audio();
@@ -121,7 +121,7 @@ impl<S: Rig> Runner<S> {
         };
         match session.open_microphone(&self.rig).await {
             Ok(()) => {
-                self.reopen_failures = None;
+                self.reopen = None;
                 self.open_failure = None;
                 let model_unloaded = session
                     .local
@@ -134,15 +134,17 @@ impl<S: Rig> Runner<S> {
         self.publish_audio();
     }
 
-    /// Shows why listening has no microphone and schedules the next attempt to reopen it.
+    /// Shows why listening has no microphone, unless that is already shown, and schedules the
+    /// next attempt to reopen it.
     fn microphone_failed(&mut self, failure: Failure) {
-        if self.reopen_failures.is_none() {
-            self.fail(failure.clone());
-        } else {
+        if self.open_failure.as_ref() == Some(&failure) {
             tracing::warn!(notice = failure.notice, "microphone still unavailable");
+        } else {
+            self.fail(failure.clone());
         }
         self.open_failure = Some(failure);
-        self.reopen_failures = Some(self.reopen_failures.map_or(0, |failures| failures + 1));
+        let failures = self.reopen.as_ref().map_or(0, |reopen| reopen.failures + 1);
+        self.reopen = Some(Reopen::after(failures));
     }
 
     /// A clip is the only input: the microphone is not open.

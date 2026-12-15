@@ -369,6 +369,7 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
                 script.audio.borrow().active.as_deref(),
                 Some("Test microphone")
             );
+            script.missing.set(true);
             script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
             pump_until("the microphone failure was not reported", || {
                 matches!(
@@ -382,8 +383,10 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
                 script.audio.borrow().active.is_none(),
                 "a microphone that stopped was left open"
             );
+            pump_until("a failed reopen did not say why", || script.missing_mic()).await;
+            script.missing.set(false);
             pump_until("the microphone was not reopened", || {
-                script.opens.get() == 2
+                script.opens.get() == 3
             })
             .await;
             pump_until("the reopened microphone did not listen again", || {

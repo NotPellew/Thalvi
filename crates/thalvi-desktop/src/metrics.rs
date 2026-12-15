@@ -112,6 +112,9 @@ pub enum Event {
     /// Microphone audio was lost: `xrun` for a discontinuity the system reported, `queue_full`
     /// when the engine stopped reading for ten seconds.
     AudioGap,
+    /// One attempt to open a microphone: `ok` or the failure's code, how long it took, whether the
+    /// default or a chosen device, and on failure the step and the backend's error. Never a name.
+    MicrophoneOpen,
     /// One step of keeping the app updated: `check` and `download` carry the real latency of the
     /// update server; `install` is how long the restart into the new version took. Fields hold only
     /// the step, the channel and versions.
@@ -161,6 +164,7 @@ impl Event {
             Self::HostCall => "desktop_host_call",
             Self::ClipboardRestore => "desktop_clipboard_restore",
             Self::AudioGap => "desktop_audio_gap",
+            Self::MicrophoneOpen => "desktop_microphone_open",
             Self::Update => "desktop_update",
             Self::OverlayShown => "desktop_overlay_shown",
             Self::FieldWatch => "desktop_field_watch",
