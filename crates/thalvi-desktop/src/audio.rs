@@ -861,6 +861,7 @@ mod tests {
         assert_eq!(opens.len(), 1, "{written}");
         assert_eq!(opens[0]["outcome"], "device_missing");
         assert_eq!(opens[0]["device"], "chosen");
+        assert_eq!(opens[0]["stage"], "find");
         assert!(opens[0]["duration_ms"].is_number());
     }
 
