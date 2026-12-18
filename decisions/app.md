@@ -21,7 +21,7 @@ The running app: looks, settings, history and recordings, controls, errors and l
 - **The last dictation is an in-memory draft.** Settings → History & privacy holds the latest capture, even a failed or cancelled one, to
   edit and Copy; a newer capture waits while the draft is edited. Why: fix a dictation without dictating it again;
   Windows refuses to bring the bound window to the front from Settings, so Paste could not work there.
-  Rejected: persisting drafts, replacing edits, Paste into the bound window, a self-retrying partial delivery.
+  Rejected: persisting drafts, replacing edits, Paste into the bound window from Settings (a key pastes into the window in front), a self-retrying partial delivery.
 - **Desktop recordings by wake.** `recordings/` holds only recordings: `metrics.jsonl` and a
   `<date>/<time>/` folder per wake (`wake.wav`, `speech.wav`, `text.txt`). Wake metrics: near misses
   and quiet refusals, empty captures and a summary each minute.

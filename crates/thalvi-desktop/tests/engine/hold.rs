@@ -536,8 +536,9 @@ async fn the_wake_word_starts_a_capture_only_with_wake_words_on_and_the_hold_key
         Wake,
         Hold,
         WakeThenHold,
+        PasteLast,
     }
-    use Input::{Hold, Wake, WakeThenHold};
+    use Input::{Hold, PasteLast, Wake, WakeThenHold};
     const OFF: &str = r#"{"wake": {"enabled": false}}"#;
     // (config, switched before listening, input, what listen returns, whether the wake model scored)
     let cases = [
@@ -548,6 +549,7 @@ async fn the_wake_word_starts_a_capture_only_with_wake_words_on_and_the_hold_key
         (OFF, None, WakeThenHold, Some(WakeTrigger::Key), false),
         ("{}", Some(false), Wake, None, false),
         (OFF, Some(true), Wake, Some(WakeTrigger::Capture), true),
+        (OFF, None, PasteLast, Some(WakeTrigger::PasteLast), false),
     ];
     LocalSet::new()
         .run_until(async {
@@ -568,6 +570,10 @@ async fn the_wake_word_starts_a_capture_only_with_wake_words_on_and_the_hold_key
                 }
                 if matches!(input, Hold | WakeThenHold) {
                     rig.press().await;
+                }
+                if matches!(input, PasteLast) {
+                    rig.key.set_action(Action::PasteLast, true);
+                    settle().await;
                 }
                 if let Some(trigger) = expected {
                     assert_eq!(finished(task).await, trigger, "case {case}");

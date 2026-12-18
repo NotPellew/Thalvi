@@ -100,6 +100,14 @@ impl Draft {
             edited: false,
         })
     }
+
+    /// What Copy gives: the user's edits, else the cleanup of the pasted span, else the text.
+    fn copied(&self) -> &str {
+        match &self.corrected {
+            Some(corrected) if !self.edited => corrected,
+            _ => &self.text,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -153,14 +161,7 @@ impl Drafts {
         slot.current.as_ref().map(|draft| DraftView {
             id: draft.id,
             original: draft.original.clone(),
-            text: if draft.edited {
-                draft.text.clone()
-            } else {
-                draft
-                    .corrected
-                    .clone()
-                    .unwrap_or_else(|| draft.text.clone())
-            },
+            text: draft.copied().to_owned(),
             target: draft.target.clone(),
             outcome: draft.outcome,
             newer_waiting: slot.newer.is_some(),
@@ -182,6 +183,17 @@ impl Drafts {
                 draft.text = text;
             })
             .ok_or(NoDraft)
+    }
+
+    /// What the paste-last key pastes: the newest dictation as Copy gives it, even one waiting
+    /// behind an edited draft; `None` when it was cancelled or is blank.
+    #[must_use]
+    pub fn to_paste(&self) -> Option<String> {
+        let slot = self.slot();
+        let draft = slot.newer.as_ref().or(slot.current.as_ref())?;
+        let text = draft.copied();
+        (draft.outcome != DraftOutcome::Cancelled && !text.trim().is_empty())
+            .then(|| text.to_owned())
     }
 
     /// Drops the draft; a newer dictation that waited takes its place.
@@ -389,6 +401,81 @@ mod tests {
         discarded.discard();
         assert_eq!(discarded.view(), None);
         assert_eq!(discarded.edit("x".to_owned()), Err(NoDraft));
+    }
+
+    #[tokio::test]
+    async fn the_paste_last_key_takes_the_newest_dictation_as_copied_unless_cancelled_or_blank() {
+        let failed = CaptureOutcome::Failed {
+            error: CaptureError::MicStopped,
+            recoverable_text: Some("kept".to_owned()),
+        };
+        let refused =
+            FakeHost::default().failing("deliver", HostError::NothingTyped("Gone.".to_owned()));
+        for (label, host, outcome, edit, expected) in [
+            (
+                "delivered",
+                FakeHost::default(),
+                paste_outcome("hello"),
+                None,
+                Some("hello"),
+            ),
+            (
+                "edited",
+                FakeHost::default(),
+                paste_outcome("helo"),
+                Some("hello"),
+                Some("hello"),
+            ),
+            (
+                "edited to blank",
+                FakeHost::default(),
+                paste_outcome("hello"),
+                Some("  "),
+                None,
+            ),
+            (
+                "paste refused",
+                refused,
+                paste_outcome("hello"),
+                None,
+                Some("hello"),
+            ),
+            (
+                "capture failed",
+                FakeHost::default(),
+                failed,
+                None,
+                Some("kept"),
+            ),
+            (
+                "cancelled",
+                FakeHost::default(),
+                cancelled("hello"),
+                None,
+                None,
+            ),
+        ] {
+            let (drafts, _) = offered(host, &outcome).await;
+            if let Some(edit) = edit {
+                drafts.edit(edit.to_owned()).unwrap();
+            }
+            assert_eq!(drafts.to_paste().as_deref(), expected, "{label}");
+        }
+        assert_eq!(Drafts::default().to_paste(), None, "no dictation yet");
+
+        let (drafts, _) = offered(FakeHost::default(), &paste_outcome("old")).await;
+        drafts.edit("old fixed".to_owned()).unwrap();
+        drafts.offer(
+            left_by(FakeHost::default(), &paste_outcome("new"))
+                .await
+                .0
+                .unwrap(),
+        );
+        assert_eq!(
+            drafts.to_paste().as_deref(),
+            Some("new"),
+            "a newer dictation waiting"
+        );
     }
 
     #[tokio::test]

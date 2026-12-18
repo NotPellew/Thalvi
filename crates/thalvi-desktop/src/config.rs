@@ -1210,6 +1210,10 @@ mod tests {
                 "Record audio requires Hold mode",
             ),
             (
+                r#"{"keys": [{"action": "paste_last", "mode": "toggle", "key": "F7"}]}"#,
+                "Paste last dictation requires Start mode",
+            ),
+            (
                 r#"{"keys": [{"action": "dictate", "mode": "stop", "key": "F7"}]}"#,
                 "The Dictate keys can end a capture but none can start one. Give a row Hold or Toggle mode, or add a Start key.",
             ),
@@ -1227,6 +1231,7 @@ mod tests {
             r#"{"keys": [{"action": "dictate", "mode": "start", "key": "F7"},
                          {"action": "dictate", "mode": "stop", "key": "F8"}]}"#,
             r#"{"keys": [{"action": "dictate", "mode": "toggle", "key": "F7"}]}"#,
+            r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "F7"}]}"#,
             r#"{"keys": []}"#,
         ] {
             let config = keys(good).unwrap_or_else(|error| panic!("{good}: {error}"));

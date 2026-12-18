@@ -625,3 +625,39 @@ async fn scripted_feed_keeps_pause_keys_retry_and_a_connected_microphone() {
             .await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_is_none() {
+    use thalvi_desktop::hold::{Action, Refusal};
+
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let key = script.link.hold_input();
+            key.set_action(Action::PasteLast, true);
+            status_until(&mut script.status, "no dictation was not said", |status| {
+                matches!(status, Status::Failed { notice, .. } if notice == Refusal::NothingToPaste.notice())
+            })
+            .await;
+            assert_eq!(script.pasted(), Vec::<String>::new());
+
+            deliver(&mut script).await;
+            assert_eq!(script.pasted(), ["Hello"]);
+            key.set_action(Action::PasteLast, true);
+            pump_until("the last dictation was not pasted again", || {
+                script.pasted().len() == 2
+            })
+            .await;
+            assert_eq!(script.pasted(), ["Hello", "Hello"]);
+            status_until(&mut script.status, "the paste was not reported", |status| {
+                matches!(status, Status::Done { route, .. } if *route == CaptureRoute::Paste)
+            })
+            .await;
+            script.stop().await;
+        })
+        .await;
+}

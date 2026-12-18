@@ -64,7 +64,11 @@ where
         let mut misses = NearMisses::new(self.capture_threshold);
         let mut latency = Latency::default();
         let heard = self.scan(frames, &mut misses, &mut latency).await;
-        if heard.is_ok() && !self.ending_cues.is_empty() {
+        if matches!(
+            heard,
+            Ok(WakeTrigger::Capture | WakeTrigger::Key | WakeTrigger::Audio(_))
+        ) && !self.ending_cues.is_empty()
+        {
             self.cancel_tx
                 .send_modify(|count| *count = count.wrapping_add(1));
             while self.ending_cues.join_next().await.is_some() {}
@@ -166,12 +170,14 @@ where
         }
     }
 
-    /// Starts the capture, leaving the microphone open: the user talks from the press on.
+    /// Starts the capture, leaving the microphone open: the user talks from the press on. A
+    /// paste-last press starts none and is handed on.
     pub(super) fn begin_capture(&mut self, press: Press) -> WakeTrigger {
         let route = match press.action {
             Action::Audio => {
                 return WakeTrigger::Audio(super::AudioHold::new(press));
             }
+            Action::PasteLast => return WakeTrigger::PasteLast,
             Action::Dictate => crate::capture::CaptureRoute::Paste,
             Action::Write => crate::capture::CaptureRoute::Write,
         };

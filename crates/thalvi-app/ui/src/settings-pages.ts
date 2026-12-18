@@ -879,11 +879,18 @@ function recordKey(
   start.addEventListener("blur", cancel);
 }
 
-const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Record audio" };
+const KEY_ACTION_LABELS: Readonly<Record<KeyBind["action"], string>> = { dictate: "Dictate", write: "Write", audio: "Record audio", paste_last: "Paste last dictation" };
 const KEY_MODE_LABELS: Readonly<Record<KeyMode, string>> = { hold: "Hold", toggle: "Toggle", start: "Start", stop: "Stop" };
-const KEY_ACTIONS = (["dictate", "write", "audio"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
+const KEY_ACTIONS = (["dictate", "write", "audio", "paste_last"] as const).map((action) => [action, KEY_ACTION_LABELS[action]] as const);
 const KEY_MODES = (["hold", "toggle", "start", "stop"] as const).map((mode) => [mode, KEY_MODE_LABELS[mode]] as const);
-const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], "audio">, Readonly<Record<KeyMode, string>>>> = {
+/** The actions that fix their row's mode, with the hint each shows. */
+const FIXED_HINTS = {
+  audio: "Hold to record. Let go to paste the WAV.",
+  paste_last: "Press to paste the last dictation where you are typing.",
+} as const;
+type FixedAction = keyof typeof FIXED_HINTS;
+const fixedMode = (action: KeyBind["action"]): action is FixedAction => action in FIXED_HINTS;
+const MODE_HINTS: Readonly<Record<Exclude<KeyBind["action"], FixedAction>, Readonly<Record<KeyMode, string>>>> = {
   dictate: {
     hold: "Hold it, speak, let go to paste.",
     toggle: "Press to start, press again to stop and paste.",
@@ -914,12 +921,12 @@ function keybindRow(
   problem.classList.add("keybind-note");
   const describe = (saved: KeyBind): void => {
     shown.textContent = keyLabel(saved.key);
-    const recording = saved.action === "audio";
-    const how = recording ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
+    const fixed = fixedMode(saved.action);
+    const how = fixed ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
     meaning.textContent = `${how} · ${KEY_ACTION_LABELS[saved.action]}`;
-    hint.textContent = saved.action === "audio" ? "Hold to record. Let go to paste the WAV." : MODE_HINTS[saved.action][saved.mode];
+    hint.textContent = fixedMode(saved.action) ? FIXED_HINTS[saved.action] : MODE_HINTS[saved.action][saved.mode];
     mode.field.value = saved.mode;
-    mode.field.disabled = recording;
+    mode.field.disabled = fixed;
   };
   const clear = (): void => {
     applied.textContent = "";
@@ -943,13 +950,21 @@ function keybindRow(
     describe(saved);
   };
   const action = controls.draftSelect(KEY_ACTIONS, bind.action, (value) => {
-    mode.field.disabled = value === "audio";
-    void change((row) => value === "audio"
-      ? { key: row.key, action: value, mode: "hold" }
-      : { ...row, action: value }).catch(failed);
+    mode.field.disabled = fixedMode(value);
+    void change((row): KeyBind => {
+      switch (value) {
+        case "audio":
+          return { key: row.key, action: value, mode: "hold" };
+        case "paste_last":
+          return { key: row.key, action: value, mode: "start" };
+        case "dictate":
+        case "write":
+          return { key: row.key, action: value, mode: fixedMode(row.action) ? "hold" : row.mode };
+      }
+    }).catch(failed);
   }, "Action");
   const mode = controls.draftSelect(KEY_MODES, bind.mode, (value) => {
-    void change((row) => row.action === "audio" ? row : { ...row, mode: value }).catch(failed);
+    void change((row) => row.action === "audio" || row.action === "paste_last" ? row : { ...row, mode: value }).catch(failed);
   }, "Mode");
   describe(bind);
   const pick = button("Change…", () => {

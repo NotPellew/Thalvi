@@ -262,6 +262,39 @@ impl<S: Rig> Runner<S> {
         self.after_capture(requests, mode, None)
     }
 
+    /// Pastes the last dictation again into the window in front, or says there is none.
+    pub(super) async fn paste_last(&mut self) -> Flow {
+        let Some(text) = self.drafts.to_paste() else {
+            self.refuse_press(Refusal::NothingToPaste, 1);
+            return Flow::Continue;
+        };
+        let Some(session) = self.session.as_ref() else {
+            return Flow::Continue;
+        };
+        let recorder = session.engine.recorder();
+        let bound = self.delivery.bind(recorder).await;
+        self.publisher
+            .woke(bound.window(), self.delivery.copies_only());
+        self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
+        let refused = RefCell::new(Vec::new());
+        let finished = while_delivering(
+            self.delivery.paste_again(recorder, &bound, &text),
+            &mut self.key,
+            |refusal, count| {
+                report_refusal(recorder, refusal, count);
+                refused.borrow_mut().push(refusal);
+            },
+        )
+        .await;
+        let mode = delivered(
+            Some(finished),
+            Some(CaptureRoute::Paste),
+            FailureKind::Delivery,
+        );
+        self.publisher.mode(told(mode, &refused.into_inner()));
+        Flow::Continue
+    }
+
     fn after_capture(
         &mut self,
         mut requests: Requests,

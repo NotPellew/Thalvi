@@ -91,7 +91,7 @@ Add it under **Settings → Providers → Add a speech server**, kind **Streamin
 
 `thalvi-desktop` talks to the running app over a private local socket/pipe (commands never start the app or return dictated text) and exits `0` on `"ok": true`:
 
-- **Listening & capture:** `toggle`, `pause`, `resume`, `cancel`, `hold-start`, `hold-end`, `write-start`, `write-end`, `copy-error`
+- **Listening & capture:** `toggle`, `pause`, `resume`, `cancel`, `hold-start`, `hold-end`, `write-start`, `write-end`, `paste-last`, `copy-error`
 - **Status & UI:** `status` (Waybar JSON), `state` (JSON phase/overlay/recognizer), `watch [--json]`, `show [page]` (for example `show providers` for model setup or `show chat` for Writing), `quit`
 - **Setup & testing:** `models`, `model-download <wake|speech|chat> <name>`, `speech-check '<json>'`, `settings get`, `settings check '<json>'`, `settings set '<json>'`, `metrics summary`, `feed <wav-file>`
 

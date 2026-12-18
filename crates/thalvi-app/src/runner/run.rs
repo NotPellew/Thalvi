@@ -330,6 +330,7 @@ impl<S: Rig> Runner<S> {
                 Flow::Continue
             }
             Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => Box::pin(self.audio_hold(hold)).await,
+            Woke::Trigger(Ok(WakeTrigger::PasteLast)) => self.paste_last().await,
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
                 Box::pin(self.capture()).await
             }
@@ -363,7 +364,7 @@ impl<S: Rig> Runner<S> {
     }
 
     /// Says that `count` presses of the hold key started nothing, and why.
-    fn refuse_press(&self, refusal: Refusal, count: u64) {
+    pub(super) fn refuse_press(&self, refusal: Refusal, count: u64) {
         if let Some(session) = &self.session {
             report_refusal(session.engine.recorder(), refusal, count);
         } else {

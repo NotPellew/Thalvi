@@ -224,6 +224,8 @@ pub enum WakeTrigger {
     Key,
     /// Record only this press, optionally binding T3 for a paste on release.
     Audio(AudioHold),
+    /// The paste-last key went down: the caller pastes the last dictation again; nothing is captured.
+    PasteLast,
 }
 
 /// What the engine is doing right now.

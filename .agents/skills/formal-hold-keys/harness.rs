@@ -33,7 +33,7 @@ enum Key {
 fn key_of(action: Action) -> Key {
     match action {
         Action::Dictate => Key::Hold,
-        Action::Write | Action::Audio => Key::Other,
+        Action::Write | Action::Audio | Action::PasteLast => Key::Other,
     }
 }
 

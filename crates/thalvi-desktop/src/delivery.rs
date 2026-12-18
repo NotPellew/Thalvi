@@ -251,6 +251,17 @@ where
         }
     }
 
+    /// Pastes `text`, already final, into the window `bound` names, as a dictation's paste is,
+    /// with no watch for corrections.
+    pub async fn paste_again(
+        &self,
+        recorder: &Recorder,
+        bound: &Bound<H::Target>,
+        text: &str,
+    ) -> Finished {
+        self.paste_in(recorder, bound, text, false, false).await
+    }
+
     async fn paste_in(
         &self,
         recorder: &Recorder,

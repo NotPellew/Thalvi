@@ -14,6 +14,9 @@ Getting the words into the window, and the actions a capture can run.
 - **Hyprland clipboard recovery is best effort.** Thalvi uses `ext-data-control-v1`, then `wlr-data-control-unstable-v1`, and falls back to `wl-copy` without recovery. The snapshot reads formats under a 1 s transfer deadline and a 32 MiB limit. Recovery skips a newer copy the compositor has reported, but loses one made in the milliseconds between that check and the replacement.
   Why: serving the snapshot takes a multi-format clipboard owner; retaining what fit keeps a large format from costing the user the rest; neither protocol can replace only if unchanged, and Windows has a similar window.
   Rejected: comparing the bytes to the dictation (misses a newer copy of the same text), waiting for a compositor-side conditional replace (dictations would keep replacing the clipboard for good).
+- **A key pastes the last dictation again.** The `paste_last` action (Start mode only, no default key; agent `paste-last`) pastes the newest dictation, as Copy gives it, into the window in front through the dictation's paste path, without cleanup or a corrections watch; cancelled or blank ones say there is none, and a press is refused while capturing, delivering or paused.
+  Why: a dictation that went to the wrong field is one click and one key from the right one. Hyprland keeps its F-key-only rule: a held modifier would reach the paste.
+  Rejected: a mode of its own (Start already acts on the press alone), the edited draft over a newer dictation waiting behind it, reading History.
 - **Check, then paste.** Delivery re-verifies the bound window just before pressing keys,
   which go to whatever window is focused, except Hyprland's paste keys, which are addressed to it. Why: Enter and Windows
   input cannot be addressed to one window, so a switch in those milliseconds can misdirect them.

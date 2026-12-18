@@ -15,11 +15,14 @@ pub enum Action {
     Write,
     /// Record while held, then copy the WAV and paste it where [`AudioConfig`](crate::delivery::AudioConfig) allows.
     Audio,
+    /// Paste the last dictation again into the window in front; a press acts, the release does nothing.
+    #[serde(rename = "paste_last")]
+    PasteLast,
 }
 
 impl Action {
     /// Actions offered in Settings.
-    pub const ALL: [Self; 3] = [Self::Dictate, Self::Write, Self::Audio];
+    pub const ALL: [Self; 4] = [Self::Dictate, Self::Write, Self::Audio, Self::PasteLast];
 
     /// The name the config file and the metrics use.
     #[must_use]
@@ -28,6 +31,7 @@ impl Action {
             Self::Dictate => "dictate",
             Self::Write => "write",
             Self::Audio => "audio",
+            Self::PasteLast => "paste_last",
         }
     }
 
@@ -38,12 +42,13 @@ impl Action {
             Self::Dictate => "Dictate",
             Self::Write => "Write",
             Self::Audio => "Record audio",
+            Self::PasteLast => "Paste last dictation",
         }
     }
 }
 
-/// Why key rows cannot be used, in the words Settings shows: each key only once, and each action
-/// with a row that can start it and one that can end it.
+/// Why key rows cannot be used, in the words Settings shows: each key only once, and each capturing
+/// action with a row that can start it and one that can end it.
 pub(crate) fn validate_keys(keys: &[KeyBind]) -> Result<(), String> {
     let mut known: Vec<&KeyName> = Vec::new();
     for bind in keys {
@@ -59,9 +64,15 @@ pub(crate) fn validate_keys(keys: &[KeyBind]) -> Result<(), String> {
                 bind.action.label()
             ));
         }
+        if bind.action == Action::PasteLast && bind.mode != KeyMode::Start {
+            return Err(format!(
+                "{} requires Start mode. A press pastes; the release does nothing.",
+                bind.action.label()
+            ));
+        }
         known.push(&bind.key);
     }
-    for action in Action::ALL {
+    for action in [Action::Dictate, Action::Write, Action::Audio] {
         let rows: Vec<&KeyBind> = keys.iter().filter(|bind| bind.action == action).collect();
         if rows.is_empty() {
             continue;
