@@ -276,6 +276,8 @@ impl<S: Rig> Runner<S> {
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
         self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
+        // The engine took the press that asked for this paste; a later one finds the user waiting.
+        self.key.skip();
         let refused = RefCell::new(Vec::new());
         let finished = while_delivering(
             self.delivery.paste_again(recorder, &bound, &text),

@@ -654,9 +654,14 @@ async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_
             .await;
             assert_eq!(script.pasted(), ["Hello", "Hello"]);
             status_until(&mut script.status, "the paste was not reported", |status| {
-                matches!(status, Status::Done { route, .. } if *route == CaptureRoute::Paste)
+                matches!(status, Status::Done { .. })
             })
             .await;
+            assert!(
+                matches!(&*script.status.borrow(), Status::Done { route: CaptureRoute::Paste, notice, .. } if notice == "Delivered."),
+                "the press that pasted is no press refused meanwhile: {:?}",
+                script.status.borrow()
+            );
             script.stop().await;
         })
         .await;
