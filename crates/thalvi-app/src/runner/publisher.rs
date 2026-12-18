@@ -269,7 +269,8 @@ impl Publisher {
     /// failure does not hide it, and followers hear of it even when the status is unchanged, so
     /// an overlay that has hidden the failure shows it again.
     pub(super) fn refused(&self, refusal: Refusal) {
-        if refusal == Refusal::Paused || !self.failed() {
+        // Paused and an empty paste-last answer the press itself, so they replace an older failure.
+        if matches!(refusal, Refusal::Paused | Refusal::NothingToPaste) || !self.failed() {
             self.mode(Mode::Failed(Failure {
                 kind: FailureKind::Other,
                 notice: refusal.notice().to_owned(),

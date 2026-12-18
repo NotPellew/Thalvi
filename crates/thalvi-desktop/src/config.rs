@@ -1214,6 +1214,14 @@ mod tests {
                 "Paste last dictation requires Start mode",
             ),
             (
+                r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "Ctrl+Alt+KeyV"}]}"#,
+                "Paste last dictation needs a key without a modifier",
+            ),
+            (
+                r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "AltRight"}]}"#,
+                "Paste last dictation needs a key without a modifier",
+            ),
+            (
                 r#"{"keys": [{"action": "dictate", "mode": "stop", "key": "F7"}]}"#,
                 "The Dictate keys can end a capture but none can start one. Give a row Hold or Toggle mode, or add a Start key.",
             ),

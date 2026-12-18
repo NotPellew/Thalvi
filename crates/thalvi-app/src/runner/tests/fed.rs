@@ -628,7 +628,7 @@ async fn scripted_feed_keeps_pause_keys_retry_and_a_connected_microphone() {
 
 #[tokio::test(start_paused = true)]
 async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_is_none() {
-    use thalvi_desktop::hold::{Action, Refusal};
+    use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName, Refusal};
 
     LocalSet::new()
         .run_until(async {
@@ -638,8 +638,14 @@ async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_
             })
             .await;
             let key = script.link.hold_input();
+            let stop = KeyBind::new(Action::Dictate, KeyMode::Stop, KeyName::f9());
+            key.key(0, &stop, true);
+            status_until(&mut script.status, "the stop key was not refused", |status| {
+                matches!(status, Status::Failed { notice, .. } if notice == Refusal::NothingToStop.notice())
+            })
+            .await;
             key.set_action(Action::PasteLast, true);
-            status_until(&mut script.status, "no dictation was not said", |status| {
+            status_until(&mut script.status, "no dictation was not said over the earlier failure", |status| {
                 matches!(status, Status::Failed { notice, .. } if notice == Refusal::NothingToPaste.notice())
             })
             .await;

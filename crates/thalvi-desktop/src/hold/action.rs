@@ -70,6 +70,15 @@ pub(crate) fn validate_keys(keys: &[KeyBind]) -> Result<(), String> {
                 bind.action.label()
             ));
         }
+        // The paste goes out while the key is still down, so a held modifier would join Ctrl+V.
+        if bind.action == Action::PasteLast
+            && (!bind.key.modifiers().is_empty() || bind.key.is_altgr())
+        {
+            return Err(format!(
+                "{} needs a key without a modifier, such as F8: a held modifier would reach the paste.",
+                bind.action.label()
+            ));
+        }
         known.push(&bind.key);
     }
     for action in [Action::Dictate, Action::Write, Action::Audio] {
