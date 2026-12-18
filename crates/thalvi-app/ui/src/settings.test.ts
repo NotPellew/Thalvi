@@ -3847,12 +3847,28 @@ describe("live controls", () => {
       expect(mode?.value).toBe("hold");
       expect(mode?.disabled).toBe(true);
       expect(row.textContent).toContain("Let go to paste the WAV.");
-      expect(Array.from(row.querySelectorAll("option"), (option) => option.textContent)).toEqual(["Dictate", "Write", "Record audio", "Hold", "Toggle", "Start", "Stop"]);
+      expect(Array.from(row.querySelectorAll("option"), (option) => option.textContent)).toEqual(["Dictate", "Write", "Record audio", "Paste last dictation", "Hold", "Toggle", "Start", "Stop"]);
       expect(Array.from(row.querySelectorAll("button"), (node) => node.textContent)).toEqual(["Edit", "Change…", "Remove"]);
       choose(control("Key 1", "select"), "dictate");
       await settle();
       expect(mode?.disabled).toBe(false);
       expect(row.textContent).not.toContain("WAV");
+
+      choose(control("Key 1", "select"), "paste_last");
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+        keys: [{ action: "paste_last", mode: "start", key: "Alt+KeyZ" }, WRITE],
+      });
+      expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Paste last dictation");
+      expect(mode?.value).toBe("start");
+      expect(mode?.disabled).toBe(true);
+      expect(row.textContent).toContain("Press to paste the last dictation where you are typing.");
+      choose(control("Key 1", "select"), "write");
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+        keys: [{ action: "write", mode: "hold", key: "Alt+KeyZ" }, WRITE],
+      });
+      expect(mode?.disabled).toBe(false);
     });
 
     it("pastes recordings into every app unless switched off, and keeps listed apps to a copy", async () => {

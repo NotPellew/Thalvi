@@ -24,7 +24,7 @@ use crate::status::{Failure, FailureKind, Status};
 pub const EFFECT_WAIT: Duration = Duration::from_secs(3);
 
 /// The commands a refusal lists, so that it need not repeat the one that was sent.
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 23] = [
     "status",
     "state",
     "pause",
@@ -42,6 +42,7 @@ const COMMANDS: [&str; 22] = [
     "settings-set",
     "metrics-summary",
     "key",
+    "paste-last",
     "feed",
     "models",
     "model-download",
@@ -97,6 +98,8 @@ pub enum Request {
     WriteEnd,
     /// Row `row` of Settings → Keys went down or up, counting from 0.
     Key { row: usize, down: bool },
+    /// Paste the last dictation again into the window in front; the reply never holds its text.
+    PasteLast,
     /// Copy the report of the last error shown.
     CopyError,
     /// Open the settings window, at a page when one is named.
@@ -393,6 +396,7 @@ async fn handle(running: &impl Running, wait: Duration, request: Request) -> Str
         Request::WriteStart => hold_start(running, Action::Write, wait).await,
         Request::WriteEnd => hold_end(running, Action::Write, wait).await,
         Request::Key { row, down } => key_row(running, row, down, wait).await,
+        Request::PasteLast => paste_last(running, wait).await,
         Request::CopyError => copy_error(running).await,
     }
 }
@@ -778,6 +782,41 @@ async fn hold_end(running: &impl Running, kind: Action, wait: Duration) -> Strin
         took_effect(running)
     } else {
         no_effect(running, "The capture did not end.")
+    }
+}
+
+/// Presses the paste-last key and answers with how the paste ended, never with what it pasted.
+async fn paste_last(running: &impl Running, wait: Duration) -> String {
+    let mut status = running.status();
+    let refusal = match &*status.borrow_and_update() {
+        Status::Paused => Some("Thalvi is paused. Resume it first."),
+        current if capturing(current) => Some("A capture is already running."),
+        Status::Working { .. } => Some("The last text is still being delivered."),
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        return no_effect(running, refusal);
+    }
+    running.hold(Action::PasteLast, true);
+    let ended = tokio::time::timeout(wait, async {
+        while status.changed().await.is_ok() {
+            match &*status.borrow_and_update() {
+                Status::Done { notice, .. } => return Ok(notice.clone()),
+                Status::Failed { notice, .. } => return Err(notice.clone()),
+                _ => {}
+            }
+        }
+        Err("Thalvi stopped unexpectedly. Restart it.".to_owned())
+    })
+    .await;
+    match ended {
+        Ok(Ok(notice)) => done(json!({
+            "took_effect": true,
+            "state": phase(&running.status()),
+            "notice": notice,
+        })),
+        Ok(Err(notice)) => no_effect(running, &notice),
+        Err(_) => no_effect(running, "Thalvi did not paste the last dictation."),
     }
 }
 
@@ -1227,7 +1266,7 @@ mod tests {
         fn hold(&self, kind: Action, down: bool) {
             let key = match kind {
                 Action::Dictate => "hold",
-                Action::Write | Action::Audio => kind.name(),
+                Action::Write | Action::Audio | Action::PasteLast => kind.name(),
             };
             lock(&self.sent).push(format!("{key} {down}"));
             self.keys.set_action(kind, down);
@@ -1235,6 +1274,14 @@ mod tests {
                 return;
             }
             match (down, self.current()) {
+                (true, Status::Listening) if kind == Action::PasteLast => {
+                    self.set_status(Status::Done {
+                        target: Some("kitty".to_owned()),
+                        route: CaptureRoute::Paste,
+                        notice: "Delivered.".to_owned(),
+                        wake_words: true,
+                    });
+                }
                 (true, Status::Listening) => self.set_status(Status::Capturing {
                     target: Some("kitty".to_owned()),
                     committed: String::new(),
@@ -2119,6 +2166,31 @@ mod tests {
             "There is no key row 9; Settings → Keys has 2 rows, numbered from 0."
         );
         assert!(lock(&rig.fake.presses).take().is_none());
+    }
+
+    #[test]
+    fn paste_last_presses_its_key_and_replies_with_the_outcome_but_never_the_text() {
+        let rig = Rig::new("paste-last", "{}");
+        let reply = rig.ask(&Request::PasteLast);
+        assert_eq!(
+            reply,
+            json!({"ok": true, "took_effect": true, "state": "listening", "notice": "Delivered."})
+        );
+        assert_eq!(*lock(&rig.fake.sent), ["paste_last true"]);
+        let press = lock(&rig.fake.presses).take().expect("a press");
+        assert_eq!(
+            (press.action, press.mode),
+            (Action::PasteLast, KeyMode::Start)
+        );
+
+        rig.fake.set_status(capturing_status());
+        let refused = rig.ask(&Request::PasteLast);
+        assert_eq!(refused["took_effect"], false);
+        assert_eq!(refused["error"], "A capture is already running.");
+        assert!(
+            lock(&rig.fake.presses).take().is_none(),
+            "a refused paste presses nothing"
+        );
     }
 
     #[test]
@@ -3097,6 +3169,7 @@ mod tests {
             },
             Request::MetricsSummary,
             Request::Key { row: 0, down: true },
+            Request::PasteLast,
             Request::Feed { path },
             Request::Models,
             Request::ModelDownload {

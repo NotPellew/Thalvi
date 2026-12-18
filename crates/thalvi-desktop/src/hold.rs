@@ -551,6 +551,8 @@ pub enum Refusal {
     TooQuick,
     /// A Stop key was pressed while nothing was being dictated.
     NothingToStop,
+    /// The paste-last key was pressed with no dictation to paste.
+    NothingToPaste,
 }
 
 impl Refusal {
@@ -564,6 +566,7 @@ impl Refusal {
             Self::Capturing => "capturing",
             Self::TooQuick => "too_quick",
             Self::NothingToStop => "nothing_to_stop",
+            Self::NothingToPaste => "nothing_to_paste",
         }
     }
 
@@ -589,6 +592,7 @@ impl Refusal {
             Self::NothingToStop => {
                 "A stop key was pressed while nothing was being dictated, so nothing was pasted."
             }
+            Self::NothingToPaste => "No dictation to paste yet.",
         }
     }
 
@@ -602,6 +606,7 @@ impl Refusal {
             Self::Capturing => "Dictating — key ignored",
             Self::TooQuick => "Key released too quickly",
             Self::NothingToStop => "Nothing to stop — key ignored",
+            Self::NothingToPaste => "No dictation to paste yet",
         }
     }
 
@@ -643,6 +648,8 @@ pub struct HoldInput(Arc<watch::Sender<KeyState>>);
 const VIRTUAL_DICTATE: usize = usize::MAX;
 const VIRTUAL_WRITE: usize = VIRTUAL_DICTATE - 1;
 const VIRTUAL_AUDIO: usize = VIRTUAL_WRITE - 1;
+/// The row the `paste-last` command presses.
+const VIRTUAL_PASTE_LAST: usize = VIRTUAL_AUDIO - 1;
 
 impl HoldInput {
     #[must_use]
@@ -663,14 +670,16 @@ impl HoldInput {
         self.set_action(Action::Write, down);
     }
 
-    /// A virtual Hold press or release, independent of configured rows.
+    /// A virtual Hold press or release, independent of configured rows; paste-last acts on the
+    /// press alone.
     pub fn set_action(&self, action: Action, down: bool) {
-        let row = match action {
-            Action::Dictate => VIRTUAL_DICTATE,
-            Action::Write => VIRTUAL_WRITE,
-            Action::Audio => VIRTUAL_AUDIO,
+        let (row, mode) = match action {
+            Action::Dictate => (VIRTUAL_DICTATE, KeyMode::Hold),
+            Action::Write => (VIRTUAL_WRITE, KeyMode::Hold),
+            Action::Audio => (VIRTUAL_AUDIO, KeyMode::Hold),
+            Action::PasteLast => (VIRTUAL_PASTE_LAST, KeyMode::Start),
         };
-        self.change(row, action, KeyMode::Hold, down, None);
+        self.change(row, action, mode, down, None);
     }
 
     /// Row `row` of `binds` went down or up, as a compositor bind or the legacy agent command

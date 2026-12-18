@@ -116,6 +116,7 @@ async fn a_start_key_pressed_while_a_capture_runs_is_refused_visibly_and_the_cap
             let (mut rig, engine, frames) = Rig::new("{}");
             let toggle = bind(Action::Dictate, KeyMode::Toggle, "F9");
             let start = bind(Action::Write, KeyMode::Start, "F7");
+            let paste_last = bind(Action::PasteLast, KeyMode::Start, "F8");
             let task = capture_in(engine, frames, WakeTrigger::Key, None);
             settle().await;
             rig.press_row(0, &toggle).await;
@@ -124,10 +125,14 @@ async fn a_start_key_pressed_while_a_capture_runs_is_refused_visibly_and_the_cap
             rig.at(230).await;
             rig.say(300, Say::Final("hello")).await;
             rig.press_row(1, &start).await;
-            assert!(
+            rig.press_row(2, &paste_last).await;
+            assert_eq!(
                 rig.notices()
-                    .contains(&Refusal::Capturing.notice().to_owned()),
-                "{:?}",
+                    .iter()
+                    .filter(|notice| *notice == Refusal::Capturing.notice())
+                    .count(),
+                2,
+                "each press is refused once: {:?}",
                 rig.notices()
             );
             assert!(
