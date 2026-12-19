@@ -3,6 +3,7 @@
 # Usage: powershell -File desktop.ps1 -Script run_windows.ps1 -Arguments "-Lane edge" [-Owner "thread title"]
 param([Parameter(Mandatory)][string]$Script, [string]$Arguments = "", [string]$Owner = "thalvi browse-bench")
 $B = $PSScriptRoot; $lock = "$env:USERPROFILE\vox-desktop.lock"; $log = "$B\results\desktop-$([IO.Path]::GetFileNameWithoutExtension($Script)).log"
+New-Item -ItemType Directory -Force "$B\results" | Out-Null
 if (Test-Path $lock) { throw "desktop busy: $(Get-Content $lock)" }
 "$Owner $(Get-Date -Format o)" | Set-Content $lock
 try {

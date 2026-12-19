@@ -28,6 +28,7 @@ npm ci
 powershell -ExecutionPolicy Bypass -File edge.ps1 -Action pair      # once
 powershell -ExecutionPolicy Bypass -File run_windows.ps1 -Lane edge
 powershell -ExecutionPolicy Bypass -File run_windows.ps1 -Lane firefox -Firefox C:\path\to\firefox.exe
+Start-Process python -ArgumentList fakeapp.py, 18777   # the batches stop their own fixture; these two need one
 powershell -ExecutionPolicy Bypass -File edge_cold.ps1
 node bench_pw.mjs 12 0 msedge headed
 ```

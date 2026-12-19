@@ -19,17 +19,21 @@ function Launch([string[]]$urls) {
     "--load-extension=`"$ext`"") + $(if ($Headless) { @("--headless=new") } else { @() }) + $urls
   # A new --user-data-dir makes the launched process this profile's browser process; remember it to stop only it.
   $p = Start-Process $edge -ArgumentList $flags -PassThru
-  $p.Id | Set-Content "$B\results\edge.pid"
+  "$($p.Id) $($p.StartTime.Ticks)" | Set-Content "$B\results\edge.pid"
 }
 
 function StopOurs {
   $pidFile = "$B\results\edge.pid"
   if (Test-Path $pidFile) {
     # Ask the browser process to close (without /T, which Windows refuses while children run); force only leftovers.
-    $id = Get-Content $pidFile
-    taskkill /PID $id 2>&1 | Out-Null
-    Start-Sleep 3
-    taskkill /PID $id /T /F 2>&1 | Out-Null
+    $id, $started = (Get-Content $pidFile) -split " "
+    # Windows reuses PIDs: act only if the process is still the one we started.
+    $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if ($proc -and $proc.StartTime.Ticks -eq $started) {
+      taskkill /PID $id 2>&1 | Out-Null
+      Start-Sleep 3
+      taskkill /PID $id /T /F 2>&1 | Out-Null
+    }
     Remove-Item $pidFile
     Start-Sleep 2
   }
