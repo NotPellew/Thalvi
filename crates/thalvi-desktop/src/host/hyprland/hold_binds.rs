@@ -13,7 +13,7 @@ use crate::host::command::{CommandRunner, tool};
 use crate::host::{HoldReport, HoldSource, HoldWatch, HostError};
 
 /// What the user is told when Hyprland's reloads can no longer be followed.
-const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloads. The hold keys stop working after a reload until Thalvi is restarted.";
+const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloads. Thalvi's shortcuts stop working after a reload until Thalvi is restarted.";
 
 /// One bind Thalvi asks of Hyprland: a key without modifiers that runs `command`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +79,7 @@ impl Row {
 
     /// Whether the bind reports Thalvi's Control key, whoever wrote it.
     fn is_thalvi_control(&self) -> bool {
-        self.runs_thalvi() && self.arg.split_whitespace().last() == Some(&"control-toggle")
+        self.runs_thalvi() && self.arg.split_whitespace().next_back() == Some("control-toggle")
     }
 
     /// Whether this is a Thalvi bind whose program, the first shell word, is an absolute path that no longer exists.
@@ -528,7 +528,13 @@ pub(super) fn bind<R: CommandRunner + 'static>(
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
 ) -> Result<HoldSource, HostError> {
-    watch(run, installed, wanted(exe, keys)?.into(), events, tell)
+    Ok(watch(
+        run,
+        installed,
+        wanted(exe, keys)?.into(),
+        events,
+        tell,
+    ))
 }
 
 /// Binds the Control key in Hyprland to `exe`'s `control-toggle` command on its press alone, and
@@ -552,7 +558,7 @@ pub(super) fn bind_control<R: CommandRunner + 'static>(
         release: false,
         command: format!("{} control-toggle", quoted(exe)?),
     };
-    watch(run, installed, vec![bind].into(), events, tell)
+    Ok(watch(run, installed, vec![bind].into(), events, tell))
 }
 
 /// Keeps `binds` in Hyprland and puts them back after a config reload announced on `events`;
@@ -564,7 +570,7 @@ fn watch<R: CommandRunner + 'static>(
     binds: Arc<[Bind]>,
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
-) -> Result<HoldSource, HostError> {
+) -> HoldSource {
     let shared = Arc::new(Shared {
         run,
         installed,
@@ -596,10 +602,10 @@ fn watch<R: CommandRunner + 'static>(
         shared,
         close_events,
     });
-    Ok(match refusal {
+    match refusal {
         Some(reason) => HoldSource::Refused { reason, watch },
         None => HoldSource::Watching(watch),
-    })
+    }
 }
 
 #[cfg(test)]

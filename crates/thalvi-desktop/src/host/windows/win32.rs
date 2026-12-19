@@ -304,13 +304,13 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// Ends the hook thread's message loop when dropped, and waits for the hook to be removed.
-struct HookThread {
+/// Stops a dedicated message loop and waits for its thread to unregister its input source.
+struct MessageThread {
     id: u32,
     join: Option<JoinHandle<()>>,
 }
 
-impl Drop for HookThread {
+impl Drop for MessageThread {
     fn drop(&mut self) {
         // SAFETY: plain values; the thread runs a message loop that ends on WM_QUIT.
         let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
@@ -367,7 +367,7 @@ pub(super) fn watch_hold_keys(
         })
         .map_err(|error| refused(&error.to_string()))?;
     match ready.recv() {
-        Ok(Ok(id)) => Ok(HoldWatch::new(HookThread {
+        Ok(Ok(id)) => Ok(HoldWatch::new(MessageThread {
             id,
             join: Some(join),
         })),
@@ -416,23 +416,6 @@ fn virtual_key(key: &KeyName) -> u32 {
     unsafe { MapVirtualKeyW(scan, kind) }
 }
 
-/// Ends the Control key thread's message loop when dropped, and waits for the hot key to be
-/// unregistered on that thread.
-struct HotKeyThread {
-    id: u32,
-    join: Option<JoinHandle<()>>,
-}
-
-impl Drop for HotKeyThread {
-    fn drop(&mut self) {
-        // SAFETY: plain values; the thread runs a message loop that ends on WM_QUIT.
-        let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
 /// Starts the Control key `key` as a Windows hot key on a thread of its own, reporting each press
 /// to `on_press`. Dropping the watch unregisters the key.
 pub(super) fn watch_control_key(key: &KeyName, on_press: OnPress) -> Result<HoldWatch, HostError> {
@@ -465,7 +448,7 @@ pub(super) fn watch_control_key(key: &KeyName, on_press: OnPress) -> Result<Hold
         })
         .map_err(|error| control_refused(&name, &error.to_string()))?;
     match ready.recv() {
-        Ok(Ok(id)) => Ok(HoldWatch::new(HotKeyThread {
+        Ok(Ok(id)) => Ok(HoldWatch::new(MessageThread {
             id,
             join: Some(join),
         })),

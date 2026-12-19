@@ -254,9 +254,10 @@ impl Desktop {
     pub fn watch_control_key(
         key: &KeyName,
         on_press: impl Fn() + Send + Sync + 'static,
+        on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
-            Session::Hyprland => Hyprland::watch_control_key(key, on_press),
+            Session::Hyprland => Hyprland::watch_control_key(key, on_press, on_problem),
             Session::Gnome => Gnome::watch_control_key(key, on_press),
         }
     }

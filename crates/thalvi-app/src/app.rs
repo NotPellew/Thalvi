@@ -670,9 +670,13 @@ fn watch_command(config: &DesktopConfig, link: &EngineLink) -> Result<Option<Hol
         return Ok(None);
     }
     let command = link.command.clone();
-    command_registration(Desktop::watch_control_key(&config.control_key, move || {
-        let _ = command.press();
-    }))
+    command_registration(Desktop::watch_control_key(
+        &config.control_key,
+        move || {
+            let _ = command.press();
+        },
+        link.hold_problems(),
+    ))
     .map(Some)
 }
 

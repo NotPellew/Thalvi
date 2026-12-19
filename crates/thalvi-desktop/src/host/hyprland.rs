@@ -129,8 +129,7 @@ impl Hyprland {
 
     /// Binds the Control key in Hyprland to the running program's `control-toggle` command, which
     /// reports the press to the running app, so `_on_press` is not called. The bind goes when the
-    /// watch is dropped, and comes back after a config reload. Problems found after this returns
-    /// are logged, since no call is left to carry them.
+    /// watch is dropped, and comes back after a config reload. Later refusals go to `on_problem`.
     ///
     /// [`HoldSource::Refused`] when another bind holds the key or Hyprland refuses the bind; its
     /// watch binds it at the next config reload that allows it.
@@ -140,6 +139,7 @@ impl Hyprland {
     pub fn watch_control_key(
         key: &KeyName,
         _on_press: impl Fn() + Send + Sync + 'static,
+        on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         /// Shared by every Control key watch, since a key change has two at once.
         static INSTALLED: LazyLock<Installed> = LazyLock::new(Installed::default);
@@ -155,11 +155,7 @@ impl Hyprland {
             &exe,
             key,
             Events::system(),
-            |report| {
-                if let HoldReport::Problem(problem) = report {
-                    tracing::warn!("The Control key: {problem}");
-                }
-            },
+            on_problem,
         )
     }
 }

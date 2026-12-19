@@ -382,6 +382,7 @@ impl Windows {
     pub fn watch_control_key(
         key: &KeyName,
         on_press: impl Fn() + Send + Sync + 'static,
+        _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         win32::watch_control_key(key, Box::new(on_press)).map(HoldSource::Watching)
     }
