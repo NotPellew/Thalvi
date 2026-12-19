@@ -14,13 +14,14 @@ earlier runs, everything else is a proposal.
   network; UIA, input, browser, URI and planner replies check it before each primitive. Stop drops queued work and
   grants, releases held keys, holds until a new request; an in-flight step may finish and is reported. Why: Stop waits
   on nothing. Rejected: the capture Stop key (it delivers); spoken Stop as a guarantee (best-effort, on partials too).
-- **Physical input pauses; only the user resumes.** Raw Input plus hooks; Thalvi tags its SendInput in `dwExtraInfo`
-  and ignores only that; the hook thread does nothing slow. Takeover drops grants; resume re-observes first.
-  Why: `LLKHF_INJECTED` can't tell Thalvi from other tools, and Windows drops hooks slower than 1000 ms.
-  Rejected: automatic resume (to evaluate later for look actions).
-- **Scoped live element model.** Active window and targets kept current by UIA events plus targeted re-reads; opaque
-  handles re-bind by fingerprint only when unique, and a re-bound target carries no grant. Why: whole-tree snapshots
-  cost 352-387 ms through Windows-MCP 0.9.1 (measured, Windows), and runtime IDs can be reused. Rejected: snapshots.
+- **Physical input pauses; only the user resumes.** Raw Input (`RIDEV_INPUTSINK`) detects takeover; the hook only takes
+  the Stop key and does nothing slow. Thalvi's SendInput carries a `dwExtraInfo` tag, the only input ignored. Takeover
+  drops grants; resume re-observes. Why: the tag reaches hook and Raw Input; a stalled hook missed a key Raw Input saw
+  (measured, Windows 11); `LLKHF_INJECTED` can't tell tools apart. Rejected: a hook-only listener; automatic resume.
+- **Scoped element model, effects confirmed.** Find targets once by cache request and hold their patterns; events and
+  re-reads keep them current. An effect counts on its event plus one property re-read, since some providers send none;
+  pattern calls move focus, so check it first. Handles re-bind by unique fingerprint, without grants. Why: call plus
+  event 13-24 ms p50, snapshot loop 1.3-1.5 s (measured, Win 11). Rejected: snapshots; Invoke events (Chromium 0/189).
 - **Typed actions with checked effects.** Before dispatch: target identity, preconditions, foreground field for keys,
   hit test for pointer. Each action declares its effect and ends applied, not applied, unknown, not dispatched or
   cancelled by a deadline; a modal or focus jump pauses. Nothing uncertain or cancelled is retried in any lane.
