@@ -214,12 +214,7 @@ where
         config: &DesktopConfig,
         recorder: &Recorder,
     ) -> Option<Finished> {
-        let links = match outcome {
-            CaptureOutcome::Accepted(request) if request.route != CaptureRoute::Task => {
-                self.links(bound, config)
-            }
-            _ => Links::Plain,
-        };
+        let links = || self.links(bound, config);
         match outcome {
             CaptureOutcome::Cancelled { .. } => None,
             CaptureOutcome::Failed {
@@ -243,16 +238,16 @@ where
                         &request.text,
                         false,
                         config.stt.learn_from_corrections,
-                        links,
+                        links(),
                     )
                     .await
                 }
                 CaptureRoute::Write => {
-                    self.paste_in(recorder, bound, &request.text, false, false, links)
+                    self.paste_in(recorder, bound, &request.text, false, false, links())
                         .await
                 }
                 CaptureRoute::Submit => {
-                    self.paste_in(recorder, bound, &request.text, true, false, links)
+                    self.paste_in(recorder, bound, &request.text, true, false, links())
                         .await
                 }
                 CaptureRoute::Task => self.run_task(recorder, config, &request.text).await,

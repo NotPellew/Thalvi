@@ -114,7 +114,7 @@
     },
     "crates/thalvi-desktop/src/delivery.rs": {
       "items": {
-        "Delivery::finish": "d0094abf36bcef2eea08d1bec3764680a1486346492de2dd514b7fa842ce03a3",
+        "Delivery::finish": "72c337b52ce5386c825d1b06484022d3f5c3b9c623cd3503ba9bb576a6ccf547",
         "Delivery::paste_in": "b0718b7c98e6f294a164b385f823fe12a8a0efea50d2cabf4db890d23a022ba0",
         "Delivery::call": "42f082e6ee63029ee179d4a9e5ce055b86b948d0077df4e8e77bcb1f2b0dbca3"
       }

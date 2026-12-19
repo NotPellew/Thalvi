@@ -222,16 +222,21 @@ mod tests {
         FakeHost,
         CaptureRoute,
         &'static str,
-        &'static str,
+        (&'static str, &'static str),
         &'static [&'static str],
     );
 
-    const T3: &str =
-        r#"{"apps": {"t3": {"classes": ["the editor"], "references": "t3-pull-request"}}}"#;
+    const T3: &str = r#"{"stt": {"learn_from_corrections": true}, "apps": {"t3": {"classes": ["the editor"], "references": "t3-pull-request"}}}"#;
     const PLAIN: &str = r#"{"apps": {"t3": {"classes": ["the editor"]}}}"#;
-    const NOT_OFFERED: &str =
-        "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.";
-    const PARTIAL: &str = "The window changed. Part of the text was already pasted. Captured text is on the clipboard.";
+    const NOT_OFFERED: (&str, &str) = (
+        UNLINKED,
+        "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.",
+    );
+    const UNLINKED: &str = "Delivered — PR not linked";
+    const PARTIAL: (&str, &str) = (
+        "Some text may have been pasted",
+        "The window changed. Part of the text was already pasted. Captured text is on the clipboard.",
+    );
     const HYPRLAND: &str = "Thalvi can link pull requests on Windows only so far.";
 
     fn link_cases() -> Vec<LinkCase> {
@@ -241,7 +246,7 @@ mod tests {
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "look at PR #1114 please",
-                "Delivered.",
+                ("Delivered", "Delivered."),
                 &[
                     "deliver:the editor:\"look at PR #1114\":enter=false",
                     "link:the editor:1114",
@@ -265,7 +270,7 @@ mod tests {
                 FakeHost::default().offering(&[3, 4]),
                 CaptureRoute::Submit,
                 "PR #3 and pull request #4",
-                "Delivered.",
+                ("Delivered", "Delivered."),
                 &[
                     "deliver:the editor:\"PR #3\":enter=false",
                     "link:the editor:3",
@@ -279,7 +284,7 @@ mod tests {
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "PR #1114",
-                "Delivered.",
+                ("Delivered", "Delivered."),
                 &[
                     "deliver:the editor:\"PR #1114\":enter=false",
                     "link:the editor:1114",
@@ -293,7 +298,10 @@ mod tests {
                 ),
                 CaptureRoute::Paste,
                 "PR #1 and PR #2 done",
-                "Delivered. Thalvi can link pull requests on Windows only so far.",
+                (
+                    UNLINKED,
+                    "Delivered. Thalvi can link pull requests on Windows only so far.",
+                ),
                 &[
                     "deliver:the editor:\"PR #1\":enter=false",
                     "link:the editor:1",
@@ -326,23 +334,32 @@ mod tests {
                 FakeHost::default().portal(),
                 CaptureRoute::Paste,
                 "look at PR #1114 please",
-                "Delivered. GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
-                &["deliver:the editor:\"look at PR #1114 please\":enter=false"],
+                (
+                    UNLINKED,
+                    "Delivered. GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
+                ),
+                &[
+                    "watch_field",
+                    "deliver:the editor:\"look at PR #1114 please\":enter=false",
+                ],
             ),
             (
                 T3,
                 FakeHost::default().portal(),
                 CaptureRoute::Paste,
                 "look at #1114 please",
-                "Delivered.",
-                &["deliver:the editor:\"look at #1114 please\":enter=false"],
+                ("Delivered", "Delivered."),
+                &[
+                    "watch_field",
+                    "deliver:the editor:\"look at #1114 please\":enter=false",
+                ],
             ),
             (
                 PLAIN,
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "look at PR #1114 please",
-                "Delivered.",
+                ("Delivered", "Delivered."),
                 &["deliver:the editor:\"look at PR #1114 please\":enter=false"],
             ),
             (
@@ -350,8 +367,11 @@ mod tests {
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "see hashtag #1114",
-                "Delivered.",
-                &["deliver:the editor:\"see hashtag #1114\":enter=false"],
+                ("Delivered", "Delivered."),
+                &[
+                    "watch_field",
+                    "deliver:the editor:\"see hashtag #1114\":enter=false",
+                ],
             ),
         ]
     }
@@ -370,7 +390,11 @@ mod tests {
                 .finish(&accepted(route, text), &bound, &config, &recorder)
                 .await
                 .unwrap();
-            assert_eq!(finished.notice, notice, "{text}");
+            assert_eq!(
+                (finished.headline.as_str(), finished.notice.as_str()),
+                notice,
+                "{text}"
+            );
             assert_eq!(
                 delivery.host.calls(),
                 [&["capture_target"][..], expected].concat(),

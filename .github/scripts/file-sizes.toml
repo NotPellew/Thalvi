@@ -17,7 +17,7 @@
 "crates/thalvi-desktop/src/chat.rs" = 1030
 "crates/thalvi-desktop/src/config.rs" = 2334
 "crates/thalvi-desktop/src/cues.rs" = 1074
-"crates/thalvi-desktop/src/delivery.rs" = 1826
+"crates/thalvi-desktop/src/delivery.rs" = 1821
 "crates/thalvi-desktop/src/device.rs" = 1007
 "crates/thalvi-desktop/src/hold.rs" = 2477
 "crates/thalvi-desktop/src/host/gnome.rs" = 1392
