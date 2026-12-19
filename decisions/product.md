@@ -3,7 +3,7 @@
 What Thalvi is, the desktops it runs on and what it is built from.
 
 - **Thalvi is the desktop voice accessory.** The Rust desktop app owns native audio, wake words,
-  recognition and window delivery, and remembers nothing beyond its settings, opt-in recordings and
+  recognition, window delivery and, when switched on, driving apps for the user at the computer, and remembers nothing beyond its settings, opt-in recordings and
   dictation history. Why: Vardli owns anything that remembers, decides or acts while the user is away,
   and the conversation server duplicated it. Rejected: Thalvi as Vardli's voice front end, freezing the
   server (it lives at tag `conversation-final`).
