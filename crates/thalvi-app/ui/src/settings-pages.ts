@@ -2838,7 +2838,7 @@ function appsTable({ settings, controls, apply }: PageContext, onApps: () => voi
         }, "destructive");
         remove.setAttribute("aria-label", `Remove ${appName}`);
         removes.push([appName, remove]);
-        const edit = (label: string, values: readonly string[], key: keyof AppSettings): HTMLElement =>
+        const edit = (label: string, values: readonly string[], key: "classes" | "executables" | "input_keys"): HTMLElement =>
           miniField(label, controls.text(listText(values), (value) =>
             apply((next) => {
               const entry = next.apps[appName];
