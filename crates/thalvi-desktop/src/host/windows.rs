@@ -5,6 +5,7 @@ mod clipboard;
 mod field;
 mod overlay;
 mod pipe;
+pub(super) mod uia;
 mod win32;
 
 use std::fmt;

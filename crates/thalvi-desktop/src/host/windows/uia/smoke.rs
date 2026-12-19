@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::host::uia::{Action, Effect, Outcome, Query, Scope, connect};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::{Child, Command};
+use windows::Win32::UI::Accessibility::{UIA_EditControlTypeId, UIA_GroupControlTypeId};
 
 struct Fixture(Child);
 impl Drop for Fixture {
@@ -145,9 +146,22 @@ $group.Controls.AddRange(@($button,$edit,$label))
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let mut buf = [0; 4096];
-        stream.read_exact(&mut buf[..4]).unwrap();
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Thalvi UIA Edge fixture</title><input aria-label='Entry'><button onclick=\"document.querySelector('span').textContent='Count '+(++window.n)\">Advance</button><span>Count 0</span><script>window.n=0</script>").unwrap();
+        for line in BufReader::new(&stream).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        let page = r#"<title>Thalvi UIA Edge fixture</title>
+            <input aria-label="Entry">
+            <button onclick="advance()">Advance</button>
+            <span role="group" aria-label="Count 0">Counter</span>
+            <script>
+                let n = 0;
+                function advance() {
+                    document.querySelector('span').setAttribute('aria-label', 'Count ' + (++n));
+                }
+            </script>"#;
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",page.len()).unwrap();
     });
     let profile = std::env::temp_dir().join(format!("thalvi-uia-{}", std::process::id()));
     let edge = Fixture(
