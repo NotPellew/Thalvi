@@ -2,7 +2,7 @@
   "files": {
     "crates/thalvi-desktop/src/hold.rs": {
       "items": {
-        "KeyState": "80145d8fd0d9ac3a7a97fedc30a3f79d2b56e30e5b46c0ade143ece74edbf4c9",
+        "KeyState": "0b829231f159067d351e5e804a7992723d4e3b495aefae137f02d01d3a0f5e2a",
         "KeyBind": "3f64437b258c044d4c76f60500f6b0fbd87a37ab38033c7f26b05d531b3bc40e",
         "KeyMode": "f9cc7541875deb6368cafa3d171d75e1e3377ee1b7e34c776fa5625cbd8bd30c",
         "Cutoff": "4c5fe4e4741c5cdb69a1174424490948fc92f0f2bcee1e643afc0eeb755591a3",

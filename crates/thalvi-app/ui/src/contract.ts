@@ -2,7 +2,7 @@
 
 import type { SettingsPatch } from "./patch.ts";
 
-export type Route = "paste" | "write" | "submit" | "task";
+export type Route = "paste" | "write" | "submit" | "task" | "control";
 
 /** What a failure stopped: only `delivery` means a capture's text did not reach its destination. */
 export type FailureKind = "delivery" | "recognizer" | "other";
@@ -34,7 +34,7 @@ export type Status =
   | { state: "writing"; target: string | null; text: string } // the writing model is at work; text is what has come in so far; cancellable until the paste
   | { state: "thinking"; target: string | null } // the writing model is reasoning and has written no text yet; cancellable
   | { state: "startingChat"; target: string | null; again: boolean } // the chat model on this computer is starting before it writes; again: after it stopped
-  | { state: "working"; target: string | null; route: Route } // delivery has started; the capture can no longer be cancelled
+  | { state: "working"; target: string | null; route: Route } // Control remains cancellable during execution
   | { state: "transcribing"; target: string | null; route: Route }
   | { state: "finishing"; target: string | null; route: Route } // a released hold whose recognizer is catching up; cancellable
   | { state: "cleaningUp"; target: string | null } // a dictation is being cleaned before it is pasted; cancellable
@@ -222,6 +222,10 @@ export interface Settings {
   recordings: { metrics: boolean; text: boolean; audio: boolean };
   /** The keys Settings → Keys lists, in order. */
   keys: KeyBind[];
+  /** Whether the Control route runs spoken play requests as intents; off unless the user switches it on. */
+  desktop_control: boolean;
+  /** The key that starts and ends a Control request, such as `Alt+KeyC` or `F11`. */
+  control_key: string;
   /** Whether the Record audio key pastes, and the apps (Hyprland class or Windows program file) that only get a copy. */
   audio: { paste: boolean; skip: string[] };
   /** The chat endpoint that writes dictation out; null until one is set up. */
@@ -242,6 +246,7 @@ export interface HistoryEntry {
   timestamp_ms: number;
   text: string;
   target: string | null;
+  route?: Route;
   outcome: HistoryOutcome;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;

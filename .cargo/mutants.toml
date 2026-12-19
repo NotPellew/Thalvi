@@ -48,6 +48,8 @@ exclude_re = [
     "^crates/thalvi-desktop/src/engine/start.rs:\\d+:\\d+: replace Engine<R, W, C>::keeps_sent -> bool with true$",
     # Equivalent: frame and release orders come from one process-wide counter, so they are equal only after it wraps.
     "^crates/thalvi-desktop/src/hold.rs:\\d+:\\d+: replace < with <= in Cutoff::precedes$",
+    # Equivalent: a command tap and a queued frame each take a distinct Order::next() from that same counter.
+    "^crates/thalvi-desktop/src/engine/live.rs:\\d+:\\d+: replace < with <= in Live<S>::after_release$",
     # Equivalent: the down branch returns right after the write, and every later key event reconciles the bits before reading them.
     "^crates/thalvi-desktop/src/hold.rs:\\d+:\\d+: replace \\|= with &= in HoldHook::on_modifier$",
     # Equivalent: drive's frames.failure() check above the match intercepts every interrupting frame error first, and both production FrameSources (Frames, and Fed through its microphone) report every error next() returns through failure(), so this arm only ever runs for errors whose guard is false anyway.

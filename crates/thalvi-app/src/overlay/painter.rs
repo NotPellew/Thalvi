@@ -762,7 +762,23 @@ mod tests {
 
     #[test]
     fn the_cancel_button_shows_only_on_a_capture_the_desktop_lets_be_clicked() {
-        for status in [capturing(), Status::CleaningUp { target: None }] {
+        let route = CaptureRoute::Control;
+        for status in [
+            capturing(),
+            Status::CleaningUp { target: None },
+            Status::Finishing {
+                target: None,
+                route,
+            },
+            Status::Transcribing {
+                target: None,
+                route,
+            },
+            Status::Working {
+                target: None,
+                route,
+            },
+        ] {
             for (look, dark) in looks() {
                 let mut painter = painter(1.0, look, dark);
                 let with = painter.draw(&view(&status, true), 0.0).bgra.clone();

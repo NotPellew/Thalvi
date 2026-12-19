@@ -6,6 +6,7 @@ pub mod capture;
 pub mod chat;
 pub mod chosen;
 pub mod config;
+pub use engine::control;
 pub mod cues;
 pub mod delivery;
 pub mod device;

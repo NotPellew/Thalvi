@@ -231,3 +231,87 @@ async fn copy_audio_only_keeps_frames_inside_the_hold_and_never_opens_recognitio
         })
         .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn control_only_hears_between_taps_and_only_cancel_is_an_ending() {
+    use thalvi_desktop::control::{CommandCapture, command_input};
+    enum End {
+        Final,
+        AlreadyListening,
+        Cancel,
+        Partial,
+        Behind,
+    }
+    LocalSet::new()
+        .run_until(async {
+            for ending in [
+                End::Final,
+                End::AlreadyListening,
+                End::Cancel,
+                End::Partial,
+                End::Behind,
+            ] {
+                let (mut rig, mut engine, mut frames) = Rig::new("{}");
+                rig.feed.send(quiet(81));
+                let (end, input) = command_input();
+                rig.feed.send(quiet(84));
+                if matches!(ending, End::AlreadyListening) {
+                    // The listener can consume the first command frame before the runner sees the tap.
+                    tokio::select! {
+                        biased;
+                        result = engine.listen(&mut frames) => panic!("listener ended: {result:?}"),
+                        () = std::future::ready(()) => {}
+                    }
+                }
+                let task = tokio::task::spawn_local(async move {
+                    let outcome = engine.capture_control(&mut frames, input).await;
+                    engine.finish().await;
+                    outcome
+                });
+                settle().await;
+                rig.server.ready();
+                settle().await;
+                rig.at(230).await;
+                if matches!(ending, End::Partial | End::Behind) {
+                    rig.say(300, Say::Final("play One on Spotify")).await;
+                    if matches!(ending, End::Partial) {
+                        rig.say(340, Say::Partial("no, play Two")).await;
+                    } else {
+                        rig.server.behind(true);
+                    }
+                    end.set(false);
+                    let outcome = finished(task).await;
+                    assert!(
+                        matches!(
+                            outcome,
+                            CommandCapture::Failed(CaptureError::Recognizer(_), _)
+                        ),
+                        "{outcome:?}"
+                    );
+                    continue;
+                }
+                rig.say(300, Say::Final("open example.org")).await;
+                rig.say(340, Say::Final("submit")).await;
+                if matches!(ending, End::Cancel) {
+                    rig.say(380, Say::Final("never mind")).await;
+                    assert!(matches!(finished(task).await, CommandCapture::Cancelled(_)));
+                } else {
+                    rig.feed.send(quiet(82));
+                    end.set(false);
+                    rig.feed.send(quiet(83));
+                    rig.say(390, Say::Final("do that")).await;
+                    assert_eq!(
+                        finished(task).await,
+                        CommandCapture::Settled("open example.org submit do that".into())
+                    );
+                    let audio = tags(&rig.sent());
+                    assert_eq!(audio.first(), Some(&84), "{audio:?}");
+                    assert!(
+                        audio.contains(&82) && !audio.contains(&81) && !audio.contains(&83),
+                        "{audio:?}"
+                    );
+                }
+            }
+        })
+        .await;
+}

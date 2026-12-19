@@ -1089,6 +1089,61 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
   };
 }
 
+/** The Desktop control switch and its one key: a press starts a request, the next ends it. */
+function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageContext): HTMLElement[] {
+  const toggle = controls.toggle(settings.desktop_control, (wanted) => apply((next) => {
+    next.desktop_control = wanted;
+  }));
+  if (holdKeyUnavailable !== null) {
+    return [row("Desktop control", [
+      "There’s no global Control key on this desktop.",
+      "Use thalvi-desktop control-toggle to start and end a request.",
+      "Choose Cancel on the overlay to stop it.",
+    ], toggle)];
+  }
+  const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(settings.control_key));
+  const applied = el("small", { class: "applied keybind-applied", role: "status" });
+  const problem = note();
+  problem.classList.add("keybind-note");
+  const describe = (): void => {
+    shown.textContent = keyLabel(settings.control_key);
+  };
+  const change = button("Change…", () => {
+    for (const notice of [applied, problem]) say(notice, "");
+    recordKey(
+      change,
+      shown,
+      [problem, applied],
+      (name) => {
+        void apply((next) => {
+          next.control_key = name;
+        }, { explain: (reason) => keyNotice(reason, name) }).then(() => {
+          applied.textContent = APPLIED_TEXT;
+          describe();
+        }, (error: unknown) => {
+          say(problem, errorText(error));
+          describe();
+        });
+      },
+      describe,
+    );
+  });
+  describe();
+  return [
+    row("Desktop control", [
+      "Press the Control key, say what to play.",
+      "Press it again to send the request.",
+      "The words are never pasted or copied.",
+      "Off: the key does nothing.",
+    ], { node: el("span", { class: "stack" }, toggle.node), field: toggle.field }),
+    row("Control key", [
+      "One key: press to start, again to end.",
+      "While a request runs, a press stops it.",
+    ],
+      { node: el("span", { class: "stack" }, el("span", { class: "trow keys-summary" }, shown, change), applied, problem), field: change }),
+  ];
+}
+
 /** Where the Record audio key pastes: a switch for every app and a list of apps that only get a copy. */
 function audioPaste({ holdKeyUnavailable, settings, controls, apply, backend }: PageContext): HTMLElement[] {
   if (holdKeyUnavailable !== null) return [];
@@ -3137,7 +3192,8 @@ function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: str
   const when = new Date(entry.timestamp_ms);
   const time = el("time", { datetime: when.toISOString() }, WHEN.format(when));
   const header = el("header", {}, time);
-  if (entry.target !== null) header.append(el("span", { class: "target" }, entry.target));
+  const target = entry.route === "control" ? "Control" : entry.target;
+  if (target !== null) header.append(el("span", { class: "target" }, target));
   header.append(el("span", { class: "outcome" }, OUTCOMES[entry.outcome]));
   const result = el("p", { class: "note", role: "status", hidden: true });
   const body = entry.corrected ?? entry.text;
@@ -3550,6 +3606,7 @@ export function buildPages(context: PageContext): Page[] {
   const paste = pasteKeysRow(context);
   const wakeHead = wakeHeads(context);
   const keys = keybinds(context);
+  const control = desktopControl(context);
   const recorded = audioPaste(context);
   const captureLimits = limits(context);
   const cmds = commands(context);
@@ -3564,7 +3621,7 @@ export function buildPages(context: PageContext): Page[] {
   const aboutRow = about(context, build);
 
   const PAGES: readonly (readonly [id: string, title: string, summary: string, items: readonly LayoutItem[]])[] = [
-    ["listening", "Listening & keys", "Microphone, wake words, keyboard shortcuts and capture limits.", [
+    ["listening", "Listening & keys", "Microphone, wake words, keyboard shortcuts, desktop control and capture limits.", [
       { heading: "Right now", rows: [
         mic.banners,
         mic.listening,
@@ -3581,6 +3638,7 @@ export function buildPages(context: PageContext): Page[] {
         keys.rows,
         keys.add,
       ] },
+      { heading: "Desktop control", rows: [control] },
       { heading: "Recorded audio", rows: [recorded] },
       { heading: "Capture limits", rows: [captureLimits] },
     ]],

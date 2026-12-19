@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 946b186cdd3a1c0f51ebb1112b7e1126ed334febbdafe4a67b909c5bc7784ac1 # shrinks to case = Case { shape: Buffered, connect_ms: 0, lag_ms: 81, cue_ms: 0, captures: [Capture { idle_ms: 0, phase_ms: 1, start: Wake { ending_gap: 1 }, speech: [], cancel_ms: None }] }
+cc 50a0e6c4d272f1c7daf6c3047122093ab5abb27a7e258e0b1dc6bcb3ed93f807 # shrinks to case = Case { shape: Streaming, connect_ms: 0, lag_ms: 0, cue_ms: 0, captures: [Capture { idle_ms: 0, phase_ms: 1, start: Hold { release_ms: 428 }, speech: [Stretch { gap: 0, frames: 3 }], cancel_ms: None }, Capture { idle_ms: 0, phase_ms: 1, start: Hold { release_ms: 531 }, speech: [Stretch { gap: 0, frames: 3 }], cancel_ms: None }] }

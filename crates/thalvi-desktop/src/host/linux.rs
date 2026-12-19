@@ -214,6 +214,11 @@ impl Desktop {
     pub fn default_hold_keys() -> (KeyName, KeyName) {
         Hyprland::default_hold_keys()
     }
+    /// The shortcut used when Desktop control is enabled without an override.
+    #[must_use]
+    pub fn default_control_key() -> KeyName {
+        KeyName::f11()
+    }
 
     /// Refuses the keys this desktop can never bind, without binding anything; a key that is
     /// merely taken is found only when the keys are watched.
@@ -241,6 +246,23 @@ impl Desktop {
         match Session::detect()? {
             Session::Hyprland => Hyprland::watch_hold_keys(keys, on_change, on_problem),
             Session::Gnome => Gnome::watch_hold_keys(keys, on_change, on_problem),
+        }
+    }
+
+    /// Reports each press of the Control key `key` to `on_press` until the returned watch is
+    /// dropped. On Hyprland the bind invokes the running program's `control-toggle` command,
+    /// which reports the press to the running app. GNOME returns [`HoldSource::Unavailable`].
+    ///
+    /// # Errors
+    /// As for [`Self::watch_hold_keys`].
+    pub fn watch_control_key(
+        key: &KeyName,
+        on_press: impl Fn() + Send + Sync + 'static,
+        on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
+    ) -> Result<HoldSource, HostError> {
+        match Session::detect()? {
+            Session::Hyprland => Hyprland::watch_control_key(key, on_press, on_problem),
+            Session::Gnome => Ok(Gnome::control_key()),
         }
     }
 
@@ -423,6 +445,14 @@ impl Host for Desktop {
             Self::Hyprland(host) => host.restore_clipboard(),
             Self::Gnome(host) => host.restore_clipboard(),
         }
+    }
+
+    fn focus_service(
+        &self,
+        _service: crate::control::Service,
+        _permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        crate::control::Focus::Unsupported
     }
 
     fn focus_app(&self, app: &App) -> Result<Target, HostError> {

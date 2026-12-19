@@ -376,6 +376,7 @@ impl<S: Rig> Runner<S> {
     /// Acts on a control message while nothing is being captured.
     pub(super) async fn handle(&mut self, control: Control) -> Flow {
         match control {
+            Control::Command(request) => return Box::pin(self.command(*request)).await,
             Control::SetListening(on) => self.set_listening(on).await,
             Control::ToggleListening => self.set_listening(self.paused).await,
             Control::Cancel => {

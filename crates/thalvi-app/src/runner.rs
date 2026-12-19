@@ -30,6 +30,7 @@ use rig::{DesktopRig, Rig};
 use run::{Runner, Shared};
 
 mod apply;
+mod command;
 mod microphone;
 mod publisher;
 mod requests;
@@ -55,6 +56,7 @@ pub(crate) struct HostSwitches {
 /// What the app asks of the engine.
 #[derive(Debug)]
 pub enum Control {
+    Command(Box<command::Command>),
     /// Off closes the microphone; on opens it again.
     SetListening(bool),
     /// Toggle the runner-owned listening intent, including while starting.
@@ -132,6 +134,7 @@ pub(crate) struct StoreHandles {
 
 /// The app's side of the engine thread.
 pub struct EngineLink {
+    pub(crate) command: command::Toggle,
     control: mpsc::UnboundedSender<Control>,
     /// Set on quit, so an engine build stops at once while other controls wait in order.
     quitting: watch::Sender<bool>,
@@ -243,6 +246,7 @@ impl EngineLink {
         let (key, key_state) = HoldInput::new();
         let (stopped_tx, stopped) = std_mpsc::channel();
         let link = Self {
+            command: command::Toggle::new(control.clone()),
             control,
             quitting,
             publisher: Arc::clone(&publisher),
@@ -292,6 +296,15 @@ impl EngineLink {
     }
 
     pub fn send(&self, control: Control) {
+        match &control {
+            Control::Cancel
+            | Control::Quit
+            | Control::SetListening(false)
+            | Control::ToggleListening => {
+                self.command.stop();
+            }
+            _ => {}
+        }
         // The engine thread is gone only while the app quits or after it failed.
         let _ = self.control.send(control);
     }

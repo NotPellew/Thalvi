@@ -400,6 +400,13 @@ pub fn settings_json(config: &DesktopConfig) -> Result<Value, String> {
             "keys".to_owned(),
             serde_json::to_value(&config.keys).unwrap_or(Value::Null),
         );
+        // The file keeps the Control switch only when it is on and the key only when it differs
+        // from the desktop's default; the form shows both.
+        settings.insert("desktop_control".to_owned(), config.desktop_control.into());
+        settings.insert(
+            "control_key".to_owned(),
+            Value::String(config.control_key.to_string()),
+        );
     }
     // The file keeps the switch only when it is off; the form always shows it.
     if let Some(wake) = settings.get_mut("wake").and_then(Value::as_object_mut) {
@@ -781,6 +788,41 @@ mod tests {
                 {"action": "write", "mode": "hold", "key": "F10"},
             ])
         );
+    }
+
+    #[test]
+    fn the_form_shows_the_control_switch_and_key_and_the_file_keeps_only_differences() {
+        let (store, dir) = store("desktop-control");
+        let file = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
+        };
+        let defaults = store_defaults();
+        let mut settings = settings_json(&defaults).unwrap();
+        assert_eq!(settings["desktop_control"], json!(false));
+        assert_eq!(
+            settings["control_key"],
+            json!(defaults.control_key.to_string())
+        );
+        store.save(settings.clone(), &defaults).unwrap();
+        assert!(file().get("desktop_control").is_none(), "off is not stored");
+        assert!(
+            file().get("control_key").is_none(),
+            "the desktop's default key is not stored"
+        );
+
+        settings["desktop_control"] = json!(true);
+        settings["control_key"] = json!("F7");
+        let saved = store.save(settings, &defaults).unwrap();
+        assert!(saved.desktop_control);
+        assert_eq!(saved.control_key.to_string(), "F7");
+        assert_eq!(file()["desktop_control"], json!(true));
+        assert_eq!(file()["control_key"], json!("F7"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut refused = settings_json(&saved).unwrap();
+        refused["control_key"] = json!("Nope");
+        let reason = Store::check(refused, &saved).unwrap_err();
+        assert!(reason.contains("is not a key name"), "{reason}");
     }
 
     #[test]

@@ -198,6 +198,7 @@ describe("pages", () => {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "start dictation by voice", "threshold (dictation)"],
           Keys: ["key 1", "key 2", "add a keybind"],
+          "Desktop control": ["desktop control", "control key"],
           "Recorded audio": ["paste recordings", "don't paste in"],
           "Capture limits": ["stop after silence", "stop after"],
         },
@@ -3671,6 +3672,8 @@ describe("live controls", () => {
       expect(() => rowOf("Keys")).toThrow("no row Keys");
       expect(() => rowOf("Key 1")).toThrow("no row Key 1");
       expect(() => rowOf("Paste recordings")).toThrow("no row Paste recordings");
+      expect(() => rowOf("Control key")).toThrow("no row Control key");
+      expect(rowOf("Desktop control").textContent).toContain("Cancel on the overlay");
       // A search filters it like any group without a matching row.
       typeIn(root.querySelector<HTMLInputElement>('input[type="search"]') as HTMLInputElement, "microphone");
       expect(getComputedStyle(keys).display).toBe("none");
@@ -4512,8 +4515,9 @@ describe("history", () => {
   });
 
   it("lists the entries newest first with their time, target, outcome and text", async () => {
-    await openHistory(ENTRIES);
+    await openHistory([{ id: 40, timestamp_ms: Date.UTC(2026, 10, 4), text: "play One on Spotify", target: null, route: "control", outcome: "cancelled" }, ...ENTRIES]);
     expect(cards().map(shown)).toEqual([
+      { time: "2026-11-04T00:00:00.000Z", target: "Control", outcome: "Cancelled", text: "play One on Spotify" },
       { time: "2026-11-03T09:30:00.000Z", target: "Slack", outcome: "Delivered", text: "Remind me to call." },
       { time: "2026-11-02T18:05:00.000Z", target: null, outcome: "Failed", text: "The window was gone." },
       { time: "2026-11-01T07:00:00.000Z", target: "Firefox", outcome: "Cancelled", text: "Never mind this one" },
@@ -5080,4 +5084,55 @@ describe("removing an opening phrase or app style", () => {
       expect(labelOf(document.activeElement)).toBe(labelOf(expected ?? null));
     },
   );
+});
+
+describe("desktop control", () => {
+  function press(code: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean } = {}): void {
+    window.dispatchEvent(new KeyboardEvent("keydown", { code, bubbles: true, cancelable: true, ...modifiers }));
+  }
+
+  const NOT_A_KEY = "Tab can't be used as a key. Use a letter, a digit, Space or F1 to F12, alone or with Ctrl, Shift, Alt or Win.";
+
+  it("saves the switch on its own", async () => {
+    const stub = await open({ ...SETTINGS, desktop_control: true });
+    goTo("listening");
+    const row = rowOf("Desktop control");
+    expect(row.textContent).toContain("Off: the key does nothing.");
+    const input = control("Desktop control", "input");
+    expect(input.checked).toBe(true);
+    flip(input);
+    await settle();
+    expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ desktop_control: false }]);
+    expect(sent(stub).desktop_control).toBe(false);
+  });
+
+  it("records the key that starts and ends a control request", async () => {
+    const stub = await open();
+    goTo("listening");
+    const row = rowOf("Control key");
+    expect(row.querySelector("kbd")?.textContent).toBe("Alt+C");
+    within(row, "Change…").click();
+    expect(row.querySelector("kbd")?.textContent).toBe("Press the new key. Escape cancels.");
+    press("KeyG", { ctrlKey: true });
+    await settle();
+    expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ control_key: "Ctrl+KeyG" }]);
+    expect(row.querySelector("kbd")?.textContent).toBe("Ctrl+G");
+    expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
+    expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
+  });
+
+  it("keeps the key and says why when the new one is no key", async () => {
+    const stub = await open();
+    goTo("listening");
+    stub.backend.saveSettings.mockRejectedValue(
+      'The key "Tab" is not a key name such as Alt+KeyZ: modifiers Ctrl, Shift, Alt or Win, then a key such as KeyZ, Digit1, F9 or Space, joined by +.',
+    );
+    const row = rowOf("Control key");
+    within(row, "Change…").click();
+    press("Tab");
+    await settle();
+    expect(row.querySelector("kbd")?.textContent).toBe("Alt+C");
+    expect(row.querySelector(".keybind-note")?.textContent).toBe(NOT_A_KEY);
+    expect(row.querySelector(".keybind-applied")?.textContent ?? "").toBe("");
+  });
 });

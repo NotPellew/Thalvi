@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 
-use crate::hold::{KeyBind, KeyMode};
+use crate::hold::{KeyBind, KeyMode, KeyName};
 use crate::host::command::{CommandRunner, tool};
 use crate::host::{HoldReport, HoldSource, HoldWatch, HostError};
 
 /// What the user is told when Hyprland's reloads can no longer be followed.
-const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloads. The hold keys stop working after a reload until Thalvi is restarted.";
+const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloads. Thalvi's shortcuts stop working after a reload until Thalvi is restarted.";
 
 /// One bind Thalvi asks of Hyprland: a key without modifiers that runs `command`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +60,12 @@ impl Row {
         self.modmask == 0 && self.key.eq_ignore_ascii_case(key)
     }
 
-    /// Whether the bind reports one of Thalvi's key rows, whoever wrote it.
+    /// Whether the bind runs Thalvi's own program, whoever wrote it.
+    fn runs_thalvi(&self) -> bool {
+        self.dispatcher == "exec" && self.arg.to_ascii_lowercase().contains("thalvi")
+    }
+
+    /// Whether the bind reports one of Thalvi's hold key rows, whoever wrote it.
     fn is_thalvi_hold(&self) -> bool {
         let words: Vec<&str> = self.arg.split_whitespace().collect();
         let legacy = words.last().is_some_and(|word| {
@@ -69,14 +74,17 @@ impl Row {
         let row = words.len() >= 3
             && words[words.len() - 3] == "key"
             && matches!(words[words.len() - 1], "down" | "up");
-        self.dispatcher == "exec"
-            && self.arg.to_ascii_lowercase().contains("thalvi")
-            && (legacy || row)
+        self.runs_thalvi() && (legacy || row)
     }
 
-    /// Whether this is a Thalvi hold bind whose program, the first shell word, is an absolute path that no longer exists.
+    /// Whether the bind reports Thalvi's Control key, whoever wrote it.
+    fn is_thalvi_control(&self) -> bool {
+        self.runs_thalvi() && self.arg.split_whitespace().next_back() == Some("control-toggle")
+    }
+
+    /// Whether this is a Thalvi bind whose program, the first shell word, is an absolute path that no longer exists.
     fn is_leftover(&self) -> bool {
-        if !self.is_thalvi_hold() {
+        if !(self.is_thalvi_hold() || self.is_thalvi_control()) {
             return false;
         }
         let mut word = String::new();
@@ -113,16 +121,20 @@ fn quoted(exe: &Path) -> Result<String, HostError> {
 
 /// Refuses a key with a modifier, and `AltGr`, which is one: Hyprland types a held modifier into the paste.
 pub(super) fn check(keys: &[KeyBind]) -> Result<(), HostError> {
-    match keys
-        .iter()
-        .find(|bind| !bind.key.modifiers().is_empty() || bind.key.is_altgr())
-    {
-        Some(bind) => Err(HostError::Unsupported(format!(
-            "Hyprland can bind only F1 to F12 without a modifier for the keys, not {}.",
-            bind.key
-        ))),
-        None => Ok(()),
+    keys.iter().try_for_each(|bind| key_alone(&bind.key))
+}
+
+/// Refuses one key Hyprland can take only alone, without a modifier.
+///
+/// # Errors
+/// [`HostError::Unsupported`] naming the key.
+fn key_alone(key: &KeyName) -> Result<(), HostError> {
+    if key.modifiers().is_empty() && !key.is_altgr() {
+        return Ok(());
     }
+    Err(HostError::Unsupported(format!(
+        "Hyprland can bind only F1 to F12 without a modifier for the keys, not {key}."
+    )))
 }
 
 /// The binds each row needs: a Hold key fires on its press and its release, and Toggle, Start and
@@ -160,7 +172,8 @@ struct Changes<'a> {
 fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Changes<'a>, String> {
     let mut keys: Vec<&str> = wanted.iter().map(|bind| bind.key.as_str()).collect();
     keys.dedup();
-    let (mut doubled, mut taken, mut replace) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut doubled, mut control_doubled, mut taken, mut replace) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for key in keys {
         let (leftovers, others): (Vec<_>, Vec<_>) =
             rows.iter().filter(|row| row.on(key)).partition(|row| {
@@ -177,6 +190,8 @@ fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Cha
         }
         if conflicts.iter().any(|row| row.is_thalvi_hold()) {
             doubled.push(key);
+        } else if conflicts.iter().any(|row| row.is_thalvi_control()) {
+            control_doubled.push(key);
         } else if !conflicts.is_empty() {
             taken.push(key);
         }
@@ -186,6 +201,12 @@ fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Cha
         notices.push(format!(
             "Hyprland already binds {} to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them.",
             doubled.join(" and ")
+        ));
+    }
+    if !control_doubled.is_empty() {
+        notices.push(format!(
+            "Hyprland already binds {} to Thalvi with binds this Thalvi did not add, so one press would reach the running Thalvi twice. Remove the control-toggle lines from hyprland.conf, or quit the other Thalvi that holds them.",
+            control_doubled.join(" and ")
         ));
     }
     match taken[..] {
@@ -507,10 +528,53 @@ pub(super) fn bind<R: CommandRunner + 'static>(
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
 ) -> Result<HoldSource, HostError> {
+    Ok(watch(
+        run,
+        installed,
+        wanted(exe, keys)?.into(),
+        events,
+        tell,
+    ))
+}
+
+/// Binds the Control key in Hyprland to `exe`'s `control-toggle` command on its press alone, and
+/// keeps it bound through config reloads announced on `events`. Dropping the watch removes it.
+///
+/// Problems that come later, with no call to return them from, go to `tell`.
+///
+/// # Errors
+/// A key Hyprland cannot take, or an unusable program path. A bind in the way returns a waiting watch.
+pub(super) fn bind_control<R: CommandRunner + 'static>(
+    run: Arc<R>,
+    installed: Installed,
+    exe: &Path,
+    key: &KeyName,
+    events: io::Result<Events>,
+    tell: impl Fn(HoldReport) + Send + Sync + 'static,
+) -> Result<HoldSource, HostError> {
+    key_alone(key)?;
+    let bind = Bind {
+        key: key.to_string(),
+        release: false,
+        command: format!("{} control-toggle", quoted(exe)?),
+    };
+    Ok(watch(run, installed, vec![bind].into(), events, tell))
+}
+
+/// Keeps `binds` in Hyprland and puts them back after a config reload announced on `events`;
+/// dropping the watch removes them. A bind in the way refuses with a waiting watch that binds at
+/// the next reload that allows it.
+fn watch<R: CommandRunner + 'static>(
+    run: Arc<R>,
+    installed: Installed,
+    binds: Arc<[Bind]>,
+    events: io::Result<Events>,
+    tell: impl Fn(HoldReport) + Send + Sync + 'static,
+) -> HoldSource {
     let shared = Arc::new(Shared {
         run,
         installed,
-        binds: wanted(exe, keys)?.into(),
+        binds,
         state: Mutex::new(State::Waiting),
         tell: Box::new(tell),
     });
@@ -538,10 +602,10 @@ pub(super) fn bind<R: CommandRunner + 'static>(
         shared,
         close_events,
     });
-    Ok(match refusal {
+    match refusal {
         Some(reason) => HoldSource::Refused { reason, watch },
         None => HoldSource::Watching(watch),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1458,6 +1522,175 @@ mod tests {
             following.notices.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    /// Binds the Control key `key` in `hypr` with no event stream, collecting what the user is told.
+    fn bind_control_key(
+        hypr: &Compositor,
+        installed: &Installed,
+        exe: &str,
+        key: &str,
+    ) -> (Result<HoldWatch, HostError>, mpsc::Receiver<String>) {
+        let (told, notices) = mpsc::channel();
+        let watch = bind_control(
+            Arc::clone(&hypr.runner),
+            installed.clone(),
+            Path::new(exe),
+            &KeyName::parse(key).unwrap(),
+            Err(io::ErrorKind::NotFound.into()),
+            move |notice| {
+                if let HoldReport::Problem(notice) = notice {
+                    let _ = told.send(notice);
+                }
+            },
+        )
+        .and_then(watching);
+        (watch, notices)
+    }
+
+    #[test]
+    fn the_control_key_binds_the_running_programs_control_toggle_on_its_press() {
+        let hypr = Compositor::new(Vec::new());
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert!(watch.is_ok());
+        assert_eq!(
+            hypr.commands(),
+            [
+                "hyprctl -j binds".to_owned(),
+                format!("hyprctl --batch keyword bind , F11, exec, '{EXE}' control-toggle"),
+            ]
+        );
+        assert_eq!(
+            hypr.bound(),
+            [("F11".to_owned(), false, format!("'{EXE}' control-toggle"))]
+        );
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+        assert_eq!(
+            hypr.commands().last().map(String::as_str),
+            Some("hyprctl --batch keyword unbind , F11")
+        );
+    }
+
+    #[test]
+    fn a_control_key_with_a_modifier_or_altgr_binds_nothing() {
+        for key in ["Alt+KeyC", "Ctrl+F11", "AltRight"] {
+            let hypr = Compositor::new(Vec::new());
+            let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, key);
+            let Err(HostError::Unsupported(reason)) = watch else {
+                panic!("{key} was bound");
+            };
+            assert_eq!(
+                reason,
+                format!(
+                    "Hyprland can bind only F1 to F12 without a modifier for the keys, not {key}."
+                )
+            );
+            assert_eq!(hypr.commands(), Vec::<String>::new(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_control_key_another_bind_holds_is_refused_and_nothing_is_bound() {
+        let hypr = Compositor::new(vec![row("F11", false, "exec", "obs --start")]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert_eq!(
+            watch.err(),
+            Some(HostError::Unsupported(
+                "F11 is already bound in Hyprland. Pick another key or remove that bind."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(hypr.commands(), ["hyprctl -j binds"]);
+        assert_eq!(hypr.bound().len(), 1);
+    }
+
+    #[test]
+    fn an_identical_control_bind_is_adopted_and_goes_with_the_watch() {
+        let existing = row("F11", false, "exec", &format!("'{EXE}' control-toggle"));
+        let hypr = Compositor::new(vec![existing]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert!(watch.is_ok());
+        assert_eq!(hypr.commands(), ["hyprctl -j binds".to_owned()]);
+        assert_eq!(hypr.bound().len(), 1);
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+    }
+
+    #[test]
+    fn a_leftover_control_bind_from_a_gone_program_is_replaced() {
+        let gone = "/tmp/.mount_ThalviGone/usr/bin/thalvi-desktop";
+        assert!(!Path::new(gone).exists());
+        let hypr = Compositor::new(vec![row(
+            "F11",
+            false,
+            "exec",
+            &format!("'{gone}' control-toggle"),
+        )]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert!(watch.is_ok());
+        assert_eq!(
+            hypr.commands(),
+            [
+                "hyprctl -j binds".to_owned(),
+                format!(
+                    "hyprctl --batch keyword unbind , F11; keyword bind , F11, exec, '{EXE}' control-toggle"
+                ),
+            ]
+        );
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+    }
+
+    #[test]
+    fn a_live_control_bind_this_thalvi_did_not_add_is_refused() {
+        let hypr = Compositor::new(vec![row(
+            "F11",
+            false,
+            "exec",
+            "thalvi-desktop control-toggle",
+        )]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert_eq!(
+            watch.err(),
+            Some(HostError::Unsupported(
+                "Hyprland already binds F11 to Thalvi with binds this Thalvi did not add, so one press would reach the running Thalvi twice. Remove the control-toggle lines from hyprland.conf, or quit the other Thalvi that holds them.".to_owned()
+            ))
+        );
+        assert_eq!(hypr.commands(), ["hyprctl -j binds"]);
+        assert_eq!(hypr.bound().len(), 1);
+    }
+
+    #[test]
+    fn a_config_reload_puts_the_control_bind_back() {
+        let hypr = Compositor::new(Vec::new());
+        let (mut hyprland, ours) = UnixStream::pair().unwrap();
+        let (told, reports) = mpsc::channel();
+        let watch = bind_control(
+            Arc::clone(&hypr.runner),
+            Installed::default(),
+            Path::new(EXE),
+            &KeyName::parse("F11").unwrap(),
+            Events::on(ours),
+            move |report| {
+                let _ = told.send(report);
+            },
+        )
+        .and_then(watching)
+        .unwrap();
+        assert_eq!(
+            hypr.bound(),
+            [("F11".to_owned(), false, format!("'{EXE}' control-toggle"))]
+        );
+        hypr.binds.lock().unwrap().clear();
+        hyprland.write_all(b"configreloaded>>\n").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Working);
+        assert_eq!(
+            hypr.bound(),
+            [("F11".to_owned(), false, format!("'{EXE}' control-toggle"))]
+        );
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
     }
 
     #[test]

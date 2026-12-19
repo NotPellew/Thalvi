@@ -128,7 +128,7 @@ where
             });
             Some(Cutoff::at(press.at))
         } else {
-            if elapsed < MIN_HOLD {
+            if held.route != CaptureRoute::Control && elapsed < MIN_HOLD {
                 self.hold_end = Some("too_short");
                 return Some(Done::Failed(CaptureError::HoldTooShort));
             }

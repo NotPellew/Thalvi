@@ -33,8 +33,10 @@ use ::windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyW, RegisterHotKey,
+    SendInput, UnregisterHotKey, VIRTUAL_KEY,
 };
 use ::windows::Win32::UI::Shell::ShellExecuteW;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -43,8 +45,8 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HC_ACTION, IsIconic, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT,
     LLKHF_EXTENDED, LLKHF_INJECTED, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostThreadMessageW,
     SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WS_EX_TOOLWINDOW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_EX_TOOLWINDOW,
 };
 use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -52,8 +54,8 @@ use super::{
     Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
     SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
 };
-use crate::hold::{self, HoldChange, HoldHooks, KeyBind, Verdict};
-use crate::host::{HoldWatch, HostError};
+use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
+use crate::host::{HoldWatch, HostError, Modifier};
 
 /// The live Windows desktop.
 pub struct Real;
@@ -165,7 +167,6 @@ fn is_app_window(window: HWND) -> bool {
     unsafe {
         let extended = GetWindowLongW(window, GWL_EXSTYLE).cast_unsigned();
         IsWindowVisible(window).as_bool()
-            && !IsIconic(window).as_bool()
             && extended & WS_EX_TOOLWINDOW.0 == 0
             && GetWindow(window, GW_OWNER).is_err()
     }
@@ -173,7 +174,7 @@ fn is_app_window(window: HWND) -> bool {
 
 unsafe extern "system" fn collect_window(window: HWND, windows: LPARAM) -> BOOL {
     if is_app_window(window) {
-        // SAFETY: `windows` is the `&mut Vec<Hwnd>` that `top_level_windows` passed to EnumWindows,
+        // SAFETY: `windows` is the `&mut Vec<Hwnd>` that `app_windows` passed to EnumWindows,
         // which stays alive and unaliased for the whole enumeration.
         let windows = unsafe { &mut *(windows.0 as *mut Vec<Hwnd>) };
         windows.push(window.0 as Hwnd);
@@ -303,13 +304,13 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// Ends the hook thread's message loop when dropped, and waits for the hook to be removed.
-struct HookThread {
+/// Stops a dedicated message loop and waits for its thread to unregister its input source.
+struct MessageThread {
     id: u32,
     join: Option<JoinHandle<()>>,
 }
 
-impl Drop for HookThread {
+impl Drop for MessageThread {
     fn drop(&mut self) {
         // SAFETY: plain values; the thread runs a message loop that ends on WM_QUIT.
         let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
@@ -366,7 +367,7 @@ pub(super) fn watch_hold_keys(
         })
         .map_err(|error| refused(&error.to_string()))?;
     match ready.recv() {
-        Ok(Ok(id)) => Ok(HoldWatch::new(HookThread {
+        Ok(Ok(id)) => Ok(HoldWatch::new(MessageThread {
             id,
             join: Some(join),
         })),
@@ -378,6 +379,88 @@ pub(super) fn watch_hold_keys(
 fn refused(reason: &str) -> HostError {
     HostError::Unsupported(format!(
         "Windows refused the keyboard hook for the dictation key: {reason}"
+    ))
+}
+
+/// The hot key id the Control key registers under, on the thread that watches it.
+const CONTROL_HOTKEY: i32 = 0x0001;
+
+type OnPress = Box<dyn Fn() + Send + Sync>;
+
+/// The modifier flags the Control key's hot key needs: every modifier the key names, and never a
+/// repeat while the key is held down.
+fn control_modifiers(key: &KeyName) -> HOT_KEY_MODIFIERS {
+    let mut modifiers = MOD_NOREPEAT;
+    for modifier in key.modifiers() {
+        modifiers |= match modifier {
+            Modifier::Ctrl => MOD_CONTROL,
+            Modifier::Shift => MOD_SHIFT,
+            Modifier::Alt => MOD_ALT,
+            Modifier::Logo => MOD_WIN,
+        };
+    }
+    modifiers
+}
+
+/// The virtual key the physical key `key` types in the keyboard layout in use; 0 when the layout
+/// names none, which Windows refuses to register.
+fn virtual_key(key: &KeyName) -> u32 {
+    let scan = u32::from(key.scan_code());
+    // `AltGr` is an extended key: its scan code needs the prefix that tells it from the left Alt.
+    let (scan, kind) = if key.is_altgr() {
+        (scan | 0xE000, MAPVK_VSC_TO_VK_EX)
+    } else {
+        (scan, MAPVK_VSC_TO_VK)
+    };
+    // SAFETY: plain values.
+    unsafe { MapVirtualKeyW(scan, kind) }
+}
+
+/// Starts the Control key `key` as a Windows hot key on a thread of its own, reporting each press
+/// to `on_press`. Dropping the watch unregisters the key.
+pub(super) fn watch_control_key(key: &KeyName, on_press: OnPress) -> Result<HoldWatch, HostError> {
+    let name = key.to_string();
+    let modifiers = control_modifiers(key);
+    let vk = virtual_key(key);
+    let (ready_tx, ready) = std::sync::mpsc::channel();
+    let join = std::thread::Builder::new()
+        .name("thalvi-control-key".to_owned())
+        .spawn(move || {
+            // SAFETY: no owner window ties the hot key to this thread; the id, modifiers and key
+            // are plain values.
+            if let Err(error) = unsafe { RegisterHotKey(None, CONTROL_HOTKEY, modifiers, vk) } {
+                let _ = ready_tx.send(Err(error.to_string()));
+                return;
+            }
+            // SAFETY: no arguments.
+            let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
+            let mut message = MSG::default();
+            // Windows reports each press as a WM_HOTKEY inside this wait. GetMessageW returns 0
+            // on WM_QUIT.
+            // SAFETY: `message` is a valid MSG.
+            while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {
+                if message.message == WM_HOTKEY {
+                    on_press();
+                }
+            }
+            // SAFETY: the hot key was registered on this thread and is removed once.
+            let _ = unsafe { UnregisterHotKey(None, CONTROL_HOTKEY) };
+        })
+        .map_err(|error| control_refused(&name, &error.to_string()))?;
+    match ready.recv() {
+        Ok(Ok(id)) => Ok(HoldWatch::new(MessageThread {
+            id,
+            join: Some(join),
+        })),
+        Ok(Err(reason)) => Err(control_refused(&name, &reason)),
+        Err(_) => Err(control_refused(&name, "the hot key thread stopped")),
+    }
+}
+
+/// Why Windows would not take the Control key, in the words the setting shows.
+fn control_refused(key: &str, reason: &str) -> HostError {
+    HostError::Unsupported(format!(
+        "Windows refused the Control key {key}: {reason}. Pick another key."
     ))
 }
 
@@ -563,21 +646,29 @@ impl Win32 for Real {
         }
     }
 
-    fn top_level_windows(&self) -> Vec<Hwnd> {
+    fn app_windows(&self) -> Vec<Hwnd> {
         let mut windows = Vec::new();
         // SAFETY: the callback only reads `windows` through the pointer, which outlives the call.
         let _ = unsafe { EnumWindows(Some(collect_window), LPARAM(&raw mut windows as isize)) };
         windows
     }
 
-    fn focus(&self, window: Hwnd) {
-        let window = handle(window);
-        // SAFETY: both calls only act on a window handle; a stale handle makes them fail harmlessly.
+    fn minimized(&self, window: Hwnd) -> bool {
+        // SAFETY: a stale window handle makes the query return false.
+        unsafe { IsIconic(handle(window)).as_bool() }
+    }
+
+    fn restore(&self, window: Hwnd) {
+        // SAFETY: the handle is opaque and a closed window makes the operation fail.
         unsafe {
-            if IsIconic(window).as_bool() {
-                let _ = ShowWindow(window, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(window);
+            let _ = ShowWindow(handle(window), SW_RESTORE);
+        }
+    }
+
+    fn foreground_window(&self, window: Hwnd) {
+        // SAFETY: the handle is opaque and a closed window makes the operation fail.
+        unsafe {
+            let _ = SetForegroundWindow(handle(window));
         }
     }
 
@@ -775,6 +866,19 @@ mod tests {
                     assert!(!holds(&now, registered(mark), &[]), "{mark}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_control_keys_modifiers_cover_every_modifier_and_never_repeat() {
+        for (name, expected) in [
+            ("F11", MOD_NOREPEAT),
+            ("Ctrl+Shift+F11", MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT),
+            ("Alt+KeyC", MOD_NOREPEAT | MOD_ALT),
+            ("Win+F11", MOD_NOREPEAT | MOD_WIN),
+        ] {
+            let key = hold::KeyName::parse(name).unwrap();
+            assert_eq!(control_modifiers(&key), expected, "{name}");
         }
     }
 }

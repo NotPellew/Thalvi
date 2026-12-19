@@ -102,6 +102,43 @@ where
         );
     }
 
+    /// Capture one command without a wake clip, writing target or dictation recovery path.
+    pub async fn capture_control(
+        &mut self,
+        frames: &mut impl FrameSource,
+        input: crate::control::CommandInput,
+    ) -> crate::control::CommandCapture {
+        use crate::control::CommandCapture;
+        self.listening = super::ListenState::Stopped;
+        self.finish_ending_cues(true).await;
+        self.woke = None;
+        self.held = Some(Started {
+            press: 1,
+            since: Some(input.since),
+            route: CaptureRoute::Control,
+            mode: crate::hold::KeyMode::Toggle,
+            at: input.at,
+            end: input.end,
+            heard: self
+                .wake_clip
+                .iter()
+                .filter(|queued| queued.order >= input.since)
+                .copied()
+                .collect(),
+        });
+        let keys = std::mem::replace(&mut self.key, input.keys);
+        let result = self.capture(frames, None).await;
+        self.key = keys;
+        match result {
+            CaptureOutcome::Accepted(request) => CommandCapture::Settled(request.text),
+            CaptureOutcome::Cancelled { dictated } => CommandCapture::Cancelled(dictated),
+            CaptureOutcome::Failed {
+                error,
+                recoverable_text,
+            } => CommandCapture::Failed(error, recoverable_text),
+        }
+    }
+
     /// Plays the wake cue while the recognizer connects, then takes the user's dictation until
     /// they end it, cancel it, or something fails. After [`WakeTrigger::Key`] a Hold key's release
     /// ends it, or a Stop or Toggle press, pasting what was said at once; no spoken phrase is an
@@ -176,7 +213,7 @@ where
         self.set_state(&EngineState::Listening);
         let route = match &outcome {
             CaptureOutcome::Accepted(request) => Some(request.route.name()),
-            _ => None,
+            _ => held.as_ref().map(|h| h.route.name()),
         };
         let (flow, mut fields) = match &outcome {
             CaptureOutcome::Accepted(_) => ("ok", json!({"source": source})),
@@ -340,7 +377,7 @@ where
                         }
                         break Some(Done::Failed(error.into()));
                     }
-                    if woke.at.elapsed() >= MIN_HOLD && speaks(&backlog) {
+                    if held.is_some_and(|h|h.route==CaptureRoute::Control) || (woke.at.elapsed() >= MIN_HOLD && speaks(&backlog)) {
                         released = Some(Instant::now());
                     } else {
                         let (error, how) = released_early(woke.at);
@@ -400,7 +437,12 @@ where
         let live = Live {
             session,
             dictation: woke.dictation.clone(),
-            text: self.capture_session(held.is_some()),
+            text: if held.is_some_and(|h| h.route == CaptureRoute::Control) {
+                CaptureSession::control(&self.endings)
+            } else {
+                self.capture_session(held.is_some())
+            },
+            since: held.and_then(|h| h.since),
             partial: None,
             sent: Vec::new(),
             keep_sent: self.keeps_sent(buffers_audio),

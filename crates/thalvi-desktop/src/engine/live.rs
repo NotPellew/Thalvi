@@ -25,6 +25,7 @@ use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
 /// A key press that opened a capture, and how a key ends it.
 pub(super) struct Started {
     pub(super) press: u64,
+    pub(super) since: Option<Order>,
     pub(super) route: CaptureRoute,
     pub(super) mode: KeyMode,
     pub(super) at: Instant,
@@ -46,7 +47,7 @@ impl Started {
 
     /// Whether the capture lasts while its key is down.
     pub(super) fn holds(&self) -> bool {
-        self.mode == KeyMode::Hold
+        self.mode == KeyMode::Hold || self.route == CaptureRoute::Control
     }
 }
 
@@ -115,6 +116,7 @@ pub(super) struct Live<S> {
     /// The release of the hold that opened this capture; frames queued after it are not speech
     /// of the hold.
     pub(super) cutoff: Option<Cutoff>,
+    pub(super) since: Option<Order>,
     /// What the hold that opened this capture delivers; none for a wake-word capture.
     pub(super) hold_route: Option<CaptureRoute>,
     /// Shown with the capture until the next words are heard.
@@ -220,11 +222,12 @@ impl<S: RecognizerSession> Live<S> {
     /// Whether a frame queued at `order` came after the key went up and is not the hold's to
     /// send.
     pub(super) fn after_release(&self, order: Order) -> bool {
-        self.is_hold()
-            && self
-                .cutoff
-                .as_ref()
-                .is_some_and(|cutoff| cutoff.precedes(order))
+        self.since.is_some_and(|start| order < start)
+            || self.is_hold()
+                && self
+                    .cutoff
+                    .as_ref()
+                    .is_some_and(|cutoff| cutoff.precedes(order))
     }
 
     /// When a released hold stops waiting for words.
