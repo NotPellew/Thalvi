@@ -17,7 +17,7 @@ use ::windows::Win32::UI::Accessibility::{
     IUIAutomationSelectionItemPattern, TreeScope_Descendants, UIA_ListControlTypeId,
     UIA_ListItemControlTypeId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
 };
-use ::windows::core::{IUnknown, Interface};
+use ::windows::core::{BOOL, IUnknown, Interface};
 
 use super::Hwnd;
 
@@ -103,6 +103,6 @@ fn is_selected_item(item: &IUIAutomationElement) -> bool {
                     UIA_SelectionItemPatternId,
                 )
                 .and_then(|pattern| pattern.CurrentIsSelected())
-                .is_ok_and(|selected| selected.as_bool())
+                .is_ok_and(BOOL::as_bool)
     }
 }

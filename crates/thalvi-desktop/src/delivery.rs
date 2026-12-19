@@ -296,11 +296,10 @@ where
         };
         match self.host.writing_target(target) {
             Ok(window) if linking.clone().any(|app| app.owns(&window)) => Links::PullRequests,
-            Ok(_) | Err(AppMatchLimit::NoWindow) => Links::Plain,
             Err(AppMatchLimit::Gnome) if linking.count() > 0 => Links::CannotTell(
                 "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
             ),
-            Err(AppMatchLimit::Gnome) => Links::Plain,
+            Ok(_) | Err(_) => Links::Plain,
         }
     }
 
@@ -1111,19 +1110,27 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_app_that_links_pull_requests_gets_each_one_picked_and_the_user_hears_what_was_not()
-    {
-        let t3 =
-            r#"{"apps": {"t3": {"classes": ["the editor"], "references": "t3-pull-request"}}}"#;
-        let plain = r#"{"apps": {"t3": {"classes": ["the editor"]}}}"#;
-        let not_offered =
-            "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.";
-        let partial = "The window changed. Part of the text was already pasted. Captured text is on the clipboard.";
-        let hyprland = "Thalvi can link pull requests on Windows only so far.";
-        for (config, host, route, text, notice, expected) in [
+    type LinkCase = (
+        &'static str,
+        FakeHost,
+        CaptureRoute,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
+
+    const T3: &str =
+        r#"{"apps": {"t3": {"classes": ["the editor"], "references": "t3-pull-request"}}}"#;
+    const PLAIN: &str = r#"{"apps": {"t3": {"classes": ["the editor"]}}}"#;
+    const NOT_OFFERED: &str =
+        "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.";
+    const PARTIAL: &str = "The window changed. Part of the text was already pasted. Captured text is on the clipboard.";
+    const HYPRLAND: &str = "Thalvi can link pull requests on Windows only so far.";
+
+    fn link_cases() -> Vec<LinkCase> {
+        vec![
             (
-                t3,
+                T3,
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "look at PR #1114 please",
@@ -1135,11 +1142,11 @@ mod tests {
                 ][..],
             ),
             (
-                t3,
+                T3,
                 FakeHost::default(),
                 CaptureRoute::Paste,
                 "look at PR #1114 please",
-                not_offered,
+                NOT_OFFERED,
                 &[
                     "deliver:the editor:\"look at PR #1114\":enter=false",
                     "link:the editor:1114",
@@ -1147,7 +1154,7 @@ mod tests {
                 ],
             ),
             (
-                t3,
+                T3,
                 FakeHost::default().offering(&[3, 4]),
                 CaptureRoute::Submit,
                 "PR #3 and pull request #4",
@@ -1161,7 +1168,7 @@ mod tests {
                 ],
             ),
             (
-                t3,
+                T3,
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "PR #1114",
@@ -1172,14 +1179,14 @@ mod tests {
                 ],
             ),
             (
-                t3,
+                T3,
                 FakeHost::default().failing(
                     "link_reference",
-                    HostError::Unsupported(hyprland.to_owned()),
+                    HostError::Unsupported(HYPRLAND.to_owned()),
                 ),
                 CaptureRoute::Paste,
                 "PR #1 and PR #2 done",
-                &format!("Delivered. {hyprland}"),
+                "Delivered. Thalvi can link pull requests on Windows only so far.",
                 &[
                     "deliver:the editor:\"PR #1\":enter=false",
                     "link:the editor:1",
@@ -1187,14 +1194,14 @@ mod tests {
                 ],
             ),
             (
-                t3,
+                T3,
                 FakeHost::default().failing(
                     "link_reference",
                     HostError::NothingTyped("The window changed.".to_owned()),
                 ),
                 CaptureRoute::Paste,
                 "PR #1 done",
-                partial,
+                PARTIAL,
                 &[
                     "deliver:the editor:\"PR #1\":enter=false",
                     "link:the editor:1",
@@ -1202,7 +1209,7 @@ mod tests {
                 ],
             ),
             (
-                plain,
+                PLAIN,
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "look at PR #1114 please",
@@ -1210,14 +1217,20 @@ mod tests {
                 &["deliver:the editor:\"look at PR #1114 please\":enter=false"],
             ),
             (
-                t3,
+                T3,
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "see hashtag #1114",
                 "Delivered.",
                 &["deliver:the editor:\"see hashtag #1114\":enter=false"],
             ),
-        ] {
+        ]
+    }
+
+    #[tokio::test]
+    async fn an_app_that_links_pull_requests_gets_each_one_picked_and_the_user_hears_what_was_not()
+    {
+        for (config, host, route, text, notice, expected) in link_cases() {
             let delivery = Delivery::new(host);
             let recorder = Recorder::disabled();
             let config = DesktopConfig::from_json_str(config).unwrap();
