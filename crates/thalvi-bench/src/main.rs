@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use thalvi_desktop::device::Step;
+use thalvi_desktop::device::{Adapter, Adapters, Attempt, Gpu, Step};
 use thalvi_desktop::entries::Realtime;
 use thalvi_desktop::local::{LocalRecognizer, ModelSource};
 use thalvi_desktop::metrics::Recorder;
@@ -22,14 +22,18 @@ use crate::play::{Fixture, Run, play};
 const PHRASES: &str = include_str!("../phrases.json");
 
 const USAGE: &str = "usage:
-  thalvi-bench --fixtures DIR --out RUNS.jsonl [--lang en] [--repeat N] [--quiet S] --model PREFIX
+  thalvi-bench --fixtures DIR --out RUNS.jsonl [--lang en] [--repeat N] [--quiet S] --model PREFIX [--gpu]
   thalvi-bench --fixtures DIR --out RUNS.jsonl [--lang en] [--repeat N] [--quiet S] --url WS_URL --name NAME
   thalvi-bench --replay RUNS.jsonl [--quiet S]
-PREFIX names a local model's files without their suffix, such as MODELS/nemotron_160ms. A server gets its key
+PREFIX names a local model's files without their suffix, such as MODELS/nemotron_160ms; --gpu runs its fp16
+export in PREFIX.gpu on this computer's GPU, as Thalvi does, and fails rather than fall back to the CPU. A server gets its key
 from THALVI_BENCH_API_KEY when set. RUNS.jsonl is appended to; --replay only reports it.";
 
-/// A local transducer model loaded from its files, on the CPU.
-struct Files(TransducerFiles);
+/// A local transducer model loaded from its files, on the CPU or on a GPU.
+enum Files {
+    Cpu(TransducerFiles),
+    Gpu(TransducerFiles, Gpu),
+}
 
 impl ModelSource for Files {
     type Model = Transducer;
@@ -38,10 +42,21 @@ impl ModelSource for Files {
         &self,
         _step: impl Fn(Step) + Send + Sync,
     ) -> impl Future<Output = Result<Transducer, RecognizerError>> + Send {
-        std::future::ready(
-            Transducer::load(&self.0, &WordList::default())
+        let phrases = WordList::default();
+        std::future::ready(match self {
+            Self::Cpu(files) => Transducer::load(files, &phrases)
                 .map_err(|error| RecognizerError::said(error.to_string())),
-        )
+            Self::Gpu(files, gpu) => Transducer::load_gpu(files, &phrases, gpu.clone()).map_err(
+                |attempt| match attempt {
+                    Attempt::Fallback(reason) => RecognizerError::said(format!(
+                        "{} would run it on the CPU: {}",
+                        gpu.name,
+                        reason.reason().unwrap_or("only the CPU runs this model")
+                    )),
+                    Attempt::Failed(error) => RecognizerError::said(error.to_string()),
+                },
+            ),
+        })
     }
 }
 
@@ -60,8 +75,11 @@ enum Mode {
 }
 
 enum Source {
-    /// A local transducer, by the path prefix of its files.
-    Model(String),
+    /// A local transducer, by the path prefix of its files, on a GPU when `gpu`.
+    Model {
+        prefix: String,
+        gpu: bool,
+    },
     Server {
         url: String,
         name: String,
@@ -73,9 +91,13 @@ fn args() -> Result<(Mode, Option<f64>), String> {
     let mut flags = std::collections::BTreeMap::new();
     let mut given = std::env::args().skip(1);
     while let Some(flag) = given.next() {
-        let value = given
-            .next()
-            .ok_or(format!("{flag} needs a value\n{USAGE}"))?;
+        let value = if flag == "--gpu" {
+            String::new()
+        } else {
+            given
+                .next()
+                .ok_or(format!("{flag} needs a value\n{USAGE}"))?
+        };
         if flags.insert(flag.clone(), value).is_some() {
             return Err(format!("{flag} is given twice"));
         }
@@ -98,7 +120,10 @@ fn args() -> Result<(Mode, Option<f64>), String> {
             flags.remove("--url"),
             flags.remove("--name"),
         ) {
-            (Some(model), None, None) => Source::Model(model),
+            (Some(prefix), None, None) => Source::Model {
+                prefix,
+                gpu: flags.remove("--gpu").is_some(),
+            },
             (None, Some(url), Some(name)) => Source::Server { url, name },
             _ => return Err(USAGE.into()),
         };
@@ -199,23 +224,36 @@ async fn run() -> Result<String, String> {
         } => {
             let fixtures = fixtures(&dir, lang.as_deref())?;
             match recognizer {
-                Source::Model(prefix) => {
+                Source::Model { prefix, gpu } => {
                     let file = |part: &str| PathBuf::from(format!("{prefix}.{part}"));
-                    let files = TransducerFiles {
-                        encoder: file("encoder.int8.onnx"),
-                        decoder: file("decoder.int8.onnx"),
-                        joiner: file("joiner.int8.onnx"),
-                        tokens: file("tokens.txt"),
-                    };
-                    let name = Path::new(&prefix)
+                    let tokens = file("tokens.txt");
+                    let mut name = Path::new(&prefix)
                         .file_name()
                         .map_or_else(|| prefix.clone(), |n| n.to_string_lossy().into_owned());
-                    let local = LocalRecognizer::new(
-                        Files(files),
-                        &name,
-                        &name,
-                        Recorder::disabled().metrics(),
-                    );
+                    let files = if gpu {
+                        let Adapter::Discrete(gpu) = Adapters::default().check() else {
+                            return Err("this computer has no GPU that Thalvi would use".into());
+                        };
+                        eprintln!("GPU: {} ({})", gpu.name, gpu.api);
+                        name.push_str(".gpu");
+                        let file = |part: &str| PathBuf::from(format!("{prefix}.gpu/{part}"));
+                        let files = TransducerFiles {
+                            encoder: file("encoder.fp16.onnx"),
+                            decoder: file("decoder.fp32.onnx"),
+                            joiner: file("joiner.fp32.onnx"),
+                            tokens,
+                        };
+                        Files::Gpu(files, gpu)
+                    } else {
+                        Files::Cpu(TransducerFiles {
+                            encoder: file("encoder.int8.onnx"),
+                            decoder: file("decoder.int8.onnx"),
+                            joiner: file("joiner.int8.onnx"),
+                            tokens,
+                        })
+                    };
+                    let local =
+                        LocalRecognizer::new(files, &name, &name, Recorder::disabled().metrics());
                     local.load().await.map_err(|error| error.to_string())?;
                     bench(&local, &name, &fixtures, repeat, &out).await?
                 }
