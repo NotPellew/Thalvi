@@ -65,11 +65,19 @@ impl Client for Automation {
         result
     }
 
-    fn observe(&mut self, window: isize, query: Query) -> Result<Vec<Element>, Error> {
+    fn observe(
+        &mut self,
+        window: isize,
+        query: Query,
+        stopped: Stopped,
+    ) -> Result<Vec<Element>, Error> {
         let start = Instant::now();
         let result = self
             .worker
             .call(Duration::from_secs(5), move |session, until| {
+                if stopped() {
+                    return Err(Error::Disabled);
+                }
                 session.observe(window, &query, until)
             });
         self.report(

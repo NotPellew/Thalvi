@@ -140,7 +140,7 @@ impl<A: Win32> Player for DesktopPlayer<'_, A> {
             return Ok(None);
         }
         self.window = window;
-        self.gate.check(window)?;
+        let gate = self.gate.clone();
         let elements = match self.client.observe(
             window,
             Query {
@@ -148,8 +148,10 @@ impl<A: Win32> Player for DesktopPlayer<'_, A> {
                 depth: 8,
                 count: 512,
             },
+            Arc::new(move || gate.check(window).is_err()),
         ) {
             Ok(elements) => elements,
+            Err(Error::Disabled) => return self.gate.check(window).and(Err(Playback::Unconfirmed)),
             Err(Error::Missing | Error::Provider) => return Ok(None),
             Err(_) => return Err(Playback::Unconfirmed),
         };

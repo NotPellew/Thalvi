@@ -43,7 +43,7 @@ fn ready(client: &mut dyn Client, title: &str, query: &Query) -> (isize, Vec<Ele
                 Err(error) => panic!("{title} prepare: {error:?}"),
             }
         }
-        match client.observe(window, query.clone()) {
+        match client.observe(window, query.clone(), Arc::new(|| false)) {
             Ok(elements) => {
                 let button = elements.iter().any(|e| e.name == "Advance");
                 let label = elements.iter().any(|e| e.name == "Count 0");
@@ -133,7 +133,9 @@ fn exercise(title: &str, scope: Scope) {
             times.push(elapsed);
         }
     }
-    let final_state = client.observe(window, query.clone()).unwrap();
+    let final_state = client
+        .observe(window, query.clone(), Arc::new(|| false))
+        .unwrap();
     assert!(final_state.iter().any(|e| e.name == "Count 21"));
     assert!(
         final_state
@@ -171,7 +173,7 @@ fn check_rebinding(
             matches!(result, Outcome::Applied(_)),
             "unique button: {result:?}"
         );
-        let duplicated = client.observe(window, query).unwrap();
+        let duplicated = client.observe(window, query, Arc::new(|| false)).unwrap();
         assert_eq!(duplicated.iter().filter(|e| e.name == "Advance").count(), 2);
         let current = duplicated.iter().find(|e| e.name == "Count 22").unwrap();
         assert_eq!(

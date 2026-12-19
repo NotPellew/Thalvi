@@ -136,6 +136,11 @@ pub type Stopped = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Observe again after a timeout. Replacement workers never inherit old handles.
 pub trait Client: Send {
     fn prepare(&mut self, window: isize) -> Result<(), Error>;
-    fn observe(&mut self, window: isize, query: Query) -> Result<Vec<Element>, Error>;
+    fn observe(
+        &mut self,
+        window: isize,
+        query: Query,
+        stopped: Stopped,
+    ) -> Result<Vec<Element>, Error>;
     fn act(&mut self, target: Handle, action: Action, effect: Effect, stopped: Stopped) -> Outcome;
 }
