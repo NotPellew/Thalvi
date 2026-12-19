@@ -72,7 +72,7 @@ fn exercise(title: &str, scope: Scope) {
     let mut client = connect(|_| {}).unwrap();
     let query = Query {
         scope,
-        depth: 5,
+        depth: if edge { 24 } else { 5 },
         count: 64,
     };
     let (window, elements) = ready(&mut *client, title, &query);
@@ -214,6 +214,14 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
             <button onclick="advance()">Advance</button>
             <span role="group" aria-label="Count 0">Counter</span>
             <script>
+                const button = document.querySelector('button');
+                for (let i = 0; i < 17; i++) {
+                    const group = document.createElement('div');
+                    group.setAttribute('role', 'group');
+                    group.setAttribute('aria-label', 'Layer ' + i);
+                    button.replaceWith(group);
+                    group.appendChild(button);
+                }
                 let n = 0;
                 function advance() {
                     if(n===21)document.body.append(document.querySelector('button').cloneNode(true));

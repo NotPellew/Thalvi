@@ -166,7 +166,8 @@ pub(super) fn root_of(
 ) -> Option<Hwnd> {
     let mut current = element.clone();
     let mut walker = None;
-    for _ in 0..16 {
+    // Chromium song controls can be 17 parents below the first native window.
+    for _ in 0..=32 {
         if Instant::now() >= until {
             break;
         }
