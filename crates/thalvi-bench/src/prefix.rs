@@ -33,14 +33,31 @@ fn letters(words: &[String]) -> usize {
     words.iter().map(String::len).sum()
 }
 
-/// The letters `a` and `b` share from the start, ignoring spacing.
+/// The letters `a` and `b` share from the start, ignoring spacing, cut back to the last point that ends a word in
+/// either, so a shared stem such as "tab" in "tablet" and "taboo" is never a word of its own.
 fn shared(a: &[String], b: &[String]) -> usize {
-    a.concat()
+    let same: usize = a
+        .concat()
         .chars()
         .zip(b.concat().chars())
         .take_while(|(x, y)| x == y)
         .map(|(c, _)| c.len_utf8())
-        .sum()
+        .sum();
+    let ends = |words: &[String]| {
+        words
+            .iter()
+            .scan(0, |end, word| {
+                *end += word.len();
+                Some(*end)
+            })
+            .collect::<Vec<_>>()
+    };
+    ends(a)
+        .into_iter()
+        .chain(ends(b))
+        .filter(|end| *end <= same)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Whether `hypothesis` still spells every committed letter, wherever its spaces fall.
@@ -258,6 +275,29 @@ mod tests {
         let revised = commits(0.3, &partials, 3.0, &words("openedgelater"));
         let kept = revised.iter().find(|c| c.revised).map(|c| c.words.concat());
         assert_eq!(kept, Some("openedge".into()), "{revised:?}");
+    }
+
+    #[test]
+    fn a_stem_two_partials_share_is_not_a_word() {
+        let partials = said(&[(1.0, "close this tablet"), (1.1, "close this taboo")]);
+        let stem = commits(0.3, &partials, 3.0, &words("close this taboo"));
+        assert!(
+            stem.iter()
+                .all(|c| c.words.last().is_none_or(|w| w != "tab")),
+            "{stem:?}"
+        );
+        let partials = said(&[
+            (1.0, "close this tablet"),
+            (1.1, "close this tablet"),
+            (1.2, "close this taboo"),
+        ]);
+        let revised = commits(0.3, &partials, 3.0, &words("close this taboo"));
+        assert!(
+            revised
+                .iter()
+                .all(|c| c.words.last().is_none_or(|w| w != "tab")),
+            "{revised:?}"
+        );
     }
 
     #[test]
