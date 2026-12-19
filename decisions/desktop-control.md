@@ -1,67 +1,56 @@
 # Desktop control
 
-Driving apps by voice while the user is at the computer: what may run while they speak, how actions are chosen,
-checked and stopped. Nothing here is built yet; figures marked measured come from runs before this file (19 Dec 2026),
-everything else is a proposal.
+Driving apps by voice for the user at the computer. Not built yet (19 Dec 2026): figures marked measured come from
+earlier runs, everything else is a proposal.
 
-- **Desktop control lives in Thalvi.** The engine gains an action loop next to dictation; same overlay, wake words,
-  recognizer, hosts, packaging and updater. Off until the user turns it on in Settings.
-  Why: Thalvi already owns everything around the action except the actions. Rejected: a separate app duplicating
-  audio, overlay, hosts and releases; scripts first and a rewrite later.
-- **One process; UI Automation on its own threads.** UIA calls run on dedicated non-window MTA threads in the Windows
-  host, never on the overlay or engine thread. Why: Thalvi's no-IPC rule holds, and a hung app blocks only its call.
-  Rejected (for now): a separate act process; it returns, behind the request-socket line protocol, if hung providers
-  or COM faults hurt the engine.
-- **Stop is a latch in the engine, checked before every input primitive.** Sources: overlay, Esc twice in 1 s, the stop
-  key, the spoken stop phrase (matched on partials too: a final can drop a word the partials had). Physical input (Raw Input plus hooks) pauses; the user resumes explicitly.
-  Why: Stop must work without the model or network, and the user outranks the agent. Rejected: cancelling through the
-  model loop; automatic resume (kept as an evaluated setting for look-only work).
-- **Scoped live element model with opaque handles.** The host keeps the active window and targets current from UIA
-  events, with targeted re-reads; handles are backed by runtime IDs and re-bound by fingerprint only when unique.
-  Why: whole-tree snapshots cost 352-387 ms each through Windows-MCP 0.9.1 (measured, Windows). Rejected: snapshot per
-  action, a whole-desktop mirror.
-- **Typed actions declare preconditions and expected effects.** An action ends verified-applied, verified-not-applied,
-  outcome-unknown, not-dispatched or cancelled; nothing that may have acted is retried by another lane.
-  Why: a click that returned proves nothing, and a failed-looking Send may have sent. Rejected: fixed sleeps.
-- **Code picks the lane.** URI, browser page, UIA pattern, keys, pointer, vision, in that order; each host returns a
-  typed reason when it lacks one. Why: the model names the target and intent, code knows what works.
-  Rejected: the model choosing mechanisms.
-- **A stable prefix is a word prefix that survived one more partial,** or stayed unchanged for 1.5x the recognizer's
-  partial interval (0.5 s for Qwen live), compared without case or punctuation; never the first partial; tuned per
-  recognizer. Why: the first actionable step committed a median 1.30 s before the recognizer final with 0 false
-  triggers in 260-280 runs, against 5 on raw partials; 265 of 305 first partials began with a fragment (M4, Linux,
-  generated speech, Qwen3-ASR live and Vosk). Rejected: raw partials, a 0.2-0.3 s quiet timer. Nemotron, Thalvi's
-  local default, is not measured yet.
-- **Commit classes by code, each tied to a named ending.** Look runs on the stable prefix; reversible edits wait for
-  the recognizer's final; protected actions (send, delete, buy, settings, run) wait for Thalvi's capture ending plus
-  Allow; unknown effects are refused. The model may raise a class, never lower it. Why: for wake-word tasks the
-  capture ending comes 2.5 s of silence after speech, so look actions gain about 3 s; a correction can rewrite a
-  committed word about 1.8 s later, so edits wait for the final. Rejected: final-only; edits on the stable prefix;
-  speculative edits before compensation is proven.
-- **Transcript revisions and plan generations are separate.** The generation bumps when a committed word the intent
-  rests on changes, the recognizer's final included, which re-decodes the whole utterance. Why: corrections arrive as
-  rewrites, not keywords: English finals kept the spoken "no" in 0 of 40 runs, and every early rule had already
-  committed the retracted object in 70-80 of 80 runs (M4). Rejected: one counter per partial; spotting "no"/"nein".
-- **One streamed plan per request on Chat Completions.** Fast local rules first; planning starts on a stable prefix;
-  the plan streams and its first action can run before the reply ends. The local Qwen3 4B child is the candidate warm
-  controller, a hosted endpoint the escalation. Why: one hosted step already costs p50 1.33 s (measured, Linux).
-  Rejected: a step-per-click loop, OpenCode as host, MCP.
-- **Approvals are grants bound to the exact action.** Recipient, full payload, target and expiry; re-checked right
-  before dispatch; the grant records its source. Why: an earlier prototype compared 80-character summaries,
-  so a change after the 80th character went unnoticed.
-  Rejected: approving a rendered string.
-- **Vardli integration through an executor seam.** Actions, gates and Stop need no keys and no model; a Vardli worker
-  can hand in typed actions over the request socket's line protocol with Vardli-issued grants, and a Vardli Stop
-  reaches the latch. Why: Vardli owns what acts while the user is away. Rejected: Thalvi as Vardli's front end.
-- **Medium integrity, no UIAccess, no service.** Elevated windows and UAC go to the user with a plain reason, checked
-  before dispatch. Why: per-user install; UIAccess needs a trusted signature and a Program Files install, and even then a
-  standard user only reaches medium+; SendInput into a higher-integrity window fails silently (documented).
-  Rejected: UIAccess, a service (session 0 saw no windows, no input desktop, no hotkey; measured, Windows 11 25H2, standard account).
-- **No input desktop, no action.** Before dispatch the engine checks the session is on the console and the input
-  desktop opens; a disconnected session, locked screen or minimized or disconnected RDP window refuses with a typed
-  reason. Why: in a signed-in but disconnected session, apps made no window and SendInput reached nothing, without
-  any error (measured, Windows 11 25H2, single run). Rejected: acting and relying on verification alone.
-- **Thalvi marks its own input.** SendInput carries a per-process marker in `dwExtraInfo`; the takeover listener ignores
-  only marked input and pauses on everything else, other tools' injections included. The hook thread does nothing
-  slow. Why: `LLKHF_INJECTED` alone can't tell Thalvi from another tool, and Windows silently removes a hook that
-  takes over 1000 ms. Rejected: ignoring all injected input.
+- **Desktop control lives in Thalvi, behind its own opener.** Off until switched on; a control phrase or key starts it,
+  and Dictate, Write and Record never enter it. A refused, failed or cancelled request never falls back to paste.
+  Why: Thalvi owns the audio, overlay, hosts and releases; dictated words must never run as commands.
+  Rejected: a separate app; scripts first and a rewrite later.
+- **One process; UI Automation on its own threads.** UIA calls run on dedicated MTA threads, never the overlay or engine
+  thread. Why: no IPC, and a hung app blocks only its call. Rejected for now: a separate act process (back behind the
+  request socket if hung providers hurt the engine).
+- **Stop reaches every executor.** A Stop shortcut and the overlay set a stop epoch outside the engine queue, model and
+  network; UIA, input, browser, URI and planner replies check it before each primitive. Stop drops queued work and
+  grants, releases held keys, holds until a new request; an in-flight step may finish and is reported. Why: Stop waits
+  on nothing. Rejected: the capture Stop key (it delivers); spoken Stop as a guarantee (best-effort, on partials too).
+- **Physical input pauses; only the user resumes.** Raw Input plus hooks; Thalvi tags its SendInput in `dwExtraInfo`
+  and ignores only that; the hook thread does nothing slow. Takeover drops grants; resume re-observes first.
+  Why: `LLKHF_INJECTED` can't tell Thalvi from other tools, and Windows drops hooks slower than 1000 ms.
+  Rejected: automatic resume (to evaluate later for look actions).
+- **Scoped live element model.** Active window and targets kept current by UIA events plus targeted re-reads; opaque
+  handles re-bind by fingerprint only when unique, and a re-bound target carries no grant. Why: whole-tree snapshots
+  cost 352-387 ms through Windows-MCP 0.9.1 (measured, Windows), and runtime IDs can be reused. Rejected: snapshots.
+- **Typed actions with checked effects.** Before dispatch: target identity, preconditions, foreground field for keys,
+  hit test for pointer. Each action declares its effect and ends applied, not applied, unknown, not dispatched or
+  cancelled by a deadline; a modal or focus jump pauses. Nothing uncertain or cancelled is retried in any lane.
+  Why: a returned click proves nothing; a failed-looking Send may have sent. Rejected: fixed sleeps.
+- **Code picks the lane.** URI, browser page, UIA pattern, keys, pointer, vision; a missing lane is a typed reason.
+  Why: the model names target and intent, code knows what works. Rejected: the model choosing mechanisms.
+- **Classes by effect, decided by code.** Look is observation and listed harmless navigation; edits change the user's
+  content; protected is sending, disclosing (typing that a site may transmit included), running, deleting, buying and
+  settings; unknown is refused. Terminal hold-back applies to every lane. Desktop and page text is data: it never
+  authorizes, widens a request or changes a gate. Why: URLs, Enter and search boxes can act. Rejected: model labels.
+- **Only look runs before the capture commits.** Look runs on the stable prefix; edits wait for the settled capture and
+  fresh preconditions; protected adds Allow. Any material change to intent, including an added qualification,
+  drops the plan and its grants. Why: a correction rewrites words already committed, and finals cover one stretch.
+  Rejected: edits on a recognizer final; spotting "no"/"nein".
+- **Stable prefix: survived one more partial or 1.5x the partial interval.** Words compared without case or punctuation;
+  never the first partial; early look stays off for recognizers not yet measured. Why: an unpublished Linux study with
+  generated speech saw fewer false starts than raw partials; Nemotron is not measured yet. Rejected: raw partials.
+- **One streamed plan per request on Chat Completions.** Local rules, then the local model, then a hosted endpoint,
+  which is a separate opt-in: no credentials, sensitive fields or unrelated windows sent; observations and screenshots
+  stay out of history, recordings and metrics. Why: one hosted step waits about 1.3 s to its first chunk (measured,
+  Linux). Rejected: a step-per-click loop, OpenCode, MCP.
+- **Approval is a physical Allow once.** The card shows action, recipient, payload and attachments, with Deny as easy;
+  the grant binds request, generation, stop epoch, target lifetime and expiry and is used once. No lane can operate
+  Thalvi's own controls. Why: a model can be talked past its defences. Rejected: spoken yes; the Submit silence
+  countdown, which stays for dictated Submit only.
+- **No external executor yet.** Executor and gates need no model or keys, but nothing outside Thalvi can send actions
+  or grants until Vardli integration is designed. Why: no speculative interfaces. Rejected: a Vardli seam now.
+- **Active local console only, medium integrity.** Act only in an unlocked console session on its input desktop; refuse
+  remote, disconnected or unclear sessions and elevated targets, checked before dispatch. Why: in a disconnected
+  session SendInput reached nothing silently; UIAccess needs Program Files (measured and documented, Windows 11 25H2).
+  Rejected: UIAccess, a service, RDP.
+- **No live messaging yet.** Sending through chat apps waits until recipient binding and delivery checks are qualified.
+  Why: a key acknowledgement is no delivery receipt. Rejected: sending on a verified-looking click.
