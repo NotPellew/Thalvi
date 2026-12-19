@@ -48,10 +48,10 @@ earlier runs, everything else is a proposal.
   fresh preconditions; protected adds Allow. Any material change to intent, including an added qualification,
   drops the plan and its grants. Why: a correction rewrites words already committed, and finals cover one stretch.
   Rejected: edits on a recognizer final; spotting "no"/"nein".
-- **Stable prefix: one more agreeing partial or a quiet timer.** Proposed timer: 1.5x the median partial interval (0.3 s
-  Nemotron, 0.5 s the Qwen3-ASR server); no case or punctuation, never the first partial, a lengthened last word is
-  growth, no early look on unmeasured recognizers. Why: Nemotron Streaming's first actions committed an estimated 1.6 s
-  before the endpoint, none retracted ([bench](../crates/thalvi-bench/README.md)). Rejected: raw partials; one timer.
+- **Stable prefix: one more agreeing partial or a quiet timer.** Timer: 1.5x the median partial interval (0.3 s
+  Nemotron, 0.5 s the Qwen3-ASR server); no case or punctuation, never the first partial, a longer last word is growth,
+  no early look on unmeasured recognizers. Why: Nemotron Streaming's first actions led the endpoint by 1.4 s (p50), none
+  retracted (estimate, Linux, generated speech; [bench](../crates/thalvi-bench/README.md)). Rejected: raw partials.
 - **One streamed plan per request on Chat Completions.** Local rules, then the local model, then a hosted endpoint,
   which is a separate opt-in: no credentials, sensitive fields or unrelated windows sent; observations and screenshots
   stay out of history, recordings and metrics. Why: one hosted step waits about 1.3 s to its first chunk (measured,
