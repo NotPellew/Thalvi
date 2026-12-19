@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PWSTR, w};
 
 use super::super::{Hwnd, Real, Win32};
-use super::{Console, Input, Refusal, TAG, Watch};
+use super::{Console, Input, Refusal, TAG, Watch, generic_key, key_target};
 
 fn session_info<T>(
     session: u32,
@@ -134,12 +134,13 @@ pub struct Request<'a> {
 }
 
 impl Listener {
+    /// Pass the registered virtual key and generic modifier codes (left Win for either Win key).
     pub fn start(
         toggle: u16,
         modifiers: Vec<u16>,
         on_pause: impl Fn() + Send + 'static,
     ) -> Result<Self, Refusal> {
-        let (ready, started) = mpsc::channel();
+        let (ready, started) = mpsc::sync_channel(0);
         let (queries, incoming) = mpsc::channel();
         thread::Builder::new()
             .name("control-input".into())
@@ -199,7 +200,8 @@ impl Drop for Listener {
 }
 
 impl Request<'_> {
-    /// Run one primitive against its bound window after fresh console and input checks.
+    /// Run one non-input primitive after fresh console and listener checks.
+    /// Never inject input from the closure. Use [`Self::key`] for keyboard transitions.
     pub fn dispatch<T>(&self, window: Hwnd, primitive: impl FnOnce() -> T) -> Result<T, Refusal> {
         check(window)?;
         self.run(primitive)
@@ -229,7 +231,11 @@ impl Request<'_> {
         };
         check(window)?;
         self.listener
-            .query(Command::Echo(Input::Key(vk, release)))?;
+            .query(Command::Echo(Input::Key(generic_key(vk), release)))?;
+        if let Err(reason) = key_target(window, Real.foreground()) {
+            self.listener.query(Command::Failed)?;
+            return Err(reason);
+        }
         // SAFETY: a single initialized keyboard INPUT and the size of one element.
         if unsafe {
             SendInput(
@@ -348,11 +354,11 @@ fn listen(
     toggle: u16,
     modifiers: Vec<u16>,
     on_pause: &impl Fn(),
-    ready: &Sender<u32>,
+    ready: &mpsc::SyncSender<u32>,
     incoming: &Receiver<Query>,
 ) -> Result<(), Refusal> {
     static OWNER: Mutex<()> = Mutex::new(());
-    let _owner = OWNER.try_lock().map_err(|_| Refusal::Listener)?;
+    let _owner = OWNER.lock().map_err(|_| Refusal::Listener)?;
     let sink = Sink::open()?;
     let held = modifiers
         .iter()
@@ -360,7 +366,9 @@ fn listen(
         .chain([toggle])
         .filter(|vk| {
             // SAFETY: virtual key state is queried without pointers.
-            unsafe { GetAsyncKeyState(i32::from(*vk)) < 0 }
+            unsafe {
+                GetAsyncKeyState(i32::from(*vk)) < 0 || (*vk == 0x5b && GetAsyncKeyState(0x5c) < 0)
+            }
         })
         .collect();
     let mut watch = Watch::new(toggle, modifiers, held);
@@ -441,7 +449,7 @@ fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Ref
                 if key.VKey == 0x87 {
                     tests::SAW_F24.store(true, std::sync::atomic::Ordering::Release);
                 }
-                let vk = if key.VKey == 0x5c { 0x5b } else { key.VKey };
+                let vk = generic_key(key.VKey);
                 watch.receive(key.ExtraInformation, Input::Key(vk, key.Flags & 1 != 0));
             }
             kind if kind == RIM_TYPEMOUSE.0 => {

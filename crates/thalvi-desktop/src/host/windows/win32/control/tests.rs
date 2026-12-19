@@ -15,6 +15,13 @@ const LOCAL: Console = Console {
 #[test]
 fn only_an_unlocked_local_desktop_can_act_at_or_below_its_integrity() {
     use Refusal::{Desktop, Integrity, Locked, Session};
+    for (foreground, expected) in [
+        (Some(7), Ok(())),
+        (Some(8), Err(Refusal::Focus)),
+        (None, Err(Refusal::Focus)),
+    ] {
+        assert_eq!(key_target(7, foreground), expected);
+    }
     for (facts, expected) in [
         (LOCAL, Ok(())),
         (
@@ -123,6 +130,12 @@ fn only_a_matching_outstanding_echo_is_ignored_once() {
 
 #[test]
 fn toggle_release_and_stop_in_either_release_order_belong_to_control() {
+    for (side, generic) in [(0xa1, 0x10), (0xa2, 0x11), (0xa5, ALT), (0x5c, 0x5b)] {
+        let mut watch = Watch::new(C, vec![generic], vec![generic, C]);
+        watch.receive(0, Input::Key(C, true));
+        watch.receive(0, Input::Key(generic_key(side), true));
+        assert_eq!(watch.ready(), Ok(()));
+    }
     for order in [[ALT, C], [C, ALT]] {
         let mut watch = Watch::new(C, vec![ALT], vec![ALT, C]);
         for _ in 0..2 {

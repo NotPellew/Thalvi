@@ -26,6 +26,8 @@ pub enum Refusal {
     Paused,
     #[error("Control can't verify that input monitoring is working.")]
     Listener,
+    #[error("The target window is no longer in front.")]
+    Focus,
     #[error("Windows didn't accept the input.")]
     Input,
 }
@@ -57,6 +59,24 @@ impl Console {
             (Some(0x2000), Some(0..=0x2000)) => Ok(()),
             _ => Err(Refusal::Integrity),
         }
+    }
+}
+
+fn key_target(window: isize, foreground: Option<isize>) -> Result<(), Refusal> {
+    if foreground == Some(window) {
+        Ok(())
+    } else {
+        Err(Refusal::Focus)
+    }
+}
+
+fn generic_key(vk: u16) -> u16 {
+    match vk {
+        0xa0 | 0xa1 => 0x10,
+        0xa2 | 0xa3 => 0x11,
+        0xa4 | 0xa5 => 0x12,
+        0x5c => 0x5b,
+        _ => vk,
     }
 }
 
