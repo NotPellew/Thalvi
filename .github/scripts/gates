@@ -48,15 +48,28 @@ tests() {
 stage_windows_webgpu() {
   local target_dir=${CARGO_TARGET_DIR:-$PWD/target}
   local out=crates/thalvi-app/helpers/webgpu
-  # ort-sys copies its runtime into the target folder; the package build needs it there first, and builds the app.
-  step cargo build --release --locked -p ort-sys
+  local missing=0 dll src
+  find_webgpu_dll() {
+    local candidate="$target_dir/release/$1"
+    if [[ -f $candidate ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+    if [[ -n ${LOCALAPPDATA:-} && -d $LOCALAPPDATA/ort.pyke.io ]]; then
+      find "$LOCALAPPDATA/ort.pyke.io" -name "$1" -type f 2>/dev/null | head -n 1 || true
+    fi
+  }
+  for dll in webgpu_dawn.dll dxcompiler.dll; do
+    [[ -n $(find_webgpu_dll "$dll") ]] || missing=1
+  done
+  # ort-sys copies its runtime into the target folder; only invoke Cargo separately when absent.
+  if (( missing )); then
+    step cargo build --release --locked -p ort-sys
+  fi
   mkdir -p "$out"
   for dll in webgpu_dawn.dll dxcompiler.dll; do
-    local src="$target_dir/release/$dll"
-    if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
-      src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
-    fi
-    if [[ ! -f $src ]]; then
+    src=$(find_webgpu_dll "$dll")
+    if [[ -z $src || ! -f $src ]]; then
       echo "gates: missing Windows WebGPU runtime $dll in $target_dir/release" >&2
       exit 1
     fi

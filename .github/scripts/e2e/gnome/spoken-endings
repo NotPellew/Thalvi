@@ -18,7 +18,6 @@ rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 model_src=${THALVI_MODEL_CACHE:-${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models}
-sentinel=THALVI-SPOKEN-ENDINGS-SENTINEL
 probe=$(mktemp -d /var/tmp/t832.XXXXXX)
 run=
 victim_pid=
@@ -26,7 +25,7 @@ mount_pid=
 mount_dir=
 
 mkdir -p "$out"
-source "$root/.github/scripts/e2e/speech"
+source "$root/.github/scripts/e2e/gnome/spoken-endings-cases"
 export THALVI_RIG_BASE=${THALVI_RIG_BASE:-$probe/rig}
 
 await() {
@@ -61,12 +60,6 @@ copy_models() {
   )
 }
 
-count_file_captures() {
-  local metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
-  [[ -s $metrics ]] || { echo 0; return; }
-  jq -s '[.[] | select(.event == "desktop_capture_flow" and .source == "file")] | length' "$metrics"
-}
-
 copy_evidence() {
   local name src
   [[ -n $run && -d $run ]] || return 0
@@ -97,6 +90,10 @@ cleanup() {
   trap - EXIT
   trap '' TERM INT
   set +e
+  if [[ -n $victim_pid ]]; then
+    kill "$victim_pid" 2>/dev/null || true
+    wait "$victim_pid" 2>/dev/null || true
+  fi
   if [[ -n $run ]]; then
     [[ -s $run/app.pid ]] && holder=$(cat "$run/app.pid")
     [[ -s $run/compositor.pid ]] && comp_holder=$(cat "$run/compositor.pid")
@@ -134,27 +131,7 @@ cp "$image" "$probe/Thalvi.AppImage"
 chmod +x "$probe/Thalvi.AppImage"
 image=$probe/Thalvi.AppImage
 
-voice=$(prepare_voice)
-printf '%s\n' "$voice" >> "$out/voice.txt"
-# The wake phrase leaves about 0.5 s to the cue; every ending is synthesized slower so Nemotron
-# hears it whole. "Submit" alone after a pause is left out: this voice is heard as "to bed" then,
-# which is recognition of one isolated word, not the after-pause ending path. The no-pause case
-# covers submit through the same matcher and Enter route.
-segment wake 'Hey Thalvi.' 1 0.7
-segment lead-paste 'Remind me to buy milk.' 1 1.4
-segment lead-cancel 'This is a test.' 1 1.4
-segment lead-first 'First part.' 1 1.4
-segment tail-second 'Second part.' 1 1.4
-segment paste 'Paste that.' 1.25 2
-segment cancel 'Never mind.' 1.25 2
-segment scratch 'Scratch that.' 1.25 1.4
-segment submit 'Hello there, submit.' 1.25 2
-
-clip paste-paused wake lead-paste paste
-clip paste-after-first-part wake lead-first paste
-clip never-mind-paused wake lead-cancel cancel
-clip scratch-paused wake lead-first scratch tail-second paste
-clip submit-no-pause wake submit
+prepare_spoken_endings_clips "$out"
 
 printf '%s\n' '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true,"text":true,"audio":false}}' > "$probe/desktop.json"
 
@@ -250,82 +227,4 @@ if env.get("APPIMAGE") != image or env.get("ARGV0") != image or env.get("APPDIR"
     raise SystemExit("the running package is not this mounted AppImage")
 PY
 
-# A focused GTK text view writes every buffer change to target.txt, so Enter is observable as a
-# newline rather than inferred from a metric. This is the Xwayland target of the GNOME rig.
-target_field='import os,sys; os.environ["GDK_BACKEND"]="x11"; import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk
-log=sys.argv[1]; w=Gtk.Window(title="target"); w.set_default_size(600,300); v=Gtk.TextView(); b=v.get_buffer()
-def changed(*_):
- s,e=b.get_bounds(); open(log,"w",buffering=1).write(b.get_text(s,e,True))
-b.connect("changed",changed); w.add(v); w.connect("destroy",Gtk.main_quit); w.show_all(); v.grab_focus(); changed(); Gtk.main()'
-"$rig" sh "$run" python3 -c "$target_field" /tmp/out/target.txt > "$out/target-process.log" 2>&1 &
-victim_pid=$!
-focused() { timeout 8 "$rig" gnome "$run" focus | grep -q '"target"'; }
-await 20 'the text field to take focus' focused
-timeout 8 "$rig" gnome "$run" clip-set "$sentinel"
-
-# Every case: feed one clip through wake word, recognition, ending and delivery; wait for a new
-# capture metric; read back the focused field; assert the metric and the delivered text.
-run_case() {
-  local id=$1 wav=$2 outcome=$3 route=$4 expected=$5 paste=$6 enter=$7
-  local case_out=$out/$id
-  local metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
-  local before landed flows clip_text target_text
-  mkdir -p "$case_out"
-  "$rig" sh "$run" xdotool key --clearmodifiers ctrl+a
-  "$rig" sh "$run" xdotool key --clearmodifiers Delete
-  await 8 "the text field to clear ($id)" test ! -s "$run/out/target.txt"
-  timeout 8 "$rig" gnome "$run" clip-set "$sentinel"
-  before=$(count_file_captures)
-
-  timeout 90 "$rig" ctl "$run" feed "$wav" > "$case_out/committed-feed.json"
-  jq -e '.ok == true' "$case_out/committed-feed.json" >/dev/null
-  landed() { (( $(count_file_captures) > before )); }
-  # A capture whose ending was missed runs to the engine's idle limit before its flow is written.
-  await 75 'a new file capture' landed
-
-  jq -s --arg id "$id" --arg outcome "$outcome" --arg route "$route" '
-    map(select(.event == "desktop_capture_flow" and .source == "file"))[-1] |
-    if .outcome == $outcome and (.route // "") == $route then .
-    else error("capture \($id): outcome \(.outcome), route \(.route // "none")") end' \
-    "$metrics" > "$case_out/flow.json"
-
-  timeout 8 "$rig" gnome "$run" clip > "$case_out/clipboard.txt" 2> "$case_out/clip.stderr" || true
-  clip_text=$(cat "$case_out/clipboard.txt")
-  if [[ $paste == yes ]]; then
-    "$rig" sh "$run" xdotool key --clearmodifiers ctrl+v
-    await 8 "Ctrl+V in the text field ($id)" test -s "$run/out/target.txt"
-    if [[ $enter == yes ]]; then
-      timeout 8 "$rig" gnome "$run" key Return >/dev/null
-      await 8 "Return in the text field ($id)" grep -q $'\n' "$run/out/target.txt"
-    fi
-    cp "$run/out/target.txt" "$case_out/target.txt"
-    target_text=$(head -n 1 "$case_out/target.txt")
-    "$check" transcript "$expected" "$target_text"
-    jq -se 'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok") and
-      any(.[]; .event == "desktop_host_call" and .call == "deliver" and .outcome == "ok")' \
-      "$metrics" >/dev/null
-  else
-    [[ ! -s $run/out/target.txt ]] || {
-      echo "$id: the text field received unexpected text: $(cat "$run/out/target.txt")" >&2
-      return 1
-    }
-    [[ $clip_text == "$sentinel" ]] || {
-      echo "$id: the clipboard changed to $clip_text" >&2
-      return 1
-    }
-    jq -se 'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok")' "$metrics" >/dev/null
-  fi
-  focused || { echo "$id: the text field lost focus" >&2; return 1; }
-  cp "$metrics" "$case_out/metrics.jsonl"
-  printf '%s: %s, route %s, field %q\n' "$id" "$outcome" "$route" "${target_text:-}"
-}
-
-run_case paste-paused "$probe/clips/paste-paused.wav" ok paste 'Remind me to buy milk' yes no
-run_case paste-after-first-part "$probe/clips/paste-after-first-part.wav" ok paste 'First part' yes no
-run_case submit-no-pause "$probe/clips/submit-no-pause.wav" ok submit 'Hello there,' yes yes
-run_case never-mind-paused "$probe/clips/never-mind-paused.wav" cancelled '' "$sentinel" no no
-# Scratch clears the open draft, so the following words paste on their own. The text carries no
-# trace of "first part" or "scratch that".
-run_case scratch-paused "$probe/clips/scratch-paused.wav" ok paste 'second part' yes no
-
-echo "spoken endings passed on GNOME"
+run_spoken_endings_cases "$run" "$out"

@@ -50,6 +50,9 @@ check issues .github/scripts/mutants-local.test.sh
 check issues .github/scripts/mutants-isolated
 check 'desktop app desktop-ui' crates/thalvi-desktop/src/a.rs crates/thalvi-app/src/b.rs crates/thalvi-app/ui/src/c.ts
 check none README.md decisions/app.md .agents/skills/verify-thalvi/SKILL.md .github/pull_request_template.md
+check none .agents/skills/formal-hold-keys/scripts/check.py .agents/skills/formal-capture-cancel/CaptureCancel.tla
+check none desktop/browse-bench/bench_browse.py desktop/browse-bench/README.md
+check all desktop/other/bench.py
 check speech speech/README.md
 check 'app desktop-ui' README.md crates/thalvi-app/ui/src/a.ts
 check all crates/thalvi-app/README.md

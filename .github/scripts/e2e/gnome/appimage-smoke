@@ -155,7 +155,13 @@ chmod +x "$probe/Thalvi.AppImage"
 image=$probe/Thalvi.AppImage
 sha256sum "$image" > "$out/package.sha256"
 cp "$wav_src" "$probe/dictation-feed.wav"
-printf '%s\n' '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true}}' > "$probe/desktop.json"
+if [[ -n ${THALVI_SPOKEN_ENDINGS_OUT:-} ]]; then
+  source "$root/.github/scripts/e2e/gnome/spoken-endings-cases"
+  prepare_spoken_endings_clips "$THALVI_SPOKEN_ENDINGS_OUT"
+  printf '%s\n' '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true,"text":true,"audio":false}}' > "$probe/desktop.json"
+else
+  printf '%s\n' '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true}}' > "$probe/desktop.json"
+fi
 
 models_copied=no
 model_src=${THALVI_MODEL_CACHE:-}
@@ -290,6 +296,13 @@ fi
 "$rig" sh "$run" xdotool key --clearmodifiers ctrl+v
 await 8 'Ctrl+V in the editor' test -s "$run/out/victim.txt"
 "$check" transcript "$expected" "$(cat "$run/out/victim.txt")"
+
+if [[ -n ${THALVI_SPOKEN_ENDINGS_OUT:-} ]]; then
+  kill "$victim_pid" 2>/dev/null || true
+  wait "$victim_pid" 2>/dev/null || true
+  victim_pid=
+  run_spoken_endings_cases "$run" "$THALVI_SPOKEN_ENDINGS_OUT"
+fi
 
 timeout 12 "$rig" ctl "$run" show recognition | tee "$run/out/show-recognition.json" | jq -e '.took_effect == true' >/dev/null
 visible() {
