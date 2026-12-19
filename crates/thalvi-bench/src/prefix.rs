@@ -33,28 +33,14 @@ fn letters(words: &[String]) -> usize {
     words.iter().map(String::len).sum()
 }
 
-/// Leading words of `b` that spell the same letters as leading words of `a`, ignoring spacing.
-fn agree(a: &[String], b: &[String]) -> usize {
-    let joined = a.concat();
-    let ends: Vec<usize> = a
-        .iter()
-        .scan(0, |end, word| {
-            *end += word.len();
-            Some(*end)
-        })
-        .collect();
-    let mut spelled = String::new();
-    let mut agreed = 0;
-    for (n, word) in b.iter().enumerate() {
-        spelled.push_str(word);
-        if !joined.starts_with(&spelled) {
-            break;
-        }
-        if ends.contains(&spelled.len()) {
-            agreed = n + 1;
-        }
-    }
-    agreed
+/// The letters `a` and `b` share from the start, ignoring spacing.
+fn shared(a: &[String], b: &[String]) -> usize {
+    a.concat()
+        .chars()
+        .zip(b.concat().chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(c, _)| c.len_utf8())
+        .sum()
 }
 
 /// Whether `hypothesis` still spells every committed letter, wherever its spaces fall.
@@ -106,49 +92,39 @@ pub fn commits(
         *committed = words;
     };
     for (k, (at, hypothesis)) in partials.iter().enumerate() {
-        let agreed = agree(previous, hypothesis);
+        let agreed = shared(previous, hypothesis);
         // A word keeps the time since its letters last changed, wherever the spaces moved.
-        let mut spelled = 0;
         let mut was = previous.iter().zip(&since).scan(0, |end, (word, at)| {
             *end += word.len();
             Some((*end, *at))
         });
-        let mut carried: Vec<f64> = Vec::with_capacity(hypothesis.len());
-        for word in &hypothesis[..agreed] {
-            spelled += word.len();
-            carried.push(
+        let mut spelled = 0;
+        since = hypothesis
+            .iter()
+            .map(|word| {
+                spelled += word.len();
+                if spelled > agreed {
+                    return *at;
+                }
                 was.find(|(end, _)| *end >= spelled)
-                    .map_or(*at, |(_, at)| at),
-            );
-        }
-        carried.resize(hypothesis.len(), *at);
-        since = carried;
+                    .map_or(*at, |(_, at)| at)
+            })
+            .collect();
         if keeps(&committed, hypothesis) {
             let respaced = cut(hypothesis, letters(&committed));
             if respaced != committed {
                 commit(&mut committed, *at, respaced, false);
             }
         } else {
-            let held: usize = committed
-                .concat()
-                .chars()
-                .zip(hypothesis.concat().chars())
-                .take_while(|(a, b)| a == b)
-                .map(|(c, _)| c.len_utf8())
-                .sum();
-            let whole = hypothesis.iter().scan(0, |end, word| {
-                *end += word.len();
-                Some(*end)
-            });
-            let kept = whole.take_while(|end| *end <= held).count();
-            commit(&mut committed, *at, hypothesis[..kept].to_vec(), true);
+            let held = shared(&committed, hypothesis);
+            commit(&mut committed, *at, cut(hypothesis, held), true);
         }
         previous = hypothesis;
         if k == 0 {
             continue;
         }
-        if letters(&hypothesis[..agreed]) > letters(&committed) {
-            commit(&mut committed, *at, hypothesis[..agreed].to_vec(), false);
+        if agreed > letters(&committed) {
+            commit(&mut committed, *at, cut(hypothesis, agreed), false);
         }
         let next = partials.get(k + 1).map_or(final_at, |(at, _)| *at);
         for i in 0..hypothesis.len() {
@@ -250,6 +226,38 @@ mod tests {
         };
         assert_eq!(first(&joined), Some(1.6), "{joined:?}");
         assert_eq!(first(&joined), first(&spaced), "{spaced:?}");
+    }
+
+    #[test]
+    fn shared_letters_agree_and_survive_a_revision_whatever_the_word_boundaries() {
+        let grown = commits(
+            0.3,
+            &said(&[(1.0, "open edge"), (1.1, "open edgenow")]),
+            3.0,
+            &words("open edge now"),
+        );
+        let spaced = commits(
+            0.3,
+            &said(&[(1.0, "open edge"), (1.1, "open edge now")]),
+            3.0,
+            &words("open edge now"),
+        );
+        let at_1_1 = |commits: &[Commit]| {
+            commits
+                .iter()
+                .find(|c| c.at.total_cmp(&1.1).is_eq())
+                .map(|c| c.words.concat())
+        };
+        assert_eq!(at_1_1(&grown), Some("openedge".into()), "{grown:?}");
+        assert_eq!(at_1_1(&grown), at_1_1(&spaced), "{spaced:?}");
+        let partials = said(&[
+            (1.0, "open edge now"),
+            (1.1, "open edge now"),
+            (1.2, "openedgelater"),
+        ]);
+        let revised = commits(0.3, &partials, 3.0, &words("openedgelater"));
+        let kept = revised.iter().find(|c| c.revised).map(|c| c.words.concat());
+        assert_eq!(kept, Some("openedge".into()), "{revised:?}");
     }
 
     #[test]

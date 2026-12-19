@@ -62,7 +62,7 @@ the load, so its timer came out at 0.4 s.
 | Partial interval p50, quiet timer | 0.17 s, 0.3 s | 0.21 s, 0.4 s | 0.32 s, 0.5 s |
 | Final after endpoint p50 (p10-p90) | 0.16 s (0.10-0.37) | 0.31 s (0.14-0.57) | 0.05 s (0.03-0.08) |
 | Runs whose final heard no words | 0 | 4 | 0 |
-| Runs whose committed words were revised | 0 | 0 | 105 |
+| Runs whose committed words were revised | 0 | 0 | 110 |
 | Corrections whose taken-back object committed early | 40 of 40 | 71 of 80 | 75 of 80 |
 
 Leads are replay-derived estimates, taken over the early commits only: medians, with p10-p90 in brackets.
@@ -70,25 +70,25 @@ Leads are replay-derived estimates, taken over the early commits only: medians, 
 | Recognizer | Milestone | Final has it / early / retracted | Final lacks it / false triggers | Lead vs endpoint | Lead vs final |
 |---|---|---:|---:|---:|---:|
 | Nemotron Streaming | first actionable | 105 / 101 / 0 | 5 / 0 | 1.42 s (0.14-3.47) | 1.64 s (0.30-3.63) |
-| Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.37 s (0.14-0.62) | 0.56 s (0.28-0.94) |
-| Nemotron Unified | first actionable | 177 / 112 / 0 | 43 / 0 | 2.24 s (0.20-3.00) | 2.61 s (0.63-3.40) |
-| Nemotron Unified | last scripted | 143 / 31 / 0 | 77 / 0 | -0.26 s (-0.48-0.14) | 0.12 s (0.03-0.46) |
+| Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.38 s (0.14-0.62) | 0.58 s (0.28-0.95) |
+| Nemotron Unified | first actionable | 177 / 116 / 0 | 43 / 0 | 2.22 s (0.17-3.00) | 2.56 s (0.43-3.39) |
+| Nemotron Unified | last scripted | 143 / 35 / 0 | 77 / 0 | -0.22 s (-0.44-0.16) | 0.14 s (0.03-0.46) |
 | Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
-| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.38 s (0.08-0.66) | 0.43 s (0.13-0.74) |
+| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
 
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
 action, and of the 175 that have the full command:
 
 | Timer | First action early / retracted (share) | False triggers | Wrong object early | First-action lead vs endpoint | Full command early |
 |---:|---:|---:|---:|---:|---:|
-| 0.3 s | 190 / 20 (11%) | 5 | 80 of 80 | 1.22 s (0.36-3.67) | 170 |
+| 0.3 s | 190 / 20 (11%) | 5 | 80 of 80 | 1.22 s (0.37-3.67) | 170 |
 | 0.5 s | 190 / 10 (5%) | 5 | 75 of 80 | 1.19 s (0.10-3.62) | 160 |
-| 0.7 s | 167 / 10 (6%) | 5 | 75 of 80 | 1.51 s (0.12-3.70) | 132 |
-| 0.85 s | 160 / 10 (6%) | 0 | 75 of 80 | 1.64 s (0.03-3.70) | 115 |
-| 1.0 s | 134 / 10 (7%) | 0 | 72 of 80 | 2.14 s (0.13-3.75) | 63 |
+| 0.7 s | 168 / 10 (6%) | 5 | 75 of 80 | 1.50 s (0.13-3.70) | 133 |
+| 0.85 s | 165 / 10 (6%) | 0 | 75 of 80 | 1.52 s (0.03-3.70) | 120 |
+| 1.0 s | 139 / 10 (7%) | 0 | 72 of 80 | 2.02 s (0.13-3.75) | 68 |
 
 The median lead rises with the timer only because fewer runs commit early, mostly the long phrases. The cost of a
-longer timer shows in the early counts: at 1.0 s, 56 fewer first actions and 97 fewer full commands commit early.
+longer timer shows in the early counts: at 1.0 s, 51 fewer first actions and 92 fewer full commands commit early.
 
 - **Retractions:** comparing words with their spacing, as the rule first did, retracted 25 first actions at 0.5 s.
   15 of those were the server re-spacing words ("open edge" became "openedge", "editor" became "edi tor"). Ignoring
