@@ -34,7 +34,8 @@ and leaves `ended` alone, so the model omits it.
 A queued `Control::Command` during another capture is received as `command`,
 which also leaves `ended` unchanged. The overlay still sends `Cancel` after
 revoking any command. The Control route has its own settlement and never
-enters dictation delivery. Its atomic stop checks across blocking host calls
+enters dictation delivery. Spotify playback uses the same post-settlement host await.
+Its atomic stop checks across blocking host calls
 are outside this model and covered by the barrier test in `engine/control.rs`.
 
 The two checked invariants have these exact meanings:

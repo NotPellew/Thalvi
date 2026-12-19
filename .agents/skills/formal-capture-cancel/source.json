@@ -174,7 +174,7 @@
     },
     "crates/thalvi-app/src/runner/command.rs": {
       "items": {
-        "Runner::command": "bc0f4129ec3f33a33b5e7f0a7f2c8e1097909f5c694f3a8aeae0c9670c90f860",
+        "Runner::command": "224c71103f2a1d1a559e50f575c5b4335c086e7b13f5ac4e0ff468b09a6429eb",
         "Toggle::stop": "a7c9295313d99d2d6838881be6371821fcfa7daf4a1037f51082ce67b673fef7",
         "Toggle::revoke": "c466ca86dcee6ab0900b557df3f43ffd1dde58cf5425b992900ecb7a0f01d01b"
       }
