@@ -27,13 +27,10 @@ function StopOurs {
   if (Test-Path $pidFile) {
     # Ask the browser process to close (without /T, which Windows refuses while children run); force only leftovers.
     $id, $started = (Get-Content $pidFile) -split " "
-    # Windows reuses PIDs: act only if the process is still the one we started.
-    $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
-    if ($proc -and $proc.StartTime.Ticks -eq $started) {
-      taskkill /PID $id 2>&1 | Out-Null
-      Start-Sleep 3
-      taskkill /PID $id /T /F 2>&1 | Out-Null
-    }
+    # Windows reuses PIDs: act only while the process is still the one we started.
+    $ours = { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; $p -and $p.StartTime.Ticks -eq $started }
+    if (& $ours) { taskkill /PID $id 2>&1 | Out-Null; Start-Sleep 3 }
+    if (& $ours) { taskkill /PID $id /T /F 2>&1 | Out-Null }
     Remove-Item $pidFile
     Start-Sleep 2
   }
@@ -71,6 +68,7 @@ switch ($Action) {
     Launch @("about:blank")
     $job.WaitForExit(120000) | Out-Null
     Remove-Item "$ext\relay-pairing.json"
+    StopOurs   # leave no Edge running: the next start must own the profile, or its PID is a short-lived launcher's
     "extension $id; pair exit $($job.ExitCode)"
   }
   "stop" { StopOurs }
