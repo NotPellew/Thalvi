@@ -784,4 +784,17 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_control_keys_modifiers_cover_every_modifier_and_never_repeat() {
+        for (name, expected) in [
+            ("F11", MOD_NOREPEAT),
+            ("Ctrl+Shift+F11", MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT),
+            ("Alt+KeyC", MOD_NOREPEAT | MOD_ALT),
+            ("Win+F11", MOD_NOREPEAT | MOD_WIN),
+        ] {
+            let key = hold::KeyName::parse(name).unwrap();
+            assert_eq!(control_modifiers(&key), expected, "{name}");
+        }
+    }
 }

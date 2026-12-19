@@ -1460,6 +1460,172 @@ mod tests {
         );
     }
 
+    /// Binds the Control key `key` in `hypr` with no event stream, collecting what the user is told.
+    fn bind_control_key(
+        hypr: &Compositor,
+        installed: &Installed,
+        exe: &str,
+        key: &str,
+    ) -> (Result<HoldWatch, HostError>, mpsc::Receiver<String>) {
+        let (told, notices) = mpsc::channel();
+        let watch = bind_control(
+            Arc::clone(&hypr.runner),
+            installed.clone(),
+            Path::new(exe),
+            &KeyName::parse(key).unwrap(),
+            Err(io::ErrorKind::NotFound.into()),
+            move |notice| {
+                if let HoldReport::Problem(notice) = notice {
+                    let _ = told.send(notice);
+                }
+            },
+        )
+        .and_then(watching);
+        (watch, notices)
+    }
+
+    #[test]
+    fn the_control_key_binds_the_running_programs_control_toggle_on_its_press() {
+        let hypr = Compositor::new(Vec::new());
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert!(watch.is_ok());
+        assert_eq!(
+            hypr.commands(),
+            [
+                "hyprctl -j binds".to_owned(),
+                format!("hyprctl --batch keyword bind , F11, exec, '{EXE}' control-toggle"),
+            ]
+        );
+        assert_eq!(
+            hypr.bound(),
+            [("F11".to_owned(), false, format!("'{EXE}' control-toggle"))]
+        );
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+        assert_eq!(
+            hypr.commands().last().map(String::as_str),
+            Some("hyprctl --batch keyword unbind , F11")
+        );
+    }
+
+    #[test]
+    fn a_control_key_with_a_modifier_or_altgr_binds_nothing() {
+        for key in ["Alt+KeyC", "Ctrl+F11", "AltRight"] {
+            let hypr = Compositor::new(Vec::new());
+            let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, key);
+            let Err(HostError::Unsupported(reason)) = watch else {
+                panic!("{key} was bound");
+            };
+            assert_eq!(
+                reason,
+                format!("Hyprland can bind only F1 to F12 without a modifier for the keys, not {key}.")
+            );
+            assert_eq!(hypr.commands(), Vec::<String>::new(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_control_key_another_bind_holds_is_refused_and_nothing_is_bound() {
+        let hypr = Compositor::new(vec![row("F11", false, "exec", "obs --start")]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert_eq!(
+            watch.err(),
+            Some(HostError::Unsupported(
+                "F11 is already bound in Hyprland. Pick another key or remove that bind."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(hypr.commands(), ["hyprctl -j binds"]);
+        assert_eq!(hypr.bound().len(), 1);
+    }
+
+    #[test]
+    fn an_identical_control_bind_is_adopted_and_goes_with_the_watch() {
+        let existing = row("F11", false, "exec", &format!("'{EXE}' control-toggle"));
+        let hypr = Compositor::new(vec![existing]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert!(watch.is_ok());
+        assert_eq!(hypr.commands(), ["hyprctl -j binds".to_owned()]);
+        assert_eq!(hypr.bound().len(), 1);
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+    }
+
+    #[test]
+    fn a_leftover_control_bind_from_a_gone_program_is_replaced() {
+        let gone = "/tmp/.mount_ThalviGone/usr/bin/thalvi-desktop";
+        assert!(!Path::new(gone).exists());
+        let hypr = Compositor::new(vec![row(
+            "F11",
+            false,
+            "exec",
+            &format!("'{gone}' control-toggle"),
+        )]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert!(watch.is_ok());
+        assert_eq!(
+            hypr.commands(),
+            [
+                "hyprctl -j binds".to_owned(),
+                format!(
+                    "hyprctl --batch keyword unbind , F11; keyword bind , F11, exec, '{EXE}' control-toggle"
+                ),
+            ]
+        );
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+    }
+
+    #[test]
+    fn a_live_control_bind_this_thalvi_did_not_add_is_refused() {
+        let hypr = Compositor::new(vec![row(
+            "F11",
+            false,
+            "exec",
+            "thalvi-desktop control-toggle",
+        )]);
+        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+        assert_eq!(
+            watch.err(),
+            Some(HostError::Unsupported(
+                "Hyprland already binds F11 to Thalvi with binds this Thalvi did not add, so one press would reach the running Thalvi twice. Remove the control-toggle lines from hyprland.conf, or quit the other Thalvi that holds them.".to_owned()
+            ))
+        );
+        assert_eq!(hypr.commands(), ["hyprctl -j binds"]);
+        assert_eq!(hypr.bound().len(), 1);
+    }
+
+    #[test]
+    fn a_config_reload_puts_the_control_bind_back() {
+        let hypr = Compositor::new(Vec::new());
+        let (hyprland, ours) = UnixStream::pair().unwrap();
+        let (told, reports) = mpsc::channel();
+        let source = bind_control(
+            Arc::clone(&hypr.runner),
+            Installed::default(),
+            Path::new(EXE),
+            &KeyName::parse("F11").unwrap(),
+            Events::on(ours),
+            move |report| {
+                let _ = told.send(report);
+            },
+        );
+        let watch = watching(source).unwrap();
+        assert_eq!(
+            hypr.bound(),
+            [("F11".to_owned(), false, format!("'{EXE}' control-toggle"))]
+        );
+        hypr.binds.lock().unwrap().clear();
+        hyprland.write_all(b"configreloaded>>\n").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Working);
+        assert_eq!(
+            hypr.bound(),
+            [("F11".to_owned(), false, format!("'{EXE}' control-toggle"))]
+        );
+        drop(watch);
+        assert_eq!(hypr.bound(), []);
+    }
+
     #[test]
     fn the_event_socket_is_read_in_whole_lines_and_closing_it_ends_the_wait() {
         let dir = std::env::temp_dir().join(format!("thalvi-hold-binds-{}", std::process::id()));

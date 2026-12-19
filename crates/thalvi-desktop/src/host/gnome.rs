@@ -831,6 +831,14 @@ mod tests {
     }
 
     #[test]
+    fn the_control_key_is_refused_on_gnome_with_a_reason_the_setting_shows() {
+        let source = Gnome::watch_control_key(&KeyName::parse("F11").unwrap(), || {});
+        assert!(
+            matches!(source, Err(HostError::Unsupported(reason)) if reason.contains("not supported"))
+        );
+    }
+
+    #[test]
     fn with_the_switch_off_no_key_is_pressed_and_no_portal_session_is_opened() {
         // High risk: #104 - a regression here would quietly type into arbitrary windows.
         let portal = FakePortal::default();
