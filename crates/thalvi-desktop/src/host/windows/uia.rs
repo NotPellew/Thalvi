@@ -10,7 +10,8 @@ mod smoke;
 use super::{Identity, Real, Win32, field};
 use crate::host::InputCall;
 use crate::host::uia::{
-    Action, Client, Effect, Element, Error, Handle, Outcome, Query, Stopped, worker::Worker,
+    Action, Client, Confirmation, Effect, Element, Error, Handle, Outcome, Query, Stopped,
+    worker::Worker,
 };
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -47,7 +48,10 @@ impl Client for Automation {
         let result = self.worker.call(CALL, move |session, _| {
             identity(window)?;
             // SAFETY: the HWND identifies a live external window and the worker owns the client.
-            unsafe { session.api.ElementFromHandle(HWND(window as *mut _)) }?;
+            unsafe {
+                let root = session.api.ElementFromHandle(HWND(window as *mut _))?;
+                let _ = session.api.ControlViewWalker()?.GetFirstChildElement(&root);
+            }
             Ok(())
         });
         self.report(
@@ -83,22 +87,19 @@ impl Client for Automation {
             Action::Select => "uia.select",
             Action::Toggle => "uia.toggle",
         };
-        let outcome = match self.worker.call(CALL, move |session, until| {
-            session.act(&target, &action, &effect, &*stopped, until)
-        }) {
-            Ok(result) => result,
-            Err(Error::Timeout | Error::Provider) => Outcome::Unknown,
-            Err(_) => Outcome::NotDispatched,
-        };
+        let outcome = self.worker.act(CALL, move |session, until, claimed| {
+            session.act(&target, &action, &effect, &*stopped, until, claimed)
+        });
         self.report(
             start,
             name,
             match outcome {
-                Outcome::Applied => "applied",
+                Outcome::Applied(Confirmation::Event) => "applied_event",
+                Outcome::Applied(Confirmation::Read) => "applied_read",
                 Outcome::Unknown => "unknown",
                 Outcome::NotApplied => "not_applied",
                 Outcome::Cancelled => "cancelled",
-                Outcome::NotDispatched => "not_dispatched",
+                Outcome::NotDispatched(_) => "not_dispatched",
             },
         );
         outcome

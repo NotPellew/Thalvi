@@ -1,9 +1,9 @@
 //! A serial provider apartment with bounded replacement and one reply channel per call.
 
-use super::{Error, Outcome};
+use super::{Confirmation, Error, Outcome};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant};
@@ -55,6 +55,21 @@ impl<S: 'static> Worker<S> {
         Ok(send)
     }
 
+    pub(crate) fn act(
+        &mut self,
+        timeout: Duration,
+        work: impl FnOnce(&mut S, Instant, &AtomicBool) -> Result<Outcome, Error> + Send + 'static,
+    ) -> Outcome {
+        // The worker and timeout compete for one dispatch. A late worker cannot start an action.
+        let claimed = Arc::new(AtomicBool::new(false));
+        let ticket = Arc::clone(&claimed);
+        match self.call(timeout, move |session, until| work(session, until, &ticket)) {
+            Ok(outcome) => outcome,
+            Err(_) if claimed.swap(true, Ordering::AcqRel) => Outcome::Unknown,
+            Err(error) => Outcome::NotDispatched(error),
+        }
+    }
+
     pub(crate) fn call<T: Send + 'static>(
         &mut self,
         timeout: Duration,
@@ -89,29 +104,36 @@ impl<S: 'static> Worker<S> {
 
 pub(crate) fn dispatch(
     until: Instant,
+    claimed: &AtomicBool,
     stopped: &dyn Fn() -> bool,
     primitive: impl FnOnce() -> Result<Outcome, Error>,
 ) -> Result<Outcome, Error> {
     if stopped() {
         return Ok(Outcome::Cancelled);
     }
-    if Instant::now() >= until {
-        return Ok(Outcome::NotDispatched);
+    if Instant::now() >= until || claimed.swap(true, Ordering::AcqRel) {
+        return Err(Error::Timeout);
     }
     primitive()
 }
 
 pub(crate) fn confirm(
-    event: &mpsc::Receiver<()>,
+    event: &mpsc::Receiver<Instant>,
     event_until: Instant,
     until: Instant,
     read: impl FnOnce() -> bool,
 ) -> Outcome {
     let matched = event
-        .recv_timeout(event_until.saturating_duration_since(Instant::now()))
-        .is_ok();
-    if (matched || (Instant::now() < until && read())) && Instant::now() < until {
-        Outcome::Applied
+        .recv_timeout(
+            event_until
+                .min(until)
+                .saturating_duration_since(Instant::now()),
+        )
+        .is_ok_and(|at| at <= event_until);
+    if matched && Instant::now() < until {
+        Outcome::Applied(Confirmation::Event)
+    } else if Instant::now() < until && read() && Instant::now() < until {
+        Outcome::Applied(Confirmation::Read)
     } else {
         Outcome::Unknown
     }

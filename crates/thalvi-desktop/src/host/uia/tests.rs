@@ -12,13 +12,19 @@ fn blocked_invoke_cannot_occupy_the_replacement_or_reply_to_it() {
     let (release, blocked) = mpsc::channel();
     let (entered, invoked) = mpsc::channel();
     let (done, returned) = mpsc::channel();
-    let result = worker.call(Duration::from_millis(250), move |(), _| {
-        entered.send(()).unwrap();
-        blocked.recv().unwrap();
-        done.send(()).unwrap();
-        Ok(1)
+    assert_eq!(
+        worker.act(Duration::from_secs(2), |(), _, _| Err(Error::Provider)),
+        Outcome::NotDispatched(Error::Provider)
+    );
+    let result = worker.act(Duration::from_millis(250), move |(), until, claimed| {
+        dispatch(until, claimed, &|| false, || {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+            done.send(()).unwrap();
+            Ok(Outcome::Applied(Confirmation::Event))
+        })
     });
-    assert_eq!(result, Err(Error::Timeout));
+    assert_eq!(result, Outcome::Unknown);
     invoked.try_recv().unwrap();
     assert_eq!(worker.call(Duration::from_secs(2), |(), _| Ok(2)), Ok(2));
     release.send(()).unwrap();
@@ -33,44 +39,68 @@ fn stop_between_primitives_blocks_the_second_effect() {
     let mut worker = Worker::new(|| Ok(0));
     let run = |worker: &mut Worker<usize>| {
         let stopped = Arc::clone(&stopped);
-        worker.call(Duration::from_secs(2), move |count, deadline| {
-            dispatch(deadline, &|| stopped.load(Ordering::Acquire), || {
-                *count += 1;
-                Ok(Outcome::Applied)
-            })
+        worker.act(Duration::from_secs(2), move |count, deadline, claimed| {
+            dispatch(
+                deadline,
+                claimed,
+                &|| stopped.load(Ordering::Acquire),
+                || {
+                    *count += 1;
+                    Ok(Outcome::Applied(Confirmation::Event))
+                },
+            )
         })
     };
-    assert_eq!(run(&mut worker), Ok(Outcome::Applied));
+    assert_eq!(run(&mut worker), Outcome::Applied(Confirmation::Event));
     std::thread::scope(|scope| {
         scope.spawn(|| {
             stopped.store(true, Ordering::Release);
             barrier.wait();
         });
         barrier.wait();
-        assert_eq!(run(&mut worker), Ok(Outcome::Cancelled));
+        assert_eq!(run(&mut worker), Outcome::Cancelled);
     });
     assert_eq!(worker.call(Duration::from_secs(2), |n, _| Ok(*n)), Ok(1));
 }
 
 #[test]
 fn missing_event_requires_a_fresh_match_before_expiry() {
-    for (event, read, expected) in [
-        (true, false, Outcome::Applied),
-        (false, true, Outcome::Applied),
-        (false, false, Outcome::Unknown),
+    let now = Instant::now();
+    for (event, live, read, expected, expected_reads) in [
+        (
+            Some(now),
+            true,
+            false,
+            Outcome::Applied(Confirmation::Event),
+            0,
+        ),
+        (None, true, true, Outcome::Applied(Confirmation::Read), 1),
+        (None, true, false, Outcome::Unknown, 1),
+        (
+            Some(now + Duration::from_secs(1)),
+            true,
+            false,
+            Outcome::Unknown,
+            1,
+        ),
+        (None, false, true, Outcome::Unknown, 0),
     ] {
         let (sender, receiver) = mpsc::channel();
-        if event {
-            sender.send(()).unwrap();
+        if let Some(at) = event {
+            sender.send(at).unwrap();
         }
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = if live {
+            now + Duration::from_secs(2)
+        } else {
+            now
+        };
         let mut reads = 0;
-        let result = confirm(&receiver, Instant::now(), deadline, || {
+        let result = confirm(&receiver, now, deadline, || {
             reads += 1;
             read
         });
         assert_eq!(result, expected);
-        assert_eq!(reads, usize::from(!event));
+        assert_eq!(reads, expected_reads);
     }
 }
 
