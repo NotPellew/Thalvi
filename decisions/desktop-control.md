@@ -14,13 +14,16 @@ earlier runs, everything else is a proposal.
   network; UIA, input, browser, URI and planner replies check it before each primitive. Stop drops queued work and
   grants, releases held keys, holds until a new request; an in-flight step may finish and is reported. Why: Stop waits
   on nothing. Rejected: the capture Stop key (it delivers); spoken Stop as a guarantee (best-effort, on partials too).
-- **Physical input pauses; only the user resumes.** Raw Input plus hooks; Thalvi tags its SendInput in `dwExtraInfo`
-  and ignores only that; the hook thread does nothing slow. Takeover drops grants; resume re-observes first.
-  Why: `LLKHF_INJECTED` can't tell Thalvi from other tools, and Windows drops hooks slower than 1000 ms.
-  Rejected: automatic resume (to evaluate later for look actions).
-- **Scoped live element model.** Active window and targets kept current by UIA events plus targeted re-reads; opaque
-  handles re-bind by fingerprint only when unique, and a re-bound target carries no grant. Why: whole-tree snapshots
-  cost 352-387 ms through Windows-MCP 0.9.1 (measured, Windows), and runtime IDs can be reused. Rejected: snapshots.
+- **Physical input pauses; only the user resumes.** Raw Input detects takeover; takeover drops grants and resume
+  re-observes first. Only outstanding echoes of Thalvi's own keys and clicks (tag and input match) are ignored; anything
+  ambiguous is takeover. Why: any tool can set `dwExtraInfo`. Rejected: tag-only filtering; automatic resume.
+- **Stop needs no listener.** The hook signals Stop before swallowing it; overlay and Stop key need neither hook nor
+  Raw Input; Stop is never filtered, and dispatch waits while listener health is unknown. Why: hooks stall and vanish
+  silently. Rejected: one listener for Stop.
+- **Scoped element model, effects confirmed.** Patterns are cached for the active window; handles re-bind only by unique
+  fingerprint, without grants. An effect counts on a matching event on the bound target or, between event and action
+  deadline, one read of that target showing the declared value; else unknown. Why: warm Edge/Electron call to event
+  13-24 ms p50 vs 1.5 s for the Windows-MCP Edge loop (measured, Win 11). Rejected: snapshots; bare runtime IDs.
 - **Typed actions with checked effects.** Before dispatch: target identity, preconditions, foreground field for keys,
   hit test for pointer. Each action declares its effect and ends applied, not applied, unknown, not dispatched or
   cancelled by a deadline; a modal or focus jump pauses. Nothing uncertain or cancelled is retried in any lane.
