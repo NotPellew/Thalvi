@@ -98,9 +98,16 @@ pub struct Change {
     pub revised: bool,
 }
 
+/// Arrival deadlines can fire between events. Decoded time advances only with a worker result.
+#[derive(Clone, Copy)]
+pub enum Timer {
+    Arrival(Duration),
+    Decoded(Duration),
+}
+
 /// A single capture. Only the caller settling the capture may commit its complete final.
 pub struct Committer {
-    quiet: Option<Duration>,
+    timer: Option<Timer>,
     deadline: Option<Duration>,
     committed: Committed,
     previous: Vec<String>,
@@ -110,15 +117,15 @@ pub struct Committer {
 impl Committer {
     #[must_use]
     pub fn new(source: Source) -> Self {
-        let quiet = match source {
+        let timer = match source {
             Source::Local(CatalogSpeech::Nemotron160ms | CatalogSpeech::Unified160ms) => {
-                Some(Duration::from_millis(300))
+                Some(Timer::Decoded(Duration::from_millis(300)))
             }
-            Source::Qwen3AsrServer => Some(Duration::from_millis(500)),
+            Source::Qwen3AsrServer => Some(Timer::Arrival(Duration::from_millis(500))),
             Source::Local(CatalogSpeech::ParakeetTdtV3) | Source::Unmeasured => None,
         };
         Self {
-            quiet,
+            timer,
             deadline: None,
             committed: Committed::default(),
             previous: Vec::new(),
@@ -128,9 +135,9 @@ impl Committer {
 
     /// Replay a measured trace with a benchmark timer override.
     #[must_use]
-    pub fn replay(quiet: Duration) -> Self {
+    pub fn replay(timer: Timer) -> Self {
         Self {
-            quiet: Some(quiet),
+            timer: Some(timer),
             ..Self::new(Source::Unmeasured)
         }
     }
@@ -148,10 +155,16 @@ impl Committer {
         events: impl IntoIterator<Item = Hypothesis<'a>>,
     ) -> Vec<Change> {
         let mut out = Vec::new();
-        let Some(quiet) = self.quiet else { return out };
-        if let Some(due) = self.deadline.filter(|due| *due < at) {
-            out.push(self.expire(due));
-        }
+        let quiet = match self.timer {
+            None => return out,
+            Some(Timer::Decoded(delay)) => delay,
+            Some(Timer::Arrival(delay)) => {
+                if let Some(due) = self.deadline.filter(|due| *due < at) {
+                    out.push(self.expire(due));
+                }
+                delay
+            }
+        };
         let mut changed = None;
         let mut revised = false;
         for event in events {
@@ -193,8 +206,8 @@ impl Committer {
             }
             self.previous = hypothesis;
         }
-        if self.deadline == Some(at) {
-            let mut change = self.expire(at);
+        if let Some(due) = self.deadline.filter(|due| *due <= at) {
+            let mut change = self.expire(due);
             change.revised = revised;
             out.push(change);
         } else if let Some(text) = changed {
@@ -306,6 +319,31 @@ mod tests {
     #[test]
     fn revisions_and_segment_finals_precede_a_simultaneous_timer() {
         let ms = Duration::from_millis;
+        for (source, next, expected) in [
+            (STREAMING, ms(480), vec![]),
+            (
+                Source::Qwen3AsrServer,
+                ms(720),
+                vec![
+                    Change {
+                        at: ms(660),
+                        text: "open edge".into(),
+                        revised: false,
+                    },
+                    Change {
+                        at: ms(720),
+                        text: "open".into(),
+                        revised: true,
+                    },
+                ],
+            ),
+        ] {
+            let mut rule = Committer::new(source);
+            rule.advance(ms(80), [Partial("open")]);
+            rule.advance(ms(160), [Partial("open edge")]);
+            assert_eq!(rule.advance(ms(400), []), []);
+            assert_eq!(rule.advance(next, [Partial("open chrome")]), expected);
+        }
         for (events, expected) in [
             (vec![Partial("open chrome")], None),
             (vec![Final("open edge")], None),

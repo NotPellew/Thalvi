@@ -2,7 +2,7 @@
 
 use crate::play::{Record, TranscriptEvent};
 use std::time::Duration;
-use thalvi_desktop::recognizer::prefix::{Committer, Hypothesis, words};
+use thalvi_desktop::recognizer::prefix::{Committer, Hypothesis, Timer, words};
 
 /// A change to the committed words; changes at one instant are merged.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +27,6 @@ pub fn timeline<'a>(
     last: &str,
 ) -> Result<Vec<Commit>, String> {
     let seconds = |value| Duration::try_from_secs_f64(value).map_err(|error| error.to_string());
-    let mut rule = Committer::replay(seconds(quiet)?);
     let mut steps = Vec::new();
     for record in records {
         let (at, decoded, event) = match record {
@@ -44,10 +43,12 @@ pub fn timeline<'a>(
         };
         steps.push((decoded.unwrap_or(seconds(at)?), decoded.map(|_| at), event));
     }
-    let end = match steps.last() {
-        Some((position, Some(_), _)) => *position,
-        _ => seconds(final_at)?,
+    let quiet = seconds(quiet)?;
+    let (end, timer) = match steps.last() {
+        Some((position, Some(_), _)) => (*position, Timer::Decoded(quiet)),
+        _ => (seconds(final_at)?, Timer::Arrival(quiet)),
     };
+    let mut rule = Committer::replay(timer);
     steps.push((end, None, Some(Hypothesis::Final(last))));
     let mut out: Vec<Commit> = Vec::new();
     let mut revised = false;

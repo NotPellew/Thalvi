@@ -400,6 +400,10 @@ mod tests {
             same_batch.contains("| first actionable | 1 | 1 | 0 |"),
             "{same_batch}"
         );
+        assert!(
+            same_batch.contains("committed words were revised: 0 of 1"),
+            "{same_batch}"
+        );
         let report = report(&[&early, &tied], &phrases, Some(0.32)).expect("report");
         assert!(
             report.contains("| first actionable | 2 | 2 | 1 | 0 | 0 | 0 | 0.20 s"),

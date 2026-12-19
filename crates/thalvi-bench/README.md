@@ -16,7 +16,9 @@ server) is done at its first final after the release, so a server that splits th
 
 The report runs the [desktop committer](../thalvi-desktop/src/recognizer/prefix.rs). Local recordings include
 decoded positions even when a batch produced no words. The timer advances on that clock and the report counts
-the lead from when the worker result arrived. Servers and older recordings use arrival time throughout.
+the lead from when the worker result arrived. Words in the first batch crossing a deadline take precedence
+over that timer. Unified can emit fewer partials while catching up, delaying agreement if a batch contains
+speech. Servers and older recordings use arrival time throughout.
 The results below predate decoded positions and segment-final timestamps.
 
 A word prefix commits once one more partial agrees with it, or after it has stood unchanged for the quiet
