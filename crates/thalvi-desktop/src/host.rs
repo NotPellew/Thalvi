@@ -11,6 +11,7 @@ mod hyprland;
 mod line;
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod uia;
 #[cfg(target_os = "windows")]
 mod windows;
 
