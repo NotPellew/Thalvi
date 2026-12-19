@@ -46,6 +46,9 @@ target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
 
 - `make_fixtures.py` speaks [phrases.json](phrases.json) with two Piper voices per language. No audio is committed.
 - `MODELS` is Thalvi's model folder.
+- `--gpu` runs a local model's fp16 export (`MODELS/unified_160ms.gpu`, Thalvi's GPU download) on the GPU Thalvi
+  would pick, with only the encoder on it as in Thalvi; it fails instead of falling back to the CPU. Its runs are
+  reported as `NAME.gpu`.
 - A server reads its key from `THALVI_BENCH_API_KEY`.
 - Timing runs need normal CPU priority.
 
@@ -135,6 +138,26 @@ same fixtures, so only its timings differ (likely, not checked word by word).
 | first actionable | 220 | 195 | 190 | 10 | 25 | 5 | 1.16 s (0.09-3.66) | 1.28 s (0.14-3.73) |
 | last scripted | 220 | 175 | 160 | 0 | 45 | 0 | 0.35 s (0.06-0.65) | 0.42 s (0.12-0.73) |
 
+Nemotron Unified ran on a second Windows machine, a desktop with an AMD Ryzen 5 2600 (6 cores, 12 threads),
+Windows 11 Home build 26200, AMD Ryzen Balanced plan, built the same way at a later commit with the same rule. Its
+CPU was busy throughout: 80% mean, 84% median over the run, the bench using about 5.5 cores and Defender, another
+build and a file search the rest. It made its own fixtures from the same pinned script; Piper's audio differs
+byte-wise between the platforms, so these are not the same WAVs. Unified falls behind on that CPU: partials every
+0.53 s, a 0.8 s quiet timer and almost no full command early. Not a clean idle-CPU result.
+
+### unified_160ms, 220 runs, quiet timer 0.8 s
+
+- Partial interval p50: 0.53 s
+- Final after the scheduled endpoint: 0.84 s (0.59-1.16)
+- Runs whose final heard no words: 5 of 220
+- Runs whose committed words were revised: 0 of 220
+- Corrections whose taken-back object committed early: 74 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 159 | 85 | 0 | 61 | 0 | 1.57 s (0.03-2.43) | 2.44 s (0.98-3.28) |
+| last scripted | 220 | 147 | 2 | 0 | 73 | 0 | -0.42 s (-0.43--0.40) | 0.48 s (0.48-0.49) |
+
 ## Findings
 
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
@@ -167,5 +190,5 @@ lead rises because the long phrases are the ones left.
   Identical repeated partials are recorded once, so a recognizer that re-sends unchanged text gets no agreement from
   the repeat and its leads may be understated. While it sends the release silence, the bench, like the engine, does
   not read events, so an event in those 10 sends is timed after them. No recognizer emptied its transcript in these
-  runs; the rule would count it as a revision. Not measured: Unified on Windows, real voices, hesitant speech, an
-  idle CPU, WebGPU, Parakeet TDT.
+  runs; the rule would count it as a revision. Not measured: an idle CPU, WebGPU (`--gpu` has only had a
+  functional check), real voices, hesitant speech, Parakeet TDT.
