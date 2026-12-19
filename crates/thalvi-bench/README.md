@@ -15,10 +15,10 @@ only appears in the text that follows it. Like the engine, a session that needs 
 server) is done at its first final after the release, so a server that splits the turn there loses the rest.
 
 The report replays the rule over the recorded partials. A word prefix commits once one more partial agrees with it,
-or after it has been unchanged for the quiet timer. The first partial never commits, a lengthened last word counts
-as growth, not a revision, and steps at the same instant count as one commit. Unless `--quiet` overrides it, the
-timer is the proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s. Populations are counted
-separately:
+or after it has been unchanged for the quiet timer. The first partial never commits, words are compared without
+case, punctuation or spacing ("open edge" and "openedge" agree), a lengthened last word counts as growth, not a
+revision, and steps at the same instant count as one commit. Unless `--quiet` overrides it, the timer is the
+proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s. Populations are counted separately:
 - runs whose final has the milestone, the early commits among them, and how many of those were later retracted (a
   later commit no longer keeps the prefix that reached the milestone);
 - runs whose final lacks the milestone, and the false triggers among them;
@@ -61,7 +61,7 @@ the load, so its timer came out at 0.4 s.
 | Partial interval p50, quiet timer | 0.17 s, 0.3 s | 0.21 s, 0.4 s | 0.32 s, 0.5 s |
 | Final after endpoint p50 (p10-p90) | 0.16 s (0.10-0.37) | 0.31 s (0.14-0.57) | 0.05 s (0.03-0.08) |
 | Runs whose final heard no words | 0 | 4 | 0 |
-| Runs whose committed words were revised | 0 | 0 | 115 |
+| Runs whose committed words were revised | 0 | 0 | 105 |
 | Corrections whose taken-back object committed early | 40 of 40 | 71 of 80 | 75 of 80 |
 
 Leads are replay-derived estimates, taken over the early commits only: medians, with p10-p90 in brackets.
@@ -72,35 +72,35 @@ Leads are replay-derived estimates, taken over the early commits only: medians, 
 | Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.37 s (0.14-0.62) | 0.56 s (0.28-0.94) |
 | Nemotron Unified | first actionable | 177 / 112 / 0 | 43 / 0 | 2.24 s (0.20-3.00) | 2.61 s (0.63-3.40) |
 | Nemotron Unified | last scripted | 143 / 31 / 0 | 77 / 0 | -0.26 s (-0.48-0.14) | 0.12 s (0.03-0.46) |
-| Qwen3-ASR server | first actionable | 195 / 190 / 25 | 25 / 5 | 1.19 s (0.10-3.75) | 1.27 s (0.15-3.81) |
-| Qwen3-ASR server | last scripted | 175 / 160 / 10 | 45 / 0 | 0.38 s (0.08-0.66) | 0.43 s (0.13-0.74) |
+| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.75) | 1.27 s (0.15-3.81) |
+| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.38 s (0.08-0.66) | 0.43 s (0.13-0.74) |
 
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
 action, and of the 175 that have the full command:
 
 | Timer | First action early / retracted (share) | False triggers | Wrong object early | First-action lead vs endpoint | Full command early |
 |---:|---:|---:|---:|---:|---:|
-| 0.3 s | 190 / 35 (18%) | 5 | 80 of 80 | 1.22 s (0.36-3.67) | 170 |
-| 0.5 s | 190 / 25 (13%) | 5 | 75 of 80 | 1.19 s (0.10-3.75) | 160 |
-| 0.7 s | 167 / 16 (10%) | 5 | 75 of 80 | 1.51 s (0.12-3.76) | 132 |
-| 0.85 s | 160 / 15 (9%) | 0 | 75 of 80 | 1.64 s (0.03-3.76) | 115 |
+| 0.3 s | 190 / 20 (11%) | 5 | 80 of 80 | 1.22 s (0.36-3.67) | 170 |
+| 0.5 s | 190 / 10 (5%) | 5 | 75 of 80 | 1.19 s (0.10-3.75) | 160 |
+| 0.7 s | 167 / 10 (6%) | 5 | 75 of 80 | 1.51 s (0.12-3.76) | 132 |
+| 0.85 s | 160 / 10 (6%) | 0 | 75 of 80 | 1.64 s (0.03-3.76) | 115 |
 | 1.0 s | 134 / 10 (7%) | 0 | 72 of 80 | 2.14 s (0.13-3.89) | 63 |
 
 The median lead rises with the timer only because fewer runs commit early, mostly the long phrases. The cost of a
 longer timer shows in the early counts: at 1.0 s, 56 fewer first actions and 97 fewer full commands commit early.
 
-- **Retractions at 0.5 s:** all 25 come from five fixtures, 5 runs each, and none changes the intended object:
-  - 15 are the server re-spacing words: "open edge" became "openedge", "editor" became "edi tor".
+- **Retractions:** comparing words with their spacing, as the rule first did, retracted 25 first actions at 0.5 s.
+  15 of those were the server re-spacing words ("open edge" became "openedge", "editor" became "edi tor"). Ignoring
+  spacing removes them without losing any early commit. Of the 10 that remain:
   - 5 are a word put in front: "öffne das ticket" became "ich öffne das ticket".
   - 5 are the server rewriting misheard words: "suchen mein mails" became "suchen wir ein mails".
 
-  15 of the 25 are on one low-quality German voice. So the retractions are mostly decoding churn in the spacing of
-  words, not misrecognition. A comparison that ignores word spacing would remove most of them; a longer timer only
-  trades them for lead.
+  Both are on one low-quality German voice, and neither changes the intended object. No longer timer removes them:
+  all timers from 0.5 s to 1.0 s keep the same 10 and only lose lead.
 - **False triggers:** all 5 come from one German fixture on the same low-quality voice. Its partials heard "Schreib
   dem Team", and its final turned that into "Schreik". That is a misrecognition in the final, and timers of 0.85 s
   or more remove it.
-- **Server timer:** it stays at 0.5 s. With 13% of early first actions retracted, the server's early commits suit
+- **Server timer:** it stays at 0.5 s. With 5% of early first actions retracted, the server's early commits suit
   only look actions that are harmless and cancellable, and that a retraction invalidates at once. They are no
   guarantee that the command will stand.
 - **Corrections:** before a spoken correction, the early rule usually commits the object the speaker takes back. A

@@ -18,7 +18,7 @@ pub struct Commit {
     /// Seconds from the first frame.
     pub at: f64,
     pub words: Vec<String>,
-    /// This step took back committed words; a lengthened last word is growth, not a revision.
+    /// This step took back committed letters; a lengthened last word or moved spaces are not a revision.
     pub revised: bool,
 }
 
@@ -28,18 +28,48 @@ pub fn quiet_timer(median_interval: f64) -> f64 {
     ((15.0 * median_interval * 1e6).round() / 1e6).ceil() / 10.0
 }
 
-fn common(a: &[String], b: &[String]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+/// Leading words of `b` and of `a` that spell the same letters, ignoring spacing: `(words of b, words of a)`.
+fn agree(a: &[String], b: &[String]) -> (usize, usize) {
+    let joined = a.concat();
+    let ends: Vec<usize> = a
+        .iter()
+        .scan(0, |end, word| {
+            *end += word.len();
+            Some(*end)
+        })
+        .collect();
+    let mut spelled = String::new();
+    let mut best = (0, 0);
+    for (n, word) in b.iter().enumerate() {
+        spelled.push_str(word);
+        if !joined.starts_with(&spelled) {
+            break;
+        }
+        if let Some(m) = ends.iter().position(|&end| end == spelled.len()) {
+            best = (n + 1, m + 1);
+        }
+    }
+    best
 }
 
-/// How many committed words `hypothesis` keeps; a last committed word it only lengthens still holds.
-pub fn still_holds(committed: &[String], hypothesis: &[String]) -> usize {
-    let kept = common(committed, hypothesis);
-    let grown = kept + 1 == committed.len()
-        && hypothesis
-            .get(kept)
-            .is_some_and(|word| word.starts_with(&committed[kept]));
-    if grown { committed.len() } else { kept }
+/// How many leading words of `hypothesis` carry the committed words, ignoring spacing; a lengthened last word
+/// still carries them. `None` when the hypothesis changes a committed letter.
+pub fn keeps(committed: &[String], hypothesis: &[String]) -> Option<usize> {
+    let joined = committed.concat();
+    if !hypothesis.concat().starts_with(&joined) {
+        return None;
+    }
+    let mut spelled = 0;
+    Some(
+        hypothesis
+            .iter()
+            .take_while(|word| {
+                let before = spelled;
+                spelled += word.len();
+                before < joined.len()
+            })
+            .count(),
+    )
 }
 
 /// Commits a word prefix once one more partial agrees with it, or once it has been unchanged for `quiet`
@@ -71,15 +101,32 @@ pub fn commits(
         }
     };
     for (k, (at, hypothesis)) in partials.iter().enumerate() {
-        let agreed = common(previous, hypothesis);
-        since.truncate(agreed);
-        since.resize(hypothesis.len(), *at);
-        let held = still_holds(&committed, hypothesis);
-        if held < committed.len() {
-            commit(&mut committed, *at, &hypothesis[..held], true);
-        } else if committed[..] != hypothesis[..committed.len()] {
-            let grown = committed.len();
-            commit(&mut committed, *at, &hypothesis[..grown], false);
+        let (agreed, _) = agree(previous, hypothesis);
+        // A word keeps the time since its letters last changed, wherever the spaces moved.
+        let mut spelled = 0;
+        let mut was = previous.iter().zip(&since).scan(0, |end, (word, at)| {
+            *end += word.len();
+            Some((*end, *at))
+        });
+        let mut carried: Vec<f64> = Vec::with_capacity(hypothesis.len());
+        for word in &hypothesis[..agreed] {
+            spelled += word.len();
+            carried.push(
+                was.find(|(end, _)| *end >= spelled)
+                    .map_or(*at, |(_, at)| at),
+            );
+        }
+        carried.resize(hypothesis.len(), *at);
+        since = carried;
+        match keeps(&committed, hypothesis) {
+            None => {
+                let held = agree(&committed, hypothesis).0;
+                commit(&mut committed, *at, &hypothesis[..held], true);
+            }
+            Some(n) if committed[..] != hypothesis[..n] => {
+                commit(&mut committed, *at, &hypothesis[..n], false);
+            }
+            Some(_) => {}
         }
         previous = hypothesis;
         if k == 0 {
@@ -97,7 +144,7 @@ pub fn commits(
             commit(&mut committed, quiet_at, &hypothesis[..=i], false);
         }
     }
-    let revised = still_holds(&committed, last) < committed.len();
+    let revised = keeps(&committed, last).is_none();
     commit(&mut committed, final_at, last, revised);
     out
 }
@@ -132,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lengthened_last_word_is_growth_and_a_changed_word_is_a_revision() {
+    fn a_lengthened_last_word_or_moved_spaces_are_no_revision_and_a_changed_word_is() {
         let partials = said(&[
             (1.0, "open the back"),
             (1.1, "open the back"),
@@ -140,6 +187,15 @@ mod tests {
         ]);
         let grown = commits(0.3, &partials, 2.0, &words("open the backup job"));
         assert!(grown.iter().all(|c| !c.revised), "{grown:?}");
+        let partials = said(&[(1.0, "open"), (1.2, "open edge"), (1.6, "openedge go")]);
+        let respaced = commits(0.3, &partials, 2.0, &words("openedge go"));
+        assert!(respaced.iter().all(|c| !c.revised), "{respaced:?}");
+        assert!(
+            respaced
+                .iter()
+                .all(|c| c.words.join(" ") != "openedge go" || c.at >= 1.6),
+            "{respaced:?}"
+        );
         let partials = said(&[
             (1.0, "open notepad"),
             (1.1, "open notepad"),

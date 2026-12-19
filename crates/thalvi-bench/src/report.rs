@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::play::Run;
-use crate::prefix::{Commit, commits, quiet_timer, still_holds, words};
+use crate::prefix::{Commit, commits, keeps, quiet_timer, words};
 
 #[derive(Deserialize)]
 struct RawPhrases {
@@ -113,7 +113,7 @@ impl Tally {
             let n = milestone.reached(&c.words)?;
             let retracted = timeline[i + 1..]
                 .iter()
-                .any(|later| still_holds(&c.words[..n], &later.words) < n);
+                .any(|later| keeps(&c.words[..n], &later.words).is_none());
             Some((c.at, retracted))
         });
         let early = early.filter(|(at, _)| *at < run.final_at);
