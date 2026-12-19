@@ -1,7 +1,7 @@
 //! Thalvi's speech-to-action bench. Stage one: how early partial transcripts make a spoken command actionable.
 
 mod play;
-mod prefix;
+mod replay;
 mod report;
 
 use std::io::Write as _;

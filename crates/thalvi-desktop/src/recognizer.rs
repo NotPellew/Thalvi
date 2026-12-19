@@ -1,6 +1,7 @@
 //! Owns the streaming speech recognizer seam and the 16 to 24 kHz upsampler used by direct recognizers.
 
 pub mod echo;
+pub mod prefix;
 
 use std::{
     future::Future,
@@ -31,6 +32,25 @@ pub enum RecognizerEvent {
     /// Every result for the audio the hold's end signal covered has been sent, including any
     /// text the model held back until it heard the end.
     Ended,
+}
+
+/// One ordered observation. Local decoders report progress even on a silent batch.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Observation {
+    Arrival(RecognizerEvent),
+    Decoded {
+        position: Duration,
+        event: Option<RecognizerEvent>,
+    },
+}
+
+impl Observation {
+    pub(crate) fn event(self) -> Option<RecognizerEvent> {
+        match self {
+            Self::Arrival(event) => Some(event),
+            Self::Decoded { event, .. } => event,
+        }
+    }
 }
 
 /// Where an entry recognizes speech, as errors and notices name it.
@@ -340,6 +360,14 @@ pub trait RecognizerSession: Send {
         &mut self,
     ) -> impl Future<Output = Result<RecognizerEvent, RecognizerError>> + Send;
 
+    /// Reads the same stream as `next_event`, including ordered decoder progress.
+    fn next_observation(
+        &mut self,
+    ) -> impl Future<Output = Result<Observation, RecognizerError>> + Send {
+        let next = self.next_event();
+        async move { next.await.map(Observation::Arrival) }
+    }
+
     /// The language the recognizer detected for this capture, once it reports one; none when its
     /// API carries no language.
     fn language(&self) -> Option<Language> {
@@ -459,8 +487,7 @@ pub enum FakeCall {
 }
 
 type ReadySlot = Arc<Mutex<Option<oneshot::Receiver<Result<(), RecognizerError>>>>>;
-type EventsSlot =
-    Arc<Mutex<Option<mpsc::UnboundedReceiver<Result<RecognizerEvent, RecognizerError>>>>>;
+type EventsSlot = Arc<Mutex<Option<mpsc::UnboundedReceiver<Result<Observation, RecognizerError>>>>>;
 
 /// A scripted recognizer for tests; [`FakeControl`] drives it.
 pub struct FakeRecognizer {
@@ -482,7 +509,7 @@ pub struct FakeRecognizer {
 /// Test-side handle of a [`FakeRecognizer`].
 pub struct FakeControl {
     ready: Option<oneshot::Sender<Result<(), RecognizerError>>>,
-    events: mpsc::UnboundedSender<Result<RecognizerEvent, RecognizerError>>,
+    events: mpsc::UnboundedSender<Result<Observation, RecognizerError>>,
     slots: (ReadySlot, EventsSlot),
     calls: Arc<Mutex<Vec<FakeCall>>>,
     preview_requested: Arc<AtomicBool>,
@@ -499,7 +526,7 @@ pub struct FakeControl {
 
 /// The stream a [`FakeRecognizer`] hands out once ready.
 pub struct FakeSession {
-    events: mpsc::UnboundedReceiver<Result<RecognizerEvent, RecognizerError>>,
+    events: mpsc::UnboundedReceiver<Result<Observation, RecognizerError>>,
     calls: Arc<Mutex<Vec<FakeCall>>>,
     stalled: Arc<AtomicBool>,
     buffers: Arc<AtomicBool>,
@@ -661,7 +688,14 @@ impl FakeControl {
     }
 
     pub fn emit(&self, event: Result<RecognizerEvent, RecognizerError>) {
-        let _ = self.events.send(event);
+        let _ = self.events.send(event.map(Observation::Arrival));
+    }
+
+    /// Queues a local worker result at the supplied decoded-audio position.
+    pub fn decoded(&self, position: Duration, event: Option<RecognizerEvent>) {
+        let _ = self
+            .events
+            .send(Ok(Observation::Decoded { position, event }));
     }
 
     /// The language the session reports for the capture, as a recognizer that detects one does.
@@ -778,12 +812,27 @@ impl RecognizerSession for FakeSession {
     }
 
     async fn next_event(&mut self) -> Result<RecognizerEvent, RecognizerError> {
+        loop {
+            if let Some(event) = self.next_observation().await?.event() {
+                return Ok(event);
+            }
+        }
+    }
+
+    async fn next_observation(&mut self) -> Result<Observation, RecognizerError> {
         let event = self
             .events
             .recv()
             .await
             .unwrap_or_else(|| Err(fake_dropped()));
-        if matches!(&event, Ok(RecognizerEvent::Ended)) {
+        if matches!(
+            &event,
+            Ok(Observation::Arrival(RecognizerEvent::Ended)
+                | Observation::Decoded {
+                    event: Some(RecognizerEvent::Ended),
+                    ..
+                })
+        ) {
             self.behind.store(false, Ordering::Relaxed);
         }
         event

@@ -318,6 +318,21 @@ impl<L: Launcher> RecognizerSession for ChosenSession<L> {
         }
     }
 
+    async fn next_observation(
+        &mut self,
+    ) -> Result<crate::recognizer::Observation, RecognizerError> {
+        match self {
+            Self::Local(session, speech) => session
+                .next_observation()
+                .await
+                .map_err(|error| named(speech, error)),
+            _ => self
+                .next_event()
+                .await
+                .map(crate::recognizer::Observation::Arrival),
+        }
+    }
+
     async fn cancel(self) {
         match self {
             Self::Realtime(session) => session.cancel().await,

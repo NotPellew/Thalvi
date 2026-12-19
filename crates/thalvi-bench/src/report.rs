@@ -7,8 +7,9 @@ use std::fmt::Write as _;
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::play::Run;
-use crate::prefix::{Commit, commits, keeps, quiet_timer, words};
+use crate::play::{Record, Run, TranscriptEvent};
+use crate::replay::{Commit, quiet_timer, timeline};
+use thalvi_desktop::recognizer::prefix::{keeps, words};
 
 #[derive(Deserialize)]
 struct RawPhrases {
@@ -161,7 +162,16 @@ fn spread(values: &[f64]) -> String {
 /// The runs' distinct normalized hypotheses with their times; an empty one after words withdraws them.
 fn hypotheses(run: &Run) -> Vec<(f64, Vec<String>)> {
     let mut out: Vec<(f64, Vec<String>)> = Vec::new();
-    for (at, text) in &run.partials {
+    for record in &run.partials {
+        let (at, text) = match record {
+            Record::Partial(at, text)
+            | Record::Step {
+                at,
+                event: TranscriptEvent::Partial(text),
+                ..
+            } => (at, text),
+            Record::Step { .. } => continue,
+        };
         let heard = words(text);
         if out
             .last()
@@ -203,7 +213,7 @@ pub fn report(
             .get(&run.phrase)
             .ok_or_else(|| format!("unknown phrase {}", run.phrase))?;
         let final_words = words(&run.final_text);
-        let timeline = commits(quiet, &hypotheses(run), run.final_at, &final_words);
+        let timeline = timeline(quiet, &run.partials, run.final_at, &run.final_text)?;
         revised += usize::from(timeline.iter().any(|c| c.revised));
         deaf += usize::from(final_words.is_empty());
         first.add(&phrase.milestones[0], &timeline, &final_words, run);
@@ -271,7 +281,7 @@ mod tests {
             final_at: 2.5,
             partials: partials
                 .iter()
-                .map(|(at, text)| (*at, (*text).into()))
+                .map(|(at, text)| Record::Partial(*at, (*text).into()))
                 .collect(),
             final_text: final_text.into(),
         }
@@ -344,6 +354,36 @@ mod tests {
         );
         assert!(
             report.contains("taken-back object committed early: 1 of 7"),
+            "{report}"
+        );
+    }
+    #[test]
+    fn decoder_progress_times_an_early_action_at_arrival_and_a_tied_final_cancels_it() {
+        use std::time::Duration;
+        let phrases = phrases(crate::PHRASES).expect("fixture phrases");
+        let trace = |last| {
+            let mut run = run("en_edge", &[], "open edge");
+            run.partials = [
+                (0.1, 80, TranscriptEvent::Partial("open".into())),
+                (0.2, 160, TranscriptEvent::Partial("open edge".into())),
+                (1.7, 400, TranscriptEvent::Progress),
+                (1.8, 480, last),
+                (2.4, 560, TranscriptEvent::Final("open edge".into())),
+            ]
+            .into_iter()
+            .map(|(at, ms, event)| Record::Step {
+                at,
+                decoded: Some(Duration::from_millis(ms)),
+                event,
+            })
+            .collect();
+            run
+        };
+        let early = trace(TranscriptEvent::Progress);
+        let tied = trace(TranscriptEvent::Final("open edge".into()));
+        let report = report(&[&early, &tied], &phrases, Some(0.32)).expect("report");
+        assert!(
+            report.contains("| first actionable | 2 | 2 | 1 | 0 | 0 | 0 | 0.20 s"),
             "{report}"
         );
     }

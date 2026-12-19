@@ -14,7 +14,7 @@ use crate::device::{Device, Placement, Step};
 use crate::frame::Frame;
 use crate::metrics::{Event, Metrics};
 use crate::recognizer::{
-    RELEASE_LIMIT, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
+    Observation, RELEASE_LIMIT, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
 };
 
 /// How far behind the microphone the model may fall before the capture stops.
@@ -450,7 +450,7 @@ enum Order {
 /// An open local recognition.
 pub struct LocalSession {
     frames: mpsc::Sender<Order>,
-    events: events::UnboundedReceiver<Result<RecognizerEvent, RecognizerError>>,
+    events: events::UnboundedReceiver<Result<Observation, RecognizerError>>,
     cancelled: Arc<AtomicBool>,
     release_limit: Duration,
     backlog: Arc<Backlog>,
@@ -541,8 +541,22 @@ impl RecognizerSession for LocalSession {
     }
 
     async fn next_event(&mut self) -> Result<RecognizerEvent, RecognizerError> {
+        loop {
+            if let Some(event) = self.next_observation().await?.event() {
+                return Ok(event);
+            }
+        }
+    }
+
+    async fn next_observation(&mut self) -> Result<Observation, RecognizerError> {
         let event = self.events.recv().await.unwrap_or_else(|| Err(stopped()));
-        if matches!(&event, Ok(RecognizerEvent::Ended)) {
+        if matches!(
+            &event,
+            Ok(Observation::Decoded {
+                event: Some(RecognizerEvent::Ended),
+                ..
+            })
+        ) {
             self.backlog.ended();
         }
         event
@@ -562,7 +576,7 @@ struct Work<M: SpeechModel> {
     model: Arc<M>,
     device: Device,
     frames: mpsc::Receiver<Order>,
-    events: events::UnboundedSender<Result<RecognizerEvent, RecognizerError>>,
+    events: events::UnboundedSender<Result<Observation, RecognizerError>>,
     cancelled: Arc<AtomicBool>,
     backlog: Arc<Backlog>,
     name: String,
@@ -582,13 +596,20 @@ struct Tally {
 }
 
 impl<M: SpeechModel> Work<M> {
-    fn end_input(&self, stream: &mut M::Stream) -> bool {
+    fn publish(&self, frames: u32, event: Option<RecognizerEvent>) {
+        let position = Duration::from_millis(80) * frames;
+        let _ = self
+            .events
+            .send(Ok(Observation::Decoded { position, event }));
+    }
+
+    fn end_input(&self, stream: &mut M::Stream, frames: u32) -> bool {
         match stream.end_input() {
             Ok(texts) => {
                 for text in texts {
-                    let _ = self.events.send(Ok(text));
+                    self.publish(frames, Some(text));
                 }
-                let _ = self.events.send(Ok(RecognizerEvent::Ended));
+                self.publish(frames, Some(RecognizerEvent::Ended));
                 true
             }
             Err(error) => {
@@ -610,7 +631,7 @@ impl<M: SpeechModel> Work<M> {
                 break;
             }
             let Order::Frame(sent, frame) = order else {
-                if !self.end_input(&mut stream) {
+                if !self.end_input(&mut stream, tally.frames) {
                     outcome = "error";
                     break;
                 }
@@ -651,14 +672,16 @@ impl<M: SpeechModel> Work<M> {
             tally.slowest = tally.slowest.max(took);
             match result {
                 Ok(texts) => {
-                    if !texts.is_empty() {
+                    if texts.is_empty() && !ended_here {
+                        self.publish(tally.frames, None);
+                    } else if !texts.is_empty() {
                         tally.late = tally.late.max(sent.elapsed());
                     }
                     for text in texts {
-                        let _ = self.events.send(Ok(text));
+                        self.publish(tally.frames, Some(text));
                     }
                     if ended_here {
-                        let _ = self.events.send(Ok(RecognizerEvent::Ended));
+                        self.publish(tally.frames, Some(RecognizerEvent::Ended));
                     }
                 }
                 Err(error) => {
@@ -673,7 +696,7 @@ impl<M: SpeechModel> Work<M> {
                     outcome = "cancelled";
                     break;
                 }
-                if !self.end_input(&mut stream) {
+                if !self.end_input(&mut stream, tally.frames) {
                     outcome = "error";
                     break;
                 }

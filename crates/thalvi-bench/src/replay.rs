@@ -1,18 +1,8 @@
-//! The decided stable-prefix rule, replayed over recorded partials: which words would have been committed, and when.
+//! Replays the product committer on recorded clocks and scores changes at their observable wall times.
 
-use std::collections::BTreeSet;
-
-/// Words in the shape the rule compares them: lowercase, no punctuation, hyphens and apostrophes as spaces, ß as ss.
-pub fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .replace('ß', "ss")
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
-}
+use crate::play::{Record, TranscriptEvent};
+use std::time::Duration;
+use thalvi_desktop::recognizer::prefix::{Committer, Hypothesis, words};
 
 /// A change to the committed words; changes at one instant are merged.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,147 +20,78 @@ pub fn quiet_timer(median_interval: f64) -> f64 {
     ((15.0 * median_interval * 1e6).round() / 1e6).ceil() / 10.0
 }
 
-/// Where each word of `words` ends, counted in letters without spaces.
-fn ends(words: &[String]) -> impl Iterator<Item = usize> + '_ {
-    words.iter().scan(0, |end, word| {
-        *end += word.len();
-        Some(*end)
-    })
-}
-
-/// How many leading letters `a` and `b` share.
-fn same(a: &str, b: &str) -> usize {
-    a.chars()
-        .zip(b.chars())
-        .take_while(|(x, y)| x == y)
-        .map(|(c, _)| c.len_utf8())
-        .sum()
-}
-
-/// Whether `hypothesis` still spells every committed letter, wherever its spaces fall.
-pub fn keeps(committed: &[String], hypothesis: &[String]) -> bool {
-    hypothesis.concat().starts_with(&committed.concat())
-}
-
-/// Committed letters and every word end a hypothesis has shown inside them since. Such a word end stays a cut point
-/// whatever spacing later hypotheses use, so respacing can neither move nor erase it.
-#[derive(Default)]
-struct Committed {
-    letters: String,
-    ends: BTreeSet<usize>,
-}
-
-impl Committed {
-    /// The committed letters in the spacing of `hypothesis`, which spells them.
-    fn words(&self, hypothesis: &[String]) -> Vec<String> {
-        let held = self.letters.len();
-        let mut start = 0;
-        ends(hypothesis)
-            .filter(|&end| end < held)
-            .chain((held > 0).then_some(held))
-            .map(|end| {
-                let word = self.letters[start..end].to_owned();
-                start = end;
-                word
-            })
-            .collect()
-    }
-
-    /// The last word end at or before `limit` among the committed ends and `more`.
-    fn cut(&self, limit: usize, more: impl Iterator<Item = usize>) -> usize {
-        self.ends
-            .iter()
-            .copied()
-            .chain(more)
-            .filter(|&end| end <= limit)
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// Keeps the word ends `hypothesis` shows within its first `count` letters.
-    fn see(&mut self, hypothesis: &[String], count: usize) {
-        self.ends
-            .extend(ends(hypothesis).take_while(|&end| end <= count));
-    }
-
-    /// Commits the first `to` letters of `hypothesis`, where a word ends.
-    fn set(&mut self, hypothesis: &[String], to: usize) {
-        hypothesis.concat()[..to].clone_into(&mut self.letters);
-        self.ends.retain(|&end| end <= to);
-        self.see(hypothesis, to);
-        if to > 0 {
-            self.ends.insert(to);
-        }
-    }
-}
-
-/// Commits letters once one more partial agrees with them, or once they have been unchanged for `quiet` seconds;
-/// never on the first partial. Commits end at word ends: committed ones, or those of the partials compared, so a
-/// stem two partials share is no word, and moved spaces never retract anything. `partials` are distinct
-/// hypotheses with their arrival times; the final commits everything.
-pub fn commits(
+pub fn timeline(
     quiet: f64,
-    partials: &[(f64, Vec<String>)],
+    records: &[Record],
     final_at: f64,
-    last: &[String],
-) -> Vec<Commit> {
-    let mut out: Vec<Commit> = Vec::new();
-    let mut committed = Committed::default();
-    let mut previous: &[String] = &[];
-    let mut commit = |at: f64, words: Vec<String>, revised: bool| {
-        // Steps at one instant are one commit: nothing can act between them.
-        match out.last_mut() {
-            Some(last) if last.at.total_cmp(&at).is_eq() => {
-                last.words = words;
-                last.revised |= revised;
-            }
-            Some(last) if last.words == words && !revised => {}
-            _ => out.push(Commit { at, words, revised }),
-        }
+    last: &str,
+) -> Result<Vec<Commit>, String> {
+    let seconds = |value| Duration::try_from_secs_f64(value).map_err(|error| error.to_string());
+    let mut rule = Committer::replay(seconds(quiet)?);
+    let mut steps = Vec::with_capacity(records.len() + 1);
+    for record in records {
+        let (at, decoded, event) = match record {
+            Record::Partial(at, raw) => (*at, None, Some(Hypothesis::Partial(raw))),
+            Record::Step { at, decoded, event } => (
+                *at,
+                *decoded,
+                match event {
+                    TranscriptEvent::Partial(raw) => Some(Hypothesis::Partial(raw)),
+                    TranscriptEvent::Final(raw) => Some(Hypothesis::Final(raw)),
+                    TranscriptEvent::Progress => None,
+                },
+            ),
+        };
+        steps.push((decoded.unwrap_or(seconds(at)?), decoded.map(|_| at), event));
+    }
+    let end = match steps.last() {
+        Some((position, Some(_), _)) => *position,
+        _ => seconds(final_at)?,
     };
-    for (k, (at, hypothesis)) in partials.iter().enumerate() {
-        let text = hypothesis.concat();
-        let agreed = same(&previous.concat(), &text);
-        let kept = same(&committed.letters, &text);
-        committed.see(hypothesis, kept);
-        if kept < committed.letters.len() {
-            let held = committed.cut(kept, std::iter::empty());
-            committed.set(hypothesis, held);
-            commit(*at, committed.words(hypothesis), true);
-        } else if !committed.letters.is_empty() {
-            // Moved spaces respell the committed words without taking any letter back.
-            commit(*at, committed.words(hypothesis), false);
-        }
-        let shown = previous;
-        previous = hypothesis;
-        if k == 0 {
-            continue;
-        }
-        let to = committed.cut(agreed, ends(shown).chain(ends(hypothesis)));
-        if to > committed.letters.len() {
-            committed.set(hypothesis, to);
-            commit(*at, committed.words(hypothesis), false);
-        }
-        // Agreement committed every word that did not change, so the rest has been unchanged since now.
-        let next = partials.get(k + 1).map_or(final_at, |(at, _)| *at);
-        if at + quiet < next && text.len() > committed.letters.len() {
-            committed.set(hypothesis, text.len());
-            commit(at + quiet, committed.words(hypothesis), false);
+    steps.push((end, None, Some(Hypothesis::Final(last))));
+    let mut out = Vec::new();
+    let mut revised = false;
+    for group in steps.chunk_by(|a, b| a.0 == b.0) {
+        let (now, arrival, _) = group[0];
+        let changes = rule.advance(now, group.iter().filter_map(|step| step.2));
+        for change in changes {
+            if change.at == end {
+                revised |= change.revised;
+            } else {
+                out.push(Commit {
+                    at: arrival.unwrap_or(change.at.as_secs_f64()),
+                    words: words(&change.text),
+                    revised: change.revised,
+                });
+            }
         }
     }
-    let revised = !last.concat().starts_with(&committed.letters);
     out.push(Commit {
         at: final_at,
-        words: last.to_vec(),
+        words: words(last),
         revised,
     });
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use thalvi_desktop::recognizer::prefix::keeps;
+
+    fn commits(
+        quiet: f64,
+        partials: &[(f64, Vec<String>)],
+        final_at: f64,
+        last: &[String],
+    ) -> Vec<Commit> {
+        let records = partials
+            .iter()
+            .map(|(at, words)| Record::Partial(*at, words.join(" ")))
+            .collect::<Vec<_>>();
+        timeline(quiet, &records, final_at, &last.join(" ")).expect("valid trace")
+    }
 
     fn said(script: &[(f64, &str)]) -> Vec<(f64, Vec<String>)> {
         script.iter().map(|(at, text)| (*at, words(text))).collect()
@@ -208,7 +129,7 @@ mod tests {
     fn a_lengthened_last_word_or_moved_spaces_are_no_revision_and_a_changed_word_is() {
         let partials = said(&[
             (1.0, "open the back"),
-            (1.1, "open the back"),
+            (1.1, "open the back please"),
             (1.2, "open the backup job"),
         ]);
         let grown = commits(0.3, &partials, 2.0, &words("open the backup job"));
@@ -224,7 +145,7 @@ mod tests {
         );
         let partials = said(&[
             (1.0, "open notepad"),
-            (1.1, "open notepad"),
+            (1.1, "open notepad please"),
             (1.2, "open calculator"),
         ]);
         let changed = commits(0.3, &partials, 2.0, &words("open calculator"));
@@ -284,7 +205,7 @@ mod tests {
         assert_eq!(at_1_1(&grown), at_1_1(&spaced), "{spaced:?}");
         let partials = said(&[
             (1.0, "open edge now"),
-            (1.1, "open edge now"),
+            (1.1, "open edge now please"),
             (1.2, "openedgelater"),
         ]);
         let revised = commits(0.3, &partials, 3.0, &words("openedgelater"));
@@ -326,7 +247,7 @@ mod tests {
         );
         let partials = said(&[
             (1.0, "close this tablet"),
-            (1.1, "close this tablet"),
+            (1.1, "close this tablet please"),
             (1.2, "close this taboo"),
         ]);
         let revised = commits(0.3, &partials, 3.0, &words("close this taboo"));
