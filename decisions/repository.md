@@ -57,7 +57,7 @@ Branches, CI, checks and releases.
   Why: a curated scope covers desktop state, capture, delivery and settings; one limit makes both agree.
   Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default, a baseline-derived limit.
 - **Property tests only where event order is the rule.** The hold hook, runner controls across captures, one
-  engine capture against an echo recognizer (`tests/desktop/capture_order.rs`) and Settings (`crates/thalvi-app/ui/explore`, fast-check).
+  engine capture (`tests/desktop/capture_order.rs`) and Settings (`crates/thalvi-app/ui/explore`, fast-check).
   Why: random orders of presses, speech, releases, cancels and clicks find bugs beyond the bounded models and
   handwritten tests. Rejected: properties everywhere.
 - **Settings exploration uses fast-check and Playwright.** `explore/settings.ts` drives Settings in headless Chromium against `?fake`,
