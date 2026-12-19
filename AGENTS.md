@@ -6,7 +6,7 @@ Thalvi delivers dictated words to the active window and, when switched on, drive
 | Area | Code | Decisions |
 | --- | --- | --- |
 | App and settings | crates/thalvi-app | [app.md](decisions/app.md) |
-| Desktop control | crates/thalvi-desktop/src/tasks.rs | [desktop-control.md](decisions/desktop-control.md) |
+| Desktop control | crates/thalvi-desktop/src/tasks.rs, crates/thalvi-bench | [desktop-control.md](decisions/desktop-control.md) |
 | Delivery and actions | crates/thalvi-desktop/src/delivery*, crates/thalvi-desktop/src/tasks.rs | [delivery.md](decisions/delivery.md) |
 | Product and platforms | crates/thalvi-desktop/src/host*, crates/thalvi-app/ui | [product.md](decisions/product.md) |
 | Recognition | crates/thalvi-desktop/src/recognizer*, crates/thalvi-desktop/src/contract*, crates/thalvi-desktop/src/engine*, crates/thalvi-desktop/src/local.rs, crates/thalvi-desktop/src/realtime.rs, crates/thalvi-desktop/src/whisper*, crates/thalvi-desktop/src/openai_live.rs, crates/thalvi-desktop/src/transducer.rs, crates/thalvi-desktop/src/tdt.rs, crates/thalvi-desktop/src/boosting.rs, crates/thalvi-desktop/src/models.rs, crates/thalvi-desktop/src/device*, crates/thalvi-desktop/src/entries.rs, crates/thalvi-desktop/src/whole_clip.rs, crates/thalvi-asr, speech/asr | [recognition.md](decisions/recognition.md) |
