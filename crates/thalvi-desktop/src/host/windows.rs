@@ -61,9 +61,23 @@ pub trait Win32: Send + Sync + 'static {
     /// `None` when the window no longer exists or its process cannot be read.
     fn process(&self, window: Hwnd) -> Option<Process>;
     /// Visible top-level windows, most recently active first.
-    fn top_level_windows(&self) -> Vec<Hwnd>;
+    fn app_windows(&self) -> Vec<Hwnd>;
+    fn minimized(&self, window: Hwnd) -> bool;
+    fn top_level_windows(&self) -> Vec<Hwnd> {
+        self.app_windows()
+            .into_iter()
+            .filter(|w| !self.minimized(*w))
+            .collect()
+    }
+    fn restore(&self, window: Hwnd);
+    fn foreground_window(&self, window: Hwnd);
     /// Asks Windows once to bring `window` to the front; Windows may refuse.
-    fn focus(&self, window: Hwnd);
+    fn focus(&self, window: Hwnd) {
+        if self.minimized(window) {
+            self.restore(window);
+        }
+        self.foreground_window(window);
+    }
     /// Waits between polls of the foreground window. The test seam does not block.
     fn sleep(&self, duration: Duration);
     fn own_integrity(&self) -> Option<u32>;
@@ -741,6 +755,55 @@ impl<A: Win32> Host for Windows<A> {
         }
     }
 
+    fn focus_service(
+        &self,
+        service: crate::control::Service,
+        permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        use crate::control::{Focus, Service};
+        if service != Service::Spotify {
+            return Focus::Unsupported;
+        }
+        let Some((window, process)) = self.api.app_windows().into_iter().find_map(|window| {
+            let process = self.api.process(window)?;
+            process
+                .identity
+                .executable
+                .eq_ignore_ascii_case("Spotify.exe")
+                .then_some((window, process))
+        }) else {
+            return Focus::Unavailable;
+        };
+        let valid = || {
+            self.api.process(window).is_some_and(|p| {
+                p.identity == process.identity && self.check_input_reaches(&p).is_ok()
+            })
+        };
+        if !valid() {
+            return Focus::Unavailable;
+        }
+        if self.api.foreground() != Some(window) {
+            if self.api.minimized(window)
+                && let Err(stop) = permit.step("Restore", || self.api.restore(window))
+            {
+                return Focus::Stopped(stop);
+            }
+            if !valid() {
+                return Focus::Unconfirmed;
+            }
+            if let Err(stop) =
+                permit.step("Foreground change", || self.api.foreground_window(window))
+            {
+                return Focus::Stopped(stop);
+            }
+        }
+        if self.api.foreground() == Some(window) && valid() {
+            Focus::Focused
+        } else {
+            Focus::Unconfirmed
+        }
+    }
+
     fn focus_app(&self, app: &App) -> Result<Target, HostError> {
         if app.executables.is_empty() {
             return Err(HostError::Unsupported(
@@ -1041,10 +1104,14 @@ mod tests {
         fn process(&self, window: Hwnd) -> Option<Process> {
             self.read(|state| state.processes.get(&window).cloned())
         }
-        fn top_level_windows(&self) -> Vec<Hwnd> {
+        fn app_windows(&self) -> Vec<Hwnd> {
             self.read(|state| state.stack.clone())
         }
-        fn focus(&self, window: Hwnd) {
+        fn minimized(&self, _window: Hwnd) -> bool {
+            false
+        }
+        fn restore(&self, _window: Hwnd) {}
+        fn foreground_window(&self, window: Hwnd) {
             self.with(|state| {
                 state.focused.push(window);
                 if state.focus_grants == Some(window) {
@@ -1237,11 +1304,17 @@ mod tests {
             fn process(&self, window: Hwnd) -> Option<Process> {
                 self.0.process(window)
             }
-            fn top_level_windows(&self) -> Vec<Hwnd> {
-                self.0.top_level_windows()
+            fn app_windows(&self) -> Vec<Hwnd> {
+                self.0.app_windows()
             }
-            fn focus(&self, window: Hwnd) {
-                self.0.focus(window);
+            fn minimized(&self, window: Hwnd) -> bool {
+                self.0.minimized(window)
+            }
+            fn restore(&self, window: Hwnd) {
+                self.0.restore(window);
+            }
+            fn foreground_window(&self, window: Hwnd) {
+                self.0.foreground_window(window);
             }
             fn sleep(&self, duration: Duration) {
                 self.0.sleep(duration);

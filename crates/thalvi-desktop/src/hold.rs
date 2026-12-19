@@ -338,7 +338,7 @@ pub struct KeyState {
     /// Which row's Hold key is down.
     hold_row: Option<usize>,
     /// The down Hold press's release.
-    release: Cutoff,
+    pub(crate) release: Cutoff,
     /// The presses after the latest forgotten one, oldest first.
     log: std::collections::VecDeque<Impulse>,
     /// The number of the latest press the log no longer holds.

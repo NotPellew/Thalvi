@@ -545,6 +545,14 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         ))
     }
 
+    fn focus_service(
+        &self,
+        _service: crate::control::Service,
+        _permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        crate::control::Focus::Unsupported
+    }
+
     fn focus_app(&self, _app: &App) -> Result<Target, HostError> {
         Err(HostError::Unsupported(
             "Switching apps is unavailable on GNOME Wayland.".to_owned(),

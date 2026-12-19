@@ -317,6 +317,18 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Restored::Nothing)
     }
 
+    fn focus_service(
+        &self,
+        _service: thalvi_desktop::control::Service,
+        permit: &thalvi_desktop::control::Permit,
+    ) -> thalvi_desktop::control::Focus {
+        permit
+            .step("Foreground change", || self.called("focus_service"))
+            .map_or_else(thalvi_desktop::control::Focus::Stopped, |()| {
+                thalvi_desktop::control::Focus::Unsupported
+            })
+    }
+
     fn focus_app(
         &self,
         _: &thalvi_desktop::host::App,

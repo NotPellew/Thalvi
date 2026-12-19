@@ -66,7 +66,12 @@ impl Requests {
                 self.hold_problem = None;
                 false
             }
-            Some(Control::Overlay(_) | Control::DismissError | Control::OfferFailed(_)) => false,
+            Some(
+                Control::Command(_)
+                | Control::Overlay(_)
+                | Control::DismissError
+                | Control::OfferFailed(_),
+            ) => false,
             Some(Control::RemoveChat(reply)) => {
                 let _ = reply.send(Err(
                     "Wait for the current dictation to finish before removing the chat model."

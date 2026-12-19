@@ -425,6 +425,14 @@ impl Host for Desktop {
         }
     }
 
+    fn focus_service(
+        &self,
+        _service: crate::control::Service,
+        _permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        crate::control::Focus::Unsupported
+    }
+
     fn focus_app(&self, app: &App) -> Result<Target, HostError> {
         match self {
             Self::Hyprland(host) => host.focus_app(app).map(Target::Window),

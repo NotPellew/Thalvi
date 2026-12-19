@@ -3137,7 +3137,8 @@ function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: str
   const when = new Date(entry.timestamp_ms);
   const time = el("time", { datetime: when.toISOString() }, WHEN.format(when));
   const header = el("header", {}, time);
-  if (entry.target !== null) header.append(el("span", { class: "target" }, entry.target));
+  const target = entry.route === "control" ? "Control" : entry.target;
+  if (target !== null) header.append(el("span", { class: "target" }, target));
   header.append(el("span", { class: "outcome" }, OUTCOMES[entry.outcome]));
   const result = el("p", { class: "note", role: "status", hidden: true });
   const body = entry.corrected ?? entry.text;

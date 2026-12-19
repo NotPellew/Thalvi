@@ -705,6 +705,14 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             Some("Editor"),
             Some(DraftOutcome::Cancelled),
         ),
+        (
+            request(CaptureRoute::Control, "play One on Spotify"),
+            true,
+            vec![],
+            Outcome::Cancelled,
+            None,
+            None,
+        ),
         // A task's text is a command: kept in the history, never offered as a draft.
         (
             request(CaptureRoute::Task, "open the docs"),

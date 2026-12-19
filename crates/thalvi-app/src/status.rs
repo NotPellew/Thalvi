@@ -130,6 +130,32 @@ pub enum Status {
 }
 
 impl Status {
+    pub(crate) const fn cancellable(&self) -> bool {
+        matches!(
+            self,
+            Self::Starting { .. }
+                | Self::Capturing { .. }
+                | Self::Working {
+                    route: CaptureRoute::Control,
+                    ..
+                }
+                | Self::Finishing {
+                    route: CaptureRoute::Control,
+                    ..
+                }
+                | Self::Transcribing {
+                    route: CaptureRoute::Control,
+                    ..
+                }
+                | Self::RecordingAudio { .. }
+                | Self::Pending { .. }
+                | Self::Writing { .. }
+                | Self::CleaningUp { .. }
+                | Self::Thinking { .. }
+                | Self::StartingChat { .. }
+        )
+    }
+
     /// Whether the overlay must show these exact words before they are sent.
     pub(crate) const fn requires_final_preview(&self) -> bool {
         self.final_preview().is_some()

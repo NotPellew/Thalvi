@@ -246,6 +246,7 @@ where
                     self.paste_in(recorder, bound, &request.text, true, false)
                         .await
                 }
+                CaptureRoute::Control => return None,
                 CaptureRoute::Task => self.run_task(recorder, config, &request.text).await,
             }),
         }

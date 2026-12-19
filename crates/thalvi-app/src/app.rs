@@ -1289,6 +1289,10 @@ impl Running for Live {
         self.0.state::<AppState>().link.send(control);
     }
 
+    fn control_toggle(&self) -> Result<(), &'static str> {
+        self.0.state::<AppState>().link.command.press()
+    }
+
     fn hold(&self, kind: Action, down: bool) {
         let input = self.0.state::<AppState>().link.hold_input();
         input.set_action(kind, down);

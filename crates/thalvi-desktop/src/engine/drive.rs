@@ -199,6 +199,13 @@ where
             return None;
         }
         match live.release {
+            _ if live.hold_route == Some(CaptureRoute::Control)
+                && (live.session.behind() || live.partial.is_some()) =>
+            {
+                Some(Done::Failed(CaptureError::Recognizer(
+                    RecognizerError::said("Recognition timed out."),
+                )))
+            }
             _ if live.session.buffers_audio() => Some(if Self::gate_failed(live) {
                 self.no_voice()
             } else {

@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences, TLC
 
 CONSTANTS MaxControls, Scenario, DropCompletionGuard, ForgetEarlierStop
-Commands == {"cancel", "pause", "resume", "toggle", "apply", "restart", "quit"}
+Commands == {"cancel", "pause", "resume", "toggle", "apply", "restart", "command", "quit"}
 VARIABLES phase, queue, sent, off, quit, preEnds, ended, intentOff,
           stopRequested, cancelPending, cueDone, cueAccepted, closeDone,
           writing, cleaning, submit, result, delivered, starting
@@ -34,7 +34,7 @@ Init == /\ phase = "pre"
         /\ starting \in BOOLEAN
 
 \* A producer can enqueue between any two receives, including drain iterations.
-\* Theme-only Apply retunes after capture. Apply is outside the ending controls in Send.
+\* Apply retunes after capture. A command start during another capture is discarded. Neither ends it.
 Send(c) == /\ phase # "done" /\ sent < MaxControls
            /\ queue' = Append(queue, c) /\ sent' = sent + 1
            /\ intentOff' = NextOff(c, intentOff)

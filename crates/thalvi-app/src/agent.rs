@@ -24,7 +24,7 @@ use crate::status::{Failure, FailureKind, Status};
 pub const EFFECT_WAIT: Duration = Duration::from_secs(3);
 
 /// The commands a refusal lists, so that it need not repeat the one that was sent.
-const COMMANDS: [&str; 23] = [
+const COMMANDS: [&str; 24] = [
     "status",
     "state",
     "pause",
@@ -43,6 +43,7 @@ const COMMANDS: [&str; 23] = [
     "metrics-summary",
     "key",
     "paste-last",
+    "control-toggle",
     "feed",
     "models",
     "model-download",
@@ -100,6 +101,8 @@ pub enum Request {
     Key { row: usize, down: bool },
     /// Paste the last dictation again into the window in front; the reply never holds its text.
     PasteLast,
+    /// Starts or ends a command, or stops one already settling or running.
+    ControlToggle,
     /// Copy the report of the last error shown.
     CopyError,
     /// Open the settings window, at a page when one is named.
@@ -210,6 +213,7 @@ pub trait Running {
     /// The latest failure shown, which `copy-error` can report.
     fn last_error(&self) -> Option<Failure>;
     fn control(&self, control: Control);
+    fn control_toggle(&self) -> Result<(), &'static str>;
     /// Presses or releases the dictation key.
     fn hold(&self, kind: Action, down: bool);
     /// Presses or releases row `row` of Settings → Keys, refusing a row that does not exist.
@@ -396,6 +400,10 @@ async fn handle(running: &impl Running, wait: Duration, request: Request) -> Str
         Request::WriteStart => hold_start(running, Action::Write, wait).await,
         Request::WriteEnd => hold_end(running, Action::Write, wait).await,
         Request::Key { row, down } => key_row(running, row, down, wait).await,
+        Request::ControlToggle => match running.control_toggle() {
+            Ok(()) => done(json!({"took_effect":true})),
+            Err(reason) => refused(reason, json!({})),
+        },
         Request::PasteLast => paste_last(running, wait).await,
         Request::CopyError => copy_error(running).await,
     }
@@ -1261,6 +1269,10 @@ mod tests {
                 });
             }
             Ok(bind.mode)
+        }
+
+        fn control_toggle(&self) -> Result<(), &'static str> {
+            Err("Desktop control is off.")
         }
 
         fn hold(&self, kind: Action, down: bool) {

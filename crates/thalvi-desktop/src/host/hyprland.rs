@@ -657,6 +657,14 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         }
     }
 
+    fn focus_service(
+        &self,
+        _service: crate::control::Service,
+        _permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        crate::control::Focus::Unsupported
+    }
+
     fn focus_app(&self, app: &App) -> Result<Window, HostError> {
         let classes: Vec<String> = app
             .classes

@@ -3,8 +3,8 @@
 #![cfg(test)]
 
 mod capture_order;
-mod control;
 mod chosen;
+mod control;
 mod headlines;
 mod learn;
 mod local;

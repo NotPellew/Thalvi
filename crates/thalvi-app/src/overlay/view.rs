@@ -347,18 +347,7 @@ impl View {
     }
 
     pub fn cancellable(&self) -> bool {
-        self.takes_clicks
-            && matches!(
-                self.status,
-                Status::Starting { .. }
-                    | Status::Capturing { .. }
-                    | Status::RecordingAudio { .. }
-                    | Status::Pending { .. }
-                    | Status::Writing { .. }
-                    | Status::CleaningUp { .. }
-                    | Status::Thinking { .. }
-                    | Status::StartingChat { .. }
-            )
+        self.takes_clicks && self.status.cancellable()
     }
 
     /// Whether a blinking caret shows now: for the first half of every second.
@@ -434,6 +423,7 @@ pub(super) fn countdown_label(countdown: &Countdown, left_ms: u64) -> String {
             (CaptureRoute::Write, Some(to)) => format!("WRITE FOR {to}"),
             (CaptureRoute::Submit, None) => "SEND".to_owned(),
             (CaptureRoute::Submit, Some(to)) => format!("SEND TO {to}"),
+            (CaptureRoute::Control, _) => "CONTROL".to_owned(),
             (CaptureRoute::Task, _) => "TASK".to_owned(),
         }
     };
@@ -442,6 +432,9 @@ pub(super) fn countdown_label(countdown: &Countdown, left_ms: u64) -> String {
 
 /// What the slot says once a delivery finished.
 pub(super) fn done_message(route: CaptureRoute, target: Option<&str>, notice: &str) -> String {
+    if route == CaptureRoute::Control {
+        return notice.to_owned();
+    }
     match target {
         Some(target) if route != CaptureRoute::Task => {
             let verb = if matches!(route, CaptureRoute::Paste | CaptureRoute::Write) {

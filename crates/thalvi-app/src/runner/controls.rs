@@ -191,6 +191,7 @@ enum Apply {
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
+    Command,
     Wake,
     HoldDown,
     HoldUp(u16),
@@ -221,6 +222,7 @@ fn actions() -> impl Strategy<Value = Vec<Action>> {
     .prop_map(Action::Apply);
     let minimum = u16::try_from(MIN_HOLD.as_millis()).unwrap();
     let action = prop_oneof![
+        5 => Just(Action::Command),
         9 => Just(Action::Wake),
         6 => Just(Action::HoldDown),
         6 => prop_oneof![Just(0), Just(100), Just(minimum - 1), Just(minimum), Just(500)].prop_map(Action::HoldUp),
@@ -286,6 +288,7 @@ struct Case {
     last_error: LastError,
     emitted: BTreeSet<String>,
     cancelled: BTreeSet<String>,
+    commands: BTreeSet<String>,
     held: bool,
 }
 
@@ -293,6 +296,7 @@ impl Case {
     async fn start(path: PathBuf) -> Self {
         let config = DesktopConfig::from_json_str(r#"{"history":{"enabled":false}}"#).unwrap();
         let (link, ends, _) = EngineLink::wire(&config, false);
+        link.command.enable(true);
         let rig = FakeRig::default();
         let host = TestHost::default();
         let task = tokio::task::spawn_local(ends.run(
@@ -312,6 +316,7 @@ impl Case {
             last_error: LastError::default(),
             emitted: BTreeSet::new(),
             cancelled: BTreeSet::new(),
+            commands: BTreeSet::new(),
             held: false,
         };
         case.synchronize().await;
@@ -377,6 +382,10 @@ impl Case {
                 .collect();
             assert!(!ids.is_empty(), "delivered once: no emitted id in {text:?}");
             for id in ids {
+                assert!(
+                    !self.commands.contains(id),
+                    "command reached clipboard or delivery: {id}"
+                );
                 assert!(
                     !self.cancelled.contains(id),
                     "cancel and pause win: {id} reached the host"
@@ -570,6 +579,14 @@ impl Case {
 
     async fn perform(&mut self, action: Action) -> bool {
         match action {
+            Action::Command => {
+                let before = self.rig.recognition.lock().unwrap().next_capture;
+                self.link.command.press().unwrap();
+                self.synchronize().await;
+                if self.rig.recognition.lock().unwrap().next_capture > before {
+                    self.commands.insert(format!("capture{before}"));
+                }
+            }
             Action::Wake => self.send_wake(),
             Action::HoldDown => {
                 self.link.hold_input().set(true);

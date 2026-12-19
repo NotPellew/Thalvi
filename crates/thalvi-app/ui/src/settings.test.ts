@@ -4512,8 +4512,9 @@ describe("history", () => {
   });
 
   it("lists the entries newest first with their time, target, outcome and text", async () => {
-    await openHistory(ENTRIES);
+    await openHistory([{ id: 40, timestamp_ms: Date.UTC(2026, 10, 4), text: "play One on Spotify", target: null, route: "control", outcome: "cancelled" }, ...ENTRIES]);
     expect(cards().map(shown)).toEqual([
+      { time: "2026-11-04T00:00:00.000Z", target: "Control", outcome: "Cancelled", text: "play One on Spotify" },
       { time: "2026-11-03T09:30:00.000Z", target: "Slack", outcome: "Delivered", text: "Remind me to call." },
       { time: "2026-11-02T18:05:00.000Z", target: null, outcome: "Failed", text: "The window was gone." },
       { time: "2026-11-01T07:00:00.000Z", target: "Firefox", outcome: "Cancelled", text: "Never mind this one" },

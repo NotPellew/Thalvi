@@ -165,7 +165,6 @@ fn is_app_window(window: HWND) -> bool {
     unsafe {
         let extended = GetWindowLongW(window, GWL_EXSTYLE).cast_unsigned();
         IsWindowVisible(window).as_bool()
-            && !IsIconic(window).as_bool()
             && extended & WS_EX_TOOLWINDOW.0 == 0
             && GetWindow(window, GW_OWNER).is_err()
     }
@@ -173,7 +172,7 @@ fn is_app_window(window: HWND) -> bool {
 
 unsafe extern "system" fn collect_window(window: HWND, windows: LPARAM) -> BOOL {
     if is_app_window(window) {
-        // SAFETY: `windows` is the `&mut Vec<Hwnd>` that `top_level_windows` passed to EnumWindows,
+        // SAFETY: `windows` is the `&mut Vec<Hwnd>` that `app_windows` passed to EnumWindows,
         // which stays alive and unaliased for the whole enumeration.
         let windows = unsafe { &mut *(windows.0 as *mut Vec<Hwnd>) };
         windows.push(window.0 as Hwnd);
@@ -563,21 +562,29 @@ impl Win32 for Real {
         }
     }
 
-    fn top_level_windows(&self) -> Vec<Hwnd> {
+    fn app_windows(&self) -> Vec<Hwnd> {
         let mut windows = Vec::new();
         // SAFETY: the callback only reads `windows` through the pointer, which outlives the call.
         let _ = unsafe { EnumWindows(Some(collect_window), LPARAM(&raw mut windows as isize)) };
         windows
     }
 
-    fn focus(&self, window: Hwnd) {
-        let window = handle(window);
-        // SAFETY: both calls only act on a window handle; a stale handle makes them fail harmlessly.
+    fn minimized(&self, window: Hwnd) -> bool {
+        // SAFETY: a stale window handle makes the query return false.
+        unsafe { IsIconic(handle(window)).as_bool() }
+    }
+
+    fn restore(&self, window: Hwnd) {
+        // SAFETY: the handle is opaque and a closed window makes the operation fail.
         unsafe {
-            if IsIconic(window).as_bool() {
-                let _ = ShowWindow(window, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(window);
+            let _ = ShowWindow(handle(window), SW_RESTORE);
+        }
+    }
+
+    fn foreground_window(&self, window: Hwnd) {
+        // SAFETY: the handle is opaque and a closed window makes the operation fail.
+        unsafe {
+            let _ = SetForegroundWindow(handle(window));
         }
     }
 

@@ -67,22 +67,30 @@ where
         if matches!(
             heard,
             Ok(WakeTrigger::Capture | WakeTrigger::Key | WakeTrigger::Audio(_))
-        ) && !self.ending_cues.is_empty()
-        {
-            self.cancel_tx
-                .send_modify(|count| *count = count.wrapping_add(1));
-            while self.ending_cues.join_next().await.is_some() {}
-            if matches!(heard, Ok(WakeTrigger::Key | WakeTrigger::Audio(_)))
-                && !self.gate.is_enabled()
-            {
-                self.gate.set_enabled(true);
-            }
+        ) {
+            self.finish_ending_cues(matches!(
+                heard,
+                Ok(WakeTrigger::Key | WakeTrigger::Audio(_))
+            ))
+            .await;
         }
         self.listening = ListenState::Stopped;
         if let Some(summary) = latency.finish() {
             self.latency_line(summary);
         }
         heard
+    }
+
+    pub(super) async fn finish_ending_cues(&mut self, open_mic: bool) {
+        if self.ending_cues.is_empty() {
+            return;
+        }
+        self.cancel_tx
+            .send_modify(|count| *count = count.wrapping_add(1));
+        while self.ending_cues.join_next().await.is_some() {}
+        if open_mic && !self.gate.is_enabled() {
+            self.gate.set_enabled(true);
+        }
     }
 
     async fn scan(
@@ -194,6 +202,7 @@ where
         };
         self.held = Some(Started {
             press: press.number,
+            since: None,
             route,
             mode: press.mode,
             at,
