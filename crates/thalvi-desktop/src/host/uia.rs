@@ -1,6 +1,5 @@
 //! Scoped desktop automation. Element text is untrusted data and never authorizes an action.
 
-use super::InputCall;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -11,11 +10,8 @@ pub(super) mod worker;
 #[cfg(target_os = "windows")]
 pub use super::windows::uia::connect;
 
-/// Neither Linux host offers UI Automation.
 #[cfg(target_os = "linux")]
-pub fn connect(_: impl Fn(InputCall) + Send + 'static) -> Result<Box<dyn Client>, Error> {
-    Err(Error::Unsupported)
-}
+pub use super::linux::connect_uia as connect;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -49,7 +45,14 @@ pub struct Query {
 
 /// Identifies one binding within the client's active scope. Carries no authorization.
 #[derive(Clone, Debug)]
-pub struct Handle(#[cfg(target_os = "windows")] pub(super) Arc<()>);
+pub struct Handle(pub(super) Arc<()>);
+
+impl PartialEq for Handle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Handle {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {

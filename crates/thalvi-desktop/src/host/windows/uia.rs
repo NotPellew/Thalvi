@@ -12,7 +12,6 @@ use crate::host::InputCall;
 use crate::host::uia::{
     Action, Client, Effect, Element, Error, Handle, Outcome, Query, Stopped, worker::Worker,
 };
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationElement};
@@ -150,7 +149,7 @@ impl Session {
     fn resolve(&self, handle: &Handle) -> Result<&Node, Error> {
         self.nodes
             .iter()
-            .find(|node| Arc::ptr_eq(&handle.0, &node.handle.0))
+            .find(|node| handle == &node.handle)
             .ok_or(Error::Missing)
     }
 }

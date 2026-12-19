@@ -72,28 +72,40 @@ fn expected(effect: &Effect) -> (Option<&Handle>, UIA_PROPERTY_ID, Value) {
     }
 }
 
-#[implement(IUIAutomationPropertyChangedEventHandler)]
-struct Changed {
-    property: UIA_PROPERTY_ID,
-    value: Arc<Value>,
-    armed: Arc<AtomicBool>,
-    send: mpsc::SyncSender<()>,
-}
+mod callback {
+    #![expect(
+        clippy::ref_as_ptr,
+        clippy::inline_always,
+        reason = "platform: windows #[implement] generates raw pointer conversions and inline COM methods"
+    )]
+    use super::{
+        Arc, AtomicBool, IUIAutomationElement, IUIAutomationPropertyChangedEventHandler,
+        IUIAutomationPropertyChangedEventHandler_Impl, Ordering, Ref, UIA_PROPERTY_ID, VARIANT,
+        Value, implement, mpsc,
+    };
+    #[implement(IUIAutomationPropertyChangedEventHandler)]
+    pub(super) struct Changed {
+        pub(super) property: UIA_PROPERTY_ID,
+        pub(super) value: Arc<Value>,
+        pub(super) armed: Arc<AtomicBool>,
+        pub(super) send: mpsc::SyncSender<()>,
+    }
 
-impl IUIAutomationPropertyChangedEventHandler_Impl for Changed_Impl {
-    fn HandlePropertyChangedEvent(
-        &self,
-        _: Ref<IUIAutomationElement>,
-        id: UIA_PROPERTY_ID,
-        new: &VARIANT,
-    ) -> windows::core::Result<()> {
-        if self.armed.load(Ordering::Acquire)
-            && self.property == id
-            && Value::decode(new).as_ref() == Some(&self.value)
-        {
-            let _ = self.send.try_send(());
+    impl IUIAutomationPropertyChangedEventHandler_Impl for Changed_Impl {
+        fn HandlePropertyChangedEvent(
+            &self,
+            _: Ref<IUIAutomationElement>,
+            id: UIA_PROPERTY_ID,
+            new: &VARIANT,
+        ) -> windows::core::Result<()> {
+            if self.armed.load(Ordering::Acquire)
+                && self.property == id
+                && Value::decode(new).as_ref() == Some(&self.value)
+            {
+                let _ = self.send.try_send(());
+            }
+            Ok(())
         }
-        Ok(())
     }
 }
 
@@ -169,7 +181,7 @@ impl Session {
         let (send, event) = mpsc::sync_channel(1);
         let armed = Arc::new(AtomicBool::new(false));
         let value = Arc::new(value);
-        let handler: IUIAutomationPropertyChangedEventHandler = Changed {
+        let handler: IUIAutomationPropertyChangedEventHandler = callback::Changed {
             property,
             value: Arc::clone(&value),
             armed: Arc::clone(&armed),

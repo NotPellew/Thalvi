@@ -1,10 +1,11 @@
-//! Exercise real WinForms and Chromium accessibility providers in the Windows desktop gate.
+//! Exercise real `WinForms` and Chromium accessibility providers in the Windows desktop gate.
 
 use super::*;
 use crate::host::uia::{Action, Effect, Outcome, Query, Scope, connect};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::{Child, Command};
+use std::sync::Arc;
 use windows::Win32::UI::Accessibility::{UIA_EditControlTypeId, UIA_GroupControlTypeId};
 
 struct Fixture(Child);

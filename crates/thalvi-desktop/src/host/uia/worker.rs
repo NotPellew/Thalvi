@@ -34,7 +34,7 @@ impl<S: 'static> Worker<S> {
 
     fn start(&self) -> Result<mpsc::Sender<Work<S>>, Error> {
         self.active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < 2).then_some(n + 1)
             })
             .map_err(|_| Error::Busy)?;
