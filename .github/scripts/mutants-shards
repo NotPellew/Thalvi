@@ -1,14 +1,56 @@
 #!/usr/bin/env bash
-# Emits a capped round-robin shard matrix for a mutant count.
+# Emits a capped round-robin shard matrix for a mutant count, or per-package shards when
+# invoked as `--packages DESKTOP_COUNT APP_COUNT`.
 set -euo pipefail
 
-if [[ $# -ne 1 ]] || [[ ! $1 =~ ^[0-9]+$ ]]; then
-  echo "usage: $0 MUTANT_COUNT" >&2
-  exit 2
+per_shard=3
+max_shards=8
+
+if [[ ${1:-} == --packages ]]; then
+  if [[ $# -ne 3 ]] || [[ ! $2 =~ ^[0-9]+$ ]] || [[ ! $3 =~ ^[0-9]+$ ]]; then
+    echo "usage: $0 --packages DESKTOP_COUNT APP_COUNT" >&2
+    exit 2
+  fi
+  desktop=$((10#$2))
+  app=$((10#$3))
+  count=$((desktop + app))
+  d_shards=$(( desktop > 0 ? (desktop + per_shard - 1) / per_shard : 0 ))
+  a_shards=$(( app > 0 ? (app + per_shard - 1) / per_shard : 0 ))
+  while (( d_shards + a_shards > max_shards )); do
+    if (( d_shards <= 1 )); then
+      a_shards=$((a_shards - 1))
+    elif (( a_shards <= 1 )); then
+      d_shards=$((d_shards - 1))
+    else
+      d_next=$(( (desktop + d_shards - 2) / (d_shards - 1) ))
+      a_next=$(( (app + a_shards - 2) / (a_shards - 1) ))
+      if (( d_next < a_next || (d_next == a_next && d_shards >= a_shards) )); then
+        d_shards=$((d_shards - 1))
+      else
+        a_shards=$((a_shards - 1))
+      fi
+    fi
+  done
+  shards=$((d_shards + a_shards))
+  matrix="["
+  sep=""
+  for (( i = 0; i < d_shards; i++ )); do
+    matrix+="${sep}{\"id\":\"desktop-${i}\",\"package\":\"thalvi-desktop\",\"shard\":${i},\"shards\":${d_shards}}"
+    sep=","
+  done
+  for (( i = 0; i < a_shards; i++ )); do
+    matrix+="${sep}{\"id\":\"app-${i}\",\"package\":\"thalvi-app\",\"shard\":${i},\"shards\":${a_shards}}"
+    sep=","
+  done
+  matrix+="]"
+  printf 'mutants=%s\nshards=%s\nmatrix=%s\n' "$count" "$shards" "$matrix"
+  exit 0
 fi
 
-per_shard=5
-max_shards=8
+if [[ $# -ne 1 ]] || [[ ! $1 =~ ^[0-9]+$ ]]; then
+  echo "usage: $0 MUTANT_COUNT | --packages DESKTOP_COUNT APP_COUNT" >&2
+  exit 2
+fi
 
 count=$((10#$1))
 shards=$(( (count + per_shard - 1) / per_shard ))

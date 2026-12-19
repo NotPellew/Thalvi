@@ -17,6 +17,10 @@ WORKFLOW_OF = {"PR CI": "ci.yml", "Heavy": "heavy.yml"}
 # Every ${{ ... }} expression of those steps, replaced with a fixed value for a local run.
 EXPRESSIONS = {
     "matrix.shard": "0",
+    "matrix.entry.id": "desktop-0",
+    "matrix.entry.package": "thalvi-desktop",
+    "matrix.entry.shard": "0",
+    "matrix.entry.shards": "1",
     "needs.mutants-plan.outputs.shards": "1",
     "needs.mutants-plan.outputs.mutants": "10",
 }

@@ -1,4 +1,4 @@
-# Installs the built desktop app, checks its Whisper helpers, starts it, opens Settings, feeds a
+﻿# Installs the built desktop app, checks its Whisper helpers, starts it, opens Settings, feeds a
 # dictation fixture into Notepad, and saves screenshots of the desktop. Heavy CI can instead run a
 # signed local update on a fresh account and record the NSIS process exit status.
 param(
@@ -77,8 +77,10 @@ $pinned = @(
 )
 foreach ($file in $pinned) {
   $path = Join-Path $files $file.Name
-  Invoke-WebRequest -Uri $file.Url -OutFile $path
-  if ((Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() -ne $file.Sha) { throw "$($file.Name) does not match its checksum" }
+  if (-not ((Test-Path -LiteralPath $path) -and ((Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() -eq $file.Sha))) {
+    Invoke-WebRequest -Uri $file.Url -OutFile $path
+    if ((Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() -ne $file.Sha) { throw "$($file.Name) does not match its checksum" }
+  }
 }
 $wav = Join-Path $files 'phrase.wav'
 # System.Speech is in Windows PowerShell, not in pwsh.
