@@ -1,0 +1,117 @@
+# thalvi-bench
+
+Measures Thalvi from the spoken command toward its effect. Stage one, the only stage so far: how early partial
+transcripts make a command actionable under the stable-prefix rule in
+[decisions/desktop-control.md](../../decisions/desktop-control.md). Later stages extend each run past the endpoint,
+up to the action's checked effect.
+
+The bench reads fixture WAVs the way Thalvi reads a file fed in place of the microphone. It plays them at the
+microphone's pace, 80 ms per frame, into Thalvi's own recognizer sessions:
+`LocalRecognizer` for a local transducer, and `RealtimeRecognizer` (the `thalvi-asr` client) for a realtime server.
+The scheduled endpoint comes 0.64 s after the last frame Thalvi's VAD calls speech. There the bench releases the
+session the way the engine does: release silence where the session needs it, then end of input. It waits for the
+final and records every partial transcript with its time. Finals are not partials: a final ends a segment and
+only appears in the text that follows it. Like the engine, a session that needs release silence (a realtime
+server) is done at its first final after the release, so a server that splits the turn there loses the rest.
+
+The report replays the rule over the recorded partials. A word prefix commits once one more partial agrees with it,
+or after it has been unchanged for the quiet timer. The first partial never commits, words are compared without
+case, punctuation or spacing ("open edge" and "openedge" agree; new letters still wait for agreement or the timer,
+and shared letters count only up to a word end in either partial or one any partial showed inside committed letters,
+so "tablet" and "taboo" do not agree on "tab" and "open edge" survives "openedgenow" becoming "openedgelater"), a
+lengthened last word counts as growth, not a revision, and steps at the same instant count as one commit. Unless
+`--quiet` overrides it, the timer is the proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s.
+Populations are counted separately:
+- runs whose final has the milestone, the early commits among them, and how many of those were later retracted (a
+  later commit no longer keeps the prefix that reached the milestone);
+- runs whose final lacks the milestone, and the false triggers among them;
+- corrections whose taken-back object committed early, without the correction word at the same instant;
+- runs whose final heard no words.
+
+A milestone's object words must be adjacent: "finance team, no, the design" is not "design team".
+
+Leads come from replay, so they are estimates. They are measured against the scheduled endpoint and against the
+final, since the final slips when a model falls behind.
+
+## Run
+
+```sh
+uv run crates/thalvi-bench/make_fixtures.py "$WORK/fixtures" "$WORK/voices"
+cargo build --release -p thalvi-bench
+target/release/thalvi-bench --fixtures "$WORK/fixtures" --lang en --repeat 5 \
+    --model "$MODELS/nemotron_160ms" --out "$WORK/runs.jsonl"
+target/release/thalvi-bench --fixtures "$WORK/fixtures" --repeat 5 --url "$SERVER" --name NAME --out "$WORK/runs.jsonl"
+target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
+```
+
+- `make_fixtures.py` speaks [phrases.json](phrases.json) with two Piper voices per language. No audio is committed.
+- `MODELS` is Thalvi's model folder.
+- A server reads its key from `THALVI_BENCH_API_KEY`.
+- Timing runs need normal CPU priority.
+
+## Results, 2026-12-19
+
+Measured on Linux (AMD Ryzen 7 9800X3D, Ubuntu 26.04.1) under unrelated load (load average 11-31 on 16 threads,
+highest during the Unified runs). This is not a Windows result and not real voices. Fixtures: 22 phrases x 2 Piper
+voices = 44, 16 of them with a spoken correction, played 5 times each. Nemotron Streaming is English-only, so it ran
+22 fixtures. Local models are the int8 exports on CPU. The Qwen3-ASR server is a self-hosted Qwen3-ASR 1.7B
+fine-tune, reached over the network. The quiet timer comes from the heuristic; Unified's partials came slower under
+the load, so its timer came out at 0.4 s.
+
+| | Nemotron Streaming | Nemotron Unified | Qwen3-ASR server |
+|---|---:|---:|---:|
+| Runs | 110 | 220 | 220 |
+| Partial interval p50, quiet timer | 0.17 s, 0.3 s | 0.21 s, 0.4 s | 0.32 s, 0.5 s |
+| Final after endpoint p50 (p10-p90) | 0.16 s (0.10-0.37) | 0.31 s (0.14-0.57) | 0.05 s (0.03-0.08) |
+| Runs whose final heard no words | 0 | 4 | 0 |
+| Runs whose committed words were revised | 0 | 0 | 110 |
+| Corrections whose taken-back object committed early | 40 of 40 | 71 of 80 | 75 of 80 |
+
+Leads are replay-derived estimates, taken over the early commits only: medians, with p10-p90 in brackets.
+
+| Recognizer | Milestone | Final has it / early / retracted | Final lacks it / false triggers | Lead vs endpoint | Lead vs final |
+|---|---|---:|---:|---:|---:|
+| Nemotron Streaming | first actionable | 105 / 101 / 0 | 5 / 0 | 1.42 s (0.14-3.47) | 1.64 s (0.30-3.63) |
+| Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.38 s (0.14-0.62) | 0.58 s (0.28-0.95) |
+| Nemotron Unified | first actionable | 177 / 116 / 0 | 43 / 0 | 2.22 s (0.17-3.00) | 2.56 s (0.43-3.39) |
+| Nemotron Unified | last scripted | 143 / 35 / 0 | 77 / 0 | -0.22 s (-0.44-0.16) | 0.14 s (0.03-0.46) |
+| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
+| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
+
+Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
+action, and of the 175 that have the full command:
+
+| Timer | First action early / retracted (share) | False triggers | Wrong object early | First-action lead vs endpoint | Full command early |
+|---:|---:|---:|---:|---:|---:|
+| 0.3 s | 190 / 20 (11%) | 5 | 80 of 80 | 1.22 s (0.37-3.67) | 170 |
+| 0.5 s | 190 / 10 (5%) | 5 | 75 of 80 | 1.19 s (0.10-3.62) | 160 |
+| 0.7 s | 168 / 10 (6%) | 5 | 75 of 80 | 1.50 s (0.13-3.70) | 133 |
+| 0.85 s | 165 / 10 (6%) | 0 | 75 of 80 | 1.52 s (0.03-3.70) | 120 |
+| 1.0 s | 139 / 10 (7%) | 0 | 72 of 80 | 2.02 s (0.13-3.75) | 68 |
+
+The median lead rises with the timer only because fewer runs commit early, mostly the long phrases. The cost of a
+longer timer shows in the early counts: at 1.0 s, 51 fewer first actions and 92 fewer full commands commit early.
+
+- **Retractions:** comparing words with their spacing, as the rule first did, retracted 25 first actions at 0.5 s.
+  15 of those were the server re-spacing words ("open edge" became "openedge", "editor" became "edi tor"). Ignoring
+  spacing removes them without losing any early commit. Of the 10 that remain:
+  - 5 are a word put in front: "öffne das ticket" became "ich öffne das ticket".
+  - 5 are the server rewriting misheard words: "suchen mein mails" became "suchen wir ein mails".
+
+  Both are on one low-quality German voice, and neither changes the intended object. No longer timer removes them:
+  all timers from 0.5 s to 1.0 s keep the same 10 and only lose lead.
+- **False triggers:** all 5 come from one German fixture on the same low-quality voice. Its partials heard "Schreib
+  dem Team", and its final turned that into "Schreik". That is a misrecognition in the final, and timers of 0.85 s
+  or more remove it.
+- **Server timer:** it stays at 0.5 s. With 5% of early first actions retracted, the server's early commits suit
+  only look actions that are harmless and cancellable, and that a retraction invalidates at once. They are no
+  guarantee that the command will stand.
+- **Corrections:** before a spoken correction, the early rule usually commits the object the speaker takes back. A
+  correction has to cancel an early look action.
+- **Unified in German:** it often missed the command words; 4 runs ended with no words at all.
+- **Option not taken:** a hybrid that takes early look actions from local Nemotron partials and the final from the
+  server. The owner set it aside for now: more models to host and more compute.
+- **Known limits:** ignoring spacing would let "a part" match "apart"; the 22 fixture commands stay distinct. While
+  it sends the release silence, the bench, like the engine, does not read events, so an event in those 10 sends is
+  timed after them. No recognizer emptied its transcript in these runs; the rule would count it as a revision. Not
+  measured: Windows, real voices, hesitant speech, an idle CPU, WebGPU, Parakeet TDT.
