@@ -1,17 +1,18 @@
 # AGENTS.md
 
-Thalvi delivers dictated words to the active window. Before editing, read the decisions for the code you touch.
+Thalvi delivers dictated words to the active window and, when switched on, drives apps. Before editing, read the decisions for the code you touch.
 
 <!-- agent-docs-routing-table -->
 | Area | Code | Decisions |
 | --- | --- | --- |
 | App and settings | crates/thalvi-app | [app.md](decisions/app.md) |
-| Delivery and actions | crates/thalvi-desktop/src/delivery.rs, crates/thalvi-desktop/src/delivery, crates/thalvi-desktop/src/tasks.rs | [delivery.md](decisions/delivery.md) |
-| Product and platforms | crates/thalvi-desktop/src/host.rs, crates/thalvi-desktop/src/host, crates/thalvi-app/ui | [product.md](decisions/product.md) |
-| Recognition | crates/thalvi-desktop/src/recognizer*, crates/thalvi-desktop/src/contract*, crates/thalvi-desktop/src/engine.rs, crates/thalvi-desktop/src/engine, crates/thalvi-desktop/src/local.rs, crates/thalvi-desktop/src/realtime.rs, crates/thalvi-desktop/src/whisper.rs, crates/thalvi-desktop/src/whisper, crates/thalvi-desktop/src/openai_live.rs, crates/thalvi-desktop/src/transducer.rs, crates/thalvi-desktop/src/tdt.rs, crates/thalvi-desktop/src/boosting.rs, crates/thalvi-desktop/src/models.rs, crates/thalvi-desktop/src/device.rs, crates/thalvi-desktop/src/device, crates/thalvi-desktop/src/entries.rs, crates/thalvi-desktop/src/whole_clip.rs, crates/thalvi-asr, speech/asr | [recognition.md](decisions/recognition.md) |
+| Desktop control | crates/thalvi-desktop/src/tasks.rs | [desktop-control.md](decisions/desktop-control.md) |
+| Delivery and actions | crates/thalvi-desktop/src/delivery*, crates/thalvi-desktop/src/tasks.rs | [delivery.md](decisions/delivery.md) |
+| Product and platforms | crates/thalvi-desktop/src/host*, crates/thalvi-app/ui | [product.md](decisions/product.md) |
+| Recognition | crates/thalvi-desktop/src/recognizer*, crates/thalvi-desktop/src/contract*, crates/thalvi-desktop/src/engine*, crates/thalvi-desktop/src/local.rs, crates/thalvi-desktop/src/realtime.rs, crates/thalvi-desktop/src/whisper*, crates/thalvi-desktop/src/openai_live.rs, crates/thalvi-desktop/src/transducer.rs, crates/thalvi-desktop/src/tdt.rs, crates/thalvi-desktop/src/boosting.rs, crates/thalvi-desktop/src/models.rs, crates/thalvi-desktop/src/device*, crates/thalvi-desktop/src/entries.rs, crates/thalvi-desktop/src/whole_clip.rs, crates/thalvi-asr, speech/asr | [recognition.md](decisions/recognition.md) |
 | Repository | .github, decisions, Cargo.toml | [repository.md](decisions/repository.md) |
-| Wake and capture | crates/thalvi-desktop/src/wake*, crates/thalvi-desktop/src/capture.rs, crates/thalvi-desktop/src/audio.rs, crates/thalvi-desktop/src/audio, crates/thalvi-desktop/src/vad.rs, crates/thalvi-desktop/src/hold.rs, crates/thalvi-desktop/src/cues.rs | [wake-and-capture.md](decisions/wake-and-capture.md) |
-| Writing | crates/thalvi-desktop/src/writing.rs, crates/thalvi-desktop/src/chat.rs, crates/thalvi-desktop/src/chat, crates/thalvi-desktop/src/replacements.rs, crates/thalvi-desktop/src/numbers*, crates/thalvi-desktop/src/spoken.rs, crates/thalvi-desktop/src/style.rs | [writing.md](decisions/writing.md) |
+| Wake and capture | crates/thalvi-desktop/src/wake*, crates/thalvi-desktop/src/capture.rs, crates/thalvi-desktop/src/audio*, crates/thalvi-desktop/src/vad.rs, crates/thalvi-desktop/src/hold.rs, crates/thalvi-desktop/src/cues.rs | [wake-and-capture.md](decisions/wake-and-capture.md) |
+| Writing | crates/thalvi-desktop/src/writing.rs, crates/thalvi-desktop/src/chat*, crates/thalvi-desktop/src/replacements.rs, crates/thalvi-desktop/src/numbers*, crates/thalvi-desktop/src/spoken.rs, crates/thalvi-desktop/src/style.rs | [writing.md](decisions/writing.md) |
 <!-- /agent-docs-routing-table -->
 
 Here, *the user* is the person using Thalvi, and *the developer* is the person
