@@ -45,41 +45,81 @@ impl ModelSource for Files {
     }
 }
 
-#[derive(Default)]
-struct Args {
-    fixtures: Option<PathBuf>,
-    out: Option<PathBuf>,
-    replay: Option<PathBuf>,
-    lang: Option<String>,
-    repeat: usize,
-    quiet: Option<f64>,
-    model: Option<String>,
-    url: Option<String>,
-    name: Option<String>,
+/// Where the runs come from.
+enum Mode {
+    /// Report runs recorded earlier.
+    Replay(PathBuf),
+    /// Play fixtures and append each run to `out`.
+    Play {
+        fixtures: PathBuf,
+        out: PathBuf,
+        lang: Option<String>,
+        repeat: usize,
+        recognizer: Source,
+    },
 }
 
-fn args() -> Result<Args, String> {
-    let mut args = Args {
-        repeat: 1,
-        ..Args::default()
-    };
+enum Source {
+    /// A local transducer, by the path prefix of its files.
+    Model(String),
+    Server {
+        url: String,
+        name: String,
+    },
+}
+
+/// The command line; `quiet` is a positive number of seconds when given.
+fn args() -> Result<(Mode, Option<f64>), String> {
+    let mut flags = std::collections::BTreeMap::new();
     let mut given = std::env::args().skip(1);
     while let Some(flag) = given.next() {
-        let mut value = || given.next().ok_or(format!("{flag} needs a value"));
-        match flag.as_str() {
-            "--fixtures" => args.fixtures = Some(value()?.into()),
-            "--out" => args.out = Some(value()?.into()),
-            "--replay" => args.replay = Some(value()?.into()),
-            "--lang" => args.lang = Some(value()?),
-            "--repeat" => args.repeat = value()?.parse().map_err(|_| "--repeat takes a count")?,
-            "--quiet" => args.quiet = Some(value()?.parse().map_err(|_| "--quiet takes seconds")?),
-            "--model" => args.model = Some(value()?),
-            "--url" => args.url = Some(value()?),
-            "--name" => args.name = Some(value()?),
-            _ => return Err(format!("unknown argument {flag}")),
+        let value = given
+            .next()
+            .ok_or(format!("{flag} needs a value\n{USAGE}"))?;
+        if flags.insert(flag.clone(), value).is_some() {
+            return Err(format!("{flag} is given twice"));
         }
     }
-    Ok(args)
+    let quiet = flags
+        .remove("--quiet")
+        .map(|value| {
+            value
+                .parse()
+                .ok()
+                .filter(|seconds: &f64| seconds.is_finite() && *seconds > 0.0)
+                .ok_or("--quiet takes a positive number of seconds")
+        })
+        .transpose()?;
+    let mode = if let Some(file) = flags.remove("--replay") {
+        Mode::Replay(file.into())
+    } else {
+        let recognizer = match (
+            flags.remove("--model"),
+            flags.remove("--url"),
+            flags.remove("--name"),
+        ) {
+            (Some(model), None, None) => Source::Model(model),
+            (None, Some(url), Some(name)) => Source::Server { url, name },
+            _ => return Err(USAGE.into()),
+        };
+        Mode::Play {
+            fixtures: flags.remove("--fixtures").ok_or(USAGE)?.into(),
+            out: flags.remove("--out").ok_or(USAGE)?.into(),
+            lang: flags.remove("--lang"),
+            repeat: flags.remove("--repeat").map_or(Ok(1), |count| {
+                count
+                    .parse()
+                    .ok()
+                    .filter(|&count| count > 0)
+                    .ok_or("--repeat takes a positive count")
+            })?,
+            recognizer,
+        }
+    };
+    if let Some(flag) = flags.keys().next() {
+        return Err(format!("{flag} does not fit here\n{USAGE}"));
+    }
+    Ok((mode, quiet))
 }
 
 fn fixtures(dir: &Path, lang: Option<&str>) -> Result<Vec<Fixture>, String> {
@@ -89,12 +129,17 @@ fn fixtures(dir: &Path, lang: Option<&str>) -> Result<Vec<Fixture>, String> {
         .filter(|path| path.extension().is_some_and(|e| e == "wav"))
         .collect();
     paths.sort();
-    let mut chosen = paths
+    let prefix = lang.map(|lang| format!("{lang}_"));
+    let chosen = paths
         .iter()
+        .filter(|path| {
+            prefix.as_ref().is_none_or(|prefix| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
+            })
+        })
         .map(|path| Fixture::read(path))
         .collect::<Result<Vec<_>, _>>()?;
-    chosen
-        .retain(|fixture| lang.is_none_or(|lang| fixture.phrase.starts_with(&format!("{lang}_"))));
     if chosen.is_empty() {
         return Err(format!("no fixture in {}", dir.display()));
     }
@@ -135,49 +180,52 @@ async fn bench<R: Recognizer>(
 }
 
 async fn run() -> Result<String, String> {
-    let args = args()?;
+    let (mode, quiet) = args()?;
     let phrases = report::phrases(PHRASES)?;
-    let runs: Vec<Run> = if let Some(replay) = &args.replay {
-        std::fs::read_to_string(replay)
-            .map_err(|error| format!("{}: {error}", replay.display()))?
+    let runs: Vec<Run> = match mode {
+        Mode::Replay(file) => std::fs::read_to_string(&file)
+            .map_err(|error| format!("{}: {error}", file.display()))?
             .lines()
             .map(|line| {
-                serde_json::from_str(line).map_err(|error| format!("{}: {error}", replay.display()))
+                serde_json::from_str(line).map_err(|error| format!("{}: {error}", file.display()))
             })
-            .collect::<Result<_, _>>()?
-    } else {
-        let (Some(dir), Some(out)) = (&args.fixtures, &args.out) else {
-            return Err(USAGE.into());
-        };
-        let fixtures = fixtures(dir, args.lang.as_deref())?;
-        if let Some(prefix) = &args.model {
-            let file = |part: &str| PathBuf::from(format!("{prefix}.{part}"));
-            let files = TransducerFiles {
-                encoder: file("encoder.int8.onnx"),
-                decoder: file("decoder.int8.onnx"),
-                joiner: file("joiner.int8.onnx"),
-                tokens: file("tokens.txt"),
-            };
-            let name = Path::new(prefix)
-                .file_name()
-                .map_or_else(|| prefix.clone(), |n| n.to_string_lossy().into_owned());
-            let local =
-                LocalRecognizer::new(Files(files), &name, &name, Recorder::disabled().metrics());
-            local.load().await.map_err(|error| error.to_string())?;
-            bench(&local, &name, &fixtures, args.repeat, out).await?
-        } else if let (Some(url), Some(name)) = (&args.url, &args.name) {
-            let key = std::env::var("THALVI_BENCH_API_KEY").unwrap_or_default();
-            let server = Realtime::new(url, name, key)?;
-            bench(
-                &RealtimeRecognizer::new(name, &server, &WordList::default()),
-                name,
-                &fixtures,
-                args.repeat,
-                out,
-            )
-            .await?
-        } else {
-            return Err(USAGE.into());
+            .collect::<Result<_, _>>()?,
+        Mode::Play {
+            fixtures: dir,
+            out,
+            lang,
+            repeat,
+            recognizer,
+        } => {
+            let fixtures = fixtures(&dir, lang.as_deref())?;
+            match recognizer {
+                Source::Model(prefix) => {
+                    let file = |part: &str| PathBuf::from(format!("{prefix}.{part}"));
+                    let files = TransducerFiles {
+                        encoder: file("encoder.int8.onnx"),
+                        decoder: file("decoder.int8.onnx"),
+                        joiner: file("joiner.int8.onnx"),
+                        tokens: file("tokens.txt"),
+                    };
+                    let name = Path::new(&prefix)
+                        .file_name()
+                        .map_or_else(|| prefix.clone(), |n| n.to_string_lossy().into_owned());
+                    let local = LocalRecognizer::new(
+                        Files(files),
+                        &name,
+                        &name,
+                        Recorder::disabled().metrics(),
+                    );
+                    local.load().await.map_err(|error| error.to_string())?;
+                    bench(&local, &name, &fixtures, repeat, &out).await?
+                }
+                Source::Server { url, name } => {
+                    let key = std::env::var("THALVI_BENCH_API_KEY").unwrap_or_default();
+                    let server = Realtime::new(&url, &name, key)?;
+                    let server = RealtimeRecognizer::new(&name, &server, &WordList::default());
+                    bench(&server, &name, &fixtures, repeat, &out).await?
+                }
+            }
         }
     };
     let mut by_recognizer: std::collections::BTreeMap<&str, Vec<&Run>> =
@@ -187,7 +235,7 @@ async fn run() -> Result<String, String> {
     }
     by_recognizer
         .values()
-        .map(|runs| report::report(runs, &phrases, args.quiet))
+        .map(|runs| report::report(runs, &phrases, quiet))
         .collect()
 }
 
