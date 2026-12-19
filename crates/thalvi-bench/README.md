@@ -78,6 +78,21 @@ Leads are replay-derived estimates, taken over the early commits only: medians, 
 | Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
 | Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
 
+Windows, measured the same day on an Intel Core i7-10510U laptop (8 threads, Balanced power plan, on AC), Windows
+11 25H2 build 26200, from an SSH session; system load 8-13% mean just before, between and after the runs, not
+sampled during them. Built with Rust 1.99.0 against the MSVC 14.52 libraries, linked by rust-lld; same fixtures and
+model files, one session each, scored under this rule:
+
+| Recognizer | Milestone | Final has it / early / retracted | Final lacks it / false triggers | Lead vs endpoint | Lead vs final |
+|---|---|---:|---:|---:|---:|
+| Nemotron Streaming | first actionable | 105 / 105 / 0 | 5 / 0 | 1.26 s (-0.15-3.32) | 2.15 s (0.49-4.84) |
+| Nemotron Streaming | last scripted | 110 / 110 / 0 | 0 / 0 | 0.06 s (-0.37-0.35) | 1.08 s (0.50-1.38) |
+| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.16 s (0.09-3.66) | 1.28 s (0.14-3.73) |
+| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.35 s (0.06-0.65) | 0.42 s (0.12-0.73) |
+
+On the laptop, Nemotron's final came 1.00 s (0.60-1.50) after the endpoint, against 0.16 s on Linux; with one
+session per machine the cause is unknown. The server's final came 0.07 s (0.05-0.12) after it.
+
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
 action, and of the 175 that have the full command:
 
@@ -89,29 +104,24 @@ action, and of the 175 that have the full command:
 | 0.85 s | 165 / 10 (6%) | 0 | 75 of 80 | 1.52 s (0.03-3.70) | 120 |
 | 1.0 s | 139 / 10 (7%) | 0 | 72 of 80 | 2.02 s (0.13-3.75) | 68 |
 
-The median lead rises with the timer only because fewer runs commit early, mostly the long phrases. The cost of a
-longer timer shows in the early counts: at 1.0 s, 51 fewer first actions and 92 fewer full commands commit early.
+A longer timer only drops early commits (at 1.0 s, 51 fewer first actions and 92 fewer full commands); the median
+lead rises because the long phrases are the ones left.
 
-- **Retractions:** comparing words with their spacing, as the rule first did, retracted 25 first actions at 0.5 s.
-  15 of those were the server re-spacing words ("open edge" became "openedge", "editor" became "edi tor"). Ignoring
-  spacing removes them without losing any early commit. Of the 10 that remain:
-  - 5 are a word put in front: "öffne das ticket" became "ich öffne das ticket".
-  - 5 are the server rewriting misheard words: "suchen mein mails" became "suchen wir ein mails".
-
-  Both are on one low-quality German voice, and neither changes the intended object. No longer timer removes them:
-  all timers from 0.5 s to 1.0 s keep the same 10 and only lose lead.
-- **False triggers:** all 5 come from one German fixture on the same low-quality voice. Its partials heard "Schreib
-  dem Team", and its final turned that into "Schreik". That is a misrecognition in the final, and timers of 0.85 s
-  or more remove it.
-- **Server timer:** it stays at 0.5 s. With 5% of early first actions retracted, the server's early commits suit
-  only look actions that are harmless and cancellable, and that a retraction invalidates at once. They are no
-  guarantee that the command will stand.
-- **Corrections:** before a spoken correction, the early rule usually commits the object the speaker takes back. A
-  correction has to cancel an early look action.
-- **Unified in German:** it often missed the command words; 4 runs ended with no words at all.
-- **Option not taken:** a hybrid that takes early look actions from local Nemotron partials and the final from the
-  server. The owner set it aside for now: more models to host and more compute.
-- **Known limits:** ignoring spacing would let "a part" match "apart"; the 22 fixture commands stay distinct. While
-  it sends the release silence, the bench, like the engine, does not read events, so an event in those 10 sends is
-  timed after them. No recognizer emptied its transcript in these runs; the rule would count it as a revision. Not
-  measured: Windows, real voices, hesitant speech, an idle CPU, WebGPU, Parakeet TDT.
+- **Server timer:** stays at 0.5 s. Its early commits suit only harmless, cancellable look actions that a
+  retraction invalidates at once.
+- **Retractions at 0.5 s:** 10, all on one low-quality German voice, none changing the intended object: 5 put a
+  word in front ("öffne das ticket" became "ich öffne das ticket"), 5 rewrite misheard words. Every timer from
+  0.5 s to 1.0 s keeps them.
+- **False triggers:** all 5 are one German fixture whose final misheard "Schreib" as "Schreik"; timers of 0.85 s
+  or more remove them.
+- **Corrections:** the early rule usually commits the object a spoken correction takes back, so a correction has
+  to cancel an early look action.
+- **Unified in German:** it often missed the command words; 4 runs ended with no words.
+- **Option not taken:** early look actions from local Nemotron partials with the final from the server. Set aside
+  for now: more models to host and more compute.
+- **Known limits:** ignoring spacing would let "a part" match "apart"; the 22 fixture commands stay distinct.
+  Identical repeated partials are recorded once, so a recognizer that re-sends unchanged text gets no agreement from
+  the repeat and its leads may be understated. While it sends the release silence, the bench, like the engine, does
+  not read events, so an event in those 10 sends is timed after them. No recognizer emptied its transcript in these
+  runs; the rule would count it as a revision. Not measured: Unified on Windows, real voices, hesitant speech, an
+  idle CPU, WebGPU, Parakeet TDT.

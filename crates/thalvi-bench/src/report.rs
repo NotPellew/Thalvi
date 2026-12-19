@@ -140,16 +140,18 @@ fn percentile(values: &[f64], q: usize) -> Option<f64> {
     Some(low + (high - low) * f64::from(u8::try_from(rank % 100).ok()?) / 100.0)
 }
 
+/// Seconds to two places, without a unit.
 fn seconds(value: Option<f64>) -> String {
     value.map_or_else(
         || "-".into(),
-        |s| format!("{:.2} s", (s * 100.0).round() / 100.0 + 0.0),
+        |s| format!("{:.2}", (s * 100.0).round() / 100.0 + 0.0),
     )
 }
 
+/// The median with the unit, then p10-p90 in brackets.
 fn spread(values: &[f64]) -> String {
     format!(
-        "{} ({}-{})",
+        "{} s ({}-{})",
         seconds(percentile(values, 50)),
         seconds(percentile(values, 10)),
         seconds(percentile(values, 90))
@@ -224,7 +226,7 @@ pub fn report(
     let mut out = format!(
         "### {name}, {runs} runs, quiet timer {quiet} s
 
-- Partial interval p50: {interval}
+- Partial interval p50: {interval} s
 - Final after the scheduled endpoint: {final_after}
 - Runs whose final heard no words: {deaf} of {runs}
 - Runs whose committed words were revised: {revised} of {runs}

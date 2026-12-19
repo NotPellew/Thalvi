@@ -233,10 +233,11 @@ async fn run() -> Result<String, String> {
     for run in &runs {
         by_recognizer.entry(&run.recognizer).or_default().push(run);
     }
-    by_recognizer
+    let reports = by_recognizer
         .values()
         .map(|runs| report::report(runs, &phrases, quiet))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(reports.join("\n"))
 }
 
 #[tokio::main]
