@@ -15,10 +15,10 @@ fn replay_counts_early_actions_retractions_false_triggers_and_corrections() {
     );
     let report = String::from_utf8(output.stdout).expect("report");
     for count in [
-        "committed words were revised: 3 of 5",
+        "committed words were revised: 4 of 7",
         "taken-back object committed early: 2 of 3",
-        "| first actionable | 5 | 4 | 3 | 1 | 1 | 0 |",
-        "| last scripted | 5 | 4 | 3 | 1 | 1 | 0 |",
+        "| first actionable | 7 | 5 | 4 | 1 | 2 | 1 |",
+        "| last scripted | 7 | 5 | 4 | 1 | 2 | 0 |",
         "committed words were revised: 1 of 2",
         "| first actionable | 2 | 1 | 1 | 0 | 1 | 1 |",
     ] {

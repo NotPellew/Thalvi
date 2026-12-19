@@ -61,9 +61,9 @@ target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
 ### Frozen replay
 
 Run `cargo run -p thalvi-bench -- --replay crates/thalvi-bench/tests/commands.json --quiet 0.5`.
-Five generated German commands recorded again on the Qwen3-ASR server cover a retraction and spoken
-corrections. Two scripted traces exercise re-spacing and a false trigger. The CLI test checks the counts
-from the original benchmark on these same seven inputs. The full runs below used different recordings.
+Seven generated English and German commands recorded again on the Qwen3-ASR server cover re-spacing,
+a retraction, a false trigger and spoken corrections. Two scripted traces isolate re-spacing and a false
+trigger. The CLI test checks the counts from the original benchmark on these same nine inputs. The full runs below used different recordings.
 
 ## Linux results, 2026-12-19
 
