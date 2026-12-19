@@ -35,6 +35,11 @@ async fn every_model_call_records_its_latency_and_outcome_apart_from_what_the_us
             );
             let metrics = read_lines(&dir.join("metrics.jsonl"));
             assert_eq!(capture_flow_sources(&dir), ["microphone"]);
+            let flow = metrics
+                .iter()
+                .find(|line| line["event"] == "desktop_capture_flow")
+                .unwrap();
+            assert_eq!(flow["route"], "paste");
             let seen = events(&metrics);
             for expected in [
                 ("desktop_wake_reset", "ok"),
