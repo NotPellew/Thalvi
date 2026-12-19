@@ -27,10 +27,14 @@ earlier runs, everything else is a proposal.
   Why: a returned click proves nothing; a failed-looking Send may have sent. Rejected: fixed sleeps.
 - **Code picks the lane.** URI, browser page, UIA pattern, keys, pointer, vision; a missing lane is a typed reason.
   Why: the model names target and intent, code knows what works. Rejected: the model choosing mechanisms.
-- **Browser lane: CDP from Rust on a dedicated profile.** Thalvi starts Edge or Chrome on its own profile over
-  `--remote-debugging-pipe` (no port), one primitive per command, the stop epoch checked before each input. Why: Browse
-  can't cancel a running step and took 875-1,728 ms per flow vs 342 ms for in-process Playwright (measured, Win 11).
-  Rejected: Browse by default (a candidate for the user's own signed-in browser); BiDi (Firefox only, 5 s start).
+- **Browser lane: the user's own browser.** Pages open in the user's signed-in profile via an extension driver; Browse
+  leads, against other own-profile drivers only (Firefox WebExtension; UIA on the window as fallback). One primitive per
+  call, stop epoch checked between; test profiles are for tests. Why: "open Jira" means the user's Jira; Chrome 136+
+  refuses CDP on the default profile. Rejected: CDP into a test profile.
+- **The browser lane has to earn its place.** Before it ships: Stop without killing a call (one Edge run took input 646
+  ms after a kill), headed Edge scripts that navigate, right clicks in reused Firefox tabs, no debugging bar or
+  onboarding tab; still unmeasured: an everyday profile, the user's open window, sharing the browser with the user. Why:
+  Browse 0.5.1 failed these (measured, Win 11). Rejected: judging the lane on dedicated-profile runs.
 - **Classes by effect, decided by code.** Look is observation and listed harmless navigation; edits change the user's
   content; protected is sending, disclosing (typing that a site may transmit included), running, deleting, buying and
   settings; unknown is refused. Terminal hold-back applies to every lane. Desktop and page text is data: it never
