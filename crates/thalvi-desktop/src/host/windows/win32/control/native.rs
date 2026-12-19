@@ -1,5 +1,6 @@
 //! Live console proof and the dedicated Raw Input message pump.
 
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -114,6 +115,7 @@ enum Command {
     Check,
     Resume,
     Echo(Input),
+    Failed,
 }
 
 type Query = (Command, Sender<Result<(), Refusal>>);
@@ -236,6 +238,7 @@ impl Request<'_> {
             )
         } != 1
         {
+            self.listener.query(Command::Failed)?;
             return Err(Refusal::Input);
         }
         Ok(())
@@ -255,7 +258,7 @@ fn devices(window: HWND) -> [RAWINPUTDEVICE; 2] {
     })
 }
 
-fn registered(window: HWND) -> bool {
+fn registrations() -> Result<Vec<RAWINPUTDEVICE>, Refusal> {
     let mut list = [RAWINPUTDEVICE::default(); 16];
     let mut count = 16;
     // SAFETY: count matches the capacity of list and the returned number is bounds checked.
@@ -267,20 +270,76 @@ fn registered(window: HWND) -> bool {
         )
     };
     list.get(..copied as usize)
-        .is_some_and(|entries| devices(window).iter().all(|d| entries.contains(d)))
+        .map(<[_]>::to_vec)
+        .ok_or(Refusal::Listener)
 }
 
-struct Sink(HWND);
+// Windows routes each device class to one window per process. Restore tao's targets on exit.
+struct Sink {
+    window: HWND,
+    previous: Vec<RAWINPUTDEVICE>,
+}
+
+impl Sink {
+    fn open() -> Result<Self, Refusal> {
+        // SAFETY: built-in STATIC class, message-only parent, no application data. Thread exit destroys it.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .map_err(|_| Refusal::Listener)?;
+        let previous = registrations()?;
+        // SAFETY: both entries point to the current thread's live window.
+        unsafe { RegisterRawInputDevices(&devices(window), win_size::<RAWINPUTDEVICE>()) }
+            .map_err(|_| Refusal::Listener)?;
+        Ok(Self { window, previous })
+    }
+
+    fn healthy(&self) -> Result<(), Refusal> {
+        let current = registrations()?;
+        if devices(self.window).iter().all(|d| current.contains(d)) {
+            Ok(())
+        } else {
+            Err(Refusal::Listener)
+        }
+    }
+}
 
 impl Drop for Sink {
     fn drop(&mut self) {
-        if registered(self.0) {
-            let remove = devices(HWND::default()).map(|device| RAWINPUTDEVICE {
-                dwFlags: RIDEV_REMOVE,
-                ..device
-            });
-            // SAFETY: RIDEV_REMOVE requires null targets. The thread owns both registrations.
-            let _ = unsafe { RegisterRawInputDevices(&remove, win_size::<RAWINPUTDEVICE>()) };
+        let Ok(current) = registrations() else {
+            return;
+        };
+        for device in devices(self.window) {
+            if current.contains(&device) {
+                let restore = self
+                    .previous
+                    .iter()
+                    .find(|old| {
+                        old.usUsagePage == device.usUsagePage && old.usUsage == device.usUsage
+                    })
+                    .copied()
+                    .unwrap_or(RAWINPUTDEVICE {
+                        dwFlags: RIDEV_REMOVE,
+                        hwndTarget: HWND::default(),
+                        ..device
+                    });
+                // SAFETY: restore only registrations still owned here, with null targets for removal.
+                let _ =
+                    unsafe { RegisterRawInputDevices(&[restore], win_size::<RAWINPUTDEVICE>()) };
+            }
         }
     }
 }
@@ -292,28 +351,9 @@ fn listen(
     ready: &Sender<u32>,
     incoming: &Receiver<Query>,
 ) -> Result<(), Refusal> {
-    // SAFETY: built-in STATIC class, message-only parent, no application data. Thread exit destroys it.
-    let window = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            None,
-            WINDOW_STYLE::default(),
-            0,
-            0,
-            0,
-            0,
-            Some(HWND_MESSAGE),
-            None,
-            None,
-            None,
-        )
-    }
-    .map_err(|_| Refusal::Listener)?;
-    // SAFETY: both entries point to the current thread's live window.
-    unsafe { RegisterRawInputDevices(&devices(window), win_size::<RAWINPUTDEVICE>()) }
-        .map_err(|_| Refusal::Listener)?;
-    let _sink = Sink(window);
+    static OWNER: Mutex<()> = Mutex::new(());
+    let _owner = OWNER.try_lock().map_err(|_| Refusal::Listener)?;
+    let sink = Sink::open()?;
     let held = modifiers
         .iter()
         .copied()
@@ -338,18 +378,27 @@ fn listen(
         if msg.message == WM_APP {
             // Posted messages have priority over input. Drain pending packets before replying.
             // SAFETY: msg is writable; restrict retrieval to this thread's Raw Input.
-            while unsafe { PeekMessageW(&raw mut msg, Some(window), WM_INPUT, WM_INPUT, PM_REMOVE) }
-                .as_bool()
+            while unsafe {
+                PeekMessageW(
+                    &raw mut msg,
+                    Some(sink.window),
+                    WM_INPUT,
+                    WM_INPUT,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool()
             {
                 process(&msg, &mut watch, on_pause)?;
             }
-            if !registered(window) {
-                return Err(Refusal::Listener);
-            }
+            sink.healthy()?;
             let (command, reply) = incoming.try_recv().map_err(|_| Refusal::Listener)?;
             if matches!(command, Command::Resume) {
                 watch.paused = false;
                 watch.motion = (0, 0);
+                watch.echoes.clear();
+            }
+            if matches!(command, Command::Failed) {
                 watch.echoes.clear();
             }
             let result = watch.ready();
@@ -388,6 +437,10 @@ fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Ref
             kind if kind == RIM_TYPEKEYBOARD.0 => {
                 // SAFETY: the packet type selects the keyboard union member.
                 let key = unsafe { raw.data.keyboard };
+                #[cfg(test)]
+                if key.VKey == 0x87 {
+                    tests::SAW_F24.store(true, std::sync::atomic::Ordering::Release);
+                }
                 let vk = if key.VKey == 0x5c { 0x5b } else { key.VKey };
                 watch.receive(key.ExtraInformation, Input::Key(vk, key.Flags & 1 != 0));
             }
@@ -425,6 +478,8 @@ fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Ref
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    pub(super) static SAW_F24: AtomicBool = AtomicBool::new(false);
     use std::process::Command as Process;
 
     #[test]
@@ -464,7 +519,10 @@ mod tests {
         assert!(status.success());
         let result = paused.recv_timeout(Duration::from_secs(2));
         let next = request.run(|| steps += 1);
-        let report = if result == Err(mpsc::RecvTimeoutError::Timeout) && next.is_ok() {
+        let report = if result == Err(mpsc::RecvTimeoutError::Timeout)
+            && next.is_ok()
+            && !SAW_F24.load(Ordering::Acquire)
+        {
             "Windows delivered no Raw Input pause for cross-process SendInput. Physical takeover remains unverified."
         } else {
             result?;
