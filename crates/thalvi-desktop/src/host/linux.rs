@@ -22,6 +22,13 @@ use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 
+/// Neither Linux desktop offers Windows UI Automation.
+pub fn connect_uia(
+    _: impl Fn(InputCall) + Send + 'static,
+) -> Result<Box<dyn super::uia::Client>, super::uia::Error> {
+    Err(super::uia::Error::Unsupported)
+}
+
 /// The desktop session Thalvi runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {

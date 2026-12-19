@@ -267,22 +267,15 @@ pub(super) fn open_client() -> Option<(IUIAutomation, Apartment)> {
     // object is aggregated.
     let made: Result<IUIAutomation, _> =
         unsafe { CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_ALL) };
-    let Ok(automation) = made else {
-        return None;
-    };
-    let Ok(bounded) = automation.cast::<IUIAutomation2>() else {
-        return None;
-    };
+    let automation = made.ok()?;
+    let bounded = automation.cast::<IUIAutomation2>().ok()?;
     // SAFETY: plain timeouts on the client made above; they stop a hung app blocking a read.
-    if unsafe {
+    unsafe {
         bounded
             .SetConnectionTimeout(TIMEOUT_MS)
             .and_then(|()| bounded.SetTransactionTimeout(TIMEOUT_MS))
     }
-    .is_err()
-    {
-        return None;
-    }
+    .ok()?;
     Some((automation, apartment))
 }
 

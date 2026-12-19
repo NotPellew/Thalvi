@@ -1,8 +1,8 @@
 //! Bounded control-view traversal and re-binding within one window and scope.
 
 use super::effect::Value;
-use super::{Element, Error, Handle, Node, Query, Scope, Session, identity};
-use crate::host::uia::{Pattern, State, worker::unique};
+use super::{Element, Error, Handle, Node, Query, Session, identity};
+use crate::host::uia::{Pattern, Scope, State, worker::unique};
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{
