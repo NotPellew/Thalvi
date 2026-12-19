@@ -33,7 +33,7 @@ pub const OVERLAY_TITLE: &str = "Thalvi overlay";
 pub use linux::{Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, status_announcer};
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "windows")]
-pub use windows::{Desktop, OverlayPlan, OverlaySurface, OverlayWaker, status_announcer};
+pub use windows::{Desktop, OverlayPlan, OverlaySurface, OverlayWaker, control, status_announcer};
 
 /// One overlay frame: `width` × `height` pixels of premultiplied BGRA, row by row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -2,6 +2,7 @@
 
 mod announce;
 mod clipboard;
+pub use win32::control;
 mod field;
 mod overlay;
 mod pipe;
