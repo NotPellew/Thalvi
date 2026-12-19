@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationElement};
 
+#[cfg(test)]
+pub(super) static FIXTURE_DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const CALL: Duration = Duration::from_secs(2);
 
 /// Start lazily. The sink receives elapsed times and outcome tags only.

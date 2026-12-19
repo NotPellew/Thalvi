@@ -5,12 +5,13 @@ use super::{Element, Error, Handle, Node, Query, Session, identity};
 use crate::host::uia::{Pattern, Scope, State, worker::unique};
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTreeWalker,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_ScrollItemPatternId,
+    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_HasKeyboardFocusPropertyId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_ScrollItemPatternId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
     UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
 };
@@ -98,23 +99,45 @@ fn describe(raw: &IUIAutomationElement) -> Result<Element, Error> {
     }
 }
 
-fn matches_scope(raw: &IUIAutomationElement, scope: &Scope) -> Result<bool, Error> {
-    // SAFETY: these three properties were cached on every visited element.
+fn scope_root(
+    api: &IUIAutomation,
+    window: IUIAutomationElement,
+    scope: &Scope,
+    request: &IUIAutomationCacheRequest,
+) -> Result<IUIAutomationElement, Error> {
+    let (role, name, id) = match scope {
+        Scope::Window => return Ok(window),
+        Scope::Document => (Some(UIA_DocumentControlTypeId.0), None, None),
+        Scope::Container {
+            role: None,
+            name: None,
+            automation_id: None,
+        } => return Err(Error::Ambiguous),
+        Scope::Container {
+            role,
+            name,
+            automation_id,
+        } => (*role, name.as_deref(), automation_id.as_deref()),
+    };
+    // SAFETY: the conditions and window belong to this client. Only the unique match is cached.
     unsafe {
-        Ok(match scope {
-            Scope::Window => true,
-            Scope::Document => raw.CachedControlType()? == UIA_DocumentControlTypeId,
-            Scope::Container {
-                role,
-                name,
-                automation_id,
-            } => {
-                (role.is_none() || *role == Some(raw.CachedControlType()?.0))
-                    && (name.is_none() || name.as_ref() == Some(&raw.CachedName()?.to_string()))
-                    && (automation_id.is_none()
-                        || automation_id.as_ref() == Some(&raw.CachedAutomationId()?.to_string()))
+        let mut condition = api.ControlViewCondition()?;
+        for (property, value) in [
+            (UIA_ControlTypePropertyId, role.map(VARIANT::from)),
+            (UIA_NamePropertyId, name.map(VARIANT::from)),
+            (UIA_AutomationIdPropertyId, id.map(VARIANT::from)),
+        ] {
+            if let Some(value) = value {
+                let predicate = api.CreatePropertyCondition(property, &value)?;
+                condition = api.CreateAndCondition(&condition, &predicate)?;
             }
-        })
+        }
+        let matches = window.FindAll(TreeScope_Descendants, &condition)?;
+        match matches.Length()? {
+            0 => Err(Error::Missing),
+            1 => Ok(matches.GetElement(0)?.BuildUpdatedCache(request)?),
+            _ => Err(Error::Ambiguous),
+        }
     }
 }
 
@@ -130,20 +153,12 @@ impl Walk {
         root: IUIAutomationElement,
         depth: u8,
         limit: usize,
-        scope: &Scope,
     ) -> Result<Vec<IUIAutomationElement>, Error> {
         let mut nodes = vec![(root, 0)];
         let mut index = 0;
-        let mut found = None;
         while index < nodes.len() {
             let (node, level) = &nodes[index];
             index += 1;
-            if *scope != Scope::Window && matches_scope(node, scope)? {
-                if found.replace(index - 1).is_some() {
-                    return Err(Error::Ambiguous);
-                }
-                continue;
-            }
             if *level >= depth {
                 continue;
             }
@@ -174,10 +189,7 @@ impl Walk {
                 nodes.push((current, next));
             }
         }
-        if *scope == Scope::Window {
-            return Ok(nodes.into_iter().map(|(node, _)| node).collect());
-        }
-        Ok(vec![nodes.swap_remove(found.ok_or(Error::Missing)?).0])
+        Ok(nodes.into_iter().map(|(node, _)| node).collect())
     }
 }
 
@@ -196,7 +208,7 @@ impl Session {
         let scope = (window, identity(window)?, query.clone());
         let request = cache(&self.api)?;
         // SAFETY: identity checked the window and both interfaces are local to this MTA.
-        let (mut root, walker) = unsafe {
+        let (root, walker) = unsafe {
             (
                 self.api
                     .ElementFromHandleBuildCache(HWND(window as *mut _), &request)?,
@@ -208,10 +220,8 @@ impl Session {
             request,
             until,
         };
-        if query.scope != Scope::Window {
-            root = walk.collect(root, 32, 512, &query.scope)?.remove(0);
-        }
-        let nodes = walk.collect(root, query.depth, usize::from(query.count), &Scope::Window)?;
+        let root = scope_root(&self.api, root, &query.scope, &walk.request)?;
+        let nodes = walk.collect(root, query.depth, usize::from(query.count))?;
         let mut elements = nodes.iter().map(describe).collect::<Result<Vec<_>, _>>()?;
         let fingerprints: Vec<_> = elements
             .iter()

@@ -1039,6 +1039,7 @@ mod live {
                 listen(false);
             }
         }
+        let _desktop = super::super::uia::FIXTURE_DESKTOP.lock().unwrap();
         listen(true);
         let _stop = Stop;
         let window = Window::start();

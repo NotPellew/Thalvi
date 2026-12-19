@@ -194,6 +194,7 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
 
 #[test]
 fn winforms_and_edge_confirm_an_edit_and_a_separate_label() {
+    let _desktop = FIXTURE_DESKTOP.lock().unwrap();
     let _form = Fixture(
         Command::new("powershell.exe")
             .args([
