@@ -190,5 +190,5 @@ lead rises because the long phrases are the ones left.
   Identical repeated partials are recorded once, so a recognizer that re-sends unchanged text gets no agreement from
   the repeat and its leads may be understated. While it sends the release silence, the bench, like the engine, does
   not read events, so an event in those 10 sends is timed after them. No recognizer emptied its transcript in these
-  runs; the rule would count it as a revision. Not measured: an idle CPU, Unified on a GPU nothing else uses
-  (`--gpu`), real voices, hesitant speech, Parakeet TDT.
+  runs; the rule would count it as a revision. Not measured: an idle CPU, WebGPU (`--gpu` has only had a
+  functional check), real voices, hesitant speech, Parakeet TDT.

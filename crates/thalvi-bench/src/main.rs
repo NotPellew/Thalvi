@@ -49,9 +49,8 @@ impl ModelSource for Files {
             Self::Gpu(files, gpu) => Transducer::load_gpu(files, &phrases, gpu.clone()).map_err(
                 |attempt| match attempt {
                     Attempt::Fallback(reason) => RecognizerError::said(format!(
-                        "{} would run it on the CPU: {}",
-                        gpu.name,
-                        reason.reason().unwrap_or("only the CPU runs this model")
+                        "{} would run it on the CPU ({reason:?}); the warning above says why",
+                        gpu.name
                     )),
                     Attempt::Failed(error) => RecognizerError::said(error.to_string()),
                 },
@@ -237,6 +236,22 @@ async fn run() -> Result<String, String> {
                         eprintln!("GPU: {} ({})", gpu.name, gpu.api);
                         name.push_str(".gpu");
                         let file = |part: &str| PathBuf::from(format!("{prefix}.gpu/{part}"));
+                        if let Some(missing) = [
+                            "encoder.fp16.onnx",
+                            "encoder.fp16.onnx.data",
+                            "decoder.fp32.onnx",
+                            "joiner.fp32.onnx",
+                        ]
+                        .map(file)
+                        .iter()
+                        .chain([&tokens])
+                        .find(|path| !path.is_file())
+                        {
+                            return Err(format!(
+                                "{} is missing; --gpu needs Thalvi's GPU download in {prefix}.gpu",
+                                missing.display()
+                            ));
+                        }
                         let files = TransducerFiles {
                             encoder: file("encoder.fp16.onnx"),
                             decoder: file("decoder.fp32.onnx"),
@@ -280,6 +295,10 @@ async fn run() -> Result<String, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_max_level(tracing_subscriber::filter::LevelFilter::WARN)
+        .init();
     match run().await {
         Ok(report) => {
             println!("\n{report}");
