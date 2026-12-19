@@ -14,14 +14,14 @@ earlier runs, everything else is a proposal.
   network; UIA, input, browser, URI and planner replies check it before each primitive. Stop drops queued work and
   grants, releases held keys, holds until a new request; an in-flight step may finish and is reported. Why: Stop waits
   on nothing. Rejected: the capture Stop key (it delivers); spoken Stop as a guarantee (best-effort, on partials too).
-- **Physical input pauses; only the user resumes.** Raw Input (`RIDEV_INPUTSINK`) detects takeover; the hook only takes
-  the Stop key and does nothing slow. Thalvi's SendInput carries a `dwExtraInfo` tag, the only input ignored. Takeover
-  drops grants; resume re-observes. Why: the tag reaches hook and Raw Input; a stalled hook missed a key Raw Input saw
-  (measured, Windows 11); `LLKHF_INJECTED` can't tell tools apart. Rejected: a hook-only listener; automatic resume.
-- **Scoped element model, effects confirmed.** Find targets once by cache request and hold their patterns; events and
-  re-reads keep them current. An effect counts on its event plus one property re-read, since some providers send none;
-  pattern calls move focus, so check it first. Handles re-bind by unique fingerprint, without grants. Why: call plus
-  event 13-24 ms p50, snapshot loop 1.3-1.5 s (measured, Win 11). Rejected: snapshots; Invoke events (Chromium 0/189).
+- **Physical input pauses; only the user resumes.** Raw Input detects takeover; the hook signals Stop before swallowing
+  it; overlay and Stop shortcut need neither. Only expected echoes of Thalvi's input (tag and keys match) are ignored,
+  ambiguity is takeover, Stop is never filtered, and dispatch waits while listener health is unknown. Why: hooks stall
+  and vanish silently, and any tool can set `dwExtraInfo`. Rejected: one listener for Stop; tag-only filtering.
+- **Scoped element model, effects confirmed.** Patterns are cached for the active window; opaque handles re-bind only by
+  unique fingerprint, without grants. An effect counts when a matching event on the bound target, or a fresh read after
+  the deadline, shows the declared change; else it is unknown and never retried. Why: warm Edge/Electron call to event
+  13-24 ms p50 vs 1.5 s via Windows-MCP (measured, Win 11); runtime IDs recur. Rejected: snapshots; Invoked alone.
 - **Typed actions with checked effects.** Before dispatch: target identity, preconditions, foreground field for keys,
   hit test for pointer. Each action declares its effect and ends applied, not applied, unknown, not dispatched or
   cancelled by a deadline; a modal or focus jump pauses. Nothing uncertain or cancelled is retried in any lane.
