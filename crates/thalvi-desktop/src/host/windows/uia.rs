@@ -83,7 +83,15 @@ impl Client for Automation {
         self.report(
             start,
             "uia.observe",
-            if result.is_ok() { "ok" } else { "failed" },
+            match &result {
+                Ok(_) => "ok",
+                Err(Error::Limit) => "limit",
+                Err(Error::Timeout) => "timeout",
+                Err(Error::Provider) => "provider",
+                Err(Error::Missing) => "missing",
+                Err(Error::Disabled) => "cancelled",
+                Err(_) => "failed",
+            },
         );
         result
     }

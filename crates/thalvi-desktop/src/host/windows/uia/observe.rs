@@ -161,8 +161,8 @@ impl Walk<'_> {
         limit: usize,
     ) -> Result<Vec<(IUIAutomationElement, u8, Option<usize>)>, Error> {
         use windows::Win32::UI::Accessibility::{
-            UIA_ButtonControlTypeId, UIA_DataGridControlTypeId, UIA_EditControlTypeId,
-            UIA_TextControlTypeId,
+            UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_DataGridControlTypeId,
+            UIA_EditControlTypeId, UIA_TextControlTypeId,
         };
         // SAFETY: all conditions, cached children and the root belong to this worker.
         unsafe {
@@ -173,6 +173,7 @@ impl Walk<'_> {
             let mut condition = role(UIA_DataGridControlTypeId.0)?;
             for id in [
                 UIA_ButtonControlTypeId,
+                UIA_ComboBoxControlTypeId,
                 UIA_TextControlTypeId,
                 UIA_EditControlTypeId,
                 UIA_DocumentControlTypeId,

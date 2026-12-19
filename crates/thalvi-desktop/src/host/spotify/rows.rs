@@ -4,6 +4,8 @@ use crate::control::Playback;
 use crate::host::uia::{Element, Handle, Pattern, State};
 
 const BUTTON: i32 = 50_000;
+const COMBO: i32 = 50_003;
+const EDIT: i32 = 50_004;
 const LINK: i32 = 50_005;
 const GRID: i32 = 50_028;
 const ITEM: i32 = 50_029;
@@ -195,6 +197,7 @@ pub(crate) fn select(query: &str, elements: &[Element]) -> Option<Selected> {
 
 pub(crate) fn ready(query: &str, elements: &[Element]) -> Result<bool, Playback> {
     let needle = search_terms(query).to_lowercase();
+    let encoded = needle.replace(' ', "+");
     let mut found = false;
     for element in elements {
         for label in [&element.name, &element.help] {
@@ -236,7 +239,14 @@ pub(crate) fn ready(query: &str, elements: &[Element]) -> Result<bool, Playback>
                 return Err(Playback::Remote);
             }
         }
-        found |= matches!(element.role, BUTTON | 50_004 | 50_030)
+        if matches!(element.role, COMBO | EDIT)
+            && let Some(value) = &element.value
+        {
+            // Spotify exposes URI spaces as plus signs in the search field.
+            let value = value.trim().to_lowercase();
+            found |= value == needle || value == encoded;
+        }
+        found |= matches!(element.role, BUTTON | EDIT | 50_030)
             && element.name.to_lowercase().contains(&needle);
     }
     Ok(found)
@@ -294,6 +304,10 @@ mod tests {
         ];
         assert_eq!(ready("Yellow by Coldplay", &controls), Ok(true));
         assert_eq!(ready("Back in Black", &controls), Ok(false));
+        controls[0] = node(50_003, None, "Suche");
+        controls[0].value = Some("Yellow+Coldplay".into());
+        assert_eq!(ready("Yellow by Coldplay", &controls), Ok(true));
+        assert_eq!(ready("Yellow by Cold", &controls), Ok(false));
         for (warning, reason) in [
             ("Wiedergabe über Handy", Playback::Remote),
             ("Listening on TV", Playback::Remote),
