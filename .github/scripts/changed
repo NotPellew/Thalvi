@@ -11,7 +11,7 @@ if [[ $# -ne 2 ]]; then
 fi
 
 if [[ $(git rev-parse --is-shallow-repository) == true ]] ||
-  ! files=$(git diff --name-only "$1...$2") || [[ -z $files ]]; then
+  ! files=$(git diff --name-only --no-renames "$1...$2") || [[ -z $files ]]; then
   echo all
   exit 0
 fi

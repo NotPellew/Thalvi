@@ -48,33 +48,15 @@ tests() {
 stage_windows_webgpu() {
   local target_dir=${CARGO_TARGET_DIR:-$PWD/target}
   local out=crates/thalvi-app/helpers/webgpu
-  local missing=0 dll src
-  find_webgpu_dll() {
-    local candidate="$target_dir/release/$1"
-    if [[ -f $candidate ]]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-    if [[ -n ${LOCALAPPDATA:-} && -d $LOCALAPPDATA/ort.pyke.io ]]; then
-      local matches=()
-      mapfile -t matches < <(find "$LOCALAPPDATA/ort.pyke.io" -name "$1" -type f 2>/dev/null || true)
-      # Only trust the cache when a single distribution is present; otherwise let ort-sys stage it.
-      if (( ${#matches[@]} == 1 )); then
-        printf '%s\n' "${matches[0]}"
-      fi
-    fi
-  }
-  for dll in webgpu_dawn.dll dxcompiler.dll; do
-    [[ -n $(find_webgpu_dll "$dll") ]] || missing=1
-  done
-  # ort-sys copies its runtime into the target folder; only invoke Cargo separately when absent.
-  if (( missing )); then
-    step cargo build --release --locked -p ort-sys
-  fi
+  # ort-sys copies its runtime into the target folder; the package build needs it there first, and builds the app.
+  step cargo build --release --locked -p ort-sys
   mkdir -p "$out"
   for dll in webgpu_dawn.dll dxcompiler.dll; do
-    src=$(find_webgpu_dll "$dll")
-    if [[ -z $src || ! -f $src ]]; then
+    local src="$target_dir/release/$dll"
+    if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
+      src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
+    fi
+    if [[ ! -f $src ]]; then
       echo "gates: missing Windows WebGPU runtime $dll in $target_dir/release" >&2
       exit 1
     fi
@@ -289,8 +271,8 @@ plan() {
 }
 
 # Runs the gates for the units `changed BASE HEAD` prints: the desktop-linux gate (desktop-windows on
-# Windows) narrowed with TESTS for desktop/app, plus desktop-ui, speech, issue-sync, formal, and on
-# Linux fuzz-build for desktop changes. `all` runs the full suite. Docs always runs.
+# Windows) narrowed with TESTS for desktop/app, plus desktop-ui, speech, issue-sync, and on
+# Linux formal and fuzz-build for affected changes. `all` runs the full suite. Docs always runs.
 run_changed() {
   local base=${1:-origin/main} head=${2:-HEAD} units platform desktop_gate pkgs=""
   units=$(.github/scripts/changed "$base" "$head")
@@ -321,7 +303,7 @@ run_changed() {
   if [[ " $units " == *" issues "* ]]; then
     plan "gates issue-sync" run_component issue-sync
   fi
-  if [[ " $units " == *" formal "* ]]; then
+  if [[ $platform == Linux && " $units " == *" formal "* ]]; then
     plan "gates formal" run_component formal
   fi
   if [[ $platform == Linux && " $units " == *" desktop "* ]]; then

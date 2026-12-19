@@ -53,6 +53,20 @@ check none README.md decisions/app.md .agents/skills/verify-thalvi/SKILL.md .git
 check formal .agents/skills/formal-hold-keys/scripts/check.py .agents/skills/formal-capture-cancel/CaptureCancel.tla
 check none desktop/browse-bench/bench_browse.py desktop/browse-bench/README.md
 check all desktop/other/bench.py
+
+# Renaming a tracked Rust file into an ignored or formal-only folder must still trigger its old unit.
+git switch -q --detach main
+mkdir -p crates/thalvi-desktop/src desktop/browse-bench
+echo 'pub fn moved() {}' > crates/thalvi-desktop/src/moved.rs
+git add crates/thalvi-desktop/src/moved.rs
+git commit -q -m 'add desktop file'
+git mv crates/thalvi-desktop/src/moved.rs desktop/browse-bench/moved.rs
+git commit -q -m 'move desktop file to bench'
+got=$("$script" HEAD~1 HEAD)
+if [[ $got != 'desktop app' ]]; then
+  printf 'FAIL rename into browse-bench: got %q, want %q\n' "$got" 'desktop app' >&2
+  status=1
+fi
 check speech speech/README.md
 check 'app desktop-ui' README.md crates/thalvi-app/ui/src/a.ts
 check all crates/thalvi-app/README.md
@@ -92,16 +106,19 @@ case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
     desktop_gate=desktop-windows
     fuzz_plan=''
+    formal_plan=''
     all_plan='PLAN gates docs PLAN gates desktop-windows PLAN gates package-windows'
     ;;
   Linux)
     desktop_gate=desktop-linux
     fuzz_plan='PLAN gates fuzz-build'
+    formal_plan='PLAN gates formal'
     all_plan='PLAN gates docs PLAN gates desktop-linux PLAN gates package-linux PLAN gates desktop-ui PLAN gates fuzz-build PLAN gates speech PLAN gates issue-sync PLAN gates release PLAN gates formal'
     ;;
   *)
     desktop_gate=desktop-linux
     fuzz_plan=''
+    formal_plan=''
     all_plan=''
     ;;
 esac
@@ -112,7 +129,7 @@ plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate PLAN gates 
 plan 'PLAN gates docs PLAN gates speech' speech/asr/app.py
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/mutants-local
-plan 'PLAN gates docs PLAN gates formal' .agents/skills/formal-hold-keys/scripts/check.py
+plan "PLAN gates docs${formal_plan:+ $formal_plan}" .agents/skills/formal-hold-keys/scripts/check.py
 if [[ -n $all_plan ]]; then
   plan "$all_plan" Cargo.toml
 fi
