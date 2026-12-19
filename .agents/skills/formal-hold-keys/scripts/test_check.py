@@ -39,6 +39,24 @@ class HarnessVerdict(unittest.TestCase):
                     else:
                         self.assertEqual(check.run(root, 'probe'), list(check.PROPERTIES[:1]) if broken else [])
 
+    def test_snapshot_includes_cargo_config_and_mutations_advance_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            workspace = check.snapshot(evidence, 'workspace')
+            self.assertEqual(
+                (workspace / '.cargo/config.toml').read_bytes(),
+                (check.ROOT / '.cargo/config.toml').read_bytes(),
+            )
+            hold_path = workspace / check.HOLD
+            original = hold_path.read_text()
+            before = hold_path.stat().st_mtime
+            check.apply_mutation(workspace, original, 'ForgetIgnoredKey')
+            first = hold_path.stat().st_mtime
+            self.assertGreater(first, before)
+            check.apply_mutation(workspace, original, 'NoOtherKeyGuard')
+            second = hold_path.stat().st_mtime
+            self.assertGreater(second, first)
+
 
 if __name__ == '__main__':
     unittest.main()
