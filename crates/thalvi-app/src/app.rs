@@ -700,6 +700,7 @@ pub fn run() -> ExitCode {
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map(|_| text)
     });
     let (login, config) = match launch {
+        Ok(Launch::ControlCheck) => return crate::launch::control_check(),
         Ok(Launch::Ask(request)) => return client::run(&request),
         Ok(Launch::Watch { json }) => {
             return match crate::watch::run(json) {

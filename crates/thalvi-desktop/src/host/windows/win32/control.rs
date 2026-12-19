@@ -49,7 +49,7 @@ impl Console {
         {
             return Err(Refusal::Session);
         }
-        if self.unlocked != Some(true) {
+        if !self.unlocked.ok_or(Refusal::Session)? {
             return Err(Refusal::Locked);
         }
         if !self.input_desktop {
@@ -114,10 +114,16 @@ impl Watch {
     fn ready(&self) -> Result<(), Refusal> {
         if self.paused {
             Err(Refusal::Paused)
-        } else if !self.held.is_empty() {
-            Err(Refusal::Shortcut)
         } else {
+            self.released()
+        }
+    }
+
+    fn released(&self) -> Result<(), Refusal> {
+        if self.held.is_empty() {
             Ok(())
+        } else {
+            Err(Refusal::Shortcut)
         }
     }
 

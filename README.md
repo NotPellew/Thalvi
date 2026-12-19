@@ -95,6 +95,12 @@ Add it under **Settings → Providers → Add a speech server**, kind **Streamin
 - **Status & UI:** `status` (Waybar JSON), `state` (JSON phase/overlay/recognizer), `watch [--json]`, `show [page]` (for example `show providers` for model setup or `show chat` for Writing), `quit`
 - **Setup & testing:** `models`, `model-download <wake|speech|chat> <name>`, `speech-check '<json>'`, `settings get`, `settings check '<json>'`, `settings set '<json>'`, `metrics summary`, `feed <wav-file>`
 
+On Windows, run `thalvi-desktop.exe control-check` from the installed app folder for a guided
+check of Alt+C release, mouse and keyboard takeover, and locking. It runs separately from
+dictation, uses a counter in its own window, and never controls another app. Each step updates
+`%LOCALAPPDATA%\thalvi\control-check.txt` with the latest run's progress, even if interrupted.
+Press Esc in the panel to stop. Use the physical PC for this check.
+
 See [`integrations/hyprland/`](integrations/hyprland/) for Waybar and `hyprland.conf` binding examples.
 
 ## Build from source

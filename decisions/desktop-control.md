@@ -7,6 +7,9 @@ earlier runs, everything else is a proposal.
   and Dictate, Write and Record never enter it. A refused, failed or cancelled request never falls back to paste.
   Why: Thalvi owns the audio, overlay, hosts and releases; dictated words must never run as commands.
   Rejected: a separate app; scripts first and a rewrite later.
+- **The Windows Control check is opt-in.** Run it from Thalvi against its own counter and save only step outcomes.
+  Why: physical takeover needs a person, and an interrupted run must leave readable progress.
+  Rejected: a separate executable with console-only results.
 - **One process; UI Automation on its own threads.** UIA calls run on dedicated MTA threads, never the overlay or engine
   thread. Why: no IPC, and a hung app blocks only its call. Rejected for now: a separate act process (back behind the
   request socket if hung providers hurt the engine).
