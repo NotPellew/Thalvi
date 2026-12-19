@@ -680,12 +680,23 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
     enum End {
         Final,
         Stop,
+        LateStop,
         Cancel,
         Fail,
         Timeout,
     }
     for (words, end, expected) in [
         ("book a flight", End::Final, "Can't do that yet."),
+        (
+            "play One on Spotify",
+            End::LateStop,
+            "Stopped. Foreground change may have finished.",
+        ),
+        (
+            "play One on Spotify",
+            End::Final,
+            "Could not confirm the switch",
+        ),
         ("play One on Spotify", End::Stop, "Stopped."),
         ("play One on Spotify", End::Cancel, "Stopped."),
         (
@@ -699,14 +710,15 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
             "Recognition timed out.",
         ),
         (
-            "play One on Spotify",
+            "play One on YouTube",
             End::Final,
             "Playback is not supported yet.",
         ),
     ] {
         LocalSet::new()
             .run_until(async {
-                let mut script = FedRun::start(false, false);
+                let options=FedOptions{stop_during_focus: matches!(end,End::LateStop), ..FedOptions::default()};
+                let mut script = FedRun::configured(false, false, options);
                 yield_until("not listening", || {
                     matches!(&*script.status.borrow(), Status::Listening)
                 }).await;
@@ -725,7 +737,7 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                     script.server.emit(Ok(RecognizerEvent::Partial(words.into())));
                 }
                 status_until(&mut script.status, "words not heard", |status| {
-                    matches!(status, Status::Capturing { committed,partial,.. }
+                    matches!(status, Status::Capturing { committed, partial, .. }
                         if committed == words || partial.as_deref() == Some(words))
                 }).await;
                 script.link.command.press().unwrap();
@@ -733,7 +745,7 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                     End::Fail => script.server.emit(Err(RecognizerError::said("Disconnected."))),
                     End::Timeout => {}
                     End::Cancel => script.link.send(Control::Cancel),
-                    End::Final | End::Stop => {
+                    End::Final | End::LateStop | End::Stop => {
                         if matches!(end, End::Stop) { script.link.command.press().unwrap(); }
                         script.server.emit(final_words());
                     }
@@ -741,16 +753,16 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 status_until(&mut script.status, "no command result", |status| {
                     matches!(status, Status::Done { route: CaptureRoute::Control, .. })
                 }).await;
-                let status=script.link.status();
-                assert!(matches!(&status, Status::Done {notice,..} if notice.starts_with(expected)), "{status:?}");
+                let status = script.link.status();
+                assert!(matches!(&status, Status::Done {notice, ..} if notice.starts_with(expected)), "{status:?}");
                 script.link.hold_input().set_action(Action::PasteLast, true);
                 status_until(&mut script.status, "no Paste Last refusal", |status| {
-                    matches!(status, Status::Failed {notice,..} if notice==Refusal::NothingToPaste.notice())
+                    matches!(status, Status::Failed {notice, ..} if notice == Refusal::NothingToPaste.notice())
                 }).await;
                 assert_eq!(script.pasted(), Vec::<String>::new());
-                let calls=script.host_calls.lock().unwrap().clone();
-                assert!(!calls.iter().any(|call| matches!(*call,"copy"|"deliver"|"watch_field"|"focus_app")));
-                assert_eq!(calls.contains(&"focus_service"),matches!(end,End::Final) && words.starts_with("play"));
+                let calls = script.host_calls.lock().unwrap().clone();
+                assert!(!calls.iter().any(|call| matches!(*call, "copy" | "deliver" | "watch_field" | "focus_app")));
+                assert_eq!(calls.contains(&"focus_service"),matches!(end, End::Final | End::LateStop) && words.starts_with("play"));
                 script.stop().await;
             }).await;
     }

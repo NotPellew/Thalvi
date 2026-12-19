@@ -315,6 +315,7 @@ pub struct AppState {
     request_server: Mutex<Option<RequestServer>>,
     /// Reports the hold key where the app sees the keyboard itself; empty elsewhere.
     hold_watch: Mutex<Option<HoldWatch>>,
+    command_watch: Mutex<Option<HoldWatch>>,
     hold_unavailable: Option<&'static str>,
     /// Asks for update checks and tells what the update is doing.
     pub updates: Updates,
@@ -396,7 +397,16 @@ impl AppState {
         if let Some(notice) = held.refusal.take() {
             link.send(Control::HoldKeyFailed(notice));
         }
+        let command_watch = match watch_command(&config, &link) {
+            Ok(watch) => watch,
+            Err(reason) => {
+                link.send(Control::HoldKeyFailed(reason));
+                None
+            }
+        };
+        link.command.enable(command_watch.is_some());
         let state = Self {
+            command_watch: Mutex::new(command_watch),
             link,
             saves: SyncedConfig::new(store, config.clone()),
             overlay: Overlay::default(),
@@ -483,6 +493,11 @@ impl AppState {
         config: &DesktopConfig,
         write: &dyn Fn() -> Result<(), String>,
     ) -> Result<(), String> {
+        let command_changed = current.desktop_control != config.desktop_control
+            || current.control_key != config.control_key;
+        let command = command_changed
+            .then(|| watch_command(config, &self.link))
+            .transpose()?;
         let keys_changed = current.keys != config.keys;
         let mut watch = self
             .hold_watch
@@ -495,8 +510,25 @@ impl AppState {
             write,
         )?;
         drop(watch);
+        if let Some(next) = command {
+            self.link.command.enable(false);
+            let enabled = next.is_some();
+            *self
+                .command_watch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = next;
+            self.link.command.enable(enabled);
+        }
         self.apply(config, crate::runner::needs_rebuild(current, config));
         Ok(())
+    }
+
+    fn unregister_command(&self) {
+        self.link.command.enable(false);
+        self.command_watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     /// Why this desktop offers no hold key; `None` where it does.
@@ -631,6 +663,27 @@ fn save_keys<T>(
         *previous = watch;
     }
     Ok(saved)
+}
+
+fn watch_command(config: &DesktopConfig, link: &EngineLink) -> Result<Option<HoldWatch>, String> {
+    if !config.desktop_control {
+        return Ok(None);
+    }
+    let command = link.command.clone();
+    command_registration(Desktop::watch_control_key(&config.control_key, move || {
+        let _ = command.press();
+    }))
+    .map(Some)
+}
+
+fn command_registration(source: Result<HoldSource, HostError>) -> Result<HoldWatch, String> {
+    match source {
+        Ok(HoldSource::Watching(watch)) => Ok(watch),
+        Ok(HoldSource::Unavailable(reason)) => Err(reason.to_owned()),
+        Ok(HoldSource::Refused { reason, .. }) | Err(reason) => {
+            Err(format!("Desktop control is unavailable. {reason}"))
+        }
+    }
 }
 
 /// Starts reporting the hold and write keys to the engine where the desktop lets the app see
@@ -1001,6 +1054,7 @@ impl Restarter for AppRestarter {
                         .unwrap_or_else(PoisonError::into_inner)
                         .take(),
                 );
+                state.unregister_command();
                 state.link.wait_stopped();
             })
             .await;
@@ -1477,6 +1531,7 @@ fn quit(app: &AppHandle) {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
+        state.unregister_command();
         state.downloads.begin_quit();
         state.link.quit();
         state.downloads.wait_drained(crate::runner::QUIT_TIMEOUT);
@@ -1883,6 +1938,12 @@ mod tests {
             Option<&'static str>,
         );
         let refused = || Err(HostError::Unsupported("Hook refused.".to_owned()));
+        assert_eq!(
+            command_registration(Err(HostError::Unsupported("Alt+C is taken.".into())))
+                .err()
+                .as_deref(),
+            Some("Desktop control is unavailable. Alt+C is taken.")
+        );
         let cases: Vec<Case> = vec![
             (
                 Ok(HoldSource::Watching(HoldWatch::new(()))),

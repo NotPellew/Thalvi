@@ -236,6 +236,8 @@ fn desktop_only_settings_and_the_wake_switch_do_not_rebuild_the_engine() {
         (r#"{"microphone": "USB Mic"}"#, false),
         (r#"{"recordings": {"text": true}}"#, false),
         (r#"{"update_channel": "development"}"#, false),
+        (r#"{"desktop_control": true}"#, false),
+        (r#"{"desktop_control": true, "control_key": "F8"}"#, false),
         (r#"{"history": {"enabled": false}}"#, false),
         (r#"{"look": "neon"}"#, false),
         (r#"{"audio": {"paste": false, "skip": ["kitty"]}}"#, false),
