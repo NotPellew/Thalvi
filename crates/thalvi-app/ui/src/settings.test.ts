@@ -5082,3 +5082,54 @@ describe("removing an opening phrase or app style", () => {
     },
   );
 });
+
+describe("desktop control", () => {
+  function press(code: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean } = {}): void {
+    window.dispatchEvent(new KeyboardEvent("keydown", { code, bubbles: true, cancelable: true, ...modifiers }));
+  }
+
+  const NOT_A_KEY = "Tab can't be used as a key. Use a letter, a digit, Space or F1 to F12, alone or with Ctrl, Shift, Alt or Win.";
+
+  it("saves the switch on its own", async () => {
+    const stub = await open({ ...SETTINGS, desktop_control: true });
+    goTo("listening");
+    const row = rowOf("Desktop control");
+    expect(row.textContent).toContain("Off: the key does nothing.");
+    const input = control("Desktop control", "input");
+    expect(input.checked).toBe(true);
+    flip(input);
+    await settle();
+    expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ desktop_control: false }]);
+    expect(sent(stub).desktop_control).toBe(false);
+  });
+
+  it("records the key that starts and ends a control request", async () => {
+    const stub = await open();
+    goTo("listening");
+    const row = rowOf("Control key");
+    expect(row.querySelector("kbd")?.textContent).toBe("Alt+C");
+    within(row, "Change…").click();
+    expect(row.querySelector("kbd")?.textContent).toBe("Press the new key. Escape cancels.");
+    press("KeyG", { ctrlKey: true });
+    await settle();
+    expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ control_key: "Ctrl+KeyG" }]);
+    expect(row.querySelector("kbd")?.textContent).toBe("Ctrl+G");
+    expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
+    expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
+  });
+
+  it("keeps the key and says why when the new one is no key", async () => {
+    const stub = await open();
+    goTo("listening");
+    stub.backend.saveSettings.mockRejectedValue(
+      'The key "Tab" is not a key name such as Alt+KeyZ: modifiers Ctrl, Shift, Alt or Win, then a key such as KeyZ, Digit1, F9 or Space, joined by +.',
+    );
+    const row = rowOf("Control key");
+    within(row, "Change…").click();
+    press("Tab");
+    await settle();
+    expect(row.querySelector("kbd")?.textContent).toBe("Alt+C");
+    expect(row.querySelector(".keybind-note")?.textContent).toBe(NOT_A_KEY);
+    expect(row.querySelector(".keybind-applied")?.textContent ?? "").toBe("");
+  });
+});

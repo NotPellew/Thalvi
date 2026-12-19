@@ -222,6 +222,10 @@ export interface Settings {
   recordings: { metrics: boolean; text: boolean; audio: boolean };
   /** The keys Settings → Keys lists, in order. */
   keys: KeyBind[];
+  /** Whether the Control route runs spoken play requests as intents; off unless the user switches it on. */
+  desktop_control: boolean;
+  /** The key that starts and ends a Control request, such as `Alt+KeyC` or `F11`. */
+  control_key: string;
   /** Whether the Record audio key pastes, and the apps (Hyprland class or Windows program file) that only get a copy. */
   audio: { paste: boolean; skip: string[] };
   /** The chat endpoint that writes dictation out; null until one is set up. */

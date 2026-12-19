@@ -784,6 +784,41 @@ mod tests {
     }
 
     #[test]
+    fn the_form_shows_the_control_switch_and_key_and_the_file_keeps_only_differences() {
+        let (store, dir) = store("desktop-control");
+        let file = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
+        };
+        let defaults = store_defaults();
+        let mut settings = settings_json(&defaults).unwrap();
+        assert_eq!(settings["desktop_control"], json!(false));
+        assert_eq!(
+            settings["control_key"],
+            json!(defaults.control_key.to_string())
+        );
+        store.save(settings.clone(), &defaults).unwrap();
+        assert!(file().get("desktop_control").is_none(), "off is not stored");
+        assert!(
+            file().get("control_key").is_none(),
+            "the desktop's default key is not stored"
+        );
+
+        settings["desktop_control"] = json!(true);
+        settings["control_key"] = json!("F7");
+        let saved = store.save(settings, &defaults).unwrap();
+        assert!(saved.desktop_control);
+        assert_eq!(saved.control_key.to_string(), "F7");
+        assert_eq!(file()["desktop_control"], json!(true));
+        assert_eq!(file()["control_key"], json!("F7"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut refused = settings_json(&saved).unwrap();
+        refused["control_key"] = json!("Nope");
+        let reason = Store::check(refused, &saved).unwrap_err();
+        assert!(reason.contains("is not a key name"), "{reason}");
+    }
+
+    #[test]
     fn a_changed_key_row_the_desktop_can_never_bind_is_refused_even_when_it_was_the_old_default() {
         let refuse_modifiers =
             |keys: &[KeyBind]| match keys.iter().find(|bind| !bind.key.modifiers().is_empty()) {

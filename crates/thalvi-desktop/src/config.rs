@@ -1085,6 +1085,23 @@ mod tests {
     }
 
     #[test]
+    fn desktop_control_is_off_by_default_and_stored_only_when_on() {
+        let config = parse("{}").unwrap();
+        assert!(!config.desktop_control);
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(
+            written.get("desktop_control").is_none(),
+            "off is not written: {written}"
+        );
+        let on = parse(r#"{"desktop_control": true}"#).unwrap();
+        assert!(on.desktop_control);
+        let written = serde_json::to_value(&on).unwrap();
+        assert_eq!(written["desktop_control"], serde_json::json!(true));
+        assert_eq!(parse(&written.to_string()).unwrap(), on);
+        assert!(parse(r#"{"desktop_control": "yes"}"#).is_err());
+    }
+
+    #[test]
     fn an_empty_config_uses_the_defaults() {
         let config = parse("{}").unwrap();
         assert_eq!(config.stt, SttConfig::default());
@@ -1097,12 +1114,14 @@ mod tests {
         assert_eq!(config.endings, Endings::default());
         assert!(!config.start_at_login);
         assert!(!config.show_in_menu);
+        assert!(!config.desktop_control);
         assert_eq!(config.keys, default_keys(&Desktop::default_hold_keys()));
         assert_eq!(config.writing, None);
     }
 
-    const WINDOWS: fn() -> KeyDefaults = || (KeyName::alt_z(), KeyName::alt_x());
-    const HYPRLAND: fn() -> KeyDefaults = || (KeyName::f9(), KeyName::f10());
+    const WINDOWS: fn() -> KeyDefaults =
+        || (KeyName::alt_z(), KeyName::alt_x(), KeyName::alt_c());
+    const HYPRLAND: fn() -> KeyDefaults = || (KeyName::f9(), KeyName::f10(), KeyName::f11());
 
     /// The config `json` as a desktop with `defaults` loads it.
     fn loaded(json: &str, defaults: &KeyDefaults) -> Result<DesktopConfig, String> {
@@ -1194,6 +1213,37 @@ mod tests {
                 .unwrap();
             assert_eq!(written.get("keys").is_some(), stored, "{json}");
             assert_eq!(loaded(&written.to_string(), &defaults).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn the_control_key_is_the_desktops_default_and_is_stored_only_when_it_differs() {
+        for (desktop, json, in_effect, stored) in [
+            (HYPRLAND, "{}", "F11", false),
+            (HYPRLAND, r#"{"control_key": "F11"}"#, "F11", false),
+            (HYPRLAND, r#"{"control_key": "F7"}"#, "F7", true),
+            (WINDOWS, "{}", "Alt+KeyC", false),
+            (WINDOWS, r#"{"control_key": "F11"}"#, "F11", true),
+        ] {
+            let defaults = desktop();
+            let config = loaded(json, &defaults).unwrap();
+            assert_eq!(config.control_key.to_string(), in_effect, "{json}");
+            let written = config
+                .serialize_for(serde_json::value::Serializer, &defaults)
+                .unwrap();
+            assert_eq!(written.get("control_key").is_some(), stored, "{json}");
+            assert_eq!(
+                loaded(&written.to_string(), &defaults).unwrap(),
+                config,
+                "{json}"
+            );
+        }
+        for (json, because) in [
+            (r#"{"control_key": "Nope"}"#, "is not a key name"),
+            (r#"{"control_key": "KeyZ"}"#, "needs a modifier"),
+        ] {
+            let refused = loaded(json, &HYPRLAND()).unwrap_err();
+            assert!(refused.contains(because), "{json}: {refused}");
         }
     }
 
