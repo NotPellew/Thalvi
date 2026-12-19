@@ -315,6 +315,28 @@ mod tests {
                     "copy:\"PR #1 done\"",
                 ],
             ),
+        ]
+    }
+
+    /// Cases that paste the text whole: the user still hears why a reference stayed text.
+    fn whole_cases() -> Vec<LinkCase> {
+        vec![
+            (
+                T3,
+                FakeHost::default().portal(),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                "Delivered. GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
+                &["deliver:the editor:\"look at PR #1114 please\":enter=false"],
+            ),
+            (
+                T3,
+                FakeHost::default().portal(),
+                CaptureRoute::Paste,
+                "look at #1114 please",
+                "Delivered.",
+                &["deliver:the editor:\"look at #1114 please\":enter=false"],
+            ),
             (
                 PLAIN,
                 FakeHost::default().offering(&[1114]),
@@ -337,7 +359,9 @@ mod tests {
     #[tokio::test]
     async fn an_app_that_links_pull_requests_gets_each_one_picked_and_the_user_hears_what_was_not()
     {
-        for (config, host, route, text, notice, expected) in link_cases() {
+        for (config, host, route, text, notice, expected) in
+            link_cases().into_iter().chain(whole_cases())
+        {
             let delivery = Delivery::new(host);
             let recorder = Recorder::disabled();
             let config = DesktopConfig::from_json_str(config).unwrap();

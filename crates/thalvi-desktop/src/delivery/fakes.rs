@@ -166,7 +166,7 @@ impl FakeHost {
     }
 
     /// Delivers through an input session like the GNOME portal: each `deliver` queues one input
-    /// call that `take_input_calls` drains.
+    /// call that `take_input_calls` drains, and, as on GNOME, the bound window's app is unknown.
     #[must_use]
     pub fn portal(mut self) -> Self {
         self.portal_latency = Some(Duration::from_millis(1));
@@ -265,7 +265,7 @@ impl Host for FakeHost {
     }
 
     fn writing_target(&self, target: &FakeWindow) -> Result<WindowApp, AppMatchLimit> {
-        if self.clipboard_only {
+        if self.clipboard_only || self.portal_latency.is_some() {
             return Err(AppMatchLimit::Gnome);
         }
         Ok(WindowApp::new(target.0, ""))

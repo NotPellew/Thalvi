@@ -663,7 +663,7 @@ impl Win32 for Real {
     }
 
     fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
-        super::menu::selected(window, list)
+        super::field::selected(window, list)
     }
 }
 

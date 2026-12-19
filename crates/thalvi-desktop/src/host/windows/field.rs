@@ -1,4 +1,4 @@
-//! Windows field probe: finds the text field that received a paste through UI Automation.
+//! Windows UI Automation reads: the text field that received a paste, and an open menu's selection.
 
 #![expect(
     unsafe_code,
@@ -15,9 +15,12 @@ use ::windows::Win32::Foundation::HWND;
 use ::windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use ::windows::Win32::System::Variant::VARIANT;
 use ::windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationValuePattern,
+    TreeScope_Descendants, UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_NamePropertyId,
+    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindow};
 use ::windows::core::{BOOL, IUnknown, Interface};
@@ -261,32 +264,88 @@ impl Held {
     }
 }
 
+/// A UI Automation client on this thread's apartment whose calls give up after `timeout_ms`.
+fn bounded_automation(timeout_ms: u32) -> Option<IUIAutomation> {
+    // SAFETY: CUIAutomation8 is the documented local client that implements IUIAutomation2; no outer
+    // object is aggregated.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_ALL) }.ok()?;
+    let bounded = automation.cast::<IUIAutomation2>().ok()?;
+    // SAFETY: plain timeouts on the client made above; they stop a hung app blocking a read.
+    unsafe {
+        bounded
+            .SetConnectionTimeout(timeout_ms)
+            .and_then(|()| bounded.SetTransactionTimeout(timeout_ms))
+    }
+    .ok()?;
+    Some(automation)
+}
+
+/// No menu read may hang a poll past this many milliseconds.
+const MENU_TIMEOUT_MS: u32 = 250;
+
+/// The name of the selected list item in `window`'s list named `list`.
+pub(super) fn selected(window: Hwnd, list: &str) -> Option<String> {
+    let _apartment = Apartment::enter()?;
+    let automation = bounded_automation(MENU_TIMEOUT_MS)?;
+    // SAFETY: the handle is only read; UI Automation fails cleanly for a window that is gone.
+    let root = unsafe { automation.ElementFromHandle(HWND(window as *mut c_void)) }.ok()?;
+    // SAFETY: the client is live; the VARIANT outlives the call.
+    let named =
+        unsafe { automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(list)) }
+            .ok()?;
+    // SAFETY: the root and condition are live elements of this client.
+    let named = unsafe { root.FindAll(TreeScope_Descendants, &named) }.ok()?;
+    // SAFETY: `named` is a live array of this client.
+    let count = unsafe { named.Length() }.ok()?;
+    // Other controls, such as a sidebar button, can share the menu's name.
+    let menu = (0..count).find_map(|index| {
+        // SAFETY: `index` is below the array's length; the element is only read.
+        let element = unsafe { named.GetElement(index) }.ok()?;
+        // SAFETY: as above.
+        (unsafe { element.CurrentControlType() }.ok()? == UIA_ListControlTypeId).then_some(element)
+    })?;
+    // SAFETY: the client is live.
+    let all = unsafe { automation.CreateTrueCondition() }.ok()?;
+    // SAFETY: the menu and condition are live elements of this client; items sit inside groups.
+    let items = unsafe { menu.FindAll(TreeScope_Descendants, &all) }.ok()?;
+    // SAFETY: `items` is a live array of this client.
+    let count = unsafe { items.Length() }.ok()?;
+    (0..count).find_map(|index| {
+        // SAFETY: `index` is below the array's length.
+        let item = unsafe { items.GetElement(index) }.ok()?;
+        is_selected_item(&item).then(|| {
+            // SAFETY: `item` is a live element of this client.
+            unsafe { item.CurrentName() }
+                .ok()
+                .map(|name| name.to_string())
+        })?
+    })
+}
+
+fn is_selected_item(item: &IUIAutomationElement) -> bool {
+    // SAFETY: `item` is a live element; the pattern is only read.
+    unsafe {
+        item.CurrentControlType()
+            .is_ok_and(|kind| kind == UIA_ListItemControlTypeId)
+            && item
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+                .and_then(|pattern| pattern.CurrentIsSelected())
+                .is_ok_and(BOOL::as_bool)
+    }
+}
+
 /// Owns the one COM apartment, client and held elements. It ends when the switch turns off or the
 /// request channel closes, and never answers a request from another thread's apartment.
 fn serve(requests: Receiver<Request>) {
     let Some(_apartment) = Apartment::enter() else {
         return;
     };
-    // SAFETY: CUIAutomation8 is the documented local client that implements IUIAutomation2; no outer
-    // object is aggregated.
-    let made: Result<IUIAutomation, _> =
-        unsafe { CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_ALL) };
-    let Ok(automation) = made else {
+    let Some(automation) = bounded_automation(TIMEOUT_MS) else {
         return;
     };
-    let Ok(bounded) = automation.cast::<IUIAutomation2>() else {
-        return;
-    };
-    // SAFETY: plain timeouts on the client made above; they stop a hung app blocking a read.
-    if unsafe {
-        bounded
-            .SetConnectionTimeout(TIMEOUT_MS)
-            .and_then(|()| bounded.SetTransactionTimeout(TIMEOUT_MS))
-    }
-    .is_err()
-    {
-        return;
-    }
     let mut held: HashMap<usize, Held> = HashMap::new();
     let mut next = 0;
     for request in requests {
