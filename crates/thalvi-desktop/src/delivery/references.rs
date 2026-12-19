@@ -1,4 +1,25 @@
-//! Finds the pull request references in dictated text and cuts it where each one ends.
+//! Pull request references in a dictation: where each one ends, and pasting them so the app links them.
+
+use std::time::Instant;
+
+use serde_json::json;
+
+use super::{Bound, Delivery};
+use crate::config::DesktopConfig;
+use crate::host::{AppMatchLimit, Delivered, Host, HostError, Linking, PasteText, References};
+use crate::metrics::{Event, Recorder};
+
+/// Whether the bound window links the pull request references in a dictation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Links {
+    /// References stay text.
+    Plain,
+    /// The window belongs to an app that links pull requests picked from its menu.
+    PullRequests,
+    /// An app links pull requests, but this desktop can't tell whether the window is one, as the
+    /// reason says.
+    CannotTell(&'static str),
+}
 
 /// Text cut after each `PR #<n>` or `pull request #<n>`: every lead ends with its reference.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,9 +75,285 @@ fn after_pull_request(before: &str) -> bool {
     })
 }
 
+impl<H> Delivery<H>
+where
+    H: Host + 'static,
+{
+    /// Whether the bound window belongs to an app configured to link pull requests.
+    pub(super) fn links(&self, bound: &Bound<H::Target>, config: &DesktopConfig) -> Links {
+        let linking = config
+            .apps
+            .values()
+            .filter(|app| app.references == Some(References::T3PullRequest));
+        let Ok(target) = &bound.result else {
+            return Links::Plain;
+        };
+        match self.host.writing_target(target) {
+            Ok(window) if linking.clone().any(|app| app.owns(&window)) => Links::PullRequests,
+            Err(AppMatchLimit::Gnome) if linking.count() > 0 => Links::CannotTell(
+                "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
+            ),
+            Ok(_) | Err(_) => Links::Plain,
+        }
+    }
+
+    /// Pastes each lead, asks the window to link the pull request it ends with, then pastes the
+    /// rest. A linked reference already ends in a space, so the next piece loses its own. Says
+    /// in plain words what was not linked.
+    pub(super) async fn paste_linking(
+        &self,
+        recorder: &Recorder,
+        target: &H::Target,
+        cut: &Cut<'_>,
+        enter: bool,
+    ) -> Result<(Delivered, Option<String>), HostError> {
+        let mut unpasted = String::new();
+        let mut linked = false;
+        let mut pasted = false;
+        let mut unlinked = Vec::new();
+        let mut cannot: Option<String> = None;
+        for &(lead, number) in &cut.leads {
+            unpasted.push_str(if linked {
+                lead.strip_prefix(' ').unwrap_or(lead)
+            } else {
+                lead
+            });
+            linked = false;
+            if cannot.is_some() {
+                continue;
+            }
+            let piece = PasteText::new(&unpasted)?;
+            let delivered = self
+                .deliver_piece(recorder, target, piece, false)
+                .await
+                .map_err(|error| after_part(error, pasted))?;
+            if !delivered.in_window() {
+                let whole = cut.leads.iter().map(|(lead, _)| *lead).chain([cut.rest]);
+                let whole: String = whole.collect();
+                self.call(recorder, "copy", move |host| host.copy(&whole))
+                    .await?;
+                return Ok((delivered, None));
+            }
+            pasted = true;
+            unpasted.clear();
+            let bound = target.clone();
+            let started = Instant::now();
+            match self
+                .call(recorder, "link_reference", move |host| {
+                    host.link_reference(&bound, number)
+                })
+                .await
+            {
+                Ok(linking) => {
+                    recorder.metric(
+                        Event::HostCall,
+                        match linking {
+                            Linking::Linked => "linked",
+                            Linking::NotOffered => "not_offered",
+                        },
+                        Some(started.elapsed()),
+                        json!({"call": "link_reference"}),
+                    );
+                    match linking {
+                        Linking::Linked => linked = true,
+                        Linking::NotOffered => unlinked.push(format!("PR #{number}")),
+                    }
+                }
+                Err(HostError::Unsupported(why)) => cannot = Some(why),
+                Err(error) => return Err(after_part(error, true)),
+            }
+        }
+        let rest = if linked {
+            cut.rest.strip_prefix(' ').unwrap_or(cut.rest)
+        } else {
+            cut.rest
+        };
+        unpasted.push_str(rest);
+        let delivered = if unpasted.is_empty() && !enter {
+            Delivered::InWindow
+        } else {
+            self.deliver_piece(recorder, target, PasteText::new(&unpasted)?, enter)
+                .await
+                .map_err(|error| after_part(error, true))?
+        };
+        let note = cannot.or_else(|| {
+            (!unlinked.is_empty()).then(|| {
+                format!(
+                    "{} {} linked: T3 Code offered no matching pull request.",
+                    unlinked.join(", "),
+                    if unlinked.len() == 1 {
+                        "wasn't"
+                    } else {
+                        "weren't"
+                    }
+                )
+            })
+        });
+        Ok((delivered, note))
+    }
+}
+
+/// An error after part of a dictation reached the window says so, since the window holds that part.
+fn after_part(error: HostError, pasted: bool) -> HostError {
+    match error {
+        HostError::NothingTyped(why) | HostError::Unsupported(why) if pasted => {
+            HostError::MaybePartial(format!("{why} Part of the text was already pasted."))
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::{CaptureRequest, CaptureRoute};
+    use crate::delivery::fakes::FakeHost;
+    use crate::engine::CaptureOutcome;
+
+    fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
+        CaptureOutcome::Accepted(CaptureRequest {
+            route,
+            text: text.to_owned(),
+        })
+    }
+
+    type LinkCase = (
+        &'static str,
+        FakeHost,
+        CaptureRoute,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
+
+    const T3: &str =
+        r#"{"apps": {"t3": {"classes": ["the editor"], "references": "t3-pull-request"}}}"#;
+    const PLAIN: &str = r#"{"apps": {"t3": {"classes": ["the editor"]}}}"#;
+    const NOT_OFFERED: &str =
+        "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.";
+    const PARTIAL: &str = "The window changed. Part of the text was already pasted. Captured text is on the clipboard.";
+    const HYPRLAND: &str = "Thalvi can link pull requests on Windows only so far.";
+
+    fn link_cases() -> Vec<LinkCase> {
+        vec![
+            (
+                T3,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                "Delivered.",
+                &[
+                    "deliver:the editor:\"look at PR #1114\":enter=false",
+                    "link:the editor:1114",
+                    "deliver:the editor:\"please\":enter=false",
+                ][..],
+            ),
+            (
+                T3,
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                NOT_OFFERED,
+                &[
+                    "deliver:the editor:\"look at PR #1114\":enter=false",
+                    "link:the editor:1114",
+                    "deliver:the editor:\" please\":enter=false",
+                ],
+            ),
+            (
+                T3,
+                FakeHost::default().offering(&[3, 4]),
+                CaptureRoute::Submit,
+                "PR #3 and pull request #4",
+                "Delivered.",
+                &[
+                    "deliver:the editor:\"PR #3\":enter=false",
+                    "link:the editor:3",
+                    "deliver:the editor:\"and pull request #4\":enter=false",
+                    "link:the editor:4",
+                    "deliver:the editor:\"\":enter=true",
+                ],
+            ),
+            (
+                T3,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "PR #1114",
+                "Delivered.",
+                &[
+                    "deliver:the editor:\"PR #1114\":enter=false",
+                    "link:the editor:1114",
+                ],
+            ),
+            (
+                T3,
+                FakeHost::default().failing(
+                    "link_reference",
+                    HostError::Unsupported(HYPRLAND.to_owned()),
+                ),
+                CaptureRoute::Paste,
+                "PR #1 and PR #2 done",
+                "Delivered. Thalvi can link pull requests on Windows only so far.",
+                &[
+                    "deliver:the editor:\"PR #1\":enter=false",
+                    "link:the editor:1",
+                    "deliver:the editor:\" and PR #2 done\":enter=false",
+                ],
+            ),
+            (
+                T3,
+                FakeHost::default().failing(
+                    "link_reference",
+                    HostError::NothingTyped("The window changed.".to_owned()),
+                ),
+                CaptureRoute::Paste,
+                "PR #1 done",
+                PARTIAL,
+                &[
+                    "deliver:the editor:\"PR #1\":enter=false",
+                    "link:the editor:1",
+                    "copy:\"PR #1 done\"",
+                ],
+            ),
+            (
+                PLAIN,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                "Delivered.",
+                &["deliver:the editor:\"look at PR #1114 please\":enter=false"],
+            ),
+            (
+                T3,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "see hashtag #1114",
+                "Delivered.",
+                &["deliver:the editor:\"see hashtag #1114\":enter=false"],
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn an_app_that_links_pull_requests_gets_each_one_picked_and_the_user_hears_what_was_not()
+    {
+        for (config, host, route, text, notice, expected) in link_cases() {
+            let delivery = Delivery::new(host);
+            let recorder = Recorder::disabled();
+            let config = DesktopConfig::from_json_str(config).unwrap();
+            let bound = delivery.bind(&recorder).await;
+            let finished = delivery
+                .finish(&accepted(route, text), &bound, &config, &recorder)
+                .await
+                .unwrap();
+            assert_eq!(finished.notice, notice, "{text}");
+            assert_eq!(
+                delivery.host.calls(),
+                [&["capture_target"][..], expected].concat(),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_pull_request_number_ends_a_lead() {
