@@ -17,32 +17,65 @@ impl Drop for Fixture {
     }
 }
 
+fn ready(client: &mut dyn Client, title: &str, query: &Query) -> (isize, Vec<Element>) {
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut prepared = None;
+    let mut last = "window not found".to_owned();
+    while Instant::now() < until {
+        let Some(window) = Real.top_level_windows().into_iter().find(|w| {
+            let caption = Real.title(*w);
+            if query.scope == Scope::Document {
+                caption.starts_with(title)
+            } else {
+                caption == title
+            }
+        }) else {
+            std::thread::yield_now();
+            continue;
+        };
+        if prepared != Some(window) {
+            match client.prepare(window) {
+                Ok(()) => prepared = Some(window),
+                Err(error @ (Error::Timeout | Error::Provider)) => {
+                    last = format!("prepare: {error:?}");
+                    continue;
+                }
+                Err(error) => panic!("{title} prepare: {error:?}"),
+            }
+        }
+        match client.observe(window, query.clone()) {
+            Ok(elements) => {
+                let button = elements.iter().any(|e| e.name == "Advance");
+                let label = elements.iter().any(|e| e.name == "Count 0");
+                let edit = elements.iter().any(|e| e.role == UIA_EditControlTypeId.0);
+                if button && label && edit {
+                    return (window, elements);
+                }
+                last = format!(
+                    "{} controls, button={button}, label={label}, edit={edit}",
+                    elements.len()
+                );
+            }
+            Err(error) => {
+                if error == Error::Timeout {
+                    prepared = None;
+                }
+                last = format!("observe: {error:?}");
+            }
+        }
+    }
+    panic!("{title} did not become accessible: {last}");
+}
+
 fn exercise(title: &str, scope: Scope) {
     let edge = scope == Scope::Document;
     let mut client = connect(|_| {}).unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
     let query = Query {
         scope,
         depth: 5,
         count: 64,
     };
-    let (window, elements) = loop {
-        assert!(Instant::now() < until, "fixture not accessible: {title}");
-        if let Some(window) = Real
-            .top_level_windows()
-            .into_iter()
-            .find(|w| Real.title(*w).contains(title))
-        {
-            client.prepare(window).unwrap();
-            if let Ok(elements) = client.observe(window, query.clone())
-                && elements.iter().any(|e| e.name == "Advance")
-                && elements.iter().any(|e| e.name == "Count 0")
-            {
-                break (window, elements);
-            }
-        }
-        std::thread::yield_now();
-    };
+    let (window, elements) = ready(&mut *client, title, &query);
     let find = |name: &str| {
         elements
             .iter()
@@ -204,7 +237,7 @@ fn winforms_and_edge_confirm_an_edit_and_a_separate_label() {
                 r"
 Add-Type -AssemblyName System.Windows.Forms
 $form = New-Object Windows.Forms.Form
-$form.Text = 'Thalvi UIA WinForms fixture'
+$form.Add_Shown({ $form.Text = 'Thalvi UIA WinForms fixture' })
 $group = New-Object Windows.Forms.GroupBox
 $group.Text = 'Counter'
 $group.Dock = 'Fill'
