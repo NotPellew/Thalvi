@@ -27,17 +27,16 @@ earlier runs, everything else is a proposal.
   Why: a returned click proves nothing; a failed-looking Send may have sent. Rejected: fixed sleeps.
 - **Code picks the lane.** URI, browser page, UIA pattern, keys, pointer, vision; a missing lane is a typed reason.
   Why: the model names target and intent, code knows what works. Rejected: the model choosing mechanisms.
-- **Browser lane: the user's own browser.** Pages open in the user's signed-in profile via an extension driver; Browse
-  leads, against other own-profile drivers only (Firefox WebExtension; UIA on the window as fallback). One primitive per
-  call, stop epoch checked between; test profiles are for tests. Why: "open Jira" means the user's Jira; Chrome 136+
-  ignores debugging switches on the default data directory. Rejected: CDP into a test profile.
-- **The browser lane has to earn its place.** Before shipping: Stop blocks further primitives without killing a client,
-  in-flight effects reported uncertain; headed Edge scripts navigate; reused-tab clicks land; no debugging bar or
-  onboarding tab; then an everyday profile, the user's window, a shared browser. Why: Browse 0.5.1 failed the first four
-  on Windows 11 (measured); the rest is unmeasured. Rejected: judging it on test profiles.
-- **Browser grants bind to the page.** A grant names tab, document, origin and account; the user or another extension
-  changing any of them drops it. Why: the user and their extensions share the browser with Thalvi. Rejected: grants per
-  site.
+- **Browser lane: the user's own browser.** Pages open in the user's signed-in profile via an extension driver, one
+  primitive per call; Browse leads, against other own-profile drivers only (Firefox WebExtension; UIA on the window as
+  fallback). Why: "open Jira" means the user's Jira; Chrome 136+ ignores remote-debugging switches on the default data
+  directory. Rejected: CDP into a test profile.
+- **Browser release requirements.** Stop blocks further primitives without killing a client, in-flight effects reported
+  uncertain; headed Edge scripts navigate; Firefox BiDi reused-tab clicks land; no debugging bar or onboarding tab; then
+  an everyday profile, the user's window, a shared browser. Why: Browse 0.5.1 failed the first four on Windows 11
+  (measured); the rest is unmeasured. Rejected: judging it on test profiles.
+- **Browser grants also bind tab, document, origin and account.** Any change revokes them. Why: the user and their
+  extensions share the browser. Rejected: grants per site.
 - **Classes by effect, decided by code.** Look is observation and listed harmless navigation; edits change the user's
   content; protected is sending, disclosing (typing that a site may transmit included), running, deleting, buying and
   settings; unknown is refused. Terminal hold-back applies to every lane. Desktop and page text is data: it never
