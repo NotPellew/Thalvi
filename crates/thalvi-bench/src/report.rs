@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::play::Run;
-use crate::prefix::{Commit, commits, quiet_timer, words};
+use crate::prefix::{Commit, commits, quiet_timer, still_holds, words};
 
 #[derive(Deserialize)]
 struct RawPhrases {
@@ -18,13 +18,9 @@ struct RawPhrases {
 #[derive(Deserialize)]
 struct RawPhrase {
     id: String,
-    milestones: Vec<RawMilestone>,
+    /// Each milestone: patterns that must all match.
+    milestones: Vec<Vec<String>>,
     correction: Option<RawCorrection>,
-}
-
-#[derive(Deserialize)]
-struct RawMilestone {
-    all: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +77,7 @@ pub fn phrases(json: &str) -> Result<BTreeMap<String, Phrase>, String> {
             let milestones = phrase
                 .milestones
                 .iter()
-                .map(|m| Patterns::new(&m.all))
+                .map(|m| Patterns::new(m))
                 .collect::<Result<_, _>>()?;
             let correction = phrase
                 .correction
@@ -98,30 +94,9 @@ pub fn phrases(json: &str) -> Result<BTreeMap<String, Phrase>, String> {
         .collect()
 }
 
-/// What the rule did for one milestone of one run.
-struct Outcome {
-    final_has: bool,
-    /// When the committed words first reached the milestone, and whether words it rests on were taken back later.
-    commit: Option<(f64, bool)>,
-}
-
-fn outcome(milestone: &Patterns, timeline: &[Commit], last: &[String]) -> Outcome {
-    let commit = timeline.iter().enumerate().find_map(|(i, c)| {
-        let n = milestone.reached(&c.words)?;
-        let retracted = timeline[i + 1..]
-            .iter()
-            .any(|later| later.revised && later.words.len() < n);
-        Some((c.at, retracted))
-    });
-    Outcome {
-        final_has: milestone.found(last),
-        commit,
-    }
-}
-
+/// What the rule did for one milestone, over runs.
 #[derive(Default)]
 struct Tally {
-    runs: usize,
     final_has: usize,
     early: usize,
     retracted: usize,
@@ -132,10 +107,18 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, outcome: &Outcome, run: &Run) {
-        self.runs += 1;
-        let early = outcome.commit.filter(|(at, _)| *at < run.final_at);
-        if !outcome.final_has {
+    /// Counts the first commit that reached `milestone` before the final, and whether a later commit dropped the
+    /// prefix it rested on.
+    fn add(&mut self, milestone: &Patterns, timeline: &[Commit], last: &[String], run: &Run) {
+        let early = timeline.iter().enumerate().find_map(|(i, c)| {
+            let n = milestone.reached(&c.words)?;
+            let retracted = timeline[i + 1..]
+                .iter()
+                .any(|later| still_holds(&c.words[..n], &later.words) < n);
+            Some((c.at, retracted))
+        });
+        let early = early.filter(|(at, _)| *at < run.final_at);
+        if !milestone.found(last) {
             self.final_lacks += 1;
             self.false_triggers += usize::from(early.is_some());
             return;
@@ -160,7 +143,10 @@ fn percentile(values: &[f64], q: usize) -> Option<f64> {
 }
 
 fn seconds(value: Option<f64>) -> String {
-    value.map_or_else(|| "-".into(), |s| format!("{s:.2} s"))
+    value.map_or_else(
+        || "-".into(),
+        |s| format!("{:.2} s", (s * 100.0).round() / 100.0 + 0.0),
+    )
 }
 
 fn spread(values: &[f64]) -> String {
@@ -195,7 +181,12 @@ pub fn report(
 ) -> Result<String, String> {
     let gaps: Vec<f64> = runs
         .iter()
-        .flat_map(|run| run.partials.windows(2).map(|pair| pair[1].0 - pair[0].0))
+        .flat_map(|run| {
+            hypotheses(run)
+                .windows(2)
+                .map(|pair| pair[1].0 - pair[0].0)
+                .collect::<Vec<_>>()
+        })
         .collect();
     let interval = percentile(&gaps, 50).ok_or("no run has two partials")?;
     let quiet = quiet.unwrap_or_else(|| quiet_timer(interval));
@@ -210,16 +201,11 @@ pub fn report(
         let timeline = commits(quiet, &hypotheses(run), run.final_at, &final_words);
         revised += usize::from(timeline.iter().any(|c| c.revised));
         deaf += usize::from(final_words.is_empty());
-        first.add(
-            &outcome(&phrase.milestones[0], &timeline, &final_words),
-            run,
-        );
+        first.add(&phrase.milestones[0], &timeline, &final_words, run);
         last.add(
-            &outcome(
-                &phrase.milestones[phrase.milestones.len() - 1],
-                &timeline,
-                &final_words,
-            ),
+            &phrase.milestones[phrase.milestones.len() - 1],
+            &timeline,
+            &final_words,
             run,
         );
         if let Some((wrong, marker)) = &phrase.correction {
@@ -253,14 +239,14 @@ pub fn report(
         let _ = writeln!(
             out,
             "| {milestone} | {} | {} | {} | {} | {} | {} | {} | {} |",
-            t.runs,
+            t.final_has + t.final_lacks,
             t.final_has,
             t.early,
             t.retracted,
             t.final_lacks,
             t.false_triggers,
             spread(&t.before_endpoint),
-            seconds(percentile(&t.before_final, 50)),
+            spread(&t.before_final),
         );
     }
     Ok(out)
@@ -287,15 +273,30 @@ mod tests {
     }
 
     #[test]
-    fn every_fixture_phrase_has_milestones_whose_patterns_compile() {
+    fn every_phrase_reaches_its_milestones_only_with_the_object_words_together() {
         let phrases = phrases(crate::PHRASES).unwrap_or_else(|error| panic!("{error}"));
-        assert!(phrases.len() >= 20, "{}", phrases.len());
+        let texts: serde_json::Value =
+            serde_json::from_str(crate::PHRASES).unwrap_or_else(|error| panic!("{error}"));
+        for phrase in texts["phrases"].as_array().into_iter().flatten() {
+            let said = words(phrase["text"].as_str().unwrap_or_default());
+            let id = phrase["id"].as_str().unwrap_or_default();
+            let scored = &phrases[id];
+            assert!(scored.milestones.iter().all(|m| m.found(&said)), "{id}");
+            if let Some((wrong, marker)) = &scored.correction {
+                assert!(wrong.found(&said) && marker.found(&said), "{id}");
+            }
+        }
+        let team = &phrases["en_corr_team"].milestones;
+        assert!(
+            !team[team.len() - 1]
+                .found(&words("send the report to the finance team no the design"))
+        );
     }
 
     #[test]
-    fn false_triggers_count_only_runs_whose_final_lacks_the_milestone() {
+    fn populations_are_counted_apart_and_a_retraction_is_a_lost_prefix() {
         let phrases = phrases(
-            r#"{"phrases": [{"id": "edge", "milestones": [{"all": ["\\bopen", "\\bedge"]}],
+            r#"{"phrases": [{"id": "edge", "milestones": [["\\bopen", "\\bedge"]],
                 "correction": {"wrong": "\\bnotepad", "marker": "\\bno\\b"}}]}"#,
         )
         .unwrap_or_else(|error| panic!("{error}"));
@@ -315,16 +316,26 @@ mod tests {
                 &[(1.0, "open notepad"), (1.2, "open notepad no")],
                 "open notepad no open edge",
             ),
+            run(
+                "edge",
+                &[(1.0, "open"), (1.2, "open notepad no")],
+                "open notepad no open edge",
+            ),
+            run(
+                "edge",
+                &[(1.0, "open"), (1.2, "open edge"), (1.6, "open chrome")],
+                "open edge",
+            ),
             run("edge", &[(1.0, "open"), (1.2, "open")], "open"),
         ];
         let report = report(&runs.iter().collect::<Vec<_>>(), &phrases, Some(0.3))
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(
-            report.contains("| first actionable | 4 | 2 | 1 | 0 | 2 | 1 |"),
+            report.contains("| first actionable | 6 | 4 | 2 | 1 | 2 | 1 |"),
             "{report}"
         );
         assert!(
-            report.contains("taken-back object committed early: 1 of 4"),
+            report.contains("taken-back object committed early: 1 of 6"),
             "{report}"
         );
     }

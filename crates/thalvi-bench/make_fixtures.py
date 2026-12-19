@@ -2,11 +2,10 @@
 # requires-python = "==3.12.*"
 # dependencies = [
 #     "piper-tts==1.9.2",  # local TTS that speaks the phrases
-#     "soxr==1.2.0",       # resamples Piper's output to Thalvi's 16 kHz
 #     "numpy==2.5.5",      # audio buffers and the padding noise
 # ]
 # ///
-"""Speaks every phrase in phrases.json with two local Piper voices per language, into 16 kHz WAVs for thalvi-bench.
+"""Speaks every phrase in phrases.json with two local Piper voices per language, into WAVs for thalvi-bench.
 
     uv run make_fixtures.py OUT_DIR VOICES_DIR
 
@@ -22,10 +21,8 @@ import wave
 from pathlib import Path
 
 import numpy as np
-import soxr
 from piper import PiperVoice
 
-RATE = 16_000
 BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/"
 VOICES = {  # name: (language, folder, SHA-256 of .onnx, SHA-256 of .onnx.json)
     "de_DE-thorsten-medium": ("de", "de/de_DE/thorsten/medium/",
@@ -62,16 +59,16 @@ def main(out: Path, voices_dir: Path) -> None:
         voice = PiperVoice.load(str(fetch(f"{BASE}{folder}{name}.onnx", onnx_sha, voices_dir / f"{name}.onnx")))
         for phrase in (p for p in phrases if p["lang"] == lang):
             chunks = list(voice.synthesize(phrase["text"]))
-            audio = soxr.resample(np.concatenate([c.audio_float_array for c in chunks]), chunks[0].sample_rate, RATE)
+            audio, rate = np.concatenate([c.audio_float_array for c in chunks]), chunks[0].sample_rate
             loud = np.flatnonzero(np.abs(audio) > 10 ** (-50 / 20))
-            body = np.concatenate([np.zeros(int(0.3 * RATE)), audio[loud[0] : loud[-1] + 1], np.zeros(int(1.6 * RATE))])
+            body = np.concatenate([np.zeros(int(0.3 * rate)), audio[loud[0] : loud[-1] + 1], np.zeros(int(1.6 * rate))])
             body += rng.normal(0, 10 ** (-72 / 20), len(body))
             with wave.open(str(out / f"{phrase['id']}@{name}.wav"), "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
-                w.setframerate(RATE)
+                w.setframerate(rate)
                 w.writeframes((np.clip(body, -1, 1) * 32767).astype("<i2").tobytes())
-            print(f"{phrase['id']}@{name}: {len(body) / RATE:.2f} s", flush=True)
+            print(f"{phrase['id']}@{name}: {len(body) / rate:.2f} s", flush=True)
 
 
 if __name__ == "__main__":

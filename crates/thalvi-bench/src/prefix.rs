@@ -12,7 +12,7 @@ pub fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A change to the committed words.
+/// A change to the committed words; changes at one instant are merged.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Commit {
     /// Seconds from the first frame.
@@ -33,7 +33,7 @@ fn common(a: &[String], b: &[String]) -> usize {
 }
 
 /// How many committed words `hypothesis` keeps; a last committed word it only lengthens still holds.
-fn still_holds(committed: &[String], hypothesis: &[String]) -> usize {
+pub fn still_holds(committed: &[String], hypothesis: &[String]) -> usize {
     let kept = common(committed, hypothesis);
     let grown = kept + 1 == committed.len()
         && hypothesis
@@ -51,17 +51,24 @@ pub fn commits(
     final_at: f64,
     last: &[String],
 ) -> Vec<Commit> {
-    let mut out = Vec::new();
+    let mut out: Vec<Commit> = Vec::new();
     let mut committed: Vec<String> = Vec::new();
     let mut since: Vec<f64> = Vec::new();
     let mut previous: &[String] = &[];
     let mut commit = |committed: &mut Vec<String>, at: f64, words: &[String], revised: bool| {
         *committed = words.to_vec();
-        out.push(Commit {
-            at,
-            words: words.to_vec(),
-            revised,
-        });
+        // Steps at one instant are one commit: nothing can act between them.
+        match out.last_mut() {
+            Some(last) if last.at.total_cmp(&at).is_eq() => {
+                last.words = words.to_vec();
+                last.revised |= revised;
+            }
+            _ => out.push(Commit {
+                at,
+                words: words.to_vec(),
+                revised,
+            }),
+        }
     };
     for (k, (at, hypothesis)) in partials.iter().enumerate() {
         let agreed = common(previous, hypothesis);

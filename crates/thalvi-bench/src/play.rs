@@ -6,18 +6,20 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thalvi_desktop::engine::FINISH_LIMIT;
-use thalvi_desktop::frame::{FRAME_SAMPLES, Frame, SAMPLE_RATE};
+use thalvi_desktop::feed::Clip;
+use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::recognizer::{RecognizerEvent, RecognizerSession};
 use thalvi_desktop::vad::VadDetector;
 use tokio::time::{Instant, sleep_until, timeout};
 
 const FRAME: Duration = Duration::from_millis(80);
-/// Silence after the last voiced frame before the scheduled endpoint: the 0.65 s endpointer pause, in frames.
+const MAX_FIXTURE: Duration = Duration::from_secs(60);
+/// Silence after the last voiced frame before the scheduled endpoint: 0.64 s, the endpointer pause in whole frames.
 const ENDPOINT_PAUSE_FRAMES: usize = 8;
 /// The engine's release silence (`RELEASE_SILENCE_FRAMES` in the engine), 800 ms.
 static RELEASE_SILENCE: [Frame; 10] = [[0; FRAME_SAMPLES]; 10];
 
-/// One fixture WAV, named `<phrase>@<voice>.wav`, cut into microphone frames.
+/// One fixture WAV, named `<phrase>@<voice>.wav`, as microphone frames.
 pub struct Fixture {
     pub name: String,
     pub phrase: String,
@@ -27,10 +29,10 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// Reads a 16 kHz mono 16-bit PCM WAV.
+    /// Reads a PCM WAV the way Thalvi reads a file fed in place of the microphone.
     ///
     /// # Errors
-    /// The file is unreadable, misnamed, not that format, or has no voiced frame.
+    /// The file is misnamed, cannot be fed, or has no voiced frame.
     pub fn read(path: &Path) -> Result<Self, String> {
         let fail = |what: &str| format!("{}: {what}", path.display());
         let name = path
@@ -43,44 +45,16 @@ impl Fixture {
             .ok_or_else(|| fail("not named <phrase>@<voice>"))?
             .0
             .to_owned();
-        let wav = std::fs::read(path).map_err(|error| fail(&error.to_string()))?;
-        let chunk = |id: &[u8]| {
-            let mut at = 12;
-            while let Some(header) = wav.get(at..at + 8) {
-                let size = usize::try_from(u32::from_le_bytes([
-                    header[4], header[5], header[6], header[7],
-                ]))
-                .ok()?;
-                if &header[..4] == id {
-                    return wav.get(at + 8..at + 8 + size);
-                }
-                at += 8 + size + size % 2;
-            }
-            None
-        };
-        let format = chunk(b"fmt ").ok_or_else(|| fail("no fmt chunk"))?;
-        let pcm = (format.get(..4), format.get(4..8), format.get(14..16));
-        if pcm
-            != (
-                Some(&[1, 0, 1, 0][..]),
-                Some(&SAMPLE_RATE.to_le_bytes()[..]),
-                Some(&[16, 0][..]),
-            )
-        {
-            return Err(fail("not 16 kHz mono 16-bit PCM"));
-        }
-        let mut samples: Vec<i16> = chunk(b"data")
-            .ok_or_else(|| fail("no data chunk"))?
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| i16::from_le_bytes(*pair))
-            .collect();
-        samples.resize(samples.len().div_ceil(FRAME_SAMPLES) * FRAME_SAMPLES, 0);
-        let frames = samples.as_chunks::<FRAME_SAMPLES>().0.to_vec();
+        let frames = Clip::from_wav(path, MAX_FIXTURE)
+            .map_err(|error| fail(&error.to_string()))?
+            .into_frames();
         let mut vad = VadDetector::new();
-        let last = (0..frames.len())
-            .rfind(|&i| vad.speech(&frames[i], false))
+        // The VAD adapts as it goes, so it hears the frames in order.
+        let last = frames
+            .iter()
+            .enumerate()
+            .filter_map(|(i, frame)| vad.speech(frame, false).then_some(i))
+            .last()
             .ok_or_else(|| fail("no speech"))?;
         let stop = (last + 1 + ENDPOINT_PAUSE_FRAMES).min(frames.len());
         Ok(Self {
@@ -129,12 +103,14 @@ impl Transcript {
             .join(" ")
     }
 
+    /// Only a partial is a hypothesis the rule sees; a final ends a segment.
     fn take(&mut self, event: RecognizerEvent) {
         match event {
             RecognizerEvent::Partial(text) => self.partial = text,
             RecognizerEvent::Final(text) => {
                 self.finals.push(text);
                 self.partial.clear();
+                return;
             }
             RecognizerEvent::Ended => return,
         }
@@ -172,9 +148,11 @@ pub async fn play<S: RecognizerSession>(
     for frame in &fixture.frames[..fixture.stop] {
         due += FRAME;
         loop {
+            // A partial already waiting is timed before the next frame goes out.
             tokio::select! {
-                () = sleep_until(due) => break,
+                biased;
                 event = session.next_event() => transcript.take(event.map_err(failed)?),
+                () = sleep_until(due) => break,
             }
         }
         session.send_frame(frame).await.map_err(failed)?;
