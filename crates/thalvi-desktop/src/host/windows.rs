@@ -6,6 +6,7 @@ pub use win32::control;
 mod field;
 mod overlay;
 mod pipe;
+mod spotify;
 pub(super) mod uia;
 mod win32;
 
@@ -776,53 +777,12 @@ impl<A: Win32> Host for Windows<A> {
         }
     }
 
-    fn focus_service(
+    fn play_service(
         &self,
-        service: crate::control::Service,
+        request: &crate::control::PlayRequest,
         permit: &crate::control::Permit,
-    ) -> crate::control::Focus {
-        use crate::control::{Focus, Service};
-        if service != Service::Spotify {
-            return Focus::Unsupported;
-        }
-        let Some((window, process)) = self.api.app_windows().into_iter().find_map(|window| {
-            let process = self.api.process(window)?;
-            process
-                .identity
-                .executable
-                .eq_ignore_ascii_case("Spotify.exe")
-                .then_some((window, process))
-        }) else {
-            return Focus::Unavailable;
-        };
-        let valid = || {
-            self.api.process(window).is_some_and(|p| {
-                p.identity == process.identity && self.check_input_reaches(&p).is_ok()
-            })
-        };
-        if !valid() {
-            return Focus::Unavailable;
-        }
-        if self.api.foreground() != Some(window) {
-            if self.api.minimized(window)
-                && let Err(stop) = permit.step("Restore", || self.api.restore(window))
-            {
-                return Focus::Stopped(stop);
-            }
-            if !valid() {
-                return Focus::Unconfirmed;
-            }
-            if let Err(stop) =
-                permit.step("Foreground change", || self.api.foreground_window(window))
-            {
-                return Focus::Stopped(stop);
-            }
-        }
-        if self.api.foreground() == Some(window) && valid() {
-            Focus::Focused
-        } else {
-            Focus::Unconfirmed
-        }
+    ) -> crate::control::Playback {
+        spotify::run(&*self.api, request, permit)
     }
 
     fn focus_app(&self, app: &App) -> Result<Target, HostError> {

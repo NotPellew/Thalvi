@@ -551,12 +551,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         ))
     }
 
-    fn focus_service(
+    fn play_service(
         &self,
-        _service: crate::control::Service,
+        _request: &crate::control::PlayRequest,
         _permit: &crate::control::Permit,
-    ) -> crate::control::Focus {
-        crate::control::Focus::Unsupported
+    ) -> crate::control::Playback {
+        crate::control::Playback::Unsupported
     }
 
     fn focus_app(&self, _app: &App) -> Result<Target, HostError> {

@@ -11,6 +11,8 @@ mod hyprland;
 mod line;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "windows", test))]
+mod spotify;
 pub mod uia;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -505,12 +507,12 @@ pub trait Host: Send + Sync {
     /// [`HostError::NothingTyped`] when the clipboard could not be written.
     fn restore_clipboard(&self) -> Result<Restored, HostError>;
 
-    /// Bring the requested service forward, checking the original permit at each effect.
-    fn focus_service(
+    /// Play a settled request with the original permit, reporting only verified playback.
+    fn play_service(
         &self,
-        service: crate::control::Service,
+        request: &crate::control::PlayRequest,
         permit: &crate::control::Permit,
-    ) -> crate::control::Focus;
+    ) -> crate::control::Playback;
 
     /// Focuses the most recently used window of `app`, then presses its shortcut.
     ///

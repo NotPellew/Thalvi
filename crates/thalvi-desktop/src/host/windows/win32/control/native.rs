@@ -134,6 +134,11 @@ pub struct Request<'a> {
 }
 
 impl Listener {
+    /// Recheck the target and physical takeover on the thread dispatching the primitive.
+    pub(crate) fn check_target(&self, window: Hwnd) -> Result<(), Refusal> {
+        check(window)?;
+        self.query(Command::Check)
+    }
     /// Pass the registered virtual key and generic modifier codes (left Win for either Win key).
     pub fn start(
         toggle: u16,

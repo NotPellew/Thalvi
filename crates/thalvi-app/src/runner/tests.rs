@@ -320,24 +320,30 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Restored::Nothing)
     }
 
-    fn focus_service(
+    fn play_service(
         &self,
-        service: thalvi_desktop::control::Service,
+        request: &thalvi_desktop::control::PlayRequest,
         permit: &thalvi_desktop::control::Permit,
-    ) -> thalvi_desktop::control::Focus {
-        use thalvi_desktop::control::{Focus, Service};
+    ) -> thalvi_desktop::control::Playback {
+        use thalvi_desktop::control::{Playback, Service};
         permit
             .step("Foreground change", || {
-                self.called("focus_service");
+                self.called("play_service");
                 if let Some(key) = &self.5 {
                     key.press().unwrap();
                 }
-                match service {
-                    Service::Spotify => Focus::Unconfirmed,
-                    Service::YouTube => Focus::Unsupported,
+                match request.service {
+                    Service::Spotify if request.query == "Yellow by Coldplay" => {
+                        Playback::Playing {
+                            title: "Yellow".into(),
+                            artist: "Coldplay".into(),
+                        }
+                    }
+                    Service::Spotify => Playback::Unconfirmed,
+                    Service::YouTube => Playback::Unsupported,
                 }
             })
-            .unwrap_or_else(Focus::Stopped)
+            .unwrap_or_else(Playback::Stopped)
     }
 
     fn focus_app(

@@ -699,7 +699,12 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
         (
             "play One on Spotify",
             End::Final,
-            "Could not confirm the switch",
+            "Could not confirm playback",
+        ),
+        (
+            "play Yellow by Coldplay on Spotify",
+            End::Final,
+            "Playing Yellow by Coldplay",
         ),
         ("play One on Spotify", End::Stop, "Stopped."),
         ("play One on Spotify", End::Cancel, "Stopped."),
@@ -766,7 +771,7 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 assert_eq!(script.pasted(), Vec::<String>::new());
                 let calls = script.host_calls.lock().unwrap().clone();
                 assert!(!calls.iter().any(|call| matches!(*call, "copy" | "deliver" | "watch_field" | "focus_app")));
-                assert_eq!(calls.contains(&"focus_service"),matches!(end, End::Final | End::LateStop) && words.starts_with("play"));
+                assert_eq!(calls.contains(&"play_service"),matches!(end, End::Final | End::LateStop) && words.starts_with("play"));
                 script.stop().await;
             }).await;
     }

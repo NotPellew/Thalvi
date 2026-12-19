@@ -358,12 +358,12 @@ impl Host for FakeHost {
             .map(|()| Restored::Nothing)
     }
 
-    fn focus_service(
+    fn play_service(
         &self,
-        _service: crate::control::Service,
+        _request: &crate::control::PlayRequest,
         permit: &crate::control::Permit,
-    ) -> crate::control::Focus {
-        use crate::control::Focus;
+    ) -> crate::control::Playback {
+        use crate::control::Playback;
         let result = permit
             .step("Restore", || {
                 let _ = self.record("restore", "restore".into());
@@ -378,9 +378,8 @@ impl Host for FakeHost {
                 })
             });
         match result {
-            Err(stopped) => Focus::Stopped(stopped),
-            Ok(Err(_)) => Focus::Unconfirmed,
-            Ok(Ok(())) => Focus::Focused,
+            Err(stopped) => Playback::Stopped(stopped),
+            Ok(_) => Playback::Unconfirmed,
         }
     }
 

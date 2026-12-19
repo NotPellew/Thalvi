@@ -10,7 +10,7 @@ use crate::status::Mode;
 use std::sync::{Arc, Mutex, PoisonError};
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::control::{
-    CommandCapture, CommandInput, Focus, Intent, Permit, StopEpoch, command_input,
+    CommandCapture, CommandInput, Intent, Permit, Playback, StopEpoch, command_input,
 };
 use thalvi_desktop::history::{Capture, Outcome};
 use thalvi_desktop::hold::HoldInput;
@@ -126,46 +126,52 @@ impl std::fmt::Debug for Command {
 enum ResultNotice {
     Cancelled,
     Failed(String),
-    Focus(Focus),
+    Playback(Playback),
 }
 
 impl ResultNotice {
     fn finish(self, stopped: bool) -> (Outcome, String) {
         match self {
-            Self::Focus(focus @ Focus::Stopped(_)) => (Outcome::Cancelled, focus.notice()),
-            Self::Focus(Focus::Focused) if stopped => {
-                (Outcome::Cancelled, "Stopped. Switched to Spotify.".into())
+            Self::Playback(playback @ Playback::Stopped(_)) => {
+                (Outcome::Cancelled, playback.notice())
             }
+            Self::Playback(Playback::Playing { .. }) if stopped => (
+                Outcome::Cancelled,
+                "Stopped. Playback may have finished.".into(),
+            ),
             _ if stopped => (Outcome::Cancelled, "Stopped.".into()),
             Self::Cancelled => (Outcome::Cancelled, "Stopped.".into()),
             Self::Failed(reason) => (Outcome::Failed, reason),
-            Self::Focus(focus) => (Outcome::Failed, focus.notice()),
+            Self::Playback(playback @ Playback::Playing { .. }) => {
+                (Outcome::Accepted, playback.notice())
+            }
+            Self::Playback(playback) => (Outcome::Failed, playback.notice()),
         }
     }
 }
 
 async fn run_service<H: Host + 'static>(
     host: Arc<H>,
-    service: thalvi_desktop::control::Service,
+    request: thalvi_desktop::control::PlayRequest,
     permit: Permit,
     recorder: &thalvi_desktop::metrics::Recorder,
-) -> Focus {
+) -> Playback {
     let start = std::time::Instant::now();
-    let focus = tokio::task::spawn_blocking(move || {
+    let playback = tokio::task::spawn_blocking(move || {
         if permit.stopped() {
-            return Focus::Stopped(thalvi_desktop::control::Stopped { effect: None });
+            return Playback::Stopped(thalvi_desktop::control::Stopped { effect: None });
         }
-        host.focus_service(service, &permit)
+        host.play_service(&request, &permit)
     })
     .await
-    .unwrap_or(Focus::Unconfirmed);
+    .unwrap_or(Playback::Unconfirmed);
     recorder.metric(
         Event::HostCall,
-        focus.outcome(),
+        playback.outcome(),
         Some(start.elapsed()),
-        serde_json::json!({"method":"focus_service"}),
+        serde_json::json!({"method":"play_service"}),
     );
-    focus
+    playback
 }
 
 impl<S: Rig> Runner<S> {
@@ -247,16 +253,21 @@ impl<S: Rig> Runner<S> {
             Some(CommandCapture::Settled(words)) => {
                 let result = if cancelled {
                     ResultNotice::Cancelled
-                } else if let Some(Intent::Play { service, .. }) = Intent::parse(&words) {
+                } else if let Some(Intent::Play { service, query }) = Intent::parse(&words) {
                     self.publisher.mode(Mode::Delivering(CaptureRoute::Control));
-                    let focus = run_service(
+                    let playback = run_service(
                         Arc::clone(self.delivery.host()),
-                        service,
+                        thalvi_desktop::control::PlayRequest {
+                            service,
+                            query: query.to_owned(),
+                            shortcut: self.config.control_key.clone(),
+                            metrics: engine.recorder().metrics(),
+                        },
                         permit.clone(),
                         engine.recorder(),
                     )
                     .await;
-                    ResultNotice::Focus(focus)
+                    ResultNotice::Playback(playback)
                 } else {
                     ResultNotice::Failed("Can't do that yet.".into())
                 };
@@ -312,10 +323,10 @@ mod tests {
             let Control::Command(fresh) = ends.control.try_recv().unwrap() else {
                 panic!()
             };
-            assert_eq!(fresh.permit.step("focus", || 123), Ok(123));
+            assert_eq!(fresh.permit.step("playback", || 123), Ok(123));
             assert!(
                 stale
-                    .step("focus", || panic!("stale request reached host"))
+                    .step("playback", || panic!("stale request reached host"))
                     .is_err()
             );
             toggle.enable(false);

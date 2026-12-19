@@ -689,12 +689,12 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         }
     }
 
-    fn focus_service(
+    fn play_service(
         &self,
-        _service: crate::control::Service,
+        _request: &crate::control::PlayRequest,
         _permit: &crate::control::Permit,
-    ) -> crate::control::Focus {
-        crate::control::Focus::Unsupported
+    ) -> crate::control::Playback {
+        crate::control::Playback::Unsupported
     }
 
     fn focus_app(&self, app: &App) -> Result<Window, HostError> {

@@ -47,8 +47,9 @@ impl Value {
     }
 }
 
-fn expected(effect: &Effect) -> (Option<&Handle>, UIA_PROPERTY_ID, Value) {
-    match effect {
+fn expected(effect: &Effect) -> Option<(Option<&Handle>, UIA_PROPERTY_ID, Value)> {
+    Some(match effect {
+        Effect::MediaPlayback => return None,
         Effect::WindowName(s) => (None, UIA_NamePropertyId, Value::Text(s.clone())),
         Effect::Name(h, s) => (Some(h), UIA_NamePropertyId, Value::Text(s.clone())),
         Effect::Value(h, s) => (Some(h), UIA_ValueValuePropertyId, Value::Text(s.clone())),
@@ -69,7 +70,7 @@ fn expected(effect: &Effect) -> (Option<&Handle>, UIA_PROPERTY_ID, Value) {
             },
             Value::Bool(*on),
         ),
-    }
+    })
 }
 
 mod callback {
@@ -169,7 +170,27 @@ impl Session {
         }
         let (window, bound, _) = self.scope.as_ref().ok_or(Error::Missing)?;
         let node = self.resolve(target)?;
-        let (other, property, value) = expected(effect);
+        let Some((other, property, value)) = expected(effect) else {
+            if !matches!(action, Action::Invoke)
+                || field::root_of(&self.api, &node.raw, until) != Some(*window)
+                || identity(*window)?.ne(bound)
+            {
+                return Err(Error::Missing);
+            }
+            // SAFETY: this is the retained button in the original window on the same MTA.
+            unsafe {
+                if !node.raw.CurrentIsEnabled()?.as_bool()
+                    || node.raw.CurrentName()? != node.fingerprint.2
+                {
+                    return Err(Error::Disabled);
+                }
+            }
+            let perform = primitive(node, action).ok_or(Error::Unsupported)?;
+            return dispatch(until, claimed, stopped, || {
+                let _ = perform();
+                Ok(Outcome::Unknown)
+            });
+        };
         let window_element;
         let source = if let Some(handle) = other {
             &self.resolve(handle)?.raw

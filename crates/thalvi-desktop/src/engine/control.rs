@@ -143,7 +143,7 @@ pub struct Permit {
     started: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stopped {
     pub effect: Option<&'static str>,
 }
@@ -169,24 +169,43 @@ impl Permit {
     }
 }
 
-/// Only the window switch is implemented. No result implies playback.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Focus {
+/// A settled play request, including the shortcut used to interrupt it.
+pub struct PlayRequest {
+    pub service: Service,
+    pub query: String,
+    pub shortcut: crate::hold::KeyName,
+    pub metrics: crate::metrics::Metrics,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Playback {
     Unsupported,
     Unavailable,
     Unconfirmed,
-    Focused,
+    NoMatch,
+    LoggedOut,
+    Remote,
+    Ad,
+    AlreadyPlaying,
+    Refused(String),
+    Playing { title: String, artist: String },
     Stopped(Stopped),
 }
 
-impl Focus {
+impl Playback {
     #[must_use]
     pub fn outcome(&self) -> &'static str {
         match self {
             Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
             Self::Unconfirmed => "unconfirmed",
-            Self::Focused => "focused",
+            Self::NoMatch => "no_match",
+            Self::LoggedOut => "logged_out",
+            Self::Remote => "remote",
+            Self::Ad => "ad",
+            Self::AlreadyPlaying => "already_playing",
+            Self::Refused(_) => "refused",
+            Self::Playing { .. } => "playing",
             Self::Stopped(_) => "cancelled",
         }
     }
@@ -196,10 +215,18 @@ impl Focus {
         match self {
             Self::Unsupported => "Playback is not supported yet.".into(),
             Self::Unavailable => {
-                "Could not find an available Spotify window. Nothing played.".into()
+                "Could not open Spotify. Check that the desktop app is installed.".into()
             }
-            Self::Unconfirmed => "Could not confirm the switch to Spotify. Nothing played.".into(),
-            Self::Focused => "Switched to Spotify. Playback is not supported yet.".into(),
+            Self::Unconfirmed => "Could not confirm playback on this computer.".into(),
+            Self::NoMatch => {
+                "Could not find a clear song match. Try naming the artist and version.".into()
+            }
+            Self::LoggedOut => "Sign in to the Spotify desktop app first.".into(),
+            Self::Remote => "Spotify is playing on another device.".into(),
+            Self::Ad => "Spotify is playing an ad. Try again after it ends.".into(),
+            Self::AlreadyPlaying => "That song is already playing.".into(),
+            Self::Refused(reason) => reason.to_owned(),
+            Self::Playing { title, artist } => format!("Playing {title} by {artist}."),
             Self::Stopped(Stopped { effect: None }) => "Stopped.".into(),
             Self::Stopped(Stopped {
                 effect: Some(effect),
@@ -223,20 +250,26 @@ mod tests {
         let barrier = Arc::new(Barrier::new(2));
         let host = FakeHost::default().pause_restore(Arc::clone(&barrier));
         let worker = host.clone();
-        let task = std::thread::spawn(move || worker.focus_service(Service::Spotify, &old));
+        let request = || PlayRequest {
+            service: Service::Spotify,
+            query: "One".into(),
+            shortcut: crate::hold::KeyName::parse("F9").unwrap(),
+            metrics: crate::metrics::Recorder::disabled().metrics(),
+        };
+        let task = std::thread::spawn(move || worker.play_service(&request(), &old));
         barrier.wait();
         epoch.stop();
         let fresh = epoch.request();
         barrier.wait();
         assert_eq!(
             task.join().unwrap(),
-            Focus::Stopped(Stopped {
+            Playback::Stopped(Stopped {
                 effect: Some("Restore")
             })
         );
         assert_eq!(
-            host.focus_service(Service::Spotify, &stale),
-            Focus::Stopped(Stopped { effect: None })
+            host.play_service(&request(), &stale),
+            Playback::Stopped(Stopped { effect: None })
         );
         assert_eq!(host.calls(), ["restore"]);
         assert_eq!(fresh.step("foreground", || 42), Ok(42));

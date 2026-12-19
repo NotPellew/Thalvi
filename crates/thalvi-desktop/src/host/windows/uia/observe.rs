@@ -10,10 +10,11 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTreeWalker,
     TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
     UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_HasKeyboardFocusPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_ScrollItemPatternId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID,
+    UIA_ScrollItemPatternId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+    UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId,
 };
 
 const PATTERNS: [(UIA_PATTERN_ID, Pattern); 5] = [
@@ -31,6 +32,7 @@ fn cache(api: &IUIAutomation) -> Result<IUIAutomationCacheRequest, Error> {
         for property in [
             UIA_ControlTypePropertyId,
             UIA_NamePropertyId,
+            UIA_HelpTextPropertyId,
             UIA_AutomationIdPropertyId,
             UIA_IsEnabledPropertyId,
             UIA_HasKeyboardFocusPropertyId,
@@ -50,7 +52,7 @@ fn cache(api: &IUIAutomation) -> Result<IUIAutomationCacheRequest, Error> {
     }
 }
 
-fn describe(raw: &IUIAutomationElement) -> Result<Element, Error> {
+fn describe(raw: &IUIAutomationElement, parent: Option<usize>) -> Result<Element, Error> {
     // SAFETY: all properties and patterns were requested on this worker's cache.
     unsafe {
         let property = |id| {
@@ -78,9 +80,11 @@ fn describe(raw: &IUIAutomationElement) -> Result<Element, Error> {
         .filter_map(|(state, on)| on.then_some(state))
         .collect();
         Ok(Element {
+            parent,
             handle: Handle(std::sync::Arc::default()),
             role: raw.CachedControlType()?.0,
             name: raw.CachedName()?.to_string(),
+            help: raw.CachedHelpText()?.to_string(),
             automation_id: raw.CachedAutomationId()?.to_string(),
             value: if password {
                 None
@@ -106,7 +110,7 @@ fn scope_root(
     request: &IUIAutomationCacheRequest,
 ) -> Result<IUIAutomationElement, Error> {
     let (role, name, id) = match scope {
-        Scope::Window => return Ok(window),
+        Scope::Window | Scope::SearchResults => return Ok(window),
         Scope::Document => (Some(UIA_DocumentControlTypeId.0), None, None),
         Scope::Container {
             role: None,
@@ -141,23 +145,74 @@ fn scope_root(
     }
 }
 
-struct Walk {
+struct Walk<'a> {
+    api: &'a IUIAutomation,
     walker: IUIAutomationTreeWalker,
     request: IUIAutomationCacheRequest,
     until: Instant,
 }
 
-impl Walk {
+impl Walk<'_> {
+    fn result_roots(
+        &self,
+        root: &IUIAutomationElement,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Vec<(IUIAutomationElement, u8, Option<usize>)>, Error> {
+        use windows::Win32::UI::Accessibility::{
+            UIA_ButtonControlTypeId, UIA_DataGridControlTypeId, UIA_EditControlTypeId,
+            UIA_TextControlTypeId,
+        };
+        // SAFETY: all conditions, cached children and the root belong to this worker.
+        unsafe {
+            let role = |id: i32| {
+                self.api
+                    .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id))
+            };
+            let mut condition = role(UIA_DataGridControlTypeId.0)?;
+            for id in [
+                UIA_ButtonControlTypeId,
+                UIA_TextControlTypeId,
+                UIA_EditControlTypeId,
+                UIA_DocumentControlTypeId,
+            ] {
+                condition = self.api.CreateOrCondition(&condition, &role(id.0)?)?;
+            }
+            let matches =
+                root.FindAllBuildCache(TreeScope_Descendants, &condition, &self.request)?;
+            let count = matches.Length()?;
+            if usize::try_from(count).map_err(|_| Error::Limit)? > limit {
+                return Err(Error::Limit);
+            }
+            let mut roots = Vec::new();
+            for index in 0..count {
+                let item = matches.GetElement(index)?;
+                let level = if item.CachedControlType()? == UIA_DataGridControlTypeId {
+                    0
+                } else {
+                    depth
+                };
+                roots.push((item, level, None));
+            }
+            Ok(roots)
+        }
+    }
+
     fn collect(
         &self,
         root: IUIAutomationElement,
+        results: bool,
         depth: u8,
         limit: usize,
-    ) -> Result<Vec<IUIAutomationElement>, Error> {
-        let mut nodes = vec![(root, 0)];
+    ) -> Result<Vec<(IUIAutomationElement, Option<usize>)>, Error> {
+        let mut nodes = if results {
+            self.result_roots(&root, depth, limit)?
+        } else {
+            vec![(root, 0, None)]
+        };
         let mut index = 0;
         while index < nodes.len() {
-            let (node, level) = &nodes[index];
+            let (node, level, _) = &nodes[index];
             index += 1;
             if *level >= depth {
                 continue;
@@ -186,10 +241,13 @@ impl Walk {
                     self.walker
                         .GetNextSiblingElementBuildCache(&current, &self.request)
                 };
-                nodes.push((current, next));
+                nodes.push((current, next, Some(index - 1)));
             }
         }
-        Ok(nodes.into_iter().map(|(node, _)| node).collect())
+        Ok(nodes
+            .into_iter()
+            .map(|(node, _, parent)| (node, parent))
+            .collect())
     }
 }
 
@@ -216,13 +274,22 @@ impl Session {
             )
         };
         let walk = Walk {
+            api: &self.api,
             walker,
             request,
             until,
         };
         let root = scope_root(&self.api, root, &query.scope, &walk.request)?;
-        let nodes = walk.collect(root, query.depth, usize::from(query.count))?;
-        let mut elements = nodes.iter().map(describe).collect::<Result<Vec<_>, _>>()?;
+        let nodes = walk.collect(
+            root,
+            query.scope == Scope::SearchResults,
+            query.depth,
+            usize::from(query.count),
+        )?;
+        let mut elements = nodes
+            .iter()
+            .map(|(node, parent)| describe(node, *parent))
+            .collect::<Result<Vec<_>, _>>()?;
         let fingerprints: Vec<_> = elements
             .iter()
             .map(|e| (e.role, e.automation_id.clone(), e.name.clone()))
@@ -240,7 +307,7 @@ impl Session {
             .into_iter()
             .zip(fingerprints)
             .zip(&elements)
-            .map(|((raw, fingerprint), element)| Node {
+            .map(|(((raw, _), fingerprint), element)| Node {
                 raw,
                 fingerprint,
                 handle: element.handle.clone(),

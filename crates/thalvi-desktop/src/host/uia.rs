@@ -28,6 +28,8 @@ pub enum Error {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
+    /// Result grids and standalone status controls of a search document.
+    SearchResults,
     Window,
     Document,
     Container {
@@ -78,9 +80,12 @@ pub enum State {
 
 #[derive(Debug)]
 pub struct Element {
+    /// Index of the parent in this observation, absent for scope roots.
+    pub parent: Option<usize>,
     pub handle: Handle,
     pub role: i32,
     pub name: String,
+    pub help: String,
     pub automation_id: String,
     pub value: Option<String>,
     pub states: Vec<State>,
@@ -100,6 +105,8 @@ pub enum Action {
 
 /// A postcondition on the observed window or any control in the same scope.
 pub enum Effect {
+    /// The caller confirms playback using the OS media session. Dispatch alone returns Unknown.
+    MediaPlayback,
     WindowName(String),
     Name(Handle, String),
     Value(Handle, String),
