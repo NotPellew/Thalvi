@@ -13,7 +13,7 @@ pub use super::windows::uia::connect;
 #[cfg(target_os = "linux")]
 pub use super::linux::connect_uia as connect;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Unsupported,
     Timeout,
@@ -22,6 +22,8 @@ pub enum Error {
     Missing,
     Ambiguous,
     Limit,
+    Disabled,
+    AlreadySatisfied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,12 +106,18 @@ pub enum Effect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmation {
+    Event,
+    Read,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Applied,
+    Applied(Confirmation),
     NotApplied,
     /// The action may have taken effect. Never retry.
     Unknown,
-    NotDispatched,
+    NotDispatched(Error),
     Cancelled,
 }
 

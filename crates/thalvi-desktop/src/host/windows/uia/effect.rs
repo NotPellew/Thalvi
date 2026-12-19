@@ -88,7 +88,7 @@ mod callback {
         pub(super) property: UIA_PROPERTY_ID,
         pub(super) value: Arc<Value>,
         pub(super) armed: Arc<AtomicBool>,
-        pub(super) send: mpsc::SyncSender<()>,
+        pub(super) send: mpsc::SyncSender<std::time::Instant>,
     }
 
     impl IUIAutomationPropertyChangedEventHandler_Impl for Changed_Impl {
@@ -102,7 +102,7 @@ mod callback {
                 && self.property == id
                 && Value::decode(new).as_ref() == Some(&self.value)
             {
-                let _ = self.send.try_send(());
+                let _ = self.send.try_send(std::time::Instant::now());
             }
             Ok(())
         }
@@ -162,6 +162,7 @@ impl Session {
         effect: &Effect,
         stopped: &dyn Fn() -> bool,
         until: Instant,
+        claimed: &AtomicBool,
     ) -> Result<Outcome, Error> {
         if stopped() {
             return Ok(Outcome::Cancelled);
@@ -209,9 +210,17 @@ impl Session {
             }
             // SAFETY: the target is held by this session and was just checked against its window.
             if !unsafe { node.raw.CurrentIsEnabled() }?.as_bool() {
-                return Ok(Outcome::NotDispatched);
+                return Err(Error::Disabled);
             }
-            dispatch(until, stopped, || {
+            let read = || {
+                // SAFETY: this reads the declared property of the held element, without UIA defaults.
+                let current = unsafe { source.GetCurrentPropertyValueEx(property, true) }?;
+                Value::decode(&current).ok_or(Error::Unsupported)
+            };
+            if read()? == *value {
+                return Err(Error::AlreadySatisfied);
+            }
+            dispatch(until, claimed, stopped, || {
                 let event_until = Instant::now() + Duration::from_millis(100);
                 armed.store(true, Ordering::Release);
                 if let Err(e) = perform() {
@@ -222,12 +231,7 @@ impl Session {
                     });
                 }
                 Ok(confirm(&event, event_until, until, || {
-                    // SAFETY: read the live property of the same held element, without UIA defaults.
-                    unsafe { source.GetCurrentPropertyValueEx(property, true) }
-                        .ok()
-                        .and_then(|v| Value::decode(&v))
-                        .as_ref()
-                        == Some(&value)
+                    read().is_ok_and(|v| v == *value)
                 }))
             })
         })();
