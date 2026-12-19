@@ -58,6 +58,13 @@ target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
 - A server reads its key from `THALVI_BENCH_API_KEY`.
 - Timing runs need normal CPU priority.
 
+### Frozen replay
+
+Run `cargo run -p thalvi-bench -- --replay crates/thalvi-bench/tests/commands.json --quiet 0.5`.
+Five generated German commands recorded again on the Qwen3-ASR server cover a retraction and spoken
+corrections. Two scripted traces exercise re-spacing and a false trigger. The CLI test checks the counts
+from the original benchmark on these same seven inputs. The full runs below used different recordings.
+
 ## Linux results, 2026-12-19
 
 Measured on Linux (AMD Ryzen 7 9800X3D, Ubuntu 26.04.1) under unrelated load (load average 11-31 on 16 threads,
