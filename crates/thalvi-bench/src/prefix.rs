@@ -193,6 +193,13 @@ mod tests {
                 (3.0, "open edge now".into())
             ]
         );
+        let duplicate = commits(
+            0.3,
+            &said(&[(1.0, "open"), (1.1, "open")]),
+            3.0,
+            &words("open"),
+        );
+        assert_eq!(committed(&duplicate), [(3.0, "open".into())]);
         let lone = commits(0.3, &said(&[(1.0, "open edge")]), 3.0, &words("open edge"));
         assert_eq!(committed(&lone), [(3.0, "open edge".into())]);
     }
