@@ -27,7 +27,7 @@ try {
   $change = '{"desktop_control":true,"wake":{"enabled":false},"stt":{"entries":[{"kind":"open_ai","id":"upload","name":"Upload","active":true,"address":"http://127.0.0.1:18083/v1","model":"fake"}]}}'
   $saved = Read-Thalvi settings set $change
   if (!$saved.ok) { throw "Control settings refused: $($saved.error)" }
-  Wait-Until { (Read-Thalvi state).state -in 'keyboard','failed' } 'the file recognizer'
+  Wait-Until { (Read-Thalvi state).state -eq 'keyboard' } 'the file recognizer'
   foreach ($stop in $true, $false) {
     $before = Focus-NotepadEditor
     $sequence = [Windows]::GetClipboardSequenceNumber()
@@ -43,8 +43,12 @@ try {
       [System.Windows.Forms.SendKeys]::SendWait('%c')
       Wait-Until { (Test-Path $requests) -and @(Select-String -Path $requests -Pattern '"held": true' -ErrorAction SilentlyContinue).Count -eq $count } 'the blocked final'
       if ($stop) {
+        $pressedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         [System.Windows.Forms.SendKeys]::SendWait('%c')
-        Wait-Until { (Read-Thalvi state).state -in 'keyboard','failed' } 'Stop before the recognizer answers'
+        Wait-Until {
+          (Read-Thalvi state).state -eq 'keyboard' -and
+            @(Get-Announcement $app.Id | Where-Object { $_.At -ge $pressedAt -and $_.Text -eq 'Stopped.' }).Count -gt 0
+        } 'Stop before the recognizer answers' 5
       }
       Remove-Item -LiteralPath $hold
       Wait-Until { (Test-Path $requests) -and @(Select-String -Path $requests -Pattern '"answered"').Count -eq $count } 'the final transcript'

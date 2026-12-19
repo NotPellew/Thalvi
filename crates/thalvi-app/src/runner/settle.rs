@@ -314,7 +314,8 @@ impl<S: Rig> Runner<S> {
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
-        self.publisher.mode_with(mode, offer);
+        self.publisher
+            .mode_with(told(mode, requests.refused.as_slice()), offer);
         if requests.listening_off {
             self.pause();
         }

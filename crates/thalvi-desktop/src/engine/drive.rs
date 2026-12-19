@@ -200,7 +200,7 @@ where
         }
         match live.release {
             _ if live.hold_route == Some(CaptureRoute::Control)
-                && (live.session.behind() || live.partial.is_some()) =>
+                && (live.session.behind() || live.partial.as_deref().is_some_and(has_words)) =>
             {
                 Some(Done::Failed(CaptureError::Recognizer(
                     RecognizerError::said("Recognition timed out."),

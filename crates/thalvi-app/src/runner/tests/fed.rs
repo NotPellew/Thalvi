@@ -196,6 +196,8 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
                     "a screen reader spoke during the capture: {:?}",
                     spoken.said()
                 );
+                script.link.command.enable(true);
+                script.link.command.press().unwrap();
                 // The words are recognized the moment the key comes up: delivery follows at once.
                 // Step the paused clock so the fed clip's three voice frames all arrive.
                 for _ in 0..8 {
@@ -214,6 +216,8 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
                     matches!(status, Status::Done { .. })
                 })
                 .await;
+                assert!(matches!(script.link.status(), Status::Done { notice, .. }
+                    if notice.contains(thalvi_desktop::hold::Refusal::Capturing.notice())));
                 assert_eq!(
                     spoken.said(),
                     ["Finishing", "Sent to Editor"],

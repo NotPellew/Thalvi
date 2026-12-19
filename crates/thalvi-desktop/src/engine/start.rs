@@ -119,7 +119,12 @@ where
             mode: crate::hold::KeyMode::Toggle,
             at: input.at,
             end: input.end,
-            heard: Vec::new(),
+            heard: self
+                .wake_clip
+                .iter()
+                .filter(|queued| queued.order >= input.since)
+                .copied()
+                .collect(),
         });
         let keys = std::mem::replace(&mut self.key, input.keys);
         let result = self.capture(frames, None).await;

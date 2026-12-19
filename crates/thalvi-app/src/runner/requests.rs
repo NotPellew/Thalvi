@@ -16,6 +16,7 @@ pub(super) struct Requests {
     /// The latest listening request was off.
     pub(super) listening_off: bool,
     pub(super) quit: bool,
+    pub(super) refused: Option<thalvi_desktop::hold::Refusal>,
     /// A control ended the capture, and nothing later undoes that: the host is not to be acted on.
     pub(super) ended: bool,
     /// Settings to apply once the capture is over.
@@ -66,12 +67,11 @@ impl Requests {
                 self.hold_problem = None;
                 false
             }
-            Some(
-                Control::Command(_)
-                | Control::Overlay(_)
-                | Control::DismissError
-                | Control::OfferFailed(_),
-            ) => false,
+            Some(Control::Command(_)) => {
+                self.refused = Some(thalvi_desktop::hold::Refusal::Capturing);
+                false
+            }
+            Some(Control::Overlay(_) | Control::DismissError | Control::OfferFailed(_)) => false,
             Some(Control::RemoveChat(reply)) => {
                 let _ = reply.send(Err(
                     "Wait for the current dictation to finish before removing the chat model."

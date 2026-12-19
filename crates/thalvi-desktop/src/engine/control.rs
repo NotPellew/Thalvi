@@ -16,7 +16,11 @@ pub enum Service {
 
 impl Service {
     fn parse(name: &str) -> Option<Self> {
-        match name.trim_end_matches(',').to_ascii_lowercase().as_str() {
+        match name
+            .trim_end_matches([',', '.'])
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "spotify" => Some(Self::Spotify),
             "youtube" => Some(Self::YouTube),
             _ => None,
@@ -54,7 +58,10 @@ impl<'a> Intent<'a> {
             if !on.eq_ignore_ascii_case(prep) {
                 return None;
             }
-            (Service::parse(name)?, query.trim_end())
+            (
+                Service::parse(name)?,
+                query.trim_end().trim_end_matches(',').trim_end(),
+            )
         } else {
             let (name, rest, prep) = if let Some(service) = Service::parse(first) {
                 (service, rest, None)

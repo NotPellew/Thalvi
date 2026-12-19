@@ -9,6 +9,8 @@ fn play_requires_a_whole_request_and_preserves_the_query() {
     for (words, service, query) in [
         ("Play Back in Black on Spotify.", Spotify, "Back in Black"),
         ("YouTube, play A & B", YouTube, "A & B"),
+        ("Spotify. Play One.", Spotify, "One"),
+        ("play Thunderstruck, on Spotify", Spotify, "Thunderstruck"),
         ("on Spotify play One", Spotify, "One"),
         ("spiel Thunderstruck auf YouTube", YouTube, "Thunderstruck"),
         (
