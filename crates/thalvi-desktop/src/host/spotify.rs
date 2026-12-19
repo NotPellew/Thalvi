@@ -60,7 +60,10 @@ fn step<P: Player, T>(
 }
 
 pub(super) fn play(player: &mut impl Player, query: &str, permit: &Permit) -> Playback {
-    execute(player, query, permit).unwrap_or_else(|reason| reason)
+    match execute(player, query, permit) {
+        Err(Playback::Unconfirmed) => Playback::NotSent,
+        Ok(outcome) | Err(outcome) => outcome,
+    }
 }
 
 fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Playback, Playback> {
@@ -91,7 +94,7 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
         }
     };
     if Instant::now() >= until {
-        return Err(Playback::NoMatch);
+        return Err(Playback::NotSent);
     }
     step(player, permit, "Playback", |p| p.invoke(song.play.clone()))?;
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -99,15 +102,23 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
     let mut audible = false;
     let mut reason = Playback::Unconfirmed;
     loop {
-        let observed =
-            step(player, permit, "Playback", Player::sample).map_err(|why| match why {
-                Playback::Stopped(_) => Playback::Stopped(Stopped {
+        let observed = match step(player, permit, "Playback", Player::sample) {
+            Ok(sample) => sample,
+            Err(Playback::Unconfirmed) => None,
+            Err(Playback::Stopped(_)) => {
+                return Err(Playback::Stopped(Stopped {
                     effect: Some("Playback"),
-                }),
-                other => other,
-            })?;
+                }));
+            }
+            Err(other) => {
+                return Err(Playback::Refused(format!(
+                    "Play was sent. {}",
+                    other.notice()
+                )));
+            }
+        };
         if Instant::now() >= deadline {
-            return Err(reason);
+            return Ok(reason);
         }
         if let Some(sample) = observed.as_ref().filter(|s| s.playing && s.matches(&song)) {
             // SMTC uses 100 ns units. A paused track resuming mid-song is not a new start.
@@ -136,7 +147,7 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
                 restart = None;
             }
             reason = if observed.as_ref().is_some_and(Sample::ad) {
-                Playback::Ad
+                Playback::Refused("Play was sent. Spotify is playing an ad.".into())
             } else {
                 Playback::Unconfirmed
             };
@@ -144,7 +155,7 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
             audible = false;
         }
         if !player.wait() {
-            return Err(reason);
+            return Ok(reason);
         }
     }
 }

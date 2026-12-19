@@ -110,7 +110,7 @@ fn scope_root(
     request: &IUIAutomationCacheRequest,
 ) -> Result<IUIAutomationElement, Error> {
     let (role, name, id) = match scope {
-        Scope::Window | Scope::SearchResults => return Ok(window),
+        Scope::Window | Scope::SearchResults(_) => return Ok(window),
         Scope::Document => (Some(UIA_DocumentControlTypeId.0), None, None),
         Scope::Container {
             role: None,
@@ -156,6 +156,7 @@ impl Walk<'_> {
     fn result_roots(
         &self,
         root: &IUIAutomationElement,
+        query: &str,
         depth: u8,
         limit: usize,
     ) -> Result<Vec<(IUIAutomationElement, u8, Option<usize>)>, Error> {
@@ -181,17 +182,26 @@ impl Walk<'_> {
             let matches =
                 root.FindAllBuildCache(TreeScope_Descendants, &condition, &self.request)?;
             let count = matches.Length()?;
-            if usize::try_from(count).map_err(|_| Error::Limit)? > limit {
-                return Err(Error::Limit);
-            }
+
             let mut roots = Vec::new();
             for index in 0..count {
+                if Instant::now() >= self.until {
+                    return Err(Error::Timeout);
+                }
                 let item = matches.GetElement(index)?;
                 let level = if item.CachedControlType()? == UIA_DataGridControlTypeId {
                     0
                 } else {
+                    if crate::host::spotify::rows::ready(query, &[describe(&item, None)?])
+                        == Ok(false)
+                    {
+                        continue;
+                    }
                     depth
                 };
+                if roots.len() >= limit {
+                    return Err(Error::Limit);
+                }
                 roots.push((item, level, None));
             }
             Ok(roots)
@@ -201,12 +211,12 @@ impl Walk<'_> {
     fn collect(
         &self,
         root: IUIAutomationElement,
-        results: bool,
+        scope: &Scope,
         depth: u8,
         limit: usize,
     ) -> Result<Vec<(IUIAutomationElement, Option<usize>)>, Error> {
-        let mut nodes = if results {
-            self.result_roots(&root, depth, limit)?
+        let mut nodes = if let Scope::SearchResults(query) = scope {
+            self.result_roots(&root, query, depth, limit)?
         } else {
             vec![(root, 0, None)]
         };
@@ -280,12 +290,7 @@ impl Session {
             until,
         };
         let root = scope_root(&self.api, root, &query.scope, &walk.request)?;
-        let nodes = walk.collect(
-            root,
-            query.scope == Scope::SearchResults,
-            query.depth,
-            usize::from(query.count),
-        )?;
+        let nodes = walk.collect(root, &query.scope, query.depth, usize::from(query.count))?;
         let mut elements = nodes
             .iter()
             .map(|(node, parent)| describe(node, *parent))

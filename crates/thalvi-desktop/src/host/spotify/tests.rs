@@ -10,6 +10,8 @@ struct Fake {
     interrupt: Option<usize>,
     calls: usize,
     played: bool,
+    refuse: Option<usize>,
+    transient: Option<usize>,
     state: Result<(), Playback>,
     samples: VecDeque<Option<Sample>>,
 }
@@ -21,6 +23,8 @@ impl Fake {
             interrupt: None,
             calls: 0,
             played: false,
+            refuse: None,
+            transient: None,
             state: Ok(()),
             samples: samples.into_iter().map(Some).collect(),
         }
@@ -33,6 +37,9 @@ impl Fake {
 
 impl Player for Fake {
     fn gate(&mut self) -> Result<(), Playback> {
+        if self.refuse == Some(self.calls) {
+            return Err(Playback::Refused("Paused.".into()));
+        }
         if self.interrupt == Some(self.calls) {
             self.epoch.stop();
         }
@@ -53,6 +60,9 @@ impl Player for Fake {
     }
     fn sample(&mut self) -> Result<Option<Sample>, Playback> {
         self.calls += 1;
+        if self.transient == Some(self.calls) {
+            return Err(Playback::Unconfirmed);
+        }
         self.samples.pop_front().ok_or(Playback::Unconfirmed)
     }
     fn invoke(&mut self, _: Handle) -> Result<(), Playback> {
@@ -114,6 +124,9 @@ fn confirmation_needs_fresh_local_audio_and_progress_on_the_requested_song() {
         track(99, 0.0),
     ]);
     assert!(matches!(switched.run(), Playback::Playing { .. }));
+    let mut retry = Fake::new([paused(), track(0, 0.5), track(1, 0.5)]);
+    retry.transient = Some(5);
+    assert!(matches!(retry.run(), Playback::Playing { .. }));
     let mut already = Fake::new([track(94, 0.55)]);
     assert_eq!(already.run(), Playback::AlreadyPlaying);
     assert!(!already.played);
@@ -131,10 +144,32 @@ fn revocation_and_refusals_prevent_dispatch() {
             track(2, 0.5),
         ]);
         host.interrupt = Some(stop);
-        assert!(matches!(host.run(), Playback::Stopped(_)));
+        let stopped = host.run();
+        assert!(matches!(stopped, Playback::Stopped(_)));
+        if stop > 3 {
+            assert_eq!(
+                stopped,
+                Playback::Stopped(Stopped {
+                    effect: Some("Playback")
+                })
+            );
+        }
         assert_eq!(host.calls, stop);
         assert_eq!(host.played, stop > 3);
     }
+    for index in [3, 4] {
+        let mut host = Fake::new([Sample {
+            playing: false,
+            ..track(0, 0.0)
+        }]);
+        host.refuse = Some(index);
+        let notice = host.run().notice();
+        assert_eq!(host.played, index == 4);
+        assert_eq!(notice.contains("Play was sent"), host.played);
+    }
+    let mut failed = Fake::new([]);
+    assert!(failed.run().notice().contains("Play was not sent"));
+    assert!(!failed.played);
     for reason in [
         Playback::Remote,
         Playback::LoggedOut,

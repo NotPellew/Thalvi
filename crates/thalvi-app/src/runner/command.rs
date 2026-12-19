@@ -137,7 +137,7 @@ impl ResultNotice {
             }
             Self::Playback(Playback::Playing { .. }) if stopped => (
                 Outcome::Cancelled,
-                "Stopped. Playback may have finished.".into(),
+                "Stopped. Playback may have started.".into(),
             ),
             _ if stopped => (Outcome::Cancelled, "Stopped.".into()),
             Self::Cancelled => (Outcome::Cancelled, "Stopped.".into()),

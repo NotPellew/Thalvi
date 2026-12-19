@@ -29,7 +29,7 @@ pub enum Error {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     /// Result grids and standalone status controls of a search document.
-    SearchResults,
+    SearchResults(String),
     Window,
     Document,
     Container {

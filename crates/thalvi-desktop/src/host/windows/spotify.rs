@@ -56,10 +56,10 @@ pub(super) fn run(api: &impl Win32, request: &PlayRequest, permit: &Permit) -> P
         return Playback::Unsupported;
     }
     let Some(window) = api.foreground() else {
-        return Playback::Unconfirmed;
+        return Playback::NotSent;
     };
     let Ok(key) = u16::try_from(win32::virtual_key(&request.shortcut)) else {
-        return Playback::Unconfirmed;
+        return Playback::NotSent;
     };
     let modifiers = request
         .shortcut
@@ -94,7 +94,7 @@ pub(super) fn run(api: &impl Win32, request: &PlayRequest, permit: &Permit) -> P
             serde_json::json!({"method":call.name}),
         );
     }) else {
-        return Playback::Unconfirmed;
+        return Playback::NotSent;
     };
     let mut player = DesktopPlayer {
         api,
@@ -144,7 +144,7 @@ impl<A: Win32> Player for DesktopPlayer<'_, A> {
         let elements = match self.client.observe(
             window,
             Query {
-                scope: Scope::SearchResults,
+                scope: Scope::SearchResults(query.to_owned()),
                 depth: 8,
                 count: 512,
             },
@@ -152,7 +152,9 @@ impl<A: Win32> Player for DesktopPlayer<'_, A> {
         ) {
             Ok(elements) => elements,
             Err(Error::Disabled) => return self.gate.check(window).and(Err(Playback::Unconfirmed)),
-            Err(Error::Missing | Error::Provider) => return Ok(None),
+            Err(Error::Missing | Error::Provider | Error::Timeout | Error::Limit) => {
+                return Ok(None);
+            }
             Err(_) => return Err(Playback::Unconfirmed),
         };
         if !rows::ready(query, &elements)? {
@@ -175,7 +177,10 @@ impl<A: Win32> Player for DesktopPlayer<'_, A> {
             Some(start.elapsed()),
             serde_json::json!({"method":"spotify.media"}),
         );
-        result.map_err(|_| Playback::Unconfirmed)
+        match result {
+            Err(Error::Disabled) => self.gate.check(window).and(Err(Playback::Unconfirmed)),
+            other => other.map_err(|_| Playback::Unconfirmed),
+        }
     }
 
     fn invoke(&mut self, target: Handle) -> Result<(), Playback> {

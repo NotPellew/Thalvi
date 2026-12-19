@@ -181,6 +181,7 @@ pub struct PlayRequest {
 pub enum Playback {
     Unsupported,
     Unavailable,
+    NotSent,
     Unconfirmed,
     NoMatch,
     LoggedOut,
@@ -198,6 +199,7 @@ impl Playback {
         match self {
             Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
+            Self::NotSent => "not_sent",
             Self::Unconfirmed => "unconfirmed",
             Self::NoMatch => "no_match",
             Self::LoggedOut => "logged_out",
@@ -217,7 +219,10 @@ impl Playback {
             Self::Unavailable => {
                 "Could not open Spotify. Check that the desktop app is installed.".into()
             }
-            Self::Unconfirmed => "Could not confirm playback on this computer.".into(),
+            Self::NotSent => "Play was not sent. Could not check Spotify.".into(),
+            Self::Unconfirmed => {
+                "Could not confirm playback on this computer. Play may have started.".into()
+            }
             Self::NoMatch => {
                 "Could not find a clear song match. Try naming the artist and version.".into()
             }
@@ -228,6 +233,9 @@ impl Playback {
             Self::Refused(reason) => reason.to_owned(),
             Self::Playing { title, artist } => format!("Playing {title} by {artist}."),
             Self::Stopped(Stopped { effect: None }) => "Stopped.".into(),
+            Self::Stopped(Stopped {
+                effect: Some("Playback"),
+            }) => "Stopped. Playback may have started.".into(),
             Self::Stopped(Stopped {
                 effect: Some(effect),
             }) => format!("Stopped. {effect} may have finished."),

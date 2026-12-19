@@ -70,7 +70,7 @@ Driving apps by voice for the user at the computer. The Control key opens a comm
   Rejected: UIAccess, a service, RDP.
 - **No live messaging yet.** Sending through chat apps waits until recipient binding and delivery checks are qualified.
   Why: a key acknowledgement is no delivery receipt. Rejected: sending on a verified-looking click.
-- **Spotify success requires local audio.** Match a song row and invoke only its Play button. Require the title and
-  artist, advancing Windows media position and a local Spotify audio peak. A paused current song must restart.
-  Why: Connect can play elsewhere, and resuming a paused track can look like a new play.
-  Rejected: the window title, a returned click or a playing flag alone.
+- **Spotify.** Invoke the first eligible duplicate, with a score margin over other recordings. Confirm outside UI
+  Automation by title, artist, advancing media position and local Spotify audio. A paused song must restart.
+  Why: releases repeat songs, Play rebuilds the grid and Connect can play elsewhere.
+  Rejected: treating duplicates as rivals, retrying Play or trusting a click or playing flag.
