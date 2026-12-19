@@ -49,49 +49,93 @@ target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
 - A server reads its key from `THALVI_BENCH_API_KEY`.
 - Timing runs need normal CPU priority.
 
-## Results, 2026-12-19
+## Linux results, 2026-12-19
 
 Measured on Linux (AMD Ryzen 7 9800X3D, Ubuntu 26.04.1) under unrelated load (load average 11-31 on 16 threads,
 highest during the Unified runs). This is not a Windows result and not real voices. Fixtures: 22 phrases x 2 Piper
 voices = 44, 16 of them with a spoken correction, played 5 times each. Nemotron Streaming is English-only, so it ran
 22 fixtures. Local models are the int8 exports on CPU. The Qwen3-ASR server is a self-hosted Qwen3-ASR 1.7B
-fine-tune, reached over the network. The quiet timer comes from the heuristic; Unified's partials came slower under
-the load, so its timer came out at 0.4 s.
+fine-tune, reached over the network. The quiet timer comes from the heuristic. Unified's partials came slower under
+the load, so its timer came out at 0.4 s; the decided 0.3 s for it awaits a re-check on an idle CPU.
 
-| | Nemotron Streaming | Nemotron Unified | Qwen3-ASR server |
-|---|---:|---:|---:|
-| Runs | 110 | 220 | 220 |
-| Partial interval p50, quiet timer | 0.17 s, 0.3 s | 0.21 s, 0.4 s | 0.32 s, 0.5 s |
-| Final after endpoint p50 (p10-p90) | 0.16 s (0.10-0.37) | 0.31 s (0.14-0.57) | 0.05 s (0.03-0.08) |
-| Runs whose final heard no words | 0 | 4 | 0 |
-| Runs whose committed words were revised | 0 | 0 | 110 |
-| Corrections whose taken-back object committed early | 40 of 40 | 71 of 80 | 75 of 80 |
+Below is the report as `--replay` prints it. Leads are replay-derived estimates over the early commits only:
+medians, with p10-p90 in brackets.
 
-Leads are replay-derived estimates, taken over the early commits only: medians, with p10-p90 in brackets.
+### nemotron_160ms, 110 runs, quiet timer 0.3 s
 
-| Recognizer | Milestone | Final has it / early / retracted | Final lacks it / false triggers | Lead vs endpoint | Lead vs final |
-|---|---|---:|---:|---:|---:|
-| Nemotron Streaming | first actionable | 105 / 101 / 0 | 5 / 0 | 1.42 s (0.14-3.47) | 1.64 s (0.30-3.63) |
-| Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.38 s (0.14-0.62) | 0.58 s (0.28-0.95) |
-| Nemotron Unified | first actionable | 177 / 116 / 0 | 43 / 0 | 2.22 s (0.17-3.00) | 2.56 s (0.43-3.39) |
-| Nemotron Unified | last scripted | 143 / 35 / 0 | 77 / 0 | -0.22 s (-0.44-0.16) | 0.14 s (0.03-0.46) |
-| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
-| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
+- Partial interval p50: 0.17 s
+- Final after the scheduled endpoint: 0.16 s (0.10-0.37)
+- Runs whose final heard no words: 0 of 110
+- Runs whose committed words were revised: 0 of 110
+- Corrections whose taken-back object committed early: 40 of 40
 
-Windows, measured the same day on an Intel Core i7-10510U laptop (8 threads, Balanced power plan, on AC), Windows
-11 25H2 build 26200, from an SSH session; system load 8-13% mean just before, between and after the runs, not
-sampled during them. Built with Rust 1.99.0 against the MSVC 14.52 libraries, linked by rust-lld; same fixtures and
-model files, one session each, scored under this rule:
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 110 | 105 | 101 | 0 | 5 | 0 | 1.42 s (0.14-3.47) | 1.64 s (0.30-3.63) |
+| last scripted | 110 | 110 | 106 | 0 | 0 | 0 | 0.38 s (0.14-0.62) | 0.58 s (0.28-0.95) |
 
-| Recognizer | Milestone | Final has it / early / retracted | Final lacks it / false triggers | Lead vs endpoint | Lead vs final |
-|---|---|---:|---:|---:|---:|
-| Nemotron Streaming | first actionable | 105 / 105 / 0 | 5 / 0 | 1.26 s (-0.15-3.32) | 2.15 s (0.49-4.84) |
-| Nemotron Streaming | last scripted | 110 / 110 / 0 | 0 / 0 | 0.06 s (-0.37-0.35) | 1.08 s (0.50-1.38) |
-| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.16 s (0.09-3.66) | 1.28 s (0.14-3.73) |
-| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.35 s (0.06-0.65) | 0.42 s (0.12-0.73) |
+### unified_160ms, 220 runs, quiet timer 0.4 s
 
-On the laptop, Nemotron's final came 1.00 s (0.60-1.50) after the endpoint, against 0.16 s on Linux; with one
-session per machine the cause is unknown. The server's final came 0.07 s (0.05-0.12) after it.
+- Partial interval p50: 0.21 s
+- Final after the scheduled endpoint: 0.31 s (0.14-0.57)
+- Runs whose final heard no words: 4 of 220
+- Runs whose committed words were revised: 0 of 220
+- Corrections whose taken-back object committed early: 71 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 177 | 116 | 0 | 43 | 0 | 2.22 s (0.17-3.00) | 2.56 s (0.43-3.39) |
+| last scripted | 220 | 143 | 35 | 0 | 77 | 0 | -0.22 s (-0.44-0.16) | 0.14 s (0.03-0.46) |
+
+### qwen3-asr-server, 220 runs, quiet timer 0.5 s
+
+- Partial interval p50: 0.32 s
+- Final after the scheduled endpoint: 0.05 s (0.03-0.08)
+- Runs whose final heard no words: 0 of 220
+- Runs whose committed words were revised: 110 of 220
+- Corrections whose taken-back object committed early: 75 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 195 | 190 | 10 | 25 | 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
+| last scripted | 220 | 175 | 160 | 0 | 45 | 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
+
+## Windows results, 2026-12-19
+
+Measured on an Intel Core i7-10510U laptop (8 threads, Balanced power plan, on AC), Windows 11 25H2 build 26200,
+from an SSH session; system load 8-13% mean just before, between and after the runs, not sampled during them. Built
+with Rust 1.99.0 against the MSVC 14.52 libraries, linked by rust-lld; same fixtures and model files, one session
+each, scored with this rule. Nemotron's final came 1.00 s after the endpoint here against 0.16 s on Linux; with one
+session per machine the cause is unknown. The server's counts match Linux exactly: the same server transcribed the
+same fixtures, so only its timings differ (likely, not checked word by word).
+
+### nemotron_160ms, 110 runs, quiet timer 0.3 s
+
+- Partial interval p50: 0.18 s
+- Final after the scheduled endpoint: 1.00 s (0.60-1.50)
+- Runs whose final heard no words: 0 of 110
+- Runs whose committed words were revised: 0 of 110
+- Corrections whose taken-back object committed early: 40 of 40
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 110 | 105 | 105 | 0 | 5 | 0 | 1.26 s (-0.15-3.32) | 2.15 s (0.49-4.84) |
+| last scripted | 110 | 110 | 110 | 0 | 0 | 0 | 0.06 s (-0.37-0.35) | 1.08 s (0.50-1.38) |
+
+### qwen3-asr-server, 220 runs, quiet timer 0.5 s
+
+- Partial interval p50: 0.32 s
+- Final after the scheduled endpoint: 0.07 s (0.05-0.12)
+- Runs whose final heard no words: 0 of 220
+- Runs whose committed words were revised: 110 of 220
+- Corrections whose taken-back object committed early: 75 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 195 | 190 | 10 | 25 | 5 | 1.16 s (0.09-3.66) | 1.28 s (0.14-3.73) |
+| last scripted | 220 | 175 | 160 | 0 | 45 | 0 | 0.35 s (0.06-0.65) | 0.42 s (0.12-0.73) |
+
+## Findings
 
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
 action, and of the 175 that have the full command:
