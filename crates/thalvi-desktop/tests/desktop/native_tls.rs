@@ -53,7 +53,11 @@ fn native_certificate_trust() {
     let fixture: Fixture = serde_json::from_str(&line).unwrap();
     // Trust is scoped to a fresh process; the host certificate store is never changed.
     let result = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "native_certificate_trust", "--nocapture"])
+        .args([
+            "--exact",
+            "native_tls::native_certificate_trust",
+            "--nocapture",
+        ])
         .env("THALVI_TLS_FIXTURE", &line)
         .env("SSL_CERT_FILE", &fixture.ca)
         .env("SSL_CERT_DIR", &fixture.directory)
