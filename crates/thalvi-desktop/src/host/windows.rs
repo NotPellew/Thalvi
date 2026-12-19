@@ -3,6 +3,7 @@
 mod announce;
 mod clipboard;
 mod field;
+mod menu;
 mod overlay;
 mod pipe;
 mod win32;
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
+    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError, Linking,
     MAYBE_PASTED, Modifier, PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
@@ -79,6 +80,9 @@ pub trait Win32: Send + Sync + 'static {
     /// checked with the clipboard held; `false` when something newer was copied.
     fn restore_clipboard(&self, clips: &[Clip], written: u32) -> Result<bool, ClipboardRefusal>;
     fn open_url(&self, url: &str) -> bool;
+    /// The name of the selected item in the list named `list` inside `window`, read through UI
+    /// Automation; `None` when there is no such list or item, or the app shares none.
+    fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String>;
 }
 
 /// A clipboard format: a standard or registered format's ID, or a marker registered by name.
@@ -653,6 +657,39 @@ impl<A: Win32> Host for Windows<A> {
         Ok(delivered)
     }
 
+    fn link_reference(&self, target: &Target, number: u32) -> Result<Linking, HostError> {
+        let window = target
+            .window()
+            .ok_or_else(|| nothing_typed("There was no window to link the pull request in."))?;
+        let process = self.live_process(target)?;
+        self.check_input_reaches(&process)?;
+        let token = format!("#{number}");
+        let started = Instant::now();
+        for _ in 0..LINK_POLLS {
+            let offered = self
+                .api
+                .selected_in_list(window, PULL_REQUESTS)
+                .is_some_and(|name| name.split_whitespace().any(|word| word == token));
+            if offered {
+                if !self.in_front(window) {
+                    return Err(nothing_typed(
+                        "The window changed before Thalvi could link the pull request.",
+                    ));
+                }
+                self.send(
+                    &tap(VK_TAB),
+                    "Thalvi may or may not have picked the pull request. Check the window.",
+                )?;
+                return Ok(Linking::Linked);
+            }
+            if started.elapsed() >= LINK_WAIT {
+                break;
+            }
+            self.api.sleep(LINK_POLL);
+        }
+        Ok(Linking::NotOffered)
+    }
+
     fn copy(&self, text: &str) -> Result<(), HostError> {
         self.set_copy(&dictation(text)).map(drop)
     }
@@ -806,6 +843,16 @@ fn nothing_typed(notice: &str) -> HostError {
     HostError::NothingTyped(notice.to_owned())
 }
 
+/// T3 Code's accessible name for its pull request menu; in another language nothing matches.
+const PULL_REQUESTS: &str = "Pull requests";
+/// T3 Code waits 180 ms before it looks a pull request up, and Chromium shares its page only a
+/// moment after the first read.
+const LINK_WAIT: Duration = Duration::from_secs(3);
+const LINK_POLL: Duration = Duration::from_millis(50);
+/// Caps the polls when reads return at once, as the test seam's do.
+const LINK_POLLS: u32 = 60;
+
+const VK_TAB: u16 = 0x09;
 const VK_RETURN: u16 = 0x0D;
 const VK_CONTROL: u16 = 0x11;
 const VK_V: u16 = 0x56;
@@ -953,6 +1000,9 @@ mod tests {
         browser_open: bool,
         titles: HashMap<Hwnd, String>,
         classes: HashMap<Hwnd, String>,
+        /// From this many reads on, this window's pull request menu selects this item.
+        menu: Option<(usize, Hwnd, String)>,
+        menu_reads: usize,
     }
 
     struct Fake(Mutex<State>);
@@ -1091,6 +1141,18 @@ mod tests {
             }
             Self::write(&mut state, clips).map(|_| true)
         }
+        fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
+            let mut state = self.0.lock().unwrap();
+            state.menu_reads += 1;
+            match &state.menu {
+                Some((after, menu, item))
+                    if state.menu_reads >= *after && *menu == window && list == PULL_REQUESTS =>
+                {
+                    Some(item.clone())
+                }
+                _ => None,
+            }
+        }
         fn open_url(&self, url: &str) -> bool {
             let mut state = self.0.lock().unwrap();
             if state.browser_open {
@@ -1132,6 +1194,7 @@ mod tests {
             classes: Vec::new(),
             executables: executables.iter().map(|name| (*name).to_owned()).collect(),
             shortcut,
+            references: None,
         }
     }
 
@@ -1205,6 +1268,63 @@ mod tests {
     }
 
     #[test]
+    fn tab_picks_a_pull_request_only_once_its_menu_selects_exactly_that_one() {
+        let tab = || vec![tap(VK_TAB).to_vec()];
+        for (menu, front, linked, sent, polls) in [
+            (
+                Some((3, NOTEPAD, "Merged #1114 test(desktop): a bench")),
+                Some(NOTEPAD),
+                Ok(Linking::Linked),
+                tab(),
+                3,
+            ),
+            (
+                Some((1, NOTEPAD, "Open #11140 other")),
+                Some(NOTEPAD),
+                Ok(Linking::NotOffered),
+                Vec::new(),
+                60,
+            ),
+            (
+                Some((1, EDITOR, "Open #1114 in another window")),
+                Some(NOTEPAD),
+                Ok(Linking::NotOffered),
+                Vec::new(),
+                60,
+            ),
+            (None, Some(NOTEPAD), Ok(Linking::NotOffered), Vec::new(), 60),
+            (
+                Some((1, NOTEPAD, "Open #1114 title")),
+                Some(OTHER),
+                Err(HostError::NothingTyped(
+                    "The window changed before Thalvi could link the pull request.".to_owned(),
+                )),
+                Vec::new(),
+                1,
+            ),
+        ] {
+            let desktop = windows(Fake::desktop());
+            let target = desktop.capture_target().unwrap();
+            desktop.api.with(|state| {
+                state.menu = menu.map(|(after, window, item)| (after, window, item.to_owned()));
+                state.foreground = front;
+            });
+            assert_eq!(desktop.link_reference(&target, 1114), linked, "{menu:?}");
+            desktop.api.read(|state| {
+                assert_eq!(state.sent, sent, "{menu:?}");
+                assert!(
+                    !state
+                        .sent
+                        .concat()
+                        .iter()
+                        .any(|event| event.key == VK_RETURN)
+                );
+                assert_eq!(state.menu_reads, polls, "{menu:?}");
+            });
+        }
+    }
+
+    #[test]
     fn the_console_and_windows_terminal_are_terminals() {
         for (class, terminal) in [
             ("ConsoleWindowClass", true),
@@ -1270,6 +1390,9 @@ mod tests {
             }
             fn open_url(&self, url: &str) -> bool {
                 self.0.open_url(url)
+            }
+            fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
+                self.0.selected_in_list(window, list)
             }
         }
         assert!(matches!(

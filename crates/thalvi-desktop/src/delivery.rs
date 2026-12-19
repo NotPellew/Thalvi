@@ -11,13 +11,16 @@ use tokio::task::JoinHandle;
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
 use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, Host, HostError, PasteText, Restored, WindowApp};
+use crate::host::{
+    AppMatchLimit, Delivered, Host, HostError, Linking, PasteText, References, Restored, WindowApp,
+};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
 mod clipboard;
+mod references;
 pub use clipboard::{AudioConfig, AudioFile};
 
 #[cfg(test)]
@@ -110,6 +113,18 @@ impl Finished {
             field: None,
         }
     }
+}
+
+/// Whether the bound window links the pull request references in a dictation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Links {
+    /// References stay text.
+    Plain,
+    /// The window belongs to an app that links pull requests picked from its menu.
+    PullRequests,
+    /// An app links pull requests, but this desktop can't tell whether the window is one, as the
+    /// reason says.
+    CannotTell(&'static str),
 }
 
 /// How long after the last key of a paste the clipboard gets back what it held.
@@ -212,6 +227,12 @@ where
         config: &DesktopConfig,
         recorder: &Recorder,
     ) -> Option<Finished> {
+        let links = match outcome {
+            CaptureOutcome::Accepted(request) if request.route != CaptureRoute::Task => {
+                self.links(bound, config)
+            }
+            _ => Links::Plain,
+        };
         match outcome {
             CaptureOutcome::Cancelled { .. } => None,
             CaptureOutcome::Failed {
@@ -235,15 +256,16 @@ where
                         &request.text,
                         false,
                         config.stt.learn_from_corrections,
+                        links,
                     )
                     .await
                 }
                 CaptureRoute::Write => {
-                    self.paste_in(recorder, bound, &request.text, false, false)
+                    self.paste_in(recorder, bound, &request.text, false, false, links)
                         .await
                 }
                 CaptureRoute::Submit => {
-                    self.paste_in(recorder, bound, &request.text, true, false)
+                    self.paste_in(recorder, bound, &request.text, true, false, links)
                         .await
                 }
                 CaptureRoute::Task => self.run_task(recorder, config, &request.text).await,
@@ -259,7 +281,27 @@ where
         bound: &Bound<H::Target>,
         text: &str,
     ) -> Finished {
-        self.paste_in(recorder, bound, text, false, false).await
+        self.paste_in(recorder, bound, text, false, false, Links::Plain)
+            .await
+    }
+
+    /// Whether the bound window belongs to an app configured to link pull requests.
+    fn links(&self, bound: &Bound<H::Target>, config: &DesktopConfig) -> Links {
+        let linking = config
+            .apps
+            .values()
+            .filter(|app| app.references == Some(References::T3PullRequest));
+        let Ok(target) = &bound.result else {
+            return Links::Plain;
+        };
+        match self.host.writing_target(target) {
+            Ok(window) if linking.clone().any(|app| app.owns(&window)) => Links::PullRequests,
+            Ok(_) | Err(AppMatchLimit::NoWindow) => Links::Plain,
+            Err(AppMatchLimit::Gnome) if linking.count() > 0 => Links::CannotTell(
+                "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
+            ),
+            Err(AppMatchLimit::Gnome) => Links::Plain,
+        }
     }
 
     async fn paste_in(
@@ -269,6 +311,7 @@ where
         text: &str,
         enter: bool,
         learn: bool,
+        links: Links,
     ) -> Finished {
         if text.is_empty() && !enter {
             return Finished::kept(
@@ -278,22 +321,34 @@ where
         }
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
+        let mut unlinked = None;
         let result = match (&bound.result, PasteText::new(text)) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
                     return self.keep(recorder, text, &TerminalLines).await;
                 }
-                let target = target.clone();
-                if learn {
-                    armed = Some(self.host.watch_field(&target));
+                let cut = references::cut(pasted.as_str());
+                match links {
+                    Links::PullRequests if !cut.leads.is_empty() => self
+                        .paste_linking(recorder, target, &cut, enter)
+                        .await
+                        .map(|(delivered, note)| {
+                            unlinked = note;
+                            delivered
+                        }),
+                    _ => {
+                        if let Links::CannotTell(why) = links
+                            && !cut.leads.is_empty()
+                        {
+                            unlinked = Some(why.to_owned());
+                        }
+                        let target = target.clone();
+                        if learn {
+                            armed = Some(self.host.watch_field(&target));
+                        }
+                        self.deliver_piece(recorder, &target, pasted, enter).await
+                    }
                 }
-                let result = self
-                    .call(recorder, "deliver", move |host| {
-                        host.deliver(&target, &pasted, enter)
-                    })
-                    .await;
-                self.drain_input_calls(recorder);
-                result
             }
             (_, Err(error)) => Err(error),
             (Err(error), Ok(_)) => Err(HostError::NothingTyped(format!(
@@ -318,6 +373,12 @@ where
                         None,
                         json!({"call": "deliver", "class": &check.class}),
                     );
+                }
+                if let (Some(note), true) = (&unlinked, delivered.in_window()) {
+                    return Finished {
+                        headline: "Delivered — PR not linked".to_owned(),
+                        ..Finished::delivered(format!("Delivered. {note}"))
+                    };
                 }
                 let notice = match &delivered {
                     Delivered::InWindow | Delivered::InWindowAfterShell(_) => "Delivered.",
@@ -344,6 +405,119 @@ where
                 ..self.keep(recorder, text, &error).await
             },
         }
+    }
+
+    /// Pastes one piece into `target` and records the host's input calls.
+    async fn deliver_piece(
+        &self,
+        recorder: &Recorder,
+        target: &H::Target,
+        pasted: PasteText,
+        enter: bool,
+    ) -> Result<Delivered, HostError> {
+        let target = target.clone();
+        let result = self
+            .call(recorder, "deliver", move |host| {
+                host.deliver(&target, &pasted, enter)
+            })
+            .await;
+        self.drain_input_calls(recorder);
+        result
+    }
+
+    /// Pastes each lead, asks the window to link the pull request it ends with, then pastes the
+    /// rest. A linked reference already ends in a space, so the next piece loses its own. Says
+    /// in plain words what was not linked.
+    async fn paste_linking(
+        &self,
+        recorder: &Recorder,
+        target: &H::Target,
+        cut: &references::Cut<'_>,
+        enter: bool,
+    ) -> Result<(Delivered, Option<String>), HostError> {
+        let mut unpasted = String::new();
+        let mut linked = false;
+        let mut pasted = false;
+        let mut unlinked = Vec::new();
+        let mut cannot: Option<String> = None;
+        for &(lead, number) in &cut.leads {
+            unpasted.push_str(if linked {
+                lead.strip_prefix(' ').unwrap_or(lead)
+            } else {
+                lead
+            });
+            linked = false;
+            if cannot.is_some() {
+                continue;
+            }
+            let piece = PasteText::new(&unpasted)?;
+            let delivered = self
+                .deliver_piece(recorder, target, piece, false)
+                .await
+                .map_err(|error| after_part(error, pasted))?;
+            if !delivered.in_window() {
+                let whole = cut.leads.iter().map(|(lead, _)| *lead).chain([cut.rest]);
+                let whole: String = whole.collect();
+                self.call(recorder, "copy", move |host| host.copy(&whole))
+                    .await?;
+                return Ok((delivered, None));
+            }
+            pasted = true;
+            unpasted.clear();
+            let bound = target.clone();
+            let started = Instant::now();
+            match self
+                .call(recorder, "link_reference", move |host| {
+                    host.link_reference(&bound, number)
+                })
+                .await
+            {
+                Ok(linking) => {
+                    recorder.metric(
+                        Event::HostCall,
+                        match linking {
+                            Linking::Linked => "linked",
+                            Linking::NotOffered => "not_offered",
+                        },
+                        Some(started.elapsed()),
+                        json!({"call": "link_reference"}),
+                    );
+                    match linking {
+                        Linking::Linked => linked = true,
+                        Linking::NotOffered => unlinked.push(format!("PR #{number}")),
+                    }
+                }
+                Err(HostError::Unsupported(why)) => cannot = Some(why),
+                Err(error) => return Err(after_part(error, true)),
+            }
+        }
+        let rest = if linked {
+            cut.rest.strip_prefix(' ').unwrap_or(cut.rest)
+        } else {
+            cut.rest
+        };
+        unpasted.push_str(rest);
+        let delivered = if unpasted.is_empty() && !enter {
+            Delivered::InWindow
+        } else {
+            self.deliver_piece(recorder, target, PasteText::new(&unpasted)?, enter)
+                .await
+                .map_err(|error| after_part(error, true))?
+        };
+        let note = cannot.or_else(|| {
+            (!unlinked.is_empty()).then(|| {
+                format!(
+                    "{} {} linked: T3 Code offered no matching pull request.",
+                    unlinked.join(", "),
+                    if unlinked.len() == 1 {
+                        "wasn't"
+                    } else {
+                        "weren't"
+                    }
+                )
+            })
+        });
+        Ok((delivered, note))
     }
 
     /// Records the host's input calls drained after a `deliver` as host-call metrics, and asks
@@ -534,6 +708,16 @@ async fn call_host<H: Host + 'static, T: Send + 'static>(
         json!({"call": name}),
     );
     result
+}
+
+/// An error after part of a dictation reached the window says so, since the window holds that part.
+fn after_part(error: HostError, pasted: bool) -> HostError {
+    match error {
+        HostError::NothingTyped(why) | HostError::Unsupported(why) if pasted => {
+            HostError::MaybePartial(format!("{why} Part of the text was already pasted."))
+        }
+        other => other,
+    }
 }
 
 /// Records what a clipboard restore did, as counts and the snapshot's latency, never contents.
@@ -923,6 +1107,130 @@ mod tests {
                 seen,
                 calls(&["capture_target", expected]),
                 "{route:?} {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_that_links_pull_requests_gets_each_one_picked_and_the_user_hears_what_was_not()
+    {
+        let t3 =
+            r#"{"apps": {"t3": {"classes": ["the editor"], "references": "t3-pull-request"}}}"#;
+        let plain = r#"{"apps": {"t3": {"classes": ["the editor"]}}}"#;
+        let not_offered =
+            "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.";
+        let partial = "The window changed. Part of the text was already pasted. Captured text is on the clipboard.";
+        let hyprland = "Thalvi can link pull requests on Windows only so far.";
+        for (config, host, route, text, notice, expected) in [
+            (
+                t3,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                "Delivered.",
+                &[
+                    "deliver:the editor:\"look at PR #1114\":enter=false",
+                    "link:the editor:1114",
+                    "deliver:the editor:\"please\":enter=false",
+                ][..],
+            ),
+            (
+                t3,
+                FakeHost::default(),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                not_offered,
+                &[
+                    "deliver:the editor:\"look at PR #1114\":enter=false",
+                    "link:the editor:1114",
+                    "deliver:the editor:\" please\":enter=false",
+                ],
+            ),
+            (
+                t3,
+                FakeHost::default().offering(&[3, 4]),
+                CaptureRoute::Submit,
+                "PR #3 and pull request #4",
+                "Delivered.",
+                &[
+                    "deliver:the editor:\"PR #3\":enter=false",
+                    "link:the editor:3",
+                    "deliver:the editor:\"and pull request #4\":enter=false",
+                    "link:the editor:4",
+                    "deliver:the editor:\"\":enter=true",
+                ],
+            ),
+            (
+                t3,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "PR #1114",
+                "Delivered.",
+                &[
+                    "deliver:the editor:\"PR #1114\":enter=false",
+                    "link:the editor:1114",
+                ],
+            ),
+            (
+                t3,
+                FakeHost::default().failing(
+                    "link_reference",
+                    HostError::Unsupported(hyprland.to_owned()),
+                ),
+                CaptureRoute::Paste,
+                "PR #1 and PR #2 done",
+                &format!("Delivered. {hyprland}"),
+                &[
+                    "deliver:the editor:\"PR #1\":enter=false",
+                    "link:the editor:1",
+                    "deliver:the editor:\" and PR #2 done\":enter=false",
+                ],
+            ),
+            (
+                t3,
+                FakeHost::default().failing(
+                    "link_reference",
+                    HostError::NothingTyped("The window changed.".to_owned()),
+                ),
+                CaptureRoute::Paste,
+                "PR #1 done",
+                partial,
+                &[
+                    "deliver:the editor:\"PR #1\":enter=false",
+                    "link:the editor:1",
+                    "copy:\"PR #1 done\"",
+                ],
+            ),
+            (
+                plain,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "look at PR #1114 please",
+                "Delivered.",
+                &["deliver:the editor:\"look at PR #1114 please\":enter=false"],
+            ),
+            (
+                t3,
+                FakeHost::default().offering(&[1114]),
+                CaptureRoute::Paste,
+                "see hashtag #1114",
+                "Delivered.",
+                &["deliver:the editor:\"see hashtag #1114\":enter=false"],
+            ),
+        ] {
+            let delivery = Delivery::new(host);
+            let recorder = Recorder::disabled();
+            let config = DesktopConfig::from_json_str(config).unwrap();
+            let bound = delivery.bind(&recorder).await;
+            let finished = delivery
+                .finish(&accepted(route, text), &bound, &config, &recorder)
+                .await
+                .unwrap();
+            assert_eq!(finished.notice, notice, "{text}");
+            assert_eq!(
+                delivery.host.calls(),
+                [&["capture_target"][..], expected].concat(),
+                "{text}"
             );
         }
     }

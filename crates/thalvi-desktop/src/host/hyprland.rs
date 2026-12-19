@@ -16,7 +16,7 @@ use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
+    InputCall, Linking, MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
 };
 
 use crate::hold::{HoldChange, KeyBind, KeyName};
@@ -142,6 +142,8 @@ const NO_FOCUSED_WINDOW: &str = "The desktop did not identify the focused window
 const FOCUS_FAILED: &str = "The target could not be focused.";
 const INVALID_WINDOW_LIST: &str = "The desktop returned an invalid window list.";
 const NOTHING_TYPED: &str = " Nothing was pasted.";
+const LINK_UNSUPPORTED: &str =
+    "Thalvi can link pull requests on Windows only so far, so the number stays as text.";
 const ENTER_FAILED: &str = "The text was pasted, but Thalvi may not have pressed Enter. Check the window before trying again.";
 
 /// One window as `hyprctl -j` prints it; any field may be absent, as for no focused window.
@@ -593,6 +595,10 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         Ok(AudioDelivery::after_paste(
             &self.paste_shortcut(target, &key),
         ))
+    }
+
+    fn link_reference(&self, _target: &Window, _number: u32) -> Result<Linking, HostError> {
+        Err(HostError::Unsupported(LINK_UNSUPPORTED.to_owned()))
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -1344,6 +1350,7 @@ mod tests {
             classes: classes.iter().map(|class| (*class).to_owned()).collect(),
             executables: Vec::new(),
             shortcut,
+            references: None,
         };
         let windows = || {
             vec![
@@ -1393,6 +1400,7 @@ mod tests {
                 ],
                 key: "Return".to_owned(),
             }),
+            references: None,
         };
         let host = desktop(vec![row("0x1", 1, "code", 0)], "0x1", "0x1");
         assert_eq!(host.focus_app(&app), Ok(window("0x1", 1, "code")));

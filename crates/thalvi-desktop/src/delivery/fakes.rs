@@ -9,8 +9,8 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, PasteKeys, PasteText,
-    Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys,
+    PasteText, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -133,6 +133,8 @@ pub struct FakeHost {
     input_calls: Arc<Mutex<Vec<InputCall>>>,
     probe: Arc<Mutex<Option<FakeProbe>>>,
     boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
+    /// The pull requests the bound window's menu highlights when asked to link them.
+    offered: Vec<u32>,
 }
 
 impl FakeHost {
@@ -182,6 +184,13 @@ impl FakeHost {
     #[must_use]
     pub fn watching_boxed(self, probe: Box<dyn FieldProbe>) -> Self {
         *self.boxed_probe.lock().expect("the fake host's lock") = Some(probe);
+        self
+    }
+
+    /// Highlights these pull requests when asked to link them; any other number is not offered.
+    #[must_use]
+    pub fn offering(mut self, numbers: &[u32]) -> Self {
+        self.offered = numbers.to_vec();
         self
     }
 
@@ -323,6 +332,15 @@ impl Host for FakeHost {
             AudioDelivery::PasteRequested
         } else {
             AudioDelivery::Copied
+        })
+    }
+
+    fn link_reference(&self, target: &FakeWindow, number: u32) -> Result<Linking, HostError> {
+        self.record("link_reference", format!("link:{}:{number}", target.0))?;
+        Ok(if self.offered.contains(&number) {
+            Linking::Linked
+        } else {
+            Linking::NotOffered
         })
     }
 

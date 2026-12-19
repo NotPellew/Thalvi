@@ -18,7 +18,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::report::UserError;
@@ -362,6 +362,37 @@ pub struct App {
     pub executables: Vec<String>,
     /// Pressed once the app is focused.
     pub shortcut: Option<Shortcut>,
+    /// What the app links when a reference is typed at the caret; `None` pastes references as text.
+    pub references: Option<References>,
+}
+
+impl App {
+    /// Whether `window` belongs to this app, by its Linux class or Windows executable, ignoring case.
+    #[must_use]
+    pub fn owns(&self, window: &WindowApp) -> bool {
+        self.classes
+            .iter()
+            .chain(&self.executables)
+            .any(|name| name.eq_ignore_ascii_case(window.app()))
+    }
+}
+
+/// The references an app turns into links when one is picked from its menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum References {
+    /// T3 Code: `#<n>` at the caret opens its pull request menu, and picking an entry attaches
+    /// that pull request to the draft.
+    T3PullRequest,
+}
+
+/// What came of asking the bound window to link a pull request reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linking {
+    /// The app highlighted that pull request and Tab picked it.
+    Linked,
+    /// The app highlighted no entry for that pull request in time, so no key was pressed.
+    NotOffered,
 }
 
 /// The outcome after publishing the WAV. A paste shortcut has no receipt from the app.
@@ -449,6 +480,16 @@ pub trait Host: Send + Sync {
         text: &PasteText,
         enter: bool,
     ) -> Result<Delivered, HostError>;
+
+    /// Waits a bounded time for `target`'s open menu to highlight pull request `number`, which a
+    /// paste ending in `#<number>` opens, then presses Tab to pick it. Never presses Enter, and
+    /// presses nothing unless that entry is highlighted.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] when this desktop cannot read the menu;
+    /// [`HostError::NothingTyped`] when the target closed or lost focus;
+    /// [`HostError::MaybePartial`] when it is not known whether Tab reached the window.
+    fn link_reference(&self, target: &Self::Target, number: u32) -> Result<Linking, HostError>;
 
     /// Puts `text` on the clipboard.
     ///
