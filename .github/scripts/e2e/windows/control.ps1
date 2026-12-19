@@ -7,23 +7,37 @@ function Test-ControlReady {
       ($state.state -eq 'failed' -and $state.failure.headline -match '^(No microphone found|Microphone not connected)'))
 }
 
-# A local window with the service's process name makes a foreground change observable.
+# The runner must have no Spotify association. Never displace or open a real player.
+$protocol = 'HKCU:\Software\Classes\spotify'
+if ((Test-Path 'Registry::HKEY_CLASSES_ROOT\spotify') -or
+    (Test-Path 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\spotify\UserChoice')) {
+  throw 'The Control smoke test requires a clean runner without a Spotify handler'
+}
 $source = Join-Path $OutDir 'player.cs'
-$playerExe = Join-Path $OutDir 'Spotify.exe'
+$playerExe = Join-Path (Resolve-Path $OutDir).Path 'Spotify.exe'
+$receipt = Join-Path $OutDir 'control.uri'
+if (Test-Path $receipt) { throw 'The Control fixture receipt already exists' }
 Set-Content -LiteralPath $source -Value @'
 using System.Windows.Forms;
 class Player {
-  [System.STAThread] static void Main() {
-    Application.Run(new Form { Text = "Thalvi control fixture" });
+  [System.STAThread] static void Main(string[] args) {
+    var receipt = System.IO.Path.Combine(Application.StartupPath, "control.uri");
+    bool exact = args.Length == 1 && args[0] == "spotify:search:One";
+    System.IO.File.AppendAllText(receipt, (exact ? "One" : "unexpected") + System.Environment.NewLine);
+    var player = new Form { Text = "Thalvi control fixture" };
+    player.Controls.Add(new Button { Text = "Log in" });
+    Application.Run(player);
   }
 }
 '@
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$playerExe" /reference:System.Windows.Forms.dll $source
 if ($LASTEXITCODE) { throw 'Could not build the Control window fixture' }
-$player = Start-Process $playerExe -PassThru
 $server = $null
+New-Item -Path $protocol | Out-Null
 try {
-  Wait-Until { $player.Refresh(); $player.MainWindowHandle -ne 0 } 'the player fixture'
+  New-ItemProperty -LiteralPath $protocol -Name 'URL Protocol' -Value '' -PropertyType String | Out-Null
+  $command = (Get-Item -LiteralPath $protocol).Name + '\shell\open\command'
+  [Microsoft.Win32.Registry]::SetValue($command, '', ('"{0}" "%1"' -f $playerExe))
   $ready = Join-Path $OutDir 'control.ready'
   $hold = Join-Path $OutDir 'control.hold'
   $reply = Join-Path $OutDir 'control.reply'
@@ -60,7 +74,15 @@ try {
       }
       Remove-Item -LiteralPath $hold
       Wait-Until { (Test-Path $requests) -and @(Select-String -Path $requests -Pattern '"answered"').Count -eq $count } 'the final transcript'
-      if (!$stop) { Wait-Until { [Windows]::Foreground() -eq $player.MainWindowHandle } 'the unstopped switch to the player' }
+      if ($stop) {
+        if (Test-Path $receipt) { throw 'Stop dispatched a Spotify search' }
+      } else {
+        Wait-Until {
+          $player = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $playerExe }
+          $player -and $player.MainWindowHandle -ne 0 -and [Windows]::Foreground() -eq $player.MainWindowHandle
+        } 'the unstopped switch to the player'
+        if ((Get-Content -LiteralPath $receipt -Raw).Trim() -cne 'One') { throw 'Expected exactly one search for One' }
+      }
     } finally {
       $changes = [Windows]::StopForegroundLog()
     }
@@ -68,8 +90,13 @@ try {
     if ([Windows]::GetClipboardSequenceNumber() -ne $sequence) { throw 'Control wrote to the clipboard' }
     if ((Focus-NotepadEditor) -cne $before) { throw 'Control changed the Notepad text' }
   }
-  Write-StepNote 'Injected Alt+C stopped a held Control final. Only the unstopped request focused the fixture. Notepad and clipboard unchanged.'
+  Write-StepNote 'Injected Alt+C stopped a held Control final. Only the unstopped request searched for One and focused the fixture. Notepad and clipboard unchanged.'
 } finally {
   if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
-  Stop-Process -Id $player.Id -Force -ErrorAction SilentlyContinue
+  try {
+    Remove-Item -LiteralPath $protocol -Recurse -Force
+  } finally {
+    Get-Process -Name Spotify -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -eq $playerExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+  }
 }
