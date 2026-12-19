@@ -20,11 +20,10 @@ earlier runs, everything else is a proposal.
 - **Stop needs no listener.** The hook signals Stop before swallowing it; overlay and Stop key need neither hook nor
   Raw Input; Stop is never filtered, and dispatch waits while listener health is unknown. Why: hooks stall and vanish
   silently. Rejected: one listener for Stop.
-- **Scoped element model, effects confirmed.** Patterns are cached for the active window; handles re-bind only by
-  unique fingerprint, without grants. An effect counts on a matching event on the bound target or, after the event
-  deadline and within the action deadline, one read of that target showing the declared value; else it is unknown,
-  never retried. Why: warm Edge/Electron call to event 13-24 ms p50 vs 1.5 s for Edge's whole Windows-MCP loop
-  (measured, Win 11). Rejected: snapshots; bare runtime IDs.
+- **Scoped element model, effects confirmed.** Patterns are cached for the active window; handles re-bind only by unique
+  fingerprint, without grants. An effect counts on a matching event on the bound target or, between event and action
+  deadline, one read of that target showing the declared value; else unknown. Why: warm Edge/Electron call to event
+  13-24 ms p50 vs 1.5 s for the Windows-MCP Edge loop (measured, Win 11). Rejected: snapshots; bare runtime IDs.
 - **Typed actions with checked effects.** Before dispatch: target identity, preconditions, foreground field for keys,
   hit test for pointer. Each action declares its effect and ends applied, not applied, unknown, not dispatched or
   cancelled by a deadline; a modal or focus jump pauses. Nothing uncertain or cancelled is retried in any lane.
