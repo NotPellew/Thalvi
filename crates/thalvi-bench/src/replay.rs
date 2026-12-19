@@ -49,17 +49,22 @@ pub fn timeline<'a>(
         _ => seconds(final_at)?,
     };
     steps.push((end, None, Some(Hypothesis::Final(last))));
-    let mut out = Vec::new();
+    let mut out: Vec<Commit> = Vec::new();
     let mut revised = false;
     for group in steps.chunk_by(|a, b| a.0 == b.0) {
         let (now, arrival, _) = group[0];
         let changes = rule.advance(now, group.iter().filter_map(|step| step.2));
         for change in changes {
-            if change.at == end {
+            let at = arrival.unwrap_or(change.at.as_secs_f64());
+            // A catch-up batch can cross a deadline and replace its words in one delivery.
+            if change.at == end || (now == end && arrival.is_some()) {
                 revised |= change.revised;
+            } else if let Some(previous) = out.last_mut().filter(|c| c.at.total_cmp(&at).is_eq()) {
+                previous.words = words(&change.text);
+                previous.revised |= change.revised;
             } else {
                 out.push(Commit {
-                    at: arrival.unwrap_or(change.at.as_secs_f64()),
+                    at,
                     words: words(&change.text),
                     revised: change.revised,
                 });
@@ -77,8 +82,6 @@ pub fn timeline<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-    use thalvi_desktop::recognizer::prefix::keeps;
 
     fn commits(
         quiet: f64,
@@ -259,65 +262,6 @@ mod tests {
         );
     }
 
-    /// Hypotheses spelled from `steps`: each keeps some of the previous letters, adds some, and spaces them by a
-    /// bit mask, as recognizers respace and rewrite text.
-    fn spelled(steps: &[(usize, String, u16, u8)]) -> Vec<(f64, Vec<String>)> {
-        let mut letters = String::new();
-        let mut tenths = 10;
-        let mut out: Vec<(f64, Vec<String>)> = Vec::new();
-        for (keep, added, spaces, gap) in steps {
-            letters.truncate((*keep).min(letters.len()));
-            letters.push_str(added);
-            tenths += u32::from(*gap);
-            let text: String = letters
-                .chars()
-                .enumerate()
-                .flat_map(|(i, c)| [Some(c), (spaces >> (i % 16) & 1 == 1).then_some(' ')])
-                .flatten()
-                .collect();
-            let hypothesis = words(&text);
-            if out.last().is_none_or(|(_, last)| *last != hypothesis) {
-                out.push((f64::from(tenths) / 10.0, hypothesis));
-            }
-        }
-        out
-    }
-
-    fn steps(
-        keep: impl Strategy<Value = usize>,
-    ) -> impl Strategy<Value = Vec<(usize, String, u16, u8)>> {
-        prop::collection::vec((keep, "[ab]{0,3}", any::<u16>(), 1u8..6), 2..9)
-    }
-
-    proptest! {
-        #[test]
-        fn growing_letters_are_never_revised_whatever_the_spacing(steps in steps(Just(usize::MAX))) {
-            let partials = spelled(&steps);
-            let (at, last) = &partials[partials.len() - 1];
-            let out = commits(0.3, &partials[..partials.len() - 1], at + 0.5, last);
-            prop_assert!(out.iter().all(|c| !c.revised), "{partials:?} {out:?}");
-        }
-
-        #[test]
-        fn committed_words_that_every_later_hypothesis_keeps_are_never_dropped(steps in steps(0usize..12)) {
-            let partials = spelled(&steps);
-            let (at, last) = &partials[partials.len() - 1];
-            let (heard, final_at) = (&partials[..partials.len() - 1], at + 0.5);
-            let out = commits(0.3, heard, final_at, last);
-            for (i, c) in out.iter().enumerate() {
-                for n in 1..=c.words.len() {
-                    let words = &c.words[..n];
-                    let kept = heard.iter().filter(|(at, _)| *at >= c.at).all(|(_, h)| keeps(words, h))
-                        && keeps(words, last);
-                    prop_assert!(
-                        !kept || out[i..].iter().all(|later| keeps(words, &later.words)),
-                        "{partials:?} {out:?}"
-                    );
-                }
-            }
-        }
-    }
-
     #[test]
     fn the_quiet_timer_is_one_and_a_half_median_intervals_rounded_up_to_a_tenth() {
         for (interval, timer) in [(0.18, 0.3), (0.2, 0.3), (0.3, 0.5), (0.34, 0.6)] {
@@ -327,13 +271,5 @@ mod tests {
                 quiet_timer(interval)
             );
         }
-    }
-
-    #[test]
-    fn text_is_compared_without_case_punctuation_or_sharp_s() {
-        assert_eq!(
-            words("Öffne den Backup-Job, ja? Straße don't"),
-            ["öffne", "den", "backup", "job", "ja", "strasse", "don", "t"]
-        );
     }
 }

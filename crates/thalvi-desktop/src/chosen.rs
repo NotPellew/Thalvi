@@ -20,7 +20,7 @@ use crate::models::ModelStore;
 use crate::openai_live::{OpenAiRecognizer, OpenAiSession};
 use crate::realtime::{RealtimeRecognizer, RealtimeSession};
 use crate::recognizer::{
-    Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
+    Observation, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
 };
 use crate::secondary::Language;
 use crate::transducer::{SpeechChoice, TransducerSource};
@@ -318,18 +318,13 @@ impl<L: Launcher> RecognizerSession for ChosenSession<L> {
         }
     }
 
-    async fn next_observation(
-        &mut self,
-    ) -> Result<crate::recognizer::Observation, RecognizerError> {
+    async fn next_observation(&mut self) -> Result<Observation, RecognizerError> {
         match self {
             Self::Local(session, speech) => session
                 .next_observation()
                 .await
                 .map_err(|error| named(speech, error)),
-            _ => self
-                .next_event()
-                .await
-                .map(crate::recognizer::Observation::Arrival),
+            _ => self.next_event().await.map(Observation::Arrival),
         }
     }
 

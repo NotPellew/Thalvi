@@ -393,6 +393,13 @@ mod tests {
         };
         let early = trace(TranscriptEvent::Progress);
         let tied = trace(TranscriptEvent::Final("open edge".into()));
+        let mut catch_up = trace(TranscriptEvent::Partial("open chrome".into()));
+        catch_up.partials.remove(2);
+        let same_batch = report(&[&catch_up], &phrases, Some(0.3)).expect("report");
+        assert!(
+            same_batch.contains("| first actionable | 1 | 1 | 0 |"),
+            "{same_batch}"
+        );
         let report = report(&[&early, &tied], &phrases, Some(0.32)).expect("report");
         assert!(
             report.contains("| first actionable | 2 | 2 | 1 | 0 | 0 | 0 | 0.20 s"),

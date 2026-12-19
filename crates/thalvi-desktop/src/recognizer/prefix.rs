@@ -241,6 +241,7 @@ mod tests {
     use crate::recognizer::{
         FakeRecognizer, Observation, Recognizer, RecognizerEvent, RecognizerSession,
     };
+    use proptest::prelude::*;
 
     const STREAMING: Source = Source::Local(CatalogSpeech::Nemotron160ms);
 
@@ -416,5 +417,116 @@ mod tests {
                 ]
             );
         }
+    }
+    #[test]
+    fn growth_and_respacing_preserve_words_until_the_spelling_changes() {
+        for (first, next, expected) in [
+            ("back", "backup", None),
+            ("open edge", "openedge", None),
+            ("open edge", "open chrome", Some("open")),
+            ("open edge", "", Some("")),
+            ("close this tablet", "close this taboo", Some("close this")),
+            ("open edge now", "openedgelater", Some("openedge")),
+        ] {
+            let mut rule = Committer::new(STREAMING);
+            rule.advance(Duration::ZERO, [Partial(first)]);
+            let at = Duration::from_millis(80);
+            assert_eq!(
+                rule.advance(at, [Partial(&format!("{first} please"))]),
+                [Change {
+                    at,
+                    text: first.into(),
+                    revised: false
+                }]
+            );
+            let at = Duration::from_millis(160);
+            assert_eq!(
+                rule.advance(at, [Partial(next)]),
+                expected
+                    .map(|text| Change {
+                        at,
+                        text: text.into(),
+                        revised: true
+                    })
+                    .as_slice(),
+                "{first} to {next}"
+            );
+        }
+    }
+
+    /// Hypotheses spelled from `steps`: each keeps some of the previous letters, adds some, and spaces them by a
+    /// bit mask, as recognizers respace and rewrite text.
+    fn spelled(steps: &[(usize, String, u16, u8)]) -> Vec<(Duration, Vec<String>)> {
+        let mut letters = String::new();
+        let mut tenths = 10;
+        let mut out: Vec<(Duration, Vec<String>)> = Vec::new();
+        for (keep, added, spaces, gap) in steps {
+            letters.truncate((*keep).min(letters.len()));
+            letters.push_str(added);
+            tenths += u32::from(*gap);
+            let text: String = letters
+                .chars()
+                .enumerate()
+                .flat_map(|(i, c)| [Some(c), (spaces >> (i % 16) & 1 == 1).then_some(' ')])
+                .flatten()
+                .collect();
+            let hypothesis = words(&text);
+            if out.last().is_none_or(|(_, last)| *last != hypothesis) {
+                out.push((Duration::from_millis(u64::from(tenths) * 100), hypothesis));
+            }
+        }
+        out
+    }
+
+    fn steps(
+        keep: impl Strategy<Value = usize>,
+    ) -> impl Strategy<Value = Vec<(usize, String, u16, u8)>> {
+        prop::collection::vec((keep, "[ab]{0,3}", any::<u16>(), 1u8..6), 2..9)
+    }
+
+    fn changes(trace: &[(Duration, Vec<String>)]) -> Vec<Change> {
+        let mut rule = Committer::new(STREAMING);
+        let ((at, last), heard) = trace.split_last().expect("nonempty trace");
+        let mut out = Vec::new();
+        for (time, hypothesis) in heard {
+            out.extend(rule.advance(*time, [Partial(&hypothesis.join(" "))]));
+        }
+        out.extend(rule.advance(*at + Duration::from_millis(500), [Final(&last.join(" "))]));
+        out
+    }
+
+    proptest! {
+        #[test]
+        fn growing_letters_are_never_revised_whatever_the_spacing(steps in steps(Just(usize::MAX))) {
+            let partials = spelled(&steps);
+            let out = changes(&partials);
+            prop_assert!(out.iter().all(|c| !c.revised), "{partials:?} {out:?}");
+        }
+
+        #[test]
+        fn committed_words_that_every_later_hypothesis_keeps_are_never_dropped(steps in steps(0usize..12)) {
+            let partials = spelled(&steps);
+            let out = changes(&partials);
+            for (i, c) in out.iter().enumerate() {
+                let committed = words(&c.text);
+                for n in 1..=committed.len() {
+                    let prefix = &committed[..n];
+                    let kept = partials.iter().filter(|(at, _)| *at >= c.at).all(|(_, h)| keeps(prefix, h))
+                        && keeps(prefix, &partials.last().expect("nonempty trace").1);
+                    prop_assert!(
+                        !kept || out[i..].iter().all(|later| keeps(prefix, &words(&later.text))),
+                        "{partials:?} {out:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_compared_without_case_punctuation_or_sharp_s() {
+        assert_eq!(
+            words("Öffne den Backup-Job, ja? Straße don't"),
+            ["öffne", "den", "backup", "job", "ja", "strasse", "don", "t"]
+        );
     }
 }

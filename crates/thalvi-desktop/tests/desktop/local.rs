@@ -18,9 +18,10 @@ use thalvi_desktop::local::{LocalRecognizer, ModelSource, SpeechModel, SpeechStr
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::models::{CatalogSpeech, ModelStore};
 use thalvi_desktop::phrases::WordList;
+use thalvi_desktop::recognizer::prefix::{Change, Committer, Hypothesis, Source as PrefixSource};
 use thalvi_desktop::recognizer::{
-    RELEASE_LIMIT, REPLAYED_RELEASE_LIMIT, Recognizer, RecognizerError, RecognizerEvent,
-    RecognizerSession,
+    Observation, RELEASE_LIMIT, REPLAYED_RELEASE_LIMIT, Recognizer, RecognizerError,
+    RecognizerEvent, RecognizerSession,
 };
 use thalvi_desktop::report::UserError;
 use thalvi_desktop::transducer::{SpeechChoice, TransducerSource};
@@ -554,6 +555,83 @@ async fn a_batching_stream_drains_queued_frames_together_before_ending_the_input
     session.close().await;
     let metric = rig.metric().await;
     assert_eq!(metric["frames"], 5);
+}
+
+#[tokio::test]
+async fn queued_silence_settles_at_the_same_decoded_position_in_one_batch_or_frame_by_frame() {
+    for batch in [false, true] {
+        let (first, gate) = gate();
+        let (second, batch_gate) = self::gate();
+        let rig = rig(
+            "quiet",
+            |n| {
+                Ok(match n {
+                    0 => vec![partial("open")],
+                    2 => vec![partial("open edge")],
+                    _ => Vec::new(),
+                })
+            },
+            Some(gate),
+            0,
+        );
+        if batch {
+            rig.then_batch();
+            rig.then_gate_batch(batch_gate);
+        }
+        let mut session = rig.recognizer.connect().await.expect("connects");
+        session.send_frame(&FRAME).await.expect("send");
+        first.model_started();
+        for _ in 0..2 {
+            session.send_frame(&FRAME).await.expect("send");
+        }
+        first.release();
+        if batch {
+            second.model_started();
+        }
+        for _ in 0..4 {
+            session.send_frame(&FRAME).await.expect("send");
+        }
+        second.release();
+        session.input_ended();
+        let mut rule = Committer::new(PrefixSource::Local(CatalogSpeech::Unified160ms));
+        let mut changes = Vec::new();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let Observation::Decoded { position, event } =
+                    session.next_observation().await.expect("worker")
+                else {
+                    panic!("missing audio position")
+                };
+                match event {
+                    Some(RecognizerEvent::Partial(text)) => {
+                        changes.extend(rule.advance(position, [Hypothesis::Partial(&text)]))
+                    }
+                    None => changes.extend(rule.advance(position, [])),
+                    Some(RecognizerEvent::Ended) => break,
+                    Some(RecognizerEvent::Final(_)) => panic!("no final in this script"),
+                }
+            }
+        })
+        .await
+        .expect("batch drained");
+        assert_eq!(
+            changes,
+            [
+                Change {
+                    at: Duration::from_millis(240),
+                    text: "open".into(),
+                    revised: false
+                },
+                Change {
+                    at: Duration::from_millis(540),
+                    text: "open edge".into(),
+                    revised: false
+                },
+            ]
+        );
+        session.close().await;
+        let _ = rig.metrics().await;
+    }
 }
 
 #[tokio::test]
