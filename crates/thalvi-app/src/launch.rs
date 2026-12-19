@@ -299,6 +299,7 @@ mod tests {
             (&["thalvi-desktop", "--login"][..], false),
             (&["thalvi-desktop", "toggle"][..], false),
             (&["thalvi-desktop", "watch"][..], false),
+            (&["thalvi-desktop", "control-check"][..], false),
             (&["thalvi-desktop", "a", "b"][..], true),
             (&[][..], true),
         ] {

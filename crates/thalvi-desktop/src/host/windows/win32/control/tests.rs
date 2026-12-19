@@ -65,7 +65,7 @@ fn only_an_unlocked_local_desktop_can_act_at_or_below_its_integrity() {
                 unlocked: None,
                 ..LOCAL
             },
-            Err(Locked),
+            Err(Session),
         ),
         (
             Console {
