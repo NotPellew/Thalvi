@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC1091,SC2034,SC2154  # root, rig, check, probe, victim_pid come from the sourcing script; out is read by speech
+# shellcheck shell=bash disable=SC1091,SC2034,SC2154,SC2329  # root, rig, check, probe, victim_pid come from caller; out is read by speech; await callbacks are indirect
 # Spoken-endings clip preparation (with optional THALVI_CLIPS_CACHE) and case runner shared by
 # `spoken-endings` (standalone) and `appimage-smoke` (when THALVI_SPOKEN_ENDINGS_OUT is set).
 
@@ -94,13 +94,15 @@ b.connect("changed",changed); w.add(v); w.connect("destroy",Gtk.main_quit); w.sh
     local id=$1 wav=$2 outcome=$3 route=$4 expected=$5 paste=$6 enter=$7
     local case_out=$cases_out/$id
     local metrics=$run_dir/home/.local/share/thalvi/recordings/metrics.jsonl
-    local before clip_text target_text
+    local before metric_lines clip_text target_text
     mkdir -p "$case_out"
     "$rig" sh "$run_dir" xdotool key --clearmodifiers ctrl+a
     "$rig" sh "$run_dir" xdotool key --clearmodifiers Delete
     await 8 "the text field to clear ($id)" test ! -s "$run_dir/out/target.txt"
     timeout 8 "$rig" gnome "$run_dir" clip-set "$sentinel"
     before=$(count_spoken_file_captures "$run_dir")
+    metric_lines=0
+    [[ -f $metrics ]] && metric_lines=$(wc -l < "$metrics" | tr -d ' ')
 
     timeout 90 "$rig" ctl "$run_dir" feed "$wav" > "$case_out/committed-feed.json"
     jq -e '.ok == true' "$case_out/committed-feed.json" >/dev/null
@@ -121,14 +123,15 @@ b.connect("changed",changed); w.add(v); w.connect("destroy",Gtk.main_quit); w.sh
       await 8 "Ctrl+V in the text field ($id)" test -s "$run_dir/out/target.txt"
       if [[ $enter == yes ]]; then
         timeout 8 "$rig" gnome "$run_dir" key Return >/dev/null
-        await 8 "Return in the text field ($id)" grep -q $'\n' "$run_dir/out/target.txt"
+        has_newline() { (( $(wc -l < "$run_dir/out/target.txt") >= 1 )); }
+        await 8 "Return in the text field ($id)" has_newline
       fi
       cp "$run_dir/out/target.txt" "$case_out/target.txt"
       target_text=$(head -n 1 "$case_out/target.txt")
       "$check" transcript "$expected" "$target_text"
-      jq -se 'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok") and
-        any(.[]; .event == "desktop_host_call" and .call == "deliver" and .outcome == "ok")' \
-        "$metrics" >/dev/null
+      tail -n +"$((metric_lines + 1))" "$metrics" | jq -se \
+        'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok") and
+        any(.[]; .event == "desktop_host_call" and .call == "deliver" and .outcome == "ok")' >/dev/null
     else
       [[ ! -s $run_dir/out/target.txt ]] || {
         echo "$id: the text field received unexpected text: $(cat "$run_dir/out/target.txt")" >&2
@@ -138,7 +141,8 @@ b.connect("changed",changed); w.add(v); w.connect("destroy",Gtk.main_quit); w.sh
         echo "$id: the clipboard changed to $clip_text" >&2
         return 1
       }
-      jq -se 'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok")' "$metrics" >/dev/null
+      tail -n +"$((metric_lines + 1))" "$metrics" | jq -se \
+        'any(.[]; .event == "desktop_transcription_ready" and .outcome == "ok")' >/dev/null
     fi
     target_focused || { echo "$id: the text field lost focus" >&2; return 1; }
     cp "$metrics" "$case_out/metrics.jsonl"

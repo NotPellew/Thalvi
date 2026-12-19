@@ -69,6 +69,7 @@ class MutantsShards(unittest.TestCase):
             (12, 8, 4, 3),
             (30, 30, 4, 4),
             (30, 1, 7, 1),
+            (90, 10, 7, 1),
         ]
         for desktop, app, d_shards, a_shards in cases:
             with self.subTest(desktop=desktop, app=app):

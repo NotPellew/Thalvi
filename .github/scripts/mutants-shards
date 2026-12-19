@@ -17,10 +17,18 @@ if [[ ${1:-} == --packages ]]; then
   d_shards=$(( desktop > 0 ? (desktop + per_shard - 1) / per_shard : 0 ))
   a_shards=$(( app > 0 ? (app + per_shard - 1) / per_shard : 0 ))
   while (( d_shards + a_shards > max_shards )); do
-    if (( d_shards >= a_shards && d_shards > 1 )); then
+    if (( d_shards <= 1 )); then
+      a_shards=$((a_shards - 1))
+    elif (( a_shards <= 1 )); then
       d_shards=$((d_shards - 1))
     else
-      a_shards=$((a_shards - 1))
+      d_next=$(( (desktop + d_shards - 2) / (d_shards - 1) ))
+      a_next=$(( (app + a_shards - 2) / (a_shards - 1) ))
+      if (( d_next < a_next || (d_next == a_next && d_shards >= a_shards) )); then
+        d_shards=$((d_shards - 1))
+      else
+        a_shards=$((a_shards - 1))
+      fi
     fi
   done
   shards=$((d_shards + a_shards))

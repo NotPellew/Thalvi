@@ -239,10 +239,14 @@ jobs:
           path: spoken-clips-cache
           key: spoken-clips-v1-${{ hashFiles('.github/scripts/e2e/gnome/spoken-endings', '.github/scripts/e2e/gnome/spoken-endings-cases', '.github/scripts/e2e/speech') }}
       - if: needs.changes.outputs.bundle != 'false'
+        id: apt-week
+        run: printf 'week=%s\n' "$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - if: needs.changes.outputs.bundle != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gnome-apt-cache
-          key: gnome-apt-v1-ubuntu-26.04-clips-${{ steps.spoken-clips.outputs.cache-hit == 'true' }}
+          key: gnome-apt-v1-ubuntu-26.04-clips-${{ steps.spoken-clips.outputs.cache-hit == 'true' }}-${{ steps.apt-week.outputs.week }}
+          restore-keys: gnome-apt-v1-ubuntu-26.04-clips-${{ steps.spoken-clips.outputs.cache-hit == 'true' }}-
       - if: needs.changes.outputs.bundle != 'false'
         name: Update Ubuntu package indexes
         run: |
@@ -406,12 +410,12 @@ jobs:
         with:
           prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Exact Cargo.lock key so stage_windows_webgpu can trust cached DLLs to match ort-sys.
+      # Separate prefix and exact Cargo.lock key so desktop-windows fallback restores never mix older DLLs into packaging.
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/AppData/Local/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: ort-binaries-pkg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -592,6 +596,7 @@ jobs:
         with:
           python-version-file: .python-version
       - run: .github/scripts/gates docs
+      - run: python3 .github/scripts/test-hygiene && python3 .github/scripts/test-hygiene.test.py
 
   release:
     name: release

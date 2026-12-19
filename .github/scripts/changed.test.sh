@@ -50,7 +50,7 @@ check issues .github/scripts/mutants-local.test.sh
 check issues .github/scripts/mutants-isolated
 check 'desktop app desktop-ui' crates/thalvi-desktop/src/a.rs crates/thalvi-app/src/b.rs crates/thalvi-app/ui/src/c.ts
 check none README.md decisions/app.md .agents/skills/verify-thalvi/SKILL.md .github/pull_request_template.md
-check none .agents/skills/formal-hold-keys/scripts/check.py .agents/skills/formal-capture-cancel/CaptureCancel.tla
+check formal .agents/skills/formal-hold-keys/scripts/check.py .agents/skills/formal-capture-cancel/CaptureCancel.tla
 check none desktop/browse-bench/bench_browse.py desktop/browse-bench/README.md
 check all desktop/other/bench.py
 check speech speech/README.md
@@ -112,6 +112,7 @@ plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate PLAN gates 
 plan 'PLAN gates docs PLAN gates speech' speech/asr/app.py
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/mutants-local
+plan 'PLAN gates docs PLAN gates formal' .agents/skills/formal-hold-keys/scripts/check.py
 if [[ -n $all_plan ]]; then
   plan "$all_plan" Cargo.toml
 fi

@@ -510,11 +510,12 @@ jobs:
 
   verified:
     name: verified
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
+    needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: >-
       github.ref == 'refs/heads/main' &&
       (inputs.scope || 'all') == 'all' &&
       needs.ci.result == 'success' &&
+      (needs.mutants-app-cache.result == 'success' || needs.mutants-app-cache.result == 'skipped') &&
       needs.mutants.result == 'success' &&
       needs.explore.result == 'success' &&
       needs.fuzz.result == 'success' &&
@@ -547,7 +548,7 @@ jobs:
 
   report:
     name: report
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
+    needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -2,7 +2,7 @@
 # Prints the units the changes from BASE to HEAD affect, space-separated,
 # `none` when only Markdown outside crates/ and speech/ changed, or
 # `all` when any change can affect everything or the diff can't be read.
-# Units: desktop app desktop-ui speech issues.
+# Units: desktop app desktop-ui speech issues formal.
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
@@ -25,8 +25,10 @@ while IFS= read -r file; do
     crates/thalvi-app/src/*) units+=(app) ;;
     speech/*) units+=(speech) ;;
     .github/scripts/issue-refs* | .github/scripts/mutants-local* | .github/scripts/mutants-isolated) units+=(issues) ;;
-    # `formal` always runs and selects skills from the diff; desktop/browse-bench is a standalone Windows bench.
-    .agents/skills/formal-*/* | desktop/browse-bench/*) ;;
+    # `formal` always runs in CI and selects skills from the diff; local `gates changed` runs it via the formal unit.
+    .agents/skills/formal-*/*) units+=(formal) ;;
+    # Standalone Windows benchmark scripts with no CI gate.
+    desktop/browse-bench/*) ;;
     *.md)
       if [[ $file == crates/* ]]; then
         echo all
@@ -45,6 +47,6 @@ if (( ${#units[@]} == 0 )); then
   exit 0
 fi
 
-for unit in desktop app desktop-ui speech issues; do
+for unit in desktop app desktop-ui speech issues formal; do
   if [[ " ${units[*]} " == *" $unit "* ]]; then echo "$unit"; fi
 done | paste -sd ' '
