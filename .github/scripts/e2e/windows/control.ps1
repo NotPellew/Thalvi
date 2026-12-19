@@ -1,4 +1,12 @@
 # Runs inside Invoke-FileDelivery, with its owned Notepad and clipboard helpers.
+function Test-ControlReady {
+  $state = Read-Thalvi state
+  return $state.ok -and !$state.paused -and $state.recognizer.kind -eq 'open_ai' -and
+    $state.recognizer.status -eq 'ready' -and
+    ($state.state -eq 'keyboard' -or
+      ($state.state -eq 'failed' -and $state.failure.headline -match '^(No microphone found|Microphone not connected)'))
+}
+
 # A local window with the service's process name makes a foreground change observable.
 $source = Join-Path $OutDir 'player.cs'
 $playerExe = Join-Path $OutDir 'Spotify.exe'
@@ -27,7 +35,7 @@ try {
   $change = '{"desktop_control":true,"wake":{"enabled":false},"stt":{"entries":[{"kind":"open_ai","id":"upload","name":"Upload","active":true,"address":"http://127.0.0.1:18083/v1","model":"fake"}]}}'
   $saved = Read-Thalvi settings set $change
   if (!$saved.ok) { throw "Control settings refused: $($saved.error)" }
-  Wait-Until { (Read-Thalvi state).state -eq 'keyboard' } 'the file recognizer'
+  Wait-Until { Test-ControlReady } 'the file recognizer'
   foreach ($stop in $true, $false) {
     $before = Focus-NotepadEditor
     $sequence = [Windows]::GetClipboardSequenceNumber()
@@ -46,7 +54,7 @@ try {
         $pressedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         [System.Windows.Forms.SendKeys]::SendWait('%c')
         Wait-Until {
-          (Read-Thalvi state).state -eq 'keyboard' -and
+          (Test-ControlReady) -and
             @(Get-Announcement $app.Id | Where-Object { $_.At -ge $pressedAt -and $_.Text -eq 'Stopped.' }).Count -gt 0
         } 'Stop before the recognizer answers' 5
       }

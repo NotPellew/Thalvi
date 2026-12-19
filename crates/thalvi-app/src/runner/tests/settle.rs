@@ -546,7 +546,11 @@ impl GatedWatch {
             off
         };
         self.link.send(Control::Apply(Box::new(change)));
-        let control = self.runner.control.recv().await.unwrap();
+        let control = self
+            .runner
+            .control
+            .try_recv()
+            .expect("settings change was not queued");
         tokio::time::timeout(WAIT, Box::pin(self.runner.handle(control)))
             .await
             .expect("the runner applied the change without a rebuild");
@@ -557,7 +561,11 @@ impl GatedWatch {
         if !retune {
             let on = self.on.clone();
             self.link.send(Control::Apply(Box::new(on)));
-            let control = self.runner.control.recv().await.unwrap();
+            let control = self
+                .runner
+                .control
+                .try_recv()
+                .expect("settings change was not queued");
             tokio::time::timeout(WAIT, Box::pin(self.runner.handle(control)))
                 .await
                 .expect("the runner applied the change without a rebuild");

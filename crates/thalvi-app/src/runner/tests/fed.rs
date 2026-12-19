@@ -689,35 +689,24 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
         Fail,
         Timeout,
     }
+    const SPOTIFY: &str = "play One on Spotify";
     for (words, end, expected) in [
         ("book a flight", End::Final, "Can't do that yet."),
         (
-            "play One on Spotify",
+            SPOTIFY,
             End::LateStop,
             "Stopped. Foreground change may have finished.",
         ),
-        (
-            "play One on Spotify",
-            End::Final,
-            "Could not confirm playback",
-        ),
+        (SPOTIFY, End::Final, "Could not confirm playback"),
         (
             "play Yellow by Coldplay on Spotify",
             End::Final,
             "Playing Yellow by Coldplay",
         ),
-        ("play One on Spotify", End::Stop, "Stopped."),
-        ("play One on Spotify", End::Cancel, "Stopped."),
-        (
-            "play One on Spotify",
-            End::Fail,
-            "Disconnected. No command ran.",
-        ),
-        (
-            "play One on Spotify",
-            End::Timeout,
-            "Recognition timed out.",
-        ),
+        (SPOTIFY, End::Stop, "Stopped."),
+        (SPOTIFY, End::Cancel, "Stopped."),
+        (SPOTIFY, End::Fail, "Disconnected. No command ran."),
+        (SPOTIFY, End::Timeout, "Recognition timed out."),
         (
             "play One on YouTube",
             End::Final,
@@ -726,10 +715,16 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
     ] {
         LocalSet::new()
             .run_until(async {
-                let options=FedOptions{stop_during_focus: matches!(end,End::LateStop), ..FedOptions::default()};
-                let mut script = FedRun::configured(false, false, options);
-                yield_until("not listening", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
+                let no_mic = matches!(end, End::Stop);
+                let spoken = crate::announcement::tests::Spoken::default();
+                let options = FedOptions {
+                    stop_during_focus: matches!(end, End::LateStop),
+                    announcer: Some(Arc::new(spoken.clone())),
+                    ..FedOptions::default()
+                };
+                let mut script = FedRun::configured(no_mic, false, options);
+                yield_until("input not ready", || {
+                    if no_mic { script.missing_mic() } else { matches!(&*script.status.borrow(), Status::Listening) }
                 }).await;
                 assert!(script.link.command.press().is_err());
                 script.link.command.enable(true);
@@ -759,11 +754,19 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                         script.server.emit(final_words());
                     }
                 }
-                status_until(&mut script.status, "no command result", |status| {
-                    matches!(status, Status::Done { route: CaptureRoute::Control, .. })
-                }).await;
-                let status = script.link.status();
-                assert!(matches!(&status, Status::Done {notice, ..} if notice.starts_with(expected)), "{status:?}");
+                if no_mic {
+                    pump_until("missing microphone notice did not return", || script.missing_mic()).await;
+                    assert!(spoken.said().iter().any(|message| message == expected), "{:?}", spoken.said());
+                    script.missing.set(false);
+                    script.link.send(Control::SetListening(true));
+                    pump_until("microphone did not reopen", || script.audio.borrow().active.is_some()).await;
+                } else {
+                    status_until(&mut script.status, "no command result", |status| {
+                        matches!(status, Status::Done { route: CaptureRoute::Control, .. })
+                    }).await;
+                    let status = script.link.status();
+                    assert!(matches!(&status, Status::Done {notice, ..} if notice.starts_with(expected)), "{status:?}");
+                }
                 script.link.hold_input().set_action(Action::PasteLast, true);
                 status_until(&mut script.status, "no Paste Last refusal", |status| {
                     matches!(status, Status::Failed {notice, ..} if notice == Refusal::NothingToPaste.notice())
