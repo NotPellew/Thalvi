@@ -192,7 +192,7 @@ struct Row {
 }
 
 impl Row {
-    pub(super) fn window(self) -> Option<(i64, Window)> {
+    fn window(self) -> Option<(i64, Window)> {
         let address = self.address.filter(|address| {
             address
                 .strip_prefix("0x")
@@ -886,7 +886,7 @@ mod tests {
         format!(r#"{{"keyboards": [{}], "mice": []}}"#, rows.join(","))
     }
 
-    fn window(address: &str, pid: u32, class: &str) -> Window {
+    pub(super) fn window(address: &str, pid: u32, class: &str) -> Window {
         Window {
             address: address.to_owned(),
             pid,
