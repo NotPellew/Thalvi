@@ -14,3 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 thalvi-desktop = { path = "../thalvi-desktop" }
 tokio.workspace = true
+
+[dev-dependencies]
+# Property tests of the stable-prefix rule over random respacings.
+proptest.workspace = true

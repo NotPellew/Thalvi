@@ -1,5 +1,7 @@
 //! The decided stable-prefix rule, replayed over recorded partials: which words would have been committed, and when.
 
+use std::collections::BTreeSet;
+
 /// Words in the shape the rule compares them: lowercase, no punctuation, hyphens and apostrophes as spaces, ß as ss.
 pub fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -28,36 +30,21 @@ pub fn quiet_timer(median_interval: f64) -> f64 {
     ((15.0 * median_interval * 1e6).round() / 1e6).ceil() / 10.0
 }
 
-/// The letters of `words`, without the spaces between them.
-fn letters(words: &[String]) -> usize {
-    words.iter().map(String::len).sum()
+/// Where each word of `words` ends, counted in letters without spaces.
+fn ends(words: &[String]) -> impl Iterator<Item = usize> + '_ {
+    words.iter().scan(0, |end, word| {
+        *end += word.len();
+        Some(*end)
+    })
 }
 
-/// The letters `a` and `b` share from the start, ignoring spacing, cut back to the last point that ends a word in
-/// either, so a shared stem such as "tab" in "tablet" and "taboo" is never a word of its own.
-fn shared(a: &[String], b: &[String]) -> usize {
-    let same: usize = a
-        .concat()
-        .chars()
-        .zip(b.concat().chars())
+/// How many leading letters `a` and `b` share.
+fn same(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
         .take_while(|(x, y)| x == y)
         .map(|(c, _)| c.len_utf8())
-        .sum();
-    let ends = |words: &[String]| {
-        words
-            .iter()
-            .scan(0, |end, word| {
-                *end += word.len();
-                Some(*end)
-            })
-            .collect::<Vec<_>>()
-    };
-    ends(a)
-        .into_iter()
-        .chain(ends(b))
-        .filter(|end| *end <= same)
-        .max()
-        .unwrap_or(0)
+        .sum()
 }
 
 /// Whether `hypothesis` still spells every committed letter, wherever its spaces fall.
@@ -65,24 +52,59 @@ pub fn keeps(committed: &[String], hypothesis: &[String]) -> bool {
     hypothesis.concat().starts_with(&committed.concat())
 }
 
-/// The first `count` letters of `hypothesis`, in its words; the last word may be cut short.
-fn cut(hypothesis: &[String], mut count: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for word in hypothesis {
-        if count == 0 {
-            break;
-        }
-        let take = word.len().min(count);
-        out.push(word[..take].to_owned());
-        count -= take;
+/// Committed letters and the word ends they were committed at. A committed word end stays a cut point whatever
+/// spacing later hypotheses use, so a respaced hypothesis can neither move nor erase it.
+#[derive(Default)]
+struct Committed {
+    letters: String,
+    ends: BTreeSet<usize>,
+}
+
+impl Committed {
+    /// The committed letters in the spacing of `hypothesis`, which spells them.
+    fn words(&self, hypothesis: &[String]) -> Vec<String> {
+        let held = self.letters.len();
+        let mut start = 0;
+        ends(hypothesis)
+            .filter(|&end| end < held)
+            .chain((held > 0).then_some(held))
+            .map(|end| {
+                let word = self.letters[start..end].to_owned();
+                start = end;
+                word
+            })
+            .collect()
     }
-    out
+
+    /// The last word end at or before `limit` among the committed ends and `more`.
+    fn cut(&self, limit: usize, more: impl Iterator<Item = usize>) -> usize {
+        self.ends
+            .iter()
+            .copied()
+            .chain(more)
+            .filter(|&end| end <= limit)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Commits the first `to` letters of `hypothesis`, where a word ends. Committed words keep their ends; only
+    /// newly committed letters take the hypothesis's word ends.
+    fn set(&mut self, hypothesis: &[String], to: usize) {
+        let held = self.letters.len();
+        hypothesis.concat()[..to].clone_into(&mut self.letters);
+        self.ends.retain(|&end| end <= to);
+        self.ends
+            .extend(ends(hypothesis).filter(|&end| held < end && end <= to));
+        if to > 0 {
+            self.ends.insert(to);
+        }
+    }
 }
 
 /// Commits letters once one more partial agrees with them, or once they have been unchanged for `quiet` seconds;
-/// never on the first partial. Committed letters keep their place when spaces move or the last word grows; new
-/// letters wait like new words. `partials` are distinct hypotheses with their arrival times; the final commits
-/// everything.
+/// never on the first partial. Commits end at word ends: committed ones, or those of the partials compared, so a
+/// stem two partials share is no word, and moved spaces never retract anything. `partials` are distinct
+/// hypotheses with their arrival times; the final commits everything.
 pub fn commits(
     quiet: f64,
     partials: &[(f64, Vec<String>)],
@@ -90,79 +112,78 @@ pub fn commits(
     last: &[String],
 ) -> Vec<Commit> {
     let mut out: Vec<Commit> = Vec::new();
-    let mut committed: Vec<String> = Vec::new();
+    let mut committed = Committed::default();
     let mut since: Vec<f64> = Vec::new();
     let mut previous: &[String] = &[];
-    let mut commit = |committed: &mut Vec<String>, at: f64, words: Vec<String>, revised: bool| {
+    let mut commit = |at: f64, words: Vec<String>, revised: bool| {
         // Steps at one instant are one commit: nothing can act between them.
         match out.last_mut() {
             Some(last) if last.at.total_cmp(&at).is_eq() => {
-                last.words.clone_from(&words);
+                last.words = words;
                 last.revised |= revised;
             }
-            _ => out.push(Commit {
-                at,
-                words: words.clone(),
-                revised,
-            }),
+            Some(last) if last.words == words && !revised => {}
+            _ => out.push(Commit { at, words, revised }),
         }
-        *committed = words;
     };
     for (k, (at, hypothesis)) in partials.iter().enumerate() {
-        let agreed = shared(previous, hypothesis);
+        let text = hypothesis.concat();
+        let agreed = same(&previous.concat(), &text);
         // A word keeps the time since its letters last changed, wherever the spaces moved.
-        let mut was = previous.iter().zip(&since).scan(0, |end, (word, at)| {
-            *end += word.len();
-            Some((*end, *at))
-        });
-        let mut spelled = 0;
-        since = hypothesis
-            .iter()
-            .map(|word| {
-                spelled += word.len();
-                if spelled > agreed {
+        let mut was = ends(previous).zip(&since);
+        since = ends(hypothesis)
+            .map(|end| {
+                if end > agreed {
                     return *at;
                 }
-                was.find(|(end, _)| *end >= spelled)
-                    .map_or(*at, |(_, at)| at)
+                was.find(|(was_end, _)| *was_end >= end)
+                    .map_or(*at, |(_, at)| *at)
             })
             .collect();
-        if keeps(&committed, hypothesis) {
-            let respaced = cut(hypothesis, letters(&committed));
-            if respaced != committed {
-                commit(&mut committed, *at, respaced, false);
-            }
-        } else {
-            let held = shared(&committed, hypothesis);
-            commit(&mut committed, *at, cut(hypothesis, held), true);
+        if !text.starts_with(&committed.letters) {
+            let held = committed.cut(same(&committed.letters, &text), ends(hypothesis));
+            committed.set(hypothesis, held);
+            commit(*at, committed.words(hypothesis), true);
+        } else if !committed.letters.is_empty() {
+            // Moved spaces respell the committed words without taking any letter back.
+            commit(*at, committed.words(hypothesis), false);
         }
+        let shown = previous;
         previous = hypothesis;
         if k == 0 {
             continue;
         }
-        if agreed > letters(&committed) {
-            commit(&mut committed, *at, cut(hypothesis, agreed), false);
+        let to = committed.cut(agreed, ends(shown).chain(ends(hypothesis)));
+        if to > committed.letters.len() {
+            committed.set(hypothesis, to);
+            commit(*at, committed.words(hypothesis), false);
         }
         let next = partials.get(k + 1).map_or(final_at, |(at, _)| *at);
-        for i in 0..hypothesis.len() {
-            if letters(&hypothesis[..=i]) <= letters(&committed) {
+        for (end, word_since) in ends(hypothesis).zip(&since) {
+            if end <= committed.letters.len() {
                 continue;
             }
-            let quiet_at = at.max(since[i] + quiet);
+            let quiet_at = at.max(word_since + quiet);
             if quiet_at >= next {
                 break;
             }
-            commit(&mut committed, quiet_at, hypothesis[..=i].to_vec(), false);
+            committed.set(hypothesis, end);
+            commit(quiet_at, committed.words(hypothesis), false);
         }
     }
-    let revised = !keeps(&committed, last);
-    commit(&mut committed, final_at, last.to_vec(), revised);
+    let revised = !last.concat().starts_with(&committed.letters);
+    out.push(Commit {
+        at: final_at,
+        words: last.to_vec(),
+        revised,
+    });
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn said(script: &[(f64, &str)]) -> Vec<(f64, Vec<String>)> {
         script.iter().map(|(at, text)| (*at, words(text))).collect()
@@ -238,7 +259,7 @@ mod tests {
         let first = |commits: &[Commit]| {
             commits
                 .iter()
-                .find(|c| letters(&c.words) == 8)
+                .find(|c| c.words.concat().len() == 8)
                 .map(|c| c.at)
         };
         assert_eq!(first(&joined), Some(1.6), "{joined:?}");
@@ -278,6 +299,19 @@ mod tests {
     }
 
     #[test]
+    fn committed_word_ends_survive_respacing() {
+        let partials = said(&[
+            (1.0, "open edge"),
+            (1.1, "open edge now"),
+            (1.2, "openedgenowplease"),
+            (1.3, "openedgelater"),
+        ]);
+        let out = commits(0.3, &partials, 3.0, &words("openedgelater"));
+        let revision = out.iter().find(|c| c.revised).map(|c| c.words.concat());
+        assert_eq!(revision, Some("openedge".into()), "{out:?}");
+    }
+
+    #[test]
     fn a_stem_two_partials_share_is_not_a_word() {
         let partials = said(&[(1.0, "close this tablet"), (1.1, "close this taboo")]);
         let stem = commits(0.3, &partials, 3.0, &words("close this taboo"));
@@ -298,6 +332,62 @@ mod tests {
                 .all(|c| c.words.last().is_none_or(|w| w != "tab")),
             "{revised:?}"
         );
+    }
+
+    /// Hypotheses spelled from `steps`: each keeps some of the previous letters, adds some, and spaces them by a
+    /// bit mask, as recognizers respace and rewrite text.
+    fn spelled(steps: &[(usize, String, u16, u8)]) -> Vec<(f64, Vec<String>)> {
+        let mut letters = String::new();
+        let mut tenths = 10;
+        let mut out: Vec<(f64, Vec<String>)> = Vec::new();
+        for (keep, added, spaces, gap) in steps {
+            letters.truncate((*keep).min(letters.len()));
+            letters.push_str(added);
+            tenths += u32::from(*gap);
+            let text: String = letters
+                .chars()
+                .enumerate()
+                .flat_map(|(i, c)| [Some(c), (spaces >> (i % 16) & 1 == 1).then_some(' ')])
+                .flatten()
+                .collect();
+            let hypothesis = words(&text);
+            if out.last().is_none_or(|(_, last)| *last != hypothesis) {
+                out.push((f64::from(tenths) / 10.0, hypothesis));
+            }
+        }
+        out
+    }
+
+    fn steps(
+        keep: impl Strategy<Value = usize>,
+    ) -> impl Strategy<Value = Vec<(usize, String, u16, u8)>> {
+        prop::collection::vec((keep, "[ab]{0,3}", any::<u16>(), 1u8..6), 2..9)
+    }
+
+    proptest! {
+        #[test]
+        fn growing_letters_are_never_revised_whatever_the_spacing(steps in steps(Just(usize::MAX))) {
+            let partials = spelled(&steps);
+            let (at, last) = &partials[partials.len() - 1];
+            let out = commits(0.3, &partials[..partials.len() - 1], at + 0.5, last);
+            prop_assert!(out.iter().all(|c| !c.revised), "{partials:?} {out:?}");
+        }
+
+        #[test]
+        fn committed_letters_that_every_later_hypothesis_keeps_are_never_dropped(steps in steps(0usize..12)) {
+            let partials = spelled(&steps);
+            let (at, last) = &partials[partials.len() - 1];
+            let (heard, final_at) = (&partials[..partials.len() - 1], at + 0.5);
+            let out = commits(0.3, heard, final_at, last);
+            for (i, c) in out.iter().enumerate() {
+                let kept = heard.iter().filter(|(at, _)| *at >= c.at).all(|(_, h)| keeps(&c.words, h))
+                    && keeps(&c.words, last);
+                prop_assert!(
+                    !kept || out[i..].iter().all(|later| keeps(&c.words, &later.words)),
+                    "{partials:?} {out:?}"
+                );
+            }
+        }
     }
 
     #[test]

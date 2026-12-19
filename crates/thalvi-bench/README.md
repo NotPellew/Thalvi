@@ -17,8 +17,8 @@ server) is done at its first final after the release, so a server that splits th
 The report replays the rule over the recorded partials. A word prefix commits once one more partial agrees with it,
 or after it has been unchanged for the quiet timer. The first partial never commits, words are compared without
 case, punctuation or spacing ("open edge" and "openedge" agree; new letters still wait for agreement or the timer,
-and shared letters count only up to a word end in either partial, so "tablet" and "taboo" do not agree on "tab"), a
-lengthened last word counts as growth, not a revision, and steps at the same instant count as one commit. Unless
+and shared letters count only up to a word end in either partial or one already committed, so "tablet" and "taboo"
+do not agree on "tab" and "open edge" survives "openedgenow" becoming "openedgelater"), a lengthened last word counts as growth, not a revision, and steps at the same instant count as one commit. Unless
 `--quiet` overrides it, the timer is the proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s.
 Populations are counted separately:
 - runs whose final has the milestone, the early commits among them, and how many of those were later retracted (a
