@@ -134,6 +134,7 @@ struct Session {
 }
 
 struct Node {
+    parent: Option<usize>,
     raw: IUIAutomationElement,
     handle: Handle,
     fingerprint: (i32, String, String),

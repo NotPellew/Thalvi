@@ -156,6 +156,52 @@ fn primitive<'a>(node: &'a Node, action: &Action) -> Option<Primitive<'a>> {
 }
 
 impl Session {
+    fn verify_row(&self, button: &Node, until: Instant) -> Result<(), Error> {
+        use windows::Win32::UI::Accessibility::{
+            UIA_DataGridControlTypeId, UIA_HyperlinkControlTypeId,
+        };
+        let row_of = |node: &Node| {
+            let mut index = node.parent?;
+            while let Some(parent) = self.nodes[index].parent {
+                if self.nodes[parent].fingerprint.0 == UIA_DataGridControlTypeId.0 {
+                    return Some(index);
+                }
+                index = parent;
+            }
+            None
+        };
+        let row = row_of(button).ok_or(Error::Missing)?;
+        let links = self
+            .nodes
+            .iter()
+            .filter(|n| n.fingerprint.0 == UIA_HyperlinkControlTypeId.0 && row_of(n) == Some(row));
+        // SAFETY: compare the retained row, links and button on the observing MTA before Invoke.
+        unsafe {
+            let walker = self.api.ControlViewWalker()?;
+            for node in links.take(2).chain([button]) {
+                if node.raw.CurrentName()? != node.fingerprint.2 {
+                    return Err(Error::Missing);
+                }
+                let mut child = node;
+                while let Some(index) = child.parent {
+                    if Instant::now() >= until {
+                        return Err(Error::Timeout);
+                    }
+                    let live = walker.GetParentElement(&child.raw)?;
+                    let parent = &self.nodes[index];
+                    if !self.api.CompareElements(&live, &parent.raw)?.as_bool() {
+                        return Err(Error::Missing);
+                    }
+                    if index == row {
+                        break;
+                    }
+                    child = parent;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn act(
         &self,
         target: &Handle,
@@ -177,11 +223,10 @@ impl Session {
             {
                 return Err(Error::Missing);
             }
+            self.verify_row(node, until)?;
             // SAFETY: this is the retained button in the original window on the same MTA.
             unsafe {
-                if !node.raw.CurrentIsEnabled()?.as_bool()
-                    || node.raw.CurrentName()? != node.fingerprint.2
-                {
+                if !node.raw.CurrentIsEnabled()?.as_bool() {
                     return Err(Error::Disabled);
                 }
             }

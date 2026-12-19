@@ -307,7 +307,8 @@ impl Session {
             .into_iter()
             .zip(fingerprints)
             .zip(&elements)
-            .map(|(((raw, _), fingerprint), element)| Node {
+            .map(|(((raw, parent), fingerprint), element)| Node {
+                parent,
                 raw,
                 fingerprint,
                 handle: element.handle.clone(),
