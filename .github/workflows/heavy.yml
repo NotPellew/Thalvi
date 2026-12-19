@@ -75,6 +75,38 @@ jobs:
     with:
       scope: ${{ inputs.scope || 'all' }}
 
+  # Keeps the `-p thalvi-app` Rust cache warm on main so PR `mutants` shards for `thalvi-app`
+  # avoid recompiling dependencies due to workspace vs per-package feature unification.
+  mutants-app-cache:
+    name: mutants-app-cache
+    needs: start
+    if: needs.start.outputs.superseded == 'false' && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          shared-key: linux-app
+          save-if: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
+      - run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
+      - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
+      - run: cargo test --no-run --locked -p thalvi-app
+
   mutants:
     name: mutants (${{ matrix.shard }})
     needs: start
@@ -478,11 +510,12 @@ jobs:
 
   verified:
     name: verified
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
+    needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: >-
       github.ref == 'refs/heads/main' &&
       (inputs.scope || 'all') == 'all' &&
       needs.ci.result == 'success' &&
+      (needs.mutants-app-cache.result == 'success' || needs.mutants-app-cache.result == 'skipped') &&
       needs.mutants.result == 'success' &&
       needs.explore.result == 'success' &&
       needs.fuzz.result == 'success' &&
@@ -515,7 +548,7 @@ jobs:
 
   report:
     name: report
-    needs: [start, ci, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
+    needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 5

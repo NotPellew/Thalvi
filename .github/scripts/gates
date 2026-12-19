@@ -272,7 +272,7 @@ plan() {
 
 # Runs the gates for the units `changed BASE HEAD` prints: the desktop-linux gate (desktop-windows on
 # Windows) narrowed with TESTS for desktop/app, plus desktop-ui, speech, issue-sync, and on
-# Linux fuzz-build for desktop changes. `all` runs the full suite. Docs always runs.
+# Linux formal and fuzz-build for affected changes. `all` runs the full suite. Docs always runs.
 run_changed() {
   local base=${1:-origin/main} head=${2:-HEAD} units platform desktop_gate pkgs=""
   units=$(.github/scripts/changed "$base" "$head")
@@ -302,6 +302,9 @@ run_changed() {
   fi
   if [[ " $units " == *" issues "* ]]; then
     plan "gates issue-sync" run_component issue-sync
+  fi
+  if [[ $platform == Linux && " $units " == *" formal "* ]]; then
+    plan "gates formal" run_component formal
   fi
   if [[ $platform == Linux && " $units " == *" desktop "* ]]; then
     plan "gates fuzz-build" run_component fuzz-build

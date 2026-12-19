@@ -117,7 +117,7 @@ fn max_error(expected: &[f32], actual: impl Iterator<Item = f32>) -> f32 {
 #[tokio::test]
 async fn dictation_scores_match_openwakeword_for_catalog_and_path_heads() {
     let reference: Reference =
-        serde_json::from_str(include_str!("fixtures/wake_reference.json")).expect("fixture");
+        serde_json::from_str(include_str!("../fixtures/wake_reference.json")).expect("fixture");
     let thalvi = store()
         .fetch(&thalvi_desktop::models::CatalogHead::HeyThalvi.asset())
         .await

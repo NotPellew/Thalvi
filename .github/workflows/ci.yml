@@ -117,13 +117,19 @@ jobs:
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
       - if: needs.changes.outputs.linux != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
+      - if: needs.changes.outputs.linux != 'false'
         # The pinned files the wake tests download; a cached copy keeps the host's outages out of the gate.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tmp/models
-          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/wake_parity.rs') }}
+          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
       - if: needs.changes.outputs.linux != 'false'
-        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
+        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
       - if: needs.changes.outputs.linux != 'false'
         # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
         run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -165,12 +171,26 @@ jobs:
           shared-key: linux-package
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.bundle != 'false'
-        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
       - if: needs.changes.outputs.bundle != 'false'
+        id: helpers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/thalvi-app/helpers/whisper
           key: whisper-helpers-${{ runner.os }}-${{ hashFiles('.github/scripts/whisper-helper', '.github/scripts/whisper-helper.patch') }}
+      - if: needs.changes.outputs.bundle != 'false'
+        env:
+          HELPERS_HIT: ${{ steps.helpers.outputs.cache-hit }}
+        run: |
+          pkgs=(libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev)
+          if [[ $HELPERS_HIT != true ]]; then
+            pkgs+=(libvulkan-dev glslc spirv-headers)
+          fi
+          sudo .github/scripts/apt-install "${pkgs[@]}"
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -213,19 +233,47 @@ jobs:
           cat /etc/os-release | tee gnome-smoke/os-release
           printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" | tee gnome-smoke/runner-image
       - if: needs.changes.outputs.bundle != 'false'
+        id: spoken-clips
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: spoken-clips-cache
+          key: spoken-clips-v1-${{ hashFiles('.github/scripts/e2e/gnome/spoken-endings', '.github/scripts/e2e/gnome/spoken-endings-cases', '.github/scripts/e2e/speech') }}
+      - if: needs.changes.outputs.bundle != 'false'
+        id: apt-week
+        run: printf 'week=%s\n' "$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/gnome-apt-cache
+          key: gnome-apt-v1-ubuntu-26.04-clips-${{ steps.spoken-clips.outputs.cache-hit == 'true' }}-${{ steps.apt-week.outputs.week }}
+          restore-keys: gnome-apt-v1-ubuntu-26.04-clips-${{ steps.spoken-clips.outputs.cache-hit == 'true' }}-
+      - if: needs.changes.outputs.bundle != 'false'
         name: Update Ubuntu package indexes
         run: |
+          mkdir -p /tmp/gnome-apt-cache/partial
+          chmod 0777 /tmp/gnome-apt-cache /tmp/gnome-apt-cache/partial
+          printf 'Dir::Cache::archives "/tmp/gnome-apt-cache";\nBinary::apt::APT::Keep-Downloaded-Packages "true";\n' \
+            | sudo tee /etc/apt/apt.conf.d/99-ci-cache > /dev/null
           printf '%s\n' https://archive.ubuntu.com/ubuntu/ | sudo tee /etc/apt/apt-mirrors.txt
           sudo .github/scripts/apt-install update 2>&1 | tee gnome-smoke/apt-update.log
       - if: needs.changes.outputs.bundle != 'false'
         name: Install GNOME smoke prerequisites
+        env:
+          CLIPS_HIT: ${{ steps.spoken-clips.outputs.cache-hit }}
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-            .github/scripts/apt-install install \
-            bubblewrap dbus-x11 ffmpeg fuse3 gir1.2-gtk-3.0 gnome-shell \
-            jq libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri \
-            libgtk-3-0t64 libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi python3-venv \
+          pkgs=(
+            bubblewrap dbus-x11 fuse3 gir1.2-gtk-3.0 gnome-shell
+            jq libasound2-plugins libayatana-appindicator3-1 libegl-mesa0 libgl1-mesa-dri
+            libgtk-3-0t64 libwebkit2gtk-4.1-0 libxdo3 pipewire python3-gi
             tesseract-ocr wireplumber wl-clipboard x11-utils xdotool xwayland
+          )
+          if [[ $CLIPS_HIT != true ]]; then
+            pkgs+=(ffmpeg python3-venv)
+          fi
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+            .github/scripts/apt-install install "${pkgs[@]}"
+          sudo rm -rf /tmp/gnome-apt-cache/lock /tmp/gnome-apt-cache/partial
+          sudo chmod -R a+rX /tmp/gnome-apt-cache
           gnome-shell --version | tee gnome-smoke/gnome-version
       - if: needs.changes.outputs.bundle != 'false'
         name: Check user namespaces and FUSE
@@ -250,34 +298,28 @@ jobs:
           key: nemotron_160ms
       # Piper's en_US-kristin-medium is public domain (LibriVox, trained from scratch); its MODEL_CARD
       # is at rhasspy/piper-voices v1.0.0. The voice is downloaded at run time, never committed.
-      - if: needs.changes.outputs.bundle != 'false'
+      - if: needs.changes.outputs.bundle != 'false' && steps.spoken-clips.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: voice-cache
           key: kristin-medium
-      - if: needs.changes.outputs.bundle != 'false'
+      - if: needs.changes.outputs.bundle != 'false' && steps.spoken-clips.outputs.cache-hit != 'true'
         name: Install the speech synthesizer
         run: |
           python3 -m venv voice-venv
           voice-venv/bin/pip install piper-tts==1.8.0
       - if: needs.changes.outputs.bundle != 'false'
-        name: Run the mounted AppImage in software GNOME
+        name: Run the mounted AppImage and spoken endings in software GNOME
         env:
           THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
-        run: |
-          image=$(find package -name '*.AppImage' -print -quit)
-          test -n "$image"
-          .github/scripts/e2e/gnome/appimage-smoke "$image" "$PWD/gnome-smoke"
-      - if: needs.changes.outputs.bundle != 'false'
-        name: Check spoken endings through generated speech on GNOME
-        env:
-          THALVI_MODEL_CACHE: ${{ github.workspace }}/model-cache
+          THALVI_CLIPS_CACHE: ${{ github.workspace }}/spoken-clips-cache
           THALVI_VOICE_CACHE: ${{ github.workspace }}/voice-cache
+          THALVI_SPOKEN_ENDINGS_OUT: ${{ github.workspace }}/gnome-smoke/spoken-endings
           PIPER: ${{ github.workspace }}/voice-venv/bin/piper
         run: |
           image=$(find package -name '*.AppImage' -print -quit)
           test -n "$image"
-          .github/scripts/e2e/gnome/spoken-endings "$image" "$PWD/gnome-smoke/spoken-endings"
+          .github/scripts/e2e/gnome/appimage-smoke "$image" "$PWD/gnome-smoke"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && needs.changes.outputs.bundle != 'false'
         with:
@@ -301,16 +343,31 @@ jobs:
         with:
           components: rustfmt, clippy
       - if: needs.changes.outputs.windows != 'false'
+        name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\ort.pyke.io"
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+      - if: needs.changes.outputs.windows != 'false'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
       - if: needs.changes.outputs.windows != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
+      - if: needs.changes.outputs.windows != 'false'
         # The pinned files the wake tests download; a cached copy keeps the host's outages out of the gate.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tmp/models
-          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/wake_parity.rs') }}
+          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
       - if: needs.changes.outputs.windows != 'false'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -340,10 +397,25 @@ jobs:
       - if: needs.changes.outputs.bundle != 'false'
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
       - if: needs.changes.outputs.bundle != 'false'
+        name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\ort.pyke.io"
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+      - if: needs.changes.outputs.bundle != 'false'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Separate prefix and exact Cargo.lock key so desktop-windows fallback restores never mix older DLLs into packaging.
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/ort.pyke.io
+          key: ort-binaries-pkg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -405,6 +477,11 @@ jobs:
         with:
           path: ${{ steps.speech-model.outputs.dir }}
           key: nemotron_160ms-${{ runner.os }}
+      - if: needs.changes.outputs.bundle != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/whisper-smoke
+          key: whisper-smoke-models-v1
       - if: needs.changes.outputs.bundle != 'false'
         name: install and run the app
         shell: pwsh
@@ -519,6 +596,7 @@ jobs:
         with:
           python-version-file: .python-version
       - run: .github/scripts/gates docs
+      - run: python3 .github/scripts/test-hygiene && python3 .github/scripts/test-hygiene.test.py
 
   release:
     name: release
@@ -563,13 +641,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
-          shared-key: linux
-          save-if: false
+          shared-key: linux-desktop
+          save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
+      - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-binaries-${{ runner.os }}-
       - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
         run: |
           cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
       - if: contains(steps.plan.outputs.skills, 'formal-hold-keys') || contains(steps.plan.outputs.skills, 'formal-capture-cancel')
-        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libvulkan-dev glslc spirv-headers
+        run: sudo .github/scripts/apt-install libasound2-dev libgtk-3-dev libxkbcommon-dev
       - if: steps.plan.outputs.skills != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -606,10 +690,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       - run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts=HEAD .'
 
-  # Heavy's 27-30 Nov measurements (#862): 30-66 s per mutant, 305 s for a cached baseline build.
-  # Five mutants take 2.5-5.5 min, close to the slowest PR jobs (5-6 min), plus the first build.
-  # Above 40 mutants the 8-shard cap preserves runner slots for other jobs and shards grow
-  # to cover the full diff.
+  # Per-package shards match the warm `linux-desktop` and `linux-app` Rust caches saved on main
+  # (avoiding the ~5 min workspace-vs-package feature-unification rebuild). Three mutants per shard,
+  # capped at 8 total shards across both packages, keeps typical PRs well under 7 minutes.
   mutants-plan:
     name: mutants-plan
     if: ${{ github.event_name == 'pull_request' }}
@@ -654,15 +737,23 @@ jobs:
         run: |
           set -euo pipefail
           count=0
+          desktop_count=0
+          app_count=0
           if [[ $RUST == true ]]; then
             cargo mutants --list --no-times --colors never --in-diff "$RUNNER_TEMP/pr.diff" \
               > "$RUNNER_TEMP/mutants.txt"
             count=$(wc -l < "$RUNNER_TEMP/mutants.txt" | tr -d ' ')
+            desktop_count=$(grep -c '^crates/thalvi-desktop/' "$RUNNER_TEMP/mutants.txt" || true)
+            app_count=$(grep -c '^crates/thalvi-app/' "$RUNNER_TEMP/mutants.txt" || true)
+            if (( desktop_count + app_count != count )); then
+              echo "::error::Planned mutants include a package outside thalvi-desktop/thalvi-app."
+              exit 1
+            fi
           fi
-          outputs=$(.github/scripts/mutants-shards "$count")
+          outputs=$(.github/scripts/mutants-shards --packages "$desktop_count" "$app_count")
           printf '%s\n' "$outputs" >> "$GITHUB_OUTPUT"
           shards=$(sed -n 's/^shards=//p' <<< "$outputs")
-          echo "Planned $count mutants of this PR's Rust diff over $shards shard(s)." \
+          echo "Planned $count mutants ($desktop_count desktop, $app_count app) of this PR's Rust diff over $shards shard(s)." \
             | tee -a "$GITHUB_STEP_SUMMARY"
       # The shards download this, so the plan count and their round-robin selection see the same
       # exact diff (and the same head, checked out from the `head` output).
@@ -677,7 +768,7 @@ jobs:
           if-no-files-found: error
 
   mutants:
-    name: mutants (${{ matrix.shard }})
+    name: mutants (${{ matrix.entry.id }})
     needs: mutants-plan
     if: ${{ github.event_name == 'pull_request' && needs.mutants-plan.outputs.shards != '0' }}
     runs-on: ubuntu-latest
@@ -685,7 +776,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.mutants-plan.outputs.matrix || '[]') }}
+        entry: ${{ fromJSON(needs.mutants-plan.outputs.matrix || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -700,7 +791,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
-          shared-key: linux
+          shared-key: ${{ matrix.entry.package == 'thalvi-desktop' && 'linux-desktop' || 'linux-app' }}
           save-if: false
       # The per-package build reruns ort-sys's build script; its download from cdn.pyke.io drops on parallel shards.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -711,28 +802,33 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-mutants@27.1.0
-      - run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      - if: matrix.entry.package == 'thalvi-desktop'
+        run: sudo .github/scripts/apt-install libasound2-dev libgtk-3-dev libxkbcommon-dev
+      - if: matrix.entry.package == 'thalvi-app'
+        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
       # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
       - run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - if: matrix.entry.package == 'thalvi-app'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
+      - if: matrix.entry.package == 'thalvi-app'
+        run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
       - timeout-minutes: 60
         run: |
           # Bound mutations that allocate indefinitely. The separate desktop-linux job checks the baseline.
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
           source .github/scripts/mutants-timeout
-          echo "Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} of ${{ needs.mutants-plan.outputs.mutants }} planned mutants." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Shard ${{ matrix.entry.id }} (${{ matrix.entry.shard }}/${{ matrix.entry.shards }} of ${{ matrix.entry.package }})." | tee -a "$GITHUB_STEP_SUMMARY"
           status=0
           # Round-robin, so one file's slow survivors don't all land on one shard and overrun the step.
-          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/mutants-plan/pr.diff" --baseline skip --timeout "$MUTANTS_TIMEOUT" --shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }} --sharding round-robin || status=$?
+          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/mutants-plan/pr.diff" --package "${{ matrix.entry.package }}" --baseline skip --timeout "$MUTANTS_TIMEOUT" --shard ${{ matrix.entry.shard }}/${{ matrix.entry.shards }} --sharding round-robin || status=$?
           {
             for outcome in missed timeout; do
               if [[ -s mutants.out/$outcome.txt ]]; then
-                echo "### Shard ${{ matrix.shard }}: $(wc -l < "mutants.out/$outcome.txt") $outcome"
+                echo "### Shard ${{ matrix.entry.id }}: $(wc -l < "mutants.out/$outcome.txt") $outcome"
                 sed 's/^/- /' "mutants.out/$outcome.txt"
               fi
             done
@@ -746,7 +842,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-${{ matrix.shard }}
+          name: mutants-${{ matrix.entry.id }}
           path: mutants.out/
           retention-days: 7
 

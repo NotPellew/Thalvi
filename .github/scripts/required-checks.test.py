@@ -47,9 +47,9 @@ class MutantsShards(unittest.TestCase):
     """mutants-shards turns a planned mutant count into a capped shard count and matrix."""
 
     def test_count_becomes_a_capped_shard_matrix(self) -> None:
-        # 5 mutants per shard, capped at 8 shards: past 40 mutants the per-shard target is
+        # 3 mutants per shard, capped at 8 shards: past 24 mutants the per-shard target is
         # exceeded but the cap holds and the matrix still names every shard index.
-        cases = {0: 0, 1: 1, 5: 1, 6: 2, 39: 8, 40: 8, 41: 8, 200: 8}
+        cases = {0: 0, 1: 1, 3: 1, 4: 2, 23: 8, 24: 8, 25: 8, 200: 8}
         for count, shards in cases.items():
             with self.subTest(count=count):
                 done = subprocess.run(
@@ -61,11 +61,37 @@ class MutantsShards(unittest.TestCase):
                 self.assertEqual(fields["shards"], str(shards))
                 self.assertEqual(json.loads(fields["matrix"]), list(range(shards)))
 
+    def test_packages_split_respects_the_shard_cap(self) -> None:
+        cases = [
+            (0, 0, 0, 0),
+            (5, 0, 2, 0),
+            (0, 4, 0, 2),
+            (12, 8, 4, 3),
+            (30, 30, 4, 4),
+            (30, 1, 7, 1),
+            (90, 10, 7, 1),
+        ]
+        for desktop, app, d_shards, a_shards in cases:
+            with self.subTest(desktop=desktop, app=app):
+                done = subprocess.run(
+                    [str(SCRIPTS / "mutants-shards"), "--packages", str(desktop), str(app)],
+                    check=True, capture_output=True, text=True,
+                )
+                fields = dict(line.split("=", 1) for line in done.stdout.splitlines())
+                self.assertEqual(fields["mutants"], str(desktop + app))
+                self.assertEqual(fields["shards"], str(d_shards + a_shards))
+                entries = json.loads(fields["matrix"])
+                self.assertEqual(len(entries), d_shards + a_shards)
+                self.assertEqual([e["shard"] for e in entries if e["package"] == "thalvi-desktop"], list(range(d_shards)))
+                self.assertEqual([e["shard"] for e in entries if e["package"] == "thalvi-app"], list(range(a_shards)))
+
     def test_rejects_a_non_count(self) -> None:
-        done = subprocess.run(
-            [str(SCRIPTS / "mutants-shards"), "many"], capture_output=True, text=True,
-        )
-        self.assertEqual(done.returncode, 2)
+        for args in (["many"], ["--packages", "1", "many"]):
+            with self.subTest(args=args):
+                done = subprocess.run(
+                    [str(SCRIPTS / "mutants-shards"), *args], capture_output=True, text=True,
+                )
+                self.assertEqual(done.returncode, 2)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,10 @@ const WAIT: Duration = Duration::from_secs(5);
 const KEY: &str = "sk-direct-secret";
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../thalvi-asr/fixtures/wire-format.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../thalvi-asr/fixtures/wire-format.json"
+    ))
+    .unwrap()
 }
 
 fn shape(value: &Value) -> Value {

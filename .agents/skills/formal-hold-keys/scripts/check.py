@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 SKILL = Path(__file__).resolve().parents[1]
 ROOT = SKILL.parents[2]
@@ -45,11 +46,25 @@ def source_check():
                            'then update source.json:\n' + drift.stderr.strip())
 
 
+def apply_mutation(root, original, mutation):
+    """Writes one mutation of hold.rs into `root` with a strictly newer mtime so Cargo rebuilds."""
+    old, new, _ = MUTATIONS[mutation]
+    if original.count(old) != 1:
+        raise RuntimeError(f'mutation {mutation} no longer matches {HOLD}; update it from the code')
+    target = root / HOLD
+    previous = target.stat().st_mtime if target.exists() else 0.0
+    target.write_text(original.replace(old, new))
+    stamp = max(time.time(), previous + 2.0)
+    os.utime(target, (stamp, stamp))
+
+
 def snapshot(evidence, label, mutation=None):
     """Copies the tracked crates and the harness into a new directory, mutated if asked."""
     root = evidence / label
     root.mkdir()
-    for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'):
+    # .cargo/config.toml carries the workspace's rustflags; without them no cached dependency matches.
+    for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, root / name)
     tracked = subprocess.check_output(['git', 'ls-files', '-z', 'crates'], cwd=ROOT).decode().split('\0')
     for relative in filter(None, tracked):
@@ -57,40 +72,43 @@ def snapshot(evidence, label, mutation=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
     if mutation:
-        old, new, _ = MUTATIONS[mutation]
-        source = (root / HOLD).read_text()
-        if source.count(old) != 1:
-            raise RuntimeError(f'mutation {mutation} no longer matches {HOLD}; update it from the code')
-        (root / HOLD).write_text(source.replace(old, new))
+        apply_mutation(root, (root / HOLD).read_text(), mutation)
     shutil.copyfile(SKILL / 'harness.rs', root / 'crates/thalvi-desktop/tests/formal_hold_keys.rs')
     return root
 
 
-def run(evidence, label, mutation=None):
+def run(evidence, label, mutation=None, workspace=None, original_hold=None):
     """Runs the harness once; returns the broken properties."""
-    root = snapshot(evidence, label, mutation)
+    if workspace is None:
+        root = snapshot(evidence, label, mutation)
+        log_path = root / 'harness.txt'
+    else:
+        root = workspace
+        log_path = evidence / f'{label}.txt'
+        if mutation:
+            apply_mutation(root, original_hold, mutation)
     environment = os.environ.copy()
     environment['TMPDIR'] = str(evidence)
     environment.setdefault('CARGO_TARGET_DIR', str(CACHE / 'hold-keys-target'))
     command = ['cargo', 'test', '--offline', '--locked', '-p', 'thalvi-desktop',
                '--test', 'formal_hold_keys', '--', '--nocapture']
-    with (root / 'harness.txt').open('w') as log:
+    with log_path.open('w') as log:
         done = subprocess.run(command, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT,
                               timeout=600, check=False)
-    output = (root / 'harness.txt').read_text()
+    output = log_path.read_text()
     broken = re.findall(r'^COUNTEREXAMPLE (\w+)$', output, re.M)
     holds = re.findall(r'^HOLDS (\w+)$', output, re.M)
     if sorted(broken + holds) != sorted(PROPERTIES):
-        raise RuntimeError(f'the harness did not report every property; read {root / "harness.txt"}')
+        raise RuntimeError(f'the harness did not report every property; read {log_path}')
     if done.returncode != (101 if broken else 0):
-        raise RuntimeError(f'harness exit {done.returncode} contradicts its properties; read {root / "harness.txt"}')
+        raise RuntimeError(f'harness exit {done.returncode} contradicts its properties; read {log_path}')
     count = re.search(r'^SCENARIOS (\d+)$', output, re.M)
     if count is None or int(count.group(1)) == 0:
-        raise RuntimeError(f'the harness did not run any scenarios; read {root / "harness.txt"}')
+        raise RuntimeError(f'the harness did not run any scenarios; read {log_path}')
     scenarios = count.group(1)
     print(f'{label}: {scenarios} scenarios; '
           + ('COUNTEREXAMPLE ' + ' '.join(broken) if broken else 'PASS')
-          + f' ({root / "harness.txt"})', flush=True)
+          + f' ({log_path})', flush=True)
     for block in re.findall(r'^COUNTEREXAMPLE \w+\n(?:.+\n)+?=> .+$', output, re.M):
         print(block, flush=True)
     return broken
@@ -105,9 +123,14 @@ def main():
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-formal-hold-', dir='/var/tmp'))
     print(f'EVIDENCE={evidence}', flush=True)
     if args.self_test:
-        for mutation, (_, _, property_name) in MUTATIONS.items():
-            if property_name not in run(evidence, mutation, mutation):
-                raise RuntimeError(f'{mutation} should break {property_name}')
+        workspace = snapshot(evidence, 'workspace')
+        original_hold = (workspace / HOLD).read_text()
+        try:
+            for mutation, (_, _, property_name) in MUTATIONS.items():
+                if property_name not in run(evidence, mutation, mutation, workspace=workspace, original_hold=original_hold):
+                    raise RuntimeError(f'{mutation} should break {property_name}')
+        finally:
+            (workspace / HOLD).write_text(original_hold)
         print('SELF-TEST PASS: every mutation broke its property. '
               'Run without --self-test for the verdict on the real code.')
         return 0
