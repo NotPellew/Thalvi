@@ -16,7 +16,7 @@ mod windows;
 
 use std::fmt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -393,6 +393,38 @@ pub enum Linking {
     Linked,
     /// The app highlighted no entry for that pull request in time, so no key was pressed.
     NotOffered,
+}
+
+/// T3 Code's accessible name for its pull request menu; in another language nothing matches.
+const PULL_REQUESTS: &str = "Pull requests";
+/// T3 Code waits 180 ms before it looks a pull request up, and Chromium shares its page only a
+/// moment after the first read.
+const LINK_WAIT: Duration = Duration::from_secs(3);
+const LINK_POLL: Duration = Duration::from_millis(50);
+/// Caps the reads when they return at once, as test fakes' do.
+const LINK_POLLS: u32 = 60;
+
+/// Reads the pull request menu with `selected` until its selected entry names exactly
+/// #`number`, pausing with `pause` between reads; whether it did before the wait ran out.
+fn offered<E>(
+    number: u32,
+    mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
+    mut pause: impl FnMut(Duration),
+) -> Result<bool, E> {
+    let token = format!("#{number}");
+    let started = Instant::now();
+    for _ in 0..LINK_POLLS {
+        if selected(PULL_REQUESTS)?
+            .is_some_and(|name| name.split_whitespace().any(|word| word == token))
+        {
+            return Ok(true);
+        }
+        if started.elapsed() >= LINK_WAIT {
+            break;
+        }
+        pause(LINK_POLL);
+    }
+    Ok(false)
 }
 
 /// The outcome after publishing the WAV. A paste shortcut has no receipt from the app.

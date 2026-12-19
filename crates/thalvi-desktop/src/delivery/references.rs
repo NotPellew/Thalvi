@@ -237,7 +237,7 @@ mod tests {
         "Some text may have been pasted",
         "The window changed. Part of the text was already pasted. Captured text is on the clipboard.",
     );
-    const HYPRLAND: &str = "Thalvi can link pull requests on Windows only so far.";
+    const UNREADABLE: &str = "Thalvi can't read this app's pull request menu.";
 
     fn link_cases() -> Vec<LinkCase> {
         vec![
@@ -294,13 +294,13 @@ mod tests {
                 T3,
                 FakeHost::default().failing(
                     "link_reference",
-                    HostError::Unsupported(HYPRLAND.to_owned()),
+                    HostError::Unsupported(UNREADABLE.to_owned()),
                 ),
                 CaptureRoute::Paste,
                 "PR #1 and PR #2 done",
                 (
                     UNLINKED,
-                    "Delivered. Thalvi can link pull requests on Windows only so far.",
+                    "Delivered. Thalvi can't read this app's pull request menu.",
                 ),
                 &[
                     "deliver:the editor:\"PR #1\":enter=false",

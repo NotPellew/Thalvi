@@ -904,10 +904,10 @@ fn virtual_key(name: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::menu::PULL_REQUESTS;
     use super::*;
     use crate::config::DesktopConfig;
     use crate::delivery::Delivery;
+    use crate::host::PULL_REQUESTS;
     use crate::host::Shortcut;
     use crate::metrics::Recorder;
     use std::collections::HashMap;
