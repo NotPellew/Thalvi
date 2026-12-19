@@ -604,7 +604,7 @@ async fn queued_silence_settles_at_the_same_decoded_position_in_one_batch_or_fra
                 };
                 match event {
                     Some(RecognizerEvent::Partial(text)) => {
-                        changes.extend(rule.advance(position, [Hypothesis::Partial(&text)]))
+                        changes.extend(rule.advance(position, [Hypothesis::Partial(&text)]));
                     }
                     None => changes.extend(rule.advance(position, [])),
                     Some(RecognizerEvent::Ended) => break,
