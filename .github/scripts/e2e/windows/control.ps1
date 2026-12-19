@@ -50,6 +50,10 @@ try {
   $saved = Read-Thalvi settings set $change
   if (!$saved.ok) { throw "Control settings refused: $($saved.error)" }
   Wait-Until { Test-ControlReady } 'the file recognizer'
+  # Start-Process launched the app with this runner's token. High integrity must refuse dispatch.
+  $groups = whoami.exe /groups /fo csv /nh
+  if ($LASTEXITCODE) { throw 'Could not determine the smoke runner integrity level' }
+  $elevated = [bool]($groups -match '"S-1-16-12288"')
   foreach ($stop in $true, $false) {
     $before = Focus-NotepadEditor
     $sequence = [Windows]::GetClipboardSequenceNumber()
@@ -72,10 +76,21 @@ try {
             @(Get-Announcement $app.Id | Where-Object { $_.At -ge $pressedAt -and $_.Text -eq 'Stopped.' }).Count -gt 0
         } 'Stop before the recognizer answers' 5
       }
+      $releasedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
       Remove-Item -LiteralPath $hold
       Wait-Until { (Test-Path $requests) -and @(Select-String -Path $requests -Pattern '"answered"').Count -eq $count } 'the final transcript'
       if ($stop) {
         if (Test-Path $receipt) { throw 'Stop dispatched a Spotify search' }
+      } elseif ($elevated) {
+        Wait-Until {
+          @(Get-Announcement $app.Id | Where-Object {
+            $_.At -ge $releasedAt -and $_.Text -eq "Control can't verify that this window is safe to control at normal permissions."
+          }).Count -gt 0
+        } 'the elevated Control refusal'
+        if (Test-Path $receipt) { throw 'Elevated Control dispatched a Spotify search' }
+        if (Select-String -LiteralPath $metrics -SimpleMatch 'spotify.search' -Quiet) {
+          throw 'Elevated Control tried to open a Spotify URI'
+        }
       } else {
         Wait-Until {
           $player = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $playerExe }
@@ -86,11 +101,15 @@ try {
     } finally {
       $changes = [Windows]::StopForegroundLog()
     }
-    if ($stop -and $changes -match '\(Spotify\)') { throw "Stop allowed a foreground change: $changes" }
+    if (($stop -or $elevated) -and $changes -match '\(Spotify\)') { throw "Control unexpectedly switched windows: $changes" }
     if ([Windows]::GetClipboardSequenceNumber() -ne $sequence) { throw 'Control wrote to the clipboard' }
     if ((Focus-NotepadEditor) -cne $before) { throw 'Control changed the Notepad text' }
   }
-  Write-StepNote 'Injected Alt+C stopped a held Control final. Only the unstopped request searched for One and focused the fixture. Notepad and clipboard unchanged.'
+  if ($elevated) {
+    Write-StepNote 'Alt+C stopped a held final. The elevated runner refused the unstopped request before search. Notepad and clipboard unchanged.'
+  } else {
+    Write-StepNote 'Alt+C stopped a held final. Only the unstopped request searched for One and focused the fixture. Notepad and clipboard unchanged.'
+  }
 } finally {
   if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
   try {
