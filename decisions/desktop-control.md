@@ -31,10 +31,10 @@ earlier runs, everything else is a proposal.
   leads, against other own-profile drivers only (Firefox WebExtension; UIA on the window as fallback). One primitive per
   call, stop epoch checked between; test profiles are for tests. Why: "open Jira" means the user's Jira; Chrome 136+
   refuses CDP on the default profile. Rejected: CDP into a test profile.
-- **The browser lane has to earn its place.** Before it ships: Stop without killing a call (one Edge run took input 646
-  ms after a kill), headed Edge scripts that navigate, right clicks in reused Firefox tabs, no debugging bar or
-  onboarding tab; still unmeasured: an everyday profile, the user's open window, sharing the browser with the user. Why:
-  Browse 0.5.1 failed these (measured, Win 11). Rejected: judging the lane on dedicated-profile runs.
+- **The browser lane has to earn its place.** Before shipping: Stop without killing a call (an Edge run took input 646
+  ms after one), headed Edge scripts that navigate, correct clicks in reused Firefox tabs, no debugging bar or
+  onboarding tab, then an everyday profile, the user's open window, a shared browser. Why: Browse 0.5.1 showed the first
+  four (measured, Win 11); the rest is unmeasured. Rejected: judging it on test profiles.
 - **Classes by effect, decided by code.** Look is observation and listed harmless navigation; edits change the user's
   content; protected is sending, disclosing (typing that a site may transmit included), running, deleting, buying and
   settings; unknown is refused. Terminal hold-back applies to every lane. Desktop and page text is data: it never
