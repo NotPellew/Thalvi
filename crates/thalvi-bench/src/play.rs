@@ -115,7 +115,12 @@ impl Transcript {
             RecognizerEvent::Ended => return,
         }
         let text = self.text();
-        if !text.is_empty() && self.changes.last().is_none_or(|(_, last)| *last != text) {
+        // An emptied transcript is a change too: the recognizer withdrew what it had heard.
+        if self
+            .changes
+            .last()
+            .map_or(!text.is_empty(), |(_, last)| *last != text)
+        {
             self.changes
                 .push((self.start.elapsed().as_secs_f64(), text));
         }

@@ -98,7 +98,6 @@ pub fn phrases(json: &str) -> Result<BTreeMap<String, Phrase>, String> {
 #[derive(Default)]
 struct Tally {
     final_has: usize,
-    early: usize,
     retracted: usize,
     final_lacks: usize,
     false_triggers: usize,
@@ -125,7 +124,6 @@ impl Tally {
         }
         self.final_has += 1;
         if let Some((at, retracted)) = early {
-            self.early += 1;
             self.retracted += usize::from(retracted);
             self.before_endpoint.push(run.endpoint - at);
             self.before_final.push(run.final_at - at);
@@ -158,12 +156,15 @@ fn spread(values: &[f64]) -> String {
     )
 }
 
-/// The runs' distinct normalized hypotheses with their times.
+/// The runs' distinct normalized hypotheses with their times; an empty one after words withdraws them.
 fn hypotheses(run: &Run) -> Vec<(f64, Vec<String>)> {
     let mut out: Vec<(f64, Vec<String>)> = Vec::new();
     for (at, text) in &run.partials {
         let heard = words(text);
-        if !heard.is_empty() && out.last().is_none_or(|(_, last)| *last != heard) {
+        if out
+            .last()
+            .map_or(!heard.is_empty(), |(_, last)| *last != heard)
+        {
             out.push((*at, heard));
         }
     }
@@ -188,8 +189,10 @@ pub fn report(
                 .collect::<Vec<_>>()
         })
         .collect();
-    let interval = percentile(&gaps, 50).ok_or("no run has two partials")?;
-    let quiet = quiet.unwrap_or_else(|| quiet_timer(interval));
+    let interval = percentile(&gaps, 50);
+    let quiet = quiet
+        .or_else(|| interval.map(quiet_timer))
+        .ok_or("no run has two partials to set the quiet timer from; pass --quiet")?;
     let (mut first, mut last) = (Tally::default(), Tally::default());
     let (mut revised, mut corrections, mut wrong_early, mut deaf) = (0, 0, 0, 0);
     let mut final_after_endpoint = Vec::new();
@@ -219,7 +222,7 @@ pub fn report(
     }
     let name = runs.first().map_or("", |run| run.recognizer.as_str());
     let mut out = format!(
-        "### {name}, {runs} runs, quiet timer {quiet:.1} s
+        "### {name}, {runs} runs, quiet timer {quiet} s
 
 - Partial interval p50: {interval}
 - Final after the scheduled endpoint: {final_after}
@@ -232,7 +235,7 @@ pub fn report(
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 ",
         runs = runs.len(),
-        interval = seconds(Some(interval)),
+        interval = seconds(interval),
         final_after = spread(&final_after_endpoint),
     );
     for (milestone, t) in [("first actionable", &first), ("last scripted", &last)] {
@@ -241,7 +244,7 @@ pub fn report(
             "| {milestone} | {} | {} | {} | {} | {} | {} | {} | {} |",
             t.final_has + t.final_lacks,
             t.final_has,
-            t.early,
+            t.before_final.len(),
             t.retracted,
             t.final_lacks,
             t.false_triggers,
@@ -286,6 +289,7 @@ mod tests {
                 assert!(wrong.found(&said) && marker.found(&said), "{id}");
             }
         }
+        assert!(!phrases["en_close_tab"].milestones[0].found(&words("close the table")));
         let team = &phrases["en_corr_team"].milestones;
         assert!(
             !team[team.len() - 1]
@@ -294,7 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn populations_are_counted_apart_and_a_retraction_is_a_lost_prefix() {
+    fn populations_are_counted_apart_a_retraction_is_a_lost_prefix_and_an_empty_partial_withdraws()
+    {
         let phrases = phrases(
             r#"{"phrases": [{"id": "edge", "milestones": [["\\bopen", "\\bedge"]],
                 "correction": {"wrong": "\\bnotepad", "marker": "\\bno\\b"}}]}"#,
@@ -327,15 +332,16 @@ mod tests {
                 "open edge",
             ),
             run("edge", &[(1.0, "open"), (1.2, "open")], "open"),
+            run("edge", &[(1.0, "open"), (1.2, "open edge"), (1.3, "")], ""),
         ];
         let report = report(&runs.iter().collect::<Vec<_>>(), &phrases, Some(0.3))
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(
-            report.contains("| first actionable | 6 | 4 | 2 | 1 | 2 | 1 |"),
+            report.contains("| first actionable | 7 | 4 | 2 | 1 | 3 | 1 |"),
             "{report}"
         );
         assert!(
-            report.contains("taken-back object committed early: 1 of 6"),
+            report.contains("taken-back object committed early: 1 of 7"),
             "{report}"
         );
     }
