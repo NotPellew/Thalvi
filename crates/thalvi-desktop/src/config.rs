@@ -1115,7 +1115,7 @@ mod tests {
         assert!(!config.start_at_login);
         assert!(!config.show_in_menu);
         assert!(!config.desktop_control);
-        assert_eq!(config.keys, default_keys(&Desktop::default_hold_keys()));
+        assert_eq!(config.keys, default_keys(&desktop_defaults()));
         assert_eq!(config.writing, None);
     }
 
