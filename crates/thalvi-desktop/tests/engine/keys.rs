@@ -237,16 +237,32 @@ async fn control_only_hears_between_taps_and_only_cancel_is_an_ending() {
     use thalvi_desktop::control::{CommandCapture, command_input};
     enum End {
         Final,
+        AlreadyListening,
         Cancel,
         Partial,
         Behind,
     }
     LocalSet::new()
         .run_until(async {
-            for ending in [End::Final, End::Cancel, End::Partial, End::Behind] {
+            for ending in [
+                End::Final,
+                End::AlreadyListening,
+                End::Cancel,
+                End::Partial,
+                End::Behind,
+            ] {
                 let (mut rig, mut engine, mut frames) = Rig::new("{}");
                 rig.feed.send(quiet(81));
                 let (end, input) = command_input();
+                rig.feed.send(quiet(84));
+                if matches!(ending, End::AlreadyListening) {
+                    // The listener can consume the first command frame before the runner sees the tap.
+                    tokio::select! {
+                        biased;
+                        result = engine.listen(&mut frames) => panic!("listener ended: {result:?}"),
+                        () = std::future::ready(()) => {}
+                    }
+                }
                 let task = tokio::task::spawn_local(async move {
                     let outcome = engine.capture_control(&mut frames, input).await;
                     engine.finish().await;
@@ -289,6 +305,7 @@ async fn control_only_hears_between_taps_and_only_cancel_is_an_ending() {
                         CommandCapture::Settled("open example.org submit do that".into())
                     );
                     let audio = tags(&rig.sent());
+                    assert_eq!(audio.first(), Some(&84), "{audio:?}");
                     assert!(
                         audio.contains(&82) && !audio.contains(&81) && !audio.contains(&83),
                         "{audio:?}"
