@@ -3672,6 +3672,8 @@ describe("live controls", () => {
       expect(() => rowOf("Keys")).toThrow("no row Keys");
       expect(() => rowOf("Key 1")).toThrow("no row Key 1");
       expect(() => rowOf("Paste recordings")).toThrow("no row Paste recordings");
+      expect(() => rowOf("Control key")).toThrow("no row Control key");
+      expect(rowOf("Desktop control").textContent).toContain("Cancel on the overlay");
       // A search filters it like any group without a matching row.
       typeIn(root.querySelector<HTMLInputElement>('input[type="search"]') as HTMLInputElement, "microphone");
       expect(getComputedStyle(keys).display).toBe("none");

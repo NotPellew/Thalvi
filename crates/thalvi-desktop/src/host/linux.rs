@@ -251,11 +251,10 @@ impl Desktop {
 
     /// Reports each press of the Control key `key` to `on_press` until the returned watch is
     /// dropped. On Hyprland the bind invokes the running program's `control-toggle` command,
-    /// which reports the press to the running app, so `on_press` is not called.
+    /// which reports the press to the running app. GNOME returns [`HoldSource::Unavailable`].
     ///
     /// # Errors
-    /// [`HostError::Unsupported`] on GNOME, which offers no way to see a key; otherwise as
-    /// [`Self::watch_hold_keys`].
+    /// As for [`Self::watch_hold_keys`].
     pub fn watch_control_key(
         key: &KeyName,
         on_press: impl Fn() + Send + Sync + 'static,
@@ -263,7 +262,7 @@ impl Desktop {
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
             Session::Hyprland => Hyprland::watch_control_key(key, on_press, on_problem),
-            Session::Gnome => Gnome::watch_control_key(key, on_press),
+            Session::Gnome => Ok(Gnome::control_key()),
         }
     }
 

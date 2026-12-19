@@ -17,7 +17,7 @@ use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
     InputCall, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
 
 /// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
@@ -116,19 +116,10 @@ impl Gnome {
         ))
     }
 
-    /// GNOME offers an app no way to see a key press, so the Control key cannot be watched there;
-    /// the overlay is the only way to reach Desktop control.
-    ///
-    /// # Errors
-    /// [`HostError::Unsupported`] always, since GNOME never allows the key.
-    pub fn watch_control_key(
-        _key: &KeyName,
-        _on_press: impl Fn() + Send + Sync + 'static,
-    ) -> Result<HoldSource, HostError> {
-        Err(HostError::Unsupported(
-            "GNOME does not let Thalvi see a key press, so the Desktop control key is not supported there yet."
-                .to_owned(),
-        ))
+    /// Control is available through the agent and overlay only.
+    #[must_use]
+    pub fn control_key() -> HoldSource {
+        HoldSource::Unavailable("GNOME does not support a global Control key.")
     }
 }
 
@@ -847,10 +838,8 @@ mod tests {
 
     #[test]
     fn the_control_key_is_refused_on_gnome_with_a_reason_the_setting_shows() {
-        let source = Gnome::watch_control_key(&KeyName::parse("F11").unwrap(), || {});
-        assert!(
-            matches!(source, Err(HostError::Unsupported(reason)) if reason.contains("not supported"))
-        );
+        let source = Gnome::control_key();
+        assert!(matches!(source, HoldSource::Unavailable(reason) if reason.contains("GNOME")));
     }
 
     #[test]

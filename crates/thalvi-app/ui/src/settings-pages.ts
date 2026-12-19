@@ -1090,10 +1090,17 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
 }
 
 /** The Desktop control switch and its one key: a press starts a request, the next ends it. */
-function desktopControl({ settings, controls, apply }: PageContext): HTMLElement[] {
+function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageContext): HTMLElement[] {
   const toggle = controls.toggle(settings.desktop_control, (wanted) => apply((next) => {
     next.desktop_control = wanted;
   }));
+  if (holdKeyUnavailable !== null) {
+    return [row("Desktop control", [
+      "There’s no global Control key on this desktop.",
+      "Use thalvi-desktop control-toggle to start and end a request.",
+      "Choose Cancel on the overlay to stop it.",
+    ], toggle)];
+  }
   const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(settings.control_key));
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();

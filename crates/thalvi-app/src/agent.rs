@@ -3182,6 +3182,7 @@ mod tests {
             Request::MetricsSummary,
             Request::Key { row: 0, down: true },
             Request::PasteLast,
+            Request::ControlToggle,
             Request::Feed { path },
             Request::Models,
             Request::ModelDownload {
