@@ -64,6 +64,12 @@ impl Clip {
         Self { frames }
     }
 
+    /// The clip's frames, in order.
+    #[must_use]
+    pub fn into_frames(self) -> Vec<Frame> {
+        self.frames
+    }
+
     /// Reads the PCM WAV file at `path`, converting its rate and channels as microphone input is.
     ///
     /// # Errors

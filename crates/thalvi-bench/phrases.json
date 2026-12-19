@@ -1,0 +1,27 @@
+{
+  "about": "Fixture phrases. make_fixtures.py speaks each text with two Piper voices of its language. Each milestone is a list of regular expressions that must all match the normalized transcript (lowercase, no punctuation, hyphens and apostrophes as spaces, ss for sharp s); the first is the first actionable intent, the last the full one. A correction names the object taken back and the word that takes it back.",
+  "phrases": [
+    {"id": "en_edge", "lang": "en", "text": "Open Edge.", "milestones": [["\\bopen", "\\b(open ?)?edge"]]},
+    {"id": "en_ticket_backup", "lang": "en", "text": "Open the ticket about the backup job.", "milestones": [["\\bopen", "\\bticket"], ["\\bopen", "\\bback ?up ?job"]]},
+    {"id": "en_corr_ticket", "lang": "en", "text": "Open the ticket about the printer queue, no, the backup job.", "milestones": [["\\bopen", "\\bticket"], ["\\bopen", "\\bback ?up ?job"]], "correction": {"wrong": "\\bprinter", "marker": "\\bno\\b"}},
+    {"id": "en_corr_app", "lang": "en", "text": "Open Notepad, no, open Calculator.", "milestones": [["\\bopen", "\\bcalculator"]], "correction": {"wrong": "\\bnote ?pad", "marker": "\\bno\\b"}},
+    {"id": "en_corr_folder", "lang": "en", "text": "Go to Documents, sorry, Downloads.", "milestones": [["\\bgo\\b", "\\bdownloads?"]], "correction": {"wrong": "\\bdocuments?", "marker": "\\bsorry"}},
+    {"id": "en_corr_team", "lang": "en", "text": "Send the report to the finance team, no, the design team.", "milestones": [["\\bsend", "\\breport"], ["\\bsend", "\\bdesign ?team"]], "correction": {"wrong": "\\bfinance", "marker": "\\bno\\b"}},
+    {"id": "en_search_mail", "lang": "en", "text": "Search my mail for invoices from March.", "milestones": [["\\bsearch", "\\bmail"], ["\\bsearch", "\\binvoices? from march"]]},
+    {"id": "en_scroll", "lang": "en", "text": "Scroll down.", "milestones": [["\\bscroll", "\\bdown\\b"]]},
+    {"id": "en_close_tab", "lang": "en", "text": "Close this tab.", "milestones": [["\\bclose", "\\btab\\b"]]},
+    {"id": "en_long", "lang": "en", "text": "Open Edge, go to the tracker and find the ticket about the backup job from last week.", "milestones": [["\\bopen", "\\b(open ?)?edge"], ["\\bfind", "\\bback ?up ?job", "\\blast week"]]},
+    {"id": "en_late_negation", "lang": "en", "text": "Write the team that I will be ten minutes late, but don't send it yet.", "milestones": [["\\bwrite", "\\bteam"], ["\\bwrite", "\\b(don t|dont|do not) send"]]},
+    {"id": "de_edge", "lang": "de", "text": "Öffne Edge.", "milestones": [["\\böffne", "\\b(open ?)?edge"]]},
+    {"id": "de_ticket_backup", "lang": "de", "text": "Öffne das Ticket zum Backup-Job.", "milestones": [["\\böffne", "\\bticket"], ["\\böffne", "\\bback ?up ?job"]]},
+    {"id": "de_corr_ticket", "lang": "de", "text": "Öffne das Ticket zur Druckerwarteschlange, nein, zum Backup-Job.", "milestones": [["\\böffne", "\\bticket"], ["\\böffne", "\\bback ?up ?job"]], "correction": {"wrong": "\\bdrucker", "marker": "\\bnein\\b"}},
+    {"id": "de_corr_app", "lang": "de", "text": "Öffne den Editor, nein, öffne den Rechner.", "milestones": [["\\böffne", "\\brechner"]], "correction": {"wrong": "\\beditor", "marker": "\\bnein\\b"}},
+    {"id": "de_corr_folder", "lang": "de", "text": "Geh zu Dokumente, Moment, zu Downloads.", "milestones": [["\\bgeh", "\\bdownloads?"]], "correction": {"wrong": "\\bdokumente", "marker": "\\bmoment"}},
+    {"id": "de_corr_team", "lang": "de", "text": "Schick den Bericht an das Finanzteam, nein, an das Designteam.", "milestones": [["\\bschick", "\\bbericht"], ["\\bschick", "\\bdesign ?team"]], "correction": {"wrong": "\\bfinanz", "marker": "\\bnein\\b"}},
+    {"id": "de_search_mail", "lang": "de", "text": "Such in meinen Mails nach Rechnungen aus März.", "milestones": [["\\bsuch", "\\bmails?"], ["\\bsuch", "\\brechnungen? aus märz"]]},
+    {"id": "de_scroll", "lang": "de", "text": "Scroll nach unten.", "milestones": [["\\bscroll", "\\bunten\\b"]]},
+    {"id": "de_close_tab", "lang": "de", "text": "Schließ diesen Tab.", "milestones": [["\\bschliess", "\\btab\\b"]]},
+    {"id": "de_long", "lang": "de", "text": "Öffne Edge, geh zum Tracker und such das Ticket über den Backup-Job von letzter Woche.", "milestones": [["\\böffne", "\\b(open ?)?edge"], ["\\bsuch", "\\bback ?up ?job", "\\bletzter woche"]]},
+    {"id": "de_late_negation", "lang": "de", "text": "Schreib dem Team, dass ich zehn Minuten später komme, aber noch nicht abschicken.", "milestones": [["\\bschreib", "\\bteam"], ["\\bschreib", "\\bnicht ab ?schick"]]}
+  ]
+}
