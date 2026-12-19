@@ -235,9 +235,15 @@ async fn copy_audio_only_keeps_frames_inside_the_hold_and_never_opens_recognitio
 #[tokio::test(start_paused = true)]
 async fn control_only_hears_between_taps_and_only_cancel_is_an_ending() {
     use thalvi_desktop::control::{CommandCapture, command_input};
+    enum End {
+        Final,
+        Cancel,
+        Partial,
+        Behind,
+    }
     LocalSet::new()
         .run_until(async {
-            for cancel in [false, true] {
+            for ending in [End::Final, End::Cancel, End::Partial, End::Behind] {
                 let (mut rig, mut engine, mut frames) = Rig::new("{}");
                 rig.feed.send(quiet(81));
                 let (end, input) = command_input();
@@ -250,9 +256,27 @@ async fn control_only_hears_between_taps_and_only_cancel_is_an_ending() {
                 rig.server.ready();
                 settle().await;
                 rig.at(230).await;
+                if matches!(ending, End::Partial | End::Behind) {
+                    rig.say(300, Say::Final("play One on Spotify")).await;
+                    if matches!(ending, End::Partial) {
+                        rig.say(340, Say::Partial("no, play Two")).await;
+                    } else {
+                        rig.server.behind(true);
+                    }
+                    end.set(false);
+                    let outcome = finished(task).await;
+                    assert!(
+                        matches!(
+                            outcome,
+                            CommandCapture::Failed(CaptureError::Recognizer(_), _)
+                        ),
+                        "{outcome:?}"
+                    );
+                    continue;
+                }
                 rig.say(300, Say::Final("open example.org")).await;
                 rig.say(340, Say::Final("submit")).await;
-                if cancel {
+                if matches!(ending, End::Cancel) {
                     rig.say(380, Say::Final("never mind")).await;
                     assert!(matches!(finished(task).await, CommandCapture::Cancelled(_)));
                 } else {
