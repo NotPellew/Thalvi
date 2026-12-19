@@ -31,6 +31,21 @@ struct StringView {
 }
 
 #[repr(C)]
+struct ChainedStruct {
+    next: *const ChainedStruct,
+    s_type: u32,
+}
+
+#[repr(C)]
+struct TogglesDescriptor {
+    chain: ChainedStruct,
+    enabled_count: usize,
+    enabled: *const *const c_char,
+    disabled_count: usize,
+    disabled: *const *const c_char,
+}
+
+#[repr(C)]
 struct RequestOptions {
     next: *const c_void,
     feature_level: u32,
@@ -92,6 +107,7 @@ unsafe extern "C" {
         infos: *mut FutureWaitInfo,
         timeout_ns: u64,
     ) -> u32;
+    fn wgpuAdapterHasFeature(adapter: *mut c_void, feature: u32) -> u32;
     fn wgpuAdapterGetInfo(adapter: *mut c_void, info: *mut AdapterInfo) -> u32;
     fn wgpuAdapterInfoFreeMembers(info: AdapterInfo);
     fn wgpuAdapterRelease(adapter: *mut c_void);
@@ -100,18 +116,31 @@ unsafe extern "C" {
 const REQUEST_SUCCESS: u32 = 1;
 const CALLBACK_WAIT_ANY_ONLY: u32 = 1;
 const FEATURE_LEVEL_CORE: u32 = 2;
+const STYPE_DAWN_TOGGLES_DESCRIPTOR: u32 = 0x0005_000A;
+const FEATURE_SHADER_F16: u32 = 11;
+/// ONNX Runtime's adapter toggles, so the check sees the adapter its WebGPU session gets: Dawn hides `shader-f16`
+/// on D3D12 without `use_dxc` and on NVIDIA's Vulkan without `vulkan_enable_f16_on_nvidia`.
+const ORT_ADAPTER_TOGGLES: [&CStr; 5] = [
+    c"use_dxc",
+    c"allow_unsafe_apis",
+    c"decompose_uniform_buffers",
+    c"use_vulkan_memory_model",
+    c"vulkan_enable_f16_on_nvidia",
+];
 const ADAPTER_DISCRETE: u32 = 1;
 const ADAPTER_INTEGRATED: u32 = 2;
 /// AMD Strix Halo (Radeon 8050S/8060S): unified-memory APU whose 32–40 CUs beat CPU int8 on Unified.
 const VENDOR_AMD: u32 = 0x1002;
 const DEVICE_STRIX_HALO: u32 = 0x1586;
 
-/// Whether Dawn's adapter is fast enough for Nemotron Unified: discrete GPUs and AMD Strix Halo APUs.
-fn usable_adapter(adapter_type: u32, vendor_id: u32, device_id: u32) -> bool {
-    adapter_type == ADAPTER_DISCRETE
-        || (adapter_type == ADAPTER_INTEGRATED
-            && vendor_id == VENDOR_AMD
-            && device_id == DEVICE_STRIX_HALO)
+/// Whether Dawn's adapter can run Nemotron Unified's fp16 export fast enough: discrete GPUs and AMD Strix Halo APUs
+/// that offer `shader-f16`.
+fn usable_adapter(adapter_type: u32, vendor_id: u32, device_id: u32, shader_f16: bool) -> bool {
+    shader_f16
+        && (adapter_type == ADAPTER_DISCRETE
+            || (adapter_type == ADAPTER_INTEGRATED
+                && vendor_id == VENDOR_AMD
+                && device_id == DEVICE_STRIX_HALO))
 }
 
 /// Dawn's `WGPUBackendType` names, for the backends a desktop GPU can use.
@@ -161,8 +190,8 @@ fn text(view: &StringView) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// What Dawn's default adapter is. Software rasterisers and ordinary integrated GPUs are rejected:
-/// small integrated GPUs were slower than the CPU for every model measured; AMD Strix Halo is allowed.
+/// What Dawn's default adapter is. Software rasterisers, ordinary integrated GPUs and GPUs without `shader-f16` are
+/// rejected: small integrated GPUs were slower than the CPU for every model measured; AMD Strix Halo is allowed.
 pub fn adapter() -> Adapter {
     // SAFETY: a null descriptor asks for the default instance; the instance is released before returning.
     let instance = unsafe { wgpuCreateInstance(std::ptr::null()) };
@@ -173,8 +202,19 @@ pub fn adapter() -> Adapter {
         status: 0,
         adapter: std::ptr::null_mut(),
     };
+    let toggles = ORT_ADAPTER_TOGGLES.map(CStr::as_ptr);
+    let chain = TogglesDescriptor {
+        chain: ChainedStruct {
+            next: std::ptr::null(),
+            s_type: STYPE_DAWN_TOGGLES_DESCRIPTOR,
+        },
+        enabled_count: toggles.len(),
+        enabled: toggles.as_ptr(),
+        disabled_count: 0,
+        disabled: std::ptr::null(),
+    };
     let options = RequestOptions {
-        next: std::ptr::null(),
+        next: (&raw const chain).cast(),
         feature_level: FEATURE_LEVEL_CORE,
         power_preference: 0,
         force_fallback: 0,
@@ -188,7 +228,7 @@ pub fn adapter() -> Adapter {
         user_data1: (&raw mut reply).cast(),
         user_data2: std::ptr::null_mut(),
     };
-    // SAFETY: `instance` is live, `options` and `callback` outlive the calls, and `reply` outlives the wait that
+    // SAFETY: `instance` is live, `options`, the `chain` and `toggles` it points to, and `callback` outlive the calls, and `reply` outlives the wait that
     // runs the callback; a zero timeout only polls, so the wait cannot block on a driver.
     let found = unsafe {
         let mut wait = FutureWaitInfo {
@@ -243,7 +283,14 @@ fn describe(adapter: *mut c_void) -> Adapter {
     if status != REQUEST_SUCCESS {
         return Adapter::Unusable;
     }
-    let found = if usable_adapter(info.adapter_type, info.vendor_id, info.device_id) {
+    // SAFETY: `adapter` is a live adapter.
+    let shader_f16 = unsafe { wgpuAdapterHasFeature(adapter, FEATURE_SHADER_F16) } != 0;
+    let found = if usable_adapter(
+        info.adapter_type,
+        info.vendor_id,
+        info.device_id,
+        shader_f16,
+    ) {
         Adapter::Discrete(Gpu {
             name: text(&info.device),
             api: backend_name(info.backend_type),
@@ -406,29 +453,68 @@ mod tests {
     }
 
     #[test]
-    fn only_discrete_adapters_and_strix_halo_unified_gpus_count_as_usable() {
-        for (case, adapter_type, vendor_id, device_id, expected) in [
-            ("discrete NVIDIA", ADAPTER_DISCRETE, 0x10de, 0x2c05, true),
-            ("discrete AMD", ADAPTER_DISCRETE, VENDOR_AMD, 0x744c, true),
+    fn only_discrete_adapters_and_strix_halo_unified_gpus_with_shader_f16_count_as_usable() {
+        for (case, adapter_type, vendor_id, device_id, shader_f16, expected) in [
+            (
+                "discrete NVIDIA",
+                ADAPTER_DISCRETE,
+                0x10de,
+                0x2c05,
+                true,
+                true,
+            ),
+            (
+                "discrete AMD",
+                ADAPTER_DISCRETE,
+                VENDOR_AMD,
+                0x744c,
+                true,
+                true,
+            ),
             (
                 "Strix Halo",
                 ADAPTER_INTEGRATED,
                 VENDOR_AMD,
                 DEVICE_STRIX_HALO,
                 true,
+                true,
+            ),
+            (
+                "discrete NVIDIA without shader-f16",
+                ADAPTER_DISCRETE,
+                0x10de,
+                0x1c81,
+                false,
+                false,
+            ),
+            (
+                "Strix Halo without shader-f16",
+                ADAPTER_INTEGRATED,
+                VENDOR_AMD,
+                DEVICE_STRIX_HALO,
+                false,
+                false,
             ),
             (
                 "small AMD iGPU",
                 ADAPTER_INTEGRATED,
                 VENDOR_AMD,
                 0x164e,
+                true,
                 false,
             ),
-            ("Intel UHD iGPU", ADAPTER_INTEGRATED, 0x8086, 0x9b41, false),
-            ("software rasteriser", 3, 0x1414, 0x008c, false),
+            (
+                "Intel UHD iGPU",
+                ADAPTER_INTEGRATED,
+                0x8086,
+                0x9b41,
+                true,
+                false,
+            ),
+            ("software rasteriser", 3, 0x1414, 0x008c, true, false),
         ] {
             assert_eq!(
-                usable_adapter(adapter_type, vendor_id, device_id),
+                usable_adapter(adapter_type, vendor_id, device_id, shader_f16),
                 expected,
                 "{case}"
             );
