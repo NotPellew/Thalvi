@@ -4,6 +4,7 @@
 
 mod capture_order;
 mod chosen;
+mod control;
 mod headlines;
 mod learn;
 mod local;

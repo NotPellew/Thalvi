@@ -5279,6 +5279,7 @@ dependencies = [
  "serde_json",
  "thalvi-desktop",
  "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

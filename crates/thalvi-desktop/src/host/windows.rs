@@ -62,9 +62,23 @@ pub trait Win32: Send + Sync + 'static {
     /// `None` when the window no longer exists or its process cannot be read.
     fn process(&self, window: Hwnd) -> Option<Process>;
     /// Visible top-level windows, most recently active first.
-    fn top_level_windows(&self) -> Vec<Hwnd>;
+    fn app_windows(&self) -> Vec<Hwnd>;
+    fn minimized(&self, window: Hwnd) -> bool;
+    fn top_level_windows(&self) -> Vec<Hwnd> {
+        self.app_windows()
+            .into_iter()
+            .filter(|w| !self.minimized(*w))
+            .collect()
+    }
+    fn restore(&self, window: Hwnd);
+    fn foreground_window(&self, window: Hwnd);
     /// Asks Windows once to bring `window` to the front; Windows may refuse.
-    fn focus(&self, window: Hwnd);
+    fn focus(&self, window: Hwnd) {
+        if self.minimized(window) {
+            self.restore(window);
+        }
+        self.foreground_window(window);
+    }
     /// Waits between polls of the foreground window. The test seam does not block.
     fn sleep(&self, duration: Duration);
     fn own_integrity(&self) -> Option<u32>;
@@ -336,6 +350,11 @@ impl Windows {
     pub fn default_hold_keys() -> (KeyName, KeyName) {
         (KeyName::alt_z(), KeyName::alt_x())
     }
+    /// The shortcut used when Desktop control is enabled without an override.
+    #[must_use]
+    pub fn default_control_key() -> KeyName {
+        KeyName::alt_c()
+    }
 
     /// Refuses the keys this desktop can never bind, without binding anything; Windows takes
     /// every key a hold key can be, and refuses one only when the hook is installed.
@@ -361,6 +380,20 @@ impl Windows {
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         win32::watch_hold_keys(keys.to_vec(), Box::new(on_change)).map(HoldSource::Watching)
+    }
+
+    /// Reports each press of the Control key `key` to `on_press` until the returned watch is
+    /// dropped, as a Windows hot key that no app sees while the watch is held. The hot key is
+    /// registered on a thread of its own and never repeats while the key is held.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] when Windows refuses the key, such as when another program holds it.
+    pub fn watch_control_key(
+        key: &KeyName,
+        on_press: impl Fn() + Send + Sync + 'static,
+        _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
+    ) -> Result<HoldSource, HostError> {
+        win32::watch_control_key(key, Box::new(on_press)).map(HoldSource::Watching)
     }
 
     /// The running app's reply to `request`, waiting up to `timeout`; `None` when no app answers.
@@ -749,6 +782,55 @@ impl<A: Win32> Host for Windows<A> {
         }
     }
 
+    fn focus_service(
+        &self,
+        service: crate::control::Service,
+        permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        use crate::control::{Focus, Service};
+        if service != Service::Spotify {
+            return Focus::Unsupported;
+        }
+        let Some((window, process)) = self.api.app_windows().into_iter().find_map(|window| {
+            let process = self.api.process(window)?;
+            process
+                .identity
+                .executable
+                .eq_ignore_ascii_case("Spotify.exe")
+                .then_some((window, process))
+        }) else {
+            return Focus::Unavailable;
+        };
+        let valid = || {
+            self.api.process(window).is_some_and(|p| {
+                p.identity == process.identity && self.check_input_reaches(&p).is_ok()
+            })
+        };
+        if !valid() {
+            return Focus::Unavailable;
+        }
+        if self.api.foreground() != Some(window) {
+            if self.api.minimized(window)
+                && let Err(stop) = permit.step("Restore", || self.api.restore(window))
+            {
+                return Focus::Stopped(stop);
+            }
+            if !valid() {
+                return Focus::Unconfirmed;
+            }
+            if let Err(stop) =
+                permit.step("Foreground change", || self.api.foreground_window(window))
+            {
+                return Focus::Stopped(stop);
+            }
+        }
+        if self.api.foreground() == Some(window) && valid() {
+            Focus::Focused
+        } else {
+            Focus::Unconfirmed
+        }
+    }
+
     fn focus_app(&self, app: &App) -> Result<Target, HostError> {
         if app.executables.is_empty() {
             return Err(HostError::Unsupported(
@@ -1054,10 +1136,14 @@ mod tests {
         fn process(&self, window: Hwnd) -> Option<Process> {
             self.read(|state| state.processes.get(&window).cloned())
         }
-        fn top_level_windows(&self) -> Vec<Hwnd> {
+        fn app_windows(&self) -> Vec<Hwnd> {
             self.read(|state| state.stack.clone())
         }
-        fn focus(&self, window: Hwnd) {
+        fn minimized(&self, _window: Hwnd) -> bool {
+            false
+        }
+        fn restore(&self, _window: Hwnd) {}
+        fn foreground_window(&self, window: Hwnd) {
             self.with(|state| {
                 state.focused.push(window);
                 if state.focus_grants == Some(window) {
@@ -1320,11 +1406,17 @@ mod tests {
             fn process(&self, window: Hwnd) -> Option<Process> {
                 self.0.process(window)
             }
-            fn top_level_windows(&self) -> Vec<Hwnd> {
-                self.0.top_level_windows()
+            fn app_windows(&self) -> Vec<Hwnd> {
+                self.0.app_windows()
             }
-            fn focus(&self, window: Hwnd) {
-                self.0.focus(window);
+            fn minimized(&self, window: Hwnd) -> bool {
+                self.0.minimized(window)
+            }
+            fn restore(&self, window: Hwnd) {
+                self.0.restore(window);
+            }
+            fn foreground_window(&self, window: Hwnd) {
+                self.0.foreground_window(window);
             }
             fn sleep(&self, duration: Duration) {
                 self.0.sleep(duration);

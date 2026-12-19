@@ -577,6 +577,13 @@ pub trait Host: Send + Sync {
     /// [`HostError::NothingTyped`] when the clipboard could not be written.
     fn restore_clipboard(&self) -> Result<Restored, HostError>;
 
+    /// Bring the requested service forward, checking the original permit at each effect.
+    fn focus_service(
+        &self,
+        service: crate::control::Service,
+        permit: &crate::control::Permit,
+    ) -> crate::control::Focus;
+
     /// Focuses the most recently used window of `app`, then presses its shortcut.
     ///
     /// # Errors

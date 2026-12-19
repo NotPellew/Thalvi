@@ -102,6 +102,8 @@ pub struct Entry {
     pub text: String,
     /// The window the capture was bound to, when there was one.
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<CaptureRoute>,
     pub outcome: Outcome,
     /// How a dictation cleanup ended, `cleaned` or `raw: <reason>`; absent when none ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +118,7 @@ pub struct Entry {
 pub struct Capture {
     pub text: String,
     pub target: Option<String>,
+    pub route: Option<CaptureRoute>,
     pub outcome: Outcome,
     /// How a dictation cleanup ended; `None` when none ran.
     pub cleanup: Option<String>,
@@ -154,6 +157,7 @@ impl Capture {
         (!text.trim().is_empty()).then_some(Self {
             text,
             target,
+            route: None,
             outcome,
             cleanup: None,
         })
@@ -244,6 +248,7 @@ impl Store {
             timestamp_ms: now,
             text: capture.text,
             target: capture.target,
+            route: capture.route,
             outcome: capture.outcome,
             cleanup: capture.cleanup,
             corrected: None,
@@ -454,6 +459,7 @@ mod tests {
         Capture {
             text: text.to_owned(),
             target: Some("Slack".to_owned()),
+            route: None,
             outcome: Outcome::Accepted,
             cleanup: None,
         }
@@ -508,6 +514,7 @@ mod tests {
             Some(Capture {
                 text: text.to_owned(),
                 target,
+                route: None,
                 outcome,
                 cleanup: None,
             })
@@ -619,6 +626,7 @@ mod tests {
                 Capture {
                     text: "second".to_owned(),
                     target: None,
+                    route: Some(CaptureRoute::Control),
                     outcome: Outcome::Cancelled,
                     cleanup: None,
                 },
@@ -636,6 +644,8 @@ mod tests {
                 ("first", Some("Slack"), Outcome::Accepted)
             ]
         );
+        assert_eq!(reopened[0].route, Some(CaptureRoute::Control));
+        assert_eq!(reopened[1].route, None);
         assert!(reopened[0].id > reopened[1].id);
         assert!(
             reopened[0].timestamp_ms >= reopened[1].timestamp_ms && reopened[1].timestamp_ms > 0

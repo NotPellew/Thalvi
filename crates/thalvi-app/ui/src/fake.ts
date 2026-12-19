@@ -103,6 +103,8 @@ const SETTINGS: Settings = {
     { action: "dictate", mode: "hold", key: "Alt+KeyZ" },
     { action: "write", mode: "hold", key: "Alt+KeyX" },
   ],
+  desktop_control: false,
+  control_key: "Alt+KeyC",
   audio: { paste: true, skip: [] },
   writing: null,
   writing_default_prompt: "Write what I dictated as clear text.",

@@ -24,13 +24,18 @@ or copy a recording after the user cancels or pauses.
 
 The mapped items and their hashes are recorded in `source.json`.
 
-Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs crates/thalvi-desktop/src/engine/audio_hold.rs '.agents/skills/formal-capture-cancel/**'
+Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/command.rs crates/thalvi-desktop/src/engine/listen.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs crates/thalvi-desktop/src/engine/audio_hold.rs '.agents/skills/formal-capture-cancel/**'
 
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
 switching happens after capture; notices, metrics and endpoint payload changes
 add no delivery path. `Control::Overlay` returns false from `Requests::ends`
 and leaves `ended` alone, so the model omits it.
+A queued `Control::Command` during another capture is received as `command`,
+which also leaves `ended` unchanged. The overlay still sends `Cancel` after
+revoking any command. The Control route has its own settlement and never
+enters dictation delivery. Its atomic stop checks across blocking host calls
+are outside this model and covered by the barrier test in `engine/control.rs`.
 
 The two checked invariants have these exact meanings:
 
@@ -82,7 +87,7 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 65,040 distinct states (219,349 generated) with no
+A faithful run here explores 88,650 distinct states (305,666 generated) with no
 error; a warm full check takes about 2 s, and the self-test about 5 s. The model includes
 submit cleanup, preview, confirmation and the separate audio hold. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.

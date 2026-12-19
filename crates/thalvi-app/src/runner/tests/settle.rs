@@ -546,7 +546,11 @@ impl GatedWatch {
             off
         };
         self.link.send(Control::Apply(Box::new(change)));
-        let control = self.runner.control.recv().await.unwrap();
+        let control = self
+            .runner
+            .control
+            .try_recv()
+            .expect("settings change was not queued");
         tokio::time::timeout(WAIT, Box::pin(self.runner.handle(control)))
             .await
             .expect("the runner applied the change without a rebuild");
@@ -557,7 +561,11 @@ impl GatedWatch {
         if !retune {
             let on = self.on.clone();
             self.link.send(Control::Apply(Box::new(on)));
-            let control = self.runner.control.recv().await.unwrap();
+            let control = self
+                .runner
+                .control
+                .try_recv()
+                .expect("settings change was not queued");
             tokio::time::timeout(WAIT, Box::pin(self.runner.handle(control)))
                 .await
                 .expect("the runner applied the change without a rebuild");
@@ -704,6 +712,14 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             Outcome::Cancelled,
             Some("Editor"),
             Some(DraftOutcome::Cancelled),
+        ),
+        (
+            request(CaptureRoute::Control, "play One on Spotify"),
+            true,
+            vec![],
+            Outcome::Cancelled,
+            None,
+            None,
         ),
         // A task's text is a command: kept in the history, never offered as a draft.
         (

@@ -55,7 +55,7 @@ impl Ending {
 }
 
 /// The endings that deliver the capture; scratch and cancel never do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureRoute {
     Paste,
@@ -63,6 +63,7 @@ pub enum CaptureRoute {
     Write,
     Submit,
     Task,
+    Control,
 }
 
 impl CaptureRoute {
@@ -74,6 +75,7 @@ impl CaptureRoute {
             Self::Write => "write",
             Self::Submit => "submit",
             Self::Task => "task",
+            Self::Control => "control",
         }
     }
 }
@@ -257,7 +259,7 @@ impl EndingPauses {
         match route {
             CaptureRoute::Paste | CaptureRoute::Write => self.paste,
             CaptureRoute::Submit => self.submit,
-            CaptureRoute::Task => self.task,
+            CaptureRoute::Task | CaptureRoute::Control => self.task,
         }
     }
 }
@@ -463,6 +465,7 @@ struct Spoken {
     endings: Endings,
     /// The scripts whose phrase, spoken alone, runs without an ending.
     scripts: Vec<Script>,
+    commands: bool,
 }
 
 /// One dictation: final transcripts in, an ending delivered after a quiet pause out.
@@ -481,12 +484,35 @@ impl CaptureSession {
     #[must_use]
     pub fn new(endings: Endings, pauses: EndingPauses, scripts: Vec<Script>) -> Self {
         Self {
-            spoken: Some(Spoken { endings, scripts }),
+            spoken: Some(Spoken {
+                endings,
+                scripts,
+                commands: false,
+            }),
             pauses,
             pieces: Vec::new(),
             scratched: false,
             pending: None,
             candidate: None,
+        }
+    }
+
+    pub(crate) fn control(endings: &Endings) -> Self {
+        let cancel = Endings(
+            endings
+                .0
+                .iter()
+                .filter(|(_, end)| *end == Ending::Cancel)
+                .cloned()
+                .collect(),
+        );
+        Self {
+            spoken: Some(Spoken {
+                endings: cancel,
+                scripts: Vec::new(),
+                commands: true,
+            }),
+            ..Self::without_endings()
         }
     }
 
@@ -641,10 +667,11 @@ impl CaptureSession {
     /// `open <host>`.
     fn is_whole_task(&self, text: &str) -> bool {
         self.spoken.as_ref().is_some_and(|spoken| {
-            matches!(
-                tasks::decide(text, &spoken.scripts),
-                Ok(Task::OpenUrl { .. } | Task::FocusApp { .. })
-            )
+            !spoken.commands
+                && matches!(
+                    tasks::decide(text, &spoken.scripts),
+                    Ok(Task::OpenUrl { .. } | Task::FocusApp { .. })
+                )
         })
     }
 

@@ -1,0 +1,244 @@
+//! Command-only captures, fixed play requests and revocation across blocking desktop calls.
+
+use crate::engine::CaptureError;
+use crate::frame::Order;
+use crate::hold::{Cutoff, HoldInput, Presses};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Spotify,
+    YouTube,
+}
+
+impl Service {
+    fn parse(name: &str) -> Option<Self> {
+        match name
+            .trim_end_matches([',', '.'])
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "spotify" => Some(Self::Spotify),
+            "youtube" => Some(Self::YouTube),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Intent<'a> {
+    Play { service: Service, query: &'a str },
+}
+
+fn verb(word: &str) -> Option<&'static str> {
+    match word.to_ascii_lowercase().as_str() {
+        "play" => Some("on"),
+        "spiel" | "spiele" => Some("auf"),
+        _ => None,
+    }
+}
+
+fn split(text: &str) -> Option<(&str, &str)> {
+    let (word, rest) = text.split_once(char::is_whitespace)?;
+    Some((word, rest.trim_start()))
+}
+
+impl<'a> Intent<'a> {
+    /// Match the whole settled utterance, preserving spelling and punctuation inside the query.
+    #[must_use]
+    pub fn parse(words: &'a str) -> Option<Self> {
+        let words = words.trim().trim_end_matches(['.', '!', '?']).trim_end();
+        let (first, rest) = split(words)?;
+        let (service, query) = if let Some(prep) = verb(first) {
+            let (before, name) = rest.rsplit_once(char::is_whitespace)?;
+            let (query, on) = before.trim_end().rsplit_once(char::is_whitespace)?;
+            if !on.eq_ignore_ascii_case(prep) {
+                return None;
+            }
+            (
+                Service::parse(name)?,
+                query.trim_end().trim_end_matches(',').trim_end(),
+            )
+        } else {
+            let (name, rest, prep) = if let Some(service) = Service::parse(first) {
+                (service, rest, None)
+            } else {
+                let (name, rest) = split(rest)?;
+                (Service::parse(name)?, rest, Some(first))
+            };
+            let (action, query) = split(rest)?;
+            let expected = verb(action)?;
+            if prep.is_some_and(|p| !p.eq_ignore_ascii_case(expected)) {
+                return None;
+            }
+            (name, query)
+        };
+        query
+            .chars()
+            .any(char::is_alphanumeric)
+            .then_some(Self::Play { service, query })
+    }
+}
+
+/// A command cannot be passed to dictation delivery, even on failure or cancellation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CommandCapture {
+    Settled(String),
+    Cancelled(Option<String>),
+    Failed(CaptureError, Option<String>),
+}
+
+/// Private key stream so a Dictate, Write or Stop row cannot end a command.
+pub struct CommandInput {
+    pub(crate) keys: Presses,
+    pub(crate) end: Cutoff,
+    pub(crate) since: Order,
+    pub(crate) at: tokio::time::Instant,
+}
+
+/// The first tap opens the audio interval. The second releases this input.
+#[must_use]
+pub fn command_input() -> (HoldInput, CommandInput) {
+    let at = tokio::time::Instant::now();
+    let since = Order::next();
+    let (input, state) = HoldInput::new();
+    input.set(true);
+    let end = state.borrow().release.clone();
+    let mut keys = Presses::new(state);
+    keys.skip();
+    (
+        input,
+        CommandInput {
+            keys,
+            end,
+            since,
+            at,
+        },
+    )
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct StopEpoch(Arc<AtomicU64>);
+
+impl StopEpoch {
+    pub fn stop(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    #[must_use]
+    pub fn request(&self) -> Permit {
+        Permit {
+            epoch: self.clone(),
+            started: self.0.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// Created once at the first tap, never renewed by queued work.
+#[derive(Clone, Debug)]
+pub struct Permit {
+    epoch: StopEpoch,
+    started: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub effect: Option<&'static str>,
+}
+
+impl Permit {
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.started != self.epoch.0.load(Ordering::SeqCst)
+    }
+
+    /// Check immediately before the primitive and name a possible effect if Stop raced it.
+    pub fn step<T>(&self, effect: &'static str, call: impl FnOnce() -> T) -> Result<T, Stopped> {
+        if self.stopped() {
+            return Err(Stopped { effect: None });
+        }
+        let result = call();
+        if self.stopped() {
+            return Err(Stopped {
+                effect: Some(effect),
+            });
+        }
+        Ok(result)
+    }
+}
+
+/// Only the window switch is implemented. No result implies playback.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Focus {
+    Unsupported,
+    Unavailable,
+    Unconfirmed,
+    Focused,
+    Stopped(Stopped),
+}
+
+impl Focus {
+    #[must_use]
+    pub fn outcome(&self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::Unavailable => "unavailable",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Focused => "focused",
+            Self::Stopped(_) => "cancelled",
+        }
+    }
+
+    #[must_use]
+    pub fn notice(&self) -> String {
+        match self {
+            Self::Unsupported => "Playback is not supported yet.".into(),
+            Self::Unavailable => {
+                "Could not find an available Spotify window. Nothing played.".into()
+            }
+            Self::Unconfirmed => "Could not confirm the switch to Spotify. Nothing played.".into(),
+            Self::Focused => "Switched to Spotify. Playback is not supported yet.".into(),
+            Self::Stopped(Stopped { effect: None }) => "Stopped.".into(),
+            Self::Stopped(Stopped {
+                effect: Some(effect),
+            }) => format!("Stopped. {effect} may have finished."),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::delivery::fakes::FakeHost;
+    use crate::host::Host;
+    use std::sync::Barrier;
+
+    #[test]
+    fn stopped_work_cannot_resume_with_the_next_request() {
+        let epoch = StopEpoch::default();
+        let old = epoch.request();
+        let stale = old.clone();
+        let barrier = Arc::new(Barrier::new(2));
+        let host = FakeHost::default().pause_restore(Arc::clone(&barrier));
+        let worker = host.clone();
+        let task = std::thread::spawn(move || worker.focus_service(Service::Spotify, &old));
+        barrier.wait();
+        epoch.stop();
+        let fresh = epoch.request();
+        barrier.wait();
+        assert_eq!(
+            task.join().unwrap(),
+            Focus::Stopped(Stopped {
+                effect: Some("Restore")
+            })
+        );
+        assert_eq!(
+            host.focus_service(Service::Spotify, &stale),
+            Focus::Stopped(Stopped { effect: None })
+        );
+        assert_eq!(host.calls(), ["restore"]);
+        assert_eq!(fresh.step("foreground", || 42), Ok(42));
+    }
+}

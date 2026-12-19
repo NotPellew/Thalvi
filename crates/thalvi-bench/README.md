@@ -46,37 +46,119 @@ target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
 
 - `make_fixtures.py` speaks [phrases.json](phrases.json) with two Piper voices per language. No audio is committed.
 - `MODELS` is Thalvi's model folder.
+- `--gpu` runs a local model's fp16 export (`MODELS/unified_160ms.gpu`, Thalvi's GPU download) on the GPU Thalvi
+  would pick, with only the encoder on it as in Thalvi; it fails instead of falling back to the CPU. Its runs are
+  reported as `NAME.gpu`.
 - A server reads its key from `THALVI_BENCH_API_KEY`.
 - Timing runs need normal CPU priority.
 
-## Results, 2026-12-19
+## Linux results, 2026-12-19
 
 Measured on Linux (AMD Ryzen 7 9800X3D, Ubuntu 26.04.1) under unrelated load (load average 11-31 on 16 threads,
 highest during the Unified runs). This is not a Windows result and not real voices. Fixtures: 22 phrases x 2 Piper
 voices = 44, 16 of them with a spoken correction, played 5 times each. Nemotron Streaming is English-only, so it ran
 22 fixtures. Local models are the int8 exports on CPU. The Qwen3-ASR server is a self-hosted Qwen3-ASR 1.7B
-fine-tune, reached over the network. The quiet timer comes from the heuristic; Unified's partials came slower under
-the load, so its timer came out at 0.4 s.
+fine-tune, reached over the network. The quiet timer comes from the heuristic. Unified's partials came slower under
+the load, so its timer came out at 0.4 s; the decided 0.3 s for it awaits a re-check on an idle CPU.
 
-| | Nemotron Streaming | Nemotron Unified | Qwen3-ASR server |
-|---|---:|---:|---:|
-| Runs | 110 | 220 | 220 |
-| Partial interval p50, quiet timer | 0.17 s, 0.3 s | 0.21 s, 0.4 s | 0.32 s, 0.5 s |
-| Final after endpoint p50 (p10-p90) | 0.16 s (0.10-0.37) | 0.31 s (0.14-0.57) | 0.05 s (0.03-0.08) |
-| Runs whose final heard no words | 0 | 4 | 0 |
-| Runs whose committed words were revised | 0 | 0 | 110 |
-| Corrections whose taken-back object committed early | 40 of 40 | 71 of 80 | 75 of 80 |
+Below is the report as `--replay` prints it. Leads are replay-derived estimates over the early commits only:
+medians, with p10-p90 in brackets.
 
-Leads are replay-derived estimates, taken over the early commits only: medians, with p10-p90 in brackets.
+### nemotron_160ms, 110 runs, quiet timer 0.3 s
 
-| Recognizer | Milestone | Final has it / early / retracted | Final lacks it / false triggers | Lead vs endpoint | Lead vs final |
-|---|---|---:|---:|---:|---:|
-| Nemotron Streaming | first actionable | 105 / 101 / 0 | 5 / 0 | 1.42 s (0.14-3.47) | 1.64 s (0.30-3.63) |
-| Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.38 s (0.14-0.62) | 0.58 s (0.28-0.95) |
-| Nemotron Unified | first actionable | 177 / 116 / 0 | 43 / 0 | 2.22 s (0.17-3.00) | 2.56 s (0.43-3.39) |
-| Nemotron Unified | last scripted | 143 / 35 / 0 | 77 / 0 | -0.22 s (-0.44-0.16) | 0.14 s (0.03-0.46) |
-| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
-| Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
+- Partial interval p50: 0.17 s
+- Final after the scheduled endpoint: 0.16 s (0.10-0.37)
+- Runs whose final heard no words: 0 of 110
+- Runs whose committed words were revised: 0 of 110
+- Corrections whose taken-back object committed early: 40 of 40
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 110 | 105 | 101 | 0 | 5 | 0 | 1.42 s (0.14-3.47) | 1.64 s (0.30-3.63) |
+| last scripted | 110 | 110 | 106 | 0 | 0 | 0 | 0.38 s (0.14-0.62) | 0.58 s (0.28-0.95) |
+
+### unified_160ms, 220 runs, quiet timer 0.4 s
+
+- Partial interval p50: 0.21 s
+- Final after the scheduled endpoint: 0.31 s (0.14-0.57)
+- Runs whose final heard no words: 4 of 220
+- Runs whose committed words were revised: 0 of 220
+- Corrections whose taken-back object committed early: 71 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 177 | 116 | 0 | 43 | 0 | 2.22 s (0.17-3.00) | 2.56 s (0.43-3.39) |
+| last scripted | 220 | 143 | 35 | 0 | 77 | 0 | -0.22 s (-0.44-0.16) | 0.14 s (0.03-0.46) |
+
+### qwen3-asr-server, 220 runs, quiet timer 0.5 s
+
+- Partial interval p50: 0.32 s
+- Final after the scheduled endpoint: 0.05 s (0.03-0.08)
+- Runs whose final heard no words: 0 of 220
+- Runs whose committed words were revised: 110 of 220
+- Corrections whose taken-back object committed early: 75 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 195 | 190 | 10 | 25 | 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
+| last scripted | 220 | 175 | 160 | 0 | 45 | 0 | 0.39 s (0.08-0.67) | 0.43 s (0.13-0.74) |
+
+## Windows results, 2026-12-19
+
+Measured on an Intel Core i7-10510U laptop (8 threads, Balanced power plan, on AC), Windows 11 25H2 build 26200,
+from an SSH session; system load 8-13% mean just before, between and after the runs, not sampled during them. Built
+with Rust 1.99.0 against the MSVC 14.52 libraries, linked by rust-lld; same fixtures and model files, one session
+each, scored with this rule. Nemotron's final came 1.00 s after the endpoint here against 0.16 s on Linux; with one
+session per machine the cause is unknown. The server's counts match Linux exactly: the same server transcribed the
+same fixtures, so only its timings differ (likely, not checked word by word).
+
+### nemotron_160ms, 110 runs, quiet timer 0.3 s
+
+- Partial interval p50: 0.18 s
+- Final after the scheduled endpoint: 1.00 s (0.60-1.50)
+- Runs whose final heard no words: 0 of 110
+- Runs whose committed words were revised: 0 of 110
+- Corrections whose taken-back object committed early: 40 of 40
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 110 | 105 | 105 | 0 | 5 | 0 | 1.26 s (-0.15-3.32) | 2.15 s (0.49-4.84) |
+| last scripted | 110 | 110 | 110 | 0 | 0 | 0 | 0.06 s (-0.37-0.35) | 1.08 s (0.50-1.38) |
+
+### qwen3-asr-server, 220 runs, quiet timer 0.5 s
+
+- Partial interval p50: 0.32 s
+- Final after the scheduled endpoint: 0.07 s (0.05-0.12)
+- Runs whose final heard no words: 0 of 220
+- Runs whose committed words were revised: 110 of 220
+- Corrections whose taken-back object committed early: 75 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 195 | 190 | 10 | 25 | 5 | 1.16 s (0.09-3.66) | 1.28 s (0.14-3.73) |
+| last scripted | 220 | 175 | 160 | 0 | 45 | 0 | 0.35 s (0.06-0.65) | 0.42 s (0.12-0.73) |
+
+Nemotron Unified ran on a second Windows machine, a desktop with an AMD Ryzen 5 2600 (6 cores, 12 threads),
+Windows 11 Home build 26200, AMD Ryzen Balanced plan, built the same way at a later commit with the same rule. Its
+CPU was busy throughout: 80% mean, 84% median over the run, the bench using about 5.5 cores and Defender, another
+build and a file search the rest. It made its own fixtures from the same pinned script; Piper's audio differs
+byte-wise between the platforms, so these are not the same WAVs. Unified falls behind on that CPU: partials every
+0.53 s, a 0.8 s quiet timer and almost no full command early. Not a clean idle-CPU result.
+
+### unified_160ms, 220 runs, quiet timer 0.8 s
+
+- Partial interval p50: 0.53 s
+- Final after the scheduled endpoint: 0.84 s (0.59-1.16)
+- Runs whose final heard no words: 5 of 220
+- Runs whose committed words were revised: 0 of 220
+- Corrections whose taken-back object committed early: 74 of 80
+
+| Milestone | Runs | Final has it | Committed early | Later retracted | Final lacks it | False triggers | Lead vs endpoint (estimate) | Lead vs final (estimate) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| first actionable | 220 | 159 | 85 | 0 | 61 | 0 | 1.57 s (0.03-2.43) | 2.44 s (0.98-3.28) |
+| last scripted | 220 | 147 | 2 | 0 | 73 | 0 | -0.42 s (-0.43--0.40) | 0.48 s (0.48-0.49) |
+
+## Findings
 
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
 action, and of the 175 that have the full command:
@@ -89,29 +171,24 @@ action, and of the 175 that have the full command:
 | 0.85 s | 165 / 10 (6%) | 0 | 75 of 80 | 1.52 s (0.03-3.70) | 120 |
 | 1.0 s | 139 / 10 (7%) | 0 | 72 of 80 | 2.02 s (0.13-3.75) | 68 |
 
-The median lead rises with the timer only because fewer runs commit early, mostly the long phrases. The cost of a
-longer timer shows in the early counts: at 1.0 s, 51 fewer first actions and 92 fewer full commands commit early.
+A longer timer only drops early commits (at 1.0 s, 51 fewer first actions and 92 fewer full commands); the median
+lead rises because the long phrases are the ones left.
 
-- **Retractions:** comparing words with their spacing, as the rule first did, retracted 25 first actions at 0.5 s.
-  15 of those were the server re-spacing words ("open edge" became "openedge", "editor" became "edi tor"). Ignoring
-  spacing removes them without losing any early commit. Of the 10 that remain:
-  - 5 are a word put in front: "öffne das ticket" became "ich öffne das ticket".
-  - 5 are the server rewriting misheard words: "suchen mein mails" became "suchen wir ein mails".
-
-  Both are on one low-quality German voice, and neither changes the intended object. No longer timer removes them:
-  all timers from 0.5 s to 1.0 s keep the same 10 and only lose lead.
-- **False triggers:** all 5 come from one German fixture on the same low-quality voice. Its partials heard "Schreib
-  dem Team", and its final turned that into "Schreik". That is a misrecognition in the final, and timers of 0.85 s
-  or more remove it.
-- **Server timer:** it stays at 0.5 s. With 5% of early first actions retracted, the server's early commits suit
-  only look actions that are harmless and cancellable, and that a retraction invalidates at once. They are no
-  guarantee that the command will stand.
-- **Corrections:** before a spoken correction, the early rule usually commits the object the speaker takes back. A
-  correction has to cancel an early look action.
-- **Unified in German:** it often missed the command words; 4 runs ended with no words at all.
-- **Option not taken:** a hybrid that takes early look actions from local Nemotron partials and the final from the
-  server. The owner set it aside for now: more models to host and more compute.
-- **Known limits:** ignoring spacing would let "a part" match "apart"; the 22 fixture commands stay distinct. While
-  it sends the release silence, the bench, like the engine, does not read events, so an event in those 10 sends is
-  timed after them. No recognizer emptied its transcript in these runs; the rule would count it as a revision. Not
-  measured: Windows, real voices, hesitant speech, an idle CPU, WebGPU, Parakeet TDT.
+- **Server timer:** stays at 0.5 s. Its early commits suit only harmless, cancellable look actions that a
+  retraction invalidates at once.
+- **Retractions at 0.5 s:** 10, all on one low-quality German voice, none changing the intended object: 5 put a
+  word in front ("öffne das ticket" became "ich öffne das ticket"), 5 rewrite misheard words. Every timer from
+  0.5 s to 1.0 s keeps them.
+- **False triggers:** all 5 are one German fixture whose final misheard "Schreib" as "Schreik"; timers of 0.85 s
+  or more remove them.
+- **Corrections:** the early rule usually commits the object a spoken correction takes back, so a correction has
+  to cancel an early look action.
+- **Unified in German:** it often missed the command words; 4 runs ended with no words.
+- **Option not taken:** early look actions from local Nemotron partials with the final from the server. Set aside
+  for now: more models to host and more compute.
+- **Known limits:** ignoring spacing would let "a part" match "apart"; the 22 fixture commands stay distinct.
+  Identical repeated partials are recorded once, so a recognizer that re-sends unchanged text gets no agreement from
+  the repeat and its leads may be understated. While it sends the release silence, the bench, like the engine, does
+  not read events, so an event in those 10 sends is timed after them. No recognizer emptied its transcript in these
+  runs; the rule would count it as a revision. Not measured: an idle CPU, WebGPU (`--gpu` has only had a
+  functional check), real voices, hesitant speech, Parakeet TDT.

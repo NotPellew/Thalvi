@@ -11,6 +11,7 @@ use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::control::{CommandCapture, command_input};
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl};
 use thalvi_desktop::engine::{
@@ -288,6 +289,7 @@ struct Rig {
     wake: WakeControl,
     gate: InputGate,
     key: HoldInput,
+    command: Option<tokio::sync::mpsc::UnboundedSender<thalvi_desktop::control::CommandInput>>,
     handle: EngineHandle,
     echo: EchoControl,
     returned: Rc<RefCell<Vec<Returned>>>,
@@ -337,7 +339,13 @@ impl Rig {
     /// Starts the capture now; false when the engine did not start one.
     async fn trigger(&mut self, start: &Start) -> bool {
         if matches!(start, Start::Hold { .. }) {
-            self.key.set(true);
+            if let Some(command) = &self.command {
+                let (end, input) = command_input();
+                self.key = end;
+                assert!(command.send(input).is_ok());
+            } else {
+                self.key.set(true);
+            }
             settle().await;
             return !self.listening();
         }
@@ -708,7 +716,7 @@ fn report(case: &Case, seen: &[Seen], rig: &Rig, broken: &Broken) -> String {
     text
 }
 
-async fn drive(case: &Case) -> Result<(), String> {
+async fn drive(case: &Case, commands: bool) -> Result<(), String> {
     let config = DesktopConfig::from_json_str(CONFIG).map_err(|error| error.to_string())?;
     let gate = InputGate::default();
     let (mut frames, feed) = FakeFrames::new(&gate);
@@ -739,14 +747,41 @@ async fn drive(case: &Case) -> Result<(), String> {
     );
     let returned = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&returned);
-    let captures = case.captures.len();
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let starts: Vec<_> = case
+        .captures
+        .iter()
+        .map(|capture| commands && matches!(capture.start, Start::Hold { .. }))
+        .collect();
     let engine_task = tokio::task::spawn_local(async move {
-        for _ in 0..captures {
-            let trigger = engine
-                .listen(&mut frames)
-                .await
-                .map_err(|error| error.to_string());
-            let outcome = engine.capture(&mut frames, None).await;
+        for command in starts {
+            let (trigger, outcome) = if command {
+                let input = tokio::select! {
+                    input=receive.recv()=>input.unwrap(),
+                    triggered=engine.listen(&mut frames)=>panic!("unexpected wake {triggered:?}"),
+                };
+                // Project the isolated result onto the same timing and word-order oracle.
+                let outcome = match engine.capture_control(&mut frames, input).await {
+                    CommandCapture::Settled(text) => {
+                        CaptureOutcome::Accepted(thalvi_desktop::capture::CaptureRequest {
+                            route: thalvi_desktop::capture::CaptureRoute::Control,
+                            text,
+                        })
+                    }
+                    CommandCapture::Failed(error, recoverable_text) => CaptureOutcome::Failed {
+                        error,
+                        recoverable_text,
+                    },
+                    CommandCapture::Cancelled(dictated) => CaptureOutcome::Cancelled { dictated },
+                };
+                (Ok(WakeTrigger::Key), outcome)
+            } else {
+                let trigger = engine
+                    .listen(&mut frames)
+                    .await
+                    .map_err(|error| error.to_string());
+                (trigger, engine.capture(&mut frames, None).await)
+            };
             log.borrow_mut().push(Returned {
                 trigger,
                 outcome,
@@ -761,6 +796,7 @@ async fn drive(case: &Case) -> Result<(), String> {
         wake,
         gate,
         key,
+        command: commands.then_some(send),
         handle,
         echo,
         returned,
@@ -790,7 +826,17 @@ fn run(case: &Case) -> Result<(), String> {
         .start_paused(true)
         .build()
         .map_err(|error| error.to_string())?;
-    LocalSet::new().block_on(&runtime, drive(case))
+    LocalSet::new().block_on(&runtime, drive(case, false))?;
+    if case
+        .captures
+        .iter()
+        .any(|capture| matches!(capture.start, Start::Hold { .. }))
+    {
+        LocalSet::new()
+            .block_on(&runtime, drive(case, true))
+            .map_err(|error| format!("Control: {error}"))?;
+    }
+    Ok(())
 }
 
 proptest! {

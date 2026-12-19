@@ -52,6 +52,11 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
             Some("Writing".to_owned())
         }
         Status::CleaningUp { .. } => Some("Cleaning up".to_owned()),
+        Status::Done {
+            route: CaptureRoute::Control,
+            notice,
+            ..
+        } => Some(notice.clone()),
         Status::Done { route, target, .. } => Some(delivered(*route, target.as_deref())),
         Status::Failed {
             notice,

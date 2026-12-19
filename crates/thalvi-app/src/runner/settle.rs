@@ -298,7 +298,7 @@ impl<S: Rig> Runner<S> {
         Flow::Continue
     }
 
-    fn after_capture(
+    pub(super) fn after_capture(
         &mut self,
         mut requests: Requests,
         mode: Mode,
@@ -314,7 +314,8 @@ impl<S: Rig> Runner<S> {
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
-        self.publisher.mode_with(mode, offer);
+        self.publisher
+            .mode_with(told(mode, requests.refused.as_slice()), offer);
         if requests.listening_off {
             self.pause();
         }
@@ -450,7 +451,7 @@ impl<H: Host + 'static> Settling<'_, H> {
         // A task's text is a command: the window it began in and a draft to resend mean nothing.
         let task = matches!(
             outcome,
-            CaptureOutcome::Accepted(request) if request.route == CaptureRoute::Task
+            CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control)
         );
         let window = (!task).then(|| bound.window()).flatten();
         let entry = Capture::of(kept, finished, window).map(|mut capture| {

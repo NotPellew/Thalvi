@@ -1,25 +1,24 @@
 # Desktop control
 
-Driving apps by voice for the user at the computer. Not built yet (19 Dec 2026): figures marked measured come from
-earlier runs, everything else is a proposal.
+Driving apps by voice for the user at the computer. The Control key opens a command capture. Playback and the other execution lanes below are proposals.
 
-- **Desktop control lives in Thalvi, behind its own opener.** Off until switched on; a control phrase or key starts it,
+- **Desktop control lives in Thalvi, behind its own opener.** Off until switched on; only its toggle key starts it,
   and Dictate, Write and Record never enter it. A refused, failed or cancelled request never falls back to paste.
   Why: Thalvi owns the audio, overlay, hosts and releases; dictated words must never run as commands.
   Rejected: a separate app; scripts first and a rewrite later.
 - **One process; UI Automation on its own threads.** UIA calls run on dedicated MTA threads, never the overlay or engine
   thread. Why: no IPC, and a hung app blocks only its call. Rejected for now: a separate act process (back behind the
   request socket if hung providers hurt the engine).
-- **Stop reaches every executor.** A Stop shortcut and the overlay set a stop epoch outside the engine queue, model and
+- **Stop reaches every executor.** The Control key after capture and the overlay set a stop epoch outside the engine queue, model and
   network; UIA, input, browser, URI and planner replies check it before each primitive. Stop drops queued work and
   grants, releases held keys, holds until a new request; an in-flight step may finish and is reported. Why: Stop waits
   on nothing. Rejected: the capture Stop key (it delivers); spoken Stop as a guarantee (best-effort, on partials too).
 - **Physical input pauses; only the user resumes.** Raw Input detects takeover; takeover drops grants and resume
   re-observes first. Only outstanding echoes of Thalvi's own keys and clicks (tag and input match) are ignored; anything
   ambiguous is takeover. Why: any tool can set `dwExtraInfo`. Rejected: tag-only filtering; automatic resume.
-- **Stop needs no listener.** The hook signals Stop before swallowing it; overlay and Stop key need neither hook nor
-  Raw Input; Stop is never filtered, and dispatch waits while listener health is unknown. Why: hooks stall and vanish
-  silently. Rejected: one listener for Stop.
+- **One toggle, independent of listeners.** Press to start, again to settle, then to Stop until completion. Windows
+  uses RegisterHotKey on its own thread, Hyprland a compositor bind. The overlay cancels directly. Why: hooks stall or
+  vanish silently. Rejected: the keyboard hook, Raw Input or a separate Stop key.
 - **Scoped element model, effects confirmed.** Patterns are cached for the active window; handles re-bind only by unique
   fingerprint, without grants. An effect counts on a matching event on the bound target or, between event and action
   deadline, one read of that target showing the declared value; else unknown. Why: warm Edge/Electron call to event
@@ -48,10 +47,10 @@ earlier runs, everything else is a proposal.
   fresh preconditions; protected adds Allow. Any material change to intent, including an added qualification,
   drops the plan and its grants. Why: a correction rewrites words already committed, and finals cover one stretch.
   Rejected: edits on a recognizer final; spotting "no"/"nein".
-- **Stable prefix: one more agreeing partial or a quiet timer.** Timer: 1.5x the median partial interval (0.3 s
-  Nemotron; 0.5 s the Qwen3-ASR server, cancellable looks only); no case, punctuation or spacing, never the first
-  partial, no early look on unmeasured recognizers. Why: Nemotron Streaming's 101 early first actions led the endpoint
-  by 1.4 s median, none retracted (estimate; [bench](../crates/thalvi-bench/README.md)). Rejected: raw partials.
+- **Stable prefix: one more agreeing partial or a quiet timer.** Timer: 1.5x the median partial interval (0.3 s Nemotron
+  Streaming and Unified; 0.5 s Qwen3-ASR server, cancellable looks only); no case, punctuation or spacing, never the
+  first partial, no early look on unmeasured recognizers. Why: Streaming's 101 early first actions led the endpoint by
+  1.4 s median, none retracted (estimate; [bench](../crates/thalvi-bench/README.md)). Rejected: raw partials.
 - **One streamed plan per request on Chat Completions.** Local rules, then the local model, then a hosted endpoint,
   which is a separate opt-in: no credentials, sensitive fields or unrelated windows sent; observations and screenshots
   stay out of history, recordings and metrics. Why: one hosted step waits about 1.3 s to its first chunk (measured,

@@ -74,7 +74,7 @@ impl Draft {
         bound: &Bound<T>,
         raw: Option<String>,
     ) -> Option<Self> {
-        if matches!(outcome, CaptureOutcome::Accepted(request) if request.route == CaptureRoute::Task)
+        if matches!(outcome, CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control))
         {
             return None;
         }

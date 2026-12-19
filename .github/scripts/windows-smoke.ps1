@@ -196,6 +196,8 @@ public static class Windows {
     if (foregroundThread != 0) AttachThreadInput(current, foregroundThread, false);
     return ok;
   }
+  [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+  public static IntPtr Foreground() { return GetForegroundWindow(); }
   public static string ForegroundClass() {
     var name = new StringBuilder(256);
     GetClassName(GetForegroundWindow(), name, 256);
@@ -678,6 +680,7 @@ function Invoke-FileDelivery {
         Write-StepNote "Notepad deliver host call with learning on: $($learningOn.ms) ms. With learning off: $($learningOff.ms) ms. On minus off: $delta ms."
       }
     }
+    . (Join-Path $PSScriptRoot 'e2e/windows/control.ps1')
   } finally {
     if ($script:listening) {
       [Announcements]::Heard.ToArray() | ForEach-Object { "$($_.Item1)`t$($_.Item2)`t$($_.Item3)" } |

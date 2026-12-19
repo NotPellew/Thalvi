@@ -68,6 +68,10 @@ impl fmt::Display for IgnoredSetting {
 /// start and left out by the next save.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "RawDesktopConfig")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent desktop preferences stored as top-level boolean settings"
+)]
 pub struct DesktopConfig {
     pub wake: WakeConfig,
     pub cues: Cues,
@@ -98,6 +102,12 @@ pub struct DesktopConfig {
     /// The keys Settings → Keys lists, in order: each an action, how its key works, and the key.
     /// The desktop's default rows unless the config names others.
     pub keys: Vec<KeyBind>,
+    /// Whether spoken play requests run through the Control route. Off by default, so the file
+    /// keeps the switch only when it is on.
+    pub desktop_control: bool,
+    /// The key a Control request starts and ends with; the desktop's default unless the config
+    /// names another, which the file keeps only when it differs.
+    pub control_key: KeyName,
     /// Where the audio key's recording is pasted.
     pub audio: AudioConfig,
     /// The chat endpoint that writes dictation out; without one, asking for it says where to set it up.
@@ -109,6 +119,10 @@ pub struct DesktopConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent desktop preferences stored as top-level boolean settings"
+)]
 struct RawDesktopConfig {
     #[serde(default)]
     wake: WakeConfig,
@@ -149,6 +163,10 @@ struct RawDesktopConfig {
     /// Read as written, validated in `build`.
     #[serde(default)]
     keys: Option<Vec<KeyBind>>,
+    #[serde(default)]
+    desktop_control: bool,
+    #[serde(default)]
+    control_key: Option<KeyName>,
     #[serde(default)]
     audio: AudioConfig,
     #[serde(default)]
@@ -253,11 +271,11 @@ impl Default for OverlayConfig {
     }
 }
 
-/// The dictate and audio keys the running desktop starts with.
-type KeyDefaults = (KeyName, KeyName);
+/// The dictate key, audio key and Control key the running desktop starts with.
+type KeyDefaults = (KeyName, KeyName, KeyName);
 
 /// The key rows a desktop starts with: its dictate key and audio key, both in Hold mode.
-fn default_keys((dictate, audio): &KeyDefaults) -> Vec<KeyBind> {
+fn default_keys((dictate, audio, _): &KeyDefaults) -> Vec<KeyBind> {
     vec![
         KeyBind::new(Action::Dictate, KeyMode::Hold, dictate.clone()),
         KeyBind::new(Action::Audio, KeyMode::Hold, audio.clone()),
@@ -270,17 +288,35 @@ fn stored_keys<'a>(keys: &'a [KeyBind], defaults: &KeyDefaults) -> Option<&'a [K
     (keys != default_keys(defaults)).then_some(keys)
 }
 
+/// The Control key to store: none when it is the desktop's default, which a config then follows
+/// if it changes.
+fn stored_control_key<'a>(key: &'a KeyName, defaults: &KeyDefaults) -> Option<&'a KeyName> {
+    (key != &defaults.2).then_some(key)
+}
+
+/// The keys the running desktop starts with: its hold keys and its Control key.
+fn desktop_defaults() -> KeyDefaults {
+    let (dictate, audio) = Desktop::default_hold_keys();
+    (dictate, audio, Desktop::default_control_key())
+}
+
 impl TryFrom<RawDesktopConfig> for DesktopConfig {
     type Error = String;
 
     fn try_from(raw: RawDesktopConfig) -> Result<Self, String> {
-        build(raw, &Desktop::default_hold_keys())
+        build(raw, &desktop_defaults())
     }
 }
 
 fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig, String> {
     let keys = raw.keys.unwrap_or_else(|| default_keys(defaults));
     validate_keys(&keys)?;
+    let control_key = raw.control_key.unwrap_or_else(|| defaults.2.clone());
+    if raw.desktop_control && keys.iter().any(|bind| bind.key == control_key) {
+        return Err(format!(
+            "{control_key} is already assigned to another shortcut. Choose another Control key."
+        ));
+    }
     let apps = raw
         .apps
         .into_iter()
@@ -346,6 +382,8 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         start_at_login: raw.start_at_login,
         show_in_menu: raw.show_in_menu,
         keys,
+        desktop_control: raw.desktop_control,
+        control_key,
         audio: raw.audio,
         writing: raw.writing.filter(|writing| {
             writing.has_endpoint()
@@ -575,6 +613,10 @@ impl Serialize for SttConfig {
 
 /// A config in the form of its file; `record` is never part of it.
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent desktop preferences stored as top-level boolean settings"
+)]
 struct FileForm<'a> {
     wake: &'a WakeConfig,
     cues: &'a Cues,
@@ -595,6 +637,10 @@ struct FileForm<'a> {
     show_in_menu: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     keys: Option<&'a [KeyBind]>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    desktop_control: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_key: Option<&'a KeyName>,
     audio: &'a AudioConfig,
     writing: &'a Option<Writing>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -646,7 +692,7 @@ struct FileScript<'a> {
 
 impl Serialize for DesktopConfig {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.serialize_for(serializer, &Desktop::default_hold_keys())
+        self.serialize_for(serializer, &desktop_defaults())
     }
 }
 
@@ -702,6 +748,8 @@ impl DesktopConfig {
             start_at_login: self.start_at_login,
             show_in_menu: self.show_in_menu,
             keys: stored_keys(&self.keys, defaults),
+            desktop_control: self.desktop_control,
+            control_key: stored_control_key(&self.control_key, defaults),
             audio: &self.audio,
             writing: &self.writing,
             gnome_paste: self.gnome_paste,
@@ -729,12 +777,7 @@ impl DesktopConfig {
             path: path.to_owned(),
             source,
         })?;
-        load_with(
-            path,
-            &json,
-            &Desktop::default_hold_keys(),
-            Desktop::check_hold_keys,
-        )
+        load_with(path, &json, &desktop_defaults(), Desktop::check_hold_keys)
     }
 
     /// Validates config `json`.
@@ -766,6 +809,8 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "start_at_login",
     "show_in_menu",
     "keys",
+    "desktop_control",
+    "control_key",
     "audio",
     "writing",
     "gnome_paste",
@@ -1091,6 +1136,23 @@ mod tests {
     }
 
     #[test]
+    fn desktop_control_is_off_by_default_and_stored_only_when_on() {
+        let config = parse("{}").unwrap();
+        assert!(!config.desktop_control);
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(
+            written.get("desktop_control").is_none(),
+            "off is not written: {written}"
+        );
+        let on = parse(r#"{"desktop_control": true}"#).unwrap();
+        assert!(on.desktop_control);
+        let written = serde_json::to_value(&on).unwrap();
+        assert_eq!(written["desktop_control"], serde_json::json!(true));
+        assert_eq!(parse(&written.to_string()).unwrap(), on);
+        assert!(parse(r#"{"desktop_control": "yes"}"#).is_err());
+    }
+
+    #[test]
     fn an_empty_config_uses_the_defaults() {
         let config = parse("{}").unwrap();
         assert_eq!(config.stt, SttConfig::default());
@@ -1103,12 +1165,13 @@ mod tests {
         assert_eq!(config.endings, Endings::default());
         assert!(!config.start_at_login);
         assert!(!config.show_in_menu);
-        assert_eq!(config.keys, default_keys(&Desktop::default_hold_keys()));
+        assert!(!config.desktop_control);
+        assert_eq!(config.keys, default_keys(&desktop_defaults()));
         assert_eq!(config.writing, None);
     }
 
-    const WINDOWS: fn() -> KeyDefaults = || (KeyName::alt_z(), KeyName::alt_x());
-    const HYPRLAND: fn() -> KeyDefaults = || (KeyName::f9(), KeyName::f10());
+    const WINDOWS: fn() -> KeyDefaults = || (KeyName::alt_z(), KeyName::alt_x(), KeyName::alt_c());
+    const HYPRLAND: fn() -> KeyDefaults = || (KeyName::f9(), KeyName::f10(), KeyName::f11());
 
     /// The config `json` as a desktop with `defaults` loads it.
     fn loaded(json: &str, defaults: &KeyDefaults) -> Result<DesktopConfig, String> {
@@ -1200,6 +1263,41 @@ mod tests {
                 .unwrap();
             assert_eq!(written.get("keys").is_some(), stored, "{json}");
             assert_eq!(loaded(&written.to_string(), &defaults).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn the_control_key_is_the_desktops_default_and_is_stored_only_when_it_differs() {
+        for (defaults, key) in [(WINDOWS, "Alt+KeyZ"), (HYPRLAND, "F9")] {
+            let conflict = format!(r#"{{"desktop_control":true,"control_key":"{key}"}}"#);
+            assert!(loaded(&conflict, &defaults()).unwrap_err().contains(key));
+        }
+        for (desktop, json, in_effect, stored) in [
+            (HYPRLAND, "{}", "F11", false),
+            (HYPRLAND, r#"{"control_key": "F11"}"#, "F11", false),
+            (HYPRLAND, r#"{"control_key": "F7"}"#, "F7", true),
+            (WINDOWS, "{}", "Alt+KeyC", false),
+            (WINDOWS, r#"{"control_key": "F11"}"#, "F11", true),
+        ] {
+            let defaults = desktop();
+            let config = loaded(json, &defaults).unwrap();
+            assert_eq!(config.control_key.to_string(), in_effect, "{json}");
+            let written = config
+                .serialize_for(serde_json::value::Serializer, &defaults)
+                .unwrap();
+            assert_eq!(written.get("control_key").is_some(), stored, "{json}");
+            assert_eq!(
+                loaded(&written.to_string(), &defaults).unwrap(),
+                config,
+                "{json}"
+            );
+        }
+        for (json, because) in [
+            (r#"{"control_key": "Nope"}"#, "is not a key name"),
+            (r#"{"control_key": "KeyZ"}"#, "needs a modifier"),
+        ] {
+            let refused = loaded(json, &HYPRLAND()).unwrap_err();
+            assert!(refused.contains(because), "{json}: {refused}");
         }
     }
 

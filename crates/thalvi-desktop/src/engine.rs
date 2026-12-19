@@ -5,6 +5,7 @@
 
 mod audio_hold;
 mod conclude;
+pub mod control;
 mod drive;
 pub mod fakes;
 mod frames;
@@ -661,7 +662,10 @@ where
             None => EngineState::Capturing {
                 committed: live.text.text(),
                 partial: live.partial.clone(),
-                notice: live.notice.clone(),
+                notice: live.notice.clone().or_else(|| {
+                    (live.hold_route == Some(CaptureRoute::Control))
+                        .then(|| "Listening for a command".to_owned())
+                }),
             },
         });
     }

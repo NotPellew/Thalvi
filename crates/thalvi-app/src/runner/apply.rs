@@ -129,6 +129,8 @@ fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
             learn_from_corrections: old.stt.learn_from_corrections,
             ..new.stt.clone()
         },
+        desktop_control: old.desktop_control,
+        control_key: old.control_key.clone(),
         gnome_paste: old.gnome_paste,
         ..new.clone()
     }
