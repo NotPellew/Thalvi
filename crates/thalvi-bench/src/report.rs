@@ -113,7 +113,7 @@ impl Tally {
             let n = milestone.reached(&c.words)?;
             let retracted = timeline[i + 1..]
                 .iter()
-                .any(|later| keeps(&c.words[..n], &later.words).is_none());
+                .any(|later| !keeps(&c.words[..n], &later.words));
             Some((c.at, retracted))
         });
         let early = early.filter(|(at, _)| *at < run.final_at);

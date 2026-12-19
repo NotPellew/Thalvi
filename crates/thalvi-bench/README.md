@@ -16,9 +16,10 @@ server) is done at its first final after the release, so a server that splits th
 
 The report replays the rule over the recorded partials. A word prefix commits once one more partial agrees with it,
 or after it has been unchanged for the quiet timer. The first partial never commits, words are compared without
-case, punctuation or spacing ("open edge" and "openedge" agree), a lengthened last word counts as growth, not a
-revision, and steps at the same instant count as one commit. Unless `--quiet` overrides it, the timer is the
-proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s. Populations are counted separately:
+case, punctuation or spacing ("open edge" and "openedge" agree; new letters still wait for agreement or the timer),
+a lengthened last word counts as growth, not a revision, and steps at the same instant count as one commit. Unless
+`--quiet` overrides it, the timer is the proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s.
+Populations are counted separately:
 - runs whose final has the milestone, the early commits among them, and how many of those were later retracted (a
   later commit no longer keeps the prefix that reached the milestone);
 - runs whose final lacks the milestone, and the false triggers among them;
@@ -72,7 +73,7 @@ Leads are replay-derived estimates, taken over the early commits only: medians, 
 | Nemotron Streaming | last scripted | 110 / 106 / 0 | 0 / 0 | 0.37 s (0.14-0.62) | 0.56 s (0.28-0.94) |
 | Nemotron Unified | first actionable | 177 / 112 / 0 | 43 / 0 | 2.24 s (0.20-3.00) | 2.61 s (0.63-3.40) |
 | Nemotron Unified | last scripted | 143 / 31 / 0 | 77 / 0 | -0.26 s (-0.48-0.14) | 0.12 s (0.03-0.46) |
-| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.75) | 1.27 s (0.15-3.81) |
+| Qwen3-ASR server | first actionable | 195 / 190 / 10 | 25 / 5 | 1.19 s (0.10-3.62) | 1.27 s (0.15-3.69) |
 | Qwen3-ASR server | last scripted | 175 / 160 / 0 | 45 / 0 | 0.38 s (0.08-0.66) | 0.43 s (0.13-0.74) |
 
 Quiet timer sweep on the same 220 server runs (`--replay --quiet`). Of the 195 runs whose final has the first
@@ -81,10 +82,10 @@ action, and of the 175 that have the full command:
 | Timer | First action early / retracted (share) | False triggers | Wrong object early | First-action lead vs endpoint | Full command early |
 |---:|---:|---:|---:|---:|---:|
 | 0.3 s | 190 / 20 (11%) | 5 | 80 of 80 | 1.22 s (0.36-3.67) | 170 |
-| 0.5 s | 190 / 10 (5%) | 5 | 75 of 80 | 1.19 s (0.10-3.75) | 160 |
-| 0.7 s | 167 / 10 (6%) | 5 | 75 of 80 | 1.51 s (0.12-3.76) | 132 |
-| 0.85 s | 160 / 10 (6%) | 0 | 75 of 80 | 1.64 s (0.03-3.76) | 115 |
-| 1.0 s | 134 / 10 (7%) | 0 | 72 of 80 | 2.14 s (0.13-3.89) | 63 |
+| 0.5 s | 190 / 10 (5%) | 5 | 75 of 80 | 1.19 s (0.10-3.62) | 160 |
+| 0.7 s | 167 / 10 (6%) | 5 | 75 of 80 | 1.51 s (0.12-3.70) | 132 |
+| 0.85 s | 160 / 10 (6%) | 0 | 75 of 80 | 1.64 s (0.03-3.70) | 115 |
+| 1.0 s | 134 / 10 (7%) | 0 | 72 of 80 | 2.14 s (0.13-3.75) | 63 |
 
 The median lead rises with the timer only because fewer runs commit early, mostly the long phrases. The cost of a
 longer timer shows in the early counts: at 1.0 s, 56 fewer first actions and 97 fewer full commands commit early.
@@ -108,6 +109,7 @@ longer timer shows in the early counts: at 1.0 s, 56 fewer first actions and 97 
 - **Unified in German:** it often missed the command words; 4 runs ended with no words at all.
 - **Option not taken:** a hybrid that takes early look actions from local Nemotron partials and the final from the
   server. The owner set it aside for now: more models to host and more compute.
-- **Known limits:** while it sends the release silence, the bench, like the engine, does not read events, so an event
-  in those 10 sends is timed after them. No recognizer emptied its transcript in these runs; the rule would count it
-  as a revision. Not measured: Windows, real voices, hesitant speech, an idle CPU, WebGPU, Parakeet TDT.
+- **Known limits:** ignoring spacing would let "a part" match "apart"; the 22 fixture commands stay distinct. While
+  it sends the release silence, the bench, like the engine, does not read events, so an event in those 10 sends is
+  timed after them. No recognizer emptied its transcript in these runs; the rule would count it as a revision. Not
+  measured: Windows, real voices, hesitant speech, an idle CPU, WebGPU, Parakeet TDT.
