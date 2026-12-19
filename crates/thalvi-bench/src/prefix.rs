@@ -52,8 +52,8 @@ pub fn keeps(committed: &[String], hypothesis: &[String]) -> bool {
     hypothesis.concat().starts_with(&committed.concat())
 }
 
-/// Committed letters and the word ends they were committed at. A committed word end stays a cut point whatever
-/// spacing later hypotheses use, so a respaced hypothesis can neither move nor erase it.
+/// Committed letters and every word end a hypothesis has shown inside them since. Such a word end stays a cut point
+/// whatever spacing later hypotheses use, so respacing can neither move nor erase it.
 #[derive(Default)]
 struct Committed {
     letters: String,
@@ -87,14 +87,17 @@ impl Committed {
             .unwrap_or(0)
     }
 
-    /// Commits the first `to` letters of `hypothesis`, where a word ends. Committed words keep their ends; only
-    /// newly committed letters take the hypothesis's word ends.
+    /// Keeps the word ends `hypothesis` shows within its first `count` letters.
+    fn see(&mut self, hypothesis: &[String], count: usize) {
+        self.ends
+            .extend(ends(hypothesis).take_while(|&end| end <= count));
+    }
+
+    /// Commits the first `to` letters of `hypothesis`, where a word ends.
     fn set(&mut self, hypothesis: &[String], to: usize) {
-        let held = self.letters.len();
         hypothesis.concat()[..to].clone_into(&mut self.letters);
         self.ends.retain(|&end| end <= to);
-        self.ends
-            .extend(ends(hypothesis).filter(|&end| held < end && end <= to));
+        self.see(hypothesis, to);
         if to > 0 {
             self.ends.insert(to);
         }
@@ -113,7 +116,6 @@ pub fn commits(
 ) -> Vec<Commit> {
     let mut out: Vec<Commit> = Vec::new();
     let mut committed = Committed::default();
-    let mut since: Vec<f64> = Vec::new();
     let mut previous: &[String] = &[];
     let mut commit = |at: f64, words: Vec<String>, revised: bool| {
         // Steps at one instant are one commit: nothing can act between them.
@@ -129,19 +131,10 @@ pub fn commits(
     for (k, (at, hypothesis)) in partials.iter().enumerate() {
         let text = hypothesis.concat();
         let agreed = same(&previous.concat(), &text);
-        // A word keeps the time since its letters last changed, wherever the spaces moved.
-        let mut was = ends(previous).zip(&since);
-        since = ends(hypothesis)
-            .map(|end| {
-                if end > agreed {
-                    return *at;
-                }
-                was.find(|(was_end, _)| *was_end >= end)
-                    .map_or(*at, |(_, at)| *at)
-            })
-            .collect();
-        if !text.starts_with(&committed.letters) {
-            let held = committed.cut(same(&committed.letters, &text), ends(hypothesis));
+        let kept = same(&committed.letters, &text);
+        committed.see(hypothesis, kept);
+        if kept < committed.letters.len() {
+            let held = committed.cut(kept, std::iter::empty());
             committed.set(hypothesis, held);
             commit(*at, committed.words(hypothesis), true);
         } else if !committed.letters.is_empty() {
@@ -158,17 +151,11 @@ pub fn commits(
             committed.set(hypothesis, to);
             commit(*at, committed.words(hypothesis), false);
         }
+        // Agreement committed every word that did not change, so the rest has been unchanged since now.
         let next = partials.get(k + 1).map_or(final_at, |(at, _)| *at);
-        for (end, word_since) in ends(hypothesis).zip(&since) {
-            if end <= committed.letters.len() {
-                continue;
-            }
-            let quiet_at = at.max(word_since + quiet);
-            if quiet_at >= next {
-                break;
-            }
-            committed.set(hypothesis, end);
-            commit(quiet_at, committed.words(hypothesis), false);
+        if at + quiet < next && text.len() > committed.letters.len() {
+            committed.set(hypothesis, text.len());
+            commit(at + quiet, committed.words(hypothesis), false);
         }
     }
     let revised = !last.concat().starts_with(&committed.letters);
@@ -309,6 +296,16 @@ mod tests {
         let out = commits(0.3, &partials, 3.0, &words("openedgelater"));
         let revision = out.iter().find(|c| c.revised).map(|c| c.words.concat());
         assert_eq!(revision, Some("openedge".into()), "{out:?}");
+        let partials = said(&[
+            (1.0, "close this tabnow"),
+            (1.1, "close this tabnow please"),
+            (1.2, "close this tab now please"),
+            (1.3, "close this tabnow please go"),
+            (1.4, "close this tablater"),
+        ]);
+        let out = commits(0.3, &partials, 3.0, &words("close this tab later"));
+        let revision = out.iter().find(|c| c.revised).map(|c| c.words.concat());
+        assert_eq!(revision, Some("closethistab".into()), "{out:?}");
     }
 
     #[test]
@@ -374,18 +371,21 @@ mod tests {
         }
 
         #[test]
-        fn committed_letters_that_every_later_hypothesis_keeps_are_never_dropped(steps in steps(0usize..12)) {
+        fn committed_words_that_every_later_hypothesis_keeps_are_never_dropped(steps in steps(0usize..12)) {
             let partials = spelled(&steps);
             let (at, last) = &partials[partials.len() - 1];
             let (heard, final_at) = (&partials[..partials.len() - 1], at + 0.5);
             let out = commits(0.3, heard, final_at, last);
             for (i, c) in out.iter().enumerate() {
-                let kept = heard.iter().filter(|(at, _)| *at >= c.at).all(|(_, h)| keeps(&c.words, h))
-                    && keeps(&c.words, last);
-                prop_assert!(
-                    !kept || out[i..].iter().all(|later| keeps(&c.words, &later.words)),
-                    "{partials:?} {out:?}"
-                );
+                for n in 1..=c.words.len() {
+                    let words = &c.words[..n];
+                    let kept = heard.iter().filter(|(at, _)| *at >= c.at).all(|(_, h)| keeps(words, h))
+                        && keeps(words, last);
+                    prop_assert!(
+                        !kept || out[i..].iter().all(|later| keeps(words, &later.words)),
+                        "{partials:?} {out:?}"
+                    );
+                }
             }
         }
     }
