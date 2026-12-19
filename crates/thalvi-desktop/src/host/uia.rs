@@ -39,8 +39,20 @@ pub enum Scope {
     },
 }
 
+impl Scope {
+    /// Largest complete observation accepted for this scope.
+    #[must_use]
+    pub const fn max_count(&self) -> u16 {
+        match self {
+            // Spotify exposes several grids at once, with the song actions late in the tree.
+            Self::SearchResults(_) => 2048,
+            _ => 512,
+        }
+    }
+}
+
 /// Depth zero returns just the scope root. Count includes that root.
-/// More than `count` elements, a count outside 1..=512, or depth over 32 returns [`Error::Limit`].
+/// More than `count` elements, a count outside the scope limit, or depth over 32 returns [`Error::Limit`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     pub scope: Scope,

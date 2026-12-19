@@ -383,6 +383,17 @@ mod tests {
 
     #[test]
     fn play_stays_with_its_own_song_even_when_siblings_have_the_same_label() {
+        let query = "Männer von Herbert Grönemeyer";
+        let mut results = vec![("Other", "Someone"); 166];
+        results.push(("Männer", "Herbert Grönemeyer"));
+        let large = grid(&results);
+        let scope = crate::host::uia::Scope::SearchResults(query.into());
+        assert!(large.len() <= usize::from(scope.max_count()));
+        assert_eq!(
+            select(query, &large).unwrap().play,
+            large.last().unwrap().handle
+        );
+
         let mut elements = grid(&[("Yellow", "Coldplay"); 2]);
         elements[7].patterns.clear();
         elements[8].value = None;

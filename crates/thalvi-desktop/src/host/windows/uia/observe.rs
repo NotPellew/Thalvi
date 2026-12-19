@@ -271,7 +271,7 @@ impl Session {
     ) -> Result<Vec<Element>, Error> {
         let previous = self.scope.take();
         let old = std::mem::take(&mut self.nodes);
-        if query.count == 0 || query.count > 512 || query.depth > 32 {
+        if query.count == 0 || query.count > query.scope.max_count() || query.depth > 32 {
             return Err(Error::Limit);
         }
         let scope = (window, identity(window)?, query.clone());

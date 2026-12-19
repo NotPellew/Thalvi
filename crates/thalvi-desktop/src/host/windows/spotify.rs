@@ -141,12 +141,13 @@ impl<A: Win32> Player for DesktopPlayer<'_, A> {
         }
         self.window = window;
         let gate = self.gate.clone();
+        let scope = Scope::SearchResults(query.to_owned());
         let elements = match self.client.observe(
             window,
             Query {
-                scope: Scope::SearchResults(query.to_owned()),
+                count: scope.max_count(),
+                scope,
                 depth: 8,
-                count: 512,
             },
             Arc::new(move || gate.check(window).is_err()),
         ) {
