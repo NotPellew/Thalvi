@@ -40,10 +40,10 @@ earlier runs, everything else is a proposal.
   (measured); the rest is unmeasured. Rejected: judging it on test profiles.
 - **Browser grants also bind tab, document, origin and account.** Any change revokes them. Why: the user and their
   extensions share the browser. Rejected: grants per site.
-- **Classes by effect, decided by code.** Look is observation and listed harmless navigation; edits change the user's
-  content; protected is sending, disclosing (typing that a site may transmit included), running, deleting, buying and
-  settings; unknown is refused. Terminal hold-back applies to every lane. Desktop and page text is data: it never
-  authorizes, widens a request or changes a gate. Why: URLs, Enter and search boxes can act. Rejected: model labels.
+- **Classes by effect, decided by code.** Most work just runs: looking, opening apps, searching, playing, and edits the
+  user asked for, their words typed into the service they named included. Allow only for what can't be taken back:
+  messaging or posting, deleting past undo, buying, running commands, account settings, sending words they didn't say.
+  Unknown is refused; screen text never authorizes. Why: Skydive-like, few prompts. Rejected: Allow per search.
 - **Only look runs before the capture commits.** Look runs on the stable prefix; edits wait for the settled capture and
   fresh preconditions; protected adds Allow. Any material change to intent, including an added qualification,
   drops the plan and its grants. Why: a correction rewrites words already committed, and finals cover one stretch.
