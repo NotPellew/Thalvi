@@ -33,8 +33,10 @@ use ::windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyW, RegisterHotKey,
+    SendInput, UnregisterHotKey, VIRTUAL_KEY,
 };
 use ::windows::Win32::UI::Shell::ShellExecuteW;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -43,8 +45,8 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HC_ACTION, IsIconic, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT,
     LLKHF_EXTENDED, LLKHF_INJECTED, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostThreadMessageW,
     SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WS_EX_TOOLWINDOW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_EX_TOOLWINDOW,
 };
 use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -52,8 +54,8 @@ use super::{
     Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
     SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
 };
-use crate::hold::{self, HoldChange, HoldHooks, KeyBind, Verdict};
-use crate::host::{HoldWatch, HostError};
+use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
+use crate::host::{HoldWatch, HostError, Modifier};
 
 /// The live Windows desktop.
 pub struct Real;
@@ -377,6 +379,105 @@ pub(super) fn watch_hold_keys(
 fn refused(reason: &str) -> HostError {
     HostError::Unsupported(format!(
         "Windows refused the keyboard hook for the dictation key: {reason}"
+    ))
+}
+
+/// The hot key id the Control key registers under, on the thread that watches it.
+const CONTROL_HOTKEY: i32 = 0x0001;
+
+type OnPress = Box<dyn Fn() + Send + Sync>;
+
+/// The modifier flags the Control key's hot key needs: every modifier the key names, and never a
+/// repeat while the key is held down.
+fn control_modifiers(key: &KeyName) -> HOT_KEY_MODIFIERS {
+    let mut modifiers = MOD_NOREPEAT;
+    for modifier in key.modifiers() {
+        modifiers |= match modifier {
+            Modifier::Ctrl => MOD_CONTROL,
+            Modifier::Shift => MOD_SHIFT,
+            Modifier::Alt => MOD_ALT,
+            Modifier::Logo => MOD_WIN,
+        };
+    }
+    modifiers
+}
+
+/// The virtual key the physical key `key` types in the keyboard layout in use; 0 when the layout
+/// names none, which Windows refuses to register.
+fn virtual_key(key: &KeyName) -> u32 {
+    let scan = u32::from(key.scan_code());
+    // `AltGr` is an extended key: its scan code needs the prefix that tells it from the left Alt.
+    let (scan, kind) = if key.is_altgr() {
+        (scan | 0xE000, MAPVK_VSC_TO_VK_EX)
+    } else {
+        (scan, MAPVK_VSC_TO_VK)
+    };
+    // SAFETY: plain values.
+    unsafe { MapVirtualKeyW(scan, kind) }
+}
+
+/// Ends the Control key thread's message loop when dropped, and waits for the hot key to be
+/// unregistered on that thread.
+struct HotKeyThread {
+    id: u32,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Drop for HotKeyThread {
+    fn drop(&mut self) {
+        // SAFETY: plain values; the thread runs a message loop that ends on WM_QUIT.
+        let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+/// Starts the Control key `key` as a Windows hot key on a thread of its own, reporting each press
+/// to `on_press`. Dropping the watch unregisters the key.
+pub(super) fn watch_control_key(key: &KeyName, on_press: OnPress) -> Result<HoldWatch, HostError> {
+    let name = key.to_string();
+    let modifiers = control_modifiers(key);
+    let vk = virtual_key(key);
+    let (ready_tx, ready) = std::sync::mpsc::channel();
+    let join = std::thread::Builder::new()
+        .name("thalvi-control-key".to_owned())
+        .spawn(move || {
+            // SAFETY: no owner window ties the hot key to this thread; the id, modifiers and key
+            // are plain values.
+            if let Err(error) = unsafe { RegisterHotKey(None, CONTROL_HOTKEY, modifiers, vk) } {
+                let _ = ready_tx.send(Err(error.to_string()));
+                return;
+            }
+            // SAFETY: no arguments.
+            let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
+            let mut message = MSG::default();
+            // Windows reports each press as a WM_HOTKEY inside this wait. GetMessageW returns 0
+            // on WM_QUIT.
+            // SAFETY: `message` is a valid MSG.
+            while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {
+                if message.message == WM_HOTKEY {
+                    on_press();
+                }
+            }
+            // SAFETY: the hot key was registered on this thread and is removed once.
+            let _ = unsafe { UnregisterHotKey(None, CONTROL_HOTKEY) };
+        })
+        .map_err(|error| control_refused(&name, &error.to_string()))?;
+    match ready.recv() {
+        Ok(Ok(id)) => Ok(HoldWatch::new(HotKeyThread {
+            id,
+            join: Some(join),
+        })),
+        Ok(Err(reason)) => Err(control_refused(&name, &reason)),
+        Err(_) => Err(control_refused(&name, "the hot key thread stopped")),
+    }
+}
+
+/// Why Windows would not take the Control key, in the words the setting shows.
+fn control_refused(key: &str, reason: &str) -> HostError {
+    HostError::Unsupported(format!(
+        "Windows refused the Control key {key}: {reason}. Pick another key."
     ))
 }
 

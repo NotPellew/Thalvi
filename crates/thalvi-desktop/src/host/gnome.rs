@@ -17,7 +17,7 @@ use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
     InputCall, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind};
+use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
 
 /// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
@@ -113,6 +113,21 @@ impl Gnome {
     ) -> Result<HoldSource, HostError> {
         Ok(HoldSource::Unavailable(
             "GNOME Wayland does not tell Thalvi when a key is let go, so holding a key to dictate or write is unavailable. The wake word still works.",
+        ))
+    }
+
+    /// GNOME offers an app no way to see a key press, so the Control key cannot be watched there;
+    /// the overlay is the only way to reach Desktop control.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] always, since GNOME never allows the key.
+    pub fn watch_control_key(
+        _key: &KeyName,
+        _on_press: impl Fn() + Send + Sync + 'static,
+    ) -> Result<HoldSource, HostError> {
+        Err(HostError::Unsupported(
+            "GNOME does not let Thalvi see a key press, so the Desktop control key is not supported there yet."
+                .to_owned(),
         ))
     }
 }

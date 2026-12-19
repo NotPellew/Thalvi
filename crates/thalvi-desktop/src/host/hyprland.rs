@@ -126,6 +126,42 @@ impl Hyprland {
             on_problem,
         )
     }
+
+    /// Binds the Control key in Hyprland to the running program's `control-toggle` command, which
+    /// reports the press to the running app, so `_on_press` is not called. The bind goes when the
+    /// watch is dropped, and comes back after a config reload. Problems found after this returns
+    /// are logged, since no call is left to carry them.
+    ///
+    /// [`HoldSource::Refused`] when another bind holds the key or Hyprland refuses the bind; its
+    /// watch binds it at the next config reload that allows it.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] when the key is not F1 to F12 alone or the program path cannot be bound.
+    pub fn watch_control_key(
+        key: &KeyName,
+        _on_press: impl Fn() + Send + Sync + 'static,
+    ) -> Result<HoldSource, HostError> {
+        /// Shared by every Control key watch, since a key change has two at once.
+        static INSTALLED: LazyLock<Installed> = LazyLock::new(Installed::default);
+        let exe = std::env::current_exe().map_err(|_| {
+            HostError::Unsupported(
+                "Thalvi could not find its own program file, so the Control key cannot be bound."
+                    .to_owned(),
+            )
+        })?;
+        hold_binds::bind_control(
+            Arc::new(SystemRunner),
+            INSTALLED.clone(),
+            &exe,
+            key,
+            Events::system(),
+            |report| {
+                if let HoldReport::Problem(problem) = report {
+                    tracing::warn!("The Control key: {problem}");
+                }
+            },
+        )
+    }
 }
 
 /// The default browsers Thalvi can ask for a new tab, by `.desktop` file, and their commands.

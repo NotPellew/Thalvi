@@ -373,6 +373,19 @@ impl Windows {
         win32::watch_hold_keys(keys.to_vec(), Box::new(on_change)).map(HoldSource::Watching)
     }
 
+    /// Reports each press of the Control key `key` to `on_press` until the returned watch is
+    /// dropped, as a Windows hot key that no app sees while the watch is held. The hot key is
+    /// registered on a thread of its own and never repeats while the key is held.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] when Windows refuses the key, such as when another program holds it.
+    pub fn watch_control_key(
+        key: &KeyName,
+        on_press: impl Fn() + Send + Sync + 'static,
+    ) -> Result<HoldSource, HostError> {
+        win32::watch_control_key(key, Box::new(on_press)).map(HoldSource::Watching)
+    }
+
     /// The running app's reply to `request`, waiting up to `timeout`; `None` when no app answers.
     ///
     /// # Errors
