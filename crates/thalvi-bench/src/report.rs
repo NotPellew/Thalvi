@@ -159,28 +159,19 @@ fn spread(values: &[f64]) -> String {
     )
 }
 
-/// The runs' distinct normalized hypotheses with their times; an empty one after words withdraws them.
-fn hypotheses(run: &Run) -> Vec<(f64, Vec<String>)> {
-    let mut out: Vec<(f64, Vec<String>)> = Vec::new();
-    for record in &run.partials {
-        let (at, text) = match record {
-            Record::Partial(at, text)
-            | Record::Step {
-                at,
-                event: TranscriptEvent::Partial(text),
-                ..
-            } => (at, text),
-            Record::Step { .. } => continue,
-        };
-        let heard = words(text);
-        if out
-            .last()
-            .map_or(!heard.is_empty(), |(_, last)| *last != heard)
-        {
-            out.push((*at, heard));
+/// The original benchmark discarded normalized duplicates before replay. New
+/// recordings keep every step, including progress and segment boundaries.
+fn observations(run: &Run) -> impl Iterator<Item = &Record> {
+    let mut previous = Vec::new();
+    run.partials.iter().filter(move |record| match record {
+        Record::Partial(_, text) => {
+            let heard = words(text);
+            let changed = heard != previous;
+            previous = heard;
+            changed
         }
-    }
-    out
+        Record::Step { .. } => true,
+    })
 }
 
 /// A Markdown report of one recognizer's runs; `quiet` overrides the timer the heuristic derives.
@@ -195,9 +186,19 @@ pub fn report(
     let gaps: Vec<f64> = runs
         .iter()
         .flat_map(|run| {
-            hypotheses(run)
+            observations(run)
+                .filter_map(|record| match record {
+                    Record::Partial(at, _)
+                    | Record::Step {
+                        at,
+                        event: TranscriptEvent::Partial(_),
+                        ..
+                    } => Some(*at),
+                    Record::Step { .. } => None,
+                })
+                .collect::<Vec<_>>()
                 .windows(2)
-                .map(|pair| pair[1].0 - pair[0].0)
+                .map(|pair| pair[1] - pair[0])
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -213,7 +214,7 @@ pub fn report(
             .get(&run.phrase)
             .ok_or_else(|| format!("unknown phrase {}", run.phrase))?;
         let final_words = words(&run.final_text);
-        let timeline = timeline(quiet, &run.partials, run.final_at, &run.final_text)?;
+        let timeline = timeline(quiet, observations(run), run.final_at, &run.final_text)?;
         revised += usize::from(timeline.iter().any(|c| c.revised));
         deaf += usize::from(final_words.is_empty());
         first.add(&phrase.milestones[0], &timeline, &final_words, run);
@@ -346,6 +347,16 @@ mod tests {
             run("edge", &[(1.0, "open"), (1.2, "open")], "open"),
             run("edge", &[(1.0, "open"), (1.2, "open edge"), (1.3, "")], ""),
         ];
+        let punctuation = run(
+            "edge",
+            &[(1.0, "open edge"), (1.1, "Open Edge.")],
+            "open edge",
+        );
+        let unchanged = report(&[&punctuation], &phrases, Some(0.3)).expect("legacy trace");
+        assert!(
+            unchanged.contains("| first actionable | 1 | 1 | 0 |"),
+            "{unchanged}"
+        );
         let report = report(&runs.iter().collect::<Vec<_>>(), &phrases, Some(0.3))
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(
@@ -357,6 +368,7 @@ mod tests {
             "{report}"
         );
     }
+
     #[test]
     fn decoder_progress_times_an_early_action_at_arrival_and_a_tied_final_cancels_it() {
         use std::time::Duration;

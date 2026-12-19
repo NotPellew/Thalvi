@@ -20,15 +20,15 @@ pub fn quiet_timer(median_interval: f64) -> f64 {
     ((15.0 * median_interval * 1e6).round() / 1e6).ceil() / 10.0
 }
 
-pub fn timeline(
+pub fn timeline<'a>(
     quiet: f64,
-    records: &[Record],
+    records: impl IntoIterator<Item = &'a Record>,
     final_at: f64,
     last: &str,
 ) -> Result<Vec<Commit>, String> {
     let seconds = |value| Duration::try_from_secs_f64(value).map_err(|error| error.to_string());
     let mut rule = Committer::replay(seconds(quiet)?);
-    let mut steps = Vec::with_capacity(records.len() + 1);
+    let mut steps = Vec::new();
     for record in records {
         let (at, decoded, event) = match record {
             Record::Partial(at, raw) => (*at, None, Some(Hypothesis::Partial(raw))),
