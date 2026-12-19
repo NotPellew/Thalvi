@@ -400,6 +400,13 @@ pub fn settings_json(config: &DesktopConfig) -> Result<Value, String> {
             "keys".to_owned(),
             serde_json::to_value(&config.keys).unwrap_or(Value::Null),
         );
+        // The file keeps the Control switch only when it is on and the key only when it differs
+        // from the desktop's default; the form shows both.
+        settings.insert("desktop_control".to_owned(), config.desktop_control.into());
+        settings.insert(
+            "control_key".to_owned(),
+            Value::String(config.control_key.to_string()),
+        );
     }
     // The file keeps the switch only when it is off; the form always shows it.
     if let Some(wake) = settings.get_mut("wake").and_then(Value::as_object_mut) {

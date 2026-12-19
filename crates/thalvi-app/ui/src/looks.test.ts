@@ -108,6 +108,7 @@ describe("the settings window's look", () => {
       "Right now",
       "Wake phrase & activation",
       "Keys",
+      "Desktop control",
       "Recorded audio",
       "Capture limits",
     ]);

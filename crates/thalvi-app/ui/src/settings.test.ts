@@ -198,6 +198,7 @@ describe("pages", () => {
           "Right now": ["listening", "active microphone", "level", "microphone"],
           "Wake phrase & activation": ["wake model (dictation)", "start dictation by voice", "threshold (dictation)"],
           Keys: ["key 1", "key 2", "add a keybind"],
+          "Desktop control": ["desktop control", "control key"],
           "Recorded audio": ["paste recordings", "don't paste in"],
           "Capture limits": ["stop after silence", "stop after"],
         },

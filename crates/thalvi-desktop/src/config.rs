@@ -98,6 +98,12 @@ pub struct DesktopConfig {
     /// The keys Settings → Keys lists, in order: each an action, how its key works, and the key.
     /// The desktop's default rows unless the config names others.
     pub keys: Vec<KeyBind>,
+    /// Whether spoken play requests run through the Control route. Off by default, so the file
+    /// keeps the switch only when it is on.
+    pub desktop_control: bool,
+    /// The key a Control request starts and ends with; the desktop's default unless the config
+    /// names another, which the file keeps only when it differs.
+    pub control_key: KeyName,
     /// Where the audio key's recording is pasted.
     pub audio: AudioConfig,
     /// The chat endpoint that writes dictation out; without one, asking for it says where to set it up.
@@ -149,6 +155,10 @@ struct RawDesktopConfig {
     /// Read as written, validated in `build`.
     #[serde(default)]
     keys: Option<Vec<KeyBind>>,
+    #[serde(default)]
+    desktop_control: bool,
+    #[serde(default)]
+    control_key: Option<KeyName>,
     #[serde(default)]
     audio: AudioConfig,
     #[serde(default)]
@@ -253,11 +263,11 @@ impl Default for OverlayConfig {
     }
 }
 
-/// The dictate and audio keys the running desktop starts with.
-type KeyDefaults = (KeyName, KeyName);
+/// The dictate key, audio key and Control key the running desktop starts with.
+type KeyDefaults = (KeyName, KeyName, KeyName);
 
 /// The key rows a desktop starts with: its dictate key and audio key, both in Hold mode.
-fn default_keys((dictate, audio): &KeyDefaults) -> Vec<KeyBind> {
+fn default_keys((dictate, audio, _): &KeyDefaults) -> Vec<KeyBind> {
     vec![
         KeyBind::new(Action::Dictate, KeyMode::Hold, dictate.clone()),
         KeyBind::new(Action::Audio, KeyMode::Hold, audio.clone()),
@@ -270,11 +280,32 @@ fn stored_keys<'a>(keys: &'a [KeyBind], defaults: &KeyDefaults) -> Option<&'a [K
     (keys != default_keys(defaults)).then_some(keys)
 }
 
+/// The Control key to store: none when it is the desktop's default, which a config then follows
+/// if it changes.
+fn stored_control_key<'a>(key: &'a KeyName, defaults: &KeyDefaults) -> Option<&'a KeyName> {
+    (key != &defaults.2).then_some(key)
+}
+
+/// The Control key a desktop starts with: Alt with C on Windows, F11 on Linux.
+fn default_control_key() -> KeyName {
+    if cfg!(target_os = "windows") {
+        KeyName::alt_c()
+    } else {
+        KeyName::f11()
+    }
+}
+
+/// The keys the running desktop starts with: its hold keys and its Control key.
+fn desktop_defaults() -> KeyDefaults {
+    let (dictate, audio) = Desktop::default_hold_keys();
+    (dictate, audio, default_control_key())
+}
+
 impl TryFrom<RawDesktopConfig> for DesktopConfig {
     type Error = String;
 
     fn try_from(raw: RawDesktopConfig) -> Result<Self, String> {
-        build(raw, &Desktop::default_hold_keys())
+        build(raw, &desktop_defaults())
     }
 }
 
@@ -346,6 +377,8 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         start_at_login: raw.start_at_login,
         show_in_menu: raw.show_in_menu,
         keys,
+        desktop_control: raw.desktop_control,
+        control_key: raw.control_key.unwrap_or_else(|| defaults.2.clone()),
         audio: raw.audio,
         writing: raw.writing.filter(|writing| {
             writing.has_endpoint()
@@ -592,6 +625,10 @@ struct FileForm<'a> {
     show_in_menu: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     keys: Option<&'a [KeyBind]>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    desktop_control: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_key: Option<&'a KeyName>,
     audio: &'a AudioConfig,
     writing: &'a Option<Writing>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -640,7 +677,7 @@ struct FileScript<'a> {
 
 impl Serialize for DesktopConfig {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.serialize_for(serializer, &Desktop::default_hold_keys())
+        self.serialize_for(serializer, &desktop_defaults())
     }
 }
 
@@ -696,6 +733,8 @@ impl DesktopConfig {
             start_at_login: self.start_at_login,
             show_in_menu: self.show_in_menu,
             keys: stored_keys(&self.keys, defaults),
+            desktop_control: self.desktop_control,
+            control_key: stored_control_key(&self.control_key, defaults),
             audio: &self.audio,
             writing: &self.writing,
             gnome_paste: self.gnome_paste,
@@ -723,12 +762,7 @@ impl DesktopConfig {
             path: path.to_owned(),
             source,
         })?;
-        load_with(
-            path,
-            &json,
-            &Desktop::default_hold_keys(),
-            Desktop::check_hold_keys,
-        )
+        load_with(path, &json, &desktop_defaults(), Desktop::check_hold_keys)
     }
 
     /// Validates config `json`.
@@ -760,6 +794,8 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "start_at_login",
     "show_in_menu",
     "keys",
+    "desktop_control",
+    "control_key",
     "audio",
     "writing",
     "gnome_paste",
@@ -1119,8 +1155,7 @@ mod tests {
         assert_eq!(config.writing, None);
     }
 
-    const WINDOWS: fn() -> KeyDefaults =
-        || (KeyName::alt_z(), KeyName::alt_x(), KeyName::alt_c());
+    const WINDOWS: fn() -> KeyDefaults = || (KeyName::alt_z(), KeyName::alt_x(), KeyName::alt_c());
     const HYPRLAND: fn() -> KeyDefaults = || (KeyName::f9(), KeyName::f10(), KeyName::f11());
 
     /// The config `json` as a desktop with `defaults` loads it.
