@@ -2,17 +2,21 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use serde_json::Value;
+use thalvi_desktop::host::Desktop;
 
 use crate::agent::{Catalog, Request};
 use crate::startup::LOGIN_ARG;
 
-const USAGE: &str = "Usage: thalvi-desktop [toggle | pause | resume | cancel | hold-start | hold-end | write-start | write-end | key <row> down|up | control-toggle | paste-last | copy-error | state | status | watch [--json] | show [page] | quit | feed <wav-file> | models | model-download <wake|speech|chat> <name> | speech-check <json> | settings get | settings check <json> | settings set <json> | metrics summary | config-file]";
+const USAGE: &str = "Usage: thalvi-desktop [toggle | pause | resume | cancel | hold-start | hold-end | write-start | write-end | key <row> down|up | control-toggle | paste-last | copy-error | state | status | watch [--json] | show [page] | quit | feed <wav-file> | models | model-download <wake|speech|chat> <name> | speech-check <json> | settings get | settings check <json> | settings set <json> | metrics summary | control-check | config-file]";
 
 /// The command line after the program name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Launch {
+    /// Run the interactive Windows diagnostic without opening a capture or the resident app.
+    ControlCheck,
     /// Ask the running app and print its reply; never starts the app, the microphone or a window.
     Ask(Request),
     /// Follow the running app, printing again only when what it shows changes.
@@ -42,6 +46,7 @@ impl Launch {
         let open = |login, config| Ok(Self::Open { login, config });
         match args.as_slice() {
             [] => open(false, None),
+            ["control-check"] => Ok(Self::ControlCheck),
             ["status"] => Ok(Self::Ask(Request::Status)),
             ["state"] => Ok(Self::Ask(Request::State)),
             ["watch"] => Ok(Self::Watch { json: false }),
@@ -117,6 +122,19 @@ impl Launch {
     }
 }
 
+/// Keep the result visible even in a Windows release build without a console.
+pub fn control_check() -> ExitCode {
+    match Desktop::control_check() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let message = error.to_string();
+            eprintln!("{message}");
+            Desktop::show_error("Thalvi Control check stopped", &message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The JSON change given on the command line, or on standard input for `-`.
 fn change_of(argument: &str, stdin: impl FnOnce() -> io::Result<String>) -> Result<Value, String> {
     let text = if argument == "-" {
@@ -134,7 +152,10 @@ fn change_of(argument: &str, stdin: impl FnOnce() -> io::Result<String>) -> Resu
 pub fn relaunch_shows_settings(args: &[String]) -> bool {
     !matches!(
         Launch::parse(args.get(1..).unwrap_or_default(), || Ok(String::new())),
-        Ok(Launch::Open { login: true, .. } | Launch::Ask(_) | Launch::Watch { .. })
+        Ok(Launch::Open { login: true, .. }
+            | Launch::Ask(_)
+            | Launch::Watch { .. }
+            | Launch::ControlCheck)
     )
 }
 
@@ -164,6 +185,7 @@ mod tests {
             (&[][..], open(false, None)),
             (&["--login"][..], open(true, None)),
             (&["desktop.json"][..], open(false, Some("desktop.json"))),
+            (&["control-check"][..], Ok(Launch::ControlCheck)),
             (&["toggle"][..], ask(Request::Toggle)),
             (&["pause"][..], ask(Request::Pause)),
             (&["resume"][..], ask(Request::Resume)),
@@ -301,6 +323,7 @@ mod tests {
             (&["thalvi-desktop", "--login"][..], false),
             (&["thalvi-desktop", "toggle"][..], false),
             (&["thalvi-desktop", "watch"][..], false),
+            (&["thalvi-desktop", "control-check"][..], false),
             (&["thalvi-desktop", "a", "b"][..], true),
             (&[][..], true),
         ] {

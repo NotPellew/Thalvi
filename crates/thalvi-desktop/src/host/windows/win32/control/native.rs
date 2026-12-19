@@ -1,5 +1,7 @@
 //! Live console proof and the dedicated Raw Input message pump.
 
+mod guided;
+
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -7,8 +9,8 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
-    ProcessIdToSessionId, WTS_INFO_CLASS, WTS_SESSIONSTATE_UNLOCK, WTSActive,
-    WTSClientProtocolType, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW,
+    ProcessIdToSessionId, WTS_INFO_CLASS, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK,
+    WTSActive, WTSClientProtocolType, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW,
     WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::StationsAndDesktops::{
@@ -84,20 +86,26 @@ fn check(window: Hwnd) -> Result<(), Refusal> {
     .flatten();
     let unlocked = session_info(id, WTSSessionInfoEx, |buffer, bytes| {
         if bytes < win_size::<WTSINFOEXW>() {
-            return false;
+            return None;
         }
         // SAFETY: WTSSessionInfoEx returned a complete structure; only read level 1.
         unsafe {
             let info = buffer.0.cast::<WTSINFOEXW>().read_unaligned();
             if info.Level != 1 {
-                return false;
+                return None;
             }
             let state = info.Data.WTSInfoExLevel1;
-            state.SessionId == id
-                && state.SessionState == WTSActive
-                && state.SessionFlags == WTS_SESSIONSTATE_UNLOCK.cast_signed()
+            if state.SessionId != id || state.SessionState != WTSActive {
+                return None;
+            }
+            match state.SessionFlags.cast_unsigned() {
+                WTS_SESSIONSTATE_LOCK => Some(false),
+                WTS_SESSIONSTATE_UNLOCK => Some(true),
+                _ => None,
+            }
         }
-    });
+    })
+    .flatten();
     Console {
         session,
         // SAFETY: no arguments or caller-owned resources.
@@ -111,8 +119,16 @@ fn check(window: Hwnd) -> Result<(), Refusal> {
     .check()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pause {
+    Keyboard,
+    Pointer,
+    Unavailable,
+}
+
 enum Command {
     Check,
+    Release,
     Resume,
     Echo(Input),
     Failed,
@@ -145,13 +161,21 @@ impl Listener {
         modifiers: Vec<u16>,
         on_pause: impl Fn() + Send + 'static,
     ) -> Result<Self, Refusal> {
+        Self::start_notifying(toggle, modifiers, move |_| on_pause())
+    }
+
+    fn start_notifying(
+        toggle: u16,
+        modifiers: Vec<u16>,
+        on_pause: impl Fn(Pause) + Send + 'static,
+    ) -> Result<Self, Refusal> {
         let (ready, started) = mpsc::sync_channel(0);
         let (queries, incoming) = mpsc::channel();
         thread::Builder::new()
             .name("control-input".into())
             .spawn(move || {
                 if listen(toggle, modifiers, &on_pause, &ready, &incoming).is_err() {
-                    on_pause();
+                    on_pause(Pause::Unavailable);
                 }
             })
             .map_err(|_| Refusal::Listener)?;
@@ -358,7 +382,7 @@ impl Drop for Sink {
 fn listen(
     toggle: u16,
     modifiers: Vec<u16>,
-    on_pause: &impl Fn(),
+    on_pause: &impl Fn(Pause),
     ready: &mpsc::SyncSender<u32>,
     incoming: &Receiver<Query>,
 ) -> Result<(), Refusal> {
@@ -414,7 +438,11 @@ fn listen(
             if matches!(command, Command::Failed) {
                 watch.echoes.clear();
             }
-            let result = watch.ready();
+            let result = if matches!(command, Command::Release) {
+                watch.released()
+            } else {
+                watch.ready()
+            };
             if let (Ok(()), Command::Echo(input)) = (result, command) {
                 watch.expect_echo(input);
             }
@@ -425,7 +453,7 @@ fn listen(
     }
 }
 
-fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Refusal> {
+fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn(Pause)) -> Result<(), Refusal> {
     if msg.message == WM_INPUT {
         let mut raw = RAWINPUT::default();
         let mut size = win_size::<RAWINPUT>();
@@ -446,7 +474,7 @@ fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Ref
             return Err(Refusal::Listener);
         }
         let was_paused = watch.paused;
-        match raw.header.dwType {
+        let source = match raw.header.dwType {
             kind if kind == RIM_TYPEKEYBOARD.0 => {
                 // SAFETY: the packet type selects the keyboard union member.
                 let key = unsafe { raw.data.keyboard };
@@ -456,6 +484,7 @@ fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Ref
                 }
                 let vk = generic_key(key.VKey);
                 watch.receive(key.ExtraInformation, Input::Key(vk, key.Flags & 1 != 0));
+                Pause::Keyboard
             }
             kind if kind == RIM_TYPEMOUSE.0 => {
                 // SAFETY: the packet type selects the mouse and its packed button fields.
@@ -475,11 +504,12 @@ fn process(msg: &MSG, watch: &mut Watch, on_pause: &impl Fn()) -> Result<(), Ref
                         Input::Mouse(flags, data, mouse.lLastX, mouse.lLastY),
                     );
                 }
+                Pause::Pointer
             }
             _ => return Err(Refusal::Listener),
-        }
+        };
         if watch.paused && !was_paused {
-            on_pause();
+            on_pause(source);
         }
     }
     // SAFETY: forward the retrieved message to the owning window for default cleanup.

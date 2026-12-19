@@ -65,7 +65,7 @@ fn only_an_unlocked_local_desktop_can_act_at_or_below_its_integrity() {
                 unlocked: None,
                 ..LOCAL
             },
-            Err(Locked),
+            Err(Session),
         ),
         (
             Console {
@@ -165,6 +165,10 @@ fn physical_input_interrupts_work_until_explicit_resume() {
         assert_eq!(watch.ready(), Ok(()));
         watch.receive(0, input);
         watch.receive(0, Input::Key(C, true));
+        watch.receive(0, Input::Key(ALT, false));
+        assert_eq!(watch.released(), Err(Refusal::Shortcut));
+        watch.receive(0, Input::Key(ALT, true));
+        assert_eq!(watch.released(), Ok(()));
         assert_eq!(watch.ready(), Err(Refusal::Paused));
     }
 }

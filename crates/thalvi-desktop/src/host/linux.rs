@@ -282,6 +282,13 @@ impl Desktop {
         channel::ask(request, timeout)
     }
 
+    /// Run the interactive console and takeover check without starting dictation.
+    pub fn control_check() -> Result<(), HostError> {
+        Err(HostError::Unsupported(
+            "The Control check needs Windows.".to_owned(),
+        ))
+    }
+
     /// Shows `message` in an error box titled `title` and waits until it is closed. Needs no
     /// detected desktop, so a failure to detect one can be shown. Does nothing without a display.
     pub fn show_error(title: &str, message: &str) {

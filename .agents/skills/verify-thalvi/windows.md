@@ -7,6 +7,14 @@ another account's app. From SSH, an interactive task with that account's
 `InteractiveToken` can launch the GUI driver. A task running in session 0
 cannot establish desktop use. Retain and remove only this run's task names.
 
+## Control takeover
+
+On the physical PC run `thalvi-desktop.exe control-check` from the installed folder.
+Follow the Alt+C, mouse, resume, keyboard and lock prompts. Confirm the counter stops
+on takeover and the report in `%LOCALAPPDATA%\thalvi\control-check.txt` shows all four
+steps passed. Cancel a second run with Esc and confirm it replaces the previous pass
+with a stopped result. Remote or scripted input cannot establish physical takeover.
+
 ## Driver scripts
 
 Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page, so
