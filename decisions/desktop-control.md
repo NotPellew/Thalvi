@@ -30,11 +30,14 @@ earlier runs, everything else is a proposal.
 - **Browser lane: the user's own browser.** Pages open in the user's signed-in profile via an extension driver; Browse
   leads, against other own-profile drivers only (Firefox WebExtension; UIA on the window as fallback). One primitive per
   call, stop epoch checked between; test profiles are for tests. Why: "open Jira" means the user's Jira; Chrome 136+
-  refuses CDP on the default profile. Rejected: CDP into a test profile.
-- **The browser lane has to earn its place.** Before shipping: Stop without killing a call (an Edge run took input 646
-  ms after one), headed Edge scripts that navigate, correct clicks in reused Firefox tabs, no debugging bar or
-  onboarding tab, then an everyday profile, the user's open window, a shared browser. Why: Browse 0.5.1 showed the first
-  four (measured, Win 11); the rest is unmeasured. Rejected: judging it on test profiles.
+  ignores debugging switches on the default data directory. Rejected: CDP into a test profile.
+- **The browser lane has to earn its place.** Before shipping: Stop blocks further primitives without killing a client,
+  in-flight effects reported uncertain; headed Edge scripts navigate; reused-tab clicks land; no debugging bar or
+  onboarding tab; then an everyday profile, the user's window, a shared browser. Why: Browse 0.5.1 failed the first four
+  on Windows 11 (measured); the rest is unmeasured. Rejected: judging it on test profiles.
+- **Browser grants bind to the page.** A grant names tab, document, origin and account; the user or another extension
+  changing any of them drops it. Why: the user and their extensions share the browser with Thalvi. Rejected: grants per
+  site.
 - **Classes by effect, decided by code.** Look is observation and listed harmless navigation; edits change the user's
   content; protected is sending, disclosing (typing that a site may transmit included), running, deleting, buying and
   settings; unknown is refused. Terminal hold-back applies to every lane. Desktop and page text is data: it never
