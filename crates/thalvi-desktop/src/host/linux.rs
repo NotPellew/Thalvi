@@ -214,6 +214,11 @@ impl Desktop {
     pub fn default_hold_keys() -> (KeyName, KeyName) {
         Hyprland::default_hold_keys()
     }
+    /// The shortcut used when Desktop control is enabled without an override.
+    #[must_use]
+    pub fn default_control_key() -> KeyName {
+        KeyName::f11()
+    }
 
     /// Refuses the keys this desktop can never bind, without binding anything; a key that is
     /// merely taken is found only when the keys are watched.

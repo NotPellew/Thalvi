@@ -346,6 +346,11 @@ impl Windows {
     pub fn default_hold_keys() -> (KeyName, KeyName) {
         (KeyName::alt_z(), KeyName::alt_x())
     }
+    /// The shortcut used when Desktop control is enabled without an override.
+    #[must_use]
+    pub fn default_control_key() -> KeyName {
+        KeyName::alt_c()
+    }
 
     /// Refuses the keys this desktop can never bind, without binding anything; Windows takes
     /// every key a hold key can be, and refuses one only when the hook is installed.

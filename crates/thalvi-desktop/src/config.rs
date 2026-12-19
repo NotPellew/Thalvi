@@ -68,6 +68,10 @@ impl fmt::Display for IgnoredSetting {
 /// start and left out by the next save.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "RawDesktopConfig")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent desktop preferences stored as top-level boolean settings"
+)]
 pub struct DesktopConfig {
     pub wake: WakeConfig,
     pub cues: Cues,
@@ -115,6 +119,10 @@ pub struct DesktopConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent desktop preferences stored as top-level boolean settings"
+)]
 struct RawDesktopConfig {
     #[serde(default)]
     wake: WakeConfig,
@@ -286,19 +294,10 @@ fn stored_control_key<'a>(key: &'a KeyName, defaults: &KeyDefaults) -> Option<&'
     (key != &defaults.2).then_some(key)
 }
 
-/// The Control key a desktop starts with: Alt with C on Windows, F11 on Linux.
-fn default_control_key() -> KeyName {
-    if cfg!(target_os = "windows") {
-        KeyName::alt_c()
-    } else {
-        KeyName::f11()
-    }
-}
-
 /// The keys the running desktop starts with: its hold keys and its Control key.
 fn desktop_defaults() -> KeyDefaults {
     let (dictate, audio) = Desktop::default_hold_keys();
-    (dictate, audio, default_control_key())
+    (dictate, audio, Desktop::default_control_key())
 }
 
 impl TryFrom<RawDesktopConfig> for DesktopConfig {
@@ -312,6 +311,12 @@ impl TryFrom<RawDesktopConfig> for DesktopConfig {
 fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig, String> {
     let keys = raw.keys.unwrap_or_else(|| default_keys(defaults));
     validate_keys(&keys)?;
+    let control_key = raw.control_key.unwrap_or_else(|| defaults.2.clone());
+    if raw.desktop_control && keys.iter().any(|bind| bind.key == control_key) {
+        return Err(format!(
+            "{control_key} is already assigned to another shortcut. Choose another Control key."
+        ));
+    }
     let apps = raw
         .apps
         .into_iter()
@@ -378,7 +383,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
         show_in_menu: raw.show_in_menu,
         keys,
         desktop_control: raw.desktop_control,
-        control_key: raw.control_key.unwrap_or_else(|| defaults.2.clone()),
+        control_key,
         audio: raw.audio,
         writing: raw.writing.filter(|writing| {
             writing.has_endpoint()
@@ -605,6 +610,10 @@ impl Serialize for SttConfig {
 
 /// A config in the form of its file; `record` is never part of it.
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent desktop preferences stored as top-level boolean settings"
+)]
 struct FileForm<'a> {
     wake: &'a WakeConfig,
     cues: &'a Cues,
@@ -1253,6 +1262,10 @@ mod tests {
 
     #[test]
     fn the_control_key_is_the_desktops_default_and_is_stored_only_when_it_differs() {
+        for (defaults, key) in [(WINDOWS, "Alt+KeyZ"), (HYPRLAND, "F9")] {
+            let conflict = format!(r#"{{"desktop_control":true,"control_key":"{key}"}}"#);
+            assert!(loaded(&conflict, &defaults()).unwrap_err().contains(key));
+        }
         for (desktop, json, in_effect, stored) in [
             (HYPRLAND, "{}", "F11", false),
             (HYPRLAND, r#"{"control_key": "F11"}"#, "F11", false),
