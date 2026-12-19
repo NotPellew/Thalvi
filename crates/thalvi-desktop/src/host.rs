@@ -9,6 +9,7 @@ mod gnome;
 #[cfg(target_os = "linux")]
 mod hyprland;
 mod line;
+pub mod uia;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]

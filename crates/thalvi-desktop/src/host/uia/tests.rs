@@ -1,7 +1,10 @@
 //! Provider-independent checks for abandonment, confirmation and target identity.
 
+use super::worker::*;
 use super::*;
 use std::sync::{Barrier, atomic::AtomicBool};
+use std::sync::{atomic::Ordering, mpsc};
+use std::time::{Duration, Instant};
 
 #[test]
 fn blocked_invoke_cannot_occupy_the_replacement_or_reply_to_it() {
