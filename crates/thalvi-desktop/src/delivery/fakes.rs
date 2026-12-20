@@ -122,6 +122,7 @@ enum Behavior {
 /// Succeeds at everything unless told otherwise.
 #[derive(Clone, Default)]
 pub struct FakeHost {
+    restore: Option<Arc<std::sync::Barrier>>,
     calls: Arc<Mutex<Vec<String>>>,
     behavior: BTreeMap<&'static str, Behavior>,
     clipboard_only: bool,
@@ -136,6 +137,12 @@ pub struct FakeHost {
 }
 
 impl FakeHost {
+    #[must_use]
+    pub fn pause_restore(mut self, barrier: Arc<std::sync::Barrier>) -> Self {
+        self.restore = Some(barrier);
+        self
+    }
+
     #[must_use]
     pub fn failing(mut self, method: &'static str, error: HostError) -> Self {
         self.behavior.insert(method, Behavior::Fail(error));
@@ -349,6 +356,32 @@ impl Host for FakeHost {
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
         self.record("restore_clipboard", "restore_clipboard".to_owned())
             .map(|()| Restored::Nothing)
+    }
+
+    fn focus_service(
+        &self,
+        _service: crate::control::Service,
+        permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        use crate::control::Focus;
+        let result = permit
+            .step("Restore", || {
+                let _ = self.record("restore", "restore".into());
+                if let Some(barrier) = &self.restore {
+                    barrier.wait();
+                    barrier.wait();
+                }
+            })
+            .and_then(|()| {
+                permit.step("Foreground change", || {
+                    self.record("foreground", "foreground".into())
+                })
+            });
+        match result {
+            Err(stopped) => Focus::Stopped(stopped),
+            Ok(Err(_)) => Focus::Unconfirmed,
+            Ok(Ok(())) => Focus::Focused,
+        }
     }
 
     fn focus_app(&self, app: &App) -> Result<FakeWindow, HostError> {

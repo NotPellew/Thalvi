@@ -10,7 +10,7 @@ use thalvi_desktop::host::Desktop;
 use crate::agent::{Catalog, Request};
 use crate::startup::LOGIN_ARG;
 
-const USAGE: &str = "Usage: thalvi-desktop [toggle | pause | resume | cancel | hold-start | hold-end | write-start | write-end | key <row> down|up | paste-last | copy-error | state | status | watch [--json] | show [page] | quit | feed <wav-file> | models | model-download <wake|speech|chat> <name> | speech-check <json> | settings get | settings check <json> | settings set <json> | metrics summary | control-check | config-file]";
+const USAGE: &str = "Usage: thalvi-desktop [toggle | pause | resume | cancel | hold-start | hold-end | write-start | write-end | key <row> down|up | control-toggle | paste-last | copy-error | state | status | watch [--json] | show [page] | quit | feed <wav-file> | models | model-download <wake|speech|chat> <name> | speech-check <json> | settings get | settings check <json> | settings set <json> | metrics summary | control-check | config-file]";
 
 /// The command line after the program name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +63,7 @@ impl Launch {
                 row: row.parse().map_err(|_| USAGE.to_owned())?,
                 down: *edge == "down",
             })),
+            ["control-toggle"] => Ok(Self::Ask(Request::ControlToggle)),
             ["paste-last"] => Ok(Self::Ask(Request::PasteLast)),
             ["copy-error"] => Ok(Self::Ask(Request::CopyError)),
             ["settings", "get"] => Ok(Self::Ask(Request::SettingsGet)),
@@ -193,6 +194,7 @@ mod tests {
             (&["hold-end"][..], ask(Request::HoldEnd)),
             (&["write-start"][..], ask(Request::WriteStart)),
             (&["write-end"][..], ask(Request::WriteEnd)),
+            (&["control-toggle"][..], ask(Request::ControlToggle)),
             (&["paste-last"][..], ask(Request::PasteLast)),
             (
                 &["key", "0", "down"][..],

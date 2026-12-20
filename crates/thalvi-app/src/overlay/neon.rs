@@ -458,6 +458,7 @@ fn countdown(route: CaptureRoute, copies: bool, left_ms: u64) -> String {
             CaptureRoute::Write => "WRITE",
             CaptureRoute::Submit => "SUBMIT",
             CaptureRoute::Task => "TASK",
+            CaptureRoute::Control => "CONTROL",
         }
     };
     format!("{action} IN {} s", (left_ms / 1000).max(1))
@@ -519,6 +520,7 @@ fn draft(view: &View) -> Option<Draft> {
                 CaptureRoute::Write => "write",
                 CaptureRoute::Submit => "submit",
                 CaptureRoute::Task => "task",
+                CaptureRoute::Control => "control",
             };
             Some(Draft {
                 ending: Some((word, left, !*waiting_for_quiet)),

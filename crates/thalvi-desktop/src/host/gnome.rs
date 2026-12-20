@@ -115,6 +115,12 @@ impl Gnome {
             "GNOME Wayland does not tell Thalvi when a key is let go, so holding a key to dictate or write is unavailable. The wake word still works.",
         ))
     }
+
+    /// Control is available through the agent and overlay only.
+    #[must_use]
+    pub fn control_key() -> HoldSource {
+        HoldSource::Unavailable("GNOME does not support a global Control key.")
+    }
 }
 
 /// Connects to the portal on the first call only, so with the paste-keys switch off the app
@@ -545,6 +551,14 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         ))
     }
 
+    fn focus_service(
+        &self,
+        _service: crate::control::Service,
+        _permit: &crate::control::Permit,
+    ) -> crate::control::Focus {
+        crate::control::Focus::Unsupported
+    }
+
     fn focus_app(&self, _app: &App) -> Result<Target, HostError> {
         Err(HostError::Unsupported(
             "Switching apps is unavailable on GNOME Wayland.".to_owned(),
@@ -820,6 +834,12 @@ mod tests {
             drop,
         );
         assert!(matches!(source, Ok(HoldSource::Unavailable(reason)) if reason.contains("let go")));
+    }
+
+    #[test]
+    fn the_control_key_is_refused_on_gnome_with_a_reason_the_setting_shows() {
+        let source = Gnome::control_key();
+        assert!(matches!(source, HoldSource::Unavailable(reason) if reason.contains("GNOME")));
     }
 
     #[test]

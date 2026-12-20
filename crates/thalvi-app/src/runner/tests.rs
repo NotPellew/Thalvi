@@ -146,6 +146,7 @@ pub(super) struct TestHost(
     Arc<Mutex<Option<TestProbe>>>,
     Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
     NextAudioFault,
+    Option<super::command::Toggle>,
 );
 
 impl TestHost {
@@ -167,6 +168,7 @@ impl TestHost {
             }))),
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
+            None,
         )
     }
 
@@ -180,6 +182,7 @@ impl TestHost {
             }))),
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
+            None,
         )
     }
 
@@ -315,6 +318,26 @@ impl Host for TestHost {
     ) -> Result<thalvi_desktop::host::Restored, thalvi_desktop::host::HostError> {
         self.called("restore_clipboard");
         Ok(thalvi_desktop::host::Restored::Nothing)
+    }
+
+    fn focus_service(
+        &self,
+        service: thalvi_desktop::control::Service,
+        permit: &thalvi_desktop::control::Permit,
+    ) -> thalvi_desktop::control::Focus {
+        use thalvi_desktop::control::{Focus, Service};
+        permit
+            .step("Foreground change", || {
+                self.called("focus_service");
+                if let Some(key) = &self.5 {
+                    key.press().unwrap();
+                }
+                match service {
+                    Service::Spotify => Focus::Unconfirmed,
+                    Service::YouTube => Focus::Unsupported,
+                }
+            })
+            .unwrap_or_else(Focus::Stopped)
     }
 
     fn focus_app(
@@ -567,6 +590,7 @@ struct FedOptions {
     local: Option<Arc<dyn Preload>>,
     pause_on_rebuild: bool,
     cancel_on_audio_error: bool,
+    stop_during_focus: bool,
     first_open: Option<oneshot::Receiver<()>>,
     announcer: Option<Arc<dyn StatusAnnouncer>>,
     switches: HostSwitches,
@@ -581,6 +605,7 @@ impl Default for FedOptions {
             local: None,
             pause_on_rebuild: false,
             cancel_on_audio_error: false,
+            stop_during_focus: false,
             first_open: None,
             announcer: None,
             switches: HostSwitches {
@@ -645,6 +670,7 @@ impl FedRun {
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
             Arc::clone(&audio_fault),
+            options.stop_during_focus.then(|| link.command.clone()),
         );
         let status = link.status_updates();
         let audio = link.audio_updates();

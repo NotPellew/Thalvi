@@ -184,6 +184,7 @@ pub fn title(status: &Status) -> String {
                 CaptureRoute::Write => "write",
                 CaptureRoute::Submit => "submit",
                 CaptureRoute::Task => "task",
+                CaptureRoute::Control => "control",
             },
             seconds(*pause_ms)
         ),

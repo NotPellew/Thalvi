@@ -71,11 +71,13 @@ const CODES: [(&str, u16); 50] = [
     ("AltRight", 0x38),
 ];
 
-/// Where `KeyZ`, `KeyX`, `F9`, `F10` and `AltRight` are in [`CODES`].
+/// Where `KeyZ`, `KeyX`, `KeyC`, `F9`, `F10`, `F11` and `AltRight` are in [`CODES`].
 const KEY_Z: usize = 29;
 const KEY_X: usize = 30;
+const KEY_C: usize = 31;
 const F9: usize = 45;
 const F10: usize = 46;
+const F11: usize = 47;
 const ALT_RIGHT: usize = 49;
 
 /// Why a hold key name was refused. Shown as written.
@@ -196,6 +198,24 @@ impl KeyName {
         Self {
             modifiers: Vec::new(),
             code: F10,
+        }
+    }
+
+    /// Alt with C: the Control key's default on Windows.
+    #[must_use]
+    pub fn alt_c() -> Self {
+        Self {
+            modifiers: vec![Modifier::Alt],
+            code: KEY_C,
+        }
+    }
+
+    /// F11 alone: the Control key's default on Linux.
+    #[must_use]
+    pub fn f11() -> Self {
+        Self {
+            modifiers: Vec::new(),
+            code: F11,
         }
     }
 }
@@ -338,7 +358,7 @@ pub struct KeyState {
     /// Which row's Hold key is down.
     hold_row: Option<usize>,
     /// The down Hold press's release.
-    release: Cutoff,
+    pub(crate) release: Cutoff,
     /// The presses after the latest forgotten one, oldest first.
     log: std::collections::VecDeque<Impulse>,
     /// The number of the latest press the log no longer holds.

@@ -5270,6 +5270,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "thalvi-bench"
+version = "0.1.5"
+dependencies = [
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "thalvi-desktop",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "thalvi-desktop"
 version = "0.1.5"
 dependencies = [
