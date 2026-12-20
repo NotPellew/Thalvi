@@ -102,6 +102,88 @@ where
         );
     }
 
+    /// Wait locally for voice, then stream one utterance until a natural pause.
+    pub async fn listen_command(
+        &mut self,
+        frames: &mut impl FrameSource,
+        (end, mut input): (crate::hold::HoldInput, crate::control::CommandInput),
+        notice: String,
+    ) -> crate::control::CommandCapture {
+        use crate::control::CommandCapture;
+        self.listening = super::ListenState::Stopped;
+        self.cancel.borrow_and_update();
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.cancel.changed() => return CommandCapture::Cancelled(None),
+                cue = self.ending_cues.join_next() => if cue.is_none() { break; }
+            }
+        }
+        self.set_state(&EngineState::Capturing {
+            committed: String::new(),
+            partial: None,
+            notice: Some(notice),
+        });
+        let vad = match self.wait_for_command(frames, input.since).await {
+            Ok(vad) => vad,
+            Err(outcome) => {
+                self.set_state(&EngineState::Listening);
+                return outcome;
+            }
+        };
+        input.at = Instant::now();
+        let mut utterance = super::control::Utterance {
+            frames,
+            vad,
+            end,
+            quiet: 0,
+        };
+        self.capture_control(&mut utterance, input).await
+    }
+
+    async fn wait_for_command(
+        &mut self,
+        frames: &mut impl FrameSource,
+        since: crate::frame::Order,
+    ) -> Result<VadDetector, crate::control::CommandCapture> {
+        use crate::control::CommandCapture;
+        let current = since..;
+        let mut vad = VadDetector::new();
+        let mut voiced = 0;
+        let mut buffered = std::mem::take(&mut self.wake_clip);
+        loop {
+            let frame = if let Some(frame) = buffered.pop_front() {
+                frame
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = self.cancel.changed() => return Err(CommandCapture::Cancelled(None)),
+                    result = tokio::time::timeout(super::MIC_TIMEOUT, frames.next()) => match result {
+                        Ok(Ok(frame)) => frame,
+                        Ok(Err(error)) => return Err(CommandCapture::Failed(error.into(), None)),
+                        Err(_) => return Err(CommandCapture::Failed(CaptureError::MicStopped, None)),
+                    },
+                }
+            };
+            if !current.contains(&frame.order) {
+                continue;
+            }
+            if self.wake_clip.len() == super::HOLD_PREROLL_FRAMES {
+                self.wake_clip.pop_front();
+            }
+            self.wake_clip.push_back(frame);
+            voiced = if vad.speech(&frame.frame, false) {
+                voiced + 1
+            } else {
+                0
+            };
+            if voiced == super::VOICE_FRAMES {
+                self.wake_clip.append(&mut buffered);
+                return Ok(vad);
+            }
+        }
+    }
+
     /// Capture one command without a wake clip, writing target or dictation recovery path.
     pub async fn capture_control(
         &mut self,
@@ -461,7 +543,9 @@ where
             release: held.map_or(Release::Over, |_| Release::Down),
             cutoff: held.map(|held| held.end.clone()),
             hold_route: held.map(|held| held.route),
-            notice: None,
+            notice: held
+                .filter(|h| h.route == CaptureRoute::Control)
+                .map(|_| "Listening for a command".to_owned()),
             submit_preview: None,
         };
         self.publish(&live);

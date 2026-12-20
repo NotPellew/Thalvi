@@ -1,6 +1,6 @@
 # Desktop control
 
-Driving apps by voice for the user at the computer. The Control key opens a command capture. Playback and the other execution lanes below are proposals.
+Driving apps by voice for the user at the computer. The Control key toggles hands-free listening. Only window focus and local planning previews are enabled in this draft.
 
 - **Desktop control lives in Thalvi, behind its own opener.** Off until switched on; only its toggle key starts it,
   and Dictate, Write and Record never enter it. A refused, failed or cancelled request never falls back to paste.
@@ -19,7 +19,7 @@ Driving apps by voice for the user at the computer. The Control key opens a comm
 - **Physical input pauses; only the user resumes.** Raw Input detects takeover; takeover drops grants and resume
   re-observes first. Only outstanding echoes of Thalvi's own keys and clicks (tag and input match) are ignored; anything
   ambiguous is takeover. Why: any tool can set `dwExtraInfo`. Rejected: tag-only filtering; automatic resume.
-- **One toggle, independent of listeners.** Press to start, again to settle, then to Stop until completion. Windows
+- **One toggle, independent of listeners.** Press to start or stop. Speech starts each turn and 640 ms of quiet settles it. Windows
   uses RegisterHotKey on its own thread, Hyprland a compositor bind. The overlay cancels directly. Why: hooks stall or
   vanish silently. Rejected: the keyboard hook, Raw Input or a separate Stop key.
 - **Scoped element model, effects confirmed.** Patterns are cached for the active window; handles re-bind only by unique
@@ -54,10 +54,10 @@ Driving apps by voice for the user at the computer. The Control key opens a comm
   Streaming and Unified; 0.5 s Qwen3-ASR server, cancellable looks only); no case, punctuation or spacing, never the
   first partial, no early look on unmeasured recognizers. Why: Streaming's 101 early first actions led the endpoint by
   1.4 s median, none retracted (estimate; [bench](../crates/thalvi-bench/README.md)). Rejected: raw partials.
-- **One streamed plan per request on Chat Completions.** Local rules, then the local model, then a hosted endpoint,
-  which is a separate opt-in: no credentials, sensitive fields or unrelated windows sent; observations and screenshots
-  stay out of history, recordings and metrics. Why: one hosted step waits about 1.3 s to its first chunk (measured,
-  Linux). Rejected: a step-per-click loop, OpenCode, MCP.
+- **Bounded local planning.** Propose at most 16 steps after settlement from a single scoped view. Re-observe
+  before any further proposal and never retry an uncertain effect. The preview has no dispatch capability.
+  Why: the local model proposed protected actions in the [offline evaluation](../crates/thalvi-bench/README.md).
+  Rejected: an immutable plan, model authorization and sending screen data to a hosted model.
 - **Approval is a physical Allow once.** The card shows action, recipient, payload and attachments, with Deny as easy;
   the grant binds request, generation, stop epoch, target lifetime and expiry and is used once. No lane can operate
   Thalvi's own controls. Why: a model can be talked past its defences. Rejected: spoken yes; the Submit silence

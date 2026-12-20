@@ -320,22 +320,24 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Restored::Nothing)
     }
 
-    fn focus_service(
+    fn preview_window(
         &self,
-        service: thalvi_desktop::control::Service,
+        goal: &str,
+        _shortcut: &thalvi_desktop::hold::KeyName,
+        _metrics: &thalvi_desktop::metrics::Metrics,
         permit: &thalvi_desktop::control::Permit,
     ) -> thalvi_desktop::control::Focus {
-        use thalvi_desktop::control::{Focus, Service};
+        use thalvi_desktop::control::Focus;
+        if !goal.contains("Example") {
+            return Focus::Unavailable;
+        }
         permit
             .step("Foreground change", || {
-                self.called("focus_service");
+                self.called("preview_window");
                 if let Some(key) = &self.5 {
                     key.press().unwrap();
                 }
-                match service {
-                    Service::Spotify => Focus::Unconfirmed,
-                    Service::YouTube => Focus::Unsupported,
-                }
+                Focus::Unconfirmed
             })
             .unwrap_or_else(Focus::Stopped)
     }

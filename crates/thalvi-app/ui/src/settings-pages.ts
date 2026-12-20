@@ -1089,7 +1089,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
   };
 }
 
-/** The Desktop control switch and its one key: a press starts a request, the next ends it. */
+/** The Desktop control switch and its one key: toggle a hands-free session. */
 function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageContext): HTMLElement[] {
   const toggle = controls.toggle(settings.desktop_control, (wanted) => apply((next) => {
     next.desktop_control = wanted;
@@ -1097,7 +1097,7 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
   if (holdKeyUnavailable !== null) {
     return [row("Desktop control", [
       "There’s no global Control key on this desktop.",
-      "Use thalvi-desktop control-toggle to start and end a request.",
+      "Run thalvi-desktop control-toggle to switch.",
       "Choose Cancel on the overlay to stop it.",
     ], toggle)];
   }
@@ -1131,14 +1131,14 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
   describe();
   return [
     row("Desktop control", [
-      "Press the Control key, say what to play.",
-      "Press it again to send the request.",
+      "Preview only. Name an open Windows app.",
+      "Thalvi can focus it and suggest steps locally.",
       "The words are never pasted or copied.",
       "Off: the key does nothing.",
     ], { node: el("span", { class: "stack" }, toggle.node), field: toggle.field }),
     row("Control key", [
-      "One key: press to start, again to end.",
-      "While a request runs, a press stops it.",
+      "Press once to listen, again to turn off.",
+      "Turning it off also stops the current request.",
     ],
       { node: el("span", { class: "stack" }, el("span", { class: "trow keys-summary" }, shown, change), applied, problem), field: change }),
   ];

@@ -358,9 +358,11 @@ impl Host for FakeHost {
             .map(|()| Restored::Nothing)
     }
 
-    fn focus_service(
+    fn preview_window(
         &self,
-        _service: crate::control::Service,
+        _goal: &str,
+        _shortcut: &crate::hold::KeyName,
+        _metrics: &crate::metrics::Metrics,
         permit: &crate::control::Permit,
     ) -> crate::control::Focus {
         use crate::control::Focus;
@@ -379,8 +381,7 @@ impl Host for FakeHost {
             });
         match result {
             Err(stopped) => Focus::Stopped(stopped),
-            Ok(Err(_)) => Focus::Unconfirmed,
-            Ok(Ok(())) => Focus::Focused,
+            Ok(_) => Focus::Unconfirmed,
         }
     }
 

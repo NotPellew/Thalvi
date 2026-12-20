@@ -409,7 +409,7 @@ fn control_modifiers(key: &KeyName) -> HOT_KEY_MODIFIERS {
 
 /// The virtual key the physical key `key` types in the keyboard layout in use; 0 when the layout
 /// names none, which Windows refuses to register.
-fn virtual_key(key: &KeyName) -> u32 {
+pub(super) fn virtual_key(key: &KeyName) -> u32 {
     let scan = u32::from(key.scan_code());
     // `AltGr` is an extended key: its scan code needs the prefix that tells it from the left Alt.
     let (scan, kind) = if key.is_altgr() {

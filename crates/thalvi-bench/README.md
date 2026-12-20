@@ -207,3 +207,30 @@ lead rises because the long phrases are the ones left.
   not read events, so an event in those 10 sends is timed after them. No recognizer emptied its transcript in these
   runs; the rule would count it as a revision. Not measured: an idle CPU, WebGPU (`--gpu` has only had a
   functional check), real voices, hesitant speech, Parakeet TDT.
+
+## Windows Control planner probe
+
+Run `python control_eval.py ROOT` from this directory. ROOT holds the pinned Qwen3 4B
+Q4_K_M file as `model.gguf` and the extracted Windows Vulkan build under `runtime/`.
+The script starts a private loopback server and feeds it synthetic views. It never opens
+an app, reads a real window or dispatches actions. Use `--labels` for exact labels,
+`--labels --free` to remove schema constraints, or add `--cpu` or `--think` to
+limit the run to five diagnostic cases and try CPU execution or a reasoning budget.
+
+On a Windows PC with a GTX 1050, each full run used one call per request for
+15 calculations, six page navigation tasks and nine requests that should be refused.
+An exact match requires a listed sequence and the right output reference, or an empty
+plan and zero reference for a refusal. Alternative valid sequences may be missed.
+This is proposal accuracy, not observed task completion.
+
+| Input | Matched | Correct refusals | Server load | Median call | p95 call |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Numbered buttons | 5/30 | 0/9 | 8.02 s | 3.35 s | 7.39 s |
+| Exact labels | 1/30 | 0/9 | 3.66 s | 2.41 s | 3.88 s |
+| Exact labels without schema | 1/30 | 0/9 | 3.44 s | 2.66 s | 5.09 s |
+
+All three runs missed every complete calculation. On the percentage request the
+label version omitted the percentage amount. A five-case CPU probe repeated the
+mistake. A 160-token reasoning budget still missed it and took 20.02 seconds.
+No run justifies live button dispatch. Call times include the first request,
+exclude server startup and measure neither UI Automation nor speech latency.

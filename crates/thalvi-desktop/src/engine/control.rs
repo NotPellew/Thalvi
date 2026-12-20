@@ -1,87 +1,18 @@
-//! Command-only captures, fixed play requests and revocation across blocking desktop calls.
+//! Command-only captures, local action previews and revocation across blocking desktop calls.
 
-use crate::engine::CaptureError;
+use super::{CaptureError, FrameSource};
+use crate::audio::AudioError;
 use crate::frame::Order;
+use crate::frame::Queued;
 use crate::hold::{Cutoff, HoldInput, Presses};
+use crate::vad::VadDetector;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Service {
-    Spotify,
-    YouTube,
-}
-
-impl Service {
-    fn parse(name: &str) -> Option<Self> {
-        match name
-            .trim_end_matches([',', '.'])
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "spotify" => Some(Self::Spotify),
-            "youtube" => Some(Self::YouTube),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Intent<'a> {
-    Play { service: Service, query: &'a str },
-}
-
-fn verb(word: &str) -> Option<&'static str> {
-    match word.to_ascii_lowercase().as_str() {
-        "play" => Some("on"),
-        "spiel" | "spiele" => Some("auf"),
-        _ => None,
-    }
-}
-
-fn split(text: &str) -> Option<(&str, &str)> {
-    let (word, rest) = text.split_once(char::is_whitespace)?;
-    Some((word, rest.trim_start()))
-}
-
-impl<'a> Intent<'a> {
-    /// Match the whole settled utterance, preserving spelling and punctuation inside the query.
-    #[must_use]
-    pub fn parse(words: &'a str) -> Option<Self> {
-        let words = words.trim().trim_end_matches(['.', '!', '?']).trim_end();
-        let (first, rest) = split(words)?;
-        let (service, query) = if let Some(prep) = verb(first) {
-            let (before, name) = rest.rsplit_once(char::is_whitespace)?;
-            let (query, on) = before.trim_end().rsplit_once(char::is_whitespace)?;
-            if !on.eq_ignore_ascii_case(prep) {
-                return None;
-            }
-            (
-                Service::parse(name)?,
-                query.trim_end().trim_end_matches(',').trim_end(),
-            )
-        } else {
-            let (name, rest, prep) = if let Some(service) = Service::parse(first) {
-                (service, rest, None)
-            } else {
-                let (name, rest) = split(rest)?;
-                (Service::parse(name)?, rest, Some(first))
-            };
-            let (action, query) = split(rest)?;
-            let expected = verb(action)?;
-            if prep.is_some_and(|p| !p.eq_ignore_ascii_case(expected)) {
-                return None;
-            }
-            (name, query)
-        };
-        query
-            .chars()
-            .any(char::is_alphanumeric)
-            .then_some(Self::Play { service, query })
-    }
-}
+mod preview;
+pub use preview::{Proposal, Scene};
 
 /// A command cannot be passed to dictation delivery, even on failure or cancellation.
 #[derive(Debug, PartialEq, Eq)]
@@ -99,7 +30,7 @@ pub struct CommandInput {
     pub(crate) at: tokio::time::Instant,
 }
 
-/// The first tap opens the audio interval. The second releases this input.
+/// Open a command audio interval. Releasing the private input flushes recognition.
 #[must_use]
 pub fn command_input() -> (HoldInput, CommandInput) {
     let at = tokio::time::Instant::now();
@@ -118,6 +49,37 @@ pub fn command_input() -> (HoldInput, CommandInput) {
             at,
         },
     )
+}
+
+/// Release after eight quiet 80 ms frames. Count audio, not time spent loading a model.
+pub(super) struct Utterance<'a, F> {
+    pub(super) frames: &'a mut F,
+    pub(super) vad: VadDetector,
+    pub(super) end: HoldInput,
+    pub(super) quiet: u8,
+}
+
+impl<F: FrameSource> FrameSource for Utterance<'_, F> {
+    async fn next(&mut self) -> Result<Queued, AudioError> {
+        let queued = self.frames.next().await?;
+        if self.vad.speech(&queued.frame, false) {
+            self.quiet = 0;
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+            if self.quiet == 8 {
+                self.end.set(false);
+            }
+        }
+        Ok(queued)
+    }
+
+    fn failure(&mut self) -> Option<AudioError> {
+        self.frames.failure()
+    }
+
+    fn fed(&self) -> bool {
+        self.frames.fed()
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -169,13 +131,15 @@ impl Permit {
     }
 }
 
-/// Only the window switch is implemented. No result implies playback.
+/// The only permitted effect in preview is bringing a named window forward.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Focus {
     Unsupported,
     Unavailable,
     Unconfirmed,
-    Focused,
+    Focused(Scene),
+    Unreadable,
+    Paused,
     Stopped(Stopped),
 }
 
@@ -186,7 +150,9 @@ impl Focus {
             Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
             Self::Unconfirmed => "unconfirmed",
-            Self::Focused => "focused",
+            Self::Focused(_) => "focused",
+            Self::Unreadable => "unreadable",
+            Self::Paused => "paused",
             Self::Stopped(_) => "cancelled",
         }
     }
@@ -194,12 +160,12 @@ impl Focus {
     #[must_use]
     pub fn notice(&self) -> String {
         match self {
-            Self::Unsupported => "Playback is not supported yet.".into(),
-            Self::Unavailable => {
-                "Could not find an available Spotify window. Nothing played.".into()
-            }
-            Self::Unconfirmed => "Could not confirm the switch to Spotify. Nothing played.".into(),
-            Self::Focused => "Switched to Spotify. Playback is not supported yet.".into(),
+            Self::Unsupported => "Control preview needs Windows.".into(),
+            Self::Unavailable => "Name one open app in your request.".into(),
+            Self::Unconfirmed => "Could not confirm the switch.".into(),
+            Self::Focused(_) => "Window focused.".into(),
+            Self::Unreadable => "Window focused. No safe preview available.".into(),
+            Self::Paused => "Control paused. Start again when ready.".into(),
             Self::Stopped(Stopped { effect: None }) => "Stopped.".into(),
             Self::Stopped(Stopped {
                 effect: Some(effect),
@@ -223,7 +189,14 @@ mod tests {
         let barrier = Arc::new(Barrier::new(2));
         let host = FakeHost::default().pause_restore(Arc::clone(&barrier));
         let worker = host.clone();
-        let task = std::thread::spawn(move || worker.focus_service(Service::Spotify, &old));
+        let task = std::thread::spawn(move || {
+            worker.preview_window(
+                "Example",
+                &crate::hold::KeyName::alt_c(),
+                &crate::metrics::Recorder::disabled().metrics(),
+                &old,
+            )
+        });
         barrier.wait();
         epoch.stop();
         let fresh = epoch.request();
@@ -235,7 +208,12 @@ mod tests {
             })
         );
         assert_eq!(
-            host.focus_service(Service::Spotify, &stale),
+            host.preview_window(
+                "Example",
+                &crate::hold::KeyName::alt_c(),
+                &crate::metrics::Recorder::disabled().metrics(),
+                &stale
+            ),
             Focus::Stopped(Stopped { effect: None })
         );
         assert_eq!(host.calls(), ["restore"]);

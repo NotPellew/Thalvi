@@ -1,40 +1,16 @@
-//! Settled command grammar and cancellation at desktop boundaries.
-use thalvi_desktop::control::{
-    Intent,
-    Service::{Spotify, YouTube},
-};
+//! Resolve only whole, user-named app identities from the settled request.
+use thalvi_desktop::control::Scene;
 
 #[test]
-fn play_requires_a_whole_request_and_preserves_the_query() {
-    for (words, service, query) in [
-        ("Play Back in Black on Spotify.", Spotify, "Back in Black"),
-        ("YouTube, play A & B", YouTube, "A & B"),
-        ("Spotify. Play One.", Spotify, "One"),
-        ("play Thunderstruck, on Spotify", Spotify, "Thunderstruck"),
-        ("on Spotify play One", Spotify, "One"),
-        ("spiel Thunderstruck auf YouTube", YouTube, "Thunderstruck"),
-        (
-            "Spotify, spiele Über den Wolken",
-            Spotify,
-            "Über den Wolken",
-        ),
-        ("auf YouTube spiel One", YouTube, "One"),
-        ("play One, no, Two on Spotify", Spotify, "One, no, Two"),
+fn preview_requires_a_named_app() {
+    for (goal, name, found) in [
+        ("Open Quartz and go forward", "QuArtZ", true),
+        ("Öffne Bücher.", "BÜCHER", true),
+        ("CalcPro is running", "Calc", false),
+        ("reopen Quartz_1", "Quartz", false),
+        ("Focus My Notes!", "my notes", true),
+        ("do it", "it", false),
     ] {
-        assert_eq!(
-            Intent::parse(words),
-            Some(Intent::Play { service, query }),
-            "{words}"
-        );
-    }
-    for words in [
-        "book a flight",
-        "play on Spotify",
-        "play A on Apple",
-        "Spotify play",
-        "play A on Spotify actually cancel",
-        "spiel A on Spotify",
-    ] {
-        assert_eq!(Intent::parse(words), None, "{words}");
+        assert_eq!(Scene::named(goal, name), found, "{goal}");
     }
 }

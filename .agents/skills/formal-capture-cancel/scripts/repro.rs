@@ -7,7 +7,7 @@ use std::time::Duration;
 use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::control::{Focus, Permit, Service};
+use thalvi_desktop::control::{Focus, Permit};
 use thalvi_desktop::cues::{Cue, CueError, CueTiming, Mic};
 use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::Draft;
@@ -103,8 +103,8 @@ impl Host for RecordingHost {
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
         Ok(Restored::Nothing)
     }
-    fn focus_service(&self, _: Service, _: &Permit) -> Focus {
-        self.called("focus_service");
+    fn preview_window(&self, _: &str, _: &thalvi_desktop::hold::KeyName, _: &thalvi_desktop::metrics::Metrics, _: &Permit) -> Focus {
+        self.called("preview_window");
         Focus::Unsupported
     }
     fn focus_app(&self, _: &App) -> Result<String, HostError> {

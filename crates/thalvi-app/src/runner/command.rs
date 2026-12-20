@@ -10,8 +10,9 @@ use crate::status::Mode;
 use std::sync::{Arc, Mutex, PoisonError};
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::control::{
-    CommandCapture, CommandInput, Focus, Intent, Permit, StopEpoch, command_input,
+    CommandCapture, CommandInput, Focus, Permit, StopEpoch, command_input,
 };
+use thalvi_desktop::engine::CaptureError;
 use thalvi_desktop::history::{Capture, Outcome};
 use thalvi_desktop::hold::HoldInput;
 use thalvi_desktop::host::Host;
@@ -25,7 +26,6 @@ struct State {
 }
 
 struct Active {
-    end: Option<HoldInput>,
     cancel: Option<oneshot::Sender<()>>,
 }
 
@@ -59,17 +59,12 @@ impl Toggle {
             return Err("Desktop control is off or its shortcut is unavailable.");
         }
         if let Some(active) = state.active.as_mut() {
-            if let Some(end) = active.end.take() {
-                end.set(false);
-            } else {
-                self.revoke(active);
-            }
+            self.revoke(active);
             return Ok(());
         }
-        let (end, input) = command_input();
+        let input = command_input();
         let (cancel, stopped) = oneshot::channel();
         state.active = Some(Active {
-            end: Some(end),
             cancel: Some(cancel),
         });
         let request = Command {
@@ -86,9 +81,6 @@ impl Toggle {
 
     fn revoke(&self, active: &mut Active) {
         self.epoch.stop();
-        if let Some(end) = active.end.take() {
-            end.set(false);
-        }
         if let Some(cancel) = active.cancel.take() {
             let _ = cancel.send(());
         }
@@ -111,7 +103,7 @@ impl Drop for Lease {
 }
 
 pub struct Command {
-    input: CommandInput,
+    input: (HoldInput, CommandInput),
     stopped: oneshot::Receiver<()>,
     permit: Permit,
     lease: Lease,
@@ -123,39 +115,25 @@ impl std::fmt::Debug for Command {
     }
 }
 
-enum ResultNotice {
-    Cancelled,
-    Failed(String),
-    Focus(Focus),
+enum Turn {
+    Listen(String),
+    Off(String),
 }
 
-impl ResultNotice {
-    fn finish(self, stopped: bool) -> (Outcome, String) {
-        match self {
-            Self::Focus(focus @ Focus::Stopped(_)) => (Outcome::Cancelled, focus.notice()),
-            Self::Focus(Focus::Focused) if stopped => {
-                (Outcome::Cancelled, "Stopped. Switched to Spotify.".into())
-            }
-            _ if stopped => (Outcome::Cancelled, "Stopped.".into()),
-            Self::Cancelled => (Outcome::Cancelled, "Stopped.".into()),
-            Self::Failed(reason) => (Outcome::Failed, reason),
-            Self::Focus(focus) => (Outcome::Failed, focus.notice()),
-        }
-    }
-}
-
-async fn run_service<H: Host + 'static>(
+async fn preview_window<H: Host + 'static>(
     host: Arc<H>,
-    service: thalvi_desktop::control::Service,
+    goal: String,
+    shortcut: thalvi_desktop::hold::KeyName,
     permit: Permit,
     recorder: &thalvi_desktop::metrics::Recorder,
 ) -> Focus {
     let start = std::time::Instant::now();
+    let metrics = recorder.metrics();
     let focus = tokio::task::spawn_blocking(move || {
         if permit.stopped() {
             return Focus::Stopped(thalvi_desktop::control::Stopped { effect: None });
         }
-        host.focus_service(service, &permit)
+        host.preview_window(&goal, &shortcut, &metrics, &permit)
     })
     .await
     .unwrap_or(Focus::Unconfirmed);
@@ -163,35 +141,64 @@ async fn run_service<H: Host + 'static>(
         Event::HostCall,
         focus.outcome(),
         Some(start.elapsed()),
-        serde_json::json!({"method":"focus_service"}),
+        serde_json::json!({"method":"preview_window"}),
     );
     focus
 }
 
 impl<S: Rig> Runner<S> {
-    fn record_command(&self, text: Option<String>, outcome: Outcome) {
-        if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
-            self.history.record_in_background(
-                self.config.history,
-                Capture {
-                    text,
-                    target: None,
-                    route: Some(CaptureRoute::Control),
-                    outcome,
-                    cleanup: None,
-                },
-            );
-        }
-    }
-
     pub(super) async fn command(&mut self, command: Command) -> Flow {
         let Command {
-            input,
+            mut input,
             mut stopped,
             permit,
             lease,
         } = command;
-        let mut requests = Requests::default();
+        let mut prompt = "Control on. Listening for a command.".to_owned();
+        loop {
+            let mut requests = Requests::default();
+            let turn = self
+                .command_turn(input, &mut stopped, &permit, prompt, &mut requests)
+                .await;
+            match turn {
+                Turn::Listen(notice)
+                    if !permit.stopped()
+                        && !self.feed_only()
+                        && !requests.ended
+                        && requests.pending.is_none()
+                        && requests.reload.is_none() =>
+                {
+                    self.hold_problem = requests.hold_problem;
+                    input = command_input();
+                    prompt = format!("Control on. {notice}");
+                    self.publisher.mode(Mode::Done {
+                        route: CaptureRoute::Control,
+                        notice,
+                    });
+                }
+                Turn::Off(notice) | Turn::Listen(notice) => {
+                    drop(lease);
+                    return self.after_capture(
+                        requests,
+                        Mode::Done {
+                            route: CaptureRoute::Control,
+                            notice,
+                        },
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    async fn command_turn(
+        &mut self,
+        input: (HoldInput, CommandInput),
+        stopped: &mut oneshot::Receiver<()>,
+        permit: &Permit,
+        prompt: String,
+        requests: &mut Requests,
+    ) -> Turn {
         let Some(Session {
             engine,
             handle,
@@ -200,8 +207,7 @@ impl<S: Rig> Runner<S> {
             ..
         }) = self.session.as_mut().filter(|_| !self.paused)
         else {
-            self.refuse_unheard(1);
-            return Flow::Continue;
+            return Turn::Off("Control off. The microphone is unavailable.".to_owned());
         };
         super::stop_watch(&mut self.watch_cancel);
         requests.hold_problem = self.hold_problem.take();
@@ -212,12 +218,12 @@ impl<S: Rig> Runner<S> {
         } else {
             drive(
                 async {
-                    let capture = engine.capture_control(frames, input);
+                    let capture = engine.listen_command(frames, input, prompt);
                     tokio::pin!(capture);
                     tokio::select! {
                         biased;
                         result=&mut capture=>result,
-                        _=&mut stopped=>{
+                        _=&mut *stopped=>{
                             handle.cancel();
                             feeder.cancel();
                             capture.await
@@ -229,51 +235,65 @@ impl<S: Rig> Runner<S> {
                     handle.cancel();
                     feeder.cancel();
                 },
-                &mut requests,
+                requests,
             )
             .await
         };
         if outcome.is_none() {
             feeder.cancel();
         }
-        let cancelled = requests.ended || permit.stopped();
-        let (text, result) = match outcome {
-            None => (None, ResultNotice::Cancelled),
-            Some(CommandCapture::Cancelled(words)) => (words, ResultNotice::Cancelled),
-            Some(CommandCapture::Failed(error, words)) => (
-                words,
-                ResultNotice::Failed(format!("{error} No command ran.")),
-            ),
-            Some(CommandCapture::Settled(words)) => {
-                let result = if cancelled {
-                    ResultNotice::Cancelled
-                } else if let Some(Intent::Play { service, .. }) = Intent::parse(&words) {
-                    self.publisher.mode(Mode::Delivering(CaptureRoute::Control));
-                    let focus = run_service(
-                        Arc::clone(self.delivery.host()),
-                        service,
-                        permit.clone(),
-                        engine.recorder(),
-                    )
-                    .await;
-                    ResultNotice::Focus(focus)
-                } else {
-                    ResultNotice::Failed("Can't do that yet.".into())
-                };
-                (Some(words), result)
+        if requests.ended || permit.stopped() {
+            return Turn::Off("Stopped.".into());
+        }
+        let words = match outcome {
+            None | Some(CommandCapture::Cancelled(_)) => return Turn::Off("Stopped.".into()),
+            Some(CommandCapture::Failed(
+                CaptureError::NothingHeard
+                | CaptureError::NoWords(_)
+                | CaptureError::HeldSilence(_),
+                _,
+            )) => return Turn::Listen("No words heard. Try again.".into()),
+            Some(CommandCapture::Failed(error, _)) => {
+                return Turn::Off(format!("{error} No command ran. Control off."));
             }
+            Some(CommandCapture::Settled(words)) => words,
         };
-        drop(lease);
-        let (history, notice) = result.finish(cancelled || permit.stopped());
-        self.record_command(text, history);
-        self.after_capture(
-            requests,
-            Mode::Done {
-                route: CaptureRoute::Control,
-                notice,
-            },
-            None,
+        self.publisher.mode(Mode::Delivering(CaptureRoute::Control));
+        let focus = preview_window(
+            Arc::clone(self.delivery.host()),
+            words.clone(),
+            self.config.control_key.clone(),
+            permit.clone(),
+            engine.recorder(),
         )
+        .await;
+        let notice = match &focus {
+            Focus::Focused(scene) if !permit.stopped() => {
+                tokio::select! {
+                    biased;
+                    _ = stopped => return Turn::Off("Stopped.".into()),
+                    result = engine.preview(&words, scene) => result.notice(),
+                }
+            }
+            Focus::Paused => return Turn::Off(focus.notice()),
+            _ => focus.notice(),
+        };
+        let outcome = if permit.stopped() {
+            Outcome::Cancelled
+        } else {
+            Outcome::Failed
+        };
+        self.history.record_in_background(
+            self.config.history,
+            Capture {
+                text: words,
+                target: None,
+                route: Some(CaptureRoute::Control),
+                outcome,
+                cleanup: None,
+            },
+        );
+        Turn::Listen(notice)
     }
 }
 
@@ -290,7 +310,6 @@ mod tests {
             let (link, mut ends, _) = EngineLink::wire(&config, false);
             let toggle = &link.command;
             toggle.enable(true);
-            toggle.press().unwrap();
             toggle.press().unwrap();
             let Control::Command(old) = ends.control.try_recv().unwrap() else {
                 panic!()
@@ -312,10 +331,10 @@ mod tests {
             let Control::Command(fresh) = ends.control.try_recv().unwrap() else {
                 panic!()
             };
-            assert_eq!(fresh.permit.step("focus", || 123), Ok(123));
+            assert_eq!(fresh.permit.step("action", || 123), Ok(123));
             assert!(
                 stale
-                    .step("focus", || panic!("stale request reached host"))
+                    .step("action", || panic!("stale request reached host"))
                     .is_err()
             );
             toggle.enable(false);

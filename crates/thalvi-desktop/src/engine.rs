@@ -662,10 +662,7 @@ where
             None => EngineState::Capturing {
                 committed: live.text.text(),
                 partial: live.partial.clone(),
-                notice: live.notice.clone().or_else(|| {
-                    (live.hold_route == Some(CaptureRoute::Control))
-                        .then(|| "Listening for a command".to_owned())
-                }),
+                notice: live.notice.clone(),
             },
         });
     }

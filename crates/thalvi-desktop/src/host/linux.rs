@@ -461,9 +461,11 @@ impl Host for Desktop {
         }
     }
 
-    fn focus_service(
+    fn preview_window(
         &self,
-        _service: crate::control::Service,
+        _goal: &str,
+        _shortcut: &crate::hold::KeyName,
+        _metrics: &crate::metrics::Metrics,
         _permit: &crate::control::Permit,
     ) -> crate::control::Focus {
         crate::control::Focus::Unsupported

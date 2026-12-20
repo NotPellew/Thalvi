@@ -694,6 +694,7 @@ impl Case {
     }
 
     async fn quiet(&mut self) {
+        self.link.command.stop();
         self.link.hold_input().set(false);
         self.held = false;
         self.synchronize().await;
