@@ -5,6 +5,7 @@ mod clipboard;
 mod field;
 mod overlay;
 mod pipe;
+pub(super) mod uia;
 mod win32;
 
 use std::fmt;
@@ -21,10 +22,7 @@ use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
-pub use win32::{Real, control};
-
-/// A window handle as a plain number, so targets stay `Send`.
-pub type Hwnd = isize;
+pub use win32::{Hwnd, Real, control};
 
 /// Which process owns a window. A reused handle or process ID never matches the old one.
 #[derive(Clone, Debug, PartialEq, Eq)]

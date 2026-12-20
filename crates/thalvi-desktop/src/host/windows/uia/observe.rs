@@ -1,0 +1,252 @@
+//! Bounded control-view traversal and re-binding within one window and scope.
+
+use super::effect::Value;
+use super::{Element, Error, Handle, Node, Query, Session, identity};
+use crate::host::uia::{Pattern, Scope, State, worker::unique};
+use std::time::Instant;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTreeWalker,
+    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_HasKeyboardFocusPropertyId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_ScrollItemPatternId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+};
+
+const PATTERNS: [(UIA_PATTERN_ID, Pattern); 5] = [
+    (UIA_InvokePatternId, Pattern::Invoke),
+    (UIA_ValuePatternId, Pattern::Value),
+    (UIA_ScrollItemPatternId, Pattern::ScrollItem),
+    (UIA_SelectionItemPatternId, Pattern::SelectionItem),
+    (UIA_TogglePatternId, Pattern::Toggle),
+];
+
+fn cache(api: &IUIAutomation) -> Result<IUIAutomationCacheRequest, Error> {
+    // SAFETY: this worker owns the client and populates an unpublished request.
+    unsafe {
+        let request = api.CreateCacheRequest()?;
+        for property in [
+            UIA_ControlTypePropertyId,
+            UIA_NamePropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_HasKeyboardFocusPropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_ValueValuePropertyId,
+            UIA_SelectionItemIsSelectedPropertyId,
+            UIA_ToggleToggleStatePropertyId,
+        ] {
+            request.AddProperty(property)?;
+        }
+        for (id, _) in PATTERNS {
+            request.AddPattern(id)?;
+        }
+        Ok(request)
+    }
+}
+
+fn describe(raw: &IUIAutomationElement) -> Result<Element, Error> {
+    // SAFETY: all properties and patterns were requested on this worker's cache.
+    unsafe {
+        let property = |id| {
+            raw.GetCachedPropertyValueEx(id, true)
+                .ok()
+                .and_then(|v| Value::decode(&v))
+        };
+        let password = raw.CachedIsPassword()?.as_bool();
+        let bounds = raw.CachedBoundingRectangle()?;
+        let states = [
+            (State::Enabled, raw.CachedIsEnabled()?.as_bool()),
+            (State::Focused, raw.CachedHasKeyboardFocus()?.as_bool()),
+            (State::Offscreen, raw.CachedIsOffscreen()?.as_bool()),
+            (State::Password, password),
+            (
+                State::Selected,
+                property(UIA_SelectionItemIsSelectedPropertyId) == Some(Value::Bool(true)),
+            ),
+            (
+                State::Toggled,
+                property(UIA_ToggleToggleStatePropertyId) == Some(Value::Number(1)),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(state, on)| on.then_some(state))
+        .collect();
+        Ok(Element {
+            handle: Handle(std::sync::Arc::default()),
+            role: raw.CachedControlType()?.0,
+            name: raw.CachedName()?.to_string(),
+            automation_id: raw.CachedAutomationId()?.to_string(),
+            value: if password {
+                None
+            } else if let Some(Value::Text(text)) = property(UIA_ValueValuePropertyId) {
+                Some(text)
+            } else {
+                None
+            },
+            states,
+            bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
+            patterns: PATTERNS
+                .into_iter()
+                .filter_map(|(id, pattern)| raw.GetCachedPattern(id).is_ok().then_some(pattern))
+                .collect(),
+        })
+    }
+}
+
+fn scope_root(
+    api: &IUIAutomation,
+    window: IUIAutomationElement,
+    scope: &Scope,
+    request: &IUIAutomationCacheRequest,
+) -> Result<IUIAutomationElement, Error> {
+    let (role, name, id) = match scope {
+        Scope::Window => return Ok(window),
+        Scope::Document => (Some(UIA_DocumentControlTypeId.0), None, None),
+        Scope::Container {
+            role: None,
+            name: None,
+            automation_id: None,
+        } => return Err(Error::Ambiguous),
+        Scope::Container {
+            role,
+            name,
+            automation_id,
+        } => (*role, name.as_deref(), automation_id.as_deref()),
+    };
+    // SAFETY: the conditions and window belong to this client. Only the unique match is cached.
+    unsafe {
+        let mut condition = api.ControlViewCondition()?;
+        for (property, value) in [
+            (UIA_ControlTypePropertyId, role.map(VARIANT::from)),
+            (UIA_NamePropertyId, name.map(VARIANT::from)),
+            (UIA_AutomationIdPropertyId, id.map(VARIANT::from)),
+        ] {
+            if let Some(value) = value {
+                let predicate = api.CreatePropertyCondition(property, &value)?;
+                condition = api.CreateAndCondition(&condition, &predicate)?;
+            }
+        }
+        let matches = window.FindAll(TreeScope_Descendants, &condition)?;
+        match matches.Length()? {
+            0 => Err(Error::Missing),
+            1 => Ok(matches.GetElement(0)?.BuildUpdatedCache(request)?),
+            _ => Err(Error::Ambiguous),
+        }
+    }
+}
+
+struct Walk {
+    walker: IUIAutomationTreeWalker,
+    request: IUIAutomationCacheRequest,
+    until: Instant,
+}
+
+impl Walk {
+    fn collect(
+        &self,
+        root: IUIAutomationElement,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Vec<IUIAutomationElement>, Error> {
+        let mut nodes = vec![(root, 0)];
+        let mut index = 0;
+        while index < nodes.len() {
+            let (node, level) = &nodes[index];
+            index += 1;
+            if *level >= depth {
+                continue;
+            }
+            let next = level + 1;
+            // SAFETY: navigation stays on this apartment and caches each child individually.
+            let mut child = unsafe {
+                self.walker
+                    .GetFirstChildElementBuildCache(node, &self.request)
+            };
+            loop {
+                let current = match child {
+                    Ok(current) => current,
+                    // A successful navigation with a null interface means end of siblings.
+                    Err(e) if e.code() == windows::core::Error::empty().code() => break,
+                    Err(e) => return Err(e.into()),
+                };
+                if Instant::now() >= self.until {
+                    return Err(Error::Timeout);
+                }
+                if nodes.len() >= limit {
+                    return Err(Error::Limit);
+                }
+                // SAFETY: current and the cache request belong to the same worker.
+                child = unsafe {
+                    self.walker
+                        .GetNextSiblingElementBuildCache(&current, &self.request)
+                };
+                nodes.push((current, next));
+            }
+        }
+        Ok(nodes.into_iter().map(|(node, _)| node).collect())
+    }
+}
+
+impl Session {
+    pub(super) fn observe(
+        &mut self,
+        window: isize,
+        query: &Query,
+        until: Instant,
+    ) -> Result<Vec<Element>, Error> {
+        let previous = self.scope.take();
+        let old = std::mem::take(&mut self.nodes);
+        if query.count == 0 || query.count > 512 || query.depth > 32 {
+            return Err(Error::Limit);
+        }
+        let scope = (window, identity(window)?, query.clone());
+        let request = cache(&self.api)?;
+        // SAFETY: identity checked the window and both interfaces are local to this MTA.
+        let (root, walker) = unsafe {
+            (
+                self.api
+                    .ElementFromHandleBuildCache(HWND(window as *mut _), &request)?,
+                self.api.ControlViewWalker()?,
+            )
+        };
+        let walk = Walk {
+            walker,
+            request,
+            until,
+        };
+        let root = scope_root(&self.api, root, &query.scope, &walk.request)?;
+        let nodes = walk.collect(root, query.depth, usize::from(query.count))?;
+        let mut elements = nodes.iter().map(describe).collect::<Result<Vec<_>, _>>()?;
+        let fingerprints: Vec<_> = elements
+            .iter()
+            .map(|e| (e.role, e.automation_id.clone(), e.name.clone()))
+            .collect();
+        if previous.as_ref() == Some(&scope) {
+            for (element, key) in elements.iter_mut().zip(&fingerprints) {
+                if unique(fingerprints.iter().filter(|other| *other == key)).is_some()
+                    && let Some(bound) = unique(old.iter().filter(|n| &n.fingerprint == key))
+                {
+                    element.handle = bound.handle.clone();
+                }
+            }
+        }
+        self.nodes = nodes
+            .into_iter()
+            .zip(fingerprints)
+            .zip(&elements)
+            .map(|((raw, fingerprint), element)| Node {
+                raw,
+                fingerprint,
+                handle: element.handle.clone(),
+            })
+            .collect();
+        self.scope = Some(scope);
+        Ok(elements)
+    }
+}

@@ -53,14 +53,17 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::{
-    Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
-    SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
+    Clip, ClipboardRefusal, CopiedAs, Data, Format, Identity, KeyEvent, Process, SNAPSHOT_LIMIT,
+    Unsnapshottable, Win32, copied_as,
 };
 use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
 use crate::host::{HoldWatch, HostError, Modifier};
 
 /// The live Windows desktop.
 pub struct Real;
+
+/// A window handle as a plain number, so targets stay `Send`.
+pub type Hwnd = isize;
 
 fn handle(window: Hwnd) -> HWND {
     HWND(window as *mut c_void)

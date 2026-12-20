@@ -139,7 +139,7 @@ pub(super) fn listen(on: bool) {
     }
 }
 
-struct Apartment;
+pub(super) struct Apartment;
 
 impl Apartment {
     fn enter() -> Option<Self> {
@@ -159,7 +159,7 @@ impl Drop for Apartment {
 }
 
 /// The top-level window of `element`, by its native handle or the control-view parent chain.
-fn root_of(
+pub(super) fn root_of(
     automation: &IUIAutomation,
     element: &IUIAutomationElement,
     until: Instant,
@@ -261,32 +261,30 @@ impl Held {
     }
 }
 
-/// Owns the one COM apartment, client and held elements. It ends when the switch turns off or the
-/// request channel closes, and never answers a request from another thread's apartment.
-fn serve(requests: Receiver<Request>) {
-    let Some(_apartment) = Apartment::enter() else {
-        return;
-    };
+pub(super) fn open_client() -> Option<(IUIAutomation, Apartment)> {
+    let apartment = Apartment::enter()?;
     // SAFETY: CUIAutomation8 is the documented local client that implements IUIAutomation2; no outer
     // object is aggregated.
     let made: Result<IUIAutomation, _> =
         unsafe { CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_ALL) };
-    let Ok(automation) = made else {
-        return;
-    };
-    let Ok(bounded) = automation.cast::<IUIAutomation2>() else {
-        return;
-    };
+    let automation = made.ok()?;
+    let bounded = automation.cast::<IUIAutomation2>().ok()?;
     // SAFETY: plain timeouts on the client made above; they stop a hung app blocking a read.
-    if unsafe {
+    unsafe {
         bounded
             .SetConnectionTimeout(TIMEOUT_MS)
             .and_then(|()| bounded.SetTransactionTimeout(TIMEOUT_MS))
     }
-    .is_err()
-    {
+    .ok()?;
+    Some((automation, apartment))
+}
+
+/// Owns the one COM apartment, client and held elements. It ends when the switch turns off or the
+/// request channel closes, and never answers a request from another thread's apartment.
+fn serve(requests: Receiver<Request>) {
+    let Some((automation, _apartment)) = open_client() else {
         return;
-    }
+    };
     let mut held: HashMap<usize, Held> = HashMap::new();
     let mut next = 0;
     for request in requests {
@@ -1041,6 +1039,7 @@ mod live {
                 listen(false);
             }
         }
+        let _desktop = super::super::uia::FIXTURE_DESKTOP.lock().unwrap();
         listen(true);
         let _stop = Stop;
         let window = Window::start();
