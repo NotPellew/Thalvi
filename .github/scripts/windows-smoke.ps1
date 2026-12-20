@@ -62,6 +62,34 @@ function Wait-Until([scriptblock]$Done, [string]$What, [int]$Seconds = 60) {
   throw "timed out waiting for $What"
 }
 
+# Exercise the packaged command without injecting input or locking the CI desktop.
+$report = Join-Path $env:LOCALAPPDATA 'thalvi\control-check.txt'
+$check = Start-Process $exe -ArgumentList 'control-check' -PassThru
+try {
+  Wait-Until {
+    $check.Refresh()
+    if ($check.HasExited) { throw 'Control check exited before the panel opened' }
+    $check.MainWindowTitle -eq 'Thalvi Control check'
+  } 'the Control check panel' 20
+  if ((Get-Content -LiteralPath $report -Raw) -notmatch '(?m)^START ') {
+    throw 'Control check did not save its initial progress'
+  }
+  if (-not $check.CloseMainWindow()) { throw 'Could not cancel the Control check' }
+  Wait-Until {
+    $check.Refresh()
+    $check.MainWindowTitle -eq 'Thalvi Control check stopped'
+  } 'the Control check result dialog' 20
+  if (-not $check.CloseMainWindow() -or -not $check.WaitForExit(5000)) {
+    throw 'Control check did not exit after closing the results'
+  }
+  $saved = Get-Content -LiteralPath $report -Raw
+  if ($saved -notmatch '(?m)^STOPPED  Cancelled' -or $saved -match '(?m)^PASS ') {
+    throw 'The cancelled check did not leave an accurate report'
+  }
+} finally {
+  if (-not $check.HasExited) { $check.Kill() }
+}
+
 # The helpers with a small pinned Whisper model; the app's own Whisper Turbo files are 574 MB.
 $whisper = Join-Path (Split-Path $exe) 'whisper'
 foreach ($variant in 'cpu', 'vulkan') {
