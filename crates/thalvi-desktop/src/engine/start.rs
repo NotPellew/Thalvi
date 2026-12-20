@@ -123,7 +123,30 @@ where
             partial: None,
             notice: Some(notice),
         });
-        self.wake_clip.retain(|frame| frame.order >= input.since);
+        let vad = match self.wait_for_command(frames, input.since).await {
+            Ok(vad) => vad,
+            Err(outcome) => {
+                self.set_state(&EngineState::Listening);
+                return outcome;
+            }
+        };
+        input.at = Instant::now();
+        let mut utterance = super::control::Utterance {
+            frames,
+            vad,
+            end,
+            quiet: 0,
+        };
+        self.capture_control(&mut utterance, input).await
+    }
+
+    async fn wait_for_command(
+        &mut self,
+        frames: &mut impl FrameSource,
+        since: crate::frame::Order,
+    ) -> Result<VadDetector, crate::control::CommandCapture> {
+        use crate::control::CommandCapture;
+        self.wake_clip.retain(|frame| frame.order >= since);
         let mut vad = VadDetector::new();
         let mut voiced = 0;
         let mut speaking = |frame: &Queued| {
@@ -138,14 +161,14 @@ where
             loop {
                 let frame = tokio::select! {
                     biased;
-                    _ = self.cancel.changed() => return CommandCapture::Cancelled(None),
+                    _ = self.cancel.changed() => return Err(CommandCapture::Cancelled(None)),
                     result = tokio::time::timeout(super::MIC_TIMEOUT, frames.next()) => match result {
                         Ok(Ok(frame)) => frame,
-                        Ok(Err(error)) => return CommandCapture::Failed(error.into(), None),
-                        Err(_) => return CommandCapture::Failed(CaptureError::MicStopped, None),
+                        Ok(Err(error)) => return Err(CommandCapture::Failed(error.into(), None)),
+                        Err(_) => return Err(CommandCapture::Failed(CaptureError::MicStopped, None)),
                     },
                 };
-                if frame.order < input.since {
+                if frame.order < since {
                     continue;
                 }
                 if self.wake_clip.len() >= super::HOLD_PREROLL_FRAMES {
@@ -157,14 +180,7 @@ where
                 }
             }
         }
-        input.at = Instant::now();
-        let mut utterance = super::control::Utterance {
-            frames,
-            vad,
-            end,
-            quiet: 0,
-        };
-        self.capture_control(&mut utterance, input).await
+        Ok(vad)
     }
 
     /// Capture one command without a wake clip, writing target or dictation recovery path.

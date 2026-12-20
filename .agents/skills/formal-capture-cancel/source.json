@@ -99,7 +99,8 @@
         "Engine::start": "c19e8d4d59104611656e7392938d73ecd9a1c4fd05bd229375348faf215d7cc7",
         "download_started": "8f78c2386e533c1605fa850ba3b405a3d673840b43288ef8ca6c4592efad281a",
         "Engine::capture_control": "c92edb28146c937947182c33bfd4ca710f95c87790b945b7dc8aec59e2058bbb",
-        "Engine::listen_command": "4276fca52ec969fac53eb949ae84c5a8f5e09fddb20a404fe4ddeec67c8cba22"
+        "Engine::listen_command": "6656b12d4246ff5631529383cb47d8c5d48859499436728502c7c689f3ebdc89",
+        "Engine::wait_for_command": "20ba360f78c3155a560c4022989dd4c2fe535fd01efaa46178aa54e01b5b4ab7"
       }
     },
     "crates/thalvi-desktop/src/engine/write.rs": {
