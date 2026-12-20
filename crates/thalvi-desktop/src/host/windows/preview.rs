@@ -59,9 +59,9 @@ pub(super) fn observe(
                 valid().then(|| {
                     permit.step(effect, || {
                         if restore {
-                            api.restore(window)
+                            api.restore(window);
                         } else {
-                            api.foreground_window(window)
+                            api.foreground_window(window);
                         }
                     })
                 })
@@ -83,7 +83,7 @@ pub(super) fn observe(
             call.outcome,
             Some(call.latency),
             serde_json::json!({"method":call.name}),
-        )
+        );
     }) else {
         return Focus::Unreadable;
     };
