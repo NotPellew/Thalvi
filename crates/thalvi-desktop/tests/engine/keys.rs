@@ -315,3 +315,79 @@ async fn control_only_hears_between_taps_and_only_cancel_is_an_ending() {
         })
         .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn hands_free_control_waits_for_new_speech_and_settles_without_a_key() {
+    use thalvi_desktop::control::{CommandCapture, command_input};
+    LocalSet::new()
+        .run_until(async {
+            for buffered in [false, true] {
+                let (mut rig, mut engine, mut frames) = Rig::new("{}");
+                for id in 1..=3 {
+                    rig.feed.send(voiced(id));
+                }
+                let input = command_input();
+                for id in 1..=9 {
+                    rig.feed.send(quiet(id));
+                }
+                for id in 10..=11 {
+                    rig.feed.send(voiced(id));
+                }
+                if buffered {
+                    tokio::select! {
+                        biased;
+                        result = engine.listen(&mut frames) => panic!("listener ended: {result:?}"),
+                        () = std::future::ready(()) => {}
+                    }
+                }
+                let task = tokio::task::spawn_local(async move {
+                    let outcome = engine
+                        .listen_command(&mut frames, input, "Control on".into())
+                        .await;
+                    engine.finish().await;
+                    outcome
+                });
+                settle().await;
+                assert_eq!(
+                    rig.server.calls(),
+                    [],
+                    "old speech or a brief sound opened recognition"
+                );
+                rig.feed.send(voiced(12));
+                settle().await;
+                rig.server.ready();
+                rig.at(230).await;
+                assert!(
+                    matches!(rig.state(), EngineState::Capturing {notice: Some(message), ..}
+                if message == "Listening for a command")
+                );
+                assert_eq!(
+                    tags(&rig.sent()),
+                    tags(&[
+                        quiet(7),
+                        quiet(8),
+                        quiet(9),
+                        voiced(10),
+                        voiced(11),
+                        voiced(12)
+                    ])
+                );
+                rig.say(640, Say::Partial("play One")).await;
+                rig.feed_until(1040, Kind::Silence).await;
+                assert_eq!(rig.server.input_ended_calls(), 0);
+                for at in (1120..=2000).step_by(80) {
+                    rig.feed_until(at, Kind::Silence).await;
+                    if rig.server.input_ended_calls() > 0 {
+                        break;
+                    }
+                }
+                assert_eq!(rig.server.input_ended_calls(), 1);
+                rig.finals("play One on Spotify").await;
+                assert_eq!(
+                    finished(task).await,
+                    CommandCapture::Settled("play One on Spotify".into())
+                );
+            }
+        })
+        .await;
+}

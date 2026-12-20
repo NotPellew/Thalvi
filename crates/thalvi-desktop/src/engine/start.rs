@@ -112,10 +112,11 @@ where
         use crate::control::CommandCapture;
         self.listening = super::ListenState::Stopped;
         self.cancel.borrow_and_update();
-        while !self.ending_cues.is_empty() {
+        loop {
             tokio::select! {
+                biased;
                 _ = self.cancel.changed() => return CommandCapture::Cancelled(None),
-                _ = self.ending_cues.join_next() => {}
+                cue = self.ending_cues.join_next() => if cue.is_none() { break; }
             }
         }
         self.set_state(&EngineState::Capturing {
@@ -146,20 +147,15 @@ where
         since: crate::frame::Order,
     ) -> Result<VadDetector, crate::control::CommandCapture> {
         use crate::control::CommandCapture;
-        self.wake_clip.retain(|frame| frame.order >= since);
+        let current = since..;
         let mut vad = VadDetector::new();
         let mut voiced = 0;
-        let mut speaking = |frame: &Queued| {
-            voiced = if vad.speech(&frame.frame, false) {
-                voiced + 1
+        let mut buffered = std::mem::take(&mut self.wake_clip);
+        loop {
+            let frame = if let Some(frame) = buffered.pop_front() {
+                frame
             } else {
-                0
-            };
-            voiced >= super::VOICE_FRAMES
-        };
-        if !self.wake_clip.iter().any(&mut speaking) {
-            loop {
-                let frame = tokio::select! {
+                tokio::select! {
                     biased;
                     _ = self.cancel.changed() => return Err(CommandCapture::Cancelled(None)),
                     result = tokio::time::timeout(super::MIC_TIMEOUT, frames.next()) => match result {
@@ -167,20 +163,25 @@ where
                         Ok(Err(error)) => return Err(CommandCapture::Failed(error.into(), None)),
                         Err(_) => return Err(CommandCapture::Failed(CaptureError::MicStopped, None)),
                     },
-                };
-                if frame.order < since {
-                    continue;
                 }
-                if self.wake_clip.len() >= super::HOLD_PREROLL_FRAMES {
-                    self.wake_clip.pop_front();
-                }
-                self.wake_clip.push_back(frame);
-                if speaking(&frame) {
-                    break;
-                }
+            };
+            if !current.contains(&frame.order) {
+                continue;
+            }
+            if self.wake_clip.len() == super::HOLD_PREROLL_FRAMES {
+                self.wake_clip.pop_front();
+            }
+            self.wake_clip.push_back(frame);
+            voiced = if vad.speech(&frame.frame, false) {
+                voiced + 1
+            } else {
+                0
+            };
+            if voiced == super::VOICE_FRAMES {
+                self.wake_clip.append(&mut buffered);
+                return Ok(vad);
             }
         }
-        Ok(vad)
     }
 
     /// Capture one command without a wake clip, writing target or dictation recovery path.
