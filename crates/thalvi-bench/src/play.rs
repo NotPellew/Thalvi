@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use thalvi_desktop::engine::FINISH_LIMIT;
 use thalvi_desktop::feed::Clip;
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
-use thalvi_desktop::recognizer::{RecognizerEvent, RecognizerSession};
+use thalvi_desktop::recognizer::{Observation, RecognizerEvent, RecognizerSession};
 use thalvi_desktop::vad::VadDetector;
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -66,6 +66,25 @@ impl Fixture {
     }
 }
 
+/// Old recordings contain only arrival-timed partials.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Record {
+    Partial(f64, String),
+    Step {
+        at: f64,
+        decoded: Option<Duration>,
+        event: TranscriptEvent,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum TranscriptEvent {
+    Partial(String),
+    Final(String),
+    Progress,
+}
+
 /// One fixture played once. Times are seconds from the first frame.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Run {
@@ -77,8 +96,8 @@ pub struct Run {
     pub endpoint: f64,
     /// When the recognizer delivered the final, after decoding everything it was sent.
     pub final_at: f64,
-    /// The whole transcript so far, every time it changed before the final.
-    pub partials: Vec<(f64, String)>,
+    /// Full hypotheses and the clock observations that drove them.
+    pub partials: Vec<Record>,
     pub final_text: String,
 }
 
@@ -87,7 +106,7 @@ struct Transcript {
     start: Instant,
     finals: Vec<String>,
     partial: String,
-    changes: Vec<(f64, String)>,
+    changes: Vec<Record>,
 }
 
 impl Transcript {
@@ -103,27 +122,32 @@ impl Transcript {
             .join(" ")
     }
 
-    /// Only a partial is a hypothesis the rule sees; a final ends a segment.
-    fn take(&mut self, event: RecognizerEvent) {
-        match event {
-            RecognizerEvent::Partial(text) => self.partial = text,
-            RecognizerEvent::Final(text) => {
+    fn take(&mut self, observation: Observation, silence: bool) -> bool {
+        let at = self.start.elapsed().as_secs_f64();
+        let (decoded, event) = match observation {
+            Observation::Arrival(event) => (None, Some(event)),
+            Observation::Decoded { position, event } => (Some(position), event),
+        };
+        let mut finished = false;
+        let event = match event {
+            Some(RecognizerEvent::Partial(text)) => {
+                self.partial = text;
+                TranscriptEvent::Partial(self.text())
+            }
+            Some(RecognizerEvent::Final(text)) => {
                 self.finals.push(text);
                 self.partial.clear();
-                return;
+                finished = silence;
+                TranscriptEvent::Final(self.text())
             }
-            RecognizerEvent::Ended => return,
-        }
-        let text = self.text();
-        // An emptied transcript is a change too: the recognizer withdrew what it had heard.
-        if self
-            .changes
-            .last()
-            .map_or(!text.is_empty(), |(_, last)| *last != text)
-        {
-            self.changes
-                .push((self.start.elapsed().as_secs_f64(), text));
-        }
+            Some(RecognizerEvent::Ended) => {
+                finished = true;
+                TranscriptEvent::Progress
+            }
+            None => TranscriptEvent::Progress,
+        };
+        self.changes.push(Record::Step { at, decoded, event });
+        finished
     }
 }
 
@@ -156,7 +180,7 @@ pub async fn play<S: RecognizerSession>(
             // A partial already waiting is timed before the next frame goes out.
             tokio::select! {
                 biased;
-                event = session.next_event() => transcript.take(event.map_err(failed)?),
+                event = session.next_observation() => { transcript.take(event.map_err(failed)?, false); },
                 () = sleep_until(due) => break,
             }
         }
@@ -173,14 +197,8 @@ pub async fn play<S: RecognizerSession>(
     session.input_ended();
     let finished = timeout(FINISH_LIMIT, async {
         loop {
-            match session.next_event().await.map_err(failed)? {
-                RecognizerEvent::Ended => return Ok::<_, String>(()),
-                RecognizerEvent::Final(text) if silence => {
-                    transcript.finals.push(text);
-                    transcript.partial.clear();
-                    return Ok(());
-                }
-                event => transcript.take(event),
+            if transcript.take(session.next_observation().await.map_err(failed)?, silence) {
+                return Ok::<_, String>(());
             }
         }
     })

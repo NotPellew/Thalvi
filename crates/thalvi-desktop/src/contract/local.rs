@@ -145,3 +145,38 @@ impl Wrap for Local {
         )
     }
 }
+
+#[tokio::test]
+async fn decoded_positions_follow_worker_output_including_silence_and_flush() {
+    use crate::recognizer::{Observation, RecognizerSession};
+    use std::time::Duration;
+    let mut opened = super::Chosen(Local).open(Plan::SAYS).await;
+    let session = &mut opened.session;
+    for sample in [0, 1, 0, 0, 1] {
+        session
+            .send_frame(&[sample; crate::frame::FRAME_SAMPLES])
+            .await
+            .expect("send");
+    }
+    session.input_ended();
+    for (ms, event) in [
+        (80, None),
+        (160, Some(RecognizerEvent::Partial("one".into()))),
+        (240, Some(RecognizerEvent::Final("one".into()))),
+        (320, None),
+        (400, Some(RecognizerEvent::Partial("two".into()))),
+        (400, Some(RecognizerEvent::Final("two".into()))),
+        (400, Some(RecognizerEvent::Ended)),
+    ] {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), session.next_observation())
+                .await
+                .expect("worker responds")
+                .expect("decode"),
+            Observation::Decoded {
+                position: Duration::from_millis(ms),
+                event
+            }
+        );
+    }
+}

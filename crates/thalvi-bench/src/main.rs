@@ -1,7 +1,7 @@
 //! Thalvi's speech-to-action bench. Stage one: how early partial transcripts make a spoken command actionable.
 
 mod play;
-mod prefix;
+mod replay;
 mod report;
 
 use std::io::Write as _;
@@ -207,13 +207,20 @@ async fn run() -> Result<String, String> {
     let (mode, quiet) = args()?;
     let phrases = report::phrases(PHRASES)?;
     let runs: Vec<Run> = match mode {
-        Mode::Replay(file) => std::fs::read_to_string(&file)
-            .map_err(|error| format!("{}: {error}", file.display()))?
-            .lines()
-            .map(|line| {
-                serde_json::from_str(line).map_err(|error| format!("{}: {error}", file.display()))
-            })
-            .collect::<Result<_, _>>()?,
+        Mode::Replay(file) => {
+            let input = std::fs::read_to_string(&file)
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+            let failed = |error| format!("{}: {error}", file.display());
+            if input.trim_start().starts_with('[') {
+                serde_json::from_str(&input).map_err(failed)?
+            } else {
+                input
+                    .lines()
+                    .map(serde_json::from_str)
+                    .collect::<Result<_, _>>()
+                    .map_err(failed)?
+            }
+        }
         Mode::Play {
             fixtures: dir,
             out,

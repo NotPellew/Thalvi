@@ -5273,7 +5273,6 @@ dependencies = [
 name = "thalvi-bench"
 version = "0.1.5"
 dependencies = [
- "proptest",
  "regex",
  "serde",
  "serde_json",

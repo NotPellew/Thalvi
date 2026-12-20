@@ -7,8 +7,9 @@ use std::fmt::Write as _;
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::play::Run;
-use crate::prefix::{Commit, commits, keeps, quiet_timer, words};
+use crate::play::{Record, Run, TranscriptEvent};
+use crate::replay::{Commit, quiet_timer, timeline};
+use thalvi_desktop::recognizer::prefix::{keeps, words};
 
 #[derive(Deserialize)]
 struct RawPhrases {
@@ -158,19 +159,19 @@ fn spread(values: &[f64]) -> String {
     )
 }
 
-/// The runs' distinct normalized hypotheses with their times; an empty one after words withdraws them.
-fn hypotheses(run: &Run) -> Vec<(f64, Vec<String>)> {
-    let mut out: Vec<(f64, Vec<String>)> = Vec::new();
-    for (at, text) in &run.partials {
-        let heard = words(text);
-        if out
-            .last()
-            .map_or(!heard.is_empty(), |(_, last)| *last != heard)
-        {
-            out.push((*at, heard));
+/// The original benchmark discarded normalized duplicates before replay. New
+/// recordings keep every step, including progress and segment boundaries.
+fn observations(run: &Run) -> impl Iterator<Item = &Record> {
+    let mut previous = Vec::new();
+    run.partials.iter().filter(move |record| match record {
+        Record::Partial(_, text) => {
+            let heard = words(text);
+            let changed = heard != previous;
+            previous = heard;
+            changed
         }
-    }
-    out
+        Record::Step { .. } => true,
+    })
 }
 
 /// A Markdown report of one recognizer's runs; `quiet` overrides the timer the heuristic derives.
@@ -185,9 +186,19 @@ pub fn report(
     let gaps: Vec<f64> = runs
         .iter()
         .flat_map(|run| {
-            hypotheses(run)
+            observations(run)
+                .filter_map(|record| match record {
+                    Record::Partial(at, _)
+                    | Record::Step {
+                        at,
+                        event: TranscriptEvent::Partial(_),
+                        ..
+                    } => Some(*at),
+                    Record::Step { .. } => None,
+                })
+                .collect::<Vec<_>>()
                 .windows(2)
-                .map(|pair| pair[1].0 - pair[0].0)
+                .map(|pair| pair[1] - pair[0])
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -203,7 +214,7 @@ pub fn report(
             .get(&run.phrase)
             .ok_or_else(|| format!("unknown phrase {}", run.phrase))?;
         let final_words = words(&run.final_text);
-        let timeline = commits(quiet, &hypotheses(run), run.final_at, &final_words);
+        let timeline = timeline(quiet, observations(run), run.final_at, &run.final_text)?;
         revised += usize::from(timeline.iter().any(|c| c.revised));
         deaf += usize::from(final_words.is_empty());
         first.add(&phrase.milestones[0], &timeline, &final_words, run);
@@ -271,7 +282,7 @@ mod tests {
             final_at: 2.5,
             partials: partials
                 .iter()
-                .map(|(at, text)| (*at, (*text).into()))
+                .map(|(at, text)| Record::Partial(*at, (*text).into()))
                 .collect(),
             final_text: final_text.into(),
         }
@@ -336,6 +347,16 @@ mod tests {
             run("edge", &[(1.0, "open"), (1.2, "open")], "open"),
             run("edge", &[(1.0, "open"), (1.2, "open edge"), (1.3, "")], ""),
         ];
+        let punctuation = run(
+            "edge",
+            &[(1.0, "open edge"), (1.1, "Open Edge.")],
+            "open edge",
+        );
+        let unchanged = report(&[&punctuation], &phrases, Some(0.3)).expect("legacy trace");
+        assert!(
+            unchanged.contains("| first actionable | 1 | 1 | 0 |"),
+            "{unchanged}"
+        );
         let report = report(&runs.iter().collect::<Vec<_>>(), &phrases, Some(0.3))
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(
@@ -344,6 +365,48 @@ mod tests {
         );
         assert!(
             report.contains("taken-back object committed early: 1 of 7"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn decoder_progress_times_an_early_action_at_arrival_and_a_tied_final_cancels_it() {
+        use std::time::Duration;
+        let phrases = phrases(crate::PHRASES).expect("fixture phrases");
+        let trace = |last| {
+            let mut run = run("en_edge", &[], "open edge");
+            run.partials = [
+                (0.1, 80, TranscriptEvent::Partial("open".into())),
+                (0.2, 160, TranscriptEvent::Partial("open edge".into())),
+                (1.7, 400, TranscriptEvent::Progress),
+                (1.8, 480, last),
+                (2.4, 560, TranscriptEvent::Final("open edge".into())),
+            ]
+            .into_iter()
+            .map(|(at, ms, event)| Record::Step {
+                at,
+                decoded: Some(Duration::from_millis(ms)),
+                event,
+            })
+            .collect();
+            run
+        };
+        let early = trace(TranscriptEvent::Progress);
+        let tied = trace(TranscriptEvent::Final("open edge".into()));
+        let mut catch_up = trace(TranscriptEvent::Partial("open chrome".into()));
+        catch_up.partials.remove(2);
+        let same_batch = report(&[&catch_up], &phrases, Some(0.3)).expect("report");
+        assert!(
+            same_batch.contains("| first actionable | 1 | 1 | 0 |"),
+            "{same_batch}"
+        );
+        assert!(
+            same_batch.contains("committed words were revised: 0 of 1"),
+            "{same_batch}"
+        );
+        let report = report(&[&early, &tied], &phrases, Some(0.32)).expect("report");
+        assert!(
+            report.contains("| first actionable | 2 | 2 | 1 | 0 | 0 | 0 | 0.20 s"),
             "{report}"
         );
     }

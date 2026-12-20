@@ -10,17 +10,25 @@ microphone's pace, 80 ms per frame, into Thalvi's own recognizer sessions:
 `LocalRecognizer` for a local transducer, and `RealtimeRecognizer` (the `thalvi-asr` client) for a realtime server.
 The scheduled endpoint comes 0.64 s after the last frame Thalvi's VAD calls speech. There the bench releases the
 session the way the engine does: release silence where the session needs it, then end of input. It waits for the
-final and records every partial transcript with its time. Finals are not partials: a final ends a segment and
-only appears in the text that follows it. Like the engine, a session that needs release silence (a realtime
+final and records full hypotheses at each partial and segment final. A segment final can withdraw words and
+cancels the timer. It cannot commit new words. Like the engine, a session that needs release silence (a realtime
 server) is done at its first final after the release, so a server that splits the turn there loses the rest.
 
-The report replays the rule over the recorded partials. A word prefix commits once one more partial agrees with it,
-or after it has been unchanged for the quiet timer. The first partial never commits, words are compared without
+The report runs the [desktop committer](../thalvi-desktop/src/recognizer/prefix.rs). Local recordings include
+decoded positions even when a batch produced no words. The timer advances on that clock and the report counts
+the lead from when the worker result arrived. Words in the first batch crossing a deadline take precedence
+over that timer. Unified can emit fewer partials while catching up, delaying agreement if a batch contains
+speech. Servers and older recordings use arrival time throughout.
+The results below predate decoded positions and segment-final timestamps.
+
+A word prefix commits once one more partial agrees with it, or after it has stood unchanged for the quiet
+timer. The first partial never commits, words are compared without
 case, punctuation or spacing ("open edge" and "openedge" agree; new letters still wait for agreement or the timer,
 and shared letters count only up to a word end in either partial or one any partial showed inside committed letters,
 so "tablet" and "taboo" do not agree on "tab" and "open edge" survives "openedgenow" becoming "openedgelater"), a
 lengthened last word counts as growth, not a revision, and steps at the same instant count as one commit. Unless
-`--quiet` overrides it, the timer is the proposed heuristic: 1.5x the median partial interval, rounded up to 0.1 s.
+`--quiet` overrides it, the benchmark uses 1.5x the median partial interval, rounded up to 0.1 s. The product
+only enables early commits for the measured models with the fixed timers in the decision.
 Populations are counted separately:
 - runs whose final has the milestone, the early commits among them, and how many of those were later retracted (a
   later commit no longer keeps the prefix that reached the milestone);
@@ -51,6 +59,13 @@ target/release/thalvi-bench --replay "$WORK/runs.jsonl" --quiet 0.5
   reported as `NAME.gpu`.
 - A server reads its key from `THALVI_BENCH_API_KEY`.
 - Timing runs need normal CPU priority.
+
+### Frozen replay
+
+Run `cargo run -p thalvi-bench -- --replay crates/thalvi-bench/tests/commands.json --quiet 0.5`.
+Seven generated English and German commands recorded again on the Qwen3-ASR server cover re-spacing,
+a retraction, a false trigger and spoken corrections. Two scripted traces isolate re-spacing and a false
+trigger. The CLI test checks the counts from the original benchmark on these same nine inputs. The full runs below used different recordings.
 
 ## Linux results, 2026-12-19
 
