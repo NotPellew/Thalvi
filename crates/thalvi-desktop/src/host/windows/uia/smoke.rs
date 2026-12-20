@@ -93,15 +93,16 @@ fn exercise(title: &str, scope: Scope) {
         .handle
         .clone();
     let value = "fixture value".to_owned();
-    assert!(matches!(
-        client.act(
-            edit.clone(),
-            Action::SetValue(value.clone()),
-            Effect::Value(edit, value),
-            Arc::new(|| false)
-        ),
-        Outcome::Applied(_)
-    ));
+    let edited = client.act(
+        edit.clone(),
+        Action::SetValue(value.clone()),
+        Effect::Value(edit, value),
+        Arc::new(|| false),
+    );
+    assert!(
+        matches!(edited, Outcome::Applied(_)),
+        "{title} edit: {edited:?}"
+    );
     assert_eq!(
         client.act(
             button.clone(),
@@ -209,25 +210,21 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     if !request.starts_with("GET / ") {
         return stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     }
-    let page = r#"<title>Thalvi UIA Edge fixture</title>
+    let layers = r#"<div role="group" aria-label="Layer">"#.repeat(17);
+    let ends = "</div>".repeat(17);
+    let page = format!(
+        r#"<title>Thalvi UIA Edge fixture</title>
             <input aria-label="Entry">
-            <button onclick="advance()">Advance</button>
+            {layers}<button onclick="advance()">Advance</button>{ends}
             <span role="group" aria-label="Count 0">Counter</span>
             <script>
-                const button = document.querySelector('button');
-                for (let i = 0; i < 17; i++) {
-                    const group = document.createElement('div');
-                    group.setAttribute('role', 'group');
-                    group.setAttribute('aria-label', 'Layer ' + i);
-                    button.replaceWith(group);
-                    group.appendChild(button);
-                }
                 let n = 0;
-                function advance() {
+                function advance() {{
                     if(n===21)document.body.append(document.querySelector('button').cloneNode(true));
                     document.querySelector('span').setAttribute('aria-label', 'Count ' + (++n));
-                }
-            </script>"#;
+                }}
+            </script>"#
+    );
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
