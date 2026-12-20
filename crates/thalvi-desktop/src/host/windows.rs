@@ -22,10 +22,7 @@ use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
-pub use win32::Real;
-
-/// A window handle as a plain number, so targets stay `Send`.
-pub type Hwnd = isize;
+pub use win32::{Hwnd, Real};
 
 /// Which process owns a window. A reused handle or process ID never matches the old one.
 #[derive(Clone, Debug, PartialEq, Eq)]
