@@ -95,6 +95,10 @@ fn confirmation_needs_fresh_local_audio_and_progress_on_the_requested_song() {
         (vec![track(94, 0.55), track(99, 0.0)], false),
         (vec![track(0, 0.55), track(1, 0.0)], true),
         (vec![track(0, 0.0), track(1, 0.0)], false),
+        (vec![track(0, 6e-10), track(1, 6e-10)], false),
+        (vec![track(0, 0.0001), track(1, 0.0)], false),
+        (vec![track(2, 0.55), track(0, 0.0), track(1, 0.0)], false),
+        (vec![track(2, 0.0), track(0, 0.00037), track(1, 0.0)], true),
         (vec![track(0, 0.55), track(0, 0.55)], false),
         (vec![track(94, 0.0), track(99, 0.0)], false),
         (vec![track(94, 0.55), track(94, 0.55)], false),
@@ -109,7 +113,8 @@ fn confirmation_needs_fresh_local_audio_and_progress_on_the_requested_song() {
             false,
         ),
         (vec![track(94, 0.55), paused(), track(99, 0.0)], false),
-        (vec![paused(), track(1, 0.0), track(2, 0.55)], true),
+        (vec![paused(), track(1, 0.0), track(2, 0.55)], false),
+        (vec![track(1, 0.0), track(2, 0.55), track(3, 0.0)], true),
     ] {
         let mut host = Fake::new(std::iter::once(paused()).chain(after));
         assert_eq!(matches!(host.run(), Playback::Playing { .. }), confirmed);

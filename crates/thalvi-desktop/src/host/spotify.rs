@@ -9,6 +9,9 @@ use crate::control::{Permit, Playback, Stopped};
 use rows::{Selected, SpotifySearchUri};
 use std::time::{Duration, Instant};
 
+// Spotify's render meter can report a nonzero floor even while paused.
+const SILENCE_PEAK: f32 = 0.0001;
+
 pub(super) struct Sample {
     pub title: String,
     pub artist: String,
@@ -98,8 +101,7 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
     }
     step(player, permit, "Playback", |p| p.invoke(song.play.clone()))?;
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut previous = None;
-    let mut audible = false;
+    let mut audible_at = None;
     let mut reason = Playback::Unconfirmed;
     loop {
         let observed = match step(player, permit, "Playback", Player::sample) {
@@ -128,14 +130,17 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
                 restart = None;
             }
             reason = Playback::Unconfirmed;
-            audible |= sample.peak > 0.0;
-            if restart.is_none() && audible && previous.is_some_and(|pos| sample.position > pos) {
+            if restart.is_none() && audible_at.is_some_and(|pos| sample.position > pos) {
                 return Ok(Playback::Playing {
                     title: song.title,
                     artist: song.artist,
                 });
             }
-            previous = Some(sample.position);
+            if sample.peak > SILENCE_PEAK {
+                audible_at = Some(sample.position);
+            } else if audible_at.is_some_and(|pos| sample.position < pos) {
+                audible_at = None;
+            }
         } else {
             if observed.as_ref().is_some_and(|s| {
                 s.playing
@@ -151,8 +156,7 @@ fn execute<P: Player>(player: &mut P, query: &str, permit: &Permit) -> Result<Pl
             } else {
                 Playback::Unconfirmed
             };
-            previous = None;
-            audible = false;
+            audible_at = None;
         }
         if !player.wait() {
             return Ok(reason);
