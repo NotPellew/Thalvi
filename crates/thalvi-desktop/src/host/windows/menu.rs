@@ -3,14 +3,14 @@
 use std::convert::Infallible;
 
 use super::{Target, VK_TAB, Win32, Windows, nothing_typed, tap};
-use crate::host::{HostError, Linking};
+use crate::host::{HostError, Linking, Reference};
 
 impl<A: Win32> Windows<A> {
-    /// Polls the bound window's pull request menu and presses Tab once it selects exactly #`number`.
+    /// Polls the bound window's menu and presses Tab once it selects exactly `reference`.
     pub(super) fn pick_reference(
         &self,
         target: &Target,
-        number: u32,
+        reference: Reference,
     ) -> Result<Linking, HostError> {
         let window = target
             .window()
@@ -18,7 +18,7 @@ impl<A: Win32> Windows<A> {
         let process = self.live_process(target)?;
         self.check_input_reaches(&process)?;
         let offered = super::super::offered(
-            number,
+            reference,
             |list| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
             |pause| self.api.sleep(pause),
         )
@@ -26,7 +26,7 @@ impl<A: Win32> Windows<A> {
         if !offered {
             return Ok(Linking::NotOffered);
         }
-        if !self.in_front(window) {
+        if self.api.foreground() != Some(window) {
             return Err(nothing_typed(
                 "The window changed before Thalvi could link the pull request.",
             ));

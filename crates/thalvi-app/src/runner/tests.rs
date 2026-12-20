@@ -261,7 +261,7 @@ impl Host for TestHost {
     fn link_reference(
         &self,
         _: &String,
-        _: u32,
+        _: thalvi_desktop::host::Reference,
     ) -> Result<thalvi_desktop::host::Linking, thalvi_desktop::host::HostError> {
         self.called("link_reference");
         Ok(thalvi_desktop::host::Linking::NotOffered)

@@ -6,7 +6,10 @@ use serde_json::json;
 
 use super::{Bound, Delivery};
 use crate::config::DesktopConfig;
-use crate::host::{AppMatchLimit, Delivered, Host, HostError, Linking, PasteText, References};
+use crate::host::{
+    AppMatchLimit, Delivered, Host, HostError, Linking, NO_APP_KNOWN, PasteText, Reference,
+    References,
+};
 use crate::metrics::{Event, Recorder};
 
 /// Whether the bound window links the pull request references in a dictation.
@@ -14,8 +17,8 @@ use crate::metrics::{Event, Recorder};
 pub(super) enum Links {
     /// References stay text.
     Plain,
-    /// The window belongs to an app that links pull requests picked from its menu.
-    PullRequests,
+    /// The window belongs to an app that links these references picked from its menu.
+    Linking(References),
     /// An app links pull requests, but this desktop can't tell whether the window is one, as the
     /// reason says.
     CannotTell(&'static str),
@@ -79,31 +82,32 @@ impl<H> Delivery<H>
 where
     H: Host + 'static,
 {
-    /// Whether the bound window belongs to an app configured to link pull requests.
+    /// Whether the bound window belongs to an app configured to link references.
     pub(super) fn links(&self, bound: &Bound<H::Target>, config: &DesktopConfig) -> Links {
-        let linking = config
-            .apps
-            .values()
-            .filter(|app| app.references == Some(References::T3PullRequest));
         let Ok(target) = &bound.result else {
             return Links::Plain;
         };
+        let mut linking = config.apps.values().filter(|app| app.references.is_some());
         match self.host.writing_target(target) {
-            Ok(window) if linking.clone().any(|app| app.owns(&window)) => Links::PullRequests,
-            Err(AppMatchLimit::Gnome) if linking.count() > 0 => Links::CannotTell(
-                "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.",
-            ),
-            Ok(_) | Err(_) => Links::Plain,
+            Ok(window) => linking
+                .find_map(|app| app.references.filter(|_| app.owns(&window)))
+                .map_or(Links::Plain, Links::Linking),
+            Err(AppMatchLimit::Gnome) if linking.next().is_some() => {
+                Links::CannotTell(NO_APP_KNOWN)
+            }
+            Err(_) => Links::Plain,
         }
     }
 
-    /// Pastes each lead, asks the window to link the pull request it ends with, then pastes the
+    /// Pastes each lead, asks the window to link the reference it ends with, then pastes the
     /// rest. A linked reference already ends in a space, so the next piece loses its own. Says
-    /// in plain words what was not linked.
+    /// in plain words what was not linked, and then never presses Enter, which could pick
+    /// another entry or send the message without its link.
     pub(super) async fn paste_linking(
         &self,
         recorder: &Recorder,
         target: &H::Target,
+        kind: References,
         cut: &Cut<'_>,
         enter: bool,
     ) -> Result<(Delivered, Option<String>), HostError> {
@@ -140,7 +144,7 @@ where
             let started = Instant::now();
             match self
                 .call(recorder, "link_reference", move |host| {
-                    host.link_reference(&bound, number)
+                    host.link_reference(&bound, Reference { kind, number })
                 })
                 .await
             {
@@ -169,17 +173,10 @@ where
             cut.rest
         };
         unpasted.push_str(rest);
-        let delivered = if unpasted.is_empty() && !enter {
-            Delivered::InWindow
-        } else {
-            self.deliver_piece(recorder, target, PasteText::new(&unpasted)?, enter)
-                .await
-                .map_err(|error| after_part(error, true))?
-        };
         let note = cannot.or_else(|| {
             (!unlinked.is_empty()).then(|| {
                 format!(
-                    "{} {} linked: T3 Code offered no matching pull request.",
+                    "{} {} linked: the app offered no matching pull request.",
                     unlinked.join(", "),
                     if unlinked.len() == 1 {
                         "wasn't"
@@ -189,7 +186,21 @@ where
                 )
             })
         });
-        Ok((delivered, note))
+        let held = enter && note.is_some();
+        let enter = enter && !held;
+        let delivered = if unpasted.is_empty() && !enter {
+            Delivered::InWindow
+        } else {
+            self.deliver_piece(recorder, target, PasteText::new(&unpasted)?, enter)
+                .await
+                .map_err(|error| after_part(error, true))?
+        };
+        let unsent = if held {
+            " Thalvi didn't press Enter, so you can check it first."
+        } else {
+            ""
+        };
+        Ok((delivered, note.map(|note| format!("{note}{unsent}"))))
     }
 }
 
@@ -197,6 +208,7 @@ where
 fn after_part(error: HostError, pasted: bool) -> HostError {
     match error {
         HostError::NothingTyped(why) | HostError::Unsupported(why) if pasted => {
+            let why = why.strip_suffix(" Nothing was pasted.").unwrap_or(&why);
             HostError::MaybePartial(format!("{why} Part of the text was already pasted."))
         }
         other => other,
@@ -230,7 +242,7 @@ mod tests {
     const PLAIN: &str = r#"{"apps": {"t3": {"classes": ["the editor"]}}}"#;
     const NOT_OFFERED: (&str, &str) = (
         UNLINKED,
-        "Delivered. PR #1114 wasn't linked: T3 Code offered no matching pull request.",
+        "Delivered. PR #1114 wasn't linked: the app offered no matching pull request.",
     );
     const UNLINKED: &str = "Delivered — PR not linked";
     const PARTIAL: (&str, &str) = (
@@ -281,6 +293,22 @@ mod tests {
             ),
             (
                 T3,
+                FakeHost::default().offering(&[3]),
+                CaptureRoute::Submit,
+                "PR #3 and pull request #4",
+                (
+                    UNLINKED,
+                    "Delivered. PR #4 wasn't linked: the app offered no matching pull request. Thalvi didn't press Enter, so you can check it first.",
+                ),
+                &[
+                    "deliver:the editor:\"PR #3\":enter=false",
+                    "link:the editor:3",
+                    "deliver:the editor:\"and pull request #4\":enter=false",
+                    "link:the editor:4",
+                ],
+            ),
+            (
+                T3,
                 FakeHost::default().offering(&[1114]),
                 CaptureRoute::Paste,
                 "PR #1114",
@@ -312,7 +340,7 @@ mod tests {
                 T3,
                 FakeHost::default().failing(
                     "link_reference",
-                    HostError::NothingTyped("The window changed.".to_owned()),
+                    HostError::NothingTyped("The window changed. Nothing was pasted.".to_owned()),
                 ),
                 CaptureRoute::Paste,
                 "PR #1 done",

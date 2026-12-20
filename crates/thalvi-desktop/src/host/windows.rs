@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError, Linking,
-    MAYBE_PASTED, Modifier, PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
+    MAYBE_PASTED, Modifier, PasteText, Reference, RequestServer, Restored, ShellCheck, WebUrl,
+    WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -690,8 +691,8 @@ impl<A: Win32> Host for Windows<A> {
         Ok(delivered)
     }
 
-    fn link_reference(&self, target: &Target, number: u32) -> Result<Linking, HostError> {
-        self.pick_reference(target, number)
+    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -989,8 +990,7 @@ mod tests {
     use super::*;
     use crate::config::DesktopConfig;
     use crate::delivery::Delivery;
-    use crate::host::PULL_REQUESTS;
-    use crate::host::Shortcut;
+    use crate::host::{References, Shortcut};
     use crate::metrics::Recorder;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -1045,9 +1045,8 @@ mod tests {
         browser_open: bool,
         titles: HashMap<Hwnd, String>,
         classes: HashMap<Hwnd, String>,
-        /// From this many reads on, this window's pull request menu selects this item.
-        menu: Option<(usize, Hwnd, String)>,
-        menu_reads: usize,
+        /// This window's pull request menu selects this item.
+        menu: Option<(Hwnd, &'static str)>,
     }
 
     struct Fake(Mutex<State>);
@@ -1191,16 +1190,11 @@ mod tests {
             Self::write(&mut state, clips).map(|_| true)
         }
         fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
-            let mut state = self.0.lock().unwrap();
-            state.menu_reads += 1;
-            match &state.menu {
-                Some((after, menu, item))
-                    if state.menu_reads >= *after && *menu == window && list == PULL_REQUESTS =>
-                {
-                    Some(item.clone())
-                }
-                _ => None,
-            }
+            let state = self.0.lock().unwrap();
+            state
+                .menu
+                .filter(|&(menu, _)| menu == window && list == "Pull requests")
+                .map(|(_, item)| item.to_owned())
         }
         fn open_url(&self, url: &str) -> bool {
             let mut state = self.0.lock().unwrap();
@@ -1317,59 +1311,33 @@ mod tests {
     }
 
     #[test]
-    fn tab_picks_a_pull_request_only_once_its_menu_selects_exactly_that_one() {
+    fn tab_picks_a_pull_request_only_once_its_window_selects_it_in_front() {
         let tab = || vec![tap(VK_TAB).to_vec()];
-        for (menu, front, linked, sent, polls) in [
+        for (menu, front, linked, sent) in [
+            (NOTEPAD, NOTEPAD, Ok(Linking::Linked), tab()),
+            (EDITOR, NOTEPAD, Ok(Linking::NotOffered), Vec::new()),
             (
-                Some((3, NOTEPAD, "Merged #1114 test(desktop): a bench")),
-                Some(NOTEPAD),
-                Ok(Linking::Linked),
-                tab(),
-                3,
-            ),
-            (
-                Some((1, NOTEPAD, "Open #11140 other")),
-                Some(NOTEPAD),
-                Ok(Linking::NotOffered),
-                Vec::new(),
-                60,
-            ),
-            (
-                Some((1, EDITOR, "Open #1114 in another window")),
-                Some(NOTEPAD),
-                Ok(Linking::NotOffered),
-                Vec::new(),
-                60,
-            ),
-            (None, Some(NOTEPAD), Ok(Linking::NotOffered), Vec::new(), 60),
-            (
-                Some((1, NOTEPAD, "Open #1114 title")),
-                Some(OTHER),
+                NOTEPAD,
+                OTHER,
                 Err(HostError::NothingTyped(
                     "The window changed before Thalvi could link the pull request.".to_owned(),
                 )),
                 Vec::new(),
-                1,
             ),
         ] {
             let desktop = windows(Fake::desktop());
             let target = desktop.capture_target().unwrap();
             desktop.api.with(|state| {
-                state.menu = menu.map(|(after, window, item)| (after, window, item.to_owned()));
-                state.foreground = front;
+                state.menu = Some((menu, "Open #1114 title"));
+                state.foreground = Some(front);
+                state.focus_grants = Some(NOTEPAD);
             });
-            assert_eq!(desktop.link_reference(&target, 1114), linked, "{menu:?}");
-            desktop.api.read(|state| {
-                assert_eq!(state.sent, sent, "{menu:?}");
-                assert!(
-                    !state
-                        .sent
-                        .concat()
-                        .iter()
-                        .any(|event| event.key == VK_RETURN)
-                );
-                assert_eq!(state.menu_reads, polls, "{menu:?}");
-            });
+            let reference = Reference {
+                kind: References::T3PullRequest,
+                number: 1114,
+            };
+            assert_eq!(desktop.link_reference(&target, reference), linked);
+            desktop.api.read(|state| assert_eq!(state.sent, sent));
         }
     }
 

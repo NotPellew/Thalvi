@@ -17,7 +17,8 @@ use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, Linking, MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
+    InputCall, Linking, MAYBE_PASTED, Modifier, PasteText, Reference, Restored, Shortcut, WebUrl,
+    WindowApp,
 };
 
 use crate::hold::{HoldChange, KeyBind, KeyName};
@@ -636,8 +637,8 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         ))
     }
 
-    fn link_reference(&self, target: &Window, number: u32) -> Result<Linking, HostError> {
-        self.pick_reference(target, number)
+    fn link_reference(&self, target: &Window, reference: Reference) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -825,10 +826,7 @@ mod tests {
             run: FakeRunner::new(reply),
             selection: Arc::new(Selection::of(clipboard)),
             pending: Mutex::new(None),
-            menus: Box::new(menu::FakeMenu {
-                shows: Ok(None),
-                reads: Arc::default(),
-            }),
+            menus: Box::new(menu::FakeMenu(Ok(None))),
         }
     }
 

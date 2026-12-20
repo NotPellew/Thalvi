@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, Linking, PasteKeys, PasteText, Restored, WebUrl, WindowApp,
+    InputCall, Linking, NO_APP_KNOWN, PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -505,11 +505,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         ))
     }
 
-    fn link_reference(&self, _target: &Target, _number: u32) -> Result<Linking, HostError> {
-        Err(HostError::Unsupported(
-            "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here."
-                .to_owned(),
-        ))
+    fn link_reference(
+        &self,
+        _target: &Target,
+        _reference: Reference,
+    ) -> Result<Linking, HostError> {
+        Err(HostError::Unsupported(NO_APP_KNOWN.to_owned()))
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {

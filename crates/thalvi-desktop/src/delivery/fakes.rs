@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use crate::host::{
     App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys,
-    PasteText, Restored, WebUrl, WindowApp,
+    PasteText, Reference, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -342,9 +342,16 @@ impl Host for FakeHost {
         })
     }
 
-    fn link_reference(&self, target: &FakeWindow, number: u32) -> Result<Linking, HostError> {
-        self.record("link_reference", format!("link:{}:{number}", target.0))?;
-        Ok(if self.offered.contains(&number) {
+    fn link_reference(
+        &self,
+        target: &FakeWindow,
+        reference: Reference,
+    ) -> Result<Linking, HostError> {
+        self.record(
+            "link_reference",
+            format!("link:{}:{}", target.0, reference.number),
+        )?;
+        Ok(if self.offered.contains(&reference.number) {
             Linking::Linked
         } else {
             Linking::NotOffered

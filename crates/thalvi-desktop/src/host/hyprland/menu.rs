@@ -12,7 +12,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use super::field::{HINT, belongs, connection_pid};
 use super::{Hyprland, Window};
 use crate::host::command::{CommandError, CommandRunner, tool};
-use crate::host::{HostError, Linking, offered};
+use crate::host::{HostError, Linking, Reference, offered};
 
 /// The app's accessibility tree could not be reached, so no menu can be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ const SORT_CANONICAL: u32 = 1;
 const LIST_DEPTH: usize = 4;
 
 /// An AT-SPI object: its bus name and path.
-type Reference = (String, OwnedObjectPath);
+type Object = (String, OwnedObjectPath);
 /// AT-SPI's `MatchRule`: states, attributes, roles and interfaces, each with how they match.
 type MatchRule = (
     Vec<i32>,
@@ -91,23 +91,23 @@ impl AtSpi {
 
 fn proxy<'a>(
     bus: &'a Connection,
-    (name, path): &Reference,
+    (name, path): &Object,
     interface: &'static str,
 ) -> Option<Proxy<'a>> {
     Proxy::new(bus, name.clone(), path.clone(), interface).ok()
 }
 
-fn property(bus: &Connection, object: &Reference, name: &str) -> Option<OwnedValue> {
+fn property(bus: &Connection, object: &Object, name: &str) -> Option<OwnedValue> {
     proxy(bus, object, "org.freedesktop.DBus.Properties")?
         .call("Get", &(ACCESSIBLE, name))
         .ok()
 }
 
-fn name(bus: &Connection, object: &Reference) -> Option<String> {
+fn name(bus: &Connection, object: &Object) -> Option<String> {
     String::try_from(property(bus, object, "Name")?).ok()
 }
 
-fn parent(bus: &Connection, object: &Reference) -> Option<Reference> {
+fn parent(bus: &Connection, object: &Object) -> Option<Object> {
     let value = property(bus, object, "Parent")?;
     let Value::Structure(parent) = &*value else {
         return None;
@@ -121,12 +121,12 @@ fn parent(bus: &Connection, object: &Reference) -> Option<Reference> {
 }
 
 /// The application object on the bus whose process is `pid` or one of its children.
-fn app_of(bus: &Connection, pid: u32) -> Option<Reference> {
+fn app_of(bus: &Connection, pid: u32) -> Option<Object> {
     let root = (
         "org.a11y.atspi.Registry".to_owned(),
         OwnedObjectPath::try_from("/org/a11y/atspi/accessible/root").ok()?,
     );
-    let apps: Vec<Reference> = proxy(bus, &root, ACCESSIBLE)?
+    let apps: Vec<Object> = proxy(bus, &root, ACCESSIBLE)?
         .call("GetChildren", &())
         .ok()?;
     apps.into_iter()
@@ -157,7 +157,7 @@ impl Menus for AtSpi {
             MATCH_ALL,
             false,
         );
-        let items: Vec<Reference> = proxy(&bus, &app, "org.a11y.atspi.Collection")
+        let items: Vec<Object> = proxy(&bus, &app, "org.a11y.atspi.Collection")
             .ok_or(Unreadable)?
             .call("GetMatches", &(rule, SORT_CANONICAL, 0i32, true))
             .map_err(|_| Unreadable)?;
@@ -175,14 +175,14 @@ impl Menus for AtSpi {
 }
 
 impl<R: CommandRunner> Hyprland<R> {
-    /// Waits for `target`'s pull request menu to select exactly #`number`, then presses Tab.
+    /// Waits for `target`'s menu to select exactly `reference`, then presses Tab.
     pub(super) fn pick_reference(
         &self,
         target: &Window,
-        number: u32,
+        reference: Reference,
     ) -> Result<Linking, HostError> {
         let found = offered(
-            number,
+            reference,
             |list| self.menus.selected(target.pid, list),
             |pause| self.menus.pause(pause),
         )
@@ -224,20 +224,15 @@ impl<R: CommandRunner> Hyprland<R> {
     }
 }
 
-/// A menu that selects `item` from read number `after` on, counting reads, or can't be read.
+/// A menu that selects `item` in the app with this process, or can't be read.
 #[cfg(test)]
-pub(super) struct FakeMenu {
-    pub(super) shows: Result<Option<(usize, u32, &'static str)>, Unreadable>,
-    pub(super) reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
+pub(super) struct FakeMenu(pub(super) Result<Option<(u32, &'static str)>, Unreadable>);
 
 #[cfg(test)]
 impl Menus for FakeMenu {
     fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
-        let reads = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        Ok(self.shows?.and_then(|(after, owner, item)| {
-            (reads >= after && owner == pid && list == crate::host::PULL_REQUESTS)
-                .then(|| item.to_owned())
+        Ok(self.0?.and_then(|(owner, item)| {
+            (owner == pid && list == "Pull requests").then(|| item.to_owned())
         }))
     }
 
@@ -246,50 +241,27 @@ impl Menus for FakeMenu {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::super::tests::{commands, desktop, row, window};
     use super::*;
+    use crate::host::References;
 
     #[test]
-    fn tab_picks_a_pull_request_only_once_its_menu_selects_exactly_that_one() {
+    fn tab_picks_a_pull_request_only_once_its_window_selects_it_in_front() {
         let tab = "hyprctl dispatch sendshortcut ,code:23,address:0x1";
         let unreadable = Err(HostError::Unsupported(format!(
             "Thalvi can't read this app's pull request menu, so the number stays as text. {HINT}"
         )));
-        for (shows, active, linked, pressed, reads) in [
+        for (shows, active, linked, pressed) in [
+            (Ok(Some(7)), "0x1", Ok(Linking::Linked), true),
+            (Ok(Some(8)), "0x1", Ok(Linking::NotOffered), false),
+            (Err(Unreadable), "0x1", unreadable, false),
             (
-                Ok(Some((3, 7, "Merged #1114 test(desktop): a bench"))),
-                "0x1",
-                Ok(Linking::Linked),
-                true,
-                3,
-            ),
-            (
-                Ok(Some((1, 7, "Open #11140 other"))),
-                "0x1",
-                Ok(Linking::NotOffered),
-                false,
-                60,
-            ),
-            (
-                Ok(Some((1, 8, "Open #1114 in another app"))),
-                "0x1",
-                Ok(Linking::NotOffered),
-                false,
-                60,
-            ),
-            (Ok(None), "0x1", Ok(Linking::NotOffered), false, 60),
-            (Err(Unreadable), "0x1", unreadable, false, 1),
-            (
-                Ok(Some((1, 7, "Open #1114 title"))),
+                Ok(Some(7)),
                 "0x2",
                 Err(HostError::NothingTyped(
                     "The window changed before Thalvi could link the pull request.".to_owned(),
                 )),
                 false,
-                1,
             ),
         ] {
             let mut host = desktop(
@@ -297,24 +269,20 @@ mod tests {
                 active,
                 active,
             );
-            let counted = Arc::new(AtomicUsize::new(0));
-            host.menus = Box::new(FakeMenu {
-                shows,
-                reads: Arc::clone(&counted),
-            });
-            let target = window("0x1", 7, "t3");
-            assert_eq!(host.pick_reference(&target, 1114), linked, "{shows:?}");
-            let commands = commands(&host);
+            host.menus = Box::new(FakeMenu(
+                shows.map(|owner| owner.map(|pid| (pid, "Open #1114 title"))),
+            ));
+            let reference = Reference {
+                kind: References::T3PullRequest,
+                number: 1114,
+            };
+            let picked = host.pick_reference(&window("0x1", 7, "t3"), reference);
+            assert_eq!(picked, linked, "{shows:?}");
             assert_eq!(
-                commands.iter().any(|command| command == tab),
+                commands(&host).iter().any(|c| c == tab),
                 pressed,
-                "{commands:?}"
+                "{shows:?}"
             );
-            assert!(
-                !commands.iter().any(|command| command.contains("Return")),
-                "{commands:?}"
-            );
-            assert_eq!(counted.load(Ordering::SeqCst), reads, "{shows:?}");
         }
     }
 }

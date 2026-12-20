@@ -386,6 +386,36 @@ pub enum References {
     T3PullRequest,
 }
 
+impl References {
+    /// The accessible name of the menu the app lists these references in; in another language
+    /// nothing matches.
+    #[must_use]
+    pub fn menu(self) -> &'static str {
+        match self {
+            Self::T3PullRequest => "Pull requests",
+        }
+    }
+
+    /// Whether menu entry `entry` is reference `number`; T3 Code names one `<state> #<n> <title>`.
+    #[must_use]
+    pub fn names(self, entry: &str, number: u32) -> bool {
+        match self {
+            Self::T3PullRequest => {
+                entry.split_whitespace().nth(1) == Some(format!("#{number}").as_str())
+            }
+        }
+    }
+}
+
+/// A reference dictated into an app that links it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// What the app links it as.
+    pub kind: References,
+    /// Its number, above zero.
+    pub number: u32,
+}
+
 /// What came of asking the bound window to link a pull request reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Linking {
@@ -395,8 +425,9 @@ pub enum Linking {
     NotOffered,
 }
 
-/// T3 Code's accessible name for its pull request menu; in another language nothing matches.
-const PULL_REQUESTS: &str = "Pull requests";
+/// Why GNOME can't link references.
+pub(crate) const NO_APP_KNOWN: &str =
+    "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.";
 /// T3 Code waits 180 ms before it looks a pull request up, and Chromium shares its page only a
 /// moment after the first read.
 const LINK_WAIT: Duration = Duration::from_secs(3);
@@ -404,18 +435,17 @@ const LINK_POLL: Duration = Duration::from_millis(50);
 /// Caps the reads when they return at once, as test fakes' do.
 const LINK_POLLS: u32 = 60;
 
-/// Reads the pull request menu with `selected` until its selected entry names exactly
-/// #`number`, pausing with `pause` between reads; whether it did before the wait ran out.
+/// Reads the menu `reference` is listed in with `selected` until its selected entry is that
+/// reference, pausing with `pause` between reads; whether it was before the wait ran out.
 fn offered<E>(
-    number: u32,
+    reference: Reference,
     mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
     mut pause: impl FnMut(Duration),
 ) -> Result<bool, E> {
-    let token = format!("#{number}");
     let started = Instant::now();
     for _ in 0..LINK_POLLS {
-        if selected(PULL_REQUESTS)?
-            .is_some_and(|name| name.split_whitespace().any(|word| word == token))
+        if selected(reference.kind.menu())?
+            .is_some_and(|entry| reference.kind.names(&entry, reference.number))
         {
             return Ok(true);
         }
@@ -513,15 +543,19 @@ pub trait Host: Send + Sync {
         enter: bool,
     ) -> Result<Delivered, HostError>;
 
-    /// Waits a bounded time for `target`'s open menu to highlight pull request `number`, which a
-    /// paste ending in `#<number>` opens, then presses Tab to pick it. Never presses Enter, and
+    /// Waits a bounded time for `target`'s open menu to highlight `reference`, which a paste
+    /// ending in it opens, then presses Tab to pick it. Never presses Enter, and
     /// presses nothing unless that entry is highlighted.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot read the menu;
     /// [`HostError::NothingTyped`] when the target closed or lost focus;
     /// [`HostError::MaybePartial`] when it is not known whether Tab reached the window.
-    fn link_reference(&self, target: &Self::Target, number: u32) -> Result<Linking, HostError>;
+    fn link_reference(
+        &self,
+        target: &Self::Target,
+        reference: Reference,
+    ) -> Result<Linking, HostError>;
 
     /// Puts `text` on the clipboard.
     ///
@@ -606,6 +640,42 @@ pub trait Host: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reference_is_offered_once_its_menu_selects_exactly_that_entry() {
+        for (shown, offered_now, reads) in [
+            (
+                Some((3, "Pull requests", "Merged #1114 test(desktop): a bench")),
+                true,
+                3,
+            ),
+            (Some((1, "Pull requests", "Open #11140 other")), false, 60),
+            (
+                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                false,
+                60,
+            ),
+            (Some((1, "Pull requests", "#1114")), false, 60),
+            (Some((1, "Issues", "Open #1114 title")), false, 60),
+            (None, false, 60),
+        ] {
+            let mut count = 0;
+            let found = offered(
+                Reference {
+                    kind: References::T3PullRequest,
+                    number: 1114,
+                },
+                |menu| {
+                    count += 1;
+                    Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
+                        (count >= after && list == menu).then(|| entry.to_owned())
+                    }))
+                },
+                |_| {},
+            );
+            assert_eq!((found, count), (Ok(offered_now), reads), "{shown:?}");
+        }
+    }
 
     #[test]
     fn a_window_app_displays_only_the_app_name() {

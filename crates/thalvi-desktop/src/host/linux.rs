@@ -15,8 +15,8 @@ use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, RequestServer, Restored,
-    WebUrl, WindowApp, channel,
+    InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference, RequestServer,
+    Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -388,10 +388,12 @@ impl Host for Desktop {
         }
     }
 
-    fn link_reference(&self, target: &Target, number: u32) -> Result<Linking, HostError> {
+    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
         match (self, target) {
-            (Self::Hyprland(host), Target::Window(window)) => host.link_reference(window, number),
-            (Self::Gnome(host), Target::Gnome(gnome)) => host.link_reference(gnome, number),
+            (Self::Hyprland(host), Target::Window(window)) => {
+                host.link_reference(window, reference)
+            }
+            (Self::Gnome(host), Target::Gnome(gnome)) => host.link_reference(gnome, reference),
             _ => Err(foreign()),
         }
     }

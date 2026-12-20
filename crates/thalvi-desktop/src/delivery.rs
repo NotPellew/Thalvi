@@ -293,8 +293,8 @@ where
                 }
                 let cut = references::cut(pasted.as_str());
                 match links {
-                    Links::PullRequests if !cut.leads.is_empty() => self
-                        .paste_linking(recorder, target, &cut, enter)
+                    Links::Linking(kind) if !cut.leads.is_empty() => self
+                        .paste_linking(recorder, target, kind, &cut, enter)
                         .await
                         .map(|(delivered, note)| {
                             unlinked = note;
