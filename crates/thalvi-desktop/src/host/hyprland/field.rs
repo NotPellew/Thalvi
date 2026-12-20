@@ -51,7 +51,7 @@ fn reannounce(registrar: &dyn Subscribe) {
 const WAIT: Duration = Duration::from_secs(1);
 const MAX_CHARS: usize = 20_000;
 /// Chromium and Electron apps need their renderer accessibility switched on.
-const HINT: &str = "For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility.";
+pub(super) const HINT: &str = "For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility.";
 const PASSWORD_TEXT: u32 = 40;
 const MAX_RECENT: usize = 64;
 
@@ -130,7 +130,7 @@ impl Object for FieldObject {
     }
 }
 
-fn connection_pid(connection: &Connection, sender: &str) -> Option<u32> {
+pub(super) fn connection_pid(connection: &Connection, sender: &str) -> Option<u32> {
     Proxy::new(
         connection,
         "org.freedesktop.DBus",
@@ -140,6 +140,31 @@ fn connection_pid(connection: &Connection, sender: &str) -> Option<u32> {
     .ok()?
     .call("GetConnectionUnixProcessID", &(sender.to_owned(),))
     .ok()
+}
+
+/// Whether `pid` is the window's process or one of its children: Electron's a11y connection
+/// can come from a renderer rather than the process that owns the window.
+pub(super) fn belongs(pid: u32, window: u32) -> bool {
+    let mut current = pid;
+    for _ in 0..16 {
+        if current == window {
+            return true;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{current}/stat")) else {
+            return false;
+        };
+        let Some(fields) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let Some(parent) = fields.1.split_whitespace().nth(1) else {
+            return false;
+        };
+        let Ok(parent) = parent.parse() else {
+            return false;
+        };
+        current = parent;
+    }
+    false
 }
 
 /// Recent event sources, oldest first, and a wakeup for probes waiting on a fresh one.
@@ -174,7 +199,7 @@ impl Events {
         loop {
             let selected = recent
                 .iter()
-                .position(|(at, pid, _, _)| A11y::belongs(*pid, window) && *at >= since);
+                .position(|(at, pid, _, _)| belongs(*pid, window) && *at >= since);
             if let Some(index) = selected {
                 let (at, pid, _, object) = recent.remove(index);
                 return Some((at, pid, object));
@@ -264,31 +289,6 @@ impl A11y {
         self.unavailable.store(true, Ordering::Release);
         self.connected.store(false, Ordering::Release);
         self.events.wake_all();
-    }
-
-    /// Whether `pid` is the window's process or one of its children: Electron's a11y connection
-    /// can come from a renderer rather than the process that owns the window.
-    fn belongs(pid: u32, window: u32) -> bool {
-        let mut current = pid;
-        for _ in 0..16 {
-            if current == window {
-                return true;
-            }
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{current}/stat")) else {
-                return false;
-            };
-            let Some(fields) = stat.rsplit_once(')') else {
-                return false;
-            };
-            let Some(parent) = fields.1.split_whitespace().nth(1) else {
-                return false;
-            };
-            let Ok(parent) = parent.parse() else {
-                return false;
-            };
-            current = parent;
-        }
-        false
     }
 
     fn start(self: &Arc<Self>) {
@@ -498,7 +498,7 @@ impl FieldProbe for Armed {
                 });
             };
             if at < self.since
-                || !A11y::belongs(pid, self.window.pid)
+                || !belongs(pid, self.window.pid)
                 || !object.text().is_ok_and(|text| text.contains(pasted))
             {
                 continue;
@@ -930,16 +930,16 @@ mod tests {
             .unwrap();
         let (parent, child_pid) = (std::process::id(), child.id());
         let (own, below, above) = (
-            A11y::belongs(parent, parent),
-            A11y::belongs(child_pid, parent),
-            A11y::belongs(parent, child_pid),
+            belongs(parent, parent),
+            belongs(child_pid, parent),
+            belongs(parent, child_pid),
         );
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(own, "a window's own process");
         assert!(below, "a child of the window");
         assert!(!above, "not the other way round");
-        assert!(!A11y::belongs(child_pid, parent), "a process that is gone");
+        assert!(!belongs(child_pid, parent), "a process that is gone");
     }
 
     #[test]

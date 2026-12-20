@@ -180,6 +180,7 @@ export interface AppSettings {
   classes: string[];
   executables: string[];
   input_keys: string[];
+  references?: "t3-pull-request";
 }
 
 export interface ScriptSettings {

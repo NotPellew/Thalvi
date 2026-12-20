@@ -14,7 +14,7 @@ use crate::delivery::AudioConfig;
 use crate::entries::{Entries, EntryError, RawStt};
 use crate::history::HistoryConfig;
 use crate::hold::{Action, KeyBind, KeyMode, KeyName, validate_keys};
-use crate::host::{App, Desktop, HostError, Modifier, Shortcut, WebUrl};
+use crate::host::{App, Desktop, HostError, Modifier, References, Shortcut, WebUrl};
 use crate::metrics::RecordKinds;
 use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
@@ -421,6 +421,8 @@ struct RawApp {
     executables: Vec<String>,
     #[serde(default)]
     input_keys: Vec<String>,
+    #[serde(default)]
+    references: Option<References>,
 }
 
 impl RawApp {
@@ -438,6 +440,7 @@ impl RawApp {
             classes: names(self.classes, "window class")?,
             executables: names(self.executables, "executable")?,
             shortcut: shortcut(&self.input_keys, name)?,
+            references: self.references,
         })
     }
 }
@@ -649,6 +652,8 @@ struct FileApp<'a> {
     classes: &'a [String],
     executables: &'a [String],
     input_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    references: Option<References>,
 }
 
 impl<'a> From<&'a App> for FileApp<'a> {
@@ -672,6 +677,7 @@ impl<'a> From<&'a App> for FileApp<'a> {
             classes: &app.classes,
             executables: &app.executables,
             input_keys: keys.collect(),
+            references: app.references,
         }
     }
 }
@@ -1772,7 +1778,7 @@ mod tests {
             r#"{
                 "apps": {
                     "t3": {"classes": [" T3 Code "], "executables": ["T3 Code.exe"],
-                           "input_keys": ["Ctrl", "SHIFT", "k"]},
+                           "input_keys": ["Ctrl", "SHIFT", "k"], "references": "t3-pull-request"},
                     "term": {"executables": ["wt.exe"]}
                 },
                 "scripts": [
@@ -1791,6 +1797,7 @@ mod tests {
                 modifiers: vec![Modifier::Ctrl, Modifier::Shift],
                 key: "k".to_owned(),
             }),
+            references: Some(References::T3PullRequest),
         };
         assert_eq!(
             config.scripts,
@@ -1813,6 +1820,8 @@ mod tests {
             ]
         );
         assert_eq!(parse("{}").unwrap().scripts, []);
+        let saved = serde_json::to_string(&config).unwrap();
+        assert_eq!(parse(&saved).unwrap().apps, config.apps);
     }
 
     #[test]
@@ -1840,6 +1849,7 @@ mod tests {
                         classes: vec!["a".to_owned()],
                         executables: Vec::new(),
                         shortcut: expected,
+                        references: None,
                     },
                 }
             );
@@ -1939,6 +1949,10 @@ mod tests {
             (
                 r#"{"apps": {"t3": {}}}"#.to_owned(),
                 "apps.t3 needs window classes or executables.",
+            ),
+            (
+                r#"{"apps": {"t3": {"classes": ["a"], "references": "gitlab"}}}"#.to_owned(),
+                "unknown variant `gitlab`, expected `t3-pull-request`",
             ),
             (
                 r#"{"apps": {"t3": {"classes": [" "]}}}"#.to_owned(),

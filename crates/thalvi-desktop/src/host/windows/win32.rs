@@ -757,6 +757,10 @@ impl Win32 for Real {
         // ShellExecuteW reports success as a value above 32.
         result.0 as usize > 32
     }
+
+    fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
+        super::field::selected(window, list)
+    }
 }
 
 #[cfg(test)]
