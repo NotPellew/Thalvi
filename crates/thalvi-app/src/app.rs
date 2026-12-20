@@ -754,10 +754,7 @@ struct Level {
 
 pub fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let launch = Launch::parse(&args, || {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map(|_| text)
-    });
+    let launch = Launch::parse(&args, || std::io::read_to_string(std::io::stdin()));
     let (login, config) = match launch {
         Ok(Launch::ControlCheck) => return crate::launch::control_check(),
         Ok(Launch::Ask(request)) => return client::run(&request),

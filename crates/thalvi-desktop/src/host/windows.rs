@@ -2,7 +2,6 @@
 
 mod announce;
 mod clipboard;
-pub use win32::control;
 mod field;
 mod overlay;
 mod pipe;
@@ -22,7 +21,7 @@ use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
-pub use win32::Real;
+pub use win32::{Real, control};
 
 /// A window handle as a plain number, so targets stay `Send`.
 pub type Hwnd = isize;
