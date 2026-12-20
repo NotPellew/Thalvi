@@ -1131,7 +1131,7 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
   describe();
   return [
     row("Desktop control", [
-      "Preview only. Name an open Windows app.",
+      "Preview only. Say the running app’s process name.",
       "Thalvi can focus it and suggest steps locally.",
       "The words are never pasted or copied.",
       "Off: the key does nothing.",

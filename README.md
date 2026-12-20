@@ -95,7 +95,7 @@ Add it under **Settings → Providers → Add a speech server**, kind **Streamin
 - **Status & UI:** `status` (Waybar JSON), `state` (JSON phase/overlay/recognizer), `watch [--json]`, `show [page]` (for example `show providers` for model setup or `show chat` for Writing), `quit`
 - **Setup & testing:** `models`, `model-download <wake|speech|chat> <name>`, `speech-check '<json>'`, `settings get`, `settings check '<json>'`, `settings set '<json>'`, `metrics summary`, `feed <wav-file>`
 
-**Windows Control preview** is off by default. In Paste & actions, enable Desktop control.
+**Windows Control preview** is off by default. In Listening, enable Desktop control.
 Press the configured Control key once, name a running app by its process name, and pause.
 Thalvi can bring one matching window forward. If the on-device writing model is installed,
 it can suggest a step count from that window’s accessible buttons and numeric text.
