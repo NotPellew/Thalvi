@@ -1,6 +1,6 @@
 # Desktop control
 
-Driving apps by voice for the user at the computer. The Control key opens a command capture. Spotify playback runs on Windows. The other execution lanes below are proposals.
+Spotify runs on Windows. Other execution lanes are proposals.
 
 - **Desktop control lives in Thalvi, behind its own opener.** Off until switched on; only its toggle key starts it,
   and Dictate, Write and Record never enter it. A refused, failed or cancelled request never falls back to paste.
@@ -12,16 +12,17 @@ Driving apps by voice for the user at the computer. The Control key opens a comm
 - **One process; UI Automation on its own threads.** UIA calls run on dedicated MTA threads, never the overlay or engine
   thread. Why: no IPC, and a hung app blocks only its call. Rejected for now: a separate act process (back behind the
   request socket if hung providers hurt the engine).
-- **Stop reaches every executor.** The Control key after capture and the overlay set a stop epoch outside the engine queue, model and
+- **Stop reaches every executor.** The Control key and the overlay set a stop epoch outside the engine queue, model and
   network; UIA, input, browser, URI and planner replies check it before each primitive. Stop drops queued work and
   grants, releases held keys, holds until a new request; an in-flight step may finish and is reported. Why: Stop waits
   on nothing. Rejected: the capture Stop key (it delivers); spoken Stop as a guarantee (best-effort, on partials too).
 - **Physical input pauses; only the user resumes.** Raw Input detects takeover; takeover drops grants and resume
   re-observes first. Only outstanding echoes of Thalvi's own keys and clicks (tag and input match) are ignored; anything
   ambiguous is takeover. Why: any tool can set `dwExtraInfo`. Rejected: tag-only filtering; automatic resume.
-- **One toggle, independent of listeners.** Press to start, again to settle, then to Stop until completion. Windows
-  uses RegisterHotKey on its own thread, Hyprland a compositor bind. The overlay cancels directly. Why: hooks stall or
-  vanish silently. Rejected: the keyboard hook, Raw Input or a separate Stop key.
+- **Hands-free Control.** Press once to listen, again to stop. Detect speech locally, stream it, flush after 640 ms
+  of quiet and listen again after each result. Keep unrelated speech out of history. Why: no per-command press.
+  Windows uses RegisterHotKey and Hyprland a compositor bind so Stop survives listener stalls. Rejected: hooks,
+  sending silence between requests, acting on partials.
 - **Scoped element model, effects confirmed.** Patterns are cached for the active window; handles re-bind only by unique
   fingerprint, without grants. An effect counts on a matching event on the bound target or, between event and action
   deadline, one read of that target showing the declared value; else unknown. Why: warm Edge/Electron call to event

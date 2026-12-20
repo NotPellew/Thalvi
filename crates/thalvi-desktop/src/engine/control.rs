@@ -1,8 +1,11 @@
 //! Command-only captures, fixed play requests and revocation across blocking desktop calls.
 
-use crate::engine::CaptureError;
+use super::{CaptureError, FrameSource};
+use crate::audio::AudioError;
 use crate::frame::Order;
+use crate::frame::Queued;
 use crate::hold::{Cutoff, HoldInput, Presses};
+use crate::vad::VadDetector;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -99,7 +102,7 @@ pub struct CommandInput {
     pub(crate) at: tokio::time::Instant,
 }
 
-/// The first tap opens the audio interval. The second releases this input.
+/// Open a command audio interval. Releasing the private input flushes recognition.
 #[must_use]
 pub fn command_input() -> (HoldInput, CommandInput) {
     let at = tokio::time::Instant::now();
@@ -118,6 +121,37 @@ pub fn command_input() -> (HoldInput, CommandInput) {
             at,
         },
     )
+}
+
+/// Release after eight quiet 80 ms frames. Count audio, not time spent loading a model.
+pub(super) struct Utterance<'a, F> {
+    pub(super) frames: &'a mut F,
+    pub(super) vad: VadDetector,
+    pub(super) end: HoldInput,
+    pub(super) quiet: u8,
+}
+
+impl<F: FrameSource> FrameSource for Utterance<'_, F> {
+    async fn next(&mut self) -> Result<Queued, AudioError> {
+        let queued = self.frames.next().await?;
+        if self.vad.speech(&queued.frame, false) {
+            self.quiet = 0;
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+            if self.quiet == 8 {
+                self.end.set(false);
+            }
+        }
+        Ok(queued)
+    }
+
+    fn failure(&mut self) -> Option<AudioError> {
+        self.frames.failure()
+    }
+
+    fn fed(&self) -> bool {
+        self.frames.fed()
+    }
 }
 
 #[derive(Clone, Default, Debug)]

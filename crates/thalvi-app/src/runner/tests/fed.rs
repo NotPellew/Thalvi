@@ -677,48 +677,90 @@ async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_
         .await;
 }
 
+enum ControlEnd {
+    Final,
+    Stop,
+    LateStop,
+    Cancel,
+    Fail,
+    Timeout,
+}
+
+const SPOTIFY: &str = "play One on Spotify";
+
+async fn begin_control(script: &mut FedRun) {
+    assert!(script.link.command.press().is_err());
+    script.link.command.enable(true);
+    script.server.ready();
+    let mut audio = spoken_clip().into_frames();
+    audio.extend(std::iter::repeat_n(
+        [0; thalvi_desktop::frame::FRAME_SAMPLES],
+        18,
+    ));
+    let (feed, mut ended) = Feed::new(Clip::from_frames(audio));
+    script.link.send(Control::Feed(feed));
+    feed_started(&mut ended, &script.feeding).await.unwrap();
+    script.link.command.press().unwrap();
+    capture_started(script).await;
+}
+
+async fn follow_up(script: &mut FedRun, settle: bool) {
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    pump_until("clip did not finish", || !*script.feeding.borrow()).await;
+    script.server.connect_again();
+    script.server.ready();
+    for frame in spoken_clip().into_frames() {
+        script.send_frame(&frame);
+    }
+    script
+        .server
+        .emit(Ok(RecognizerEvent::Final(SPOTIFY.into())));
+    status_until(&mut script.status, "second command wasn't heard", |status| {
+        matches!(status, Status::Capturing {committed, notice: None, ..} if committed == SPOTIFY)
+    }).await;
+    if settle {
+        for _ in 0..18 {
+            script.send_frame(&[0; thalvi_desktop::frame::FRAME_SAMPLES]);
+        }
+        status_until(&mut script.status, "a second command did not run", |status| {
+            matches!(status, Status::Capturing {notice: Some(message), ..} if message.contains("Could not confirm playback"))
+        }).await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn control_stops_while_settling_and_never_becomes_paste_last() {
     use thalvi_desktop::hold::{Action, Refusal};
     use thalvi_desktop::recognizer::{RecognizerError, RecognizerEvent};
-    enum End {
-        Final,
-        Stop,
-        LateStop,
-        Cancel,
-        Fail,
-        Timeout,
-    }
-    const SPOTIFY: &str = "play One on Spotify";
     for (words, end, expected) in [
-        ("book a flight", End::Final, "Can't do that yet."),
+        ("book a flight", ControlEnd::Final, "Can't do that yet."),
         (
             SPOTIFY,
-            End::LateStop,
+            ControlEnd::LateStop,
             "Stopped. Foreground change may have finished.",
         ),
-        (SPOTIFY, End::Final, "Could not confirm playback"),
+        (SPOTIFY, ControlEnd::Final, "Could not confirm playback"),
         (
             "play Yellow by Coldplay on Spotify",
-            End::Final,
+            ControlEnd::Final,
             "Playing Yellow by Coldplay",
         ),
-        (SPOTIFY, End::Stop, "Stopped."),
-        (SPOTIFY, End::Cancel, "Stopped."),
-        (SPOTIFY, End::Fail, "Disconnected. No command ran."),
-        (SPOTIFY, End::Timeout, "Recognition timed out."),
+        (SPOTIFY, ControlEnd::Stop, "Stopped."),
+        (SPOTIFY, ControlEnd::Cancel, "Stopped."),
+        (SPOTIFY, ControlEnd::Fail, "Disconnected. No command ran."),
+        (SPOTIFY, ControlEnd::Timeout, "Recognition timed out."),
         (
             "play One on YouTube",
-            End::Final,
+            ControlEnd::Final,
             "Playback is not supported yet.",
         ),
     ] {
         LocalSet::new()
             .run_until(async {
-                let no_mic = matches!(end, End::Stop);
+                let no_mic = matches!(end, ControlEnd::Stop);
                 let spoken = crate::announcement::tests::Spoken::default();
                 let options = FedOptions {
-                    stop_during_focus: matches!(end, End::LateStop),
+                    stop_during_focus: matches!(end, ControlEnd::LateStop),
                     announcer: Some(Arc::new(spoken.clone())),
                     ..FedOptions::default()
                 };
@@ -726,31 +768,26 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 yield_until("input not ready", || {
                     if no_mic { script.missing_mic() } else { matches!(&*script.status.borrow(), Status::Listening) }
                 }).await;
-                assert!(script.link.command.press().is_err());
-                script.link.command.enable(true);
-                script.server.ready();
-                let (feed, mut ended) = Feed::new(spoken_clip());
-                script.link.send(Control::Feed(feed));
-                feed_started(&mut ended, &script.feeding).await.unwrap();
-                script.link.command.press().unwrap();
-                capture_started(&mut script).await;
+                begin_control(&mut script).await;
                 let final_words = || Ok(RecognizerEvent::Final(words.into()));
-                if matches!(end, End::Fail | End::Cancel) {
+                if matches!(end, ControlEnd::Fail | ControlEnd::Cancel) {
                     script.server.emit(final_words());
                 } else {
                     script.server.emit(Ok(RecognizerEvent::Partial(words.into())));
                 }
                 status_until(&mut script.status, "words not heard", |status| {
-                    matches!(status, Status::Capturing { committed, partial, .. }
+                    matches!(status, Status::Capturing { committed, partial, notice: None, .. }
                         if committed == words || partial.as_deref() == Some(words))
                 }).await;
-                script.link.command.press().unwrap();
+                if !matches!(end, ControlEnd::Fail | ControlEnd::Cancel) {
+                    pump_until("silence did not settle the command", || script.server.input_ended_calls() > 0).await;
+                }
                 match end {
-                    End::Fail => script.server.emit(Err(RecognizerError::said("Disconnected."))),
-                    End::Timeout => {}
-                    End::Cancel => script.link.send(Control::Cancel),
-                    End::Final | End::LateStop | End::Stop => {
-                        if matches!(end, End::Stop) { script.link.command.press().unwrap(); }
+                    ControlEnd::Fail => script.server.emit(Err(RecognizerError::said("Disconnected."))),
+                    ControlEnd::Timeout => {}
+                    ControlEnd::Cancel => script.link.send(Control::Cancel),
+                    ControlEnd::Final | ControlEnd::LateStop | ControlEnd::Stop => {
+                        if matches!(end, ControlEnd::Stop) { script.link.command.press().unwrap(); }
                         script.server.emit(final_words());
                     }
                 }
@@ -761,10 +798,18 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                     script.link.send(Control::SetListening(true));
                     pump_until("microphone did not reopen", || script.audio.borrow().active.is_some()).await;
                 } else {
+                    if matches!(end, ControlEnd::Final) {
+                        status_until(&mut script.status, "no result while listening", |status| {
+                            matches!(status, Status::Capturing {notice: Some(message), ..} if message.contains(expected))
+                        }).await;
+                        follow_up(&mut script, words == SPOTIFY).await;
+                        script.link.command.press().unwrap();
+                    }
                     status_until(&mut script.status, "no command result", |status| {
                         matches!(status, Status::Done { route: CaptureRoute::Control, .. })
                     }).await;
                     let status = script.link.status();
+                    let expected = if matches!(end, ControlEnd::Final) { "Stopped." } else { expected };
                     assert!(matches!(&status, Status::Done {notice, ..} if notice.starts_with(expected)), "{status:?}");
                 }
                 script.link.hold_input().set_action(Action::PasteLast, true);
@@ -774,7 +819,7 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 assert_eq!(script.pasted(), Vec::<String>::new());
                 let calls = script.host_calls.lock().unwrap().clone();
                 assert!(!calls.iter().any(|call| matches!(*call, "copy" | "deliver" | "watch_field" | "focus_app")));
-                assert_eq!(calls.contains(&"play_service"),matches!(end, End::Final | End::LateStop) && words.starts_with("play"));
+                assert_eq!(calls.iter().filter(|&&call| call == "play_service").count(), usize::from(matches!(end, ControlEnd::Final | ControlEnd::LateStop) && words.starts_with("play")) + usize::from(matches!(end, ControlEnd::Final) && words == SPOTIFY));
                 script.stop().await;
             }).await;
     }

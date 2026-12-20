@@ -34,7 +34,8 @@ Init == /\ phase = "pre"
         /\ starting \in BOOLEAN
 
 \* A producer can enqueue between any two receives, including drain iterations.
-\* Apply retunes after capture. A command start during another capture is discarded. Neither ends it.
+\* Neither Apply nor a queued command ends ordinary capture. Apply also revokes
+\* the independent Control permit, which can only prevent host admission.
 Send(c) == /\ phase # "done" /\ sent < MaxControls
            /\ queue' = Append(queue, c) /\ sent' = sent + 1
            /\ intentOff' = NextOff(c, intentOff)
@@ -57,6 +58,8 @@ DrainOne == /\ phase \in {"pre", "finish"} /\ Len(queue) > 0
 \* Engine::listen cuts and drains the previous capture's cue before this flow starts.
 \* Its watch version is consumed at capture entry; this model covers only the new capture.
 \* No control branch precedes the capture's first poll (biased select).
+\* For one Control turn, the prior cue join and local wait for speech stutter in
+\* active. Receive stays enabled. Silence releases into the same final drain.
 PreEmpty == /\ phase = "pre" /\ queue = <<>>
             /\ phase' = IF preEnds THEN "done" ELSE "active"
             /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,

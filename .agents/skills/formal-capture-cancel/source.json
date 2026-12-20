@@ -8,7 +8,7 @@
         "Restart::fmt": "ab5bf8f0b4d6d743770a96fbab47de069a85c8acb85a7270dc6d549df93b8b16",
         "pressed": "b2644624c84d7185f88a6d74b100f4e6be136c1c13eab2fdd1c2b7d81078f950",
         "stop_watch": "a6e607d6f5bc1e26c81291ce78dddf73c466ea440064b6dfc845f5f64f8ff064",
-        "EngineLink::send": "d392cfec833ce8e17ec4b3b95218f334132b51ad26344fad1b21d713723d7e25"
+        "EngineLink::send": "02fb09ecc123d8c7819f8fb38fca21fc5213d3c39fe56a221d5211261036b633"
       }
     },
     "crates/thalvi-app/src/runner/requests.rs": {
@@ -96,9 +96,10 @@
     "crates/thalvi-desktop/src/engine/start.rs": {
       "items": {
         "Engine::capture": "9991d99a77b2d720fa26332adf9e50cc5e0c0d7fb2be54e35842bc304ed606d6",
-        "Engine::start": "452b512b07cda9ec78909281ea64e3b129581376e85b1117acc4997897eb296a",
+        "Engine::start": "c19e8d4d59104611656e7392938d73ecd9a1c4fd05bd229375348faf215d7cc7",
         "download_started": "8f78c2386e533c1605fa850ba3b405a3d673840b43288ef8ca6c4592efad281a",
-        "Engine::capture_control": "c92edb28146c937947182c33bfd4ca710f95c87790b945b7dc8aec59e2058bbb"
+        "Engine::capture_control": "c92edb28146c937947182c33bfd4ca710f95c87790b945b7dc8aec59e2058bbb",
+        "Engine::listen_command": "4276fca52ec969fac53eb949ae84c5a8f5e09fddb20a404fe4ddeec67c8cba22"
       }
     },
     "crates/thalvi-desktop/src/engine/write.rs": {
@@ -174,9 +175,12 @@
     },
     "crates/thalvi-app/src/runner/command.rs": {
       "items": {
-        "Runner::command": "224c71103f2a1d1a559e50f575c5b4335c086e7b13f5ac4e0ff468b09a6429eb",
+        "Runner::command": "4cfc32f05f50636d8dce443911e7fca51aab4cf5638ff67847a6997fb19442a2",
         "Toggle::stop": "a7c9295313d99d2d6838881be6371821fcfa7daf4a1037f51082ce67b673fef7",
-        "Toggle::revoke": "c466ca86dcee6ab0900b557df3f43ffd1dde58cf5425b992900ecb7a0f01d01b"
+        "Toggle::revoke": "598df9a26fe08576ced7ac769b03353ab094051a4fb6541937c541156331c74a",
+        "Runner::command_turn": "5489ae0e08998f74eec3db94e66ac36bd4b2c14603f515969817081f13426e8d",
+        "Toggle::press": "cc73fd06b8afb4fe941c8b191d280842425f80e45a15bc93e2be89da6244c7dc",
+        "run_service": "1fc9e2edf168d64f9cd4dd0872d5d5b625d2c037b6e3dfadb08386288be64fe0"
       }
     },
     "crates/thalvi-desktop/src/engine/listen.rs": {

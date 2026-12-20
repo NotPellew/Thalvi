@@ -54,6 +54,16 @@ try {
   $groups = whoami.exe /groups /fo csv /nh
   if ($LASTEXITCODE) { throw 'Could not determine the smoke runner integrity level' }
   $elevated = [bool]($groups -match '"S-1-16-12288"')
+  # Keep the lead-in for the hotkey, but silence the separate wake phrase.
+  $spoken = Join-Path $OutDir 'control.wav'
+  @'
+import sys, wave
+with wave.open(sys.argv[1]) as source, wave.open(sys.argv[2], "wb") as target:
+    target.setparams(source.getparams())
+    target.writeframes(bytes(len(source.readframes(source.getframerate()))))
+    target.writeframes(source.readframes(source.getnframes()))
+'@ | python - $wav $spoken
+  if ($LASTEXITCODE) { throw 'Could not prepare the single command' }
   foreach ($stop in $true, $false) {
     $before = Focus-NotepadEditor
     $sequence = [Windows]::GetClipboardSequenceNumber()
@@ -61,12 +71,12 @@ try {
     $count = if ($stop) { 1 } else { 2 }
     [Windows]::StartForegroundLog()
     try {
-      $feeding = Start-Process $exe -ArgumentList @('feed', "`"$wav`"") -PassThru -WindowStyle Hidden
+      $feeding = Start-Process $exe -ArgumentList @('feed', "`"$spoken`"") -PassThru -WindowStyle Hidden
       Wait-Until { (Read-Thalvi state).feeding } 'the command audio'
       [System.Windows.Forms.SendKeys]::SendWait('%c')
       Wait-Until { (Read-Thalvi state).state -eq 'capturing' } 'Alt+C to start Control'
       if (!$feeding.WaitForExit(30000) -or $feeding.ExitCode) { throw 'Control feed failed' }
-      [System.Windows.Forms.SendKeys]::SendWait('%c')
+      # Silence must settle the request without a second press.
       Wait-Until { (Test-Path $requests) -and @(Select-String -Path $requests -Pattern '"held": true' -ErrorAction SilentlyContinue).Count -eq $count } 'the blocked final'
       if ($stop) {
         $pressedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

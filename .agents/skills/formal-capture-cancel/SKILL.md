@@ -35,8 +35,12 @@ A queued `Control::Command` during another capture is received as `command`,
 which also leaves `ended` unchanged. The overlay still sends `Cancel` after
 revoking any command. The Control route has its own settlement and never
 enters dictation delivery. Spotify playback uses the same post-settlement host await.
-Its atomic stop checks across blocking host calls
-are outside this model and covered by the barrier test in `engine/control.rs`.
+Each hands-free turn in `Runner::command_turn` runs a fresh `drive`. In
+`Engine::listen_command`, the prior cue join and waiting locally for speech
+stutter in `active` while `Receive` can still cancel. The quiet boundary
+releases only that utterance. Toggle off and Apply revoke the session permit
+independently of the drain. These extra vetoes and the atomic stop checks across blocking host calls
+are outside this model. The runner tests and the barrier test in `engine/control.rs` exercise them.
 
 The two checked invariants have these exact meanings:
 
@@ -51,7 +55,7 @@ Matching hashes establish synchronization only, not correctness of the model.
 
 | Code | Model actions and boundary |
 | --- | --- |
-| `crates/thalvi-app/src/runner.rs`: `Control`; `crates/thalvi-app/src/runner/requests.rs`: `Requests::take`, `Requests::read_queued` | `Send`, `DrainOne`, `NextOff`, `Ends`; one channel send or one receive plus runner-local state update. Every receive and drain accumulates ending decisions with OR into `Requests::ended`. `Apply` has no cancellation effect. |
+| `crates/thalvi-app/src/runner.rs`: `Control`; `crates/thalvi-app/src/runner/requests.rs`: `Requests::take`, `Requests::read_queued` | `Send`, `DrainOne`, `NextOff`, `Ends`; one channel send or one receive plus runner-local state update. Every receive and drain accumulates ending decisions with OR into `Requests::ended`. `Apply` leaves `ended` unchanged. |
 | Same file: `drive` | `PreEmpty`, `Receive`, `FinishEmpty`; pre-start drain, cancellation callback while capture is Pending, and completion drain. Biased polling starts the capture before a later control branch can run. `ended` is never reset inside the call, so a control consumed by `Receive` still counts at `FinishEmpty`. |
 | `crates/thalvi-app/src/runner/settle.rs`: `Runner::capture`, `Settling::settle` | `FinishEmpty` admits an Accepted result only if `ended` is clear. This is delivery admission at the last empty receive, not an atomic physical host effect. An ended capture skips `Delivery::finish` and is kept as cancelled. |
 | `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording. Local preview events and the concurrent window lookup neither read controls nor change the result, so they leave the model state unchanged. `Receive` can interrupt it. `AudioReturns` sends release, cancellation or failure to the final drain. Only an accepted result with no ending control at `FinishEmpty` can copy a WAV or request a paste. |

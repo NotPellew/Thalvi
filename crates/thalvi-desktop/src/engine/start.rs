@@ -102,6 +102,71 @@ where
         );
     }
 
+    /// Wait locally for voice, then stream one utterance until a natural pause.
+    pub async fn listen_command(
+        &mut self,
+        frames: &mut impl FrameSource,
+        (end, mut input): (crate::hold::HoldInput, crate::control::CommandInput),
+        notice: String,
+    ) -> crate::control::CommandCapture {
+        use crate::control::CommandCapture;
+        self.listening = super::ListenState::Stopped;
+        self.cancel.borrow_and_update();
+        while !self.ending_cues.is_empty() {
+            tokio::select! {
+                _ = self.cancel.changed() => return CommandCapture::Cancelled(None),
+                _ = self.ending_cues.join_next() => {}
+            }
+        }
+        self.set_state(&EngineState::Capturing {
+            committed: String::new(),
+            partial: None,
+            notice: Some(notice),
+        });
+        self.wake_clip.retain(|frame| frame.order >= input.since);
+        let mut vad = VadDetector::new();
+        let mut voiced = 0;
+        let mut speaking = |frame: &Queued| {
+            voiced = if vad.speech(&frame.frame, false) {
+                voiced + 1
+            } else {
+                0
+            };
+            voiced >= super::VOICE_FRAMES
+        };
+        if !self.wake_clip.iter().any(&mut speaking) {
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    _ = self.cancel.changed() => return CommandCapture::Cancelled(None),
+                    result = tokio::time::timeout(super::MIC_TIMEOUT, frames.next()) => match result {
+                        Ok(Ok(frame)) => frame,
+                        Ok(Err(error)) => return CommandCapture::Failed(error.into(), None),
+                        Err(_) => return CommandCapture::Failed(CaptureError::MicStopped, None),
+                    },
+                };
+                if frame.order < input.since {
+                    continue;
+                }
+                if self.wake_clip.len() >= super::HOLD_PREROLL_FRAMES {
+                    self.wake_clip.pop_front();
+                }
+                self.wake_clip.push_back(frame);
+                if speaking(&frame) {
+                    break;
+                }
+            }
+        }
+        input.at = Instant::now();
+        let mut utterance = super::control::Utterance {
+            frames,
+            vad,
+            end,
+            quiet: 0,
+        };
+        self.capture_control(&mut utterance, input).await
+    }
+
     /// Capture one command without a wake clip, writing target or dictation recovery path.
     pub async fn capture_control(
         &mut self,
@@ -461,7 +526,9 @@ where
             release: held.map_or(Release::Over, |_| Release::Down),
             cutoff: held.map(|held| held.end.clone()),
             hold_route: held.map(|held| held.route),
-            notice: None,
+            notice: held
+                .filter(|h| h.route == CaptureRoute::Control)
+                .map(|_| "Listening for a command".to_owned()),
             submit_preview: None,
         };
         self.publish(&live);

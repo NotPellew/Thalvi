@@ -299,6 +299,7 @@ impl EngineLink {
         match &control {
             Control::Cancel
             | Control::Quit
+            | Control::Apply(_)
             | Control::SetListening(false)
             | Control::ToggleListening => {
                 self.command.stop();
