@@ -284,9 +284,27 @@ fn bounded_automation(timeout_ms: u32) -> Option<IUIAutomation> {
 /// No menu read may hang a poll past this many milliseconds.
 const MENU_TIMEOUT_MS: u32 = 250;
 
+/// Runs `read` on a fresh thread in its own multithreaded apartment: a pool thread may already be
+/// single-threaded, as cpal leaves every thread that plays a cue.
+fn in_apartment<T: Send>(read: impl FnOnce() -> Option<T> + Send) -> Option<T> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _apartment = Apartment::enter()?;
+                read()
+            })
+            .join()
+            .ok()
+            .flatten()
+    })
+}
+
 /// The name of the selected list item in `window`'s list named `list`.
 pub(super) fn selected(window: Hwnd, list: &str) -> Option<String> {
-    let _apartment = Apartment::enter()?;
+    in_apartment(|| selected_here(window, list))
+}
+
+fn selected_here(window: Hwnd, list: &str) -> Option<String> {
     let automation = bounded_automation(MENU_TIMEOUT_MS)?;
     // SAFETY: the handle is only read; UI Automation fails cleanly for a window that is gone.
     let root = unsafe { automation.ElementFromHandle(HWND(window as *mut c_void)) }.ok()?;
@@ -557,6 +575,28 @@ pub(super) fn probe<A: Win32 + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_read_gets_its_own_apartment_on_a_thread_that_played_a_cue() {
+        std::thread::spawn(|| {
+            // SAFETY: a plain single-threaded initialisation of this test thread, as cpal does.
+            unsafe {
+                CoInitializeEx(
+                    None,
+                    ::windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+            }
+            .ok()
+            .unwrap();
+            assert!(
+                Apartment::enter().is_none(),
+                "the thread is single-threaded"
+            );
+            assert_eq!(in_apartment(|| Some(7)), Some(7));
+        })
+        .join()
+        .unwrap();
+    }
 
     const TARGET: Hwnd = 42;
     const OTHER: Hwnd = 43;
