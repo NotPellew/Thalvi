@@ -18,7 +18,9 @@ use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
 mod clipboard;
+mod references;
 pub use clipboard::{AudioConfig, AudioFile};
+use references::Links;
 
 #[cfg(test)]
 pub(crate) mod fakes;
@@ -212,6 +214,7 @@ where
         config: &DesktopConfig,
         recorder: &Recorder,
     ) -> Option<Finished> {
+        let links = || self.links(bound, config);
         match outcome {
             CaptureOutcome::Cancelled { .. } => None,
             CaptureOutcome::Failed {
@@ -235,15 +238,16 @@ where
                         &request.text,
                         false,
                         config.stt.learn_from_corrections,
+                        links(),
                     )
                     .await
                 }
                 CaptureRoute::Write => {
-                    self.paste_in(recorder, bound, &request.text, false, false)
+                    self.paste_in(recorder, bound, &request.text, false, false, links())
                         .await
                 }
                 CaptureRoute::Submit => {
-                    self.paste_in(recorder, bound, &request.text, true, false)
+                    self.paste_in(recorder, bound, &request.text, true, false, links())
                         .await
                 }
                 CaptureRoute::Control => return None,
@@ -260,7 +264,8 @@ where
         bound: &Bound<H::Target>,
         text: &str,
     ) -> Finished {
-        self.paste_in(recorder, bound, text, false, false).await
+        self.paste_in(recorder, bound, text, false, false, Links::Plain)
+            .await
     }
 
     async fn paste_in(
@@ -270,6 +275,7 @@ where
         text: &str,
         enter: bool,
         learn: bool,
+        links: Links,
     ) -> Finished {
         if text.is_empty() && !enter {
             return Finished::kept(
@@ -279,22 +285,34 @@ where
         }
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
+        let mut unlinked = None;
         let result = match (&bound.result, PasteText::new(text)) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
                     return self.keep(recorder, text, &TerminalLines).await;
                 }
-                let target = target.clone();
-                if learn {
-                    armed = Some(self.host.watch_field(&target));
+                let cut = references::cut(pasted.as_str());
+                match links {
+                    Links::Linking(kind) if !cut.leads.is_empty() => self
+                        .paste_linking(recorder, target, kind, &cut, enter)
+                        .await
+                        .map(|(delivered, note)| {
+                            unlinked = note;
+                            delivered
+                        }),
+                    _ => {
+                        if let Links::CannotTell(why) = links
+                            && !cut.leads.is_empty()
+                        {
+                            unlinked = Some(why.to_owned());
+                        }
+                        let target = target.clone();
+                        if learn {
+                            armed = Some(self.host.watch_field(&target));
+                        }
+                        self.deliver_piece(recorder, &target, pasted, enter).await
+                    }
                 }
-                let result = self
-                    .call(recorder, "deliver", move |host| {
-                        host.deliver(&target, &pasted, enter)
-                    })
-                    .await;
-                self.drain_input_calls(recorder);
-                result
             }
             (_, Err(error)) => Err(error),
             (Err(error), Ok(_)) => Err(HostError::NothingTyped(format!(
@@ -319,6 +337,12 @@ where
                         None,
                         json!({"call": "deliver", "class": &check.class}),
                     );
+                }
+                if let (Some(note), true) = (&unlinked, delivered.in_window()) {
+                    return Finished {
+                        headline: "Delivered — PR not linked".to_owned(),
+                        ..Finished::delivered(format!("Delivered. {note}"))
+                    };
                 }
                 let notice = match &delivered {
                     Delivered::InWindow | Delivered::InWindowAfterShell(_) => "Delivered.",
@@ -345,6 +369,24 @@ where
                 ..self.keep(recorder, text, &error).await
             },
         }
+    }
+
+    /// Pastes one piece into `target` and records the host's input calls.
+    async fn deliver_piece(
+        &self,
+        recorder: &Recorder,
+        target: &H::Target,
+        pasted: PasteText,
+        enter: bool,
+    ) -> Result<Delivered, HostError> {
+        let target = target.clone();
+        let result = self
+            .call(recorder, "deliver", move |host| {
+                host.deliver(&target, &pasted, enter)
+            })
+            .await;
+        self.drain_input_calls(recorder);
+        result
     }
 
     /// Records the host's input calls drained after a `deliver` as host-call metrics, and asks

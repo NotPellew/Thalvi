@@ -9,8 +9,8 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, PasteKeys, PasteText,
-    Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys,
+    PasteText, Reference, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -134,6 +134,8 @@ pub struct FakeHost {
     input_calls: Arc<Mutex<Vec<InputCall>>>,
     probe: Arc<Mutex<Option<FakeProbe>>>,
     boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
+    /// The pull requests the bound window's menu highlights when asked to link them.
+    offered: Vec<u32>,
 }
 
 impl FakeHost {
@@ -171,7 +173,7 @@ impl FakeHost {
     }
 
     /// Delivers through an input session like the GNOME portal: each `deliver` queues one input
-    /// call that `take_input_calls` drains.
+    /// call that `take_input_calls` drains, and, as on GNOME, the bound window's app is unknown.
     #[must_use]
     pub fn portal(mut self) -> Self {
         self.portal_latency = Some(Duration::from_millis(1));
@@ -189,6 +191,13 @@ impl FakeHost {
     #[must_use]
     pub fn watching_boxed(self, probe: Box<dyn FieldProbe>) -> Self {
         *self.boxed_probe.lock().expect("the fake host's lock") = Some(probe);
+        self
+    }
+
+    /// Highlights these pull requests when asked to link them; any other number is not offered.
+    #[must_use]
+    pub fn offering(mut self, numbers: &[u32]) -> Self {
+        self.offered = numbers.to_vec();
         self
     }
 
@@ -263,7 +272,7 @@ impl Host for FakeHost {
     }
 
     fn writing_target(&self, target: &FakeWindow) -> Result<WindowApp, AppMatchLimit> {
-        if self.clipboard_only {
+        if self.clipboard_only || self.portal_latency.is_some() {
             return Err(AppMatchLimit::Gnome);
         }
         Ok(WindowApp::new(target.0, ""))
@@ -330,6 +339,22 @@ impl Host for FakeHost {
             AudioDelivery::PasteRequested
         } else {
             AudioDelivery::Copied
+        })
+    }
+
+    fn link_reference(
+        &self,
+        target: &FakeWindow,
+        reference: Reference,
+    ) -> Result<Linking, HostError> {
+        self.record(
+            "link_reference",
+            format!("link:{}:{}", target.0, reference.number),
+        )?;
+        Ok(if self.offered.contains(&reference.number) {
+            Linking::Linked
+        } else {
+            Linking::NotOffered
         })
     }
 

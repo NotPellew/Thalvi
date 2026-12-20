@@ -258,6 +258,15 @@ impl Host for TestHost {
         Ok(thalvi_desktop::host::Delivered::InWindow)
     }
 
+    fn link_reference(
+        &self,
+        _: &String,
+        _: thalvi_desktop::host::Reference,
+    ) -> Result<thalvi_desktop::host::Linking, thalvi_desktop::host::HostError> {
+        self.called("link_reference");
+        Ok(thalvi_desktop::host::Linking::NotOffered)
+    }
+
     fn audio_target(&self) -> Result<Option<String>, thalvi_desktop::host::HostError> {
         self.called("audio_target");
         Ok(Some("T3 Code".to_owned()))

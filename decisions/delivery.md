@@ -25,6 +25,8 @@ Getting the words into the window, and the actions a capture can run.
   Why: Muse Code 1.4.14 read a faster Enter as a new line while the overlay said sent;
   0 of 15 sent at up to 100 ms, 15 of 15 from 150 ms.
   Rejected: two wtype calls, a delay per application.
+- **A pull request reference is picked from the app's menu.** In an app with `references: t3-pull-request`, delivery pastes up to each `PR #<n>` (or `pull request #<n>`), waits up to 3 s for the menu to select exactly that pull request (UI Automation on Windows, AT-SPI on Hyprland), presses Tab, then pastes the rest. No match means no key, the number stays as text, a notice says so, and Enter is not pressed; GNOME, which cannot name the app, and an app whose menu cannot be read keep the text and say why. No field watch runs on a linked paste.
+  Why: T3 Code attaches a pull request only when its menu entry is picked; Enter would send the message when no entry is selected. An app's menu name and entry format live on its `References` kind. Rejected: pasting T3's reference text (attaches nothing), pressing Tab without reading the menu, a model call to decide.
 - **Scripted decisions, typed actions.** The demo matches configured phrases to
   browser and app actions; execution receives a typed action. Why: a later model
   can choose the same actions. Rejected for now: a plugin runtime and speculative

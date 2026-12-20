@@ -3,6 +3,7 @@
 mod clipboard;
 mod field;
 mod hold_binds;
+mod menu;
 
 use std::fmt;
 use std::path::Path;
@@ -16,7 +17,8 @@ use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, MAYBE_PASTED, Modifier, PasteText, Restored, Shortcut, WebUrl, WindowApp,
+    InputCall, Linking, MAYBE_PASTED, Modifier, PasteText, Reference, Restored, Shortcut, WebUrl,
+    WindowApp,
 };
 
 use crate::hold::{HoldChange, KeyBind, KeyName};
@@ -52,6 +54,8 @@ pub struct Hyprland<R = SystemRunner> {
     selection: Arc<Selection>,
     /// The clipboard restore waiting on the last paste that reached a window.
     pending: Mutex<Option<Pending>>,
+    /// Reads apps' menus, to link a pull request only once its entry is selected.
+    menus: Box<dyn menu::Menus>,
 }
 
 /// What a paste replaced on the clipboard, waiting to be put back.
@@ -76,6 +80,7 @@ impl Hyprland {
             run: SystemRunner,
             selection: Arc::new(Selection::wayland()),
             pending: Mutex::new(None),
+            menus: Box::new(menu::AtSpi::new()),
         }
     }
 
@@ -283,12 +288,12 @@ fn keymap_file(context: &xkb::Context, path: &str) -> Option<xkb::Keymap> {
 /// The keycode that types `v` in `keymap`: in its first layout, since `sendshortcut` sends the
 /// key with that layout's group whichever one is active, else in the first other layout that has
 /// one, since a program matches Ctrl shortcuts against a Latin layout.
-fn v_keycode(keymap: &xkb::Keymap) -> Option<u32> {
+fn keycode(keymap: &xkb::Keymap, key: Keysym) -> Option<u32> {
     (0..keymap.num_layouts()).find_map(|layout| {
         (keymap.min_keycode().raw()..=keymap.max_keycode().raw()).find(|code| {
             keymap
                 .key_get_syms_by_level(Keycode::new(*code), layout, 0)
-                .contains(&Keysym::v)
+                .contains(&key)
         })
     })
 }
@@ -432,10 +437,15 @@ impl<R: CommandRunner> Hyprland<R> {
     /// such as wtype's fails it with "key not found"; a keycode from the keymap now in use does not.
     /// With no keymap to read, the name is left to Hyprland: the worst it does is refuse the key.
     fn v_key(&self) -> String {
+        self.key_named(Keysym::v, "v")
+    }
+
+    /// How `sendshortcut` names `key`, as [`Self::v_key`] does for V; `name` when the keymap is unknown.
+    fn key_named(&self, key: Keysym, name: &str) -> String {
         self.keymap()
             .as_ref()
-            .and_then(v_keycode)
-            .map_or_else(|| "v".to_owned(), |code| format!("code:{code}"))
+            .and_then(|keymap| keycode(keymap, key))
+            .map_or_else(|| name.to_owned(), |code| format!("code:{code}"))
     }
 
     /// Every identifiable window, most recently focused first.
@@ -627,6 +637,10 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         ))
     }
 
+    fn link_reference(&self, target: &Window, reference: Reference) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference)
+    }
+
     fn copy(&self, text: &str) -> Result<(), HostError> {
         if text.is_empty() {
             return Ok(());
@@ -812,14 +826,15 @@ mod tests {
             run: FakeRunner::new(reply),
             selection: Arc::new(Selection::of(clipboard)),
             pending: Mutex::new(None),
+            menus: Box::new(menu::FakeMenu(Ok(None))),
         }
     }
 
-    fn commands(host: &Hyprland<FakeRunner>) -> Vec<String> {
+    pub(super) fn commands(host: &Hyprland<FakeRunner>) -> Vec<String> {
         host.run.commands()
     }
 
-    fn row(address: &str, pid: i64, class: &str, history: i64) -> String {
+    pub(super) fn row(address: &str, pid: i64, class: &str, history: i64) -> String {
         format!(
             r#"{{"address": "{address}", "mapped": true, "title": "TITLE", "pid": {pid},
                 "class": "{class}", "focusHistoryID": {history}}}"#
@@ -869,7 +884,7 @@ mod tests {
         format!(r#"{{"keyboards": [{}], "mice": []}}"#, rows.join(","))
     }
 
-    fn window(address: &str, pid: u32, class: &str) -> Window {
+    pub(super) fn window(address: &str, pid: u32, class: &str) -> Window {
         Window {
             address: address.to_owned(),
             pid,
@@ -879,7 +894,7 @@ mod tests {
     }
 
     /// A desktop with `windows` open, `active` focused, and focus following `focuswindow`.
-    fn desktop(
+    pub(super) fn desktop(
         windows: Vec<String>,
         active: &'static str,
         focus_lands_on: &'static str,
@@ -1384,6 +1399,7 @@ mod tests {
             classes: classes.iter().map(|class| (*class).to_owned()).collect(),
             executables: Vec::new(),
             shortcut,
+            references: None,
         };
         let windows = || {
             vec![
@@ -1433,6 +1449,7 @@ mod tests {
                 ],
                 key: "Return".to_owned(),
             }),
+            references: None,
         };
         let host = desktop(vec![row("0x1", 1, "code", 0)], "0x1", "0x1");
         assert_eq!(host.focus_app(&app), Ok(window("0x1", 1, "code")));

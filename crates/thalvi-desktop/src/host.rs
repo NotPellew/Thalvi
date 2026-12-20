@@ -16,9 +16,9 @@ mod windows;
 
 use std::fmt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::report::UserError;
@@ -362,6 +362,99 @@ pub struct App {
     pub executables: Vec<String>,
     /// Pressed once the app is focused.
     pub shortcut: Option<Shortcut>,
+    /// What the app links when a reference is typed at the caret; `None` pastes references as text.
+    pub references: Option<References>,
+}
+
+impl App {
+    /// Whether `window` belongs to this app, by its Linux class or Windows executable, ignoring case.
+    #[must_use]
+    pub fn owns(&self, window: &WindowApp) -> bool {
+        self.classes
+            .iter()
+            .chain(&self.executables)
+            .any(|name| name.eq_ignore_ascii_case(window.app()))
+    }
+}
+
+/// The references an app turns into links when one is picked from its menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum References {
+    /// T3 Code: `#<n>` at the caret opens its pull request menu, and picking an entry attaches
+    /// that pull request to the draft.
+    T3PullRequest,
+}
+
+impl References {
+    /// The accessible name of the menu the app lists these references in; in another language
+    /// nothing matches.
+    #[must_use]
+    pub fn menu(self) -> &'static str {
+        match self {
+            Self::T3PullRequest => "Pull requests",
+        }
+    }
+
+    /// Whether menu entry `entry` is reference `number`; T3 Code names one `<state> #<n> <title>`.
+    #[must_use]
+    pub fn names(self, entry: &str, number: u32) -> bool {
+        match self {
+            Self::T3PullRequest => {
+                entry.split_whitespace().nth(1) == Some(format!("#{number}").as_str())
+            }
+        }
+    }
+}
+
+/// A reference dictated into an app that links it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// What the app links it as.
+    pub kind: References,
+    /// Its number, above zero.
+    pub number: u32,
+}
+
+/// What came of asking the bound window to link a pull request reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linking {
+    /// The app highlighted that pull request and Tab picked it.
+    Linked,
+    /// The app highlighted no entry for that pull request in time, so no key was pressed.
+    NotOffered,
+}
+
+/// Why GNOME can't link references.
+pub(crate) const NO_APP_KNOWN: &str =
+    "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.";
+/// T3 Code waits 180 ms before it looks a pull request up, and Chromium shares its page only a
+/// moment after the first read.
+const LINK_WAIT: Duration = Duration::from_secs(3);
+const LINK_POLL: Duration = Duration::from_millis(50);
+/// Caps the reads when they return at once, as test fakes' do.
+const LINK_POLLS: u32 = 60;
+
+/// Reads the menu `reference` is listed in with `selected` until its selected entry is that
+/// reference, pausing with `pause` between reads; whether it was before the wait ran out.
+fn offered<E>(
+    reference: Reference,
+    mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
+    mut pause: impl FnMut(Duration),
+) -> Result<bool, E> {
+    let started = Instant::now();
+    for _ in 0..LINK_POLLS {
+        if selected(reference.kind.menu())?
+            .is_some_and(|entry| reference.kind.names(&entry, reference.number))
+        {
+            return Ok(true);
+        }
+        if started.elapsed() >= LINK_WAIT {
+            break;
+        }
+        pause(LINK_POLL);
+    }
+    Ok(false)
 }
 
 /// The outcome after publishing the WAV. A paste shortcut has no receipt from the app.
@@ -450,6 +543,20 @@ pub trait Host: Send + Sync {
         enter: bool,
     ) -> Result<Delivered, HostError>;
 
+    /// Waits a bounded time for `target`'s open menu to highlight `reference`, which a paste
+    /// ending in it opens, then presses Tab to pick it. Never presses Enter, and
+    /// presses nothing unless that entry is highlighted.
+    ///
+    /// # Errors
+    /// [`HostError::Unsupported`] when this desktop cannot read the menu;
+    /// [`HostError::NothingTyped`] when the target closed or lost focus;
+    /// [`HostError::MaybePartial`] when it is not known whether Tab reached the window.
+    fn link_reference(
+        &self,
+        target: &Self::Target,
+        reference: Reference,
+    ) -> Result<Linking, HostError>;
+
     /// Puts `text` on the clipboard.
     ///
     /// # Errors
@@ -533,6 +640,42 @@ pub trait Host: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reference_is_offered_once_its_menu_selects_exactly_that_entry() {
+        for (shown, offered_now, reads) in [
+            (
+                Some((3, "Pull requests", "Merged #1114 test(desktop): a bench")),
+                true,
+                3,
+            ),
+            (Some((1, "Pull requests", "Open #11140 other")), false, 60),
+            (
+                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                false,
+                60,
+            ),
+            (Some((1, "Pull requests", "#1114")), false, 60),
+            (Some((1, "Issues", "Open #1114 title")), false, 60),
+            (None, false, 60),
+        ] {
+            let mut count = 0;
+            let found = offered(
+                Reference {
+                    kind: References::T3PullRequest,
+                    number: 1114,
+                },
+                |menu| {
+                    count += 1;
+                    Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
+                        (count >= after && list == menu).then(|| entry.to_owned())
+                    }))
+                },
+                |_| {},
+            );
+            assert_eq!((found, count), (Ok(offered_now), reads), "{shown:?}");
+        }
+    }
 
     #[test]
     fn a_window_app_displays_only_the_app_name() {

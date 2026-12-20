@@ -3,6 +3,7 @@
 mod announce;
 mod clipboard;
 mod field;
+mod menu;
 mod overlay;
 mod pipe;
 mod win32;
@@ -13,8 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    MAYBE_PASTED, Modifier, PasteText, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError, Linking,
+    MAYBE_PASTED, Modifier, PasteText, Reference, RequestServer, Restored, ShellCheck, WebUrl,
+    WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -93,6 +95,9 @@ pub trait Win32: Send + Sync + 'static {
     /// checked with the clipboard held; `false` when something newer was copied.
     fn restore_clipboard(&self, clips: &[Clip], written: u32) -> Result<bool, ClipboardRefusal>;
     fn open_url(&self, url: &str) -> bool;
+    /// The name of the selected item in the list named `list` inside `window`, read through UI
+    /// Automation; `None` when there is no such list or item, or the app shares none.
+    fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String>;
 }
 
 /// A clipboard format: a standard or registered format's ID, or a marker registered by name.
@@ -686,6 +691,10 @@ impl<A: Win32> Host for Windows<A> {
         Ok(delivered)
     }
 
+    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference)
+    }
+
     fn copy(&self, text: &str) -> Result<(), HostError> {
         self.set_copy(&dictation(text)).map(drop)
     }
@@ -884,15 +893,16 @@ impl<A: Win32> Host for Windows<A> {
     }
 }
 
-fn nothing_typed(notice: &str) -> HostError {
+pub(super) fn nothing_typed(notice: &str) -> HostError {
     HostError::NothingTyped(notice.to_owned())
 }
 
+pub(super) const VK_TAB: u16 = 0x09;
 const VK_RETURN: u16 = 0x0D;
 const VK_CONTROL: u16 = 0x11;
 const VK_V: u16 = 0x56;
 
-fn tap(key: u16) -> [KeyEvent; 2] {
+pub(super) fn tap(key: u16) -> [KeyEvent; 2] {
     [false, true].map(|release| KeyEvent { key, release })
 }
 
@@ -980,7 +990,7 @@ mod tests {
     use super::*;
     use crate::config::DesktopConfig;
     use crate::delivery::Delivery;
-    use crate::host::Shortcut;
+    use crate::host::{References, Shortcut};
     use crate::metrics::Recorder;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -1035,6 +1045,8 @@ mod tests {
         browser_open: bool,
         titles: HashMap<Hwnd, String>,
         classes: HashMap<Hwnd, String>,
+        /// This window's pull request menu selects this item.
+        menu: Option<(Hwnd, &'static str)>,
     }
 
     struct Fake(Mutex<State>);
@@ -1177,6 +1189,13 @@ mod tests {
             }
             Self::write(&mut state, clips).map(|_| true)
         }
+        fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
+            let state = self.0.lock().unwrap();
+            state
+                .menu
+                .filter(|&(menu, _)| menu == window && list == "Pull requests")
+                .map(|(_, item)| item.to_owned())
+        }
         fn open_url(&self, url: &str) -> bool {
             let mut state = self.0.lock().unwrap();
             if state.browser_open {
@@ -1218,6 +1237,7 @@ mod tests {
             classes: Vec::new(),
             executables: executables.iter().map(|name| (*name).to_owned()).collect(),
             shortcut,
+            references: None,
         }
     }
 
@@ -1288,6 +1308,37 @@ mod tests {
             nothing_typed_text(desktop.capture_target().unwrap_err()),
             "Thalvi could not tell which program the window in front belongs to."
         );
+    }
+
+    #[test]
+    fn tab_picks_a_pull_request_only_once_its_window_selects_it_in_front() {
+        let tab = || vec![tap(VK_TAB).to_vec()];
+        for (menu, front, linked, sent) in [
+            (NOTEPAD, NOTEPAD, Ok(Linking::Linked), tab()),
+            (EDITOR, NOTEPAD, Ok(Linking::NotOffered), Vec::new()),
+            (
+                NOTEPAD,
+                OTHER,
+                Err(HostError::NothingTyped(
+                    "The window changed before Thalvi could link the pull request.".to_owned(),
+                )),
+                Vec::new(),
+            ),
+        ] {
+            let desktop = windows(Fake::desktop());
+            let target = desktop.capture_target().unwrap();
+            desktop.api.with(|state| {
+                state.menu = Some((menu, "Open #1114 title"));
+                state.foreground = Some(front);
+                state.focus_grants = Some(NOTEPAD);
+            });
+            let reference = Reference {
+                kind: References::T3PullRequest,
+                number: 1114,
+            };
+            assert_eq!(desktop.link_reference(&target, reference), linked);
+            desktop.api.read(|state| assert_eq!(state.sent, sent));
+        }
     }
 
     #[test]
@@ -1362,6 +1413,9 @@ mod tests {
             }
             fn open_url(&self, url: &str) -> bool {
                 self.0.open_url(url)
+            }
+            fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
+                self.0.selected_in_list(window, list)
             }
         }
         assert!(matches!(

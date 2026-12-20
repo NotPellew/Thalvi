@@ -345,6 +345,8 @@ mod tests {
             ("links SEMIKOLON rechts", "links; rechts"),
             ("see hashtag topic", "see #topic"),
             ("HASH SIGN topic", "#topic"),
+            ("look at PR hashtag 1114 please", "look at PR #1114 please"),
+            ("pull request hash sign 7.", "pull request #7."),
             ("write at sign Sam", "write @Sam"),
             ("schreib AT-ZEICHEN Sam", "schreib @Sam"),
             ("file underscore name", "file_name"),

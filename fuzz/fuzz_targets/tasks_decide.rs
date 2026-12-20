@@ -34,6 +34,7 @@ fn script(line: &str) -> Option<Script> {
                 classes: vec!["app".to_owned()],
                 executables: Vec::new(),
                 shortcut: None,
+                references: None,
             },
         },
         _ => return None,

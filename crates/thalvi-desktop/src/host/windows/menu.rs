@@ -1,0 +1,40 @@
+//! Picks a pull request from an app's open menu, only once UI Automation shows it selected.
+
+use std::convert::Infallible;
+
+use super::{Target, VK_TAB, Win32, Windows, nothing_typed, tap};
+use crate::host::{HostError, Linking, Reference};
+
+impl<A: Win32> Windows<A> {
+    /// Polls the bound window's menu and presses Tab once it selects exactly `reference`.
+    pub(super) fn pick_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+    ) -> Result<Linking, HostError> {
+        let window = target
+            .window()
+            .ok_or_else(|| nothing_typed("There was no window to link the pull request in."))?;
+        let process = self.live_process(target)?;
+        self.check_input_reaches(&process)?;
+        let offered = super::super::offered(
+            reference,
+            |list| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
+            |pause| self.api.sleep(pause),
+        )
+        .unwrap_or_else(|never| match never {});
+        if !offered {
+            return Ok(Linking::NotOffered);
+        }
+        if self.api.foreground() != Some(window) {
+            return Err(nothing_typed(
+                "The window changed before Thalvi could link the pull request.",
+            ));
+        }
+        self.send(
+            &tap(VK_TAB),
+            "Thalvi may or may not have picked the pull request. Check the window.",
+        )?;
+        Ok(Linking::Linked)
+    }
+}
