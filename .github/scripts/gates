@@ -213,6 +213,7 @@ gate_formal() {
 # Needs cargo-xwin with LLVM's clang-cl, llvm-lib and llvm-rc on PATH. On Linux this lints the
 # Windows build so a mistake in host/windows.rs shows before CI does.
 gate_windows_lint() {
+  desktop_ui
   step cargo xwin clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- --deny warnings
 }
 
@@ -256,7 +257,7 @@ run_all() {
       ;;
     MINGW* | MSYS* | CYGWIN*)
       runnable=(docs desktop-windows package-windows)
-      skipped=(desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
+      skipped=(desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal windows-lint)
       reason="CI runs it on Linux"
       ;;
     *)

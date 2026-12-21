@@ -220,20 +220,33 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 
 # hooks warning: printed when core.hooksPath is unset and CI is unset.
+# GIT_CONFIG_GLOBAL/SYSTEM isolate from the host's git config.
 git switch -q --detach main
 git config --unset core.hooksPath 2>/dev/null || true
 echo note > README.md
 git add -A
 git commit -q --allow-empty -m change
-out=$(env -u CI GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+out=$(env -u CI GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
 if [[ $out != *"WARNING: git hooks are off"* ]]; then
   printf 'FAIL hooks warning not printed when core.hooksPath unset: %q\n' "$out" >&2
   status=1
 fi
 
+# hooks warning: printed exactly once when units resolve to all (run_changed delegates to run_all).
+git switch -q --detach main
+echo '# change' > Cargo.toml
+git add -A
+git commit -q -m change
+out=$(env -u CI GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+warning_count=$(grep -c 'WARNING: git hooks are off' <<<"$out" || true)
+if [[ $warning_count != 1 ]]; then
+  printf 'FAIL hooks warning printed %s times (want 1) when units=all: %q\n' "$warning_count" "$out" >&2
+  status=1
+fi
+
 # hooks warning: not printed when core.hooksPath is .githooks.
 git config core.hooksPath .githooks
-out=$(env -u CI GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+out=$(env -u CI GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
 if [[ $out == *"WARNING: git hooks are off"* ]]; then
   printf 'FAIL hooks warning printed when core.hooksPath=.githooks: %q\n' "$out" >&2
   status=1
@@ -241,7 +254,7 @@ fi
 git config --unset core.hooksPath
 
 # hooks warning: not printed when CI is set.
-out=$(CI=true GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+out=$(CI=true GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
 if [[ $out == *"WARNING: git hooks are off"* ]]; then
   printf 'FAIL hooks warning printed when CI=true: %q\n' "$out" >&2
   status=1
