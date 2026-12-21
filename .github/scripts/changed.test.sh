@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The hooks-warning cases set or clear CI per invocation; an inherited CI (CI
+# runners set CI=true) would silence the warning and fail them.
+unset CI
+
 script="$(cd "$(dirname "$0")" && pwd)/changed"
 scripts=$(dirname "$script")
 repo=$(mktemp -d)
