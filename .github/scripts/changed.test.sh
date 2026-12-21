@@ -23,6 +23,24 @@ git add -A
 git commit -q -m base
 status=0
 
+# Hermetic cargo-xwin: strip it from PATH so existing plan cases see the SKIPPED row,
+# and provide a fake for the windows-lint plan cases.
+fake_bin=$(mktemp -d)
+trap 'rm -rf "$repo" "$fake_bin"' EXIT
+cat > "$fake_bin/cargo-xwin" <<'EOF'
+#!/usr/bin/env bash
+echo "fake cargo-xwin: $*"
+EOF
+chmod +x "$fake_bin/cargo-xwin"
+no_xwin_path=""
+IFS=':' read -ra path_dirs <<< "$PATH"
+for dir in "${path_dirs[@]}"; do
+  if [[ ! -x $dir/cargo-xwin ]]; then
+    no_xwin_path="${no_xwin_path:+$no_xwin_path:}$dir"
+  fi
+done
+PATH=$no_xwin_path
+
 check() {
   local want=$1 got
   shift
@@ -135,6 +153,99 @@ if [[ -n $all_plan ]]; then
 fi
 plan 'PLAN gates docs' README.md
 plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $desktop_gate PLAN gates speech${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/a.rs speech/asr/app.py
+
+# windows-lint: with cargo-xwin on PATH, a desktop change plans the windows-lint row (Linux only).
+if [[ $(uname -s) == Linux ]]; then
+  git switch -q --detach main
+  mkdir -p crates/thalvi-desktop/src
+  echo 'pub fn x() {}' > crates/thalvi-desktop/src/x.rs
+  git add -A
+  git commit -q -m change
+  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  if [[ $out != *"PLAN gates windows-lint"* ]]; then
+    printf 'FAIL windows-lint not planned for desktop change with cargo-xwin: %q\n' "$out" >&2
+    status=1
+  fi
+
+  # windows-lint: an app-only change also plans windows-lint with cargo-xwin.
+  git switch -q --detach main
+  mkdir -p crates/thalvi-app/src
+  echo 'pub fn y() {}' > crates/thalvi-app/src/y.rs
+  git add -A
+  git commit -q -m change
+  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  if [[ $out != *"PLAN gates windows-lint"* ]]; then
+    printf 'FAIL windows-lint not planned for app change with cargo-xwin: %q\n' "$out" >&2
+    status=1
+  fi
+
+  # windows-lint: without cargo-xwin, the SKIPPED line appears and no PLAN row is emitted.
+  git switch -q --detach main
+  mkdir -p crates/thalvi-desktop/src
+  echo 'pub fn z() {}' > crates/thalvi-desktop/src/z.rs
+  git add -A
+  git commit -q -m change
+  out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  if [[ $out != *"SKIPPED windows-lint (cargo-xwin is not installed)"* ]]; then
+    printf 'FAIL windows-lint SKIPPED line missing without cargo-xwin: %q\n' "$out" >&2
+    status=1
+  fi
+  if [[ $out == *"PLAN gates windows-lint"* ]]; then
+    printf 'FAIL windows-lint planned without cargo-xwin: %q\n' "$out" >&2
+    status=1
+  fi
+
+  # windows-lint: a speech-only change does not plan windows-lint even with cargo-xwin.
+  git switch -q --detach main
+  mkdir -p speech/asr
+  echo 'x' > speech/asr/app.py
+  git add -A
+  git commit -q -m change
+  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  if [[ $out == *"PLAN gates windows-lint"* ]]; then
+    printf 'FAIL windows-lint planned for speech-only change: %q\n' "$out" >&2
+    status=1
+  fi
+
+  # windows-lint: gates all includes the row in the plan with cargo-xwin.
+  git switch -q --detach main
+  echo '# change' > Cargo.toml
+  git add -A
+  git commit -q -m change
+  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  if [[ $out != *"PLAN gates windows-lint"* ]]; then
+    printf 'FAIL windows-lint not in gates all plan with cargo-xwin: %q\n' "$out" >&2
+    status=1
+  fi
+fi
+
+# hooks warning: printed when core.hooksPath is unset and CI is unset.
+git switch -q --detach main
+git config --unset core.hooksPath 2>/dev/null || true
+echo note > README.md
+git add -A
+git commit -q --allow-empty -m change
+out=$(env -u CI GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+if [[ $out != *"WARNING: git hooks are off"* ]]; then
+  printf 'FAIL hooks warning not printed when core.hooksPath unset: %q\n' "$out" >&2
+  status=1
+fi
+
+# hooks warning: not printed when core.hooksPath is .githooks.
+git config core.hooksPath .githooks
+out=$(env -u CI GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+if [[ $out == *"WARNING: git hooks are off"* ]]; then
+  printf 'FAIL hooks warning printed when core.hooksPath=.githooks: %q\n' "$out" >&2
+  status=1
+fi
+git config --unset core.hooksPath
+
+# hooks warning: not printed when CI is set.
+out=$(CI=true GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+if [[ $out == *"WARNING: git hooks are off"* ]]; then
+  printf 'FAIL hooks warning printed when CI=true: %q\n' "$out" >&2
+  status=1
+fi
 
 # A real Markdown-only dispatch still checks the agent docs.
 git switch -q --detach main

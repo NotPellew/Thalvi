@@ -144,7 +144,9 @@ Locally, run checks in three stages; none replaces a required CI result.
   desktop UI built first (`npm ci`, then `npm run build`, each with
   `--prefix crates/thalvi-app/ui`).
 - **Before pushing:** run `.github/scripts/gates changed origin/main HEAD` on
-  the committed change. Report gates this OS can't run as skipped.
+  the committed change. Report gates this OS can't run as skipped. Linux also
+  runs `windows-lint` with `cargo-xwin` (`cargo install cargo-xwin`; MS CRT/SDK
+  terms); else `SKIPPED windows-lint`.
 - **After pushing:** check [PR CI](.github/workflows/ci.yml). See
   [Heavy CI](.github/workflows/heavy.yml) for checks on `main`, including the
   GNOME AppImage smoke and Hyprland AppImage end-to-end checks.

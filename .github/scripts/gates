@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 SHELLCHECK=(pipx run --spec shellcheck-py==0.11.0.1 shellcheck)
-components=(docs desktop-linux package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal)
+components=(docs desktop-linux package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal windows-lint)
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -210,6 +210,22 @@ gate_formal() {
   step python3 .github/scripts/formal-checks.py
 }
 
+# Needs cargo-xwin with LLVM's clang-cl, llvm-lib and llvm-rc on PATH. On Linux this lints the
+# Windows build so a mistake in host/windows.rs shows before CI does.
+gate_windows_lint() {
+  step cargo xwin clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- --deny warnings
+}
+
+has_cargo_xwin() {
+  command -v cargo-xwin >/dev/null 2>&1
+}
+
+hooks_warning() {
+  if [[ -z ${CI:-} && $(git config core.hooksPath) != .githooks ]]; then
+    echo "WARNING: git hooks are off (core.hooksPath is not .githooks); local checks will not run. Fix: git config core.hooksPath .githooks" >&2
+  fi
+}
+
 run_component() {
   case $1 in
     desktop-linux) gate_desktop_linux ;;
@@ -223,16 +239,21 @@ run_component() {
     release) gate_release ;;
     formal) gate_formal ;;
     docs) gate_docs ;;
+    windows-lint) gate_windows_lint ;;
   esac
 }
 
 run_all() {
   local runnable skipped reason component
+  hooks_warning
   case $(uname -s) in
     Linux)
       runnable=(docs desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
       skipped=(desktop-windows package-windows)
       reason="needs Windows"
+      if has_cargo_xwin; then
+        runnable+=(windows-lint)
+      fi
       ;;
     MINGW* | MSYS* | CYGWIN*)
       runnable=(docs desktop-windows package-windows)
@@ -246,6 +267,9 @@ run_all() {
   esac
   if [[ ${GATES_DRY_RUN:-0} == 1 ]]; then
     printf 'PLAN gates %s\n' "${runnable[@]}"
+    if [[ $(uname -s) == Linux ]] && ! has_cargo_xwin; then
+      echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
+    fi
     return 0
   fi
   for component in "${runnable[@]}"; do
@@ -256,6 +280,9 @@ run_all() {
   for component in "${skipped[@]}"; do
     echo "SKIPPED $component ($reason); it did not run and is not reported as passed"
   done
+  if [[ $(uname -s) == Linux ]] && ! has_cargo_xwin; then
+    echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
+  fi
   echo "PASSED ${runnable[*]}"
 }
 
@@ -275,6 +302,7 @@ plan() {
 # Linux formal and fuzz-build for affected changes. `all` runs the full suite. Docs always runs.
 run_changed() {
   local base=${1:-origin/main} head=${2:-HEAD} units platform desktop_gate pkgs=""
+  hooks_warning
   units=$(.github/scripts/changed "$base" "$head")
   echo "Changed units: $units"
   if [[ $units == all ]]; then
@@ -293,6 +321,13 @@ run_changed() {
     pkgs=${pkgs% }
     pkgs=${pkgs:-none}
     TESTS="$pkgs" plan "TESTS='$pkgs' gates $desktop_gate" run_component "$desktop_gate"
+  fi
+  if [[ $platform == Linux && ( " $units " == *" desktop "* || " $units " == *" app "* ) ]]; then
+    if has_cargo_xwin; then
+      plan "gates windows-lint" run_component windows-lint
+    else
+      echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
+    fi
   fi
   if [[ " $units " == *" desktop-ui "* ]]; then
     plan "gates desktop-ui" run_component desktop-ui
