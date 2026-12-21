@@ -26,7 +26,7 @@
 # bytes without text, 1544 with, against the seat's 34206 on Hyprland 0.53.3),
 # and targets then cannot decode sendshortcut keys against it, so a wtype hold
 # measures wtype's keymap, not the modifier. One table row keeps a wtype hold
-# to record that artifact. Building vkhold needs wayland-scanner, a C compiler
+# to record that artifact. Building the tools needs wayland-scanner, a C compiler
 # and the wayland-client dev files.
 #
 # Rows: "none" (no second keyboard), "keyboard" (second keyboard, full keymap,
@@ -35,12 +35,28 @@
 # artifact). A compositor probe A/B/A tests `sendshortcut` itself with and
 # without each keyboard, recorded in OUT_DIR/compositor-probe.txt.
 #
+# A connected keyboard is not proof a modifier is held, so each proof case also
+# asserts the real state: modwatch.c (built at run time like vkhold) maps a tiny
+# window and logs the seat's modifier mask as Wayland events; focusing it samples
+# the state at that moment. The expected mask must be observed before the feed
+# and again after delivery, before the hold is released — a hold that never
+# holds, or dies before the paste, is a rig error and fails the run. The samples
+# are recorded in OUT_DIR/held-state.txt. The wtype row keeps no assertion: its
+# artifact is the keymap, not the modifier. vkhold releases its key and zeroes
+# the modifiers on SIGTERM, so no later window is told a key is still down.
+#
+# HELD_TARGETS and HELD_MODS (space-separated) override the default matrix, so a
+# planted fault can be demonstrated against this exact script, e.g.
+# HELD_MODS=ctrl HELD_TARGETS="gtk terminal".
+#
 # The on-device Nemotron model transcribes; the model files are hardlinked from
 # the read-only cache at $THALVI_RIG_BASE/models (seeded once from
 # THALVI_MODEL_CACHE or ~/.local/share/thalvi/models), so the run is --offline
-# and calls no paid service. Exit 0 when every proof case arrives intact, 1 when
-# any proof case measured otherwise or the rig failed. Only virtual keyboards are
-# measured here; a physical held keyboard is a separate, unproven case.
+# and calls no paid service. Exit 0 when every proof case arrives intact with
+# the expected modifier observed held before the feed and after delivery, 1 when
+# any proof case measured otherwise, a held-state assertion failed, or the rig
+# failed. Only virtual keyboards are measured here; a physical held keyboard is
+# a separate, unproven case.
 set -euo pipefail
 
 [[ $# -eq 2 && -x $1 ]] || { echo "usage: held-modifier BIN OUT_DIR" >&2; exit 2; }
@@ -86,21 +102,28 @@ seed_models() {
   done
 }
 
-# Build the hold tool from the committed source and protocol file.
-build_vkhold() {
+# Build the hold tool and the state probe from the committed sources and
+# protocol files.
+build_tools() {
   local xml=$scripts/virtual-keyboard-unstable-v1.xml
+  local xdg_xml=$scripts/xdg-shell.xml
   if ! command -v wayland-scanner > /dev/null || ! command -v cc > /dev/null \
     || ! pkg-config --exists wayland-client; then
-    echo "vkhold needs wayland-scanner, cc and the wayland-client dev files" >&2
+    echo "the tools need wayland-scanner, cc and the wayland-client dev files" >&2
     exit 1
   fi
-  [[ -f $xml && -f $scripts/vkhold.c ]] || { echo "vkhold source missing next to this script" >&2; exit 1; }
+  [[ -f $xml && -f $xdg_xml && -f $scripts/vkhold.c && -f $scripts/modwatch.c ]] \
+    || { echo "tool sources missing next to this script" >&2; exit 1; }
   mkdir -p "$probe/vkbuild"
   wayland-scanner client-header "$xml" "$probe/vkbuild/vk-protocol.h"
   wayland-scanner private-code "$xml" "$probe/vkbuild/vk-protocol.c"
+  wayland-scanner client-header "$xdg_xml" "$probe/vkbuild/xdg-shell-protocol.h"
+  wayland-scanner private-code "$xdg_xml" "$probe/vkbuild/xdg-shell-protocol.c"
   local -a pkg_flags
   read -ra pkg_flags <<< "$(pkg-config --cflags --libs wayland-client)"
   cc -O2 -Wall -I"$probe/vkbuild" -o "$probe/vkhold" "$scripts/vkhold.c" "$probe/vkbuild/vk-protocol.c" \
+    "${pkg_flags[@]}"
+  cc -O2 -Wall -I"$probe/vkbuild" -o "$probe/modwatch" "$scripts/modwatch.c" "$probe/vkbuild/xdg-shell-protocol.c" \
     "${pkg_flags[@]}"
 }
 
@@ -168,6 +191,38 @@ gtk_address() { "$rig" hypr "$run" clients -j | jq -er 'first(.[] | select(.clas
 
 focused_is() { "$rig" hypr "$run" activewindow -j 2>/dev/null | jq -e --arg a "$1" '.address == $a' > /dev/null; }
 
+modwatch_address() { "$rig" hypr "$run" clients -j | jq -er 'first(.[] | select(.class == "org.thalvi.rig.Modwatch" or .title == "modwatch") | .address)'; }
+
+# Sample the seat's real modifier mask with modwatch, an independent client that
+# maps its own window and logs the state it is sent on focus. Usage:
+# held_state_check TAG PHASE WANT — PHASE is pre (before the feed) or post
+# (after delivery, before the hold is released); WANT is the expected xkb mask.
+# Returns 1 when the sample cannot be taken or the mask differs; the caller
+# turns that into a rig error. modwatch takes focus for the sample, so the
+# caller gives the target its focus back afterwards.
+held_state_check() {
+  local tag=$1 phase=$2 want=$3
+  local log=$run/out/modwatch-$tag-$phase.log addr mask rc=0
+  "$rig" hypr "$run" dispatch exec "/home/rig/e2e/modwatch /tmp/out/modwatch-$tag-$phase.log" > /dev/null
+  if ! addr=$(await 10 "the modwatch window to map ($tag $phase)" modwatch_address); then
+    rc=1
+  elif ! "$rig" hypr "$run" dispatch focuswindow "address:$addr" > /dev/null; then
+    rc=1
+  elif ! await 10 "the modwatch state sample ($tag $phase)" grep -q '^modifiers ' "$log"; then
+    rc=1
+  else
+    mask=$(grep '^modifiers ' "$log" | tail -1 | cut -d' ' -f2)
+    if [[ $mask != "$want" ]]; then
+      printf 'held-state %s %s: wanted mask %s, saw %s\n' "$tag" "$phase" "$want" "${mask:-none}" >&2
+      rc=1
+    else
+      printf 'held-state %s %s: mask %s (want %s)\n' "$tag" "$phase" "$mask" "$want" | tee -a "$out/held-state.txt"
+    fi
+  fi
+  "$rig" hypr "$run" dispatch exec "pkill -x modwatch" > /dev/null 2>&1 || true
+  return $rc
+}
+
 # The modifier hold: vkhold connects a virtual keyboard with the seat's full
 # keymap and holds the modifier until killed; the keyboard's destruction
 # releases it. It runs in the compositor's own namespace (like the victim
@@ -225,7 +280,7 @@ verdict() {
 }
 
 seed_models
-build_vkhold
+build_tools
 
 cat /etc/os-release > "$out/os-release"
 printf 'bin=%s\n' "$(readlink -f "$bin")" > "$out/build.txt"
@@ -261,6 +316,7 @@ mkdir -p "$run/home/e2e"
 cp "$fixture" "$run/home/e2e/dictation-feed.wav"
 cp "$scripts/gtk-field.py" "$run/home/e2e/gtk-field.py"
 cp "$probe/vkhold" "$run/home/e2e/vkhold"
+cp "$probe/modwatch" "$run/home/e2e/modwatch"
 "$rig" victim "$run"
 "$rig" hypr "$run" dispatch exec "python3 /home/rig/e2e/gtk-field.py /tmp/out/gtk-field.jsonl" > /dev/null
 await 20 "the victim terminal to map" victim_address > /dev/null
@@ -347,7 +403,10 @@ rig_errors=0
 retries=0
 max_retries=2
 notes=()
-mods=(none keyboard ctrl alt shift wtype-ctrl)
+# Optional scoping (space-separated) so a planted fault can be demonstrated
+# against this exact script; the default is the full matrix.
+read -ra targets <<< "${HELD_TARGETS:-gtk terminal}"
+read -ra mods <<< "${HELD_MODS:-none keyboard ctrl alt shift wtype-ctrl}"
 
 mod_label() {
   case $1 in
@@ -389,6 +448,21 @@ run_case() {
       await 10 "the $mod hold to register ($tag)" keyboards_above "$base_kbs" || { results[$tag]="rig-error: hold did not register"; rig_errors=1; hold_end; return; }
       ;;
   esac
+  # Assert the modifier is really depressed before the feed: a connected
+  # keyboard is not proof of a held modifier. The wtype row keeps no
+  # assertion — its artifact is the keymap, not the modifier.
+  if [[ $mod != wtype-ctrl ]]; then
+    if ! held_state_check "$tag" pre "$(mod_mask "$mod")"; then
+      results[$tag]="rig-error: modifier not held before feed (want mask $(mod_mask "$mod"))"
+      rig_errors=1
+      [[ $mod == none ]] || hold_end
+      return
+    fi
+    # modwatch took focus for the sample; the wake word binds the focused
+    # window, so give the target its focus back before the feed.
+    "$rig" hypr "$run" dispatch focuswindow "address:$addr" > /dev/null
+    await 10 "the $target to take focus back ($tag)" focused_is "$addr" || { results[$tag]="rig-error: no focus after the state sample"; rig_errors=1; [[ $mod == none ]] || hold_end; return; }
+  fi
   if ! feed_and_capture "$tag" "$out/feed-$tag.json"; then
     # A feed that starts no capture is retried once and recorded. The cause of
     # a miss is not assumed; more than $max_retries retries in one run fails
@@ -428,6 +502,16 @@ run_case() {
       fi
     fi
   fi
+  # Assert the modifier is still held at paste time: sample after delivery,
+  # before the hold is released. A hold that died early fails here even when
+  # the paste itself arrived intact.
+  if [[ $mod != wtype-ctrl && -n ${results[$tag]:-} && ${results[$tag]:-} != rig-error:* ]]; then
+    if ! held_state_check "$tag" post "$(mod_mask "$mod")"; then
+      results[$tag]="rig-error: modifier not still held after delivery (want mask $(mod_mask "$mod"); read-back was: ${results[$tag]})"
+      rig_errors=1
+    fi
+    "$rig" hypr "$run" dispatch focuswindow "address:$addr" > /dev/null 2>&1 || true
+  fi
   [[ -s $out/state-$tag.json ]] || save_state "$out/state-$tag.json"
   cp "$log" "$out/case-$tag.txt" 2>/dev/null || true
   if [[ $mod != none ]]; then
@@ -439,7 +523,7 @@ run_case() {
   printf '%s: %s\n' "$tag" "${results[$tag]}"
 }
 
-for target in gtk terminal; do
+for target in "${targets[@]}"; do
   for mod in "${mods[@]}"; do
     run_case "$target" "$mod"
   done
@@ -461,11 +545,12 @@ done
     printf '| %s | %s | %s |\n' "$(mod_label "$mod")" "${results[gtk-$mod]:-not run}" "${results[terminal-$mod]:-not run}"
   done
   echo
-  for target in gtk terminal; do
+  for target in "${targets[@]}"; do
     for mod in "${mods[@]}"; do
       tag=$target-$mod
       if [[ ${results[$tag]:-} != intact ]]; then
-        headline=$(jq -r '.failure.headline // empty' "$out/state-$tag.json" 2>/dev/null)
+        # A case that failed before its state was saved has no state file.
+        headline=$(jq -r '.failure.headline // empty' "$out/state-$tag.json" 2>/dev/null || true)
         printf 'case %s: %s%s\n' "$tag" "${results[$tag]:-not run}" "${headline:+ (app: $headline)}"
       fi
     done
@@ -479,9 +564,12 @@ done
 (( rig_errors == 0 )) || { echo "rig errors occurred (see above)" >&2; exit 1; }
 # The wtype row documents the stub-keymap artifact; it is not a proof row, so
 # its outcome does not decide the exit code.
-for target in gtk terminal; do
-  for mod in none keyboard ctrl alt shift; do
-    [[ ${results[$target-$mod]} == intact ]] || { echo "case $target-$mod measured: ${results[$target-$mod]}" >&2; exit 1; }
+for target in "${targets[@]}"; do
+  for mod in "${mods[@]}"; do
+    if [[ $mod == wtype-ctrl ]]; then
+      continue
+    fi
+    [[ ${results[$target-$mod]:-} == intact ]] || { echo "case $target-$mod measured: ${results[$target-$mod]:-not run}" >&2; exit 1; }
   done
 done
 echo "held-modifier: every proof case arrived intact"

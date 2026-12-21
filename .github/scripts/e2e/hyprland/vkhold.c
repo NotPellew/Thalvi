@@ -3,8 +3,9 @@
 // MASK is the xkb modifier mask: 1 shift, 4 ctrl, 8 alt; 0 connects the keyboard
 // holding nothing. The keyboard uploads the keymap the seat sends us, so targets
 // decode compositor-sent keys (hyprctl dispatch sendshortcut) exactly as they do
-// with no second keyboard connected. Killing the process destroys the keyboard,
-// which releases the modifier.
+// with no second keyboard connected. On SIGTERM/SIGINT it sends the key release
+// and zero modifiers before exiting, so no later window is told a key is still
+// down; the keyboard's destruction then releases everything else.
 //
 // wtype cannot be used for this: it uploads a minimal keymap built from the keys
 // it types (measured 1509 bytes without text, 1544 with, against the seat's
@@ -16,6 +17,7 @@
 //   wayland-scanner private-code virtual-keyboard-unstable-v1.xml vk-protocol.c
 //   cc -O2 -o vkhold vkhold.c vk-protocol.c $(pkg-config --cflags --libs wayland-client)
 #define _GNU_SOURCE
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +31,12 @@ static struct wl_keyboard *keyboard;
 static struct zwp_virtual_keyboard_manager_v1 *manager;
 static int keymap_fd = -1;
 static uint32_t keymap_size;
+static volatile sig_atomic_t stop;
+
+static void on_stop(int sig) {
+    (void)sig;
+    stop = 1;
+}
 
 static void seat_capabilities(void *data, struct wl_seat *s, uint32_t capabilities) {
     if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard)
@@ -104,6 +112,19 @@ int main(int argc, char **argv) {
     zwp_virtual_keyboard_v1_modifiers(vk, mask, 0, 0, 0);
     wl_display_roundtrip(display);
 
-    for (;;)
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_stop;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    while (!stop)
         pause();
+
+    /* Release cleanly before the keyboard disappears: the key release and zero
+       modifiers, so no later window is told a key is still down. */
+    if (key)
+        zwp_virtual_keyboard_v1_key(vk, 0, key, WL_KEYBOARD_KEY_STATE_RELEASED);
+    zwp_virtual_keyboard_v1_modifiers(vk, 0, 0, 0, 0);
+    wl_display_roundtrip(display);
+    return 0;
 }

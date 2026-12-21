@@ -222,12 +222,25 @@ dictation, "paste that") into a focused GTK 4 text field (`e2e/hyprland/gtk-fiel
 every buffer change and clears on SIGUSR1) and into the `victim` terminal, once per row: no second
 keyboard, a second virtual keyboard holding no modifier, one holding Ctrl, Alt or Shift, and one
 holding Ctrl via `wtype`. OUT_DIR receives the measured table, each case's read-back and app
-state, the compositor probe, the isolation proof and the rig logs. Exit 0 only when every proof
-case arrives intact; the `wtype` row documents the stub-keymap artifact and does not decide the
-exit code. BIN is a debug build as in [Build the commit](#build-the-commit).
+state, the compositor probe, the held-state samples, the isolation proof and the rig logs. Exit 0
+only when every proof case arrives intact with the expected modifier observed held; the `wtype`
+row documents the stub-keymap artifact and does not decide the exit code. BIN is a debug build as
+in [Build the commit](#build-the-commit).
+
+A connected keyboard is not proof a modifier is held, so each proof case also asserts the real
+state with `e2e/hyprland/modwatch.c` (built at run time like vkhold): an independent client that
+maps a tiny window and logs the seat's modifier mask as Wayland events. Focusing its window
+samples the state at that moment; the expected mask (xkb: shift 1, ctrl 4, alt 8) must be observed
+before the feed and again after delivery, before the hold is released — a hold that never holds,
+or dies before the paste, is a rig error and fails the run even when the paste arrived intact.
+The samples land in `held-state.txt`. The `wtype` row keeps no assertion (its artifact is the
+keymap, not the modifier). `HELD_TARGETS` and `HELD_MODS` (space-separated) scope the matrix, so
+a planted fault can be demonstrated against this exact script.
 
 The hold tool is `e2e/hyprland/vkhold.c`, built at run time (needs `wayland-scanner`, a C compiler
-and the wayland-client dev files): a virtual keyboard that uploads the seat's own keymap. `wtype`
+and the wayland-client dev files): a virtual keyboard that uploads the seat's own keymap and
+releases its key and zeroes the modifiers on SIGTERM, so no later window is told a key is still
+down. `wtype`
 cannot hold for this test — it uploads a minimal keymap built from the keys it types (measured
 1509 bytes without text, 1544 with, against the seat's 34206 on Hyprland 0.53.3), and targets
 then cannot decode `sendshortcut` keys against it. The key is delivered (a `WAYLAND_DEBUG` client
