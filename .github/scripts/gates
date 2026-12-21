@@ -245,7 +245,6 @@ run_component() {
 
 run_all() {
   local runnable skipped reason component
-  hooks_warning
   case $(uname -s) in
     Linux)
       runnable=(docs desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
@@ -302,7 +301,6 @@ plan() {
 # Linux formal and fuzz-build for affected changes. `all` runs the full suite. Docs always runs.
 run_changed() {
   local base=${1:-origin/main} head=${2:-HEAD} units platform desktop_gate pkgs=""
-  hooks_warning
   units=$(.github/scripts/changed "$base" "$head")
   echo "Changed units: $units"
   if [[ $units == all ]]; then
@@ -356,6 +354,7 @@ if [[ ${1:-} == changed ]]; then
     usage
     exit 2
   fi
+  hooks_warning
   run_changed "${2:-origin/main}" "${3:-HEAD}"
   exit 0
 fi
@@ -366,6 +365,7 @@ if [[ $# -ne 1 ]]; then
 fi
 
 if [[ $1 == all ]]; then
+  hooks_warning
   run_all
   exit 0
 fi
