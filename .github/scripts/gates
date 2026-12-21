@@ -218,11 +218,16 @@ gate_windows_lint() {
 }
 
 has_cargo_xwin() {
-  command -v cargo-xwin >/dev/null 2>&1
+  command -v cargo-xwin >/dev/null 2>&1 &&
+  command -v clang-cl >/dev/null 2>&1 &&
+  command -v llvm-lib >/dev/null 2>&1 &&
+  command -v llvm-rc >/dev/null 2>&1
 }
 
 hooks_warning() {
-  if [[ -z ${CI:-} && $(git config core.hooksPath) != .githooks ]]; then
+  local hooks_path
+  hooks_path=$(git config core.hooksPath || true)
+  if [[ -z ${CI:-} && $hooks_path != .githooks && $hooks_path != */.githooks ]]; then
     echo "WARNING: git hooks are off (core.hooksPath is not .githooks); local checks will not run. Fix: git config core.hooksPath .githooks" >&2
   fi
 }
@@ -257,7 +262,7 @@ run_all() {
       ;;
     MINGW* | MSYS* | CYGWIN*)
       runnable=(docs desktop-windows package-windows)
-      skipped=(desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal windows-lint)
+      skipped=(desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
       reason="CI runs it on Linux"
       ;;
     *)
@@ -270,6 +275,11 @@ run_all() {
     if [[ $(uname -s) == Linux ]] && ! has_cargo_xwin; then
       echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
     fi
+    case $(uname -s) in
+      MINGW* | MSYS* | CYGWIN*)
+        echo "SKIPPED windows-lint (Linux-only local gate); it did not run and is not reported as passed"
+        ;;
+    esac
     return 0
   fi
   for component in "${runnable[@]}"; do
@@ -283,6 +293,11 @@ run_all() {
   if [[ $(uname -s) == Linux ]] && ! has_cargo_xwin; then
     echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
   fi
+  case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*)
+      echo "SKIPPED windows-lint (Linux-only local gate); it did not run and is not reported as passed"
+      ;;
+  esac
   echo "PASSED ${runnable[*]}"
 }
 

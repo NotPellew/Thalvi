@@ -24,14 +24,18 @@ git commit -q -m base
 status=0
 
 # Hermetic cargo-xwin: strip it from PATH so existing plan cases see the SKIPPED row,
-# and provide a fake for the windows-lint plan cases.
+# and provide fakes for the windows-lint plan cases. has_cargo_xwin checks for
+# cargo-xwin, clang-cl, llvm-lib and llvm-rc, so all four need fakes.
+# Only filter by cargo-xwin: clang-cl lives in /usr/bin alongside git on some systems.
 fake_bin=$(mktemp -d)
 trap 'rm -rf "$repo" "$fake_bin"' EXIT
-cat > "$fake_bin/cargo-xwin" <<'EOF'
+for tool in cargo-xwin clang-cl llvm-lib llvm-rc; do
+  cat > "$fake_bin/$tool" <<'EOF'
 #!/usr/bin/env bash
-echo "fake cargo-xwin: $*"
+echo "fake tool: $(basename "$0") $*"
 EOF
-chmod +x "$fake_bin/cargo-xwin"
+  chmod +x "$fake_bin/$tool"
+done
 no_xwin_path=""
 IFS=':' read -ra path_dirs <<< "$PATH"
 for dir in "${path_dirs[@]}"; do
@@ -257,6 +261,14 @@ git config --unset core.hooksPath
 out=$(CI=true GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
 if [[ $out == *"WARNING: git hooks are off"* ]]; then
   printf 'FAIL hooks warning printed when CI=true: %q\n' "$out" >&2
+  status=1
+fi
+
+# hooks warning: gates all prints it exactly once when core.hooksPath is unset.
+out=$(env -u CI GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GATES_DRY_RUN=1 .github/scripts/gates all 2>&1)
+warning_count=$(grep -c 'WARNING: git hooks are off' <<<"$out" || true)
+if [[ $warning_count != 1 ]]; then
+  printf 'FAIL gates all hooks warning printed %s times (want 1): %q\n' "$warning_count" "$out" >&2
   status=1
 fi
 
