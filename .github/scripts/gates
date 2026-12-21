@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 SHELLCHECK=(pipx run --spec shellcheck-py==0.11.0.1 shellcheck)
-components=(docs desktop-linux package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal)
+components=(docs desktop-linux package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal windows-lint)
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -210,6 +210,39 @@ gate_formal() {
   step python3 .github/scripts/formal-checks.py
 }
 
+# Needs cargo-xwin with LLVM's clang-cl and llvm-rc on PATH. On Linux this lints the
+# Windows build so a mistake in host/windows.rs shows before CI does.
+gate_windows_lint() {
+  desktop_ui
+  step cargo xwin clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- --deny warnings
+}
+
+# Prints the first missing tool for the windows-lint gate, or nothing when all are present.
+windows_lint_missing_tool() {
+  local tool
+  for tool in cargo-xwin clang-cl llvm-rc; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "$tool"
+      return 0
+    fi
+  done
+}
+
+# Prints the SKIPPED line for the windows-lint row, naming the first missing tool.
+skip_windows_lint() {
+  local missing
+  missing=$(windows_lint_missing_tool)
+  echo "SKIPPED windows-lint ($missing is not installed); it did not run and is not reported as passed"
+}
+
+hooks_warning() {
+  local hooks_path
+  hooks_path=$(git config core.hooksPath || true)
+  if [[ -z ${CI:-} && $hooks_path != .githooks && $hooks_path != */.githooks ]]; then
+    echo "WARNING: git hooks are off (core.hooksPath is not .githooks); local checks will not run. Fix: git config core.hooksPath .githooks" >&2
+  fi
+}
+
 run_component() {
   case $1 in
     desktop-linux) gate_desktop_linux ;;
@@ -223,16 +256,20 @@ run_component() {
     release) gate_release ;;
     formal) gate_formal ;;
     docs) gate_docs ;;
+    windows-lint) gate_windows_lint ;;
   esac
 }
 
 run_all() {
-  local runnable skipped reason component
+  local runnable skipped reason component missing
   case $(uname -s) in
     Linux)
       runnable=(docs desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
       skipped=(desktop-windows package-windows)
       reason="needs Windows"
+      if [[ -z $(windows_lint_missing_tool) ]]; then
+        runnable+=(windows-lint)
+      fi
       ;;
     MINGW* | MSYS* | CYGWIN*)
       runnable=(docs desktop-windows package-windows)
@@ -244,19 +281,30 @@ run_all() {
       exit 1
       ;;
   esac
+  missing=$(windows_lint_missing_tool)
   if [[ ${GATES_DRY_RUN:-0} == 1 ]]; then
     printf 'PLAN gates %s\n' "${runnable[@]}"
-    return 0
+  else
+    for component in "${runnable[@]}"; do
+      printf '\n##### gates %s\n' "$component"
+      run_component "$component"
+    done
+    printf '\n'
+    for component in "${skipped[@]}"; do
+      echo "SKIPPED $component ($reason); it did not run and is not reported as passed"
+    done
   fi
-  for component in "${runnable[@]}"; do
-    printf '\n##### gates %s\n' "$component"
-    run_component "$component"
-  done
-  printf '\n'
-  for component in "${skipped[@]}"; do
-    echo "SKIPPED $component ($reason); it did not run and is not reported as passed"
-  done
-  echo "PASSED ${runnable[*]}"
+  case $(uname -s) in
+    Linux)
+      [[ -n $missing ]] && skip_windows_lint
+      ;;
+    MINGW* | MSYS* | CYGWIN*)
+      echo "SKIPPED windows-lint (Linux-only local gate); it did not run and is not reported as passed"
+      ;;
+  esac
+  if [[ ${GATES_DRY_RUN:-0} != 1 ]]; then
+    echo "PASSED ${runnable[*]}"
+  fi
 }
 
 # Runs one planned row: the command itself, or under GATES_DRY_RUN=1 just "PLAN <label>".
@@ -294,6 +342,13 @@ run_changed() {
     pkgs=${pkgs:-none}
     TESTS="$pkgs" plan "TESTS='$pkgs' gates $desktop_gate" run_component "$desktop_gate"
   fi
+  if [[ $platform == Linux && ( " $units " == *" desktop "* || " $units " == *" app "* ) ]]; then
+    if [[ -z $(windows_lint_missing_tool) ]]; then
+      plan "gates windows-lint" run_component windows-lint
+    else
+      skip_windows_lint
+    fi
+  fi
   if [[ " $units " == *" desktop-ui "* ]]; then
     plan "gates desktop-ui" run_component desktop-ui
   fi
@@ -321,6 +376,7 @@ if [[ ${1:-} == changed ]]; then
     usage
     exit 2
   fi
+  hooks_warning
   run_changed "${2:-origin/main}" "${3:-HEAD}"
   exit 0
 fi
@@ -331,6 +387,7 @@ if [[ $# -ne 1 ]]; then
 fi
 
 if [[ $1 == all ]]; then
+  hooks_warning
   run_all
   exit 0
 fi
