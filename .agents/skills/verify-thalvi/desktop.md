@@ -213,6 +213,37 @@ wake cue plays, whether it comes from the microphone or a file, so leave about h
 silence after the wake phrase. Captures fed from a file carry `"source": "file"` in
 `metrics.jsonl`. Pair it with `victim` and `--hosted` to see the text land.
 
+## Paste with a held modifier (Hyprland, issue #780)
+
+`.github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR` runs the whole proof in one command: it
+brings the hosted rig up offline with the on-device model, proves isolation, checks that keyboard
+input reaches both test targets, then feeds the committed `dictation-feed.wav` (wake word, the
+dictation, "paste that") into a focused GTK 4 text field (`e2e/hyprland/gtk-field.py`, which logs
+every buffer change and clears on SIGUSR1) and into the `victim` terminal, once per row: no second
+keyboard, a second virtual keyboard holding no modifier, one holding Ctrl, Alt or Shift, and one
+holding Ctrl via `wtype`. OUT_DIR receives the measured table, each case's read-back and app
+state, the compositor probe, the isolation proof and the rig logs. Exit 0 only when every proof
+case arrives intact; the `wtype` row documents the stub-keymap artifact and does not decide the
+exit code. BIN is a debug build as in [Build the commit](#build-the-commit).
+
+The hold tool is `e2e/hyprland/vkhold.c`, built at run time (needs `wayland-scanner`, a C compiler
+and the wayland-client dev files): a virtual keyboard that uploads the seat's own keymap. `wtype`
+cannot hold for this test — it uploads a minimal keymap built from the keys it types (measured
+1509 bytes without text, 1544 with, against the seat's 34206 on Hyprland 0.53.3), and targets
+then cannot decode `sendshortcut` keys against it. The key is delivered (a `WAYLAND_DEBUG` client
+shows the `wl_keyboard.key` event) but decodes to nothing, and `devices -j` is invalid JSON then,
+so the app cannot read the keymap and its key-name fallback fails loudly with `key not found`
+instead of reporting `Delivered.` with an empty target. A `wtype` hold therefore measures
+wtype's keymap, not the modifier; the script keeps one such row, labeled as the stub-keymap
+artifact, and its compositor probe A/B/A tests `sendshortcut` with no keyboard, with a wtype
+keyboard and with a vkhold keyboard (`compositor-probe.txt`).
+
+Measured on Hyprland 0.53.3 with vkhold holds: every row arrives intact, in both targets —
+`sendshortcut` sends its own modifiers event, so a modifier held on a second virtual keyboard
+does not join the paste shortcut. Only virtual keyboards are measured; a physical held keyboard
+is unproven (the issue cites a live sighting; `decisions/delivery.md` records the design concern
+that a held modifier would join Ctrl+V).
+
 ## Speak, type and go offline (Hyprland)
 
 `$H up --mic --offline` adds what a dictation check needs. `--mic` gives the run the

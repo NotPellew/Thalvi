@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# Proof for #780: does a paste still land as the dictated text while a second
+# virtual keyboard holds a modifier, on a strictly hosted Hyprland?
+#
+#   .github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR
+#
+# BIN is a thalvi-desktop debug build with libwebgpu_dawn.so beside it (see
+# .agents/skills/verify-thalvi/desktop.md, "Build the commit"). OUT_DIR receives
+# the measured table, per-case read-backs, the isolation proof and rig logs.
+#
+# The rig is the verify-thalvi nested Hyprland (headless KWin in a bwrap
+# sandbox, `thalvi-desktop-rig up`): nothing here touches the active desktop.
+# The targets are test targets only: the rig's victim terminal (foot, logging
+# every byte to typed.txt) and a minimal GTK 4 text field (gtk-field.py next to
+# this script) that logs every buffer change and clears on SIGUSR1. Each case
+# focuses one target, holds Ctrl, Alt or Shift down with a second virtual
+# keyboard, feeds the committed fixture (.github/scripts/e2e/fixtures/
+# dictation-feed.wav: wake word, the dictation, "paste that") through
+# `ctl feed`, and reads what the target received. The wake word starts the
+# capture and binds the focused window; "paste that" delivers it with
+# Hyprland's sendshortcut paste (Ctrl+V, or Ctrl+Shift+V into a terminal).
+#
+# The hold tool is vkhold.c (next to this script), built at run time: a virtual
+# keyboard that uploads the seat's own keymap. wtype cannot hold for this test
+# — it uploads a minimal keymap built from the keys it types (measured 1509
+# bytes without text, 1544 with, against the seat's 34206 on Hyprland 0.53.3),
+# and targets then cannot decode sendshortcut keys against it, so a wtype hold
+# measures wtype's keymap, not the modifier. One table row keeps a wtype hold
+# to record that artifact. Building vkhold needs wayland-scanner, a C compiler
+# and the wayland-client dev files.
+#
+# Rows: "none" (no second keyboard), "keyboard" (second keyboard, full keymap,
+# no modifier held — separates the keyboard's presence from the modifier),
+# Ctrl/Alt/Shift (held with vkhold), and "Ctrl via wtype" (the stub-keymap
+# artifact). A compositor probe A/B/A tests `sendshortcut` itself with and
+# without each keyboard, recorded in OUT_DIR/compositor-probe.txt.
+#
+# The on-device Nemotron model transcribes; the model files are hardlinked from
+# the read-only cache at $THALVI_RIG_BASE/models (seeded once from
+# THALVI_MODEL_CACHE or ~/.local/share/thalvi/models), so the run is --offline
+# and calls no paid service. Exit 0 when every proof case arrives intact, 1 when
+# any proof case measured otherwise or the rig failed. Only virtual keyboards are
+# measured here; a physical held keyboard is a separate, unproven case.
+set -euo pipefail
+
+[[ $# -eq 2 && -x $1 ]] || { echo "usage: held-modifier BIN OUT_DIR" >&2; exit 2; }
+bin=$1
+out=$2
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
+rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
+check=$root/.github/scripts/e2e/gnome/check
+scripts=$root/.github/scripts/e2e/hyprland
+fixture=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
+expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
+expected=${expected%$'\n'}
+base=${THALVI_RIG_BASE:-/var/tmp/thalvi-rig}
+model_src=${THALVI_MODEL_CACHE:-${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models}
+probe=$(mktemp -d /var/tmp/thalvi-held-modifier.XXXXXX)
+run=
+
+mkdir -p "$out"
+
+await() {
+  local deadline=$((SECONDS + $1)) label=$2
+  shift 2
+  until "$@"; do
+    if (( SECONDS >= deadline )); then
+      echo "Timed out waiting for $label" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+# The model files the run hardlinks: on-device Nemotron plus the default wake
+# head (the app reads the wake files at start even before the first capture).
+model_files=(nemotron_160ms.tokens.txt nemotron_160ms.encoder.int8.onnx \
+  nemotron_160ms.decoder.int8.onnx nemotron_160ms.joiner.int8.onnx \
+  melspectrogram.onnx embedding_model.onnx hey_thalvi_v0.0.14.onnx)
+
+seed_models() {
+  local f
+  for f in "${model_files[@]}"; do
+    [[ -s $model_src/$f ]] || { echo "no model file $model_src/$f (set THALVI_MODEL_CACHE)" >&2; exit 1; }
+    [[ -e $base/models/$f ]] || install -D -m 444 "$model_src/$f" "$base/models/$f"
+  done
+}
+
+# Build the hold tool from the committed source and protocol file.
+build_vkhold() {
+  local xml=$scripts/virtual-keyboard-unstable-v1.xml
+  if ! command -v wayland-scanner > /dev/null || ! command -v cc > /dev/null \
+    || ! pkg-config --exists wayland-client; then
+    echo "vkhold needs wayland-scanner, cc and the wayland-client dev files" >&2
+    exit 1
+  fi
+  [[ -f $xml && -f $scripts/vkhold.c ]] || { echo "vkhold source missing next to this script" >&2; exit 1; }
+  mkdir -p "$probe/vkbuild"
+  wayland-scanner client-header "$xml" "$probe/vkbuild/vk-protocol.h"
+  wayland-scanner private-code "$xml" "$probe/vkbuild/vk-protocol.c"
+  local -a pkg_flags
+  read -ra pkg_flags <<< "$(pkg-config --cflags --libs wayland-client)"
+  cc -O2 -Wall -I"$probe/vkbuild" -o "$probe/vkhold" "$scripts/vkhold.c" "$probe/vkbuild/vk-protocol.c" \
+    "${pkg_flags[@]}"
+}
+
+save_run_diagnostics() {
+  [[ -n $run && -d $run/out ]] || return 0
+  mkdir -p "$out/run"
+  cp -a "$run/out/." "$out/run/" 2>/dev/null || true
+  [[ -f $run/supervisor.out ]] && cp -a "$run/supervisor.out" "$out/run/" || true
+  local metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
+  [[ -f $metrics ]] && cp -a "$metrics" "$out/metrics.jsonl" || true
+}
+
+cleanup() {
+  local rc=$?
+  trap - EXIT ERR
+  trap '' TERM INT
+  set +e
+  if [[ -n $run && -d $run ]]; then
+    save_run_diagnostics
+    timeout 8 "$rig" ctl "$run" quit > /dev/null 2>&1 || true
+    "$rig" down "$run" > "$out/down.txt" 2>&1 || rc=1
+  fi
+  [[ -z $watch_pid ]] || kill "$watch_pid" 2>/dev/null || true
+  rm -rf "$probe"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'printf "held-modifier failed at line %s (exit %s). Last command was %s\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+state_has() { tail -n 1 "$out/watch.jsonl" 2>/dev/null | jq -e "$1" > /dev/null; }
+# The app settled: back to listening (delivered or never captured) or failed.
+# An allowlist, not a blacklist: the busy phases are capturing, pending,
+# transcribing, cleaning, delivering, writing and loading (agent.rs), and a
+# blacklist that misses one reads the target before the paste lands.
+app_at_rest() { state_has '.state == "listening" or .state == "failed"'; }
+
+# One `ctl watch --json` stream follows the app for the whole run instead of
+# polling `ctl state` per wait: a poll spawns a fresh sandbox and binary each
+# time, and that churn starves the on-device wake word (feeds that start right
+# after a delivery then miss it). The watch line has the same shape as the
+# `ctl state` reply, so the same jq filters apply; it is emitted on change.
+watch_pid=
+start_watch() {
+  : > "$out/watch.jsonl"
+  "$rig" ctl "$run" watch --json > "$out/watch.jsonl" 2>/dev/null &
+  watch_pid=$!
+}
+# The latest state reply, saved as evidence for a case.
+save_state() { tail -n 1 "$out/watch.jsonl" > "$1" 2>/dev/null || true; }
+
+# Virtual keyboards connected to the inner compositor, counted by name. The
+# count greps the raw devices output because a wtype keyboard makes Hyprland
+# 0.53.3 write "active_layout_index": none (unquoted), which no JSON parser
+# accepts; a vkhold keyboard keeps the JSON valid. The app itself sends no
+# keyboard input in this flow (the paste is a sendshortcut, and "paste that"
+# sends no Enter), so every virtual keyboard here is a hold or a probe.
+vk_keyboards() { "$rig" hypr "$run" devices -j 2>/dev/null | { grep -c 'hl-virtual-keyboard' || true; }; }
+keyboards_above() { (( $(vk_keyboards) > $1 )); }
+keyboards_at() { (( $(vk_keyboards) == $1 )); }
+
+victim_address() { "$rig" hypr "$run" clients -j | jq -er 'first(.[] | select(.class == "foot" and .title == "victim") | .address)'; }
+gtk_address() { "$rig" hypr "$run" clients -j | jq -er 'first(.[] | select(.class == "org.thalvi.rig.GtkField" or .title == "gtk-field") | .address)'; }
+
+focused_is() { "$rig" hypr "$run" activewindow -j 2>/dev/null | jq -e --arg a "$1" '.address == $a' > /dev/null; }
+
+# The modifier hold: vkhold connects a virtual keyboard with the seat's full
+# keymap and holds the modifier until killed; the keyboard's destruction
+# releases it. It runs in the compositor's own namespace (like the victim
+# terminal). xkb masks: shift 1, ctrl 4, alt 8.
+mod_mask() { case $1 in ctrl) echo 4;; alt) echo 8;; shift) echo 1;; *) echo 0;; esac; }
+hold_start() { "$rig" hypr "$run" dispatch exec "/home/rig/e2e/vkhold $(mod_mask "$1")" > /dev/null; }
+hold_start_keyboard() { "$rig" hypr "$run" dispatch exec "/home/rig/e2e/vkhold 0" > /dev/null; }
+# The wtype row records the stub-keymap artifact: wtype uploads a minimal
+# keymap, so this hold measures wtype, not the modifier.
+hold_start_wtype() { "$rig" hypr "$run" dispatch exec "wtype -M ctrl -s 300000 -m ctrl" > /dev/null; }
+hold_end() { "$rig" hypr "$run" dispatch exec "pkill -x vkhold; pkill -x wtype" > /dev/null 2>&1 || true; }
+
+# The GTK field keeps its buffer between cases; SIGUSR1 clears it (gtk-field.py
+# logs the empty buffer, which is the observable).
+gtk_cleared() { [[ $(tail -1 "$run/out/gtk-field.jsonl" 2>/dev/null) == '""' ]]; }
+clear_gtk() {
+  "$rig" hypr "$run" dispatch exec "pkill -USR1 -f gtk-field.py" > /dev/null
+  await 10 "the GTK field to clear" gtk_cleared
+}
+
+# What the target holds now: the GTK field's last logged buffer, the
+# terminal's typed bytes.
+target_text() {
+  case $1 in
+    gtk) python3 -c 'import json,sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+print(json.loads(lines[-1]) if lines else "")' "$run/out/gtk-field.jsonl" 2>/dev/null || true ;;
+    terminal) cat "$run/out/typed.txt" 2>/dev/null || true ;;
+  esac
+}
+
+# intact | nothing | wrong: <what arrived> | rig-error: <why>
+# A paste measurement needs the app to have attempted the paste: it either
+# reports delivered or reports a paste failure ("Nothing was pasted"). A
+# capture that ended without words or without a delivery attempt is a rig
+# error, not a "nothing" — otherwise a broken feed would read as a broken paste.
+verdict() {
+  local target=$1 tag=$2 text headline overlay
+  text=$(target_text "$target")
+  if "$check" transcript "$expected" "$text" > /dev/null 2>&1; then
+    echo "intact"
+    return
+  fi
+  headline=$(jq -r '.failure.headline // empty' "$out/state-$tag.json" 2>/dev/null)
+  overlay=$(jq -r '.overlay.state // empty' "$out/state-$tag.json" 2>/dev/null)
+  if [[ $headline == *"Nothing was pasted"* || $overlay == delivered ]]; then
+    if [[ -z ${text//[[:space:]]/} ]]; then
+      echo "nothing"
+    else
+      printf 'wrong: %s' "$(printf '%s' "$text" | tr '\n' ' ' | head -c 120)"
+    fi
+  else
+    printf 'rig-error: no paste attempted (app: %s)' "${headline:-overlay $overlay}"
+  fi
+}
+
+seed_models
+build_vkhold
+
+cat /etc/os-release > "$out/os-release"
+printf 'bin=%s\n' "$(readlink -f "$bin")" > "$out/build.txt"
+sha256sum "$bin" > "$out/package.sha256"
+
+up=$("$rig" up --mic --offline --size 1280x720 \
+  --models nemotron_160ms,melspectrogram.onnx,embedding_model.onnx,hey_thalvi_v0.0.14.onnx \
+  2> "$out/up.stderr")
+printf '%s\n' "$up" > "$out/rig-up"
+run=$(printf '%s\n' "$up" | sed -n 's/^RUN_DIR=//p')
+[[ -n $run && -d $run ]]
+
+# Isolation first: the run must be unable to reach the active desktop before
+# any case runs.
+"$rig" proof "$run" > /dev/null
+cp "$run/out/isolation.txt" "$out/isolation.txt"
+! grep -q '^PRESENT ' "$out/isolation.txt" || { echo "the sandbox can reach a host socket (see isolation.txt)" >&2; exit 1; }
+grep -q "cannot access '$HOME'" "$out/isolation.txt" || { echo "the developer's home is visible in the sandbox" >&2; exit 1; }
+"$rig" hypr "$run" version > "$out/hyprland-version.txt"
+"$rig" hypr "$run" monitors -j > "$out/monitors.json"
+python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); sys.exit(not (isinstance(m, list) and m))' "$out/monitors.json"
+
+# The app: on-device Nemotron, wake word on (the fixture starts with it), metrics for evidence.
+config=$probe/desktop.json
+printf '%s\n' '{"wake":{"enabled":true},"recordings":{"metrics":true},"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]}}' > "$config"
+"$rig" app-start "$run" "$bin" --config "$config" --tag held-modifier --hosted
+start_watch
+await 600 "the on-device recognizer to listen" state_has '.state == "listening" and .recognizer.status == "ready"'
+
+# The test targets and the hold tool, all started by the compositor so the app
+# can find them.
+mkdir -p "$run/home/e2e"
+cp "$fixture" "$run/home/e2e/dictation-feed.wav"
+cp "$scripts/gtk-field.py" "$run/home/e2e/gtk-field.py"
+cp "$probe/vkhold" "$run/home/e2e/vkhold"
+"$rig" victim "$run"
+"$rig" hypr "$run" dispatch exec "python3 /home/rig/e2e/gtk-field.py /tmp/out/gtk-field.jsonl" > /dev/null
+await 20 "the victim terminal to map" victim_address > /dev/null
+await 20 "the GTK field to map" gtk_address > /dev/null
+
+# Usability before any measurement: keyboard input must reach both targets,
+# and the hold must register and release a virtual keyboard.
+victim=$(victim_address)
+gtk=$(gtk_address)
+"$rig" hypr "$run" dispatch focuswindow "address:$victim" > /dev/null
+await 10 "the victim terminal to take focus" focused_is "$victim"
+"$rig" sh "$run" wtype "probe" > /dev/null
+await 10 "wtype input to reach the victim terminal" grep -q probe "$run/out/typed.txt"
+"$rig" hypr "$run" dispatch focuswindow "address:$gtk" > /dev/null
+await 10 "the GTK field to take focus" focused_is "$gtk"
+"$rig" sh "$run" wtype "probe" > /dev/null
+await 10 "wtype input to reach the GTK field" grep -q probe "$run/out/gtk-field.jsonl"
+: > "$run/out/typed.txt"
+clear_gtk
+base_keyboards=$(vk_keyboards)
+hold_start ctrl
+await 10 "a held modifier to register a second keyboard" keyboards_above "$base_keyboards"
+hold_end
+await 10 "the held modifier to release its keyboard" keyboards_at "$base_keyboards"
+printf 'usable: input reaches both targets; vkhold hold registers and releases (virtual keyboards at rest=%s)\n' "$base_keyboards" | tee "$out/usability.txt"
+
+# --- compositor probe ------------------------------------------------------------
+# What does sendshortcut itself do with each keyboard connected? Rows into the
+# victim terminal with an explicit keycode (38 = "a" in the us keymap) and with
+# the key name, recording reply and read-back per row. This separates the
+# compositor's behavior from the app's keymap fallback, which the end-to-end
+# rows alone cannot distinguish, and records the wtype stub-keymap artifact.
+probe_row() {
+  local name=$1 setup=$2 shortcut=$3 out base
+  : > "$run/out/typed.txt"
+  base=$(vk_keyboards)
+  if [[ -n $setup ]]; then
+    "$rig" hypr "$run" dispatch exec "$setup" > /dev/null
+    await 10 "the probe keyboard to register ($name)" keyboards_above "$base"
+  fi
+  out=$("$rig" hypr "$run" dispatch sendshortcut "$shortcut" 2>&1 || true)
+  # Bounded wait for the read-back; a row that delivers nothing waits it out.
+  await 3 "the probe key to arrive ($name)" test -s "$run/out/typed.txt" || true
+  printf '%s: reply=[%s] typed=[%s]\n' "$name" "$out" "$(cat "$run/out/typed.txt")"
+  if [[ -n $setup ]]; then
+    hold_end
+    await 10 "the probe keyboard to release ($name)" keyboards_at "$base"
+  fi
+}
+
+compositor_probe() {
+  local victim
+  victim=$(victim_address)
+  "$rig" hypr "$run" dispatch focuswindow "address:$victim" > /dev/null
+  await 10 "the victim terminal to take focus (probe)" focused_is "$victim"
+  {
+    probe_row "no keyboard, code:38" "" ",code:38,address:$victim"
+    probe_row "wtype stub keymap, code:38" "wtype -s 30000" ",code:38,address:$victim"
+    probe_row "vkhold full keymap, code:38" "/home/rig/e2e/vkhold 0" ",code:38,address:$victim"
+    probe_row "vkhold full keymap, ctrl held, code:38" "/home/rig/e2e/vkhold 4" ",code:38,address:$victim"
+    probe_row "no keyboard again, code:38" "" ",code:38,address:$victim"
+    probe_row "wtype stub keymap, name a" "wtype -s 30000" ",a,address:$victim"
+  } | tee "$out/compositor-probe.txt"
+  : > "$run/out/typed.txt"
+}
+
+compositor_probe
+
+# --- the cases -------------------------------------------------------------------
+
+# Feeds the fixture once in the background and waits for the capture to start;
+# the feed json lands in $2. Returns 1 when no capture started. feed_pid is
+# global so the caller can reap the feed.
+feed_pid=
+feed_and_capture() {
+  local tag=$1 json=$2
+  timeout 150 "$rig" ctl "$run" feed /home/rig/e2e/dictation-feed.wav > "$json" 2>&1 &
+  feed_pid=$!
+  await 30 "the capture to start ($tag)" state_has '.state == "capturing"'
+}
+
+declare -A results
+rig_errors=0
+retries=0
+max_retries=2
+notes=()
+mods=(none keyboard ctrl alt shift wtype-ctrl)
+
+mod_label() {
+  case $1 in
+    none) echo "nothing";;
+    keyboard) echo "second keyboard, no modifier";;
+    ctrl) echo "Ctrl";;
+    alt) echo "Alt";;
+    shift) echo "Shift";;
+    wtype-ctrl) echo "Ctrl via wtype (stub keymap)";;
+  esac
+}
+
+run_case() {
+  local target=$1 mod=$2 tag="$1-$2" addr log base_kbs
+  printf -- '--- %s (held: %s)\n' "$target" "$(mod_label "$mod")"
+  case $target in
+    gtk) addr=$(gtk_address); log=$run/out/gtk-field.jsonl ;;
+    terminal) addr=$(victim_address); log=$run/out/typed.txt ;;
+  esac
+  "$rig" hypr "$run" dispatch focuswindow "address:$addr" > /dev/null
+  await 10 "the $target to take focus ($tag)" focused_is "$addr" || { results[$tag]="rig-error: no focus"; rig_errors=1; return; }
+  case $target in
+    gtk) clear_gtk || { results[$tag]="rig-error: field did not clear"; rig_errors=1; return; } ;;
+    terminal) : > "$log" ;;
+  esac
+  base_kbs=$(vk_keyboards)
+  case $mod in
+    none) ;;
+    keyboard)
+      hold_start_keyboard
+      await 10 "the second keyboard to register ($tag)" keyboards_above "$base_kbs" || { results[$tag]="rig-error: keyboard did not register"; rig_errors=1; hold_end; return; }
+      ;;
+    wtype-ctrl)
+      hold_start_wtype
+      await 10 "the wtype hold to register ($tag)" keyboards_above "$base_kbs" || { results[$tag]="rig-error: hold did not register"; rig_errors=1; hold_end; return; }
+      ;;
+    *)
+      hold_start "$mod"
+      await 10 "the $mod hold to register ($tag)" keyboards_above "$base_kbs" || { results[$tag]="rig-error: hold did not register"; rig_errors=1; hold_end; return; }
+      ;;
+  esac
+  if ! feed_and_capture "$tag" "$out/feed-$tag.json"; then
+    # A feed that starts no capture is retried once and recorded. The cause of
+    # a miss is not assumed; more than $max_retries retries in one run fails
+    # the run, so a systematically broken wake path cannot pass silently.
+    kill "$feed_pid" 2>/dev/null || true
+    wait "$feed_pid" 2>/dev/null || true
+    await 30 "the first feed to end ($tag)" state_has '.feeding == false' || true
+    await 30 "the app to rest before the retry ($tag)" app_at_rest || true
+    mv "$out/feed-$tag.json" "$out/feed-$tag-first.json" 2>/dev/null || true
+    retries=$((retries + 1))
+    if (( retries > max_retries )); then
+      results[$tag]="rig-error: no capture ($retries missed wake words in this run, over the $max_retries retry budget)"
+      rig_errors=1
+      timeout 12 "$rig" ctl "$run" cancel > /dev/null 2>&1 || true
+    elif feed_and_capture "$tag" "$out/feed-$tag.json"; then
+      notes+=("$tag: capture started on retry (first feed in feed-$tag-first.json)")
+    else
+      results[$tag]="rig-error: no capture"
+      rig_errors=1
+      kill "$feed_pid" 2>/dev/null || true
+      timeout 12 "$rig" ctl "$run" cancel > /dev/null 2>&1 || true
+    fi
+  fi
+  if [[ -z ${results[$tag]:-} ]]; then
+    wait "$feed_pid" || true
+    if ! jq -e '.ok == true' "$out/feed-$tag.json" > /dev/null 2>&1; then
+      results[$tag]="rig-error: feed refused"
+      rig_errors=1
+    elif ! await 120 "the delivery to settle ($tag)" app_at_rest; then
+      results[$tag]="rig-error: app did not settle"
+      rig_errors=1
+    else
+      save_state "$out/state-$tag.json"
+      results[$tag]=$(verdict "$target" "$tag")
+      if [[ ${results[$tag]} == rig-error:* ]]; then
+        rig_errors=1
+      fi
+    fi
+  fi
+  [[ -s $out/state-$tag.json ]] || save_state "$out/state-$tag.json"
+  cp "$log" "$out/case-$tag.txt" 2>/dev/null || true
+  if [[ $mod != none ]]; then
+    hold_end
+    await 10 "the hold to release ($tag)" keyboards_at "$base_kbs" || { echo "$tag: the hold did not release" >&2; rig_errors=1; }
+  fi
+  # Let the app re-arm its wake word before the next feed.
+  await 30 "the app to rest ($tag)" app_at_rest || true
+  printf '%s: %s\n' "$tag" "${results[$tag]}"
+}
+
+for target in gtk terminal; do
+  for mod in "${mods[@]}"; do
+    run_case "$target" "$mod"
+  done
+done
+
+# --- the table -------------------------------------------------------------------
+
+{
+  echo "# Paste with a held modifier, hosted Hyprland $(head -1 "$out/hyprland-version.txt")"
+  echo
+  echo "Fixture: the committed dictation-feed.wav (wake word, \"$expected\", \"paste that\"), fed with \`ctl feed\`."
+  echo "Targets: a GTK 4 text field (gtk-field.py) and the victim terminal (foot)."
+  echo "Holds use vkhold (full seat keymap); the wtype row records its stub-keymap artifact."
+  echo "Only virtual keyboards are measured; a physical held keyboard is unproven."
+  echo
+  echo "| Held while pasting | GTK field | terminal |"
+  echo "| --- | --- | --- |"
+  for mod in "${mods[@]}"; do
+    printf '| %s | %s | %s |\n' "$(mod_label "$mod")" "${results[gtk-$mod]:-not run}" "${results[terminal-$mod]:-not run}"
+  done
+  echo
+  for target in gtk terminal; do
+    for mod in "${mods[@]}"; do
+      tag=$target-$mod
+      if [[ ${results[$tag]:-} != intact ]]; then
+        headline=$(jq -r '.failure.headline // empty' "$out/state-$tag.json" 2>/dev/null)
+        printf 'case %s: %s%s\n' "$tag" "${results[$tag]:-not run}" "${headline:+ (app: $headline)}"
+      fi
+    done
+  done
+  if (( ${#notes[@]} )); then
+    echo
+    printf 'note: %s\n' "${notes[@]}"
+  fi
+} | tee "$out/table.md"
+
+(( rig_errors == 0 )) || { echo "rig errors occurred (see above)" >&2; exit 1; }
+# The wtype row documents the stub-keymap artifact; it is not a proof row, so
+# its outcome does not decide the exit code.
+for target in gtk terminal; do
+  for mod in none keyboard ctrl alt shift; do
+    [[ ${results[$target-$mod]} == intact ]] || { echo "case $target-$mod measured: ${results[$target-$mod]}" >&2; exit 1; }
+  done
+done
+echo "held-modifier: every proof case arrived intact"
