@@ -23,10 +23,11 @@ git add -A
 git commit -q -m base
 status=0
 
-# Hermetic cargo-xwin: strip it from PATH so existing plan cases see the SKIPPED row,
-# and provide fakes for the windows-lint plan cases. windows_lint_missing_tool checks for
-# cargo-xwin, clang-cl and llvm-rc, so all three need fakes.
-# Only filter by cargo-xwin: clang-cl lives in /usr/bin alongside git on some systems.
+# Hermetic cargo-xwin/llvm-rc: strip them from PATH so existing plan cases see the
+# SKIPPED row, and provide fakes for the windows-lint plan cases. windows_lint_missing_tool
+# checks for cargo-xwin, clang-cl and llvm-rc, so all three need fakes.
+# Only filter by cargo-xwin and llvm-rc: clang-cl lives in /usr/bin alongside git on some
+# systems, and llvm-rc lives in versioned LLVM dirs that must not leak into the test.
 fake_bin=$(mktemp -d)
 trap 'rm -rf "$repo" "$fake_bin"' EXIT
 for tool in cargo-xwin clang-cl llvm-rc; do
@@ -39,7 +40,7 @@ done
 no_xwin_path=""
 IFS=':' read -ra path_dirs <<< "$PATH"
 for dir in "${path_dirs[@]}"; do
-  if [[ ! -x $dir/cargo-xwin ]]; then
+  if [[ ! -x $dir/cargo-xwin && ! -x $dir/llvm-rc ]]; then
     no_xwin_path="${no_xwin_path:+$no_xwin_path:}$dir"
   fi
 done
