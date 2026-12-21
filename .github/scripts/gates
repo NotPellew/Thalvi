@@ -210,18 +210,29 @@ gate_formal() {
   step python3 .github/scripts/formal-checks.py
 }
 
-# Needs cargo-xwin with LLVM's clang-cl, llvm-lib and llvm-rc on PATH. On Linux this lints the
+# Needs cargo-xwin with LLVM's clang-cl and llvm-rc on PATH. On Linux this lints the
 # Windows build so a mistake in host/windows.rs shows before CI does.
 gate_windows_lint() {
   desktop_ui
   step cargo xwin clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- --deny warnings
 }
 
-has_cargo_xwin() {
-  command -v cargo-xwin >/dev/null 2>&1 &&
-  command -v clang-cl >/dev/null 2>&1 &&
-  command -v llvm-lib >/dev/null 2>&1 &&
-  command -v llvm-rc >/dev/null 2>&1
+# Prints the first missing tool for the windows-lint gate, or nothing when all are present.
+windows_lint_missing_tool() {
+  local tool
+  for tool in cargo-xwin clang-cl llvm-rc; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "$tool"
+      return 0
+    fi
+  done
+}
+
+# Prints the SKIPPED line for the windows-lint row, naming the first missing tool.
+skip_windows_lint() {
+  local missing
+  missing=$(windows_lint_missing_tool)
+  echo "SKIPPED windows-lint ($missing is not installed); it did not run and is not reported as passed"
 }
 
 hooks_warning() {
@@ -250,13 +261,13 @@ run_component() {
 }
 
 run_all() {
-  local runnable skipped reason component
+  local runnable skipped reason component missing
   case $(uname -s) in
     Linux)
       runnable=(docs desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
       skipped=(desktop-windows package-windows)
       reason="needs Windows"
-      if has_cargo_xwin; then
+      if [[ -z $(windows_lint_missing_tool) ]]; then
         runnable+=(windows-lint)
       fi
       ;;
@@ -270,35 +281,30 @@ run_all() {
       exit 1
       ;;
   esac
+  missing=$(windows_lint_missing_tool)
   if [[ ${GATES_DRY_RUN:-0} == 1 ]]; then
     printf 'PLAN gates %s\n' "${runnable[@]}"
-    if [[ $(uname -s) == Linux ]] && ! has_cargo_xwin; then
-      echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
-    fi
-    case $(uname -s) in
-      MINGW* | MSYS* | CYGWIN*)
-        echo "SKIPPED windows-lint (Linux-only local gate); it did not run and is not reported as passed"
-        ;;
-    esac
-    return 0
-  fi
-  for component in "${runnable[@]}"; do
-    printf '\n##### gates %s\n' "$component"
-    run_component "$component"
-  done
-  printf '\n'
-  for component in "${skipped[@]}"; do
-    echo "SKIPPED $component ($reason); it did not run and is not reported as passed"
-  done
-  if [[ $(uname -s) == Linux ]] && ! has_cargo_xwin; then
-    echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
+  else
+    for component in "${runnable[@]}"; do
+      printf '\n##### gates %s\n' "$component"
+      run_component "$component"
+    done
+    printf '\n'
+    for component in "${skipped[@]}"; do
+      echo "SKIPPED $component ($reason); it did not run and is not reported as passed"
+    done
   fi
   case $(uname -s) in
+    Linux)
+      [[ -n $missing ]] && skip_windows_lint
+      ;;
     MINGW* | MSYS* | CYGWIN*)
       echo "SKIPPED windows-lint (Linux-only local gate); it did not run and is not reported as passed"
       ;;
   esac
-  echo "PASSED ${runnable[*]}"
+  if [[ ${GATES_DRY_RUN:-0} != 1 ]]; then
+    echo "PASSED ${runnable[*]}"
+  fi
 }
 
 # Runs one planned row: the command itself, or under GATES_DRY_RUN=1 just "PLAN <label>".
@@ -337,10 +343,10 @@ run_changed() {
     TESTS="$pkgs" plan "TESTS='$pkgs' gates $desktop_gate" run_component "$desktop_gate"
   fi
   if [[ $platform == Linux && ( " $units " == *" desktop "* || " $units " == *" app "* ) ]]; then
-    if has_cargo_xwin; then
+    if [[ -z $(windows_lint_missing_tool) ]]; then
       plan "gates windows-lint" run_component windows-lint
     else
-      echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
+      skip_windows_lint
     fi
   fi
   if [[ " $units " == *" desktop-ui "* ]]; then

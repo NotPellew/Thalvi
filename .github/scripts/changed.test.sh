@@ -24,12 +24,12 @@ git commit -q -m base
 status=0
 
 # Hermetic cargo-xwin: strip it from PATH so existing plan cases see the SKIPPED row,
-# and provide fakes for the windows-lint plan cases. has_cargo_xwin checks for
-# cargo-xwin, clang-cl, llvm-lib and llvm-rc, so all four need fakes.
+# and provide fakes for the windows-lint plan cases. windows_lint_missing_tool checks for
+# cargo-xwin, clang-cl and llvm-rc, so all three need fakes.
 # Only filter by cargo-xwin: clang-cl lives in /usr/bin alongside git on some systems.
 fake_bin=$(mktemp -d)
 trap 'rm -rf "$repo" "$fake_bin"' EXIT
-for tool in cargo-xwin clang-cl llvm-lib llvm-rc; do
+for tool in cargo-xwin clang-cl llvm-rc; do
   cat > "$fake_bin/$tool" <<'EOF'
 #!/usr/bin/env bash
 echo "fake tool: $(basename "$0") $*"
@@ -196,6 +196,22 @@ if [[ $(uname -s) == Linux ]]; then
   fi
   if [[ $out == *"PLAN gates windows-lint"* ]]; then
     printf 'FAIL windows-lint planned without cargo-xwin: %q\n' "$out" >&2
+    status=1
+  fi
+
+  # windows-lint: with cargo-xwin and clang-cl but without llvm-rc, the SKIPPED line names llvm-rc.
+  partial_bin=$(mktemp -d)
+  for tool in cargo-xwin clang-cl; do
+    cp "$fake_bin/$tool" "$partial_bin/$tool"
+  done
+  out=$(PATH="$partial_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  rm -rf "$partial_bin"
+  if [[ $out != *"SKIPPED windows-lint (llvm-rc is not installed)"* ]]; then
+    printf 'FAIL windows-lint SKIPPED line does not name llvm-rc when it is the missing tool: %q\n' "$out" >&2
+    status=1
+  fi
+  if [[ $out == *"PLAN gates windows-lint"* ]]; then
+    printf 'FAIL windows-lint planned without llvm-rc: %q\n' "$out" >&2
     status=1
   fi
 

@@ -143,10 +143,10 @@ Locally, run checks in three stages; none replaces a required CI result.
   workspace tests, docs, mutation testing or packaging. `cargo lint` needs the
   desktop UI built first (`npm ci`, then `npm run build`, each with
   `--prefix crates/thalvi-app/ui`).
-- **Before pushing:** run `.github/scripts/gates changed origin/main HEAD` on
-  the change. Report unrunnable gates as skipped. Linux desktop/app:
+- **Before push:** run `.github/scripts/gates changed origin/main HEAD` on
+  committed changes. Report unrunnable gates skipped. Linux desktop/app:
   `windows-lint` with `cargo-xwin` (`cargo install cargo-xwin`; downloads MS
-  CRT/SDK, MS terms); else `SKIPPED windows-lint`.
+  CRT/SDK; MS terms); else `SKIPPED windows-lint`.
 - **After pushing:** check [PR CI](.github/workflows/ci.yml). See
   [Heavy CI](.github/workflows/heavy.yml) for checks on `main`, including the
   GNOME AppImage smoke and Hyprland AppImage end-to-end checks.
