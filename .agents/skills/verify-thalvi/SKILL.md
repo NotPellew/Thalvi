@@ -49,6 +49,9 @@ the script asserts. Use a fresh output directory for each run.
   keybinds after restart, local and realtime dictation, Settings, pause, cancel,
   recognizer failures, the write key, spoken endings with the submit pause and
   a clean quit. It needs the GNOME script's Piper and voice.
+- `.github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR` proves on the hosted
+  Hyprland rig whether a paste survives a held modifier (#780); see
+  [desktop.md](desktop.md#paste-with-a-held-modifier-hyprland-issue-780).
 - The PR `desktop-ui` gate runs Vitest and the fake-backend Playwright
   checks (`npm run layout` and `npm run explore` in `crates/thalvi-app/ui`).
   They do not drive the installed window.
