@@ -4,7 +4,12 @@ set -euo pipefail
 script="$(cd "$(dirname "$0")" && pwd)/changed"
 scripts=$(dirname "$script")
 repo=$(mktemp -d)
-trap 'rm -rf "$repo"' EXIT
+fakebin=$(mktemp -d)
+trap 'rm -rf "$repo" "$fakebin"' EXIT
+# A fake cargo-xwin so the plan cases see the windows-lint row regardless of the
+# host's install; the skipped case below pins PATH without it.
+printf '#!/bin/sh\nexit 0\n' > "$fakebin/cargo-xwin"
+chmod +x "$fakebin/cargo-xwin"
 cd "$repo"
 git init -q
 git config user.email test@example.com
@@ -90,7 +95,7 @@ plan() {
   done
   git add -A
   git commit -q --allow-empty -m change
-  if ! out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
+  if ! out=$(PATH="$fakebin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
     printf 'FAIL plan %s: gates changed failed: %q\n' "$*" "$out" >&2
     status=1
     return
@@ -107,25 +112,28 @@ case $(uname -s) in
     desktop_gate=desktop-windows
     fuzz_plan=''
     formal_plan=''
+    winlint_plan=''
     all_plan='PLAN gates docs PLAN gates desktop-windows PLAN gates package-windows'
     ;;
   Linux)
     desktop_gate=desktop-linux
     fuzz_plan='PLAN gates fuzz-build'
     formal_plan='PLAN gates formal'
-    all_plan='PLAN gates docs PLAN gates desktop-linux PLAN gates package-linux PLAN gates desktop-ui PLAN gates fuzz-build PLAN gates speech PLAN gates issue-sync PLAN gates release PLAN gates formal'
+    winlint_plan='PLAN windows-lint'
+    all_plan='PLAN gates docs PLAN gates desktop-linux PLAN gates package-linux PLAN gates desktop-ui PLAN gates fuzz-build PLAN gates speech PLAN gates issue-sync PLAN gates release PLAN gates formal PLAN windows-lint'
     ;;
   *)
     desktop_gate=desktop-linux
     fuzz_plan=''
     formal_plan=''
+    winlint_plan=''
     all_plan=''
     ;;
 esac
 
-plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $desktop_gate${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/config.rs
-plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate" crates/thalvi-app/src/update.rs
-plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
+plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $desktop_gate${winlint_plan:+ $winlint_plan}${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/config.rs
+plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate${winlint_plan:+ $winlint_plan}" crates/thalvi-app/src/update.rs
+plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate${winlint_plan:+ $winlint_plan} PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
 plan 'PLAN gates docs PLAN gates speech' speech/asr/app.py
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/mutants-local
@@ -134,7 +142,63 @@ if [[ -n $all_plan ]]; then
   plan "$all_plan" Cargo.toml
 fi
 plan 'PLAN gates docs' README.md
-plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $desktop_gate PLAN gates speech${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/a.rs speech/asr/app.py
+plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $desktop_gate${winlint_plan:+ $winlint_plan} PLAN gates speech${fuzz_plan:+ $fuzz_plan}" crates/thalvi-desktop/src/a.rs speech/asr/app.py
+
+# Without cargo-xwin on PATH the desktop plan carries the SKIPPED windows-lint line
+# instead of a row. PATH is pinned so a host install cannot leak in.
+if [[ $(uname -s) == Linux ]]; then
+  git switch -q --detach main
+  mkdir -p crates/thalvi-desktop/src
+  echo x > crates/thalvi-desktop/src/config.rs
+  git add -A
+  git commit -q -m change
+  if ! out=$(PATH=/usr/bin:/bin GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
+    printf 'FAIL windows-lint skipped: gates changed failed: %q\n' "$out" >&2
+    status=1
+  elif [[ $out != *"SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"* ]]; then
+    printf 'FAIL windows-lint skipped line missing: %q\n' "$out" >&2
+    status=1
+  fi
+fi
+
+# The hooks warning: one line when core.hooksPath is not .githooks and CI is unset.
+git switch -q --detach main
+echo note > README.md
+git add -A
+git commit -q -m change
+if ! out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
+  printf 'FAIL hooks warning with hooks off: gates changed failed: %q\n' "$out" >&2
+  status=1
+elif [[ $(grep -c 'WARNING: core.hooksPath' <<<"$out") != 1 ]]; then
+  printf 'FAIL hooks warning with hooks off: %q\n' "$out" >&2
+  status=1
+fi
+git config core.hooksPath .githooks
+if ! out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
+  printf 'FAIL hooks warning with core.hooksPath set: gates changed failed: %q\n' "$out" >&2
+  status=1
+elif [[ $out == *"WARNING: core.hooksPath"* ]]; then
+  printf 'FAIL hooks warning with core.hooksPath set: %q\n' "$out" >&2
+  status=1
+fi
+git config --unset core.hooksPath
+if ! out=$(CI=true GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
+  printf 'FAIL hooks warning with CI set: gates changed failed: %q\n' "$out" >&2
+  status=1
+elif [[ $out == *"WARNING: core.hooksPath"* ]]; then
+  printf 'FAIL hooks warning with CI set: %q\n' "$out" >&2
+  status=1
+fi
+# The all path (an empty diff) warns exactly once too.
+git switch -q --detach main
+git commit -q --allow-empty -m change
+if ! out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
+  printf 'FAIL hooks warning on the all path: gates changed failed: %q\n' "$out" >&2
+  status=1
+elif [[ $(grep -c 'WARNING: core.hooksPath' <<<"$out") != 1 ]]; then
+  printf 'FAIL hooks warning on the all path: %q\n' "$out" >&2
+  status=1
+fi
 
 # A real Markdown-only dispatch still checks the agent docs.
 git switch -q --detach main

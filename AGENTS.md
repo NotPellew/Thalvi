@@ -111,22 +111,25 @@ can't break and doesn't slow down the next change.
 
 ## Gates
 
-Use [gates](.github/scripts/gates) for component checks and their prerequisites.
+Use [gates](.github/scripts/gates) for component checks and prerequisites.
 Set `GATES_DRY_RUN=1` to see the plan. Add new checks to the script and new
 components to [CI](.github/workflows/ci.yml) with pinned toolchains and a
-`windows-2025-vs2026` job for components that ship on Windows. Use npm and
-commit lockfiles.
+`windows-2025-vs2026` job for Windows components. Use npm and commit lockfiles.
+
+On Linux, `gates changed` and `gates all` run a `windows-lint` row when
+`cargo-xwin` is installed (`cargo install cargo-xwin`); it downloads Microsoft's
+CRT and Windows SDK under Microsoft's terms, so installing it stays each
+contributor's choice.
 
 PR builds and tests follow changed paths. Markdown-only PRs still run `docs`,
 `release`, `formal`, `dependencies` and `secrets`. Only `main` saves Rust caches.
-Packaging runs alongside lint and tests. Run `.github/scripts/gates docs` to check
-agent document sizes and routing paths.
+Run `.github/scripts/gates docs` to check agent doc sizes and routing paths.
 
 The `main` ruleset requires only `ci-ok` and `commits-ok`. Add new jobs to
 their workflow's `-ok` `needs`. See [required-checks.test.py](.github/scripts/required-checks.test.py).
 
-The `desktop-windows` gate's tests use the real clipboard of the session they run in, and put
-back what it held; they need a desktop session, which `windows-2025-vs2026` runners have.
+The `desktop-windows` gate's tests use the session's real clipboard and put back what it
+held; they need a desktop session, which `windows-2025-vs2026` runners have.
 
 Two CI checks are not in the script:
 
@@ -141,23 +144,23 @@ Locally, run checks in three stages; none replaces a required CI result.
 - **Editing:** the closest check that sees the edit: `cargo test -p <crate> <filter>`,
   or the desktop UI test and `npm run typecheck` for the files touched. No
   workspace tests, docs, mutation testing or packaging. `cargo lint` needs the
-  desktop UI built first (`npm ci`, then `npm run build`, each with
+  desktop UI built first (`npm ci`, `npm run build`, each
   `--prefix crates/thalvi-app/ui`).
 - **Before pushing:** run `.github/scripts/gates changed origin/main HEAD` on
   the committed change. Report gates this OS can't run as skipped.
 - **After pushing:** check [PR CI](.github/workflows/ci.yml). See
-  [Heavy CI](.github/workflows/heavy.yml) for checks on `main`, including the
-  GNOME AppImage smoke and Hyprland AppImage end-to-end checks.
+  [Heavy CI](.github/workflows/heavy.yml) for checks on `main`, including GNOME AppImage
+  smoke and Hyprland end-to-end checks.
 
-Fuzz targets live in `fuzz/fuzz_targets/`, a nightly-only workspace of its own; run one with
+Fuzz targets live in `fuzz/fuzz_targets/`, a nightly-only workspace; run one with
 `cargo fuzz run <target> -- -max_total_time=300` from `fuzz/`.
 Before a release, `.github/scripts/break-it` runs long property tests, every fuzz target and
-optionally mutants for hours (`--help`). Only a person, or an agent explicitly asked to, starts
-`break-it cloud`: it rents a paid Docker cloud sandbox.
+optionally mutants for hours (`--help`). Only a person or an explicitly asked agent
+starts `break-it cloud`, which rents a paid Docker cloud sandbox.
 
 Run local mutation testing only through `.github/scripts/mutants-local` and
 only when an issue asks for it. The script clears desktop session variables
-and uses a temporary `HOME` because deliberately broken code could reach the
+and uses a temporary `HOME`: deliberately broken code could reach the
 real clipboard, input or settings.
 
 ## Git and PRs

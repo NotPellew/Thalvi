@@ -127,6 +127,15 @@ gate_package_windows() {
   bundle nsis
 }
 
+# Needs cargo-xwin with LLVM's clang-cl, llvm-lib and llvm-rc on PATH.
+gate_windows_lint() {
+  if ! command -v cargo-xwin >/dev/null 2>&1; then
+    echo "SKIPPED windows-lint (cargo-xwin is not installed); it did not run and is not reported as passed"
+    return 0
+  fi
+  plan windows-lint step cargo xwin clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- --deny warnings
+}
+
 # Needs Node pinned in .node-version and, on Linux, the system libraries Chromium and WebKit need:
 # install them with `npm exec --prefix crates/thalvi-app/ui -- playwright-core install-deps chromium webkit`, which
 # uses sudo (ubuntu-latest lacks WebKit's).
@@ -226,9 +235,20 @@ run_component() {
   esac
 }
 
+# One warning line when the clone's hooks are off (CI sets CI, where they do not run);
+# the warning never fails the gate.
+warn_hooks_off() {
+  local hooks_path
+  hooks_path=$(git config core.hooksPath || true)
+  if [[ -z ${CI:-} && $hooks_path != .githooks ]]; then
+    echo "WARNING: core.hooksPath is not .githooks; this clone's git hooks are off" >&2
+  fi
+}
+
 run_all() {
-  local runnable skipped reason component
-  case $(uname -s) in
+  local runnable skipped reason component platform
+  platform=$(uname -s)
+  case $platform in
     Linux)
       runnable=(docs desktop-linux package-linux desktop-ui fuzz-build speech issue-sync release formal)
       skipped=(desktop-windows package-windows)
@@ -240,18 +260,29 @@ run_all() {
       reason="CI runs it on Linux"
       ;;
     *)
-      echo "gates: no gates run on $(uname -s)" >&2
+      echo "gates: no gates run on $platform" >&2
       exit 1
       ;;
   esac
+  warn_hooks_off
   if [[ ${GATES_DRY_RUN:-0} == 1 ]]; then
     printf 'PLAN gates %s\n' "${runnable[@]}"
+    if [[ $platform == Linux ]]; then
+      gate_windows_lint
+    fi
     return 0
   fi
   for component in "${runnable[@]}"; do
     printf '\n##### gates %s\n' "$component"
     run_component "$component"
   done
+  if [[ $platform == Linux ]]; then
+    printf '\n##### gates windows-lint\n'
+    gate_windows_lint
+    if command -v cargo-xwin >/dev/null 2>&1; then
+      runnable+=(windows-lint)
+    fi
+  fi
   printf '\n'
   for component in "${skipped[@]}"; do
     echo "SKIPPED $component ($reason); it did not run and is not reported as passed"
@@ -281,6 +312,7 @@ run_changed() {
     TESTS='' run_all
     return 0
   fi
+  warn_hooks_off
   plan "gates docs" run_component docs
   platform=$(uname -s)
   case $platform in
@@ -293,6 +325,9 @@ run_changed() {
     pkgs=${pkgs% }
     pkgs=${pkgs:-none}
     TESTS="$pkgs" plan "TESTS='$pkgs' gates $desktop_gate" run_component "$desktop_gate"
+  fi
+  if [[ $platform == Linux && ( " $units " == *" desktop "* || " $units " == *" app "* ) ]]; then
+    gate_windows_lint
   fi
   if [[ " $units " == *" desktop-ui "* ]]; then
     plan "gates desktop-ui" run_component desktop-ui
