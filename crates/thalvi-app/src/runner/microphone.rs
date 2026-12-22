@@ -1,5 +1,8 @@
 //! Opening, closing and switching the microphone, and the audio status that says how that went.
 
+use std::time::Duration;
+
+use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::chosen::Preload;
 
 use super::AudioStatus;
@@ -7,6 +10,10 @@ use super::requests::Requests;
 use super::rig::{Input, Rig, Session};
 use super::run::{Reopen, Runner};
 use crate::status::{Failure, FailureKind, Mode};
+
+/// How long replacing a silent stream may take while the status still says listening; a sound system
+/// that hangs holds the open for as long as it hangs.
+const REPLACE_LIMIT: Duration = Duration::from_secs(1);
 
 impl<S: Rig> Session<S> {
     fn active_device(&self) -> Option<String> {
@@ -58,13 +65,16 @@ impl<S: Rig> Session<S> {
     }
 
     /// Opens the microphone again beside its silent stream and swaps them, so a device that only
-    /// paused is never closed. A press meanwhile starts its capture on the new stream.
+    /// paused is never closed. A press meanwhile starts its capture on the new stream. Past
+    /// [`REPLACE_LIMIT`] both streams are given up; the audio thread closes them once it returns.
     async fn replace_silent_microphone(&mut self) -> Result<(), Failure> {
         let Some(microphone) = self.microphone.take() else {
             return Ok(());
         };
         let presses = self.engine.stop_listening();
-        let (microphone, frames) = microphone.replace().await?;
+        let (microphone, frames) = tokio::time::timeout(REPLACE_LIMIT, microphone.replace())
+            .await
+            .map_err(|_| Failure::of(&AudioError::Stalled))??;
         self.microphone = Some(microphone);
         self.frames = Some(self.feeder.wrap(frames?));
         self.engine.resume_listening(presses);
@@ -104,6 +114,7 @@ impl<S: Rig> Runner<S> {
         let Some(session) = self.session.as_mut() else {
             return Ok(());
         };
+        self.key.skip();
         let replaced = session.replace_silent_microphone().await;
         self.publish_audio();
         replaced
@@ -152,10 +163,10 @@ impl<S: Rig> Runner<S> {
             return;
         };
         // The cue output was built with the first microphone and can die with the sound system.
-        let had_microphone = session.microphone.is_some();
+        let renew_cues = session.microphone.is_some() || self.reopen.is_some();
         match session.open_microphone(&self.rig).await {
             Ok(()) => {
-                if had_microphone {
+                if renew_cues {
                     session.engine.renew_cues();
                 }
                 let reopened = self.reopen.take().is_some();

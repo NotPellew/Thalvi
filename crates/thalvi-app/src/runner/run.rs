@@ -354,6 +354,8 @@ impl<S: Rig> Runner<S> {
                 if !self.publisher.failed() {
                     self.fail(failure);
                 }
+                let missed = pressed(&mut self.key);
+                self.refuse_unheard(missed);
                 self.reopen = Some(Reopen::after(0));
                 Flow::Continue
             }

@@ -575,7 +575,7 @@ impl Rig for WakeLab {
             active: None,
             feed: Rc::new(RefCell::new(None)),
             cancel_on_audio_error: None,
-            first_open: Rc::new(RefCell::new(None)),
+            held_open: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -703,7 +703,7 @@ async fn a_failed_model_load_shows_whenever_the_microphone_opens_until_the_model
     ] {
         LocalSet::new()
             .run_until(async {
-                let (open, first_open) = oneshot::channel();
+                let (open, held_open) = oneshot::channel();
                 let local = Arc::new(LocalRecognizer::new(
                     FailsOnce(std::sync::atomic::AtomicBool::new(true)),
                     "test",
@@ -715,7 +715,7 @@ async fn a_failed_model_load_shows_whenever_the_microphone_opens_until_the_model
                     false,
                     FedOptions {
                         local: Some(Arc::clone(&local) as Arc<dyn Preload>),
-                        first_open: Some(first_open),
+                        held_open: Some(held_open),
                         ..FedOptions::default()
                     },
                 );
