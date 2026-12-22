@@ -222,9 +222,14 @@ fn wide_span_case() -> SpanCase {
 fn the_span_keeps_only_the_users_edit_between_the_anchors() {
     for case in span_cases().into_iter().chain([wide_span_case()]) {
         let mut spans = Spans::new("cyber x2");
-        spans.observe(&case.first);
+        if spans.observe(&case.first).is_break() {
+            assert_eq!(spans.kept(), case.expected.as_deref(), "{}", case.label);
+            continue;
+        }
         for text in case.later {
-            spans.observe(&text);
+            if spans.observe(&text).is_break() {
+                break;
+            }
         }
         assert_eq!(spans.kept(), case.expected.as_deref(), "{}", case.label);
     }
@@ -515,4 +520,5 @@ async fn text_typed_after_the_field_was_emptied_is_not_learned() {
     )
     .await;
     assert_eq!(learned, Learned::default());
+    assert_eq!(reads(&shared), 2, "the watch stops at the blank read");
 }

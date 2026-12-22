@@ -1,5 +1,6 @@
 //! Learns from the user's cleanup of a pasted dictation through one text field.
 
+use std::ops::ControlFlow;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -122,7 +123,6 @@ pub struct Spans {
     pasted: String,
     anchor: Option<Span>,
     kept: Option<String>,
-    finished: bool,
 }
 
 impl Spans {
@@ -133,22 +133,18 @@ impl Spans {
             pasted: pasted.into(),
             anchor: None,
             kept: None,
-            finished: false,
         }
     }
 
     /// Reads the field now, taking anchors on the first read and keeping the latest span found.
-    /// Once the field reads blank, the watch is over: the last version before that is kept.
-    pub fn observe(&mut self, text: &str) {
-        if self.finished {
-            return;
-        }
-        if text.trim().is_empty() {
-            self.finished = true;
-            return;
-        }
+    /// Breaks once the field reads blank after the paste was anchored: the watch is over and the
+    /// last version before that is kept.
+    pub fn observe(&mut self, text: &str) -> ControlFlow<()> {
         if self.anchor.is_none() {
             self.anchor = Span::at(&self.pasted, text);
+        }
+        if self.anchor.is_some() && text.trim().is_empty() {
+            return ControlFlow::Break(());
         }
         if let Some(anchor) = &self.anchor
             && let Some(span) = anchor.between(text)
@@ -156,6 +152,7 @@ impl Spans {
         {
             self.kept = Some(span);
         }
+        ControlFlow::Continue(())
     }
 
     /// The latest cleaned-up version, when it differs from what was pasted. Text added on an open
@@ -384,6 +381,7 @@ enum End {
     Cancel,
     Switch,
     Timeout,
+    Emptied,
 }
 
 /// Watches one field for up to five minutes, reading every 250 ms.
@@ -442,7 +440,11 @@ pub async fn watch(
                 field = returned;
                 reads += 1;
                 match read {
-                    Ok(text) => spans.observe(&text),
+                    Ok(text) => {
+                        if spans.observe(&text).is_break() {
+                            break End::Emptied;
+                        }
+                    }
                     Err(reason) => break End::Field(reason),
                 }
             }
@@ -458,8 +460,8 @@ pub async fn watch(
         suggestions,
     };
     let outcome = match end {
-        End::Field(_) if learned.corrected.is_some() => "corrected",
-        End::Field(_) => "unchanged",
+        End::Field(_) | End::Emptied if learned.corrected.is_some() => "corrected",
+        End::Field(_) | End::Emptied => "unchanged",
         End::Cancel => "ended:cancel",
         End::Switch => "ended:switch",
         End::Timeout => "ended:timeout",
@@ -472,6 +474,7 @@ pub async fn watch(
         End::Cancel => "cancel",
         End::Switch => "switch",
         End::Timeout => "timeout",
+        End::Emptied => "emptied",
     };
     learned.record(metrics, outcome, end, reads, started.elapsed());
     learned
