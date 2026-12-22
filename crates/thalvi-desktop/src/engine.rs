@@ -178,7 +178,7 @@ pub trait CuePlayer {
 }
 
 /// Plays cues on the default output through [`CueEngine`].
-pub struct CpalCuePlayer(Arc<CueEngine>);
+pub struct CpalCuePlayer(pub(crate) Arc<CueEngine>);
 
 impl CpalCuePlayer {
     /// Plays the cues switched on in `cues`, muting `gate` while a [`Mic::Muted`] one plays.

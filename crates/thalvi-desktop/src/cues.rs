@@ -567,6 +567,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::engine::{CpalCuePlayer, CuePlayer};
 
     const RATE: u32 = 24_000;
 
@@ -767,13 +768,20 @@ mod tests {
         assert!(changed.rebuilt);
     }
 
-    #[test]
-    fn a_renewed_output_is_ready_before_the_next_cue() {
+    #[tokio::test]
+    async fn a_renewed_output_is_ready_before_the_next_cue() {
         let (engine, output) = fake_engine();
-        engine.play(Cue::Wake, Mic::Open, Instant::now()).unwrap();
-        engine.renew();
-        assert_eq!(output.builds.lock().unwrap().len(), 2);
-        let next = engine.play(Cue::Wake, Mic::Open, Instant::now());
+        let player = CpalCuePlayer(Arc::new(engine));
+        player.play(Cue::Wake, Mic::Open).await.unwrap();
+        player.renew();
+        let built = async {
+            while output.builds.lock().unwrap().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let built = tokio::time::timeout(Duration::from_secs(5), built).await;
+        built.expect("the output was not replaced");
+        let next = player.play(Cue::Wake, Mic::Open).await;
         assert!(
             !next.unwrap().unwrap().rebuilt,
             "the cue waited for a build"
