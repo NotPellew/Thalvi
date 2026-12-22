@@ -108,14 +108,16 @@ where
                 biased;
                 changed = self.key.changed(), if key_open => {
                     key_open = changed.is_ok();
-                    match self.key.take() {
+                    let press = self.key.take();
+                    self.ignore_lost();
+                    match press {
                         Some(press) if press.mode == KeyMode::Stop => {
                             self.refuse_key(Refusal::NothingToStop, 1, Some(press.mode));
                         }
                         Some(press) => {
                             return Ok(self.begin_capture(press));
                         }
-                        None => self.ignore_lost(),
+                        None => {}
                     }
                     continue;
                 }
