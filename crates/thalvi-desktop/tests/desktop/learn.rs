@@ -89,7 +89,6 @@ struct SpanCase {
     expected: Option<String>,
 }
 
-#[expect(clippy::too_many_lines, reason = "one case per row")]
 fn span_cases() -> Vec<SpanCase> {
     let case =
         |label: &'static str, first: &str, later: &[&str], expected: Option<&str>| SpanCase {
@@ -155,18 +154,6 @@ fn span_cases() -> Vec<SpanCase> {
             "cyber x2",
             &[""],
             None,
-        ),
-        case(
-            "text typed after the field was emptied is not a correction",
-            "cyber x2",
-            &["", "Pin is 4711 Keepass"],
-            None,
-        ),
-        case(
-            "text typed after an edited field was emptied keeps the edit",
-            "cyber x2",
-            &["Cybrex2", "", "Pin is 4711 Keepass"],
-            Some("Cybrex2"),
         ),
         case(
             "an edit after the words before it were deleted keeps nothing",
@@ -495,26 +482,37 @@ async fn a_field_limit_ends_the_watch_without_reading() {
 
 #[tokio::test(start_paused = true)]
 async fn text_typed_after_the_field_was_emptied_is_not_learned() {
-    let shared = Arc::new(Mutex::new(Shared {
-        reads: vec![
-            Read::Text("see you at eight".to_owned()),
-            Read::Text(String::new()),
-            Read::Text("Pin is 4711 Keepass".to_owned()),
-            Read::End(FieldEnd::FocusLeft),
-        ],
-        taken: 0,
-    }));
-    let (_enabled, enabled_rx) = tokio_watch::channel(true);
-    let (_cancel, cancel_rx) = oneshot::channel();
-    let learned = watch(
-        resolved(Arc::clone(&shared), None),
-        "see you at eight",
-        &[],
-        enabled_rx,
-        cancel_rx,
-        &Recorder::disabled().metrics(),
-    )
-    .await;
-    assert_eq!(learned, Learned::default());
-    assert_eq!(reads(&shared), 2, "the watch stops at the blank read");
+    for (sent, expected) in [
+        ("cyber x2", Learned::default()),
+        (
+            "Cybrex2",
+            Learned {
+                corrected: Some("Cybrex2".to_owned()),
+                suggestions: vec![Suggestion {
+                    word: "Cybrex2".to_owned(),
+                    heard: "cyber x2".to_owned(),
+                }],
+            },
+        ),
+    ] {
+        let shared = Arc::new(Mutex::new(Shared {
+            reads: ["cyber x2", sent, "", "Pin is 4711 Keepass"]
+                .map(|text| Read::Text(text.to_owned()))
+                .into(),
+            taken: 0,
+        }));
+        let (_enabled, enabled_rx) = tokio_watch::channel(true);
+        let (_cancel, cancel_rx) = oneshot::channel();
+        let learned = watch(
+            resolved(Arc::clone(&shared), None),
+            "cyber x2",
+            &[],
+            enabled_rx,
+            cancel_rx,
+            &Recorder::disabled().metrics(),
+        )
+        .await;
+        assert_eq!(learned, expected, "sent {sent:?}");
+        assert_eq!(reads(&shared), 3, "sent {sent:?}: no read after the blank");
+    }
 }
