@@ -84,12 +84,28 @@ fn delivered(route: CaptureRoute, target: Option<&str>) -> String {
     }
 }
 
+/// The settings page a recognizer failure's notice names, taken only from known page titles
+/// because the notice can also carry words the recognizer heard. The notice's own pointer is the
+/// last one on its first line: the recognizer's name comes before it, dictated text after a break.
+fn recognizer_page(notice: &str) -> Option<&'static str> {
+    let rest = notice.lines().next()?.rsplit_once("Settings → ")?.1;
+    ["Providers", "Speech & spelling"].into_iter().find(|page| {
+        rest.strip_prefix(page).is_some_and(|after| {
+            after
+                .chars()
+                .next()
+                .is_none_or(|next| !next.is_alphanumeric())
+        })
+    })
+}
+
 /// A failure's short headline and its plain cause; the clipboard-recovery notice carries the
 /// dictated text after a line break, which a screen reader must never say.
 fn failed(previous: &Status, kind: FailureKind, headline: &str, notice: &str) -> String {
     if kind == FailureKind::Recognizer {
         // A recognizer's own diagnostics may include words it heard.
-        return format!("{headline}. See Speech & spelling in Settings for details.");
+        let page = recognizer_page(notice).unwrap_or("Speech & spelling");
+        return format!("{headline}. See {page} in Settings for details.");
     }
     if matches!(
         previous,
@@ -236,6 +252,19 @@ pub(crate) mod tests {
         }
     }
 
+    const UNREACHABLE_SERVER: &str = "Thalvi could not reach the speech server \"Settings → Speech & spelling\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.";
+    const MODEL_NOT_READY: &str = "The speech model \"Settings → Providers\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.";
+
+    fn recognizer_failed(headline: &str, notice: &str) -> Status {
+        Status::Failed {
+            notice: notice.to_owned(),
+            headline: headline.to_owned(),
+            causes: Vec::new(),
+            kind: FailureKind::Recognizer,
+            offer: None,
+        }
+    }
+
     fn spoken_turnaround(
         announcements: &Announcements,
         spoken: &Spoken,
@@ -311,13 +340,12 @@ pub(crate) mod tests {
                 route: CaptureRoute::Task,
             },
             failed("Could not open the address", SECRET),
-            Status::Failed {
-                notice: format!("The speech server reported: {SECRET}"),
-                headline: "Speech recognition failed — Settings".to_owned(),
-                causes: Vec::new(),
-                kind: FailureKind::Recognizer,
-                offer: None,
-            },
+            recognizer_failed(
+                "Speech recognition failed — Settings",
+                &format!("The speech server reported: {SECRET}"),
+            ),
+            recognizer_failed("Can't reach speech server — Settings", UNREACHABLE_SERVER),
+            recognizer_failed("Speech model not ready — Settings", MODEL_NOT_READY),
             Status::Paused,
             loading(),
             Status::Listening,
@@ -342,6 +370,8 @@ pub(crate) mod tests {
                 "Task completed",
                 "Could not open the address. The task could not complete.",
                 "Speech recognition failed — Settings. See Speech & spelling in Settings for details.",
+                "Can't reach speech server — Settings. See Providers in Settings for details.",
+                "Speech model not ready — Settings. See Speech & spelling in Settings for details.",
                 "Paused",
                 "Resumed",
             ],

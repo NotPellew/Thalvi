@@ -221,7 +221,7 @@ export interface Settings {
   color_scheme: ColorScheme;
   update_channel: UpdateChannel;
   recordings: { metrics: boolean; text: boolean; audio: boolean };
-  /** The keys Settings → Keys lists, in order. */
+  /** The keys Settings → Listening & keys → Keys lists, in order. */
   keys: KeyBind[];
   /** Whether the Control route runs spoken play requests as intents; off unless the user switches it on. */
   desktop_control: boolean;
@@ -493,7 +493,7 @@ export interface KeyDefaults {
 /** How a keybind works: held, pressed to start or end, or only starting or only ending. */
 export type KeyMode = "hold" | "toggle" | "start" | "stop";
 
-/** One row of Settings → Keys. Audio is recorded only while the key is held; the last dictation is pasted on a press. */
+/** One row of Settings → Listening & keys → Keys. Audio is recorded only while the key is held; the last dictation is pasted on a press. */
 export type KeyBind = {
   /** The physical key, such as `Alt+KeyZ` or `F9`. */
   key: string;

@@ -108,7 +108,7 @@ fn ending_notice(idle: Duration, listener: EndingListener) -> String {
     match listener {
         EndingListener::Other => notice,
         EndingListener::Parakeet => format!(
-            "{notice} Parakeet may miss an English ending after other languages; add one in your language in Settings → Endings."
+            "{notice} Parakeet may miss an English ending after other languages; add one in your language in Settings → Paste & actions → Ending phrases."
         ),
     }
 }

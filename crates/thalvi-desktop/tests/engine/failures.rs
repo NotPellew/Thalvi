@@ -929,7 +929,7 @@ async fn a_capture_without_words_for_a_minute_ends_and_keeps_its_text() {
             "Parakeet",
             r#"{"stt": {"entries": [{"kind": "on_device", "id": "d", "name": "Device", "active": true, "model": "parakeet_tdt_v3"}]}}"#,
             EndingListener::Parakeet,
-            "Didn't hear an ending for 1 minute. Parakeet may miss an English ending after other languages; add one in your language in Settings → Endings.",
+            "Didn't hear an ending for 1 minute. Parakeet may miss an English ending after other languages; add one in your language in Settings → Paste & actions → Ending phrases.",
         ),
     ] {
         LocalSet::new()

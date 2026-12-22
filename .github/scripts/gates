@@ -180,6 +180,8 @@ gate_issue_sync() {
 gate_docs() {
   step python3 .github/scripts/agent-docs
   step python3 .github/scripts/agent-docs.test.py
+  step python3 .github/scripts/settings-pages
+  step python3 .github/scripts/settings-pages.test.py
 }
 
 # Needs Node pinned in .node-version, Python, minisign, jq and pipx.

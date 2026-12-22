@@ -1363,7 +1363,7 @@ impl Running for Live {
         let config = state.config();
         let Some(bind) = config.keys.get(row) else {
             return Err(format!(
-                "There is no key row {row}; Settings → Keys has {} rows, numbered from 0.",
+                "There is no key row {row}; Settings → Listening & keys → Keys has {} rows, numbered from 0.",
                 config.keys.len()
             ));
         };

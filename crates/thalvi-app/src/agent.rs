@@ -97,7 +97,7 @@ pub enum Request {
     WriteStart,
     /// The writing key came up.
     WriteEnd,
-    /// Row `row` of Settings → Keys went down or up, counting from 0.
+    /// Row `row` of Settings → Listening & keys → Keys went down or up, counting from 0.
     Key { row: usize, down: bool },
     /// Paste the last dictation again into the window in front; the reply never holds its text.
     PasteLast,
@@ -216,7 +216,7 @@ pub trait Running {
     fn control_toggle(&self) -> Result<(), &'static str>;
     /// Presses or releases the dictation key.
     fn hold(&self, kind: Action, down: bool);
-    /// Presses or releases row `row` of Settings → Keys, refusing a row that does not exist.
+    /// Presses or releases row `row` of Settings → Listening & keys → Keys, refusing a row that does not exist.
     fn key(&self, row: usize, down: bool) -> Result<KeyMode, String>;
     /// Opens the Settings window, at `page` when one is given.
     fn show_settings(&self, page: Option<&str>);
@@ -687,7 +687,7 @@ async fn cancel(running: &impl Running, wait: Duration) -> String {
     }
 }
 
-/// Presses or releases one row of Settings → Keys, and waits for it to show.
+/// Presses or releases one row of Settings → Listening & keys → Keys, and waits for it to show.
 async fn key_row(running: &impl Running, row: usize, down: bool, wait: Duration) -> String {
     let mut status = running.status();
     let (was_speaking, refusal) = {
@@ -1255,7 +1255,7 @@ mod tests {
             let config = self.config();
             let Some(bind) = config.keys.get(row) else {
                 return Err(format!(
-                    "There is no key row {row}; Settings → Keys has {} rows, numbered from 0.",
+                    "There is no key row {row}; Settings → Listening & keys → Keys has {} rows, numbered from 0.",
                     config.keys.len()
                 ));
             };
@@ -2175,7 +2175,7 @@ mod tests {
         assert_eq!(refused["took_effect"], false);
         assert_eq!(
             refused["error"],
-            "There is no key row 9; Settings → Keys has 2 rows, numbered from 0."
+            "There is no key row 9; Settings → Listening & keys → Keys has 2 rows, numbered from 0."
         );
         assert!(lock(&rig.fake.presses).take().is_none());
     }
