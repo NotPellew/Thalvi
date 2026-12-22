@@ -19,7 +19,12 @@ impl<S: Rig> Runner<S> {
     /// Applies `config` to the running engine where possible. A failed rebuild keeps the old engine.
     pub(super) async fn apply(&mut self, config: DesktopConfig) {
         let seq = self.publisher.start_apply();
-        if config != self.config {
+        if self.started && self.session.is_none() && !self.paused && !self.stopping {
+            // No engine runs (the first start failed): start one with the saved config, even
+            // when nothing changed, so a downloaded model takes effect.
+            self.config = config.clone();
+            self.start(config).await;
+        } else if config != self.config {
             // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
             let wanted = config.microphone.clone();
             let rest = DesktopConfig {
@@ -36,6 +41,17 @@ impl<S: Rig> Runner<S> {
                 self.config.microphone = wanted;
                 self.switch_microphone().await;
             }
+        }
+        // A session left without an open microphone (a retune, or a start or rebuild whose
+        // open deferred to a pending config) opens it now, unless paused or stopping.
+        if !self.paused
+            && !self.stopping
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.frames.is_none())
+        {
+            self.open_microphone().await;
         }
         self.publisher.finish_apply(seq);
     }

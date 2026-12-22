@@ -658,6 +658,64 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
         .await;
 }
 
+/// A wake model downloaded after the first start failed starts the engine when the same config
+/// is saved again; `apply` must not ignore a config that equals the stored one when no engine runs.
+#[tokio::test(start_paused = true)]
+async fn a_wake_head_downloaded_after_a_failed_first_start_starts_the_engine() {
+    use thalvi_desktop::wake::HeadModel;
+
+    LocalSet::new()
+        .run_until(async {
+            let config = DesktopConfig::from_json_str(
+                r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
+            )
+            .unwrap();
+            let cached = Rc::new(Cell::new(false));
+            let loaded = Rc::new(RefCell::new(Vec::new()));
+            let lab = WakeLab {
+                opens: Rc::new(Cell::new(0)),
+                cached: Rc::clone(&cached),
+                loaded: Rc::clone(&loaded),
+            };
+            let (link, ends, _) = EngineLink::wire(&config, false);
+            let mut status = link.status_updates();
+            let engine = tokio::task::spawn_local(ends.run(
+                config.clone(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at("unused-wake-first-start")),
+                Arc::new(Drafts::default()),
+            ));
+            status_until(&mut status, "the first start did not fail", |shown| {
+                matches!(
+                    shown,
+                    Status::Failed { headline, .. } if *headline == "Wake model can't be loaded"
+                )
+            })
+            .await;
+
+            // The model is downloaded; saving the same config again must start the engine.
+            cached.set(true);
+            link.send(Control::Apply(Box::new(config)));
+            status_until(&mut status, "the engine did not start after the download", |shown| {
+                matches!(shown, Status::Listening)
+            })
+            .await;
+
+            let used = loaded.borrow().last().cloned();
+            link.send(Control::Quit);
+            engine.await.unwrap();
+
+            assert_eq!(
+                used,
+                Some(HeadModel::Catalog(CatalogHead::HeyMycroft)),
+                "the downloaded head is in use"
+            );
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn startup_shows_the_speech_model_download_before_the_first_capture() {
     LocalSet::new()

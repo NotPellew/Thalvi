@@ -66,6 +66,8 @@ pub(super) struct Shared<S: Rig> {
 pub(super) struct Runner<S: Rig> {
     pub(super) config: DesktopConfig,
     pub(super) session: Option<Session<S>>,
+    /// Whether the first start was attempted; a saved config may retry it after a failure.
+    pub(super) started: bool,
     pub(super) paused: bool,
     pub(super) stopping: bool,
     /// Set while listening wants a microphone it does not have.
@@ -125,6 +127,7 @@ impl<S: Rig> Runner<S> {
         Self {
             config,
             session: None,
+            started: false,
             paused: shared.paused,
             stopping: false,
             reopen: None,
@@ -161,6 +164,7 @@ impl<S: Rig> Runner<S> {
         let config = self.config.clone();
         self.set_learning(config.stt.learn_from_corrections);
         self.set_paste_keys(config.gnome_paste);
+        self.started = true;
         self.start(config).await;
         while let Flow::Continue = Box::pin(self.step()).await {}
         self.audio_copies.shutdown().await;
@@ -175,7 +179,7 @@ impl<S: Rig> Runner<S> {
     }
 
     /// Builds the first engine, or fails the status with why it could not be built.
-    async fn start(&mut self, config: DesktopConfig) {
+    pub(super) async fn start(&mut self, config: DesktopConfig) {
         let Some(built) = self.build_interruptible(&config).await else {
             return;
         };
