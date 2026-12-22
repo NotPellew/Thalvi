@@ -165,6 +165,7 @@ gate_issue_sync() {
     .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
   step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
+  step python3 .github/scripts/issue-hold.test.py
   step .github/scripts/commit-msg.test.sh
   step .github/scripts/break-it.test.sh
   step .github/scripts/capped.test.sh

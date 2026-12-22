@@ -1,0 +1,13 @@
+{
+  "action": "reopened",
+  "issue": {
+    "number": 302,
+    "title": "Owner reopened report",
+    "body": "Owner report",
+    "state": "open",
+    "user": {"login": "NotPellew", "type": "User"},
+    "author_association": "OWNER",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

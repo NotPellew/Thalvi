@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 301,
+    "title": "$(touch title-not-run)",
+    "body": "Owner report $(touch body-not-run)",
+    "state": "open",
+    "user": {"login": "NotPellew", "type": "User"},
+    "author_association": "OWNER",
+    "labels": []
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

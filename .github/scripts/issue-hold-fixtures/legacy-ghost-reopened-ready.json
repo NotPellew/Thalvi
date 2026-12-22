@@ -1,0 +1,13 @@
+{
+  "action": "reopened",
+  "issue": {
+    "number": 652,
+    "title": "Legacy ghost report",
+    "body": "Legacy ghost report",
+    "state": "open",
+    "user": {"login": "ghost", "type": "User"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

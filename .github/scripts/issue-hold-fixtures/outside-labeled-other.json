@@ -1,0 +1,14 @@
+{
+  "action": "labeled",
+  "label": {"name": "area:desktop"},
+  "issue": {
+    "number": 405,
+    "title": "Outside report with another label",
+    "body": "Outside report",
+    "state": "open",
+    "user": {"login": "outside-user", "type": "User"},
+    "author_association": "NONE",
+    "labels": [{"name": "area:desktop"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

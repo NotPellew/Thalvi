@@ -2,12 +2,17 @@
 //! frames and key releases are published in.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Samples per second of every frame.
 pub const SAMPLE_RATE: u32 = 16_000;
 
 /// Samples in one 80 ms frame, the unit openWakeWord scores.
 pub const FRAME_SAMPLES: usize = 1_280;
+
+/// How long one frame lasts.
+pub const FRAME_TIME: Duration = Duration::from_millis(80);
+const _: () = assert!(FRAME_SAMPLES * 1_000 == 80 * SAMPLE_RATE as usize);
 
 /// One 80 ms block of 16 kHz mono signed 16-bit PCM.
 pub type Frame = [i16; FRAME_SAMPLES];
