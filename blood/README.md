@@ -31,5 +31,5 @@ blood build thalvi.main -o thalvi.exe
 | A desktop app always opens a console | [#353](https://github.com/anomalyco/blood/issues/353) |
 | No tray icon | [#169](https://github.com/anomalyco/blood/issues/169) |
 | No transparent windows on Linux | [#160](https://github.com/anomalyco/blood/issues/160) |
-| An array length cannot be a named `const` | not reported yet |
+| An array length cannot be a named `const` | part of [#234](https://github.com/anomalyco/blood/issues/234) |
 | No microphone capture | not reported yet |
