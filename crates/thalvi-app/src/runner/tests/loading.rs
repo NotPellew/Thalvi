@@ -273,7 +273,7 @@ async fn a_download_after_a_failed_load_takes_the_failure_off_and_the_reload_sho
     );
     assert!(reload_wanted(true, Some(&local)), "the model is not loaded");
 
-    publisher.load_started();
+    publisher.load_started(Mode::Idle);
     publisher.loading(Some(Step::Reading));
     assert!(
         matches!(*status.borrow(), Status::Loading { .. }),
@@ -301,7 +301,7 @@ async fn a_reload_takes_off_only_the_failure_a_model_load_showed() {
         publisher.mode(Mode::Idle);
         load_showing(&local, &publisher).await;
         publisher.mode(then);
-        publisher.load_started();
+        publisher.load_started(Mode::Idle);
         assert_eq!(publisher.view().mode, shown, "{case}");
     }
 }
@@ -757,6 +757,126 @@ async fn a_failed_model_load_shows_whenever_the_microphone_opens_until_the_model
                     "{case}: resumed: {:?}",
                     *script.status.borrow()
                 );
+                script.stop().await;
+            })
+            .await;
+    }
+}
+
+/// Each load shows its step, waits for its gate, then fails or loads as listed.
+struct EachGated(std::sync::Mutex<std::vec::IntoIter<(Step, oneshot::Receiver<()>, bool)>>);
+
+impl ModelSource for EachGated {
+    type Model = NoModel;
+
+    async fn load(
+        &self,
+        step: impl Fn(Step) + Send + Sync,
+    ) -> Result<NoModel, thalvi_desktop::recognizer::RecognizerError> {
+        let (shown, gate, fails) = self.0.lock().unwrap().next().unwrap();
+        step(shown);
+        let _ = gate.await;
+        if fails {
+            Err(thalvi_desktop::recognizer::RecognizerError::said(
+                "Could not download the speech model.",
+            ))
+        } else {
+            Ok(NoModel)
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listening() {
+    for paused in [true, false] {
+        let case = if paused { "paused" } else { "listening" };
+        let reload_step = Step::Fetching(cpu_files(CatalogSpeech::Nemotron160ms));
+        LocalSet::new()
+            .run_until(async move {
+                let (first_release, first_gate) = oneshot::channel();
+                let (second_release, second_gate) = oneshot::channel();
+                let local = LocalRecognizer::new(
+                    EachGated(std::sync::Mutex::new(
+                        Vec::from([
+                            (Step::Fetching(gpu_files()), first_gate, true),
+                            (reload_step, second_gate, false),
+                        ])
+                        .into_iter(),
+                    )),
+                    "test",
+                    "test",
+                    Recorder::disabled().metrics(),
+                );
+                let mut script = FedRun::configured(
+                    false,
+                    paused,
+                    FedOptions {
+                        local: Some(Arc::new(local)),
+                        ..FedOptions::default()
+                    },
+                );
+                yield_until("the first load did not show its step", || {
+                    script.link.publisher.view().loading == Some(Step::Fetching(gpu_files()))
+                })
+                .await;
+                script.link.send(Control::Overlay(Some(Failure {
+                    kind: FailureKind::Other,
+                    headline: "Status overlay unavailable".to_owned(),
+                    notice: "The overlay surface closed.".to_owned(),
+                    causes: Vec::new(),
+                })));
+                status_until(
+                    &mut script.status,
+                    "the overlay failure was not shown",
+                    |status| {
+                        matches!(status, Status::Failed { headline, .. }
+                            if headline == "Status overlay unavailable")
+                    },
+                )
+                .await;
+                first_release.send(()).unwrap();
+                status_until(
+                    &mut script.status,
+                    "the model load failure did not replace the overlay failure",
+                    |status| {
+                        matches!(status, Status::Failed { notice, .. }
+                            if notice.starts_with("Could not download the speech model."))
+                    },
+                )
+                .await;
+                script
+                    .link
+                    .send(Control::ReloadSpeechModel(ListedSpeech::Catalog(
+                        CatalogSpeech::ALL[0],
+                    )));
+                yield_until("the reload did not show its step", || {
+                    script.link.publisher.view().loading == Some(reload_step)
+                })
+                .await;
+                let during = script.link.status();
+                second_release.send(()).unwrap();
+                pump_until("the reload did not finish", || {
+                    script.link.publisher.view().loading.is_none()
+                })
+                .await;
+                script.checkpoint().await;
+                let ended = script.link.status();
+                if paused {
+                    assert_eq!(ended, Status::Paused, "{case}: after the reload");
+                    assert_eq!(during, Status::Paused, "{case}: while reloading");
+                } else {
+                    let progress = Status::Loading {
+                        notice: load_notice(reload_step),
+                        downloading: true,
+                    };
+                    assert_eq!(during, progress, "{case}: the reload shows its progress");
+                    assert_eq!(
+                        script.link.publisher.view().mode,
+                        Mode::Idle,
+                        "{case}: after the reload"
+                    );
+                    assert_eq!(ended, Status::Listening, "{case}: after the reload");
+                }
                 script.stop().await;
             })
             .await;
