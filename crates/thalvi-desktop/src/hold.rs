@@ -315,7 +315,7 @@ impl fmt::Display for KeyMode {
     }
 }
 
-/// One row of Settings → Keys: an action, how its key works, and the key itself.
+/// One row of Settings → Listening & keys → Keys: an action, how its key works, and the key itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBind {
@@ -664,7 +664,7 @@ pub const ALONE_AFTER: Duration = Duration::from_millis(200);
 pub struct HoldInput(Arc<watch::Sender<KeyState>>);
 
 /// The rows the legacy `hold-start`, `hold-end`, `write-start` and `write-end` commands drive:
-/// one virtual Hold key per action, apart from every row Settings → Keys holds.
+/// one virtual Hold key per action, apart from every row Settings → Listening & keys → Keys holds.
 const VIRTUAL_DICTATE: usize = usize::MAX;
 const VIRTUAL_WRITE: usize = VIRTUAL_DICTATE - 1;
 const VIRTUAL_AUDIO: usize = VIRTUAL_WRITE - 1;

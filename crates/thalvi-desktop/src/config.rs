@@ -99,7 +99,7 @@ pub struct DesktopConfig {
     /// Whether the user wants Thalvi in the app menu. The app rewrites the `AppImage`'s menu
     /// entry from this on start, because the `AppImage` may have moved.
     pub show_in_menu: bool,
-    /// The keys Settings → Keys lists, in order: each an action, how its key works, and the key.
+    /// The keys Settings → Listening & keys → Keys lists, in order: each an action, how its key works, and the key.
     /// The desktop's default rows unless the config names others.
     pub keys: Vec<KeyBind>,
     /// Whether spoken play requests run through the Control route. Off by default, so the file

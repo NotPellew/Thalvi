@@ -84,12 +84,27 @@ fn delivered(route: CaptureRoute, target: Option<&str>) -> String {
     }
 }
 
+/// The settings page a recognizer failure's notice names, taken only from known page titles
+/// because the notice can also carry words the recognizer heard.
+fn recognizer_page(notice: &str) -> Option<&'static str> {
+    let rest = notice.split_once("Settings → ")?.1;
+    ["Providers", "Speech & spelling"].into_iter().find(|page| {
+        rest.strip_prefix(page).is_some_and(|after| {
+            after
+                .chars()
+                .next()
+                .is_none_or(|next| !next.is_alphanumeric())
+        })
+    })
+}
+
 /// A failure's short headline and its plain cause; the clipboard-recovery notice carries the
 /// dictated text after a line break, which a screen reader must never say.
 fn failed(previous: &Status, kind: FailureKind, headline: &str, notice: &str) -> String {
     if kind == FailureKind::Recognizer {
         // A recognizer's own diagnostics may include words it heard.
-        return format!("{headline}. See Speech & spelling in Settings for details.");
+        let page = recognizer_page(notice).unwrap_or("Speech & spelling");
+        return format!("{headline}. See {page} in Settings for details.");
     }
     if matches!(
         previous,
@@ -318,6 +333,20 @@ pub(crate) mod tests {
                 kind: FailureKind::Recognizer,
                 offer: None,
             },
+            Status::Failed {
+                notice: "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.".to_owned(),
+                headline: "Can't reach speech server — Settings".to_owned(),
+                causes: Vec::new(),
+                kind: FailureKind::Recognizer,
+                offer: None,
+            },
+            Status::Failed {
+                notice: "The speech model \"On this computer\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.".to_owned(),
+                headline: "Speech model not ready — Settings".to_owned(),
+                causes: Vec::new(),
+                kind: FailureKind::Recognizer,
+                offer: None,
+            },
             Status::Paused,
             loading(),
             Status::Listening,
@@ -342,6 +371,8 @@ pub(crate) mod tests {
                 "Task completed",
                 "Could not open the address. The task could not complete.",
                 "Speech recognition failed — Settings. See Speech & spelling in Settings for details.",
+                "Can't reach speech server — Settings. See Providers in Settings for details.",
+                "Speech model not ready — Settings. See Speech & spelling in Settings for details.",
                 "Paused",
                 "Resumed",
             ],

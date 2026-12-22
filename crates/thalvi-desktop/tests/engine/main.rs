@@ -1005,7 +1005,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A key row the tests press, as Settings → Keys holds it.
+/// A key row the tests press, as Settings → Listening & keys → Keys holds it.
 fn bind(action: Action, mode: KeyMode, key: &str) -> KeyBind {
     KeyBind::new(action, mode, KeyName::parse(key).unwrap())
 }

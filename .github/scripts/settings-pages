@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Fails when README.md or a file under crates/ names a Settings page that is not a page title."""
+
+import re
+import sys
+from pathlib import Path
+
+PAGES_SOURCE = Path("crates/thalvi-app/ui/src/settings-pages.ts")
+PAGES_START = "const PAGES"
+PAGES_END = "\n  ];"
+PAGE_ENTRY = re.compile(r'^\s*\["[^"]+",\s*"([^"]+)",\s*"', re.MULTILINE)
+MENTION = "Settings → "
+SKIP_DIRS = {".git", "node_modules", "target", "dist", "__pycache__"}
+TERMINATORS = (" →", "**", "*", ".", ",", ":", ";", "?", "!", ")", "`", "\n")
+
+
+def page_titles(root: Path) -> list[str]:
+    path = root / PAGES_SOURCE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    start = text.find(PAGES_START)
+    if start == -1:
+        return []
+    block = text[start:]
+    end = block.find(PAGES_END)
+    if end != -1:
+        block = block[:end]
+    return PAGE_ENTRY.findall(block)
+
+
+def source_files(root: Path):
+    readme = root / "README.md"
+    if readme.is_file():
+        yield readme
+    crates = root / "crates"
+    if not crates.is_dir():
+        return
+    for path in sorted(crates.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
+            continue
+        yield path
+
+
+def escaped_arrow(text: str) -> str:
+    return text.replace("\\u{2192}", "→").replace("\\u2192", "→")
+
+
+def check_mentions(root: Path, titles: list[str], errors: list[str]) -> None:
+    ordered = sorted(titles, key=len, reverse=True)
+    for path in source_files(root):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        rel = path.relative_to(root).as_posix()
+        for number, line in enumerate(escaped_arrow(text).splitlines(), start=1):
+            start = 0
+            while (at := line.find(MENTION, start)) != -1:
+                rest = line[at + len(MENTION) :]
+                start = at + len(MENTION)
+                if not rest or not rest[0].isalnum():
+                    continue
+                valid = any(
+                    rest.startswith(title)
+                    and (len(rest) == len(title) or not rest[len(title)].isalnum())
+                    for title in ordered
+                )
+                if valid:
+                    continue
+                name = rest
+                for terminator in TERMINATORS:
+                    name = name.split(terminator, 1)[0]
+                name = name.strip()
+                errors.append(f"{rel}:{number}: {name!r} is not a Settings page title")
+
+
+def main() -> int:
+    root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
+    titles = page_titles(root)
+    errors: list[str] = []
+    if not titles:
+        errors.append(f"{PAGES_SOURCE.as_posix()} has no Settings page titles")
+    else:
+        check_mentions(root, titles, errors)
+    for error in errors:
+        print(f"settings-pages: {error}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
