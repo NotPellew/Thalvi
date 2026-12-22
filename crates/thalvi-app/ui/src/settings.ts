@@ -187,6 +187,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     opened: () => undefined,
     look: () => undefined,
     refresh: () => undefined,
+    words: () => undefined,
     update: () => undefined,
   };
   const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
@@ -399,6 +400,20 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     return Object.keys(settingsPatch(withoutModelChoice(before), withoutModelChoice(after))).length === 0;
   }
 
+  /** Reads the word list after a suggestion was accepted, leaving every other held setting alone. */
+  function reloadWordList(): void {
+    void queue.then(async () => {
+      if (settings === null) return;
+      const loaded = await backend.getSettings();
+      if (loaded.stt.phrases === undefined) delete settings.stt.phrases;
+      else settings.stt.phrases = loaded.stt.phrases;
+      live.words();
+    }).catch((error: unknown) => {
+      loadFailure = errorText(error);
+      feedback();
+    });
+  }
+
   function load(typing: Typing | null = null): void {
     const request = ++loadRequest;
     void loadSettings(request, typing).catch((error: unknown) => {
@@ -452,7 +467,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     live.opened = () => undefined;
     live.refresh = () => undefined;
     pages = buildPages({
-      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
+      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
     });
     pagesNode.replaceChildren(...pages.map((page) => page.node));
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.

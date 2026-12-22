@@ -590,6 +590,12 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
       { kind: "click", name: "Restore default prompt" },
     ],
   },
+  {
+    issue: 1062,
+    title: "status refresh while the recognizer radio is focused",
+    query: "fake",
+    steps: [{ kind: "focus", name: "On this computer" }, { kind: "wait", ms: 5000 }],
+  },
 ];
 
 function replayLine(seed: number, path: string | undefined): string {

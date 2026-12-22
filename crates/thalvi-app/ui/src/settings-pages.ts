@@ -95,13 +95,15 @@ export interface PageContext {
     look: (look: Look) => void;
     /** The app's state changed, so what a page shows from disk may be out of date. */
     refresh: () => void;
+    /** The held word list was read again. */
+    words: () => void;
     /** The update's state changed. */
     update: (state: UpdateState) => void;
   };
   /** Applies `change` on top of the settings now held; rejects with the plain reason it was refused, and then nothing changed. */
   apply: (change: (settings: Settings) => void, options?: ApplyOptions) => Promise<void>;
-  /** Reads the settings again after another part of the app saved them. */
-  reloadSettings: () => void;
+  /** Reads the word list again after a suggestion was accepted. */
+  reloadWordList: () => void;
 }
 
 export interface ApplyOptions {
@@ -558,19 +560,22 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
     void change((endings) => {
       endings[words] = action;
     }).then(() => {
-      if (Object.hasOwn(settings.endings, words)) input.value = "";
+      if (!Object.hasOwn(settings.endings, words)) return;
+      input.value = "";
+      input.focus();
     });
   });
   return el("div", { class: "stack wide" }, list, el("div", { class: "trow add phrase-add" }, phrase.node, action.node, add), problem);
 }
 
 /** The word list as chips with a remove button each, and one box whose Add (or Enter) adds its word. */
-function wordListTable({ settings, controls, apply }: PageContext): { node: HTMLElement; enable: (on: boolean) => void } {
+function wordListTable({ settings, controls, apply }: PageContext): { node: HTMLElement; enable: (on: boolean) => void; render: () => void } {
   const chips = el("div", { class: "chips" });
   const problem = note();
   const entry = controls.draftText("", () => undefined, { label: "New word", placeholder: "Add a name or term" });
   const input = entry.field as HTMLInputElement;
   let enabled = true;
+  let removes: HTMLButtonElement[] = [];
 
   function change(edit: (words: string[]) => string[]): Promise<boolean> {
     say(problem, "");
@@ -591,7 +596,9 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
   }
 
   function render(): void {
+    const focused = removes.findIndex((node) => node === document.activeElement);
     const words = settings.stt.phrases ?? [];
+    removes = [];
     chips.replaceChildren(
       ...words.map((word) => {
         const remove = button("×", () => {
@@ -599,9 +606,11 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
         }, "destructive");
         remove.setAttribute("aria-label", `Remove ${word}`);
         remove.disabled = !enabled;
+        removes.push(remove);
         return el("span", { class: "badge chip" }, el("span", {}, word), remove);
       }),
     );
+    if (focused !== -1) focusAfterRemoval(removes, focused, input);
   }
 
   function addWord(): void {
@@ -637,8 +646,10 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
       enabled = on;
       input.disabled = !on;
       add.disabled = !on;
-      render();
+      // Not a render: status changes come here, and focusing a rebuilt chip scrolls Settings back to it.
+      for (const remove of removes) remove.disabled = !on;
     },
+    render,
   };
 }
 
@@ -710,7 +721,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
 }
 
 /** The switch and the pending names, both driven by what learning holds in memory. */
-function learning({ settings, controls, backend, apply, reloadSettings }: PageContext): { switchRow: HTMLElement; suggestions: HTMLElement } {
+function learning({ settings, controls, backend, apply, reloadWordList }: PageContext): { switchRow: HTMLElement; suggestions: HTMLElement } {
   const limitNode = el("span", { class: "stack wide" });
   const toggle = controls.toggle(settings.stt.learn_from_corrections, (wanted) => apply((next) => {
     next.stt.learn_from_corrections = wanted;
@@ -729,15 +740,18 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
   function render(next: Learning): void {
     label.hidden = next.suggestions.length === 0;
     limitNode.replaceChildren(...(next.limit === null ? [] : [unavailable({ kind: "unavailable", reason: next.limit, line: null })]));
-    const before = Array.from(list.querySelectorAll<HTMLButtonElement>("button"));
     const active = document.activeElement;
-    const position = active instanceof HTMLButtonElement ? before.indexOf(active) : -1;
+    const verb = active instanceof HTMLElement && list.contains(active) ? active.getAttribute("aria-label")?.split(" ")[0] : undefined;
+    const same = (): HTMLButtonElement[] => verb === undefined
+      ? []
+      : Array.from(list.querySelectorAll<HTMLButtonElement>(`button[aria-label^="${verb} "]`));
+    const position = same().findIndex((node) => node === active);
     list.replaceChildren(
       label,
       ...next.suggestions.map(({ word, heard }) => {
         const add = button("Add", () => {
           say(problem, "");
-          backend.acceptSuggestion(word).then(reloadSettings, (error: unknown) => {
+          backend.acceptSuggestion(word).then(reloadWordList, (error: unknown) => {
             say(problem, errorText(error));
           });
         });
@@ -757,7 +771,7 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
     );
     if (position >= 0) {
       const fallback = list.parentElement?.querySelector<HTMLElement>('input[aria-label="New word"]') ?? list;
-      focusAfterRemoval(Array.from(list.querySelectorAll<HTMLButtonElement>("button")), position, fallback);
+      focusAfterRemoval(same(), position, fallback);
     }
   }
   backend.getLearning().then(render, () => undefined);
@@ -1057,7 +1071,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
           next.keys.push({ action: "dictate", mode: "hold", key: name });
         }, { explain: (reason) => keyNotice(reason, name) }).then(
           () => {
-            render(settings.keys.length - 1);
+            render();
           },
           (error: unknown) => {
             say(problem, errorText(error));
@@ -1189,7 +1203,9 @@ function audioPaste({ holdKeyUnavailable, settings, controls, apply, backend }: 
     }
     void setAudio((audio) => ({ ...audio, skip: [...audio.skip, app] })).then(() => {
       nameInput.value = "";
+      const hadFocus = addRow.contains(document.activeElement);
       addRow.hidden = true;
+      if (hadFocus) byName.focus();
     });
   };
   const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", name), button("Add", () => { add(nameInput.value.trim()); }));
@@ -2328,7 +2344,9 @@ function speech(context: PageContext): SpeechRows {
       const installed = info.model_installed && info.runtime_installed;
       installChat.textContent = installed ? "Installed" : "Download chat model";
       busy(installChat, installed || installingChat);
+      const hadFocus = removeChat.contains(document.activeElement);
       removeChat.hidden = !info.model_installed;
+      if (hadFocus && removeChat.hidden) installChat.focus();
     }, (error: unknown) => { say(chatProblem, errorText(error)); });
   }
   backend.onChatModelProgress((progress) => {
@@ -2471,7 +2489,9 @@ function speech(context: PageContext): SpeechRows {
     }
     const prompt = promptArea.value;
     void setOpenings((known) => [...known, { phrase, prompt }]).then(() => {
-      if ((settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) input.value = "";
+      if (!(settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) return;
+      input.value = "";
+      input.focus();
     });
   });
   const openingsField = el(
@@ -2580,6 +2600,7 @@ function speech(context: PageContext): SpeechRows {
   }
 
   const words = wordListTable(context);
+  context.live.words = words.render;
   const wordProblem = note();
   words.node.append(wordProblem);
   const learned = learning(context);
@@ -2922,6 +2943,7 @@ function appsTable({ settings, controls, apply }: PageContext, onApps: () => voi
   }
   const add = button("Add app", () => {
     const input = name.field as HTMLInputElement;
+    input.focus();
     const appName = input.value.trim();
     if (appName === "") {
       say(problem, "Type the app's name first.");
@@ -3015,6 +3037,7 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
   const add = button("Add script", () => {
     const phraseInput = phrase.field as HTMLInputElement;
     const destinationInput = destination.field as HTMLInputElement;
+    phraseInput.focus();
     const entry: ScriptSettings = { phrase: phraseInput.value, action, destination: destinationInput.value, label: null };
     if (entry.phrase.trim() === "" || entry.destination.trim() === "") {
       say(problem, "Type the phrase and the destination first.");
