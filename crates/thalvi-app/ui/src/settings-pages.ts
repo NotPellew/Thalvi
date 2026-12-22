@@ -100,8 +100,8 @@ export interface PageContext {
   };
   /** Applies `change` on top of the settings now held; rejects with the plain reason it was refused, and then nothing changed. */
   apply: (change: (settings: Settings) => void, options?: ApplyOptions) => Promise<void>;
-  /** Reads the settings again after another part of the app saved them. */
-  reloadSettings: () => void;
+  /** Reads the word list again after a suggestion was accepted. */
+  reloadWordList: () => void;
 }
 
 export interface ApplyOptions {
@@ -718,7 +718,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
 }
 
 /** The switch and the pending names, both driven by what learning holds in memory. */
-function learning({ settings, controls, backend, apply, reloadSettings }: PageContext): { switchRow: HTMLElement; suggestions: HTMLElement } {
+function learning({ settings, controls, backend, apply, reloadWordList }: PageContext): { switchRow: HTMLElement; suggestions: HTMLElement } {
   const limitNode = el("span", { class: "stack wide" });
   const toggle = controls.toggle(settings.stt.learn_from_corrections, (wanted) => apply((next) => {
     next.stt.learn_from_corrections = wanted;
@@ -738,18 +738,17 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
     label.hidden = next.suggestions.length === 0;
     limitNode.replaceChildren(...(next.limit === null ? [] : [unavailable({ kind: "unavailable", reason: next.limit, line: null })]));
     const active = document.activeElement;
-    const activeRow = active instanceof HTMLElement ? active.closest<HTMLElement>(".suggestion") : null;
-    const focusedWord = activeRow?.dataset["word"];
-    const focusedLabel = active instanceof HTMLButtonElement ? active.getAttribute("aria-label") : null;
-    const oldWords = Array.from(list.querySelectorAll<HTMLElement>(".suggestion"), (row) => row.dataset["word"] ?? "");
-    const oldIndex = focusedWord === undefined ? -1 : oldWords.indexOf(focusedWord);
-    const controls = new Map<string, { add: HTMLButtonElement; dismiss: HTMLButtonElement }>();
+    const verb = active instanceof HTMLElement && list.contains(active) ? active.getAttribute("aria-label")?.split(" ")[0] : undefined;
+    const same = (): HTMLButtonElement[] => verb === undefined
+      ? []
+      : Array.from(list.querySelectorAll<HTMLButtonElement>(`button[aria-label^="${verb} "]`));
+    const position = same().findIndex((node) => node === active);
     list.replaceChildren(
       label,
       ...next.suggestions.map(({ word, heard }) => {
         const add = button("Add", () => {
           say(problem, "");
-          backend.acceptSuggestion(word).then(reloadSettings, (error: unknown) => {
+          backend.acceptSuggestion(word).then(reloadWordList, (error: unknown) => {
             say(problem, errorText(error));
           });
         });
@@ -761,22 +760,16 @@ function learning({ settings, controls, backend, apply, reloadSettings }: PageCo
           });
         }, "quiet");
         dismiss.setAttribute("aria-label", `Dismiss ${word}`);
-        controls.set(word, { add, dismiss });
         return el("div", { class: "suggestion", "data-word": word },
           el("div", { class: "trow" }, el("span", { class: "badge" }, word), add, dismiss),
           el("small", { class: "supporting" }, `(you corrected “${heard}”)`));
       }),
       problem,
     );
-    if (oldIndex < 0) return;
-    const kind = focusedLabel?.startsWith("Add ") === true ? "add" : focusedLabel?.startsWith("Dismiss ") === true ? "dismiss" : null;
-    if (kind === null) return;
-    const words = next.suggestions.map(({ word }) => word);
-    const keep = focusedWord !== undefined && words.includes(focusedWord) ? focusedWord : undefined;
-    const wanted = keep ?? words[oldIndex] ?? words[oldIndex - 1];
-    const target = wanted === undefined ? undefined : controls.get(wanted)?.[kind];
-    if (target !== undefined) target.focus();
-    else list.parentElement?.querySelector<HTMLElement>('input[aria-label="New word"]')?.focus();
+    if (position >= 0) {
+      const fallback = list.parentElement?.querySelector<HTMLElement>('input[aria-label="New word"]') ?? list;
+      focusAfterRemoval(same(), position, fallback);
+    }
   }
   backend.getLearning().then(render, () => undefined);
   backend.onLearningChanged(render);

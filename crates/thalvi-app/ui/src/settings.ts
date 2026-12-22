@@ -298,56 +298,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   }
 
   let lastState: Status["state"] | null = null;
-  const focusable = ":is(button, input, select, textarea, summary, [tabindex]):not(:disabled)";
-
-  interface FocusPlace {
-    page: string;
-    row: string | null;
-    control: string;
-    index: number;
-  }
-
-  function controlKey(node: HTMLElement): string {
-    const labelled = node.getAttribute("aria-label");
-    if (labelled !== null && labelled !== "") return `${node.tagName}:${labelled}`;
-    if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
-      const label = node.id === "" ? undefined : Array.from(document.querySelectorAll("label")).find((candidate) => candidate.htmlFor === node.id);
-      const name = (label?.textContent ?? node.closest("label")?.textContent ?? "").trim();
-      const placeholder = node.getAttribute("placeholder") ?? "";
-      return `${node.tagName}:${name}:${placeholder}:${node instanceof HTMLInputElement ? node.type : ""}`;
-    }
-    return `${node.tagName}:${node.textContent.trim()}`;
-  }
-
-  function focusPlace(active: Element | null): FocusPlace | null {
-    if (!(active instanceof HTMLElement) || !pagesNode.contains(active)) return null;
-    const page = active.closest<HTMLElement>("section[data-page]");
-    if (page === null) return null;
-    const pageId = page.dataset["page"];
-    if (pageId === undefined) return null;
-    const row = active.closest<HTMLElement>(".row");
-    const control = controlKey(active);
-    const scope = row ?? page;
-    const same = Array.from(scope.querySelectorAll<HTMLElement>(focusable)).filter((node) => controlKey(node) === control);
-    return { page: pageId, row: row?.dataset["label"] ?? null, control, index: same.indexOf(active) };
-  }
-
-  function restoreFocus(place: FocusPlace): void {
-    const page = pages.find((known) => known.id === place.page);
-    if (page === undefined) return;
-    const row = place.row === null
-      ? undefined
-      : Array.from(page.node.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === place.row);
-    const scope = row ?? page.node;
-    const same = Array.from(scope.querySelectorAll<HTMLElement>(focusable)).filter((node) => controlKey(node) === place.control);
-    const target = same[place.index] ?? same.at(-1);
-    if (target !== undefined && target.closest("[hidden]") === null) target.focus();
-    else if (!page.node.hidden) page.node.focus();
-    else search.focus();
-  }
 
   /** Reads again what lives on disk; focus stays on the user's control, or moves to its replacement when a page rebuilt it. */
   function refresh(): void {
+    const focusable = ":is(button, input, select, textarea, summary, [tabindex]):not(:disabled)";
     const active = document.activeElement;
     const container = active && pagesNode.contains(active) ? active.closest<HTMLElement>("[data-id]") : null;
     const page = container?.closest<HTMLElement>("section[data-page]")?.dataset["page"];
@@ -445,15 +399,18 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     return Object.keys(settingsPatch(withoutModelChoice(before), withoutModelChoice(after))).length === 0;
   }
 
-  /** True when the word list is the only difference between the held and the read settings. */
-  function phrasesOnly(before: Settings, after: Settings): boolean {
-    const patch = settingsPatch(before, after);
-    const keys = Object.keys(patch);
-    if (keys.length !== 1 || keys[0] !== "stt") return false;
-    const stt = patch["stt"];
-    if (typeof stt !== "object" || stt === null || Array.isArray(stt)) return false;
-    const sttKeys = Object.keys(stt);
-    return sttKeys.length === 1 && sttKeys[0] === "phrases";
+  /** Reads the word list after a suggestion was accepted, leaving every other held setting alone. */
+  function reloadWordList(): void {
+    void queue.then(async () => {
+      if (settings === null) return;
+      const loaded = await backend.getSettings();
+      if (loaded.stt.phrases === undefined) delete settings.stt.phrases;
+      else settings.stt.phrases = loaded.stt.phrases;
+      refresh();
+    }).catch((error: unknown) => {
+      loadFailure = errorText(error);
+      feedback();
+    });
   }
 
   function load(typing: Typing | null = null): void {
@@ -495,23 +452,13 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     if (request !== loadRequest) return;
     audio = loadedAudio;
     const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys };
-    if (settings !== null && pageInputs !== null && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
-      if (modelSwitchedOnly(settings, loaded)) {
-        // Pages keep their controls and any open draft through a model-only reload.
-        settings.stt.entries = loaded.stt.entries;
-        showAudio(audio);
-        refresh();
-        return;
-      }
-      if (phrasesOnly(settings, loaded)) {
-        if (loaded.stt.phrases === undefined) delete settings.stt.phrases;
-        else settings.stt.phrases = loaded.stt.phrases;
-        showAudio(audio);
-        refresh();
-        return;
-      }
+    if (settings !== null && pageInputs !== null && modelSwitchedOnly(settings, loaded) && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
+      // Pages keep their controls and any open draft through a model-only reload.
+      settings.stt.entries = loaded.stt.entries;
+      showAudio(audio);
+      refresh();
+      return;
     }
-    const focused = focusPlace(document.activeElement);
     settings = loaded;
     pageInputs = nextInputs;
     root.dataset["colorScheme"] = loaded.color_scheme;
@@ -519,7 +466,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     live.opened = () => undefined;
     live.refresh = () => undefined;
     pages = buildPages({
-      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadSettings: () => { load(typingNow()); }, showLook,
+      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
     });
     pagesNode.replaceChildren(...pages.map((page) => page.node));
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
@@ -539,7 +486,6 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     feedback();
     applyView();
     if (typing) typeAgain(typing);
-    if (focused !== null && !pagesNode.contains(document.activeElement)) restoreFocus(focused);
     live.opened(current);
   }
 

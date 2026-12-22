@@ -5132,7 +5132,8 @@ describe("focus after Add and Remove in Settings lists", () => {
     page: string;
     settings?: Settings;
     learning?: Learning;
-    action: (how: Activation) => void;
+    prepare?: (stub: ReturnType<typeof stubBackend>) => void;
+    action: (how: Activation) => void | Promise<void>;
     expected: () => HTMLElement;
   }
 
@@ -5201,6 +5202,37 @@ describe("focus after Add and Remove in Settings lists", () => {
       learning: { suggestions: [{ word: "Cybrex2", heard: "Cyber X2" }, { word: "Thalvi", heard: "Talvi" }], limit: null },
       action: (how) => { press(labelled("Dismiss Cybrex2"), how); },
       expected: () => labelled("Dismiss Thalvi"),
+    },
+    {
+      name: "Suggested names: Add the last row",
+      page: "recognition",
+      learning: { suggestions: [{ word: "Cybrex2", heard: "Cyber X2" }, { word: "Thalvi", heard: "Talvi" }], limit: null },
+      action: (how) => { press(labelled("Add Thalvi"), how); },
+      expected: () => labelled("Add Cybrex2"),
+    },
+    {
+      name: "Suggested names: Add after a writing endpoint edit",
+      page: "providers",
+      settings: { ...SETTINGS, writing: { ...endpoint, prompt: SETTINGS.writing_default_prompt } },
+      learning: { suggestions: [{ word: "Cybrex2", heard: "Cyber X2" }, { word: "Thalvi", heard: "Talvi" }], limit: null },
+      prepare: (stub) => {
+        const get = stub.backend.getSettings.getMockImplementation();
+        if (get === undefined) throw new Error("getSettings has no implementation");
+        stub.backend.getSettings.mockImplementation(async () => {
+          const current = await get();
+          return current.writing === null
+            ? current
+            : { ...current, writing: { ...current.writing, prompt: SETTINGS.writing_default_prompt, has_key: false } };
+        });
+      },
+      action: async (how) => {
+        type(control("Writing endpoint address", "input"), "https://new.example.test/v1");
+        await settle();
+        goTo("recognition");
+        await settle();
+        press(labelled("Add Cybrex2"), how);
+      },
+      expected: () => labelled("Add Thalvi"),
     },
     {
       name: "Keybinds: Add",
@@ -5347,14 +5379,15 @@ describe("focus after Add and Remove in Settings lists", () => {
 
   it.each(cases.flatMap((entry) => ACTIVATIONS.map((how) => ({ ...entry, how }))))(
     "$name by $how keeps focus in the list",
-    async ({ page, settings, learning, action, expected, how }) => {
+    async ({ page, settings, learning, prepare, action, expected, how }) => {
       const stub = stubBackend(settings ?? SETTINGS);
       if (learning !== undefined) stub.learningChanged(learning);
+      prepare?.(stub);
       mountSettings(root, stub.backend);
       await settle();
       goTo(page);
       await settle();
-      action(how);
+      await action(how);
       await settle();
       expect(document.activeElement).toBe(expected());
     },
