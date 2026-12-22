@@ -521,6 +521,8 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
                 release: None,
                 publisher: ReloadPublisher,
             };
+            let notices = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&notices);
             let (mut engine, _) = Engine::new(
                 Parts {
                     recognizer,
@@ -530,7 +532,7 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
                     http: reqwest::Client::new(),
                     chat: None,
                     hold,
-                    notice: Box::new(|_| {}),
+                    notice: Box::new(move |notice| recorded.lock().unwrap().push(notice.to_owned())),
                     status: Box::new(|_| {}),
                 },
                 &config,
@@ -567,10 +569,11 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
             if tapped {
                 assert!(result.is_err(), "a released tap must not capture");
                 assert_eq!(
-                    engine.take_ignored(),
-                    [Refusal::TooQuick],
+                    *notices.lock().unwrap(),
+                    vec![Refusal::TooQuick.notice().to_owned()],
                     "HANDOFF_PRESS_SILENTLY_DROPPED"
                 );
+                assert!(engine.take_ignored().is_empty());
             } else {
                 assert_eq!(
                     result.unwrap().unwrap(),
@@ -578,6 +581,7 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
                     "HANDOFF_PRESS_SILENTLY_DROPPED"
                 );
                 assert!(engine.take_ignored().is_empty());
+                assert!(notices.lock().unwrap().is_empty());
             }
         }
     }
