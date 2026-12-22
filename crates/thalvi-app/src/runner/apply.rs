@@ -45,6 +45,7 @@ impl<S: Rig> Runner<S> {
             if let Some(session) = self.session.as_mut() {
                 session.engine.set_recordings(config.recordings);
                 session.engine.set_wake_words(config.wake.enabled());
+                session.engine.retune(&config).await;
             }
             self.publisher
                 .update(|view| view.wake_words = config.wake.enabled());

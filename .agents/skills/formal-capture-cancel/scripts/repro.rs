@@ -153,6 +153,8 @@ impl ReloadEngine {
     }
 
     fn set_wake_words(&mut self, _: bool) {}
+
+    async fn retune(&mut self, _: &DesktopConfig) {}
 }
 /// What `Runner::apply` tells the status; this replay does not read it.
 struct ReloadView {
