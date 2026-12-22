@@ -50,7 +50,7 @@
       "items": {
         "plan": "2076a70bc62f226f9877ae00e7c46fea3fb5a259084a6caf022b78634cd9fc0d",
         "plan_over": "946ced8770dcf1e63cd8b9c4b5db45bf0b15d38a196cb11815c06dab560cd9e2",
-        "settings_set": "cf1fa769599be039f69f386c5746c28153356aa686a207757129dfd5593dbe52"
+        "settings_set": "d58cac9678f0351dbc384b10fc675c2a29d4596b2dc79dbbf883f16350cebf48"
       }
     },
     "crates/thalvi-desktop/src/host/channel.rs": {

@@ -120,6 +120,8 @@ pub(crate) fn needs_rebuild(old: &DesktopConfig, new: &DesktopConfig) -> bool {
 fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
     *old == DesktopConfig {
         look: old.look,
+        color_scheme: old.color_scheme,
+        overlay: old.overlay,
         recordings: old.recordings,
         history: old.history,
         update_channel: old.update_channel,

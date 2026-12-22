@@ -989,7 +989,7 @@ fn settings_set(running: &impl Running, change: &Value) -> String {
         Err(error) => return refused(&scrub(&error, &secrets), json!({"changed": false})),
     };
     let settings_changed = plan.config != plan.current;
-    // What is under way keeps the settings it started with, except the overlay's, which apply at once.
+    // What is under way keeps its settings, except look, theme and overlay, which apply at once.
     let mut overlay_only = plan.current.clone();
     overlay_only.overlay = plan.config.overlay;
     overlay_only.look = plan.config.look;
