@@ -751,6 +751,197 @@ async fn held_audio_only_requests_a_preview_when_the_overlay_and_draft_are_visib
         .await;
 }
 
+/// A runner whose recognizer is the real [`Chosen`], so preview preparation is exercised.
+struct ChosenLab {
+    store: thalvi_desktop::models::ModelStore,
+    recorder: RefCell<Option<Recorder>>,
+    loads: Rc<Cell<u32>>,
+    opens: Rc<Cell<u32>>,
+    missing: Rc<Cell<bool>>,
+    feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
+    held_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
+}
+
+impl Rig for ChosenLab {
+    type Recognizer = Chosen;
+    type Wake = thalvi_desktop::engine::fakes::FakeWake;
+    type Cues = thalvi_desktop::engine::fakes::FakeCuePlayer;
+    type Input = LabMic;
+    type Host = TestHost;
+
+    async fn load(
+        &self,
+        config: &DesktopConfig,
+        _: &InputGate,
+        _: &Arc<Publisher>,
+    ) -> Result<Loaded<Self>, Failure> {
+        self.loads.set(self.loads.get() + 1);
+        let (wake, _) = thalvi_desktop::engine::fakes::FakeWake::new();
+        let (cues, _) = thalvi_desktop::engine::fakes::FakeCuePlayer::new();
+        let recorder = self
+            .recorder
+            .borrow_mut()
+            .take()
+            .expect("the preview test must not rebuild the engine");
+        let recognizer = Chosen::new(
+            config,
+            self.store.clone(),
+            reqwest::Client::new(),
+            recorder.metrics(),
+            thalvi_desktop::device::Adapters::default(),
+            std::path::Path::new("unused"),
+        )
+        .await;
+        Ok(Loaded {
+            recognizer,
+            wake,
+            cues,
+            recorder,
+            http: reqwest::Client::new(),
+            chat: None,
+            local: None,
+        })
+    }
+
+    fn input(&self, gate: InputGate, device: Option<String>, _: Metrics) -> LabMic {
+        LabMic {
+            gate,
+            opens: Rc::clone(&self.opens),
+            missing: Rc::clone(&self.missing),
+            selected: device,
+            active: None,
+            feed: Rc::clone(&self.feed),
+            cancel_on_audio_error: None,
+            held_open: Rc::clone(&self.held_open),
+        }
+    }
+}
+
+fn preview_events(dir: &std::path::Path, model: &str) -> Vec<serde_json::Value> {
+    let Ok(log) = std::fs::read_to_string(dir.join("metrics.jsonl")) else {
+        return Vec::new();
+    };
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["event"] == Event::SpeechLoad.name() && line["model"] == model)
+        .collect()
+}
+
+async fn preview_loads(dir: &std::path::Path, model: &str, expected: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while preview_events(dir, model).len() < expected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "expected {expected} preview model load(s), saw {}",
+            preview_events(dir, model).len()
+        );
+    });
+}
+
+#[tokio::test]
+async fn turning_the_overlay_and_draft_on_warms_a_preview_and_turning_them_off_drops_it() {
+    LocalSet::new()
+        .run_until(async {
+            use thalvi_desktop::models::{CatalogSpeech, ModelFiles, ModelStore};
+
+            let dir =
+                std::env::temp_dir().join(format!("thalvi-preview-retune-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let models = dir.join("models");
+            std::fs::create_dir_all(&models).unwrap();
+            let model = CatalogSpeech::ParakeetTdtV3;
+            for asset in model.assets().files() {
+                std::fs::File::create(models.join(asset.file_name))
+                    .unwrap()
+                    .set_len(asset.size)
+                    .unwrap();
+            }
+            let metrics = dir.join("metrics");
+            let config = DesktopConfig::from_json_str(&format!(
+                r#"{{
+            "keys":[{{"key":"F10","action":"audio","mode":"hold"}}],
+            "overlay":{{"show":false,"draft":false}},
+            "recordings":{{"metrics":true}},
+            "history":{{"enabled":false}},
+            "ending_pause":{{"paste":0}},
+            "stt":{{"entries":[
+                {{"kind":"realtime","id":"r","name":"Server","active":true,
+                  "model":"test","address":"ws://127.0.0.1:1"}},
+                {{"kind":"on_device","id":"l","name":"Local","active":false,
+                  "model":"{}"}}
+            ]}}
+        }}"#,
+                model.name()
+            ))
+            .unwrap();
+            let recorder = Recorder::in_dir(config.recordings, &metrics).unwrap();
+            let loads = Rc::new(Cell::new(0));
+            let opens = Rc::new(Cell::new(0));
+            let feed = Rc::new(RefCell::new(None));
+            let lab = ChosenLab {
+                store: ModelStore::in_dir(&models),
+                recorder: RefCell::new(Some(recorder)),
+                loads: Rc::clone(&loads),
+                opens: Rc::clone(&opens),
+                missing: Rc::new(Cell::new(false)),
+                feed: Rc::clone(&feed),
+                held_open: Rc::new(RefCell::new(None)),
+            };
+            let (link, ends, _) = EngineLink::wire(&config, false);
+            let running = tokio::task::spawn_local(ends.run(
+                config.clone(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at(dir.join("history.json"))),
+                Arc::new(Drafts::default()),
+            ));
+            let mut status = link.status_updates();
+            status_until(&mut status, "listening did not start", |shown| {
+                matches!(shown, Status::Listening)
+            })
+            .await;
+            assert_eq!(opens.get(), 1);
+            assert_eq!(preview_events(&metrics, model.name()).len(), 0);
+
+            let on = DesktopConfig {
+                overlay: thalvi_desktop::config::OverlayConfig {
+                    show: true,
+                    draft: true,
+                },
+                ..config.clone()
+            };
+            link.send(Control::Apply(Box::new(on.clone())));
+            preview_loads(&metrics, model.name(), 1).await;
+            assert_eq!(loads.get(), 1, "the engine was not rebuilt");
+            assert_eq!(opens.get(), 1, "the microphone stayed open");
+            assert!(matches!(link.status(), Status::Listening));
+
+            link.send(Control::Apply(Box::new(config)));
+            link.send(Control::Apply(Box::new(on)));
+            preview_loads(&metrics, model.name(), 2).await;
+            assert_eq!(
+                loads.get(),
+                1,
+                "turning the preview off and on did not rebuild"
+            );
+            assert_eq!(opens.get(), 1, "the microphone stayed open");
+            assert!(matches!(link.status(), Status::Listening));
+
+            link.send(Control::Quit);
+            tokio::time::timeout(WAIT, running)
+                .await
+                .expect("the runner did not stop after quit")
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+}
+
 /// Turns automatic paste off, as the Paste recordings switch does, once the runner has it.
 async fn paste_off(script: &FedRun) {
     script.link.send(Control::Apply(Box::new(DesktopConfig {

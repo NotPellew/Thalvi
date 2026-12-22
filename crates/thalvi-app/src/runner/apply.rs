@@ -45,6 +45,7 @@ impl<S: Rig> Runner<S> {
             if let Some(session) = self.session.as_mut() {
                 session.engine.set_recordings(config.recordings);
                 session.engine.set_wake_words(config.wake.enabled());
+                session.engine.retune(&config).await;
             }
             self.publisher
                 .update(|view| view.wake_words = config.wake.enabled());
@@ -120,6 +121,8 @@ pub(crate) fn needs_rebuild(old: &DesktopConfig, new: &DesktopConfig) -> bool {
 fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
     *old == DesktopConfig {
         look: old.look,
+        color_scheme: old.color_scheme,
+        overlay: old.overlay,
         recordings: old.recordings,
         history: old.history,
         update_channel: old.update_channel,

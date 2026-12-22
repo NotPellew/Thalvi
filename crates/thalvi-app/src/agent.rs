@@ -989,7 +989,7 @@ fn settings_set(running: &impl Running, change: &Value) -> String {
         Err(error) => return refused(&scrub(&error, &secrets), json!({"changed": false})),
     };
     let settings_changed = plan.config != plan.current;
-    // What is under way keeps the settings it started with, except the overlay's, which apply at once.
+    // What is under way keeps its settings, except look, theme and overlay, which apply at once.
     let mut overlay_only = plan.current.clone();
     overlay_only.overlay = plan.config.overlay;
     overlay_only.look = plan.config.look;
@@ -1945,6 +1945,89 @@ mod tests {
                 json!({"ok": true, "changed": true, "applies": applies}),
                 "{change}"
             );
+        }
+    }
+
+    #[test]
+    fn settings_that_apply_at_once_while_capturing_never_rebuild_the_engine() {
+        let rig = Rig::new("at-once", "{}");
+        let form = settings_json(&rig.fake.config()).unwrap();
+        let mut fields: Vec<&str> = form
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|field| *field != "writing_default_prompt")
+            .collect();
+        fields.sort_unstable();
+
+        let changes = [
+            ("wake", json!({"wake": {"enabled": false}})),
+            ("cues", json!({"cues": {"wake": false}})),
+            ("ending_pause", json!({"ending_pause": {"paste": 1.0}})),
+            ("capture_limits", json!({"capture_limits": {"idle": 30}})),
+            (
+                "endings",
+                json!({"endings": {
+                    "paste it": "paste",
+                    "finish dictation": "paste",
+                    "write that out": "write",
+                    "submit": "submit",
+                    "do that": "task",
+                    "scratch that": "scratch",
+                    "never mind": "cancel"
+                }}),
+            ),
+            ("stt", json!({"stt": {"learn_from_corrections": true}})),
+            ("apps", json!({"apps": {"kitty": {"classes": ["kitty"]}}})),
+            (
+                "scripts",
+                json!({"scripts": [{
+                    "phrase": "open docs",
+                    "action": "open_url",
+                    "destination": "https://example.com"
+                }]}),
+            ),
+            ("overlay", json!({"overlay": {"show": false}})),
+            ("microphone", json!({"microphone": "USB Mic"})),
+            ("look", json!({"look": "neon"})),
+            ("color_scheme", json!({"color_scheme": "dark"})),
+            ("update_channel", json!({"update_channel": "development"})),
+            ("recordings", json!({"recordings": {"text": true}})),
+            (
+                "keys",
+                json!({"keys": [
+                    {"action": "dictate", "mode": "toggle", "key": "F8"},
+                    {"action": "write", "mode": "hold", "key": "F10"}
+                ]}),
+            ),
+            ("desktop_control", json!({"desktop_control": true})),
+            ("control_key", json!({"control_key": "F7"})),
+            ("audio", json!({"audio": {"paste": false}})),
+            ("writing", json!({"writing": {"style": "polished"}})),
+            ("history", json!({"history": {"enabled": false}})),
+            ("gnome_paste", json!({"gnome_paste": true})),
+        ];
+        let mut covered: Vec<&str> = changes.iter().map(|(field, _)| *field).collect();
+        covered.sort_unstable();
+        assert_eq!(
+            covered, fields,
+            "every settings form field has a change row"
+        );
+
+        rig.fake.set_status(capturing_status());
+        for (field, change) in changes {
+            let before = rig.fake.config();
+            let reply = rig.set(change.clone());
+            assert_eq!(reply["ok"], true, "{field}: {reply}");
+            assert_eq!(reply["changed"], true, "{field}: {reply}");
+            let after = rig.fake.config();
+            if reply["applies"] == "now" {
+                assert!(
+                    !crate::runner::needs_rebuild(&before, &after),
+                    "{field}: applies at once during a capture but would rebuild the engine"
+                );
+            }
         }
     }
 

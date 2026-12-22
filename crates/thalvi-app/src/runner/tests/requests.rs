@@ -240,6 +240,9 @@ fn desktop_only_settings_and_the_wake_switch_do_not_rebuild_the_engine() {
         (r#"{"desktop_control": true, "control_key": "F8"}"#, false),
         (r#"{"history": {"enabled": false}}"#, false),
         (r#"{"look": "neon"}"#, false),
+        (r#"{"color_scheme": "dark"}"#, false),
+        (r#"{"overlay": {"show": false}}"#, false),
+        (r#"{"overlay": {"draft": false}}"#, false),
         (r#"{"audio": {"paste": false, "skip": ["kitty"]}}"#, false),
         (
             r#"{"history": {"limit": 5}, "recordings": {"audio": true}}"#,

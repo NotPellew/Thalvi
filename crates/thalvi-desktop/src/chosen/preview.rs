@@ -31,21 +31,21 @@ impl ModelSource for Installed {
     }
 }
 
+fn wanted(config: &DesktopConfig) -> bool {
+    config.overlay.show
+        && config.overlay.draft
+        && config.keys.iter().any(|key| key.action == Action::Audio)
+        && !matches!(
+            config.stt.entries.active_live().kind,
+            LiveKind::OnDevice(SpeechChoice::Catalog(_) | SpeechChoice::Folder(_))
+        )
+}
+
 async fn installed(config: &DesktopConfig, store: &ModelStore) -> Option<CatalogSpeech> {
-    if !config.overlay.show
-        || !config.overlay.draft
-        || !config.keys.iter().any(|key| key.action == Action::Audio)
-    {
+    if !wanted(config) {
         return None;
     }
-    let entries = &config.stt.entries;
-    if matches!(
-        entries.active_live().kind,
-        LiveKind::OnDevice(SpeechChoice::Catalog(_) | SpeechChoice::Folder(_))
-    ) {
-        return None;
-    }
-    for entry in entries.live() {
+    for entry in config.stt.entries.live() {
         if let LiveKind::OnDevice(SpeechChoice::Catalog(model)) = entry.kind
             && store.is_cached(&model.assets()).await
         {
@@ -55,12 +55,23 @@ async fn installed(config: &DesktopConfig, store: &ModelStore) -> Option<Catalog
     None
 }
 
-pub(super) async fn prepare(
+pub(super) async fn sync(
+    current: &mut Option<Arc<LocalRecognizer<Installed>>>,
     config: &DesktopConfig,
     store: &ModelStore,
     metrics: &Metrics,
-) -> Option<Arc<LocalRecognizer<Installed>>> {
-    let model = installed(config, store).await?;
+) {
+    if !wanted(config) {
+        *current = None;
+        return;
+    }
+    if current.is_some() {
+        return;
+    }
+    let Some(model) = installed(config, store).await else {
+        *current = None;
+        return;
+    };
     let assets = model.assets();
     let source = Installed {
         files: TransducerFiles {
@@ -81,7 +92,7 @@ pub(super) async fn prepare(
     tokio::spawn(async move {
         let _ = warming.load().await;
     });
-    Some(recognizer)
+    *current = Some(recognizer);
 }
 
 #[cfg(test)]

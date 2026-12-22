@@ -81,6 +81,8 @@ impl<S: ModelSource> Preload for LocalRecognizer<S> {
 pub struct Chosen {
     active: Dictation,
     preview: Option<Arc<LocalRecognizer<preview::Installed>>>,
+    store: ModelStore,
+    metrics: Metrics,
 }
 
 enum Dictation {
@@ -116,7 +118,8 @@ impl Chosen {
     ) -> Self {
         let entry = config.stt.entries.active_live();
         let phrases = &config.stt.phrases;
-        let preview = preview::prepare(config, &store, &metrics).await;
+        let mut preview = None;
+        preview::sync(&mut preview, config, &store, &metrics).await;
         let active = match &entry.kind {
             LiveKind::Realtime(realtime) => {
                 Dictation::Realtime(RealtimeRecognizer::new(&entry.name, realtime, phrases))
@@ -125,26 +128,35 @@ impl Chosen {
                 &entry.name,
                 live.clone(),
                 http,
-                metrics,
+                metrics.clone(),
                 phrases,
             )),
             LiveKind::OnDevice(SpeechChoice::Whisper(backend)) => Dictation::Whisper {
                 recognizer: Arc::new(WhisperRecognizer::new(
-                    *backend, helpers, store, metrics, phrases,
+                    *backend,
+                    helpers,
+                    store.clone(),
+                    metrics.clone(),
+                    phrases,
                 )),
                 speech: entry.source(),
             },
             LiveKind::OnDevice(choice) => Dictation::Local {
                 recognizer: Arc::new(LocalRecognizer::new(
-                    TransducerSource::new(store, choice.clone(), phrases, adapters),
+                    TransducerSource::new(store.clone(), choice.clone(), phrases, adapters),
                     choice.label(),
                     choice.title(),
-                    metrics,
+                    metrics.clone(),
                 )),
                 speech: entry.source(),
             },
         };
-        Self { active, preview }
+        Self {
+            active,
+            preview,
+            store,
+            metrics,
+        }
     }
 
     /// The recognizer that loads a model on this computer, to load it ahead of the first dictation.
@@ -206,6 +218,10 @@ impl Recognizer for Chosen {
 
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         self.local().map(|local| local.steps())
+    }
+
+    async fn retune(&mut self, config: &DesktopConfig) {
+        preview::sync(&mut self.preview, config, &self.store, &self.metrics).await;
     }
 }
 

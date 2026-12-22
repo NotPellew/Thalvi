@@ -6,12 +6,16 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::chosen::{Chosen, ChosenSession, Preload};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::device::Adapters;
+use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeWake};
+use thalvi_desktop::engine::{Engine, Parts};
 use thalvi_desktop::frame::FRAME_SAMPLES;
-use thalvi_desktop::metrics::Recorder;
-use thalvi_desktop::models::ModelStore;
+use thalvi_desktop::hold::HoldInput;
+use thalvi_desktop::metrics::{Event, Recorder};
+use thalvi_desktop::models::{CatalogSpeech, ModelFiles, ModelStore};
 use thalvi_desktop::recognizer::{
     RELEASE_LIMIT, Recognizer, RecognizerEvent, RecognizerSession, UPSAMPLED_SAMPLES,
 };
@@ -258,4 +262,98 @@ async fn only_an_on_device_entry_has_a_preloadable_recognizer_and_a_whisper_one_
             "{model}: a dictation waits for the load"
         );
     }
+}
+
+fn preview_loads(dir: &std::path::Path, model: &str) -> usize {
+    let Ok(log) = std::fs::read_to_string(dir.join("metrics.jsonl")) else {
+        return 0;
+    };
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == Event::SpeechLoad.name() && line["model"] == model)
+        .count()
+}
+
+#[tokio::test]
+async fn retuning_the_engine_warms_a_preview_for_a_cached_catalog_model() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chosen-retune-preview");
+    let _ = std::fs::remove_dir_all(&dir);
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).expect("model folder");
+    let model = CatalogSpeech::ParakeetTdtV3;
+    for asset in model.assets().files() {
+        std::fs::File::create(models.join(asset.file_name))
+            .expect("model file")
+            .set_len(asset.size)
+            .expect("model size");
+    }
+    let config = DesktopConfig::from_json_str(
+        &json!({
+            "keys": [{"key": "F10", "action": "audio", "mode": "hold"}],
+            "overlay": {"show": false, "draft": false},
+            "recordings": {"metrics": true},
+            "history": {"enabled": false},
+            "ending_pause": {"paste": 0},
+            "stt": {"entries": [
+                {"kind": "realtime", "id": "r", "name": "Server", "active": true,
+                 "model": "test", "address": "ws://127.0.0.1:1"},
+                {"kind": "on_device", "id": "l", "name": "Local", "active": false,
+                 "model": model.name()}
+            ]}
+        })
+        .to_string(),
+    )
+    .expect("config");
+    let metrics = dir.join("metrics");
+    let recorder = Recorder::in_dir(config.recordings, &metrics).expect("recorder");
+    let recognizer = Chosen::new(
+        &config,
+        ModelStore::in_dir(&models),
+        reqwest::Client::new(),
+        recorder.metrics(),
+        Adapters::default(),
+        std::path::Path::new("unused"),
+    )
+    .await;
+    let gate = InputGate::default();
+    let (wake, _) = FakeWake::new();
+    let (cues, _) = FakeCuePlayer::new();
+    let (_keys, hold) = HoldInput::new();
+    let (mut engine, _) = Engine::new(
+        Parts {
+            recognizer,
+            wake,
+            cues,
+            gate,
+            http: reqwest::Client::new(),
+            chat: None,
+            hold,
+            notice: Box::new(|_| {}),
+            status: Box::new(|_| {}),
+        },
+        &config,
+        recorder,
+    );
+    assert_eq!(
+        preview_loads(&metrics, model.name()),
+        0,
+        "nothing is prepared while overlay and draft are off"
+    );
+    let on = DesktopConfig {
+        overlay: thalvi_desktop::config::OverlayConfig {
+            show: true,
+            draft: true,
+        },
+        ..config
+    };
+    engine.retune(&on).await;
+    tokio::time::timeout(WAIT, async {
+        while preview_loads(&metrics, model.name()) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("retuning warms the cached preview model");
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -585,6 +585,11 @@ where
         self.wake_words = on;
     }
 
+    /// Applies a settings change that kept the current engine to its recognizer.
+    pub async fn retune(&mut self, config: &DesktopConfig) {
+        self.recognizer.retune(config).await;
+    }
+
     /// What the cleanup of the capture that just ended told the user, if it fell back to the raw
     /// words: the delivery that follows would otherwise replace the notice on the overlay.
     pub fn take_cleanup_note(&mut self) -> Option<String> {

@@ -15,6 +15,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite;
 
+use crate::config::DesktopConfig;
 use crate::device::Step;
 use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::models::ModelError;
@@ -398,6 +399,12 @@ pub trait Recognizer: Send + Sync {
     /// None for a server, whose connection is abandoned after a fixed time.
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         None
+    }
+
+    /// Applies settings that did not rebuild the engine, so a recognizer can prepare work they
+    /// enabled; most recognizers ignore them.
+    fn retune(&mut self, _config: &DesktopConfig) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
     }
 }
 
