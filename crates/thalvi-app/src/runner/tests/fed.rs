@@ -604,6 +604,7 @@ async fn scripted_feed_keeps_pause_keys_retry_and_a_connected_microphone() {
                         script.stop().await;
                     }
                     KeptFeed::Retry => {
+                        take_warnings();
                         for (attempt, before_retry_ms) in
                             [(1, 999), (2, 1_999), (3, 4_999), (4, 4_999)]
                         {
@@ -620,6 +621,14 @@ async fn scripted_feed_keeps_pause_keys_retry_and_a_connected_microphone() {
                             .await;
                             assert!(script.missing_mic(), "{label}");
                             assert!(script.audio.borrow().active.is_none(), "{label}");
+                            let repeated = take_warnings()
+                                .iter()
+                                .filter(|line| line.contains("microphone still unavailable"))
+                                .count();
+                            assert_eq!(
+                                repeated, 1,
+                                "{label}: the same failure was announced as a new one"
+                            );
                         }
                         script.stop().await;
                     }

@@ -273,47 +273,6 @@ async fn the_paste_keys_switch_reaches_the_host_at_start_and_when_an_applied_con
 
 #[tokio::test]
 async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupported_one_is_not() {
-    use tracing_subscriber::fmt::MakeWriter;
-
-    #[derive(Clone)]
-    struct LogSink(Arc<Mutex<Vec<String>>>);
-
-    impl std::io::Write for LogSink {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(buf).into_owned());
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for LogSink {
-        type Writer = LogSink;
-
-        fn make_writer(&'a self) -> LogSink {
-            self.clone()
-        }
-    }
-
-    static LOGS: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
-    let logs = LOGS
-        .get_or_init(|| {
-            let logs = Arc::new(Mutex::new(Vec::new()));
-            let sink = LogSink(Arc::clone(&logs));
-            let _ = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::WARN)
-                .with_writer(sink)
-                .without_time()
-                .try_init();
-            logs
-        })
-        .clone();
-
     LocalSet::new()
         .run_until(async {
             for (error, expected) in [
@@ -326,7 +285,7 @@ async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupport
                     0,
                 ),
             ] {
-                logs.lock().unwrap().clear();
+                take_warnings();
                 let calls = Arc::new(Mutex::new(Vec::new()));
                 let seen = Arc::clone(&calls);
                 let failure = error.clone();
@@ -358,9 +317,7 @@ async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupport
                 .await
                 .expect("the switch reached the host");
                 script.stop().await;
-                let warned = logs
-                    .lock()
-                    .unwrap()
+                let warned = take_warnings()
                     .iter()
                     .filter(|line| line.contains("The paste-keys switch could not be set"))
                     .count();

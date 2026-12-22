@@ -521,6 +521,10 @@ impl LabMic {
     fn open_stream(mut self) -> (Self, Result<LabFrames, Failure>) {
         self.opens.set(self.opens.get() + 1);
         if self.missing.get() {
+            assert!(
+                self.opens.get() < 100,
+                "a missing microphone was opened again and again"
+            );
             self.active = None;
             *self.feed.borrow_mut() = None;
             return (
@@ -790,6 +794,40 @@ async fn status_until(
         .await
         .unwrap_or_else(|_| panic!("{what}"))
         .unwrap_or_else(|_| panic!("the runner stopped before {what}"));
+}
+
+thread_local! {
+    static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps each warning on the thread that logged it, apart from the tests running beside it.
+struct ThreadLog;
+
+impl std::io::Write for ThreadLog {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        WARNINGS.with_borrow_mut(|warnings| {
+            warnings.push(String::from_utf8_lossy(line).into_owned());
+        });
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Takes the warnings this thread logged since the last call; the first call in the process starts
+/// keeping them.
+fn take_warnings() -> Vec<String> {
+    static KEEPING: std::sync::Once = std::sync::Once::new();
+    KEEPING.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(|| ThreadLog)
+            .without_time()
+            .init();
+    });
+    WARNINGS.take()
 }
 
 fn recorded_events(dir: &std::path::Path, event: Event) -> Vec<Value> {
