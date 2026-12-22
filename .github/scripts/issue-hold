@@ -30,11 +30,7 @@ def is_trusted(issue: dict) -> bool:
 
 
 def labels(issue: dict) -> set[str]:
-    return {
-        label.get("name")
-        for label in issue.get("labels", [])
-        if isinstance(label, dict) and isinstance(label.get("name"), str)
-    }
+    return {label["name"] for label in issue["labels"]}
 
 
 def is_pull_request(issue: dict) -> bool:
@@ -55,18 +51,11 @@ def issue_changes(issue: dict, add_hold: bool, extra_labels: tuple[str, ...] = (
 
 
 def event_plan(payload: dict) -> list[tuple[int, str, str]]:
-    issue = payload.get("issue")
-    if not isinstance(issue, dict):
-        return []
-    action = payload.get("action")
+    action = payload["action"]
     if action not in ("opened", "reopened", "labeled"):
         return []
-    extra_labels = ()
-    if action == "labeled":
-        label = payload.get("label")
-        if isinstance(label, dict) and isinstance(label.get("name"), str):
-            extra_labels = (label["name"],)
-    return issue_changes(issue, add_hold=action in ("opened", "reopened"), extra_labels=extra_labels)
+    extra_labels = (payload["label"]["name"],) if action == "labeled" else ()
+    return issue_changes(payload["issue"], add_hold=action != "labeled", extra_labels=extra_labels)
 
 
 def sweep_plan(issues: list[dict]) -> list[tuple[int, str, str]]:
@@ -74,24 +63,6 @@ def sweep_plan(issues: list[dict]) -> list[tuple[int, str, str]]:
     for issue in issues:
         changes.extend(issue_changes(issue, add_hold=True))
     return changes
-
-
-def load_issues(text: str) -> list[dict]:
-    decoder = json.JSONDecoder()
-    issues = []
-    index = 0
-    while True:
-        while index < len(text) and text[index].isspace():
-            index += 1
-        if index >= len(text):
-            return issues
-        document, index = decoder.raw_decode(text, index)
-        if isinstance(document, list):
-            issues.extend(document)
-        elif isinstance(document, dict):
-            issues.append(document)
-        else:
-            raise ValueError("expected a JSON object or array")
 
 
 def emit(changes: list[tuple[int, str, str]]) -> None:
@@ -129,10 +100,10 @@ def main(argv: list[str]) -> int:
         emit(event_plan(payload))
         return 0
     if len(argv) == 1 and argv[0] == "sweep":
-        emit(sweep_plan(load_issues(sys.stdin.read())))
+        emit(sweep_plan(json.load(sys.stdin)))
         return 0
     if len(argv) == 1 and argv[0] == "classify":
-        return classify(load_issues(sys.stdin.read()))
+        return classify(json.load(sys.stdin))
     print("usage: issue-hold event PAYLOAD | sweep | classify", file=sys.stderr)
     return 2
 

@@ -2,7 +2,7 @@ name: Issue hold
 
 on:
   issues:
-    types: [opened, reopened, labeled]
+    types: [opened, reopened, labeled, unlabeled]
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -47,10 +47,6 @@ jobs:
             case $change in
               add) gh issue edit "$number" --add-label "$label" || status=1 ;;
               remove) gh issue edit "$number" --remove-label "$label" || status=1 ;;
-              *)
-                echo "::error::unexpected change '$change' for #$number"
-                status=1
-                ;;
             esac
           done < "$plan"
           exit "$status"

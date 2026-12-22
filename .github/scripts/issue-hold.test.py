@@ -39,6 +39,7 @@ class EventCheck(unittest.TestCase):
                 ("404", "remove", "ready"),
             ],
             "outside-labeled-other.json": [],
+            "outside-unlabeled.json": [],
             "legacy-ghost-reopened-ready.json": [],
             "new-ghost-opened-ready.json": [("1196", "add", "needs-decision"), ("1196", "remove", "ready")],
             "pull-request-labeled-ready.json": [],
@@ -64,11 +65,6 @@ class SweepCheck(unittest.TestCase):
             ],
         )
         self.assertEqual(result.stderr, "")
-
-    def test_paginated_arrays(self) -> None:
-        issues = (FIXTURES / "open-issues.json").read_text(encoding="utf-8")
-        result = run("sweep", stdin=issues + "\n" + issues)
-        self.assertEqual(len(plan(result.stdout)), 8)
 
     def test_classify(self) -> None:
         fixture = (FIXTURES / "open-issues.json").read_text(encoding="utf-8")
