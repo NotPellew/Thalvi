@@ -329,6 +329,18 @@ impl<S: RecognizerSession> Live<S> {
             && decoded + FRAME_TIME <= spoken + WORD_SETTLES.min(pauses.get(pending.route))
     }
 
+    /// When the pending ending is delivered if the quiet continues; `None` while its preview is not
+    /// shown or the recognizer owes words.
+    pub(super) fn quiet_at(&self, pauses: EndingPauses) -> Option<Instant> {
+        let previewing = self
+            .submit_preview
+            .as_ref()
+            .is_some_and(LivePreview::waiting);
+        self.text
+            .ready_at()
+            .filter(|_| !previewing && !self.owes_words(pauses))
+    }
+
     pub(super) fn take_quiet_ending(&mut self) -> QuietEnding {
         let now = Instant::now();
         let pause = self

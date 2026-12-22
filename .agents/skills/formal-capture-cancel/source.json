@@ -62,7 +62,7 @@
     },
     "crates/thalvi-desktop/src/engine/drive.rs": {
       "items": {
-        "Engine::drive": "b1fd553a41c23c91da340d4774a478bb9d4353814a6e59e151a95da783371741",
+        "Engine::drive": "a9e85d6f8a4f126586bf01f6433b0d67a42b4d485e2b1a981a521fcbad9bf8d7",
         "Engine::on_event": "655923e3dcc9c0885788eb9e6694e4cb76913f998a4f4e6ad7a17a8a04e781b0",
         "Engine::on_preview": "731cab3da13280c9aeb59a8c0456da4b2317ebb49b294f3fb6e09fe8f06cfce6",
         "Engine::on_final": "929a0b797d8db68bc6aa3ac228cd40f67dfa33512770c13611f9985f7033fccc",

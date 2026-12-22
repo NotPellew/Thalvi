@@ -102,10 +102,7 @@ where
             let watchdog = live.mic_watchdog();
             let tail = live.tail();
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
-            let quiet_at = live
-                .text
-                .ready_at()
-                .filter(|_| preview_deadline.is_none() && !live.owes_words(self.pauses));
+            let quiet_at = live.quiet_at(self.pauses);
             // A settled upload has no further transcript to answer; its ending, if any, waits on
             // its own pause instead of the recognizer channel.
             let poll_events = !matches!(live.release, Release::Answered);

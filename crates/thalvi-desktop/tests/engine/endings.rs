@@ -369,28 +369,28 @@ enum Decoded {
     Said(usize, RecognizerEvent),
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_after_it() {
+struct LateCase {
+    name: &'static str,
+    ending: RecognizerEvent,
+    /// What is heard before the ending arrives at 1000, and after it.
+    before: &'static [(u64, Kind)],
+    after: &'static [(u64, Kind)],
+    decoded: Vec<Decoded>,
+    ends: CaptureOutcome,
+}
+
+fn late_cases() -> [LateCase; 8] {
     use Decoded::{Past, Said};
     use Kind::{Quiet, Voice};
     use RecognizerEvent::{Final, Partial};
-    struct Case {
-        name: &'static str,
-        ending: RecognizerEvent,
-        /// What is heard before the ending arrives at 1000, and after it.
-        before: &'static [(u64, Kind)],
-        after: &'static [(u64, Kind)],
-        decoded: Vec<Decoded>,
-        ends: CaptureOutcome,
-    }
     let more_after: &[_] = &[(1500, Quiet), (1900, Voice)];
     let submit = || Final("Hello submit".to_owned());
     let submitted = || accepted(CaptureRoute::Submit, "Hello");
     let kept = |text: &str| CaptureOutcome::Cancelled {
         dictated: Some(text.to_owned()),
     };
-    let cases = [
-        Case {
+    [
+        LateCase {
             name: "late words after a final",
             ending: submit(),
             before: &[(1000, Quiet)],
@@ -402,7 +402,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             ],
             ends: kept("Hello submit and more"),
         },
-        Case {
+        LateCase {
             name: "late words after a partial",
             ending: Partial("Hello submit".to_owned()),
             before: &[(1000, Quiet)],
@@ -410,7 +410,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![Said(8, Final("Hello submit and more".to_owned()))],
             ends: kept("Hello submit and more"),
         },
-        Case {
+        LateCase {
             name: "late words in the same step as the final that settles the ending",
             ending: Partial("Hello submit".to_owned()),
             before: &[(1000, Quiet)],
@@ -418,7 +418,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![Said(8, submit()), Said(8, Final("and more".to_owned()))],
             ends: kept("Hello submit and more"),
         },
-        Case {
+        LateCase {
             name: "late words said before the final arrived",
             ending: submit(),
             before: &[(600, Quiet), (1000, Voice)],
@@ -426,7 +426,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![Said(8, Final("and more".to_owned()))],
             ends: kept("Hello submit and more"),
         },
-        Case {
+        LateCase {
             name: "no words in the later sound",
             ending: submit(),
             before: &[(1000, Quiet)],
@@ -434,7 +434,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![Past(0), Past(24), Past(25)],
             ends: submitted(),
         },
-        Case {
+        LateCase {
             name: "no words in the sound before the final arrived",
             ending: submit(),
             before: &[(600, Quiet), (1000, Voice)],
@@ -442,7 +442,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![Past(0), Past(24), Past(25)],
             ends: submitted(),
         },
-        Case {
+        LateCase {
             name: "no words after a task",
             ending: Final("open google.com".to_owned()),
             before: &[(1000, Quiet)],
@@ -450,7 +450,7 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![Past(24), Past(25)],
             ends: accepted(CaptureRoute::Task, "open google.com"),
         },
-        Case {
+        LateCase {
             name: "noise that is not speech",
             ending: submit(),
             before: &[(1000, Quiet)],
@@ -458,69 +458,79 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
             decoded: vec![],
             ends: submitted(),
         },
-    ];
+    ]
+}
+
+async fn check_late_case(case: LateCase) {
+    use Decoded::{Past, Said};
+    use Kind::Quiet;
+    let name = case.name;
+    let waiting_for_quiet = |rig: &Rig| {
+        matches!(
+            rig.state(),
+            EngineState::PendingEnding {
+                waiting_for_quiet: true,
+                ..
+            }
+        )
+    };
+    let (mut rig, engine, frames) = Rig::new(COMMANDS);
+    let _previews = rig.show_live_submit_previews();
+    let task = capture_task(engine, frames);
+    rig.open().await;
+    for (until, kind) in case.before {
+        rig.feed_until(*until, *kind).await;
+    }
+    rig.server.decoded(ms(FRAME_MS), Some(case.ending));
+    settle().await;
+    for (until, kind) in case.after {
+        rig.feed_until(*until, *kind).await;
+    }
+    while waiting_for_quiet(&rig) {
+        rig.feed_until(rig.now() / FRAME_MS * FRAME_MS + FRAME_MS, Quiet)
+            .await;
+    }
+    // The last frame sent is the quiet one that started the countdown.
+    let spoken = rig.sent().len() - 1;
+    let due = if case.decoded.is_empty() {
+        3500
+    } else {
+        rig.now() + 2500
+    };
+    rig.feed_until(due - 1, Quiet).await;
+    assert!(!task.is_finished(), "{name}: the countdown is running");
+    if !case.decoded.is_empty() {
+        rig.feed_until(due + 700, Quiet).await;
+    }
+    for decoded in case.decoded {
+        assert!(!task.is_finished(), "{name}: speech is still undecoded");
+        let (past, event) = match decoded {
+            Past(past) => (past, None),
+            Said(past, event) => (past, Some(event)),
+        };
+        let frames = spoken + past;
+        assert!(rig.sent().len() >= frames, "{name}: the audio was sent");
+        rig.server
+            .decoded(ms(FRAME_MS) * u32::try_from(frames).unwrap(), event);
+        settle().await;
+    }
+    rig.at(rig.now() + 1).await;
+    if matches!(case.ends, CaptureOutcome::Cancelled { .. }) {
+        rig.feed_until(9000, Quiet).await;
+        assert!(!task.is_finished(), "{name}: the words withdrew it");
+        rig.handle.cancel();
+    } else {
+        assert_eq!(rig.started(Cue::Accepted).len(), 1, "{name}: at once");
+    }
+    assert_eq!(finished(task).await, case.ends, "{name}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_after_it() {
     LocalSet::new()
         .run_until(async {
-            for case in cases {
-                let name = case.name;
-                let waiting_for_quiet = |rig: &Rig| {
-                    matches!(
-                        rig.state(),
-                        EngineState::PendingEnding {
-                            waiting_for_quiet: true,
-                            ..
-                        }
-                    )
-                };
-                let (mut rig, engine, frames) = Rig::new(COMMANDS);
-                let _previews = rig.show_live_submit_previews();
-                let task = capture_task(engine, frames);
-                rig.open().await;
-                for (until, kind) in case.before {
-                    rig.feed_until(*until, *kind).await;
-                }
-                rig.server.decoded(ms(FRAME_MS), Some(case.ending));
-                settle().await;
-                for (until, kind) in case.after {
-                    rig.feed_until(*until, *kind).await;
-                }
-                while waiting_for_quiet(&rig) {
-                    rig.feed_until(rig.now() / FRAME_MS * FRAME_MS + FRAME_MS, Quiet)
-                        .await;
-                }
-                // The last frame sent is the quiet one that started the countdown.
-                let spoken = rig.sent().len() - 1;
-                let due = if case.decoded.is_empty() {
-                    3500
-                } else {
-                    rig.now() + 2500
-                };
-                rig.feed_until(due - 1, Quiet).await;
-                assert!(!task.is_finished(), "{name}: the countdown is running");
-                if !case.decoded.is_empty() {
-                    rig.feed_until(due + 700, Quiet).await;
-                }
-                for decoded in case.decoded {
-                    assert!(!task.is_finished(), "{name}: speech is still undecoded");
-                    let (past, event) = match decoded {
-                        Past(past) => (past, None),
-                        Said(past, event) => (past, Some(event)),
-                    };
-                    let frames = spoken + past;
-                    assert!(rig.sent().len() >= frames, "{name}: the audio was sent");
-                    rig.server
-                        .decoded(ms(FRAME_MS) * u32::try_from(frames).unwrap(), event);
-                    settle().await;
-                }
-                rig.at(rig.now() + 1).await;
-                if matches!(case.ends, CaptureOutcome::Cancelled { .. }) {
-                    rig.feed_until(9000, Quiet).await;
-                    assert!(!task.is_finished(), "{name}: the words withdrew it");
-                    rig.handle.cancel();
-                } else {
-                    assert_eq!(rig.started(Cue::Accepted).len(), 1, "{name}: at once");
-                }
-                assert_eq!(finished(task).await, case.ends, "{name}");
+            for case in late_cases() {
+                check_late_case(case).await;
             }
         })
         .await;
