@@ -102,7 +102,10 @@ where
             let watchdog = live.mic_watchdog();
             let tail = live.tail();
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
-            let quiet_at = live.text.ready_at().filter(|_| preview_deadline.is_none());
+            let quiet_at = live
+                .text
+                .ready_at()
+                .filter(|_| preview_deadline.is_none() && !live.owes_words(self.pauses));
             // A settled upload has no further transcript to answer; its ending, if any, waits on
             // its own pause instead of the recognizer channel.
             let poll_events = !matches!(live.release, Release::Answered);
@@ -117,7 +120,12 @@ where
                     let unavailable = Presentation::Failed(PreviewError::Unavailable);
                     watch.changed().await.map_or(unavailable, |()| *watch.borrow_and_update())
                 } => Step::Preview(preview),
-                event = live.session.next_event(), if poll_events => Step::Event(event),
+                seen = live.session.next_observation(), if poll_events => {
+                    match seen.map(|seen| live.observe(seen)).transpose() {
+                        Some(event) => Step::Event(event),
+                        None => Step::Decoded,
+                    }
+                }
                 frame = frames.next() => Step::Frame(frame),
                 Some(end) = live.cues.next() => Step::Cue(end),
                 () = until(quiet_at) => Step::Quiet,
@@ -143,6 +151,7 @@ where
                 Step::Preview(presentation) => Self::on_preview(live, presentation),
                 Step::PreviewTimeout => Some(Done::Failed(PreviewError::Unavailable.into())),
                 Step::Event(event) => self.on_event(live, held, event),
+                Step::Decoded => None,
                 Step::Frame(Err(error)) if interrupts_capture(&error) => {
                     Some(self.interrupt(frames, live, error, Vec::new(), None).await)
                 }

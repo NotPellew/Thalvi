@@ -10,11 +10,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::audio::{AudioError, Framer, InputGate};
 use crate::engine::FrameSource;
-use crate::frame::{FRAME_SAMPLES, Frame, Queued, SAMPLE_RATE};
-
-/// How long one frame lasts, which is the pace a file is played at.
-const FRAME_TIME: Duration = Duration::from_millis(80);
-const _: () = assert!(FRAME_SAMPLES * 1_000 == 80 * SAMPLE_RATE as usize);
+use crate::frame::{FRAME_SAMPLES, FRAME_TIME, Frame, Queued};
 
 /// The sample rates a file may have; the framer converts any of them like a microphone's.
 const RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;

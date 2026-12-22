@@ -12,15 +12,15 @@ use tokio::time::Instant;
 use super::submit_preview::{Presentation, SubmitPreview};
 use super::{
     CaptureError, EndingListener, EngineState, FINISH_LIMIT, MIC_TIMEOUT, MIC_WATCHDOG,
-    PREVIEW_WAIT, cue_name, millis,
+    PREVIEW_WAIT, WORD_SETTLES, cue_name, millis,
 };
 use crate::audio::AudioError;
-use crate::capture::{CaptureRequest, CaptureRoute, CaptureSession};
+use crate::capture::{CaptureRequest, CaptureRoute, CaptureSession, EndingPauses};
 use crate::cues::{Cue, CueError, CueTiming};
-use crate::frame::{Frame, Order, Queued};
+use crate::frame::{FRAME_TIME, Frame, Order, Queued};
 use crate::hold::{Cutoff, KeyMode};
 use crate::metrics::{Dictation, Event, Metrics};
-use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
+use crate::recognizer::{Observation, RecognizerError, RecognizerEvent, RecognizerSession};
 
 /// A key press that opened a capture, and how a key ends it.
 pub(super) struct Started {
@@ -101,6 +101,13 @@ pub(super) struct Live<S> {
     pub(super) relayed: bool,
     /// Whether the latest frame was speech.
     pub(super) speech: bool,
+    /// How much audio the recognizer was sent.
+    pub(super) sent_audio: Duration,
+    /// How much of it was sent by the end of the last speech, until a final covers that speech.
+    pub(super) sent_speech: Option<Duration>,
+    /// How much of the sent audio the recognizer has decoded with all its text read; `None` for one
+    /// that does not say.
+    pub(super) decoded: Option<Duration>,
     /// Voice frames the non-strict detector heard, and the last one's time, for the whole-clip gate.
     pub(super) voiced: u8,
     pub(super) voice_at: Option<Instant>,
@@ -293,6 +300,35 @@ impl<S: RecognizerSession> Live<S> {
         })
     }
 
+    /// Takes what the recognizer reports: its text, if any, and how far it has decoded.
+    pub(super) fn observe(&mut self, observation: Observation) -> Option<RecognizerEvent> {
+        if let Observation::Decoded { position, event } = &observation {
+            // More text of the same step may follow an event, so only a step without text settles
+            // its position.
+            let decoded = self.decoded.get_or_insert_default();
+            match event {
+                None => *decoded = *position,
+                Some(RecognizerEvent::Final(_)) => {
+                    self.sent_speech = self.sent_speech.filter(|spoken| *spoken > *decoded);
+                }
+                Some(_) => {}
+            }
+        }
+        observation.event()
+    }
+
+    /// Whether speech heard so far may still bring words that withdraw the pending submit or task.
+    /// A recognizer that keeps up has decoded it by the end of any pause.
+    pub(super) fn owes_words(&self, pauses: EndingPauses) -> bool {
+        let (Some(decoded), Some(spoken), Some(pending)) =
+            (self.decoded, self.sent_speech, self.text.pending())
+        else {
+            return false;
+        };
+        matches!(pending.route, CaptureRoute::Submit | CaptureRoute::Task)
+            && decoded + FRAME_TIME <= spoken + WORD_SETTLES.min(pauses.get(pending.route))
+    }
+
     pub(super) fn take_quiet_ending(&mut self) -> QuietEnding {
         let now = Instant::now();
         let pause = self
@@ -343,6 +379,8 @@ pub(super) enum Done {
 pub(super) enum Step {
     Cancel,
     Event(Result<RecognizerEvent, RecognizerError>),
+    /// The recognizer decoded further without new text.
+    Decoded,
     Frame(Result<Queued, AudioError>),
     Cue(CueEnd),
     Quiet,

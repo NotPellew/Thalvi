@@ -9,7 +9,7 @@ use super::{
     RELEASE_SILENCE, VOICE_FRAMES, WakeDetector, loudness,
 };
 use crate::capture::{CaptureRoute, EndingSource, Promotion, QuietStep};
-use crate::frame::{Frame, Queued};
+use crate::frame::{FRAME_TIME, Frame, Queued};
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
 
@@ -150,13 +150,11 @@ where
         {
             return Ok(Some(done));
         }
-        if live.relayed {
-            live.held.clear();
+        // Words the recognizer still owes need the audio after them to come out.
+        if live.relayed || live.owes_words(self.pauses) {
             self.pause_for_speech(live);
-            return self
-                .send(live, std::slice::from_ref(frame))
-                .await
-                .map(|()| None);
+            let out: Vec<Frame> = live.held.drain(..).collect();
+            return self.send(live, &out).await.map(|()| None);
         }
         if live.speech_run >= CONTINUATION_FRAMES {
             live.relayed = true;
@@ -211,6 +209,9 @@ where
             return Ok(());
         }
         self.feed(live, frames).await?;
+        if live.speech {
+            live.sent_speech = Some(live.sent_audio);
+        }
         if live.keep_sent {
             live.sent.extend_from_slice(frames);
         }
@@ -225,7 +226,10 @@ where
             tokio::select! {
                 biased;
                 _ = self.cancel.changed() => return Err(Stop::Cancelled),
-                sent = live.session.send_frame(frame) => sent.map_err(|e| Stop::Failed(e.into()))?,
+                sent = live.session.send_frame(frame) => {
+                    sent.map_err(|e| Stop::Failed(e.into()))?;
+                    live.sent_audio += FRAME_TIME;
+                }
                 () = tokio::time::sleep_until(live.last_words + limits.idle()) => {
                     return Err(Stop::Failed(idle_error(
                         limits.idle(),
