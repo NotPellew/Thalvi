@@ -6,6 +6,7 @@ import palettes from "../palette.json" with { type: "json" };
 const tokens = [
   ["background", "--bg"],
   ["surface", "--surf"],
+  ["raised", "--deep"],
   ["text", "--fg"],
   ["muted", "--mut"],
   ["border", "--line"],

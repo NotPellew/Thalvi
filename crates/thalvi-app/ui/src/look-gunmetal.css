@@ -97,7 +97,7 @@
   --control-text-max: 22em;
   --corner-display: none;
   --corner-glow: color-mix(in srgb, rgb(107, 248, 255) 80%, transparent);
-  --deep: #5c5c60;
+  --deep: var(--palette-gunmetal-raised);
   --edge: var(--hex) border-box, linear-gradient(180deg, var(--gm-metal-1), var(--gm-metal-2) 45%, var(--gm-metal-3) 70%, var(--gm-metal-4)) border-box;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;

@@ -136,6 +136,7 @@ gate_desktop_ui() {
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install --only-shell chromium
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install webkit
   in_dir crates/thalvi-app/ui npm run layout
+  in_dir crates/thalvi-app/ui npm run accessibility
   in_dir crates/thalvi-app/ui npm run explore
 }
 

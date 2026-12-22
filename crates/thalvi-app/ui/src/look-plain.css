@@ -354,7 +354,7 @@
 }
 
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
-#settings[data-look="plain"] h3 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
+#settings[data-look="plain"] h1 { font: 700 var(--fs-page) var(--sans); letter-spacing: 0; }
 #settings[data-look="plain"] section[data-page] {
   --section-inset: 12px;
   --section-gap: 22px;
@@ -365,35 +365,35 @@
   margin-inline: max(0px, (100% - var(--section-max)) / 4) auto;
 }
 #settings[data-look="plain"] .page-heading,
-#settings[data-look="plain"] .grp > h4 { padding-inline: calc(var(--section-inset) + var(--hairline)); }
+#settings[data-look="plain"] .grp > h2 { padding-inline: calc(var(--section-inset) + var(--hairline)); }
 #settings[data-look="plain"] .grp { margin-top: var(--section-gap); padding: 0; border: 0; background: none; }
-#settings[data-look="plain"] :is(.grp:not(:has(> h4)), .grp:has(> h4) > .grp-body) {
+#settings[data-look="plain"] :is(.grp:not(:has(> h2)), .grp:has(> h2) > .grp-body) {
   padding: 2px var(--section-inset) 4px;
   border: var(--hairline) solid var(--group-edge);
   border-radius: var(--radius-card);
   background: var(--group-bg);
   box-shadow: var(--card-lift);
 }
-#settings[data-look="plain"] .grp:has(> h4) > .grp-body { display: block; }
+#settings[data-look="plain"] .grp:has(> h2) > .grp-body { display: block; }
 @media (min-width: 561px) {
   #settings[data-look="plain"] section[data-page] {
     --section-inset: 20px;
     --section-gap: 28px;
   }
 }
-#settings[data-look="plain"] .grp > h4,
-#settings[data-look="plain"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
+#settings[data-look="plain"] .grp > h2,
+#settings[data-look="plain"] .grp:not(:has(> h2)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
   font: 600 var(--fs-body)/20px var(--mono);
   color: var(--h4-color);
   letter-spacing: 0.055em;
   font-variant-caps: all-small-caps;
 }
-#settings[data-look="plain"] .grp > h4 { margin: 0 0 var(--section-title-gap); }
-#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) {
+#settings[data-look="plain"] .grp > h2 { margin: 0 0 var(--section-title-gap); }
+#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h2)) {
   --title-space: calc(20px + var(--section-title-gap));
   margin-top: calc(var(--section-gap) + var(--title-space));
 }
-#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h4)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
+#settings[data-look="plain"][data-searching="false"] .grp:not(:has(> h2)) > .grp-body > .row:first-child > .what > :is(label, span):first-child {
   position: absolute;
   inset-inline-start: var(--section-inset);
   inset-block-start: calc(-1 * var(--title-space) - var(--hairline));
@@ -833,5 +833,5 @@
 @media (max-width: 560px) {
   #settings[data-look="plain"] .pages { padding-top: var(--pages-pad-narrow); }
   #settings[data-look="plain"] section[data-page] > .grp:first-of-type { margin-top: 0; }
-  #settings[data-look="plain"][data-searching="false"] section[data-page] > .grp:first-of-type:not(:has(> h4)) { margin-top: calc(6px + var(--title-space)); }
+  #settings[data-look="plain"][data-searching="false"] section[data-page] > .grp:first-of-type:not(:has(> h2)) { margin-top: calc(6px + var(--title-space)); }
 }

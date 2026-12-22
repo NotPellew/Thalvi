@@ -38,10 +38,10 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* One comfortably centered content column, shared by every look. */
 section[data-page] { max-width: 860px; margin-inline: auto; }
 section[data-page]:focus { outline: none; }
-h3 { margin: 0 0 var(--h3-margin-bottom); padding-bottom: var(--h3-pad-bottom); font: var(--weight-label) var(--fs-13) var(--mono); letter-spacing: var(--track-page); color: var(--h3-color); text-shadow: var(--h3-shadow); background: var(--h3-rule); }
-.page-heading h3 { margin-bottom: 4px; }
+h1 { margin: 0 0 var(--h3-margin-bottom); padding-bottom: var(--h3-pad-bottom); font: var(--weight-label) var(--fs-13) var(--mono); letter-spacing: var(--track-page); color: var(--h3-color); text-shadow: var(--h3-shadow); background: var(--h3-rule); }
+.page-heading h1 { margin-bottom: 4px; }
 .page-summary { margin: 0; color: var(--mut); font-size: var(--fs-13); }
-h4 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weight) var(--h4-size) var(--h4-family); color: var(--h4-color); letter-spacing: var(--track-section); }
+h2, .editor h3 { margin: var(--h4-margin-top) 0 var(--h4-margin-bottom); font: var(--h4-weight) var(--h4-size) var(--h4-family); color: var(--h4-color); letter-spacing: var(--track-section); }
 
 .grp { position: relative; margin: var(--group-margin-top) 0 0; padding: var(--group-pad-y) var(--group-pad-x); border: var(--group-bezel) solid var(--group-edge); background: var(--group-bg); box-shadow: var(--group-shadow); clip-path: var(--group-clip); }
 .grp-body { display: contents; }
@@ -140,7 +140,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .badge[data-saved="false"] { color: var(--amber); border-color: var(--amber); }
 .editor { display: flex; flex-direction: column; }
 .editor[hidden] { display: none; }
-.editor h4 { margin: var(--editor-h4-margin-top) 0 0; overflow-wrap: anywhere; }
+.editor h3 { margin: var(--editor-h4-margin-top) 0 0; overflow-wrap: anywhere; }
 .choices > .editor { padding: 0 var(--editor-pad-x) var(--editor-pad-bottom); border: var(--hairline) solid var(--line); border-radius: var(--radius-editor); background: var(--editor-bg); }
 .editor .about { margin: var(--editor-about-margin-top) 0 var(--editor-about-margin-bottom); font-size: var(--fs-12); }
 .fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--fields-gap-y) var(--fields-gap-x); }
@@ -362,7 +362,7 @@ code.line { display: block; padding: var(--code-pad-y) var(--code-pad-x); border
   /* The search and the page picker begin at the top; the brand stays in the wide sidebar. */
   .brand { display: none; }
   /* The picker already names the active page, so the repeated heading steps aside visually while staying in the accessibility tree and the region's name. Search results can span pages, so their headings stay visible. */
-  #settings:not([data-searching="true"]) .page-heading h3 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #settings:not([data-searching="true"]) .page-heading h1 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .app > nav, #settings[data-look] .app > nav {
     width: auto;
     max-height: 40%;
