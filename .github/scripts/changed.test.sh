@@ -10,7 +10,9 @@ git init -q
 git config user.email test@example.com
 git config user.name test
 mkdir -p .github/scripts decisions
-cp "$scripts"/{changed,gates,agent-docs,agent-docs.test.py} .github/scripts/
+cp "$scripts"/{changed,gates,agent-docs,agent-docs.test.py,settings-pages,settings-pages.test.py} .github/scripts/
+mkdir -p crates/thalvi-app/ui/src
+printf 'const PAGES = [\n    ["app", "App updates", "", []],\n  ];\n' > crates/thalvi-app/ui/src/settings-pages.ts
 touch decisions/repository.md
 cat > AGENTS.md <<'EOF'
 <!-- agent-docs-routing-table -->
