@@ -11,7 +11,7 @@ use tokio::sync::{mpsc as events, watch};
 use tokio::task::JoinSet;
 
 use crate::device::{Device, Placement, Step};
-use crate::frame::Frame;
+use crate::frame::{FRAME_TIME, Frame};
 use crate::metrics::{Event, Metrics};
 use crate::recognizer::{
     Observation, RELEASE_LIMIT, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
@@ -597,7 +597,7 @@ struct Tally {
 
 impl<M: SpeechModel> Work<M> {
     fn publish(&self, frames: u32, event: Option<RecognizerEvent>) {
-        let position = Duration::from_millis(80) * frames;
+        let position = FRAME_TIME * frames;
         let _ = self
             .events
             .send(Ok(Observation::Decoded { position, event }));

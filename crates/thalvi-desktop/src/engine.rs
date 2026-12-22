@@ -64,6 +64,10 @@ const MIC_TIMEOUT: Duration = Duration::from_secs(3);
 /// the user continuing.
 const CONTINUATION_FRAMES: u8 = 3;
 
+/// Audio after a word by which an on-device model has put it in its text. Nemotron Streaming held a
+/// lone "oh" or "and" back for up to 1.76 s of the quiet after it.
+const WORD_SETTLES: Duration = Duration::from_secs(2);
+
 /// Voice frames, 240 ms, that make a buffered capture worth a whole-clip recognizer call.
 const VOICE_FRAMES: u8 = 3;
 
