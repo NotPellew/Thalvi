@@ -718,6 +718,89 @@ async fn a_wake_head_downloaded_after_a_failed_first_start_starts_the_engine() {
         .await;
 }
 
+/// A saved config that changes a live setting while no engine runs must apply that setting when
+/// the engine starts; `rebuild` applies what the retune path applied even without a session.
+#[tokio::test(start_paused = true)]
+async fn a_saved_live_setting_takes_effect_when_the_engine_starts_after_a_failed_first_start() {
+    LocalSet::new()
+        .run_until(async {
+            let learn_calls = Arc::new(Mutex::new(Vec::new()));
+            let calls = Arc::clone(&learn_calls);
+            let config = DesktopConfig::from_json_str(
+                r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
+            )
+            .unwrap();
+            let cached = Rc::new(Cell::new(false));
+            let loaded = Rc::new(RefCell::new(Vec::new()));
+            let lab = WakeLab {
+                opens: Rc::new(Cell::new(0)),
+                cached: Rc::clone(&cached),
+                loaded: Rc::clone(&loaded),
+            };
+            let (link, ends, _) = EngineLink::wire_with(
+                &config,
+                false,
+                None,
+                Arc::new(Learning::default()),
+                HostSwitches {
+                    learn_fields: Arc::new(move |on| {
+                        calls.lock().unwrap().push(on);
+                        Ok(())
+                    }),
+                    paste_keys: Arc::new(|_| Ok(())),
+                },
+            );
+            let mut status = link.status_updates();
+            let engine = tokio::task::spawn_local(ends.run(
+                config.clone(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at("unused-wake-live-setting")),
+                Arc::new(Drafts::default()),
+            ));
+            status_until(&mut status, "the first start did not fail", |shown| {
+                matches!(
+                    shown,
+                    Status::Failed { headline, .. } if *headline == "Wake model can't be loaded"
+                )
+            })
+            .await;
+            assert_eq!(
+                learn_calls.lock().unwrap().as_slice(),
+                [false],
+                "the initial switch state reached the host"
+            );
+
+            // The model is downloaded and the user turned learning on; the saved config carries
+            // both. The engine must start and the switch must take effect.
+            cached.set(true);
+            let changed = DesktopConfig {
+                stt: thalvi_desktop::config::SttConfig {
+                    learn_from_corrections: true,
+                    ..config.stt.clone()
+                },
+                ..config.clone()
+            };
+            link.send(Control::Apply(Box::new(changed)));
+            status_until(
+                &mut status,
+                "the engine did not start after the download",
+                |shown| matches!(shown, Status::Listening),
+            )
+            .await;
+            assert_eq!(
+                learn_calls.lock().unwrap().as_slice(),
+                [false, true],
+                "the saved learning switch must take effect when the engine starts"
+            );
+
+            link.send(Control::Quit);
+            engine.await.unwrap();
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn startup_shows_the_speech_model_download_before_the_first_capture() {
     LocalSet::new()

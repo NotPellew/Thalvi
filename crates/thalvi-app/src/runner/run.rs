@@ -179,7 +179,7 @@ impl<S: Rig> Runner<S> {
     }
 
     /// Builds the first engine, or fails the status with why it could not be built.
-    pub(super) async fn start(&mut self, config: DesktopConfig) {
+    async fn start(&mut self, config: DesktopConfig) {
         let Some(built) = self.build_interruptible(&config).await else {
             return;
         };

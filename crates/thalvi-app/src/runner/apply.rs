@@ -20,10 +20,10 @@ impl<S: Rig> Runner<S> {
     pub(super) async fn apply(&mut self, config: DesktopConfig) {
         let seq = self.publisher.start_apply();
         if self.started && self.session.is_none() && !self.paused && !self.stopping {
-            // No engine runs (the first start failed): start one with the saved config, even
-            // when nothing changed, so a downloaded model takes effect.
-            self.config = config.clone();
-            self.start(config).await;
+            // No engine runs (the first start failed): build one with the saved config, even
+            // when nothing changed, so a downloaded model takes effect. `rebuild` applies the
+            // live settings (learning, paste keys, history, view) that `start` skips.
+            self.rebuild(config).await;
         } else if config != self.config {
             // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
             let wanted = config.microphone.clone();
