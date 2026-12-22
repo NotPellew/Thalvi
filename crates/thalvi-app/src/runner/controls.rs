@@ -83,6 +83,10 @@ impl CuePlayer for Cues {
     fn timing_since(&self, since: Instant) -> Option<CueTiming> {
         self.player.timing_since(since)
     }
+
+    fn renew(&self) {
+        self.player.renew();
+    }
 }
 
 impl Rig for FakeRig {

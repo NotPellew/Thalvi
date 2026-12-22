@@ -289,6 +289,8 @@ impl CuePlayer for ImmediateCues {
         None
     }
 
+    fn renew(&self) {}
+
     async fn play(&self, _: Cue, _: Mic) -> Result<Option<CueTiming>, CueError> {
         Ok(None)
     }

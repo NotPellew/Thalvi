@@ -1,5 +1,8 @@
 //! Opening, closing and switching the microphone, and the audio status that says how that went.
 
+use std::time::Duration;
+
+use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::chosen::Preload;
 
 use super::AudioStatus;
@@ -7,6 +10,10 @@ use super::requests::Requests;
 use super::rig::{Input, Rig, Session};
 use super::run::{Reopen, Runner};
 use crate::status::{Failure, FailureKind, Mode};
+
+/// How long replacing a silent stream may take while the status still says listening; a sound system
+/// that hangs holds the open for as long as it hangs.
+const REPLACE_LIMIT: Duration = Duration::from_secs(1);
 
 impl<S: Rig> Session<S> {
     fn active_device(&self) -> Option<String> {
@@ -56,6 +63,24 @@ impl<S: Rig> Session<S> {
         self.engine.resume_listening(presses);
         Ok(())
     }
+
+    /// Opens the microphone again beside its silent stream and swaps them, so a device that only
+    /// paused is never closed. A press meanwhile starts its capture on the new stream. Past
+    /// [`REPLACE_LIMIT`] both streams are given up; the audio thread closes them once it returns.
+    async fn replace_silent_microphone(&mut self) -> Result<(), Failure> {
+        let Some(microphone) = self.microphone.take() else {
+            return Ok(());
+        };
+        let presses = self.engine.stop_listening();
+        let (microphone, frames) = tokio::time::timeout(REPLACE_LIMIT, microphone.replace())
+            .await
+            .map_err(|_| Failure::of(&AudioError::Stalled))??;
+        self.microphone = Some(microphone);
+        self.frames = Some(self.feeder.wrap(frames?));
+        self.engine.resume_listening(presses);
+        self.engine.renew_cues();
+        Ok(())
+    }
 }
 
 impl<S: Rig> Runner<S> {
@@ -82,6 +107,24 @@ impl<S: Rig> Runner<S> {
         self.microphone_problem = None;
         self.level.send_replace(0.0);
         self.publish_audio();
+    }
+
+    /// Replaces a stream that went silent while listening; the status only changes if that fails.
+    pub(super) async fn microphone_stalled(&mut self) -> Result<(), Failure> {
+        let Some(session) = self.session.as_mut() else {
+            return Ok(());
+        };
+        self.key.skip();
+        let replaced = session.replace_silent_microphone().await;
+        self.publish_audio();
+        replaced
+    }
+
+    /// Closes a microphone that sent nothing during a capture and schedules its reopening. The
+    /// status keeps saying what became of the capture.
+    pub(super) fn microphone_silent(&mut self) {
+        self.close_microphone();
+        self.reopen = Some(Reopen::after(0));
     }
 
     /// Opens the microphone unless listening is paused; a failure becomes the status.
@@ -119,15 +162,27 @@ impl<S: Rig> Runner<S> {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        // The cue output was built with the first microphone and can die with the sound system.
+        let renew_cues = session.microphone.is_some() || self.reopen.is_some();
         match session.open_microphone(&self.rig).await {
             Ok(()) => {
-                self.reopen = None;
+                if renew_cues {
+                    session.engine.renew_cues();
+                }
+                let reopened = self.reopen.take().is_some();
                 self.open_failure = None;
+                // What became of a capture stays, as it does while the microphone keeps working.
+                let told = self
+                    .publisher
+                    .failure()
+                    .is_some_and(|shown| shown.kind != FailureKind::Other);
                 let model_unloaded = session
                     .local
                     .as_ref()
                     .is_some_and(|local| local.device().is_none());
-                self.publisher.microphone_opened(model_unloaded);
+                if !(reopened && told) {
+                    self.publisher.microphone_opened(model_unloaded);
+                }
             }
             Err(failure) => self.microphone_failed(failure),
         }

@@ -184,7 +184,7 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FailureKind {
-    /// A capture's text was not delivered to its destination.
+    /// A capture's text or recording was not delivered to its destination.
     Delivery,
     /// The speech recognizer could not be loaded or could not take a capture.
     Recognizer,

@@ -4,23 +4,25 @@ mod error;
 mod framer;
 mod gate;
 mod open;
+mod shared;
 
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamInstant};
-use futures_util::task::AtomicWaker;
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamInstant};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 pub use error::AudioError;
 pub use framer::Framer;
 pub use gate::InputGate;
 use open::{StartFailure, build_stream, pick_config};
+use shared::Shared;
 
 use crate::frame::{Frame, Queued};
 use crate::metrics::{Event, Metrics};
@@ -42,58 +44,14 @@ const FORMATS: [SampleFormat; 5] = [
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// State the capture and error callbacks share with the consumer.
-struct Shared {
-    waker: AtomicWaker,
-    overrun: AtomicBool,
-    failed: AtomicBool,
-    closed: AtomicBool,
-    /// Set once the first frame is queued; until then no audio can have been lost.
-    delivering: AtomicBool,
-    error: Mutex<Option<AudioError>>,
-    metrics: Metrics,
-}
+/// How long a stream that has delivered audio may deliver none before it counts as dead. A backend
+/// can lose its stream without an error, as ALSA does when `PipeWire` restarts. Shorter than the
+/// engine's own limit, whose captures end without recovering the words heard so far.
+const STALL_LIMIT: Duration = Duration::from_millis(2_900);
 
-impl Shared {
-    fn new(metrics: Metrics) -> Self {
-        Self {
-            waker: AtomicWaker::new(),
-            overrun: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
-            delivering: AtomicBool::new(false),
-            error: Mutex::new(None),
-            metrics,
-        }
-    }
-
-    /// Marks the stream as gone and wakes a consumer that is waiting for a frame.
-    fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.waker.wake();
-    }
-
-    fn report(&self, error: cpal::Error) {
-        if error.kind() == ErrorKind::Xrun {
-            // WASAPI flags discontinuities while a stream starts, before any audio is captured.
-            if self.delivering.load(Ordering::Acquire) {
-                tracing::warn!("microphone audio gap: the system reported a discontinuity");
-                self.metrics
-                    .metric(Event::AudioGap, "xrun", None, Value::Null);
-            }
-            return;
-        }
-        tracing::warn!(kind = ?error.kind(), "microphone stream error");
-        if let Some(error) = AudioError::from_stream(error) {
-            self.error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert(error);
-            self.failed.store(true, Ordering::Release);
-            self.waker.wake();
-        }
-    }
-}
+/// How far past its limit a silence may be noticed and still count: a reader that slept longer, as
+/// with the computer, has not seen whether the stream recovered.
+const STALL_SLACK: Duration = Duration::from_secs(1);
 
 /// A frame and the gate epoch it was captured in, so a consumer can tell stale ones apart.
 struct Tagged {
@@ -132,6 +90,7 @@ impl Sink {
         T: SizedSample,
         f32: FromSample<T>,
     {
+        self.shared.note_delivery();
         let (enabled, epoch) = self.gate.state();
         let changed = epoch != self.seen_epoch;
         if changed {
@@ -187,19 +146,61 @@ pub struct Frames {
     shared: Arc<Shared>,
     gate: InputGate,
     failure: Option<AudioError>,
+    /// Silence before this does not count towards [`STALL_LIMIT`].
+    awake: Instant,
 }
 
 impl Frames {
+    fn new(consumer: Consumer<Tagged>, shared: Arc<Shared>, gate: InputGate) -> Self {
+        Self {
+            consumer,
+            shared,
+            gate,
+            failure: None,
+            awake: Instant::now(),
+        }
+    }
+
     /// Waits for the next 80 ms frame, stamped with its place in the order frames were queued.
     ///
     /// An interrupting failure is returned after the frames queued before it; a pause returns
     /// [`AudioError::Closed`] before them. Frames captured before the input gate last changed are
-    /// discarded.
+    /// discarded. A stream that worked and then stays silent for 2.9 s fails, however
+    /// often this future is dropped and called again.
     ///
     /// # Errors
     ///
     /// The [`AudioError`] that ended capture.
     pub async fn next(&mut self) -> Result<Queued, AudioError> {
+        loop {
+            let limit = self.stall_at();
+            if let Ok(next) = tokio::time::timeout_at(limit, self.arrival()).await {
+                return next;
+            }
+            let now = Instant::now();
+            if now < self.stall_at() {
+                continue;
+            }
+            // A stream that has never delivered is still starting.
+            if self.shared.last_delivery().is_none() || now > limit + STALL_SLACK {
+                self.awake = now;
+                continue;
+            }
+            tracing::warn!("the microphone stream stopped delivering audio without an error");
+            self.shared
+                .metrics
+                .metric(Event::AudioGap, "stalled", None, Value::Null);
+            self.failure = Some(AudioError::Stalled);
+            return Err(AudioError::Stalled);
+        }
+    }
+
+    fn stall_at(&self) -> Instant {
+        let last = self.shared.last_delivery();
+        last.map_or(self.awake, |last| last.max(self.awake)) + STALL_LIMIT
+    }
+
+    async fn arrival(&mut self) -> Result<Queued, AudioError> {
         poll_fn(|cx| {
             if let Some(result) = self.try_frame() {
                 return Poll::Ready(result);
@@ -370,12 +371,7 @@ impl Microphone {
         } = started;
         self.active = Some(active);
         self.open = Some((stream, Arc::clone(&shared)));
-        Frames {
-            consumer,
-            shared,
-            gate: self.gate.clone(),
-            failure: None,
-        }
+        Frames::new(consumer, shared, self.gate.clone())
     }
 
     /// Opens the device and records how long that took and how it ended.
@@ -480,7 +476,7 @@ impl Drop for Microphone {
 mod tests {
     use std::time::Instant;
 
-    use cpal::{SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
+    use cpal::{ErrorKind, SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
 
     use super::*;
     use crate::frame::FRAME_SAMPLES;
@@ -512,13 +508,7 @@ mod tests {
             channels,
             shared: Arc::clone(&shared),
         };
-        let frames = Frames {
-            consumer,
-            shared,
-            gate: gate.clone(),
-            failure: None,
-        };
-        (sink, frames)
+        (sink, Frames::new(consumer, shared, gate.clone()))
     }
 
     /// 80 ms of 16-bit audio at 16 kHz holding `value` everywhere.
@@ -638,6 +628,56 @@ mod tests {
         live(&mut sink, &block(3)); // dropped as the chunk in flight
         live(&mut sink, &block(4));
         assert_eq!(next(&mut frames).await.expect("frame")[0], 4);
+    }
+
+    /// The next frame or failure, or none within `limit`.
+    async fn within(limit: Duration, frames: &mut Frames) -> Option<Result<Queued, AudioError>> {
+        tokio::time::timeout(limit, frames.next()).await.ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_that_goes_quiet_ends_but_a_muted_slow_or_late_read_one_does_not() {
+        const SECOND: Duration = Duration::from_secs(1);
+        let gate = InputGate::default();
+        let (mut sink, mut frames) = pipeline(16_000, 1, &gate);
+        assert!(
+            within(60 * SECOND, &mut frames).await.is_none(),
+            "a device that has not started yet is left alone"
+        );
+
+        live(&mut sink, &block(1));
+        next(&mut frames).await.expect("frame");
+        gate.set_enabled(false);
+        for _ in 0..10 {
+            live(&mut sink, &block(2));
+            assert!(
+                within(SECOND, &mut frames).await.is_none(),
+                "input dropped during a cue still shows a working stream"
+            );
+        }
+        gate.set_enabled(true);
+        live(&mut sink, &block(3));
+
+        // Nobody reads during a delivery or while the computer sleeps.
+        tokio::time::advance(60 * SECOND).await;
+        assert!(within(2 * SECOND, &mut frames).await.is_none());
+        live(&mut sink, &block(4));
+        assert_eq!(next(&mut frames).await.expect("frame")[0], 4);
+
+        // Reads are dropped and restarted by the engine's other events; that must not hide the silence.
+        let since = tokio::time::Instant::now();
+        let stopped = loop {
+            if let Some(end) = within(SECOND / 4, &mut frames).await {
+                break end;
+            }
+            assert!(
+                since.elapsed() < 10 * SECOND,
+                "the dead stream went unnoticed"
+            );
+        };
+        assert_eq!(stopped.map(|queued| queued.frame), Err(AudioError::Stalled));
+        assert!((STALL_LIMIT..=STALL_LIMIT + SECOND / 4).contains(&since.elapsed()));
+        assert_eq!(frames.failure(), Some(AudioError::Stalled));
     }
 
     #[tokio::test]

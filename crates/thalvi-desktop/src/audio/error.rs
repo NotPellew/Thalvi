@@ -25,6 +25,8 @@ pub enum AudioError {
     DeviceChanged,
     /// The engine stopped reading for ten seconds and the queued audio overflowed.
     Dropped,
+    /// The stream stopped delivering audio and reported no error.
+    Stalled,
     /// The stream failed for another reason.
     StreamFailed(cpal::Error),
     /// The microphone was paused or closed.
@@ -57,7 +59,9 @@ impl fmt::Display for AudioError {
             Self::Dropped => {
                 "Thalvi could not keep up with the microphone audio. Capture stopped without delivery."
             }
-            Self::StreamFailed(_) => "The microphone stopped working. Capture stopped without delivery.",
+            Self::Stalled | Self::StreamFailed(_) => {
+                "The microphone stopped working. Capture stopped without delivery."
+            }
             Self::Closed => "The microphone is off.",
         })
     }
@@ -74,7 +78,7 @@ impl UserError for AudioError {
             Self::DeviceLost => "Microphone disconnected",
             Self::DeviceChanged => "Default microphone changed",
             Self::Dropped => "Can't keep up with the microphone",
-            Self::StreamFailed(_) => "Microphone stopped working",
+            Self::Stalled | Self::StreamFailed(_) => "Microphone stopped working",
             Self::Closed => "Microphone is off",
         }
         .to_owned()
@@ -103,6 +107,7 @@ impl AudioError {
             Self::DeviceLost => "device_lost",
             Self::DeviceChanged => "device_changed",
             Self::Dropped => "dropped",
+            Self::Stalled => "stalled",
             Self::StreamFailed(_) => "stream_failed",
             Self::Closed => "closed",
         }
@@ -119,7 +124,7 @@ impl AudioError {
                 "The default microphone changed. What you said so far is on the clipboard."
             }
             Self::Dropped => "Thalvi could not keep up with the microphone audio. What you said so far is on the clipboard.",
-            Self::StreamFailed(_) => {
+            Self::Stalled | Self::StreamFailed(_) => {
                 "The microphone stopped working. What you said so far is on the clipboard."
             }
             _ => return None,

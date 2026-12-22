@@ -269,6 +269,12 @@ impl CueEngine {
         }
     }
 
+    /// Replaces the kept output, which may have died unnoticed while it was paused.
+    pub(crate) fn renew(&self) {
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.warm_up();
+    }
+
     /// Plays `cue` and returns when it has finished, was stopped, or failed. `called` is when the
     /// caller asked for it; the timing is none when the cue never reached the output.
     ///
@@ -561,6 +567,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::engine::{CpalCuePlayer, CuePlayer};
 
     const RATE: u32 = 24_000;
 
@@ -759,6 +766,26 @@ mod tests {
             "no cue plays on the old device"
         );
         assert!(changed.rebuilt);
+    }
+
+    #[tokio::test]
+    async fn a_renewed_output_is_ready_before_the_next_cue() {
+        let (engine, output) = fake_engine();
+        let player = CpalCuePlayer(Arc::new(engine));
+        player.play(Cue::Wake, Mic::Open).await.unwrap();
+        player.renew();
+        let built = async {
+            while output.builds.lock().unwrap().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let built = tokio::time::timeout(Duration::from_secs(5), built).await;
+        built.expect("the output was not replaced");
+        let next = player.play(Cue::Wake, Mic::Open).await;
+        assert!(
+            !next.unwrap().unwrap().rebuilt,
+            "the cue waited for a build"
+        );
     }
 
     #[test]

@@ -172,10 +172,13 @@ pub trait CuePlayer {
 
     /// The latest cue's first-sample timing if it was called at or after `since`.
     fn timing_since(&self, since: std::time::Instant) -> Option<CueTiming>;
+
+    /// Replaces the output kept for the next cue, after the sound system may have dropped it.
+    fn renew(&self);
 }
 
 /// Plays cues on the default output through [`CueEngine`].
-pub struct CpalCuePlayer(Arc<CueEngine>);
+pub struct CpalCuePlayer(pub(crate) Arc<CueEngine>);
 
 impl CpalCuePlayer {
     /// Plays the cues switched on in `cues`, muting `gate` while a [`Mic::Muted`] one plays.
@@ -202,6 +205,11 @@ impl Drop for StopOnDrop {
 impl CuePlayer for CpalCuePlayer {
     fn timing_since(&self, since: std::time::Instant) -> Option<CueTiming> {
         self.0.timing_since(since)
+    }
+
+    fn renew(&self) {
+        let engine = Arc::clone(&self.0);
+        tokio::task::spawn_blocking(move || engine.renew());
     }
 
     async fn play(&self, cue: Cue, mic: Mic) -> Result<Option<CueTiming>, CueError> {
@@ -604,6 +612,11 @@ where
     pub async fn finish(mut self) {
         while self.ending_cues.join_next().await.is_some() {}
         self.recorder.finish().await;
+    }
+
+    /// Prepares a new cue output; call once a lost microphone is back, as both can be lost together.
+    pub fn renew_cues(&self) {
+        self.cues.renew();
     }
 
     /// Ends listening and hands its unhandled presses to the caller. The next listener ignores

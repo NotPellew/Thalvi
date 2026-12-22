@@ -3,11 +3,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
-use thalvi_desktop::engine::WakeTrigger;
+use thalvi_desktop::engine::{ListenError, WakeTrigger};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{KeyState, Presses, Refusal};
@@ -340,11 +341,21 @@ impl<S: Rig> Runner<S> {
                     return Flow::Continue;
                 }
                 tracing::warn!(?error, "listening stopped");
+                let failure = if matches!(error, ListenError::Audio(AudioError::Stalled)) {
+                    match self.microphone_stalled().await {
+                        Ok(()) => return Flow::Continue,
+                        Err(failure) => failure,
+                    }
+                } else {
+                    Failure::of(&error)
+                };
                 self.close_microphone();
                 // A capture that failed with the microphone has said where its text went.
                 if !self.publisher.failed() {
-                    self.fail(Failure::of(&error));
+                    self.fail(failure);
                 }
+                let missed = pressed(&mut self.key);
+                self.refuse_unheard(missed);
                 self.reopen = Some(Reopen::after(0));
                 Flow::Continue
             }

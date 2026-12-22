@@ -16,7 +16,7 @@
 #             (offline) network namespace, answering only after it has actually heard the fixture.
 #   settings  `ctl show recognition` must map the real Settings window; a screenshot must hold more
 #             than one color (Pillow) and show the Recognition page (OCR).
-#   interrupts (e2e/hyprland/interrupts) pause, cancel mid-capture and while the final is awaited,
+#   interrupts (e2e/hyprland/interrupts) pause, a sound server restart, cancel mid-capture and while the final is awaited,
 #             and recognizers that drop the connection, refuse the key or never answer, each
 #             followed by a normal dictation.
 #   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that`, `submit` with
@@ -574,7 +574,7 @@ printf '%s\n' "{\"wake\":{\"enabled\":true},\"recordings\":{\"metrics\":true},\"
 mount_image fifth
 start_app fifth "$interrupts_config"
 await 20 "the victim terminal to take focus" victim_focused
-for name in pause cancel-capture cancel-delivery server-gone key-refused never-answers; do
+for name in pause sound-restart cancel-capture cancel-delivery server-gone key-refused never-answers; do
   run_case "$name"
 done
 kill_app fifth

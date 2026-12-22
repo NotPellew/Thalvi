@@ -39,6 +39,8 @@ shot R NAME                screenshot of the inner compositor to R/out/NAME.png
 burst R NAME N GAP         N screenshots NAME-001.png... GAP seconds apart (0.1 works); NAME-times.txt stamps each (not in --gnome runs)
 say R WAV                  runs with a microphone: play WAV into it, in real time (queues behind earlier ones);
                            prints QUEUED=NAME, and R/out/mic.log gets `played NAME` when it has played
+sound-restart R [SECONDS]  `up --mic` runs: stop the run's own PipeWire, keep it away for SECONDS (default 1) and
+                           start it again, as after a crash or an update; returns once the microphone is back
 gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | clip | clip-set TEXT | victim LOG |
                            portal-introspect | portal-flow TOKEN (the portal-* verbs run in the compositor's own
                            sandbox and drive the real org.freedesktop.portal.RemoteDesktop; portal-flow does
@@ -518,9 +520,11 @@ dbus-daemon --config-file=/home/rig/dbus.conf --nofork --nopidfile > /tmp/out/db
 if [ -d /home/rig/mic-queue ]; then
   echo 'the PipeWire microphone' >> /tmp/out/supervisor.log
   export PIPEWIRE_CORE=rig-pipewire PIPEWIRE_REMOTE=rig-pipewire DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent
-  pipewire > /tmp/out/pipewire.log 2>&1 &
+  # Starts CMD again whenever it ends, as its systemd unit does, but not while sound-restart keeps the server away.
+  keep() { while :; do [ -e /home/rig/sound.away ] || "$@"; sleep 0.2; done; }
+  keep pipewire > /tmp/out/pipewire.log 2>&1 &
   for _ in $(seq 50); do [ -S "$RUN/rig-pipewire" ] && [ -p /home/rig/mic.fifo ] && break; sleep 0.1; done
-  wireplumber > /tmp/out/wireplumber.log 2>&1 &
+  keep wireplumber > /tmp/out/wireplumber.log 2>&1 &
   /tmp/thalvi-gnome-rig.py mic /home/rig/mic.fifo /home/rig/mic-queue > /tmp/out/mic.log 2>&1 &
   unset PIPEWIRE_CORE PIPEWIRE_REMOTE DBUS_SYSTEM_BUS_ADDRESS
 fi
@@ -732,6 +736,29 @@ cmd_say() {
   echo "QUEUED=${name##*/}.raw"
 }
 
+# The run's microphone node is there (WANT is 0) or gone (1).
+await_mic_node() {
+  run_inner "$1" bash -c '
+    for _ in $(seq 100); do
+      timeout 2 pw-cli ls Node 2> /dev/null | grep -q "\"rig-mic\""; [ $? -ne "$1" ] || exit 0
+      sleep 0.1
+    done
+    exit 1' _ "$2"
+}
+
+cmd_sound_restart() {
+  local r=$1 away=${2:-1}
+  not_gnome "$r" sound-restart
+  [ -e "$r/mic" ] || die "sound-restart: this run has no microphone (up --mic)"
+  touch "$r/home/sound.away"
+  # Only a process of the compositor's PID namespace can signal the server.
+  run_hypr "$r" dispatch exec "pkill -x 'pipewire|wireplumber'" > /dev/null
+  await_mic_node "$r" 1 || { rm -f "$r/home/sound.away"; die "sound-restart: the sound server did not stop"; }
+  sleep "$away"
+  rm -f "$r/home/sound.away"
+  await_mic_node "$r" 0 || die "sound-restart: the sound server did not come back"
+}
+
 main() {
   local cmd=${1:-help}; shift || true
   case $cmd in
@@ -751,6 +778,7 @@ main() {
       if [ -e "$r/gnome" ]; then run_inner "$r" /tmp/thalvi-gnome-rig.py shot "/tmp/out/$2.png" > /dev/null; else run_inner "$r" grim "/tmp/out/$2.png"; fi
       echo "$r/out/$2.png" ;;
     say) cmd_say "$@" ;;
+    sound-restart) cmd_sound_restart "$@" ;;
     gnome) local r=$1; shift; [ -e "$r/gnome" ] || die "gnome: this run is not --gnome"
       case ${1:-} in
         # The portal-* verbs run in the compositor's own sandbox: xdg-desktop-portal refuses callers whose

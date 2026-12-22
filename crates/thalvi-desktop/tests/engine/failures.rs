@@ -255,6 +255,17 @@ async fn a_failed_capture_says_what_happened_keeps_the_text_and_returns_to_liste
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_returning_microphone_can_replace_the_output_of_the_next_cue() {
+    LocalSet::new()
+        .run_until(async {
+            let (rig, engine, _frames) = Rig::new("{}");
+            engine.renew_cues();
+            assert_eq!(rig.cue_log(), [(0, CueLog::Renewed)]);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_microphone_failure_drains_the_last_frames_and_keeps_the_words_still_in_flight() {
     let cases = [
         (AudioError::DeviceLost, true),
@@ -264,6 +275,7 @@ async fn a_microphone_failure_drains_the_last_frames_and_keeps_the_words_still_i
             true,
         ),
         (AudioError::Dropped, true),
+        (AudioError::Stalled, true),
         (AudioError::Closed, false),
     ];
     LocalSet::new()

@@ -49,6 +49,7 @@ impl<S: Rig> Runner<S> {
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
         let mut requests = Requests::default();
+        let mut silent = false;
         let (mut finished, route, ignored, note, undelivered, behind) = {
             let Self {
                 session,
@@ -101,6 +102,13 @@ impl<S: Rig> Runner<S> {
                     (None, None, ignored, None, FailureKind::Delivery, false)
                 }
                 Some(outcome) => {
+                    silent = matches!(
+                        &outcome,
+                        CaptureOutcome::Failed {
+                            error: CaptureError::MicStopped,
+                            ..
+                        }
+                    );
                     let route = match &outcome {
                         CaptureOutcome::Accepted(request) => Some(request.route),
                         _ => None,
@@ -172,6 +180,9 @@ impl<S: Rig> Runner<S> {
         } else {
             None
         };
+        if silent {
+            self.microphone_silent();
+        }
         self.after_capture(requests, mode, offer)
     }
 
@@ -221,6 +232,7 @@ impl<S: Rig> Runner<S> {
             &mut requests,
         )
         .await;
+        let silent = matches!(&outcome, Some(Err(CaptureError::MicStopped)));
         let mode = match outcome {
             Some(Ok(Some(clip))) if !requests.ended => {
                 let pasting = target.is_some();
@@ -253,12 +265,18 @@ impl<S: Rig> Runner<S> {
                     }),
                 }
             }
-            Some(Err(error)) => Mode::Failed(Failure::of(&error)),
+            Some(Err(error)) => Mode::Failed(Failure {
+                kind: FailureKind::Delivery,
+                ..Failure::of(&error)
+            }),
             _ => {
                 feeder.cancel();
                 Mode::Idle
             }
         };
+        if silent {
+            self.microphone_silent();
+        }
         self.after_capture(requests, mode, None)
     }
 

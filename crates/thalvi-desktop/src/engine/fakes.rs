@@ -267,6 +267,8 @@ pub enum CueLog {
     Finished(Cue),
     /// Dropped before it finished, as when the capture is cancelled.
     Cut(Cue),
+    /// The output was replaced between cues.
+    Renewed,
 }
 
 type Log = Rc<RefCell<Vec<(Duration, CueLog)>>>;
@@ -411,6 +413,10 @@ impl CuePlayer for FakeCuePlayer {
     fn timing_since(&self, _: std::time::Instant) -> Option<CueTiming> {
         matches!(self.log.borrow().last(), Some((_, CueLog::Started(_))))
             .then(|| self.script.borrow().timing)
+    }
+
+    fn renew(&self) {
+        self.record(CueLog::Renewed);
     }
 
     async fn play(&self, cue: Cue, mic: Mic) -> Result<Option<CueTiming>, CueError> {

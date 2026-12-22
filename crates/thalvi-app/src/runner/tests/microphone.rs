@@ -513,6 +513,189 @@ async fn the_native_input_reports_the_open_microphone_and_closes_it_on_pause() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_goes_silent_while_listening_is_replaced_without_a_failure_or_a_lost_press() {
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::engine::fakes::CueLog;
+
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let mut seen = script.status.clone();
+            seen.mark_unchanged();
+            let failed = tokio::task::spawn_local(async move {
+                seen.wait_for(|status| matches!(status, Status::Failed { .. }))
+                    .await
+                    .is_ok()
+            });
+            script.fail_microphone(AudioError::Stalled);
+            yield_until("the silent stream was not replaced at once", || {
+                script.opens.get() == 2
+            })
+            .await;
+            // Pressed before the runner has listened on the new stream.
+            press_audio(&mut script, true).await;
+            assert!(
+                !failed.is_finished(),
+                "a stream that was replaced showed a failure"
+            );
+            failed.abort();
+            assert!(script.audio.borrow().active.is_some());
+            let log = script.cues.log();
+            assert!(log.iter().any(|(_, cue)| *cue == CueLog::Renewed));
+            script.link.send(Control::Cancel);
+            script.stop().await;
+
+            let script = FedRun::start(false, false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            script.missing.set(true);
+            script.fail_microphone(AudioError::Stalled);
+            pump_until(
+                "a replacement that cannot be opened did not say why",
+                || script.missing_mic(),
+            )
+            .await;
+            script.missing.set(false);
+            pump_until("the microphone was not retried", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            script.stop().await;
+        })
+        .await;
+}
+
+/// A sound system that hangs holds the replacement's open for as long as it hangs.
+#[tokio::test(start_paused = true)]
+async fn a_replacement_that_hangs_is_reported_refuses_the_press_and_is_retried() {
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::engine::fakes::CueLog;
+
+    LocalSet::new()
+        .run_until(async {
+            let (dir, mut script) = recorded_run("hung-replacement", false, feed_config(), false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let (_never_opens, held) = oneshot::channel();
+            *script.held_open.borrow_mut() = Some(held);
+            script.fail_microphone(AudioError::Stalled);
+            yield_until("the silent stream was not replaced at once", || {
+                script.held_open.borrow().is_none()
+            })
+            .await;
+            let key = script.link.hold_input();
+            key.set(true);
+            tokio::time::timeout(
+                Duration::from_millis(1_100),
+                script
+                    .status
+                    .wait_for(|status| matches!(status, Status::Failed { .. })),
+            )
+            .await
+            .expect("a hung replacement still showed listening")
+            .unwrap();
+            key.set(false);
+            assert!(script.audio.borrow().active.is_none());
+            pump_until("the microphone was not retried", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            assert!(
+                script
+                    .cues
+                    .log()
+                    .iter()
+                    .any(|(_, cue)| *cue == CueLog::Renewed)
+            );
+            press_audio(&mut script, true).await;
+            script.link.send(Control::Cancel);
+            script.stop().await;
+            let refused: Vec<_> = recorded_events(&dir, Event::HoldStart)
+                .into_iter()
+                .filter(|metric| metric["outcome"] == "refused")
+                .collect();
+            assert_eq!(refused.len(), 1, "the missed press must be refused once");
+            assert_eq!(refused[0]["reason"], "microphone_closed");
+        })
+        .await;
+}
+
+/// ALSA reports nothing when `PipeWire` restarts: the stream stays open and silent.
+#[tokio::test(start_paused = true)]
+async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again() {
+    use thalvi_desktop::engine::fakes::CueLog;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            for dictation in [true, false] {
+                let mut script = FedRun::start(false, false);
+                yield_until("listening never started", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                assert_eq!(script.opens.get(), 1);
+                if dictation {
+                    script.server.ready();
+                    script.wake.fire(WakeEvent::Capture);
+                    let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
+                    heard[1] = 1_500;
+                    script.send_frame(&heard);
+                } else {
+                    press_audio(&mut script, true).await;
+                }
+                pump_until("the silence did not fail the capture", || {
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Failed { notice, .. }
+                            if notice == "Microphone audio stopped. Nothing was delivered."
+                    )
+                })
+                .await;
+                assert!(
+                    script.audio.borrow().active.is_none(),
+                    "dictation {dictation}: the silent microphone was left open"
+                );
+                pump_until("the silent microphone was not reopened", || {
+                    script.opens.get() == 2 && script.audio.borrow().active.is_some()
+                })
+                .await;
+                assert!(
+                    matches!(&*script.status.borrow(), Status::Failed { notice, .. }
+                        if notice == "Microphone audio stopped. Nothing was delivered."),
+                    "dictation {dictation}: reopening hid what became of the capture"
+                );
+                let renewed = |script: &FedRun| {
+                    let log = script.cues.log();
+                    log.iter()
+                        .filter(|(_, cue)| *cue == CueLog::Renewed)
+                        .count()
+                };
+                assert_eq!(renewed(&script), 1, "dictation {dictation}: after a loss");
+
+                // The sound system can also restart while the microphone is closed.
+                script.link.send(Control::SetListening(false));
+                script.link.send(Control::SetListening(true));
+                pump_until("listening did not resume", || {
+                    script.opens.get() == 3 && matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                assert_eq!(renewed(&script), 2, "dictation {dictation}: after a pause");
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
 fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(&bytes[..4], b"RIFF");

@@ -409,7 +409,7 @@ struct MicLab {
     fail_rebuild: bool,
     cancel_on_audio_error: Option<mpsc::UnboundedSender<Control>>,
     /// Holds the first open of the microphone until the test sends.
-    first_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
+    held_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
 }
 
 struct LabMic {
@@ -421,7 +421,7 @@ struct LabMic {
     /// Holds the fake stream open; no room audio goes through it.
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     cancel_on_audio_error: Option<mpsc::UnboundedSender<Control>>,
-    first_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
+    held_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
 }
 
 impl Rig for MicLab {
@@ -489,7 +489,7 @@ impl Rig for MicLab {
             active: None,
             feed: Rc::clone(&self.feed),
             cancel_on_audio_error: self.cancel_on_audio_error.clone(),
-            first_open: Rc::clone(&self.first_open),
+            held_open: Rc::clone(&self.held_open),
         }
     }
 }
@@ -511,21 +511,24 @@ impl Input for LabMic {
     }
 
     async fn open(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
-        let held = self.first_open.borrow_mut().take();
-        if let Some(held) = held {
-            held.await.unwrap();
-        }
+        self.wait_while_held().await;
         Ok(self.open_stream())
     }
 
-    fn replace(
-        self,
-    ) -> impl Future<Output = Result<(Self, Result<Self::Frames, Failure>), Failure>> {
-        std::future::ready(Ok(self.open_stream()))
+    async fn replace(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
+        self.wait_while_held().await;
+        Ok(self.open_stream())
     }
 }
 
 impl LabMic {
+    async fn wait_while_held(&self) {
+        let held = self.held_open.borrow_mut().take();
+        if let Some(held) = held {
+            held.await.unwrap();
+        }
+    }
+
     fn open_stream(mut self) -> (Self, Result<LabFrames, Failure>) {
         self.opens.set(self.opens.get() + 1);
         if self.missing.get() {
@@ -592,9 +595,12 @@ struct FedRun {
     running: tokio::task::JoinHandle<()>,
     wake: thalvi_desktop::engine::fakes::WakeControl,
     server: thalvi_desktop::recognizer::FakeControl,
+    cues: thalvi_desktop::engine::fakes::CueControl,
     opens: Rc<Cell<u32>>,
     /// Whether the next open finds no microphone.
     missing: Rc<Cell<bool>>,
+    /// The next open waits for this.
+    held_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     host_calls: Arc<Mutex<Vec<&'static str>>>,
     audio_fault: NextAudioFault,
@@ -618,7 +624,7 @@ struct FedOptions {
     rebuild: Option<OnRebuild>,
     cancel_on_audio_error: bool,
     stop_during_focus: bool,
-    first_open: Option<oneshot::Receiver<()>>,
+    held_open: Option<oneshot::Receiver<()>>,
     announcer: Option<Arc<dyn StatusAnnouncer>>,
     switches: HostSwitches,
 }
@@ -633,7 +639,7 @@ impl Default for FedOptions {
             rebuild: None,
             cancel_on_audio_error: false,
             stop_during_focus: false,
-            first_open: None,
+            held_open: None,
             announcer: None,
             switches: HostSwitches {
                 learn_fields: Arc::new(|_| Ok(())),
@@ -669,6 +675,7 @@ impl FedRun {
         }
         let opens = Rc::new(Cell::new(0));
         let missing = Rc::new(Cell::new(missing));
+        let held_open = Rc::new(RefCell::new(options.held_open));
         let feed = Rc::new(RefCell::new(None));
         let (link, ends, _) = EngineLink::wire_with(
             &options.config,
@@ -690,7 +697,7 @@ impl FedRun {
                 .then(|| link.control.clone()),
             fail_rebuild: matches!(options.rebuild, Some(OnRebuild::Fail)),
             cancel_on_audio_error: options.cancel_on_audio_error.then(|| link.control.clone()),
-            first_open: Rc::new(RefCell::new(options.first_open)),
+            held_open: Rc::clone(&held_open),
         };
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let texts = Arc::new(Mutex::new(Vec::new()));
@@ -719,8 +726,10 @@ impl FedRun {
             running,
             wake,
             server,
+            cues: cue_control,
             opens,
             missing,
+            held_open,
             feed,
             host_calls,
             audio_fault,

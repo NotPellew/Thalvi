@@ -297,6 +297,8 @@ only loopback, so nothing leaves the machine and abstract unix sockets are the r
   once the last sample is in the microphone. Wait for that line before `ctl hold-end`:
   `timeout 20 sh -c 'until grep -q "played $1" "$0"; do sleep 0.05; done' $R/out/mic.log NAME`.
   The queue empties when a file starts, not when it ends.
+- `sound-restart R SECONDS` stops the run's own PipeWire, keeps it away and starts it again. The
+  app reopens the microphone within about 5 s: wait for a new `desktop_microphone_open` line.
 - Pad each dictation clip with trailing silence (`ffmpeg ... -af apad=pad_dur=1s`). A hold
   released at the very last sample lost the last word (`on Tuesday` became `onto`); with
   300 ms or 1 s of silence the whole sentence arrived in 4 of 4 holds.
