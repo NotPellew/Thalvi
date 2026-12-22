@@ -1,6 +1,7 @@
 //! Tests of the hold-key and overlay notices the runner shows and clears.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
@@ -131,6 +132,99 @@ fn a_refused_hold_key_is_kept_through_a_capture_and_told_in_plain_words() {
         (failure.notice.as_str(), failure.headline.as_str()),
         ("Windows refused the hook.", "Hold key unavailable")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
+    use thalvi_desktop::capture::CaptureRoute;
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+    use thalvi_desktop::hold::Refusal;
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            for cancelled in [false, true] {
+                let label = if cancelled { "cancelled" } else { "delivered" };
+                let mut script = FedRun::start(false, false);
+                yield_until("listening did not start", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                let key = script.link.hold_input();
+                key.set(true);
+                key.set(false);
+                status_until(
+                    &mut script.status,
+                    "the idle tap was not reported",
+                    |status| {
+                        matches!(
+                            status,
+                            Status::Failed { notice, headline, .. }
+                                if notice == Refusal::TooQuick.notice()
+                                    && headline == Refusal::TooQuick.headline()
+                        )
+                    },
+                )
+                .await;
+                tokio::time::advance(Duration::from_secs(1)).await;
+
+                script.server.ready();
+                script.wake.fire(WakeEvent::Capture);
+                let mut heard = [0_i16; FRAME_SAMPLES];
+                heard[1] = 1_500;
+                script.send_frame(&heard);
+                status_until(
+                    &mut script.status,
+                    "the wake dictation did not start",
+                    |status| matches!(status, Status::Capturing { .. }),
+                )
+                .await;
+                if cancelled {
+                    script.link.send(Control::Cancel);
+                    status_until(
+                        &mut script.status,
+                        "the cancelled capture turned into a failure",
+                        |status| matches!(status, Status::Listening),
+                    )
+                    .await;
+                    assert_eq!(script.pasted(), Vec::<String>::new(), "{label}");
+                } else {
+                    script
+                        .server
+                        .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+                    pump_until("the dictation was not pasted", || {
+                        script.pasted() == ["Hello"]
+                    })
+                    .await;
+                    status_until(
+                        &mut script.status,
+                        "the dictation result was not shown",
+                        |status| {
+                            matches!(
+                                status,
+                                Status::Done {
+                                    route: CaptureRoute::Paste,
+                                    ..
+                                }
+                            )
+                        },
+                    )
+                    .await;
+                    assert!(
+                        matches!(
+                            &*script.status.borrow(),
+                            Status::Done { route: CaptureRoute::Paste, notice, .. }
+                                if notice == "Delivered."
+                        ),
+                        "{label}: the earlier tap leaked into the dictation: {:?}",
+                        script.status.borrow()
+                    );
+                }
+                script.stop().await;
+            }
+        })
+        .await;
 }
 
 #[tokio::test(start_paused = true)]

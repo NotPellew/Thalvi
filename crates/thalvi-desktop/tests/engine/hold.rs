@@ -365,10 +365,15 @@ async fn an_interrupted_listener_keeps_a_hold_or_reports_a_tap_before_it_resumes
             assert!(result.is_err(), "a released tap must not capture");
             assert_eq!(
                 engine.take_ignored(),
-                if stopped {
-                    vec![]
+                [],
+                "a tap while listening is told when it happens, not left to a capture"
+            );
+            assert_eq!(
+                rig.notices(),
+                if tapped && !stopped {
+                    vec![Refusal::TooQuick.notice().to_owned()]
                 } else {
-                    vec![Refusal::TooQuick]
+                    vec![]
                 }
             );
             if !tapped {
@@ -879,7 +884,8 @@ async fn presses_that_start_nothing_are_told_counted_and_left_to_the_caller() {
             );
             assert_eq!(
                 ignored,
-                [Refusal::TooQuick, Refusal::Capturing, Refusal::Capturing]
+                [Refusal::Capturing, Refusal::Capturing],
+                "the idle tap was told when it happened, not left to this capture"
             );
             assert_eq!(
                 rig.notices(),
