@@ -47,7 +47,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a stream that has delivered audio may deliver none before it counts as dead. A backend
 /// can lose its stream without an error, as ALSA does when `PipeWire` restarts. Shorter than the
 /// engine's own limit, whose captures end without recovering the words heard so far.
-const STALL_LIMIT: Duration = Duration::from_millis(2_500);
+const STALL_LIMIT: Duration = Duration::from_millis(2_900);
 
 /// How far past its limit a silence may be noticed and still count: a reader that slept longer, as
 /// with the computer, has not seen whether the stream recovered.
@@ -165,7 +165,7 @@ impl Frames {
     ///
     /// An interrupting failure is returned after the frames queued before it; a pause returns
     /// [`AudioError::Closed`] before them. Frames captured before the input gate last changed are
-    /// discarded. A stream that worked and then stays silent for 2.5 s fails, however
+    /// discarded. A stream that worked and then stays silent for 2.9 s fails, however
     /// often this future is dropped and called again.
     ///
     /// # Errors

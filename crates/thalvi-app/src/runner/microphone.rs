@@ -56,6 +56,21 @@ impl<S: Rig> Session<S> {
         self.engine.resume_listening(presses);
         Ok(())
     }
+
+    /// Opens the microphone again beside its silent stream and swaps them, so a device that only
+    /// paused is never closed. A press meanwhile starts its capture on the new stream.
+    async fn replace_silent_microphone(&mut self) -> Result<(), Failure> {
+        let Some(microphone) = self.microphone.take() else {
+            return Ok(());
+        };
+        let presses = self.engine.stop_listening();
+        let (microphone, frames) = microphone.replace().await?;
+        self.microphone = Some(microphone);
+        self.frames = Some(self.feeder.wrap(frames?));
+        self.engine.resume_listening(presses);
+        self.engine.renew_cues();
+        Ok(())
+    }
 }
 
 impl<S: Rig> Runner<S> {
@@ -82,6 +97,16 @@ impl<S: Rig> Runner<S> {
         self.microphone_problem = None;
         self.level.send_replace(0.0);
         self.publish_audio();
+    }
+
+    /// Replaces a stream that went silent while listening; the status only changes if that fails.
+    pub(super) async fn microphone_stalled(&mut self) -> Result<(), Failure> {
+        let Some(session) = self.session.as_mut() else {
+            return Ok(());
+        };
+        let replaced = session.replace_silent_microphone().await;
+        self.publish_audio();
+        replaced
     }
 
     /// Closes a microphone that sent nothing during a capture and schedules its reopening. The
