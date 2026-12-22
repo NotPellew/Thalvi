@@ -62,7 +62,7 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 - **Streaming & after-you-stop servers:** connect a WebSocket streaming server (such as the self-hosted recognizer below) or any OpenAI-compatible `/v1/audio/transcriptions` or audio chat endpoint.
 - **Word list:** the word list sends names and terms as a hint to on-device models that support it, Whisper Turbo, realtime servers that support it, and OpenAI-compatible and Meta servers. Settings tells you when the active recognizer can't use it.
 
-### Writing & cleanup (**Settings → Writing & formatting**, **Settings → Spoken formatting**)
+### Writing & cleanup (**Settings → Providers → Writing model**, **Settings → Writing & formatting**, **Settings → Spoken formatting**)
 
 - **On this computer:** download **Qwen3 4B** (`Q4_K_M`, ~2.5 GB, Apache-2.0) and a pinned `llama.cpp` runtime (Vulkan GPU or CPU) directly from Settings—no server to manage.
 - **Manual endpoint:** point at any OpenAI-compatible chat completions API (`llama.cpp`, Ollama, vLLM, etc.).
@@ -71,7 +71,7 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 
 ### Wake words, looks, history & privacy
 
-- **Wake words** (**Settings → Listening & keys → Wake phrase & activation**): choose **Hey Thalvi**, **Hey Mycroft**, **Hey Jarvis**, or a custom `.onnx` model, tune thresholds and capture limits, or turn wake words off.
+- **Wake words** (**Settings → Listening & keys → Wake phrase & activation**, **Settings → Listening & keys → Capture limits**): choose **Hey Thalvi**, **Hey Mycroft**, **Hey Jarvis**, or a custom `.onnx` model, tune thresholds and capture limits, or turn wake words off.
 - **Overlay, theme & sounds** (**Settings → Overlay & sounds**): toggle the overlay pill, live draft preview, five audio cues, and pick between the fixed **Plain** (default), **Gunmetal**, **Holo**, and **Neon** looks.
 - **Last dictation, history & privacy** (**Settings → History & privacy**): **Last dictation** keeps the latest dictation in memory (even if cancelled or failed) to edit and copy. Local **History** is on by default (last 200 entries, configurable 1–1000). Metrics, text, and audio recordings are all **off by default** and stay strictly on your computer (`~/.local/share/thalvi` on Linux, `%LOCALAPPDATA%\thalvi` on Windows).
 - **Config:** stored in `desktop.json` under `~/.config/thalvi/` (Linux) or `%APPDATA%\thalvi\` (Windows).

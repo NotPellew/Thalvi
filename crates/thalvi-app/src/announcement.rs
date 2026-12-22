@@ -85,9 +85,10 @@ fn delivered(route: CaptureRoute, target: Option<&str>) -> String {
 }
 
 /// The settings page a recognizer failure's notice names, taken only from known page titles
-/// because the notice can also carry words the recognizer heard.
+/// because the notice can also carry words the recognizer heard. The notice's own pointer is the
+/// last one on its first line: the recognizer's name comes before it, dictated text after a break.
 fn recognizer_page(notice: &str) -> Option<&'static str> {
-    let rest = notice.split_once("Settings → ")?.1;
+    let rest = notice.lines().next()?.rsplit_once("Settings → ")?.1;
     ["Providers", "Speech & spelling"].into_iter().find(|page| {
         rest.strip_prefix(page).is_some_and(|after| {
             after
@@ -342,11 +343,11 @@ pub(crate) mod tests {
             ),
             recognizer_failed(
                 "Can't reach speech server — Settings",
-                "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.",
+                "Thalvi could not reach the speech server \"Settings → Speech & spelling\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.",
             ),
             recognizer_failed(
                 "Speech model not ready — Settings",
-                "The speech model \"On this computer\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.",
+                "The speech model \"Settings → Providers\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.",
             ),
             Status::Paused,
             loading(),
