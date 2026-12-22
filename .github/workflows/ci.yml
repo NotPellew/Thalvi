@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       scope:
-        description: A crate, desktop-ui, or the Linux package for e2e-linux
+        description: A crate, desktop-ui, or the Linux/Windows packages for e2e-linux or upgrade-from-release
         type: string
         default: all
 
@@ -60,7 +60,7 @@ jobs:
             if [[ $SCOPE == thalvi-app || $SCOPE == thalvi-desktop ]]; then windows=true windows_tests="-p $SCOPE"; fi
           elif [[ $SCOPE == desktop-ui ]]; then
             desktop_ui=true
-          elif [[ $SCOPE == e2e-linux ]]; then
+          elif [[ $SCOPE == e2e-linux || $SCOPE == upgrade-from-release ]]; then
             bundle=true
           elif [[ $SCOPE != all ]]; then
             echo "::error::Unknown scope $SCOPE"
@@ -98,7 +98,7 @@ jobs:
   desktop-linux:
     name: desktop-linux
     needs: changes
-    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
+    if: ${{ !cancelled() && !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -213,7 +213,7 @@ jobs:
   gnome-appimage:
     name: gnome-appimage
     needs: [changes, package-linux]
-    if: ${{ !cancelled() && needs.package-linux.result == 'success' && inputs.scope != 'e2e-linux' }}
+    if: ${{ !cancelled() && needs.package-linux.result == 'success' && !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     defaults:
@@ -330,7 +330,7 @@ jobs:
   desktop-windows:
     name: desktop-windows
     needs: changes
-    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
+    if: ${{ !cancelled() && !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
     steps:
@@ -448,7 +448,7 @@ jobs:
   desktop-windows-smoke:
     name: desktop-windows-smoke
     needs: [changes, package-windows]
-    if: ${{ !cancelled() && needs.package-windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.package-windows.result == 'success' && inputs.scope != 'upgrade-from-release' }}
     runs-on: windows-latest
     # A cold cache downloads the default speech model. Its own bound is about 24 minutes.
     timeout-minutes: 40
@@ -517,7 +517,7 @@ jobs:
   speech:
     name: speech
     needs: changes
-    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
+    if: ${{ !cancelled() && !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -533,7 +533,7 @@ jobs:
   issues:
     name: issues
     needs: changes
-    if: ${{ !cancelled() && inputs.scope != 'e2e-linux' }}
+    if: ${{ !cancelled() && !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -585,7 +585,7 @@ jobs:
 
   docs:
     name: docs
-    if: inputs.scope != 'e2e-linux'
+    if: ${{ !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -600,7 +600,7 @@ jobs:
 
   release:
     name: release
-    if: inputs.scope != 'e2e-linux'
+    if: ${{ !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -615,7 +615,7 @@ jobs:
 
   formal:
     name: formal
-    if: inputs.scope != 'e2e-linux'
+    if: ${{ !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -665,7 +665,7 @@ jobs:
 
   dependencies:
     name: dependencies
-    if: inputs.scope != 'e2e-linux'
+    if: ${{ !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -677,7 +677,7 @@ jobs:
 
   secrets:
     name: secrets
-    if: inputs.scope != 'e2e-linux'
+    if: ${{ !contains(fromJSON('["e2e-linux", "upgrade-from-release"]'), inputs.scope) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

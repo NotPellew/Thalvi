@@ -14,8 +14,9 @@ on:
         type: choice
         default: all
         # e2e-linux runs only the end to end (hyprland) job and the ci it needs, building the same-run
-        # desktop-linux package; verified and report stay unchanged for the scoped run.
-        options: [all, thalvi-app, thalvi-asr, thalvi-desktop, desktop-ui, update-ab, e2e-linux]
+        # desktop-linux package; upgrade-from-release runs only the upgrade job and the ci packages it
+        # needs. verified and report stay unchanged for scoped runs.
+        options: [all, thalvi-app, thalvi-asr, thalvi-desktop, desktop-ui, update-ab, e2e-linux, upgrade-from-release]
 
 run-name: ${{ inputs.scope && inputs.scope != 'all' && format('Heavy, scoped to {0} (verified unchanged)', inputs.scope) || github.event.head_commit.message || 'Heavy' }}
 
@@ -110,7 +111,7 @@ jobs:
   mutants:
     name: mutants (${{ matrix.shard }})
     needs: start
-    if: needs.start.outputs.superseded == 'false' && !contains(fromJSON('["desktop-ui", "update-ab", "e2e-linux"]'), inputs.scope || 'all')
+    if: needs.start.outputs.superseded == 'false' && !contains(fromJSON('["desktop-ui", "update-ab", "e2e-linux", "upgrade-from-release"]'), inputs.scope || 'all')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -354,7 +355,7 @@ jobs:
   upgrade-from-release:
     name: upgrade from release (${{ matrix.bundle }})
     needs: [start, ci]
-    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') == 'all'
+    if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "upgrade-from-release"]'), inputs.scope || 'all')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:

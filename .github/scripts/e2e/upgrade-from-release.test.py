@@ -16,7 +16,7 @@ spec.loader.exec_module(upgrade)
 
 
 class UpgradeStop(unittest.TestCase):
-    def test_only_the_published_windows_014_timeout_after_engine_stop_is_tolerated(self):
+    def test_only_listed_published_windows_releases_tolerate_a_timeout_after_engine_stop(self):
         for label, tag, windows, ack, log, exit_code, outcome, late_exit in [
             ("release", "desktop-v0.1.4", True, True, "Stopped.", None, "tolerated_timeout", None),
             ("release", "desktop-v0.1.4", True, True, "Stopped.", 0, "clean", None),
@@ -27,9 +27,16 @@ class UpgradeStop(unittest.TestCase):
             ("release", "desktop-v0.1.4", True, True, "  Stopped.", None, None, None),
             ("release", "desktop-v0.1.4", True, True, "", None, None, None),
             ("release", "desktop-v0.1.4", False, True, "Stopped.", None, None, None),
-            ("release", "desktop-v0.1.5", True, True, "Stopped.", None, None, None),
+            ("release", "desktop-v0.1.5", True, True, "Stopped.", None, "tolerated_timeout", None),
+            ("release", "desktop-v0.1.5", True, True, "Stopped.", 0, "clean", None),
+            ("release", "desktop-v0.1.5", True, True, "", None, None, None),
+            ("release", "desktop-v0.1.5", True, True, "  Stopped.", None, None, None),
+            ("release", "desktop-v0.1.5", True, False, "Stopped.", None, None, None),
+            ("release", "desktop-v0.1.5", False, True, "Stopped.", None, None, None),
+            ("release", "desktop-v0.1.6", True, True, "Stopped.", None, None, None),
             ("current", None, True, True, "Stopped.", None, None, None),
             ("current", "desktop-v0.1.4", True, True, "Stopped.", None, None, None),
+            ("current", "desktop-v0.1.5", True, True, "Stopped.", None, None, None),
             ("current", None, True, True, "Stopped.", 0, "clean", None),
         ]:
             with self.subTest(label=label, tag=tag, windows=windows, ack=ack, log=log, exit_code=exit_code, late_exit=late_exit), \

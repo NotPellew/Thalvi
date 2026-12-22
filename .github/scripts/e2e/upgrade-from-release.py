@@ -28,8 +28,12 @@ REPO = os.environ.get("GH_REPO", "NotPellew/Thalvi")
 ASSET = "*x64-setup.exe" if WINDOWS else "*amd64.AppImage"
 FOLDER_MODEL = "thalvi-upgrade-model"
 QUIT_WAIT = 10
-# The published Windows release can stay alive after its engine logs `Stopped.` (#923).
-IMMUTABLE_RELEASE = "desktop-v0.1.4"
+# Published Windows releases that can stay alive after their engine logs `Stopped.`.
+# Add a release by hand with its reason; `current` and later releases must exit within QUIT_WAIT.
+IMMUTABLE_RELEASES = {
+    "desktop-v0.1.4": "#923: stayed alive after its engine logged `Stopped.`",
+    "desktop-v0.1.5": "#1157: stayed alive after its engine logged `Stopped.` in 2 of 68 runs",
+}
 
 # The published release reports live_words even when desktop.json elides the default.
 RETIRED_SETTINGS = {
@@ -197,7 +201,7 @@ class UpgradeDesktop(update.Desktop):
             code = app.wait(timeout=QUIT_WAIT)
         except subprocess.TimeoutExpired as error:
             log = self.out / f"app-{label}.log"
-            if not (WINDOWS and label == "release" and release_tag == IMMUTABLE_RELEASE
+            if not (WINDOWS and label == "release" and release_tag in IMMUTABLE_RELEASES
                     and app.poll() is None and log.is_file()
                     and "Stopped." in log.read_text(encoding="utf-8", errors="replace").splitlines()):
                 raise RuntimeError(f"The {label} app did not exit within {QUIT_WAIT} s of quit") from error
