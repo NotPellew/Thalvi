@@ -205,15 +205,19 @@ pub struct Snapshot {
     pub notes: Option<String>,
     /// What happened at this start, such as "Updated to 0.2.0".
     pub notice: Option<String>,
+    /// A version whose install failed at the last start. Automatic checks skip it; a manual check
+    /// retries it. Only the driver reads this; the UI never sees it.
+    #[serde(skip)]
+    pub failed: Option<Version>,
 }
 
 impl Snapshot {
     #[must_use]
     pub fn start(arrival: Option<Arrival>) -> Self {
-        let (phase, notice) = match arrival {
-            None => (Phase::Idle, None),
+        let (phase, notice, failed) = match arrival {
+            None => (Phase::Idle, None, None),
             Some(Arrival::Updated { version }) => {
-                (Phase::Idle, Some(format!("Updated to {version}.")))
+                (Phase::Idle, Some(format!("Updated to {version}.")), None)
             }
             Some(Arrival::NotApplied {
                 wanted,
@@ -224,12 +228,14 @@ impl Snapshot {
                     message: not_applied(&wanted, &still, error.as_deref()),
                 },
                 None,
+                Version::parse(&wanted).ok(),
             ),
         };
         Self {
             phase,
             notes: None,
             notice,
+            failed,
         }
     }
 
@@ -291,7 +297,10 @@ fn not_applied(wanted: &str, still: &str, error: Option<&str>) -> String {
 /// What a request from the UI, the tray or the engine's status asks of the update driver.
 #[derive(Debug, PartialEq, Eq)]
 enum Request {
+    /// A manual check from the UI or tray: retries a version whose install failed.
     CheckNow,
+    /// The daily timer: skips a version whose install failed.
+    AutoCheck,
     ConfigChanged,
     Quiet,
 }
@@ -365,6 +374,8 @@ struct Driver<S: Source, H, C> {
     out: watch::Sender<Snapshot>,
     pending: Option<Pending<S::Package>>,
     notes: Option<String>,
+    /// A version whose install failed; automatic checks skip it, a manual check retries it.
+    failed: Option<Version>,
 }
 
 /// Whether the loop goes on.
@@ -437,8 +448,13 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
         }
     }
 
-    /// Asks the feed for an update and downloads it; then offers it to the engine.
-    async fn cycle(&mut self) -> Flow {
+    /// Asks the feed for an update and downloads it; then offers it to the engine. A manual check
+    /// retries a version whose install failed; an automatic one leaves the failure showing.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one check's feed, download and failed-install skip are one sequence"
+    )]
+    async fn cycle(&mut self, manual: bool) -> Flow {
         let channel = (self.config)().update_channel;
         if let Some(message) = self.source.unsupported() {
             self.pending = None;
@@ -455,6 +471,11 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
             }
             self.pending = None;
         }
+        // A failure already showing stays visible when an automatic check fetches nothing.
+        let shown_failure = match &self.out.borrow().phase {
+            Phase::Failed { message } => Some(message.clone()),
+            _ => None,
+        };
         self.show(Phase::Checking);
         let started = Instant::now();
         let asked = timeout(CHECK_TIMEOUT, self.source.check(channel))
@@ -480,6 +501,22 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
             }
             Ok(Some((found, true))) => found,
         };
+        if !manual && self.failed.as_ref() == Some(&found.version) {
+            // The same version whose install failed: fetch nothing, keep the failure showing.
+            self.record("check", "none", took, channel, None);
+            if let Some(message) = shown_failure {
+                self.show(Phase::Failed { message });
+            }
+            return Flow::Continue;
+        }
+        if self
+            .failed
+            .as_ref()
+            .is_some_and(|failed| found.version > *failed)
+        {
+            // A newer version supersedes the one that failed.
+            self.failed = None;
+        }
         self.record("check", "ok", took, channel, Some(&found.version));
         self.notes = found
             .notes
@@ -586,7 +623,8 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
 
 /// Runs the update driver until the app restarts or the handle is dropped: the first check comes
 /// shortly after `usable`, later ones at most once a day, and a manual check or a change of channel
-/// checks at once. Requests that arrive during a check join it.
+/// checks at once. Requests that arrive during a check join it. The start snapshot may name a
+/// version whose install failed; automatic checks skip it, a manual check retries it.
 pub async fn drive<S, H, C>(
     mut inbox: Inbox,
     source: S,
@@ -601,6 +639,7 @@ pub async fn drive<S, H, C>(
     C: Fn() -> DesktopConfig + Send + Sync,
 {
     let mut channel = config().update_channel;
+    let failed = inbox.out.borrow().failed.clone();
     let mut driver = Driver {
         source,
         host,
@@ -610,6 +649,7 @@ pub async fn drive<S, H, C>(
         out: inbox.out,
         pending: None,
         notes: None,
+        failed,
     };
     tokio::pin!(usable);
     let mut waiting = true;
@@ -631,7 +671,7 @@ pub async fn drive<S, H, C>(
                     None
                 }
                 () = wait_for(next_check), if next_check.is_some() => {
-                    Some(Request::CheckNow)
+                    Some(Request::AutoCheck)
                 }
                 () = wait_for(retry), if retry.is_some() => {
                     Some(Request::Quiet)
@@ -641,7 +681,17 @@ pub async fn drive<S, H, C>(
         let flow = match request {
             None => Flow::Continue,
             Some(Request::CheckNow) => {
-                let flow = driver.cycle().await;
+                let flow = driver.cycle(true).await;
+                next_check = Some(Instant::now() + CHECK_EVERY);
+                while let Ok(request) = inbox.requests.try_recv() {
+                    if request != Request::CheckNow {
+                        backlog.push_back(request);
+                    }
+                }
+                flow
+            }
+            Some(Request::AutoCheck) => {
+                let flow = driver.cycle(false).await;
                 next_check = Some(Instant::now() + CHECK_EVERY);
                 while let Ok(request) = inbox.requests.try_recv() {
                     if request != Request::CheckNow {
@@ -1452,6 +1502,115 @@ mod tests {
         );
     }
 
+    /// A start after a failed install: the marker says what happened, and the driver must not
+    /// fetch that version again on its own.
+    fn restart_after_failed_install(error: &str) -> (Rig, String) {
+        let arrival = Arrival::NotApplied {
+            wanted: "0.2.0".to_owned(),
+            still: "0.1.0".to_owned(),
+            error: Some(error.to_owned()),
+        };
+        let message = not_applied("0.2.0", "0.1.0", Some(error));
+        let rig = Rig::start_with(
+            "0.1.0",
+            Snapshot::start(Some(arrival)),
+            UpdateChannel::Stable,
+        );
+        (rig, message)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_install_is_not_fetched_again_by_an_automatic_check() {
+        let (rig, message) = restart_after_failed_install("No space left on device.");
+        assert_eq!(
+            rig.phase(),
+            Phase::Failed {
+                message: message.clone()
+            },
+            "the start shows the failure"
+        );
+        rig.fake
+            .script()
+            .answers
+            .extend([Answer::Offer("0.2.0"), Answer::Offer("0.2.0")]);
+        rig.usable();
+        // The first automatic check comes shortly after the app is usable; later ones daily.
+        Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
+        Rig::pass(CHECK_EVERY.as_secs()).await;
+        let script = rig.fake.script();
+        assert_eq!(script.checks, 2, "the feed was asked");
+        assert_eq!(
+            script.downloads, 0,
+            "the version that failed to install is not downloaded again"
+        );
+        assert!(script.installs.is_empty(), "nothing is installed");
+        assert!(
+            rig.host.log().asked.is_empty(),
+            "the engine was never asked to stop"
+        );
+        assert_eq!(
+            rig.phase(),
+            Phase::Failed { message },
+            "the failure stays visible"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_manual_check_retries_a_failed_install() {
+        let (rig, _) = restart_after_failed_install("No space left on device.");
+        rig.fake
+            .script()
+            .answers
+            .extend([Answer::Offer("0.2.0"), Answer::Offer("0.2.0")]);
+        rig.host.log().stops.push_back(Stop::Stopped);
+        rig.usable();
+        Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
+        assert_eq!(
+            rig.fake.script().downloads, 0,
+            "the automatic check skipped the failed version"
+        );
+
+        rig.updates.check_now();
+        Rig::pass(30).await;
+        let script = rig.fake.script();
+        assert_eq!(script.downloads, 1, "the manual check downloads it again");
+        assert_eq!(
+            script.installs,
+            [("0.2.0".to_owned(), b"package".to_vec())],
+            "and installs it"
+        );
+        assert_eq!(rig.host.log().relaunches, [None], "the install succeeded");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_version_supersedes_a_failed_install() {
+        let (rig, _) = restart_after_failed_install("No space left on device.");
+        rig.fake.script().answers.extend([
+            Answer::Offer("0.2.0"),
+            Answer::Offer("0.3.0"),
+        ]);
+        rig.host.log().stops.push_back(Stop::Stopped);
+        rig.usable();
+        // The first automatic check offers the version that failed: skipped.
+        Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
+        assert_eq!(
+            rig.fake.script().downloads, 0,
+            "the failed version is not downloaded"
+        );
+        // A day later the feed offers a newer version: downloaded as usual.
+        Rig::pass(CHECK_EVERY.as_secs()).await;
+        let script = rig.fake.script();
+        assert_eq!(
+            script.downloads, 1,
+            "a newer version is downloaded as usual"
+        );
+        assert_eq!(
+            script.installs,
+            [("0.3.0".to_owned(), b"package".to_vec())]
+        );
+        assert_eq!(rig.host.log().relaunches, [None]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_engine_that_cannot_prepare_a_restart_keeps_the_app_running_and_says_why() {
         let rig = Rig::start("0.1.0");
@@ -1727,6 +1886,7 @@ mod tests {
             phase,
             notes: None,
             notice: None,
+            failed: None,
         };
         let version = || "0.2.0".to_owned();
         let cases = [
