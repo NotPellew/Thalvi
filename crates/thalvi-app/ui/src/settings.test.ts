@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Draft, HistoryEntry, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WritingSettings } from "./contract.ts";
+import type { Draft, HistoryEntry, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WritingSettings } from "./contract.ts";
 import { DownloadFailure } from "./contract.ts";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
@@ -5013,7 +5013,7 @@ describe("local chat model", () => {
       const progress = stub.backend.onChatModelProgress.mock.calls[0]?.[0];
       progress?.({ name: "chat", percent: 42, status: "downloading", message: null, causes: [] });
       expect(rowOf("Local chat model").textContent).toContain("checking checksums… 42%");
-      stub.backend.getChatModel.mockResolvedValue({ title: "Qwen3 4B", size: 2533261953, license: "Apache-2.0", languages: ["English", "German", "Spanish"], build: "vulkan", build_label: "Vulkan", model_installed: true, runtime_installed: true });
+      stub.backend.getChatModel.mockResolvedValueOnce({ title: "Qwen3 4B", size: 2533261953, license: "Apache-2.0", languages: ["English", "German", "Spanish"], build: "vulkan", build_label: "Vulkan", model_installed: true, runtime_installed: true });
       expect([button("Download chat model").disabled, button("Download chat model").getAttribute("aria-disabled")]).toEqual([false, "true"]);
       return Promise.resolve();
     });
@@ -5029,6 +5029,7 @@ describe("local chat model", () => {
     button("Yes, delete model").click();
     await settle();
     expect(stub.backend.removeChatModel).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(button("Download chat model"));
   });
 
   it("clears the checking status when a chat model download fails and leaves retry enabled", async () => {
@@ -5050,7 +5051,7 @@ describe("local chat model", () => {
   });
 });
 
-describe("removing an opening phrase or app style", () => {
+describe("focus after Add and Remove in Settings lists", () => {
   const lists: { name: string; page: string; writing: Partial<WritingSettings>; target: string }[] = [
     { name: "Opening phrase prompts", page: "chat", writing: { openings: [{ phrase: "write the first note", prompt: "First." }, { phrase: "write the second note", prompt: "Second." }] }, target: "New opening phrase" },
     { name: "App styles", page: "chat", writing: { apps: [{ app: "firefox", prompt: "First." }, { app: "kitty", prompt: "Second." }] }, target: "Add the app you're in now" },
@@ -5082,6 +5083,280 @@ describe("removing an opening phrase or app style", () => {
       expect(removes().map(labelOf)).toEqual(outcome === "saved" ? [labelOf(second)] : [labelOf(first), labelOf(second)]);
       const expected = focus === "moves on" ? elsewhere : outcome === "saved" ? removes()[0] : first;
       expect(labelOf(document.activeElement)).toBe(labelOf(expected ?? null));
+    },
+  );
+
+  type Activation = "click" | "Enter" | "Space";
+  const ACTIVATIONS: readonly Activation[] = ["click", "Enter", "Space"];
+
+  function press(node: HTMLElement, how: Activation): void {
+    node.focus();
+    if (how !== "click") {
+      node.dispatchEvent(new KeyboardEvent("keydown", { key: how === "Enter" ? "Enter" : " ", bubbles: true, cancelable: true }));
+    }
+    // A browser turns Enter and Space on a focused button into a click; jsdom leaves that to the caller.
+    node.click();
+  }
+
+  function labelled(label: string, scope: ParentNode = root): HTMLButtonElement {
+    const found = Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find((node) => node.getAttribute("aria-label") === label);
+    if (!found) throw new Error(`no button labelled ${label}`);
+    return found;
+  }
+
+  function field(label: string, scope: ParentNode = root): HTMLInputElement | HTMLTextAreaElement {
+    const found = Array.from(scope.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"))
+      .find((node) => node.getAttribute("aria-label") === label);
+    if (!found) throw new Error(`no field labelled ${label}`);
+    return found;
+  }
+
+  const endpoint = { url: "https://example.test", model: "test-model" };
+  const twoPhrases = { ...SETTINGS.stt, phrases: ["Cybrex2", "Thalvi"] };
+  const twoReplacements = {
+    ...SETTINGS.stt,
+    replacements: [{ heard: "get hub", written: "GitHub" }, { heard: "open ai", written: "OpenAI" }],
+  };
+  const twoApps = {
+    slack: SETTINGS.apps["slack"] as NonNullable<Settings["apps"][string]>,
+    firefox: { classes: ["firefox"], executables: [], input_keys: [] },
+  };
+  const twoScripts = [
+    { phrase: "open the docs", action: "open_url" as const, destination: "https://example.com", label: "docs" },
+    { phrase: "open the news", action: "open_url" as const, destination: "https://news.example", label: "news" },
+  ];
+  const twoServers = stt([{ ...SERVER }, { kind: "open_ai", id: "gateway", name: "LLM Gateway", active: false, address: "https://gw.example/v1", model: "whisper-1", request: "transcriptions", language: "" }]);
+
+  interface FocusCase {
+    name: string;
+    page: string;
+    settings?: Settings;
+    learning?: Learning;
+    action: (how: Activation) => void;
+    expected: () => HTMLElement;
+  }
+
+  const cases: FocusCase[] = [
+    {
+      name: "Ending phrases: Add",
+      page: "commands",
+      action: (how) => {
+        const row = rowOf("Ending phrases");
+        typeIn(row.querySelector<HTMLInputElement>(".add input") as HTMLInputElement, "Wrap up");
+        press(row.querySelector<HTMLButtonElement>(".add button") as HTMLButtonElement, how);
+      },
+      expected: () => rowOf("Ending phrases").querySelector<HTMLInputElement>(".add input") as HTMLInputElement,
+    },
+    {
+      name: "Ending phrases: Remove",
+      page: "commands",
+      action: (how) => { press(labelled("Remove “paste that”"), how); },
+      expected: () => labelled("Remove “write that out”"),
+    },
+    {
+      name: "Word list: Add",
+      page: "recognition",
+      settings: { ...SETTINGS, stt: twoPhrases },
+      action: (how) => {
+        typeIn(field("New word"), "Neon");
+        press(labelled("Add the word"), how);
+      },
+      expected: () => field("New word"),
+    },
+    {
+      name: "Word list: Remove",
+      page: "recognition",
+      settings: { ...SETTINGS, stt: twoPhrases },
+      action: (how) => { press(labelled("Remove Cybrex2"), how); },
+      expected: () => labelled("Remove Thalvi"),
+    },
+    {
+      name: "Replacements: Add",
+      page: "recognition",
+      settings: { ...SETTINGS, stt: twoReplacements },
+      action: (how) => {
+        typeIn(field("Heard phrase"), "new thing");
+        typeIn(field("Written replacement"), "Thing");
+        press(within(rowOf("Replacements"), "Add"), how);
+      },
+      expected: () => field("Heard phrase"),
+    },
+    {
+      name: "Replacements: Remove",
+      page: "recognition",
+      settings: { ...SETTINGS, stt: twoReplacements },
+      action: (how) => { press(labelled("Remove replacement for get hub"), how); },
+      expected: () => labelled("Remove replacement for open ai"),
+    },
+    {
+      name: "Suggested names: Add",
+      page: "recognition",
+      learning: { suggestions: [{ word: "Cybrex2", heard: "Cyber X2" }, { word: "Thalvi", heard: "Talvi" }], limit: null },
+      action: (how) => { press(labelled("Add Cybrex2"), how); },
+      expected: () => labelled("Add Thalvi"),
+    },
+    {
+      name: "Suggested names: Dismiss",
+      page: "recognition",
+      learning: { suggestions: [{ word: "Cybrex2", heard: "Cyber X2" }, { word: "Thalvi", heard: "Talvi" }], limit: null },
+      action: (how) => { press(labelled("Dismiss Cybrex2"), how); },
+      expected: () => labelled("Dismiss Thalvi"),
+    },
+    {
+      name: "Keybinds: Add",
+      page: "listening",
+      action: (how) => {
+        press(button("+ Add keybind"), how);
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: "F8", bubbles: true, cancelable: true }));
+      },
+      expected: () => button("+ Add keybind"),
+    },
+    {
+      name: "Keybinds: Remove",
+      page: "listening",
+      action: (how) => {
+        within(rowOf("Key 1"), "Edit").click();
+        press(within(rowOf("Key 1"), "Remove"), how);
+      },
+      expected: () => within(rowOf("Key 1"), "Edit"),
+    },
+    {
+      name: "Don't paste in: Add",
+      page: "listening",
+      action: (how) => {
+        const row = rowOf("Don't paste in");
+        within(row, "Add by name").click();
+        typeIn(field("App that gets no paste", row), "Signal.exe");
+        press(within(row, "Add"), how);
+      },
+      expected: () => within(rowOf("Don't paste in"), "Add by name"),
+    },
+    {
+      name: "Don't paste in: Remove",
+      page: "listening",
+      settings: { ...SETTINGS, audio: { paste: true, skip: ["Slack.exe", "firefox"] } },
+      action: (how) => { press(labelled("Remove “Slack.exe”"), how); },
+      expected: () => labelled("Remove “firefox”"),
+    },
+    {
+      name: "Apps: Add",
+      page: "commands",
+      settings: { ...SETTINGS, apps: twoApps },
+      action: (how) => {
+        typeIn(field("New app name"), "kitty");
+        press(button("Add app"), how);
+      },
+      expected: () => field("New app name"),
+    },
+    {
+      name: "Apps: Remove",
+      page: "commands",
+      settings: { ...SETTINGS, apps: twoApps },
+      action: (how) => { press(labelled("Remove slack"), how); },
+      expected: () => labelled("Remove firefox"),
+    },
+    {
+      name: "Scripts: Add",
+      page: "commands",
+      settings: { ...SETTINGS, scripts: twoScripts },
+      action: (how) => {
+        typeIn(field("New script phrase"), "do thing");
+        typeIn(field("New script destination"), "slack");
+        press(button("Add script"), how);
+      },
+      expected: () => field("New script phrase"),
+    },
+    {
+      name: "Scripts: Remove",
+      page: "commands",
+      settings: { ...SETTINGS, scripts: twoScripts },
+      action: (how) => { press(labelled("Remove script 1"), how); },
+      expected: () => labelled("Remove script 1"),
+    },
+    {
+      name: "Opening phrase prompts: Add",
+      page: "chat",
+      settings: {
+        ...SETTINGS,
+        writing: { ...endpoint, openings: [{ phrase: "write one", prompt: "One." }, { phrase: "write two", prompt: "Two." }] },
+      },
+      action: (how) => {
+        typeIn(field("New opening phrase"), "write note");
+        press(within(rowOf("Opening phrase prompts"), "Add"), how);
+      },
+      expected: () => field("New opening phrase"),
+    },
+    {
+      name: "Opening phrase prompts: Remove",
+      page: "chat",
+      settings: {
+        ...SETTINGS,
+        writing: { ...endpoint, openings: [{ phrase: "write one", prompt: "One." }, { phrase: "write two", prompt: "Two." }] },
+      },
+      action: (how) => { press(labelled("Remove “write one”"), how); },
+      expected: () => labelled("Remove “write two”"),
+    },
+    {
+      name: "App styles: Add",
+      page: "chat",
+      settings: {
+        ...SETTINGS,
+        writing: { ...endpoint, apps: [{ app: "firefox", prompt: "One." }, { app: "kitty", prompt: "Two." }] },
+      },
+      action: (how) => {
+        const row = rowOf("App styles");
+        within(row, "Add by name").click();
+        typeIn(field("New app", row), "slack");
+        press(within(row, "Add"), how);
+      },
+      expected: () => within(rowOf("App styles"), "Add by name"),
+    },
+    {
+      name: "App styles: Remove",
+      page: "chat",
+      settings: {
+        ...SETTINGS,
+        writing: { ...endpoint, apps: [{ app: "firefox", prompt: "One." }, { app: "kitty", prompt: "Two." }] },
+      },
+      action: (how) => { press(labelled("Remove app style for “firefox”"), how); },
+      expected: () => labelled("Remove app style for “kitty”"),
+    },
+    {
+      name: "Speech servers: Add",
+      page: "providers",
+      action: (how) => {
+        button("Add a speech server").click();
+        type(control("Name", "input"), "Second server");
+        type(control("Address", "input"), "ws://127.0.0.1:8013");
+        type(control("Model", "input"), "m");
+        press(within(editorEl(), "Save"), how);
+      },
+      expected: () => editButton("Second server"),
+    },
+    {
+      name: "Speech servers: Remove",
+      page: "providers",
+      settings: { ...SETTINGS, stt: twoServers },
+      action: (how) => {
+        editButton("LLM Gateway").click();
+        press(within(editorEl(), "Remove"), how);
+      },
+      expected: () => editButton("Realtime speech server"),
+    },
+  ];
+
+  it.each(cases.flatMap((entry) => ACTIVATIONS.map((how) => ({ ...entry, how }))))(
+    "$name by $how keeps focus in the list",
+    async ({ page, settings, learning, action, expected, how }) => {
+      const stub = stubBackend(settings ?? SETTINGS);
+      if (learning !== undefined) stub.learningChanged(learning);
+      mountSettings(root, stub.backend);
+      await settle();
+      goTo(page);
+      await settle();
+      action(how);
+      await settle();
+      expect(document.activeElement).toBe(expected());
     },
   );
 });
