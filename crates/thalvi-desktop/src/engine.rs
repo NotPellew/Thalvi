@@ -729,7 +729,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn key_presses_during_wake_dictation_are_refused_and_drained() {
-        let (mut engine, mut frames, _feed, keys, mut server) = hotkey_engine(Box::new(|_| {}));
+        let refused = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = Rc::clone(&refused);
+        let (mut engine, mut frames, _feed, keys, mut server) =
+            hotkey_engine(Box::new(move |feedback| {
+                if let Feedback::KeyRefused(refusal) = feedback {
+                    seen.borrow_mut().push(refusal);
+                }
+            }));
         let woke = Woke {
             at: Instant::now(),
             dictation: engine.recorder.begin(),
@@ -740,6 +747,10 @@ mod tests {
         };
 
         engine.ignore_lost();
+        assert!(
+            refused.borrow().is_empty(),
+            "an empty press cursor announced a refusal"
+        );
         assert!(engine.take_ignored().is_empty(), "no press was lost");
 
         keys.set(true);
