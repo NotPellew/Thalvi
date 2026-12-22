@@ -74,6 +74,33 @@ pub(super) fn german_clock_word(word: &str) -> bool {
     word == "halb" || german_value(word).is_some_and(|value| (1..=12).contains(&value))
 }
 
+/// Whether the clock hour at `at` follows a spoken minute and "nach" or "vor": "fünf vor drei".
+pub(super) fn german_follows_minute(text: &str, tokens: &[Word], at: usize) -> bool {
+    at.checked_sub(2).is_some_and(|index| {
+        let (minute, relation, hour) = (&tokens[index], &tokens[index + 1], &tokens[at]);
+        matches!(relation.lower.as_str(), "nach" | "vor")
+            && german_clock_word(&hour.lower)
+            && german_digits(&minute.lower).is_none()
+            && german_minute(&minute.lower).is_some()
+            && whitespace_between(text, minute, relation)
+            && whitespace_between(text, relation, hour)
+            // A minute that ends a longer number, as in "zwei Komma fünf", is no minute.
+            && index.checked_sub(1).is_none_or(|before| {
+                let longer = &tokens[before];
+                // "Punkt fünf vor zwölf" means exactly; a version has a number before "Punkt".
+                let exactly = longer.lower == "punkt"
+                    && before.checked_sub(1).is_none_or(|outer| {
+                        let number = &tokens[outer];
+                        !(whitespace_between(text, number, longer)
+                            && german_version_part(&number.lower).is_some())
+                    });
+                exactly
+                    || !(whitespace_between(text, longer, minute)
+                        && german_continues(&longer.lower))
+            })
+    })
+}
+
 const GERMAN_WORDS: [(&str, u64); 39] = [
     ("null", 0),
     ("eins", 1),

@@ -8,8 +8,8 @@ use crate::secondary::Language;
 mod german;
 
 use german::{
-    german_clock_word, german_continues, german_digits, german_estimate, german_hyphen_digits,
-    german_replacement, german_value,
+    german_clock_word, german_continues, german_digits, german_estimate, german_follows_minute,
+    german_hyphen_digits, german_replacement, german_value,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -374,17 +374,21 @@ fn kept_in_context(
                     && matches!(before, Some("half" | "quarter")))
         }
         Tongue::German => {
+            let ends_phrase = tokens
+                .get(at + 1)
+                .filter(|word| whitespace_between(text, &tokens[at], word))
+                .is_none_or(|next| next.lower == "uhr");
+            // An hour that runs on into a decimal or percentage is that number, not an hour.
+            let minute_before = at == last && german_follows_minute(text, tokens, at);
             ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
                 && german_estimate(text, tokens, at, protected))
                 || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
-                // A punctuation mark after the hour ends the phrase like the end of the text.
+                // The hour stays a word after a spoken minute ("fünf vor drei geht es los")
+                // and at the end of its phrase or before "Uhr".
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
-                    && tokens
-                        .get(at + 1)
-                        .filter(|word| whitespace_between(text, &tokens[at], word))
-                        .is_none_or(|next| next.lower == "uhr"))
+                    && (minute_before || ends_phrase))
         }
         Tongue::Other => false,
     }
@@ -693,300 +697,4 @@ fn grouped(value: u64, separator: char) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn language(code: &str) -> Option<Language> {
-        Language::parse(code).unwrap()
-    }
-
-    fn in_language(text: &str, code: &str) -> String {
-        format(text, language(code), &[]).text
-    }
-
-    fn english(text: &str) -> String {
-        in_language(text, "en")
-    }
-
-    fn german(text: &str) -> String {
-        in_language(text, "de")
-    }
-
-    /// The English rule table: (said, delivered). Cases that do not change say what stays.
-    fn english_cases() -> Vec<(&'static str, &'static str)> {
-        vec![
-            ("I have fifteen open issues.", "I have 15 open issues."),
-            ("buy two terabyte drives", "buy 2 terabyte drives"),
-            ("meet at three thirty", "meet at 3:30"),
-            ("meet at three thirty five", "meet at 3:35"),
-            ("meet at three oh five", "meet at 3:05"),
-            ("version two point five", "version 2.5"),
-            ("twenty twenty six", "2026"),
-            ("nineteen ninety", "1990"),
-            ("twenty twenty", "2020"),
-            ("twenty six", "26"),
-            ("a hundred and five", "105"),
-            ("one hundred", "100"),
-            ("one thousand two hundred", "1200"),
-            ("twelve thousand five hundred", "12,500"),
-            ("one two three four", "1234"),
-            ("fifteen percent", "15%"),
-            ("fifteen percent, then stop", "15%, then stop"),
-            ("five pm", "5 pm"),
-            ("zero", "0"),
-            ("two drives", "2 drives"),
-            ("one drive", "one drive"),
-            ("text (two) and [three].", "text (2) and [3]."),
-            // Kept as words: pronouns, idioms and ordinals.
-            ("the other one", "the other one"),
-            ("one of them", "one of them"),
-            ("no one", "no one"),
-            ("someone", "someone"),
-            ("one day", "one day"),
-            ("I have one", "I have one"),
-            ("the second one", "the second one"),
-            ("at once", "at once"),
-            ("a couple", "a couple"),
-            ("first of all", "first of all"),
-            ("the fifteenth", "the fifteenth"),
-            ("half past three", "half past three"),
-            ("quarter to three", "quarter to three"),
-            // A hyphenated cardinal is one number; a hyphenated or multiword ordinal stays words.
-            ("twenty-two drives", "22 drives"),
-            ("twenty-three", "23"),
-            ("twenty second", "twenty second"),
-            ("twenty-second", "twenty-second"),
-            ("the twenty second of May", "the twenty second of May"),
-            ("twenty seconds", "20 seconds"),
-            // A pronoun or determiner "one" stays a word, whatever follows it.
-            ("the other one is enough", "the other one is enough"),
-            ("no one knows", "no one knows"),
-            ("a different one is fine", "a different one is fine"),
-            (
-                "the thinking one, then the fast one",
-                "the thinking one, then the fast one",
-            ),
-            ("one thing I noticed", "one thing I noticed"),
-            ("this one and that one", "this one and that one"),
-            ("which one do you mean", "which one do you mean"),
-            ("One thing first.", "One thing first."),
-            ("I talked to one person", "I talked to one person"),
-            ("give one to a friend", "give one to a friend"),
-            ("Give one to 2FA support.", "Give one to 2FA support."),
-            ("Office hours are one to 2pm.", "Office hours are 1 to 2pm."),
-            ("Send Cybrex2 to one person.", "Send Cybrex2 to one person."),
-            (
-                "Use the larger one. To 2 places.",
-                "Use the larger one. To 2 places.",
-            ),
-            ("Pick two. To one friend.", "Pick 2. To one friend."),
-            (
-                "Who did you give one to? Two people.",
-                "Who did you give one to? 2 people.",
-            ),
-            (
-                "What did you add two to? One of them.",
-                "What did you add 2 to? One of them.",
-            ),
-            ("quarter to one", "quarter to one"),
-            // "one" still takes digits in a longer number, a range or before a unit.
-            ("version one point five", "version 1.5"),
-            ("about one to three billion", "about 1 to 3,000,000,000"),
-            ("meet at one thirty", "meet at 1:30"),
-            ("one percent", "1%"),
-            ("twenty one", "21"),
-            ("one to two pages", "1 to 2 pages"),
-            ("one pm", "1 pm"),
-            ("three to one odds", "3 to 1 odds"),
-            ("one or two", "one or 2"),
-            ("one to a hundred pages", "1 to 100 pages"),
-            ("one to 2 pages", "1 to 2 pages"),
-            ("two hundred to one odds", "200 to 1 odds"),
-            ("from 2 to one", "from 2 to 1"),
-        ]
-    }
-
-    /// The German rule table: (said, delivered).
-    fn german_cases() -> Vec<(&'static str, &'static str)> {
-        vec![
-            (
-                "Ich habe fünfzehn offene Tickets.",
-                "Ich habe 15 offene Tickets.",
-            ),
-            ("zwei Komma fünf", "2,5"),
-            ("drei Uhr dreißig", "3:30 Uhr"),
-            // DIN 5008 clock times: colon, two-digit minutes and "Uhr" after them.
-            ("um drei Uhr dreißig", "um 3:30 Uhr"),
-            ("um vierzehn Uhr dreißig", "um 14:30 Uhr"),
-            ("neun Uhr fünf", "9:05 Uhr"),
-            ("um ein Uhr dreißig", "um 1:30 Uhr"),
-            ("null Uhr fünfzehn", "0:15 Uhr"),
-            ("um vierzehn Uhr", "um 14 Uhr"),
-            ("um ein Uhr", "um 1 Uhr"),
-            ("um zwei Uhr einundzwanzig", "um 2:21 Uhr"),
-            ("eine Uhr zwanzig Euro", "eine Uhr 20 Euro"),
-            ("um drei Uhr eine Stunde", "um 3 Uhr eine Stunde"),
-            ("drei Uhr eins", "3:01 Uhr"),
-            // A recognizer may write some numbers of the phrase as digits.
-            (
-                "Wir treffen uns um 9 Uhr fünf.",
-                "Wir treffen uns um 9:05 Uhr.",
-            ),
-            ("um neun Uhr 5", "um 9:05 Uhr"),
-            ("um 14 Uhr 30", "um 14 Uhr 30"),
-            ("um 9 Uhr", "um 9 Uhr"),
-            ("um 9 Uhr 75", "um 9 Uhr 75"),
-            (
-                "Neue Version drei Punkt 10 Punkt eins.",
-                "Neue Version 3.10.1.",
-            ),
-            ("Ubuntu vierundzwanzig Punkt 04", "Ubuntu 24.04"),
-            ("Ubuntu 24 Punkt 04", "Ubuntu 24 Punkt 04"),
-            ("Version 2.5 Punkt eins", "Version 2.5 Punkt eins"),
-            ("Cybrex2 Punkt eins", "Cybrex2 Punkt eins"),
-            ("5 Prozent", "5 Prozent"),
-            ("um neun Uhr 5G bleibt", "um 9 Uhr 5G bleibt"),
-            ("Version drei Punkt 10-12", "Version 3 Punkt 10-12"),
-            ("Version eins Punkt neun-null", "Version 1.90"),
-            ("um 9 Uhr fünf MEZ", "um 9:05 Uhr MEZ"),
-            (
-                "Version drei Punkt 10 Punkt eins Beta",
-                "Version 3.10.1 Beta",
-            ),
-            // A number before "Prozent" is a percentage, not the minute.
-            ("ab 9 Uhr fünf Prozent Rabatt", "ab 9 Uhr 5 % Rabatt"),
-            ("ab neun Uhr fünf Prozent Rabatt", "ab 9 Uhr 5 % Rabatt"),
-            // Versions are written with points.
-            ("Version zwei Punkt vier", "Version 2.4"),
-            ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"),
-            ("Version eins Punkt zwei", "Version 1.2"),
-            (
-                "Version neun Punkt einundzwanzig Punkt zwei",
-                "Version 9.21.2",
-            ),
-            ("um drei Punkt.", "um 3 Punkt."),
-            ("Punkt drei Uhr", "Punkt 3 Uhr"),
-            // An estimate of two small numbers stays words; two digits are never joined.
-            ("in zwei, drei Tagen", "in zwei, drei Tagen"),
-            ("in zwei drei Tagen", "in zwei drei Tagen"),
-            ("zwei oder drei Tage", "zwei oder drei Tage"),
-            ("ein, zwei Tage", "ein, zwei Tage"),
-            ("zehn, zwölf Leute", "zehn, zwölf Leute"),
-            ("zwei, zwanzig Leute", "2, 20 Leute"),
-            ("null oder zwei Treffer", "null oder zwei Treffer"),
-            ("elf , zwölf Leute", "elf , zwölf Leute"),
-            // Only two numbers that stand alone are an estimate.
-            ("zwei oder drei Prozent", "zwei oder drei Prozent"),
-            ("ein oder zwei Prozent", "ein oder zwei Prozent"),
-            ("Seite zwei, drei und vier", "Seite 2, 3 und 4"),
-            ("zwei, drei, vier Tage", "2, 3, 4 Tage"),
-            ("vier sieben eins eins, zwei Tage", "4711, 2 Tage"),
-            ("vier sieben eins eins", "4711"),
-            ("sieben-fünf", "75"),
-            ("zweitausendsechsundzwanzig", "2026"),
-            ("fünfzehn Prozent", "15 %"),
-            ("zwei Laufwerke", "2 Laufwerke"),
-            ("dreihundertfünfzig", "350"),
-            ("einundzwanzig", "21"),
-            ("eintausend", "1000"),
-            ("zwölftausendfünfhundert", "12.500"),
-            ("eins zwei drei", "123"),
-            // Kept as words: pronouns, articles, ordinals and fractions.
-            ("ein Laufwerk", "ein Laufwerk"),
-            ("einer von ihnen", "einer von ihnen"),
-            ("eine Frage", "eine Frage"),
-            ("erste", "erste"),
-            ("fünfzehnte", "fünfzehnte"),
-            ("zweieinhalb", "zweieinhalb"),
-            ("halb drei", "halb drei"),
-            ("Viertel nach drei", "Viertel nach drei"),
-            ("gegen fünf Uhr", "gegen fünf Uhr"),
-            ("vor fünf. 2026 geht es los", "vor fünf. 2026 geht es los"),
-            ("fünf nach neun. 10:30 Uhr", "fünf nach neun. 10:30 Uhr"),
-            ("fünf vor drei", "fünf vor drei"),
-            ("zehn nach acht", "zehn nach acht"),
-            ("fünf vor halb drei", "fünf vor halb drei"),
-            ("fünf Minuten vor drei", "5 Minuten vor drei"),
-            ("vor fünfzehn Minuten", "vor 15 Minuten"),
-            ("nach fünf Stunden", "nach 5 Stunden"),
-        ]
-    }
-
-    #[test]
-    fn english_and_german_number_words_become_digits_as_the_rules_say() {
-        for (language, convert, cases) in [
-            ("English", english as fn(&str) -> String, english_cases()),
-            ("German", german, german_cases()),
-        ] {
-            for (said, expected) in cases {
-                assert_eq!(convert(said), expected, "{language}: {said}");
-            }
-        }
-    }
-
-    #[test]
-    fn text_in_another_language_is_left_alone_unless_unknown_text_is_plain_english() {
-        let unchanged = [("dos tres", "es"), ("dos tres", "fr"), ("fünfzehn", "es")];
-        for (said, code) in unchanged {
-            assert_eq!(in_language(said, code), said, "{said} in {code}");
-        }
-        // No hint: ASCII only is English; anything else could be another language.
-        assert_eq!(format("dos tres", None, &[]).text, "dos tres");
-        assert_eq!(format("I have fifteen", None, &[]).text, "I have 15");
-        assert_eq!(
-            format("Año dos mil veintiséis", None, &[]).text,
-            "Año dos mil veintiséis"
-        );
-    }
-
-    #[test]
-    fn a_word_list_token_is_never_changed() {
-        let words = ["Cybrex2".to_owned(), "four terabyte".to_owned()];
-        assert_eq!(
-            format("Cybrex2 two drives", language("en"), &words).text,
-            "Cybrex2 2 drives"
-        );
-        assert_eq!(
-            format("four terabyte two", language("en"), &words).text,
-            "four terabyte 2"
-        );
-        assert_eq!(format("three four", language("en"), &words).text, "3 four");
-        let house = ["Haus Drei".to_owned()];
-        assert_eq!(
-            format("Haus Drei, vier Mieter", language("de"), &house).text,
-            "Haus Drei, 4 Mieter"
-        );
-    }
-
-    #[test]
-    fn formatting_a_formatted_text_changes_nothing_and_counts_only_what_it_rewrites() {
-        let counted = format("fifteen percent and two drives", language("en"), &[]);
-        assert_eq!(counted.text, "15% and 2 drives");
-        assert_eq!(counted.rewritten, 2);
-        for (_, formatted) in english_cases() {
-            let again = format(formatted, language("en"), &[]);
-            assert_eq!(again.text, formatted, "{formatted}");
-            assert_eq!(again.rewritten, 0, "{formatted}");
-        }
-        for (_, formatted) in german_cases() {
-            let again = format(formatted, language("de"), &[]);
-            assert_eq!(again.text, formatted, "{formatted}");
-            assert_eq!(again.rewritten, 0, "{formatted}");
-        }
-    }
-
-    #[test]
-    fn a_long_digit_run_become_one_number_and_a_plain_paragraph_is_left_alone() {
-        let digits = [
-            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-        ];
-        let said: Vec<&str> = (0..40).map(|index| digits[index % 10]).collect();
-        let expected: String = (0..40)
-            .map(|index| char::from_digit(index % 10, 10).unwrap())
-            .collect();
-        assert_eq!(english(&said.join(" ")), expected);
-
-        let paragraph = "the quick brown fox jumps over a lazy dog ".repeat(400);
-        assert_eq!(english(&paragraph), paragraph);
-    }
-}
+mod tests;
