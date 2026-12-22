@@ -251,6 +251,16 @@ pub(crate) mod tests {
         }
     }
 
+    fn recognizer_failed(headline: &str, notice: &str) -> Status {
+        Status::Failed {
+            notice: notice.to_owned(),
+            headline: headline.to_owned(),
+            causes: Vec::new(),
+            kind: FailureKind::Recognizer,
+            offer: None,
+        }
+    }
+
     fn spoken_turnaround(
         announcements: &Announcements,
         spoken: &Spoken,
@@ -326,27 +336,18 @@ pub(crate) mod tests {
                 route: CaptureRoute::Task,
             },
             failed("Could not open the address", SECRET),
-            Status::Failed {
-                notice: format!("The speech server reported: {SECRET}"),
-                headline: "Speech recognition failed — Settings".to_owned(),
-                causes: Vec::new(),
-                kind: FailureKind::Recognizer,
-                offer: None,
-            },
-            Status::Failed {
-                notice: "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.".to_owned(),
-                headline: "Can't reach speech server — Settings".to_owned(),
-                causes: Vec::new(),
-                kind: FailureKind::Recognizer,
-                offer: None,
-            },
-            Status::Failed {
-                notice: "The speech model \"On this computer\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.".to_owned(),
-                headline: "Speech model not ready — Settings".to_owned(),
-                causes: Vec::new(),
-                kind: FailureKind::Recognizer,
-                offer: None,
-            },
+            recognizer_failed(
+                "Speech recognition failed — Settings",
+                &format!("The speech server reported: {SECRET}"),
+            ),
+            recognizer_failed(
+                "Can't reach speech server — Settings",
+                "Thalvi could not reach the speech server \"Office\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.",
+            ),
+            recognizer_failed(
+                "Speech model not ready — Settings",
+                "The speech model \"On this computer\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.",
+            ),
             Status::Paused,
             loading(),
             Status::Listening,
