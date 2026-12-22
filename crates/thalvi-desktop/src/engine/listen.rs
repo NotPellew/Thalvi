@@ -108,14 +108,16 @@ where
                 biased;
                 changed = self.key.changed(), if key_open => {
                     key_open = changed.is_ok();
-                    match self.key.take() {
+                    let press = self.key.take();
+                    self.ignore_lost();
+                    match press {
                         Some(press) if press.mode == KeyMode::Stop => {
                             self.refuse_key(Refusal::NothingToStop, 1, Some(press.mode));
                         }
                         Some(press) => {
                             return Ok(self.begin_capture(press));
                         }
-                        None => self.ignore_lost(),
+                        None => {}
                     }
                     continue;
                 }
@@ -295,11 +297,11 @@ where
         }
     }
 
-    /// Says so for presses that were over before the key was looked at.
+    /// Says so at once for presses that were over before the key was looked at.
     pub(super) fn ignore_lost(&mut self) {
         let lost = self.key.take_lost();
         if lost > 0 {
-            self.ignore(Refusal::TooQuick, lost, None);
+            self.refuse_key(Refusal::TooQuick, lost, None);
         }
     }
 }
