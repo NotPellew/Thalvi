@@ -592,6 +592,7 @@ struct FedRun {
     running: tokio::task::JoinHandle<()>,
     wake: thalvi_desktop::engine::fakes::WakeControl,
     server: thalvi_desktop::recognizer::FakeControl,
+    cues: thalvi_desktop::engine::fakes::CueControl,
     opens: Rc<Cell<u32>>,
     /// Whether the next open finds no microphone.
     missing: Rc<Cell<bool>>,
@@ -719,6 +720,7 @@ impl FedRun {
             running,
             wake,
             server,
+            cues: cue_control,
             opens,
             missing,
             feed,

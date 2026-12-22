@@ -269,6 +269,12 @@ impl CueEngine {
         }
     }
 
+    /// Replaces the kept output, which may have died unnoticed while it was paused.
+    pub(crate) fn renew(&self) {
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.warm_up();
+    }
+
     /// Plays `cue` and returns when it has finished, was stopped, or failed. `called` is when the
     /// caller asked for it; the timing is none when the cue never reached the output.
     ///
@@ -759,6 +765,19 @@ mod tests {
             "no cue plays on the old device"
         );
         assert!(changed.rebuilt);
+    }
+
+    #[test]
+    fn a_renewed_output_is_ready_before_the_next_cue() {
+        let (engine, output) = fake_engine();
+        engine.play(Cue::Wake, Mic::Open, Instant::now()).unwrap();
+        engine.renew();
+        assert_eq!(output.builds.lock().unwrap().len(), 2);
+        let next = engine.play(Cue::Wake, Mic::Open, Instant::now());
+        assert!(
+            !next.unwrap().unwrap().rebuilt,
+            "the cue waited for a build"
+        );
     }
 
     #[test]

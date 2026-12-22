@@ -22,13 +22,13 @@
     },
     "crates/thalvi-app/src/runner/settle.rs": {
       "items": {
-        "Runner::capture": "af61828456984002c2fb72ae79746325acbb772638c19d17eb8fa774dde422cb",
+        "Runner::capture": "56fa8006f7716a8f5d20dd0b2aa8132fda6cc4949b3e27e2411d83e64985582f",
         "Settling::settle": "1c204ed40b80e2cd979d5729cdad84d8f88c4f89656bb02497308ed96a48004b",
         "Settling": "6520b3df1dfb23f8e1183eebec7223010bc4b21f9d8e7b9e10e1bc4a2db4abba",
         "Settling::start_watch": "c8f4474c259e8448a8ed6df4f75626a96900640463a806706cb3611bf29a7522",
         "Settling::keep": "52cc18f3771651cddd9b94419b359c604f342679eaff2b0ce9bb8574e6be14b0",
         "while_delivering": "44c9ca88ffdc531549d0ad1a1458db28ed734fbd0019ea608a8fd7f469e5ec4e",
-        "Runner::audio_hold": "d684db8edd8723f6c1c0ddc10dc303cff47d6e5154528cb1cf354f52c6dba02d"
+        "Runner::audio_hold": "43c4db6af428a29650aff1e37a6c3e78b4dafc9bcc038679d4010e678993e4e3"
       }
     },
     "crates/thalvi-app/src/runner/apply.rs": {

@@ -26,6 +26,7 @@ Starting and ending a capture: wake words, hold keys, cues and silence.
   a local ending spotter (#806), server-side endpointing only.
 - **Musical earcons.** Five switchable cues share one output stream, paused between cues and rebuilt on device change or error; the mic drops frames only during playback, except a hold's start cue. Accepted delivery waits for final text while its cue keeps playing; submit and task pauses and confirmation stay.
   Why: distinct contours explain capture state, opening output delays cues, and an undoable paste need not wait for sound. Rejected: running silence, one beep for every state, a post-delivery cue, muting a hold's start cue.
+- **Silent microphone.** 2.5 s without audio after its first reopens it. Why: ALSA hides a PipeWire restart (#1177).
 - **Keybind modes.** Each row binds one unique key. Dictate and Write support four modes. Hold runs while pressed, Toggle starts or ends, Start only starts and Stop only ends. An action needs a way to start and end. Only a key or `cancel` ends a key capture, and delivery uses the action that started it. Immediate text captures retain 480 ms of pre-roll.
   Hyprland installs `bindrti` for Hold release and press binds for other modes through `hyprctl`, restoring them on reload and removing them on quit. Windows consumes matched key events, with the AltGr exception below.
   Why: plain Hyprland release binds lose events when other keys are held, `RegisterHotKey` cannot see release, and binds in user config go stale if the executable moves.

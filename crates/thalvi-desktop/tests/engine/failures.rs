@@ -264,6 +264,7 @@ async fn a_microphone_failure_drains_the_last_frames_and_keeps_the_words_still_i
             true,
         ),
         (AudioError::Dropped, true),
+        (AudioError::Stalled, true),
         (AudioError::Closed, false),
     ];
     LocalSet::new()

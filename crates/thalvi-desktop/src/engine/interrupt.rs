@@ -25,6 +25,7 @@ pub(super) fn interrupts_capture(error: &AudioError) -> bool {
         AudioError::DeviceLost
             | AudioError::DeviceChanged
             | AudioError::Dropped
+            | AudioError::Stalled
             | AudioError::StreamFailed(_)
     )
 }

@@ -230,6 +230,7 @@ fn microphone() -> Cases {
             ))),
             "Microphone stopped working",
         ),
+        (Box::new(AudioError::Stalled), "Microphone stopped working"),
         (Box::new(AudioError::Closed), "Microphone is off"),
         (
             Box::new(ListenError::Audio(AudioError::Busy)),

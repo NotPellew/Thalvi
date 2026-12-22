@@ -144,6 +144,27 @@ case_pause() {
   dictation pause-recovery
 }
 
+microphone_opens() {
+  jq -s '[.[] | select(.event == "desktop_microphone_open" and .outcome == "ok")] | length' \
+    "$run/home/.local/share/thalvi/recordings/metrics.jsonl"
+}
+
+microphone_opens_over() { (( $(microphone_opens) > $1 )); }
+
+# sound restart: PipeWire goes away under the idle app and comes back, which ALSA does not report. The
+# app opens the microphone again by itself, so the next hold is a normal dictation.
+case_sound_restart() {
+  local before
+  use_entry "$(normal_entry)"
+  await 60 "the app to listen for its wake word" state_has '.state == "listening"'
+  dictation sound-restart-before
+  before=$(microphone_opens)
+  "$rig" sound-restart "$run" 6
+  await 20 "the app to open the microphone again" microphone_opens_over "$before"
+  await 10 "the app to listen again after the restart" state_has '.state == "listening"'
+  dictation sound-restart-recovery
+}
+
 # cancel mid-capture: half the fixture, cancel, then the hold ends; nothing is typed.
 case_cancel_capture() {
   local sessions queued

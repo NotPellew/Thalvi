@@ -513,6 +513,73 @@ async fn the_native_input_reports_the_open_microphone_and_closes_it_on_pause() {
     );
 }
 
+/// ALSA reports nothing when `PipeWire` restarts: the stream stays open and silent.
+#[tokio::test(start_paused = true)]
+async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again() {
+    use thalvi_desktop::engine::fakes::CueLog;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            for dictation in [true, false] {
+                let mut script = FedRun::start(false, false);
+                yield_until("listening never started", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                assert_eq!(script.opens.get(), 1);
+                if dictation {
+                    script.server.ready();
+                    script.wake.fire(WakeEvent::Capture);
+                    let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
+                    heard[1] = 1_500;
+                    script.send_frame(&heard);
+                } else {
+                    press_audio(&mut script, true).await;
+                }
+                pump_until("the silence did not fail the capture", || {
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Failed { notice, .. }
+                            if notice == "Microphone audio stopped. Nothing was delivered."
+                    )
+                })
+                .await;
+                assert!(
+                    script.audio.borrow().active.is_none(),
+                    "dictation {dictation}: the silent microphone was left open"
+                );
+                pump_until("the silent microphone was not reopened", || {
+                    script.opens.get() == 2 && script.audio.borrow().active.is_some()
+                })
+                .await;
+                assert!(
+                    matches!(&*script.status.borrow(), Status::Failed { notice, .. }
+                        if notice == "Microphone audio stopped. Nothing was delivered."),
+                    "dictation {dictation}: reopening hid what became of the capture"
+                );
+                let renewed = |script: &FedRun| {
+                    let log = script.cues.log();
+                    log.iter()
+                        .filter(|(_, cue)| *cue == CueLog::Renewed)
+                        .count()
+                };
+                assert_eq!(renewed(&script), 1, "dictation {dictation}: after a loss");
+
+                // The sound system can also restart while the microphone is closed.
+                script.link.send(Control::SetListening(false));
+                script.link.send(Control::SetListening(true));
+                pump_until("listening did not resume", || {
+                    script.opens.get() == 3 && matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                assert_eq!(renewed(&script), 2, "dictation {dictation}: after a pause");
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
 fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(&bytes[..4], b"RIFF");

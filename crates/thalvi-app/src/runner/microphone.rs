@@ -84,6 +84,13 @@ impl<S: Rig> Runner<S> {
         self.publish_audio();
     }
 
+    /// Closes a microphone that sent nothing during a capture and schedules its reopening. The
+    /// status keeps saying what became of the capture.
+    pub(super) fn microphone_silent(&mut self) {
+        self.close_microphone();
+        self.reopen = Some(Reopen::after(0));
+    }
+
     /// Opens the microphone unless listening is paused; a failure becomes the status.
     pub(super) async fn open_microphone(&mut self) {
         let mut requests = Requests {
@@ -119,15 +126,27 @@ impl<S: Rig> Runner<S> {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        // The cue output was built with the first microphone and can die with the sound system.
+        let had_microphone = session.microphone.is_some();
         match session.open_microphone(&self.rig).await {
             Ok(()) => {
-                self.reopen = None;
+                if had_microphone {
+                    session.engine.renew_cues();
+                }
+                let reopened = self.reopen.take().is_some();
                 self.open_failure = None;
+                // What became of a capture stays, as it does while the microphone keeps working.
+                let told = self
+                    .publisher
+                    .failure()
+                    .is_some_and(|shown| shown.kind != FailureKind::Other);
                 let model_unloaded = session
                     .local
                     .as_ref()
                     .is_some_and(|local| local.device().is_none());
-                self.publisher.microphone_opened(model_unloaded);
+                if !(reopened && told) {
+                    self.publisher.microphone_opened(model_unloaded);
+                }
             }
             Err(failure) => self.microphone_failed(failure),
         }

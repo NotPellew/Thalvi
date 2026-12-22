@@ -28,7 +28,7 @@ Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/command.rs 
 
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
-switching happens after capture; notices, metrics and endpoint payload changes
+switching, and closing one that went silent, happen after capture; notices, metrics and endpoint payload changes
 add no delivery path. `Control::Overlay` returns false from `Requests::ends`
 and leaves `ended` alone, so the model omits it.
 A queued `Control::Command` during another capture is received as `command`,
