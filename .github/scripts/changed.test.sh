@@ -71,6 +71,7 @@ check app crates/thalvi-app/src/update.rs
 check 'app desktop-ui' crates/thalvi-app/ui/src/main.ts
 check speech speech/asr/app.py speech/nemotron-asr.sh
 check issues .github/scripts/issue-refs.test.sh
+check issues .github/scripts/issue-hold.test.py
 check issues .github/scripts/mutants-local.test.sh
 check issues .github/scripts/mutants-isolated
 check 'desktop app desktop-ui' crates/thalvi-desktop/src/a.rs crates/thalvi-app/src/b.rs crates/thalvi-app/ui/src/c.ts
@@ -153,6 +154,7 @@ plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate" crates/tha
 plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
 plan 'PLAN gates docs PLAN gates speech' speech/asr/app.py
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
+plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-hold
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/mutants-local
 plan "PLAN gates docs${formal_plan:+ $formal_plan}" .agents/skills/formal-hold-keys/scripts/check.py
 if [[ -n $all_plan ]]; then

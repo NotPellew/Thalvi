@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 404,
+    "title": "Outside report opened ready",
+    "body": "Outside report",
+    "state": "open",
+    "user": {"login": "outside-user", "type": "User"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

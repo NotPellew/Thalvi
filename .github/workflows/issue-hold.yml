@@ -1,0 +1,52 @@
+name: Issue hold
+
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  hold:
+    name: hold
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: hold issues from outside authors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PATH: ${{ github.event_path }}
+        run: |
+          set -euo pipefail
+          plan=$(mktemp)
+          trap 'rm -f "$plan"' EXIT
+          if [[ $EVENT_NAME == issues ]]; then
+            .github/scripts/issue-hold event "$EVENT_PATH" > "$plan"
+          else
+            gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" |
+              .github/scripts/issue-hold sweep > "$plan"
+          fi
+          if [[ ! -s $plan ]]; then
+            echo "No issue labels to change."
+            exit 0
+          fi
+          cat "$plan"
+          status=0
+          while IFS=$'\t' read -r number change label; do
+            case $change in
+              add) gh issue edit "$number" --add-label "$label" || status=1 ;;
+              remove) gh issue edit "$number" --remove-label "$label" || status=1 ;;
+            esac
+          done < "$plan"
+          exit "$status"

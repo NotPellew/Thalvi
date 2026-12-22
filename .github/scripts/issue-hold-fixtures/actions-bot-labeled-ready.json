@@ -1,0 +1,14 @@
+{
+  "action": "labeled",
+  "label": {"name": "ready"},
+  "issue": {
+    "number": 307,
+    "title": "Actions bot labelled report",
+    "body": "Actions bot report",
+    "state": "open",
+    "user": {"login": "github-actions[bot]", "type": "Bot"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

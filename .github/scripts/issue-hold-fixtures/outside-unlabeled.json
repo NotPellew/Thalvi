@@ -1,0 +1,14 @@
+{
+  "action": "unlabeled",
+  "label": {"name": "needs-decision"},
+  "issue": {
+    "number": 408,
+    "title": "Outside report with a label removed",
+    "body": "Outside report",
+    "state": "open",
+    "user": {"login": "outside-user", "type": "User"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

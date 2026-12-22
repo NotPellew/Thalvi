@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 306,
+    "title": "Actions bot report",
+    "body": "Actions bot report",
+    "state": "open",
+    "user": {"login": "github-actions[bot]", "type": "Bot"},
+    "author_association": "NONE",
+    "labels": []
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

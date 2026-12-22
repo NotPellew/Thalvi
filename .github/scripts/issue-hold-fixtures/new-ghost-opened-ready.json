@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 1196,
+    "title": "Report from a since deleted account",
+    "body": "Report from a since deleted account",
+    "state": "open",
+    "user": {"login": "ghost", "type": "User"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

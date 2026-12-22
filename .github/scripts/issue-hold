@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Prints label changes that hold issues from outside authors.
+
+Trusted authors are the repository owner and github-actions[bot].
+Only the issue number, author login/type/association and label names are read.
+
+Usage:
+  issue-hold event PAYLOAD   plan from one issues event payload
+  issue-hold sweep           plan from open issues JSON on stdin
+  issue-hold classify        report each open issue and its sweep changes
+Plan lines are TAB-separated: NUMBER add|remove LABEL.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+TRUSTED = frozenset({"notpellew", "github-actions[bot]"})
+# Open issues GitHub reported as author "ghost" when the hold was added. Numbers, because every
+# deleted account shows up as "ghost".
+LEGACY_GHOST = frozenset({652, 653, 755, 757, 764, 767, 772, 773, 778, 779, 1001})
+READY = "ready"
+NEEDS_DECISION = "needs-decision"
+
+
+def is_trusted(issue: dict) -> bool:
+    user = issue.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return isinstance(login, str) and login.casefold() in TRUSTED
+
+
+def labels(issue: dict) -> set[str]:
+    return {label["name"] for label in issue["labels"]}
+
+
+def is_pull_request(issue: dict) -> bool:
+    return issue.get("pull_request") is not None
+
+
+def issue_changes(issue: dict, add_hold: bool, extra_labels: tuple[str, ...] = ()) -> list[tuple[int, str, str]]:
+    if is_pull_request(issue) or is_trusted(issue) or issue["number"] in LEGACY_GHOST:
+        return []
+    number = issue["number"]
+    present = labels(issue) | set(extra_labels)
+    changes = []
+    if add_hold and NEEDS_DECISION not in present:
+        changes.append((number, "add", NEEDS_DECISION))
+    if READY in present:
+        changes.append((number, "remove", READY))
+    return changes
+
+
+def event_plan(payload: dict) -> list[tuple[int, str, str]]:
+    action = payload["action"]
+    if action not in ("opened", "reopened", "labeled"):
+        return []
+    extra_labels = (payload["label"]["name"],) if action == "labeled" else ()
+    return issue_changes(payload["issue"], add_hold=action != "labeled", extra_labels=extra_labels)
+
+
+def sweep_plan(issues: list[dict]) -> list[tuple[int, str, str]]:
+    changes = []
+    for issue in issues:
+        changes.extend(issue_changes(issue, add_hold=True))
+    return changes
+
+
+def emit(changes: list[tuple[int, str, str]]) -> None:
+    for number, action, label in changes:
+        print(f"{number}\t{action}\t{label}")
+
+
+def classify(issues: list[dict]) -> int:
+    open_issues = [issue for issue in issues if not is_pull_request(issue)]
+    changing = 0
+    for issue in open_issues:
+        user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+        login = user.get("login", "")
+        kind = user.get("type", "")
+        association = issue.get("author_association", "")
+        changes = issue_changes(issue, add_hold=True)
+        if changes:
+            changing += 1
+            detail = ", ".join(f"{action} {label}" for _, action, label in changes)
+            outcome = f"would {detail}"
+        elif is_trusted(issue):
+            outcome = "trusted, no change"
+        elif issue["number"] in LEGACY_GHOST:
+            outcome = "legacy ghost, no change"
+        else:
+            outcome = "no change"
+        print(f"#{issue['number']} {login} ({kind}, {association}): {outcome}")
+    print(f"classified {len(open_issues)} open issues; {changing} would change")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "event":
+        payload = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+        emit(event_plan(payload))
+        return 0
+    if len(argv) == 1 and argv[0] == "sweep":
+        emit(sweep_plan(json.load(sys.stdin)))
+        return 0
+    if len(argv) == 1 and argv[0] == "classify":
+        return classify(json.load(sys.stdin))
+    print("usage: issue-hold event PAYLOAD | sweep | classify", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
