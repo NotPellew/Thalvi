@@ -10,6 +10,7 @@
     "test": "vitest run",
     "explore": "node explore/settings.ts",
     "layout": "node explore/settings-palette.ts && node explore/settings-layout.ts",
+    "accessibility": "node explore/settings-accessibility.ts",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -18,6 +19,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",
+    "axe-core": "4.14.1",
     "eslint": "^10.13.0",
     "fast-check": "4.10.2",
     "jsdom": "30.1.3",

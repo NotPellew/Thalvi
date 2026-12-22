@@ -175,10 +175,10 @@ describe("pages", () => {
     await open();
     const shape = Array.from(root.querySelectorAll<HTMLElement>("section[data-page]")).map((page) => ({
       id: page.dataset["page"],
-      title: page.querySelector("h3")?.textContent,
+      title: page.querySelector("h1")?.textContent,
       groups: Object.fromEntries(
         Array.from(page.querySelectorAll(".grp")).map((group): [string, (string | undefined)[]] => [
-          group.querySelector("h4")?.textContent ?? group.querySelector(".row .what > :first-child")?.textContent ?? "",
+          group.querySelector("h2")?.textContent ?? group.querySelector(".row .what > :first-child")?.textContent ?? "",
           Array.from(group.querySelectorAll<HTMLElement>(".row")).map((row) => row.dataset["label"]),
         ]),
       ),
@@ -1760,8 +1760,8 @@ describe("the Recognition page", () => {
     await addKind(kind);
     expect(root.querySelectorAll(".editor:not([hidden])")).toHaveLength(1);
     expect((kind === "on_device" ? choices() : serverList()).lastElementChild).toBe(editorEl());
-    expect(editorEl().querySelector("h4")?.textContent).toBe(kind === "on_device" ? "Add an on-device model" : "Add a speech server");
-    expect(editorEl().querySelector("h4 + p")?.textContent).toBe(about);
+    expect(editorEl().querySelector("h3")?.textContent).toBe(kind === "on_device" ? "Add an on-device model" : "Add a speech server");
+    expect(editorEl().querySelector("h3 + p")?.textContent).toBe(about);
     expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".row")).map((row) => [row.querySelector(".what > :first-child")?.textContent, row.querySelector(".what > small")?.textContent ?? null])).toEqual(fields);
     if (kind !== "on_device") expect(control("Kind", "select").value).toBe(kind);
     expect(document.activeElement).toBe(kind === "on_device" ? control("Name", "input") : control("Kind", "select"));
@@ -1797,7 +1797,7 @@ describe("the Recognition page", () => {
     await settle();
     expect(serverRow("Cybrex2").nextElementSibling).toBe(editorEl());
     expect(editButton("Cybrex2").getAttribute("aria-expanded")).toBe("true");
-    expect(editorEl().querySelector("h4")?.textContent).toBe("Editing “Cybrex2”");
+    expect(editorEl().querySelector("h3")?.textContent).toBe("Editing “Cybrex2”");
     expect(editorEl().querySelector(".row")?.getAttribute("data-label")).toBe("name");
     expect(document.activeElement).toBe(control("Name", "input"));
     expect(Array.from(editorEl().querySelectorAll<HTMLElement>(".actions button")).filter((node) => node.closest("[hidden]") === null).map((node) => node.textContent)).toEqual(["Remove", "Cancel", "Save"]);
@@ -2380,7 +2380,7 @@ describe("the next dictation summary and state words", () => {
       expect(providers().hidden).toBe(false);
       expect(editorEl().hidden).toBe(false);
       expect(serverList().lastElementChild).toBe(editorEl());
-      expect(editorEl().querySelector("h4")?.textContent).toBe("Add a speech server");
+      expect(editorEl().querySelector("h3")?.textContent).toBe("Add a speech server");
       expect(control("Kind", "select").value).toBe("realtime");
       expect(document.activeElement).toBe(control("Kind", "select"));
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
@@ -3439,7 +3439,7 @@ describe("folded settings", () => {
     const hide = settingsLooksCss.match(/\.grp:not\(:has\(.+?\)\)\)/)?.[0];
     if (hide === undefined) throw new Error("no group hiding rule");
     for (const title of ["Capture limits", "Quiet before acting"]) {
-      const heading = Array.from(root.querySelectorAll("h4")).find((node) => node.textContent === title);
+      const heading = Array.from(root.querySelectorAll("h2")).find((node) => node.textContent === title);
       const group = heading?.closest(".grp");
       if (!(group instanceof HTMLElement)) throw new Error(`no group ${title}`);
       expect(group.matches(hide), title).toBe(false);
@@ -3762,7 +3762,7 @@ describe("live controls", () => {
       mountSettings(root, stub.backend);
       await settle();
       const listening = root.querySelector('section[data-page="listening"]');
-      const keys = Array.from(listening?.querySelectorAll(".grp > h4") ?? [])
+      const keys = Array.from(listening?.querySelectorAll(".grp > h2") ?? [])
         .find((heading) => heading.textContent === "Keys")?.parentElement;
       if (!(keys instanceof HTMLElement)) throw new Error("no Keys group");
       expect(keys.querySelector("button")).toBeNull();
@@ -3771,7 +3771,7 @@ describe("live controls", () => {
       // Painted, not only present: the group and its notice are laid out under the one Keys heading.
       expect(getComputedStyle(keys).display).not.toBe("none");
       expect(notice?.hidden).toBe(false);
-      expect(keys.querySelectorAll("h4")).toHaveLength(1);
+      expect(keys.querySelectorAll("h2")).toHaveLength(1);
       expect(() => rowOf("Keys")).toThrow("no row Keys");
       expect(() => rowOf("Key 1")).toThrow("no row Key 1");
       expect(() => rowOf("Paste recordings")).toThrow("no row Paste recordings");
@@ -4122,8 +4122,11 @@ describe("live controls", () => {
 
   it("moves the microphone meter with the level", async () => {
     const stub = await open();
+    const meter = root.querySelector(".meter") as HTMLElement;
+    expect(meter.getAttribute("aria-valuenow")).toBe("0");
     stub.level(0.5);
-    expect((root.querySelector(".meter b") as HTMLElement).style.transform).toBe("scaleX(0.500)");
+    expect((meter.querySelector("b") as HTMLElement).style.transform).toBe("scaleX(0.500)");
+    expect(meter.getAttribute("aria-valuenow")).toBe("0.500");
   });
 
   it("lists the microphones and keeps a saved device that is gone", async () => {
@@ -4315,12 +4318,16 @@ describe("live controls", () => {
   it("resets the microphone meter when listening pauses", async () => {
     const stub = await open();
     goTo("listening");
+    const meter = root.querySelector(".meter") as HTMLElement;
     stub.level(0.5);
-    expect((root.querySelector(".meter b") as HTMLElement).style.transform).toBe("scaleX(0.500)");
+    expect((meter.querySelector("b") as HTMLElement).style.transform).toBe("scaleX(0.500)");
+    expect(meter.getAttribute("aria-valuenow")).toBe("0.500");
     stub.emit({ state: "paused" });
-    expect((root.querySelector(".meter b") as HTMLElement).style.transform).toBe("scaleX(0.000)");
+    expect((meter.querySelector("b") as HTMLElement).style.transform).toBe("scaleX(0.000)");
+    expect(meter.getAttribute("aria-valuenow")).toBe("0.000");
     stub.level(0.6);
-    expect((root.querySelector(".meter b") as HTMLElement).style.transform).toBe("scaleX(0.000)");
+    expect((meter.querySelector("b") as HTMLElement).style.transform).toBe("scaleX(0.000)");
+    expect(meter.getAttribute("aria-valuenow")).toBe("0.000");
   });
 
   it.each([false, true])("uses audio state for listening controls when a failure occurs (paused=%s)", async (paused) => {

@@ -30,8 +30,8 @@
 
 /* ---- shared geometry ---- */
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) nav button { position: relative; }
-:is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) h3 { display: flex; align-items: center; gap: var(--heading-gap); }
-:is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) h3::before { content: ""; flex: none; width: var(--heading-marker); height: var(--heading-marker); }
+:is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) h1 { display: flex; align-items: center; gap: var(--heading-gap); }
+:is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) h1::before { content: ""; flex: none; width: var(--heading-marker); height: var(--heading-marker); }
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) .row { border-bottom: 0; min-height: var(--module-row-height); }
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) .row + .row { border-top: var(--hairline) solid var(--rowline); }
 :is(#settings[data-look="holo"], #settings[data-look="gunmetal"]) .what small { font-size: var(--fs-11-5); }
@@ -57,7 +57,7 @@
   background-size: var(--holo-bracket-reach) var(--holo-bracket-width), var(--holo-bracket-width) var(--holo-bracket-reach), var(--holo-bracket-reach) var(--holo-bracket-width), var(--holo-bracket-width) var(--holo-bracket-reach), var(--holo-bracket-reach) var(--holo-bracket-width), var(--holo-bracket-width) var(--holo-bracket-reach), var(--holo-bracket-reach) var(--holo-bracket-width), var(--holo-bracket-width) var(--holo-bracket-reach);
   background-position: 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%;
 }
-#settings[data-look="holo"] h3::before { background: var(--neon); transform: rotate(var(--holo-marker-angle)) scale(var(--holo-marker-scale)); box-shadow: var(--heading-marker-glow); }
+#settings[data-look="holo"] h1::before { background: var(--neon); transform: rotate(var(--holo-marker-angle)) scale(var(--holo-marker-scale)); box-shadow: var(--heading-marker-glow); }
 #settings[data-look="holo"] .grp::before, #settings[data-look="holo"] .grp::after { content: ""; position: absolute; width: var(--holo-corner-box); height: var(--holo-corner-box); border: 0 solid var(--neon); filter: drop-shadow(0 0 var(--holo-bracket-glow) var(--corner-glow)); pointer-events: none; display: var(--corner-display); }
 #settings[data-look="holo"] .grp::before { left: var(--holo-corner-inset); top: var(--holo-corner-inset); border-width: var(--holo-corner-width) 0 0 var(--holo-corner-width); }
 #settings[data-look="holo"] .grp::after { right: var(--holo-corner-inset); bottom: var(--holo-corner-inset); border-width: 0 var(--holo-corner-width) var(--holo-corner-width) 0; }
@@ -78,7 +78,7 @@
 
 /* ---- gunmetal ---- */
 #settings[data-look="gunmetal"] nav button[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: var(--metal-marker-inset); bottom: var(--metal-marker-inset); width: var(--metal-marker-width); background: var(--neon); box-shadow: var(--nav-marker-glow); }
-#settings[data-look="gunmetal"] h3::before { border-radius: var(--round); background: var(--neon); box-shadow: var(--heading-marker-glow); }
+#settings[data-look="gunmetal"] h1::before { border-radius: var(--round); background: var(--neon); box-shadow: var(--heading-marker-glow); }
 #settings[data-look="gunmetal"] input[type="checkbox"] { border-left-color: var(--check-edge-left); border-bottom-color: var(--check-edge-bottom); box-shadow: var(--check-shadow); transition: border-color var(--control-motion), box-shadow var(--control-motion); }
 #settings[data-look="gunmetal"] input[type="checkbox"]::after { box-shadow: var(--check-knob-shadow); transition: transform var(--control-motion), box-shadow var(--control-motion); }
 #settings[data-look="gunmetal"] input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"]) { border-color: var(--check-edge); border-right-color: var(--check-edge-right-on); border-bottom-color: var(--check-edge-bottom); box-shadow: var(--check-shadow-on); }

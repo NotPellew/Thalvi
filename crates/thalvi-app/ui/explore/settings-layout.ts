@@ -276,7 +276,7 @@ async function checkQuietReachable(page: Page, pass: Pass): Promise<void> {
     const found = await page.evaluate(() => settled(document.querySelector("main .pages") ?? document.body, () => {
       const active = document.activeElement;
       const group = active?.closest(".grp");
-      if (active === null || !Array.from(group?.querySelectorAll("h4") ?? []).some((heading) => heading.textContent === "Quiet before acting")) return undefined;
+      if (active === null || !Array.from(group?.querySelectorAll("h2") ?? []).some((heading) => heading.textContent === "Quiet before acting")) return undefined;
       const box = active.getBoundingClientRect();
       const nav = document.querySelector("nav")?.getBoundingClientRect();
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);

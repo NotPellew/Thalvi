@@ -97,7 +97,7 @@
   --control-text-max: 22em;
   --corner-display: block;
   --corner-glow: color-mix(in srgb, rgb(107, 248, 255) 80%, transparent);
-  --deep: #0f1a22;
+  --deep: var(--palette-holo-raised);
   --edge: none;
   --editor-about-margin-bottom: 6px;
   --editor-about-margin-top: 4px;

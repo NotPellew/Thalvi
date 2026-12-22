@@ -434,7 +434,7 @@ export function installStateProbe(): void {
     return [x + dx, y + dy, width, height, isNavBtn ? textWidth(element) : 0];
   };
   const NAV = "nav :is(button, select, input, .nav-group-label)";
-  const PAGE = "main section[data-page]:not([hidden]) :is(.page-heading, .grp, h4, .row, .trow, .choice, .editor, details, output)";
+  const PAGE = "main section[data-page]:not([hidden]) :is(.page-heading, .grp, h2, h3, .row, .trow, .choice, .editor, details, output)";
   let scope = NAV;
   let watched: Element[] = [];
   let isNavButton: boolean[] = [];

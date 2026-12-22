@@ -56,11 +56,11 @@
     "light": {
       "background": "#e8eff7",
       "surface": "#f7fbff",
-      "raised": "#d3e2f3",
+      "raised": "#d3e3f3",
       "text": "#07182e",
       "muted": "#3d5a73",
       "border": "#b9cbdd",
-      "accent": "#007a43",
+      "accent": "#007343",
       "on_accent": "#ffffff",
       "secondary": "#0b3d91",
       "pending": "#8a5a00",
@@ -94,7 +94,7 @@
     "dark": {
       "background": "#0f1012",
       "surface": "#141517",
-      "raised": "#5c5c60",
+      "raised": "#58565d",
       "text": "#dfe9ef",
       "muted": "#8ea7b5",
       "border": "#3a3a3d",

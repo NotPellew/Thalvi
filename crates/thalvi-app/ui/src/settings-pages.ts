@@ -2285,7 +2285,7 @@ function speech(context: PageContext): SpeechRows {
     const headingId = uid("editor");
     editor.setAttribute("aria-labelledby", headingId);
     editor.replaceChildren(
-      el("h4", { id: headingId }, existing ? `Editing “${existing.name}”` : opener.textContent),
+      el("h3", { id: headingId }, existing ? `Editing “${existing.name}”` : opener.textContent),
       el("p", { class: "about" }, KINDS[editingKind].about),
       el("div", { class: "fields" }, ...rows),
       actions,
@@ -2797,8 +2797,11 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
     field: picker.field,
   });
   const meter = el("b");
+  const meterNode = el("span", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "1", "aria-valuenow": "0" }, meter);
   live.level = (level) => {
-    meter.style.transform = `scaleX(${Math.min(1, Math.max(0, level)).toFixed(3)})`;
+    const shown = Math.min(1, Math.max(0, level)).toFixed(3);
+    meter.style.transform = `scaleX(${shown})`;
+    meterNode.setAttribute("aria-valuenow", shown);
   };
   const listening = controls.bareToggle(true);
   const listeningInput = listening.field as HTMLInputElement;
@@ -2834,7 +2837,7 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
     ],
     level: [
       row("Level", "Moves while Thalvi is listening or capturing.", {
-        node: el("span", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "1" }, meter),
+        node: meterNode,
         field: el("span", { id: uid("f") }),
       }),
     ],
@@ -3649,7 +3652,7 @@ function layoutNodes(items: readonly LayoutItem[]): HTMLElement[] {
     const rows = item.rows.flat();
     if (rows.length === 0) continue;
     const box = el("div", { class: "grp" });
-    if (heading !== null) box.append(el("h4", { "data-group": "" }, heading));
+    if (heading !== null) box.append(el("h2", { "data-group": "" }, heading));
     box.append(el("div", { class: "grp-body" }, ...rows));
     nodes.push(box);
   }
@@ -3786,7 +3789,7 @@ export function buildPages(context: PageContext): Page[] {
 
   return PAGES.map(([id, title, summary, items]) => {
     const heading = el("header", { class: "page-heading" },
-      el("h3", { id: `page-${id}` }, title),
+      el("h1", { id: `page-${id}` }, title),
       el("p", { class: "page-summary" }, summary));
     const node = el("section", { "data-page": id, "aria-labelledby": `page-${id}`, tabindex: "-1" }, heading, ...layoutNodes(items));
     return { id, title, summary, node };
