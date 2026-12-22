@@ -1,0 +1,14 @@
+{
+  "action": "labeled",
+  "label": {"name": "ready"},
+  "issue": {
+    "number": 305,
+    "title": "Agents bot labelled report",
+    "body": "Agents bot report",
+    "state": "open",
+    "user": {"login": "notpellew-agents[bot]", "type": "Bot"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

@@ -1,0 +1,13 @@
+{
+  "action": "reopened",
+  "issue": {
+    "number": 402,
+    "title": "First-time report",
+    "body": "Outside report",
+    "state": "open",
+    "user": {"login": "outside-newcomer", "type": "User"},
+    "author_association": "FIRST_TIME_CONTRIBUTOR",
+    "labels": []
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}
