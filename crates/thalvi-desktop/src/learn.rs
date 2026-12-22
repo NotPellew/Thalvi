@@ -122,6 +122,7 @@ pub struct Spans {
     pasted: String,
     anchor: Option<Span>,
     kept: Option<String>,
+    finished: bool,
 }
 
 impl Spans {
@@ -132,11 +133,20 @@ impl Spans {
             pasted: pasted.into(),
             anchor: None,
             kept: None,
+            finished: false,
         }
     }
 
     /// Reads the field now, taking anchors on the first read and keeping the latest span found.
+    /// Once the field reads blank, the watch is over: the last version before that is kept.
     pub fn observe(&mut self, text: &str) {
+        if self.finished {
+            return;
+        }
+        if text.trim().is_empty() {
+            self.finished = true;
+            return;
+        }
         if self.anchor.is_none() {
             self.anchor = Span::at(&self.pasted, text);
         }
