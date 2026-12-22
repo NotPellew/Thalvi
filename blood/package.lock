@@ -1,0 +1,14 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "audio"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:a8cee9d70481af226bda3608c449b0175a72a278a356f3542c09998589070640"
+      path: "pkg/audio"
+      caps: [.Fs]
+    }
+  ]
+}

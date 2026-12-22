@@ -1,0 +1,16 @@
+/// `thalvi`: an experiment that rebuilds parts of Thalvi in Blood. It never ships and never merges.
+Package {
+    name: "thalvi"
+    src: "."
+    entry: "thalvi.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["thalvi_mic_*"]
+        windows: Link {
+            c_sources: ["win/mic_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["ole32"]
+        }
+    }
+}

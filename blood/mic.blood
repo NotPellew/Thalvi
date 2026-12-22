@@ -1,0 +1,38 @@
+namespace thalvi
+
+/// Windows refused the microphone; `code` is its HRESULT.
+@derive(Copy)
+pub struct MicError { code: i32 }
+
+pub extern service MicSys {
+    fn open(mut handle: u64, mut rate: u32) -> i32 = "thalvi_mic_open"
+    fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 = "thalvi_mic_read"
+    fn close(handle: u64) = "thalvi_mic_close"
+}
+
+/// An open microphone delivering mono samples at `rate` Hz. It must be closed exactly once.
+pub linear struct Mic {
+    priv handle: u64
+    pub rate: u32
+}
+
+pub fn Mic.open() -> Mic needs { MicSys } fails { MicError } {
+    let handle: u64 = 0
+    let rate: u32 = 0
+    let code = MicSys.open(mut handle, mut rate)
+    if code < 0 { fail MicError { code } }
+    Mic { handle, rate }
+}
+
+/// Copies the next packet into `out` and returns its length, or 0 when none came in time.
+pub fn Mic.read(mic: Mic, mut out: [f32], timeout_ms: u32) -> u64 needs { MicSys } fails { MicError } {
+    let got: u64 = 0
+    let code = MicSys.read(mic.handle, mut out, timeout_ms, mut got)
+    if code < 0 { fail MicError { code } }
+    got
+}
+
+pub fn Mic.close(move mic: Mic) needs { MicSys } {
+    let Mic { handle, rate: _ } = mic
+    MicSys.close(handle)
+}

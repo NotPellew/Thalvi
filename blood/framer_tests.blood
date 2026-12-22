@@ -1,0 +1,60 @@
+namespace thalvi
+
+/// Every whole frame `input` completes at `in_rate`, fed `chunk` samples at a time.
+priv fn frames(in_rate: u32, input: [f32], chunk: u64) -> Vec<i16> {
+    let framer = Framer.new(in_rate)
+    let out: Vec<i16> = []
+    let at: u64 = 0
+    while at < input.len() {
+        let end = std.num.min(at + chunk, input.len())
+        framer.push(input[at..end]) { frame => for s in frame { out.push(s) } }
+        at = end
+    }
+    out
+}
+
+priv fn constant(value: f32, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(value) }
+    out
+}
+
+test "frames hold the mean of each input span" {
+    for width in [1u64, 2, 3] {
+        let input: Vec<f32> = []
+        let expected: Vec<i16> = []
+        for i in 0..FRAME_SAMPLES {
+            let total: u64 = 0
+            for j in 0..width {
+                let v = (i * width + j) * 5 % 1_000
+                total += v
+                input.push(v.to_f32() / 32_768.0)
+            }
+            expected.push(((total + width / 2) / width).to_i16())
+        }
+        assert frames(SAMPLE_RATE * width.to_u32(), input, 4_096) == expected
+    }
+}
+
+test "a fractional ratio keeps the rate and the level" {
+    let out = frames(44_100, constant(0.25, 88_200), 441)
+    assert out.len() == 25 * FRAME_SAMPLES
+    let wrong: u64 = 0
+    for s in out { if s != 8_192 { wrong += 1 } }
+    assert wrong == 0
+}
+
+test "frame boundaries do not depend on packet size" {
+    let input: Vec<f32> = []
+    for n in 0..14_400u64 { input.push((n % 100).to_f32() / 200.0) }
+    let whole = frames(48_000, input, 14_400)
+    assert whole.len() == 3 * FRAME_SAMPLES
+    assert whole == frames(48_000, input, 441)
+}
+
+test "loud input clips instead of wrapping" {
+    let nan: f32 = 0.0 / 0.0
+    assert frames(SAMPLE_RATE, constant(1.5, FRAME_SAMPLES), 480)[0] == 32_767
+    assert frames(SAMPLE_RATE, constant(-1.5, FRAME_SAMPLES), 480)[0] == -32_768
+    assert frames(SAMPLE_RATE, constant(nan, FRAME_SAMPLES), 480)[0] == 0
+}

@@ -1,0 +1,51 @@
+namespace thalvi
+
+/// Samples per second of every frame.
+pub const SAMPLE_RATE: u32 = 16_000
+
+/// Samples in one 80 ms frame, the unit openWakeWord scores.
+pub const FRAME_SAMPLES: u64 = 1_280
+
+/// Averages device samples down to 16 kHz and cuts them into frames of `FRAME_SAMPLES`.
+///
+/// Each output sample is the mean of the input span it covers, so 48 kHz is a mean of three
+/// samples, and rates that are not a multiple of 16 kHz still work.
+pub struct Framer {
+    priv in_rate: u32
+    priv sum: f64 = 0.0
+    priv filled: u32 = 0
+    priv frame: [i16; 1280]
+    priv len: u64 = 0
+}
+
+/// A framer for a device running at `in_rate` Hz.
+pub fn Framer.new(in_rate: u32) -> Framer {
+    Framer { in_rate: std.num.max(in_rate, 1), frame: [0; 1280] }
+}
+
+/// Feeds mono samples in `-1.0..=1.0`, calling `emit` for each frame they complete.
+pub fn Framer.push(mut f: Framer, samples: [f32], emit: [i16] -> ()) {
+    for sample in samples {
+        let wide = sample.to_f64()
+        let remaining = SAMPLE_RATE
+        while remaining > 0 {
+            let step = std.num.min(remaining, f.in_rate - f.filled)
+            f.sum += wide * step.to_f64()
+            f.filled += step
+            remaining -= step
+            if f.filled == f.in_rate {
+                f.frame[f.len] = to_i16(f.sum / f.in_rate.to_f64())
+                f.sum = 0.0
+                f.filled = 0
+                f.len += 1
+                if f.len == FRAME_SAMPLES {
+                    f.len = 0
+                    emit(f.frame)
+                }
+            }
+        }
+    }
+}
+
+/// Full scale is 32768; the conversion saturates and turns NaN into 0.
+priv fn to_i16(sample: f64) -> i16 { (sample * 32_768.0).round().to_i16() }

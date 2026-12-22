@@ -1,0 +1,57 @@
+namespace thalvi
+
+priv const PACKET_TIMEOUT_MS: u32 = 500
+
+/// Samples in the largest packet read at once: WASAPI's one-second buffer at 192 kHz.
+priv const MAX_PACKET: u64 = 192_000
+
+/// The microphone is open but has stopped delivering audio.
+@derive(Copy)
+pub struct MicStalled {}
+
+/// Records `seconds` of the default microphone as 16 kHz mono.
+pub fn record(seconds: u64) -> Vec<i16> needs { MicSys } fails { MicError, MicStalled } {
+    let mic = Mic.open()?
+    defer Mic.close(move mic)
+    let framer = Framer.new(mic.rate)
+    let want = seconds * SAMPLE_RATE.to_u64()
+    let pcm: Vec<i16> = Vec.with_capacity(want + FRAME_SAMPLES)
+    let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
+    while pcm.len() < want {
+        let got = mic.read(mut packet, PACKET_TIMEOUT_MS)?
+        if got == 0 { fail MicStalled {} }
+        framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
+    }
+    pcm
+}
+
+/// The loudest sample, from 0 to 32768.
+pub fn peak(pcm: [i16]) -> i32 {
+    let top: i32 = 0
+    for s in pcm { top = std.num.max(top, s.to_i32().abs()) }
+    top
+}
+
+/// `thalvi SECONDS FILE.wav`: records the microphone to a file.
+pub fn main() -> u8 {
+    provide { std.sys.Host, MicSys } {
+        try {
+            let args = std.os.args()
+            if args.len() != 2 {
+                std.sys.Stdio.eprintln("usage: thalvi SECONDS FILE.wav")
+                return 2
+            }
+            let pcm = record(std.num.parse_u64(args[0])?)?
+            std.sys.Fs.write(args[1], audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)?)?
+            std.sys.Stdio.write_out("${pcm.len()} samples, peak ${peak(pcm)}\n")?
+            0
+        } catch {
+            MicError { code } => { std.sys.Stdio.eprintln("the microphone failed: HRESULT $code"); 1 }
+            MicStalled {} => { std.sys.Stdio.eprintln("the microphone stopped delivering audio"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("SECONDS must be a whole number"); 2 }
+            std.Overflow { .. } => { std.sys.Stdio.eprintln("SECONDS is too large"); 2 }
+            audio.Error { .. } => { std.sys.Stdio.eprintln("could not encode the audio"); 1 }
+            std.sys.IoError { kind: _, path } => { std.sys.Stdio.eprintln("could not write $path"); 1 }
+        }
+    }
+}
