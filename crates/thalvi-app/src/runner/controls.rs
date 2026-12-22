@@ -26,7 +26,7 @@ use super::rig::{Input, Loaded, follow};
 use super::run::backoff;
 use super::tests::TestHost;
 use super::*;
-use crate::status::{LastError, Mode};
+use crate::status::{Failure, FailureKind, LastError, Mode};
 
 #[derive(Default)]
 struct Devices {
@@ -200,6 +200,7 @@ enum Action {
     Ready,
     Answer(bool),
     Fail,
+    Overlay(bool),
     Cancel,
     Toggle,
     Listening(bool),
@@ -231,6 +232,7 @@ fn actions() -> impl Strategy<Value = Vec<Action>> {
         3 => Just(Action::Ready),
         12 => any::<bool>().prop_map(Action::Answer),
         3 => Just(Action::Fail),
+        4 => any::<bool>().prop_map(Action::Overlay),
         7 => Just(Action::Cancel),
         4 => Just(Action::Toggle),
         5 => any::<bool>().prop_map(Action::Listening),
@@ -356,6 +358,12 @@ impl Case {
 
     fn observe(&mut self) {
         let status = self.link.status();
+        if self.link.audio().paused {
+            assert!(
+                !matches!(&status, Status::Listening | Status::KeyboardOnly),
+                "a paused app reported listening: {status:?}"
+            );
+        }
         self.last_error.record(&status);
         if matches!(status, Status::Failed { .. }) {
             let failure = self
@@ -631,6 +639,14 @@ impl Case {
                 server.emit(Err(RecognizerError::said(
                     "Speech recognition disconnected. Nothing was delivered.",
                 )));
+            }
+            Action::Overlay(failed) => {
+                self.link.send(Control::Overlay(failed.then(|| Failure {
+                    kind: FailureKind::Other,
+                    headline: "Status overlay unavailable".to_owned(),
+                    notice: "The overlay surface closed.".to_owned(),
+                    causes: Vec::new(),
+                })));
             }
             Action::Cancel => {
                 self.stop_capture();

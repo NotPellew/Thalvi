@@ -135,29 +135,37 @@ fn a_refused_hold_key_is_kept_through_a_capture_and_told_in_plain_words() {
 
 #[tokio::test(start_paused = true)]
 async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
+    let overlay_failure = || Failure {
+        kind: FailureKind::Other,
+        headline: "Status overlay unavailable".to_owned(),
+        notice: "The overlay surface closed.".to_owned(),
+        causes: Vec::new(),
+    };
     LocalSet::new()
         .run_until(async {
+            for (paused, resting) in [(false, Status::Listening), (true, Status::Paused)] {
+                let script = FedRun::start(false, paused);
+                yield_until("listening did not start", || {
+                    *script.status.borrow() == resting
+                })
+                .await;
+                script.link.send(Control::Overlay(Some(overlay_failure())));
+                yield_until("the overlay failure was not reported", || {
+                    matches!(
+                        &*script.status.borrow(),
+                        Status::Failed { notice, .. } if notice == "The overlay surface closed."
+                    )
+                })
+                .await;
+                script.link.send(Control::Overlay(None));
+                yield_until("the overlay failure stayed after recovery", || {
+                    *script.status.borrow() == resting
+                })
+                .await;
+                script.stop().await;
+            }
             let script = FedRun::start(false, false);
             yield_until("listening did not start", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
-            let overlay_failure = || Failure {
-                kind: FailureKind::Other,
-                headline: "Status overlay unavailable".to_owned(),
-                notice: "The overlay surface closed.".to_owned(),
-                causes: Vec::new(),
-            };
-            script.link.send(Control::Overlay(Some(overlay_failure())));
-            yield_until("the overlay failure was not reported", || {
-                matches!(
-                    &*script.status.borrow(),
-                    Status::Failed { notice, .. } if notice == "The overlay surface closed."
-                )
-            })
-            .await;
-            script.link.send(Control::Overlay(None));
-            yield_until("the overlay failure stayed after recovery", || {
                 matches!(&*script.status.borrow(), Status::Listening)
             })
             .await;
@@ -182,7 +190,7 @@ async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
                 "overlay recovery must leave the unrelated failure visible"
             );
             script.link.send(Control::HoldKeyWorks);
-            yield_until("the overlay failure replaced the hold-key failure", || {
+            yield_until("the hold-key failure did not clear", || {
                 matches!(&*script.status.borrow(), Status::Listening)
             })
             .await;
