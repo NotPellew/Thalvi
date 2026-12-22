@@ -248,6 +248,7 @@ where
         (self.notice)(refusal.notice());
     }
 
+    /// Refuses `count` presses during the capture, keeping the refusal to be told with it.
     pub(super) fn ignore(&mut self, refusal: Refusal, count: u64, mode: Option<KeyMode>) {
         self.refuse_key(refusal, count, mode);
         self.ignored.push(refusal);

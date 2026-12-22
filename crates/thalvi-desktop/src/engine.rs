@@ -602,7 +602,7 @@ where
         self.cleanup_record.take()
     }
 
-    /// The presses of the dictation key that started nothing since this was last called: each
+    /// The presses refused during the capture that just ran, since this was last called: each
     /// was already told through the notice and the metrics.
     pub fn take_ignored(&mut self) -> Vec<Refusal> {
         std::mem::take(&mut self.ignored)
