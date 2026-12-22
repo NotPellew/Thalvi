@@ -299,6 +299,9 @@ interface WakeHead {
   customPath: string;
   render: () => void;
   sayProblem: (message: string) => void;
+  /** Says why the last read failed, until a read works. */
+  readFailed: (message: string) => void;
+  readDone: () => void;
 }
 
 /** The dictation wake picker: catalog phrases with download badges, or a custom `.onnx` file. */
@@ -307,21 +310,33 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
   const infos = new Map<string, WakeModelInfo>();
   const downloading = new Set<string>();
   const heads: WakeHead[] = [];
+  let readFailed = false;
+  let reads = 0;
 
   function head(): { model: HTMLElement; threshold: HTMLElement } {
     const name = "dictation";
     const picker = el("select", { id: uid("f") });
     const badge = el("span", { class: "badge" });
     const problem = note();
+    const readProblem = note();
     const chosenFile = el("span", { class: "unit" });
     const applied = el("small", { class: "applied", role: "status" });
     const model = (): string => settings.wake.capture.model;
+    let failedDownload: string | null = null;
     const state: WakeHead = {
       custom: !WAKE_MODELS.some(([known]) => known === model()),
       customPath: "",
       render: () => undefined,
       sayProblem: (message) => {
+        failedDownload = null;
         say(problem, message);
+      },
+      readFailed: (message) => {
+        say(readProblem, message);
+      },
+      readDone: () => {
+        say(readProblem, "");
+        if (failedDownload !== null && infos.get(failedDownload)?.cached === true) state.sayProblem("");
       },
     };
     if (state.custom) state.customPath = model();
@@ -339,6 +354,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
         (error: unknown) => {
           downloading.delete(wanted);
           state.sayProblem(errorText(error));
+          failedDownload = wanted;
           const onRow = field.node.contains(document.activeElement);
           state.render();
           if (onRow) download.focus();
@@ -399,7 +415,13 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
       picker.replaceChildren(
         ...WAKE_MODELS.map(([known, label]) => {
           const info = infos.get(known);
-          const status = downloading.has(known) ? "Downloading…" : info ? (info.cached ? "Ready" : "Not downloaded") : "";
+          const status = downloading.has(known)
+            ? "Downloading…"
+            : readFailed
+              ? "Unknown"
+              : info
+                ? info.cached ? "Ready" : "Not downloaded"
+                : "";
           return el("option", { value: known }, status === "" ? label : `${label} — ${status}`);
         }),
         el("option", { value: CUSTOM_MODEL }, "Custom model…"),
@@ -412,13 +434,15 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
           : "Custom model"
         : downloading.has(model())
           ? "Downloading…"
-          : info
-            ? info.cached
-              ? "Ready"
-              : "Not downloaded"
-            : "Checking…";
-      badge.dataset["on"] = String(!state.custom && info?.cached === true);
-      const hideDownload = state.custom || downloading.has(model()) || info?.cached !== false;
+          : readFailed
+            ? "Unknown"
+            : info
+              ? info.cached
+                ? "Ready"
+                : "Not downloaded"
+              : "Checking…";
+      badge.dataset["on"] = String(!state.custom && !readFailed && info?.cached === true);
+      const hideDownload = state.custom || downloading.has(model()) || readFailed || info?.cached !== false;
       // Hiding a focused Download would drop focus to the page.
       if (hideDownload && document.activeElement === download) picker.focus();
       download.hidden = hideDownload;
@@ -459,7 +483,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     );
     heads.push(state);
     const field: Field = {
-      node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker, badge, download), customRow, applied, problem),
+      node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker, badge, download), customRow, applied, readProblem, problem),
       field: picker,
     };
     const thresholdRow = row(
@@ -477,15 +501,26 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
 
   const nodes = head();
   function refresh(): void {
+    const read = ++reads;
     backend.listWakeModels().then(
       (models) => {
-        const changed = models.some((info) => infos.get(info.name)?.cached !== info.cached);
+        if (read !== reads) return;
+        const changed = readFailed || models.some((info) => infos.get(info.name)?.cached !== info.cached);
+        readFailed = false;
         for (const info of models) infos.set(info.name, info);
+        for (const state of heads) state.readDone();
         // Rebuilding the options would disturb a dropdown the user has open.
         if (changed) for (const state of heads) state.render();
       },
       (error: unknown) => {
-        for (const state of heads) state.sayProblem(errorText(error));
+        if (read !== reads) return;
+        const wasFailed = readFailed;
+        readFailed = true;
+        const message = errorText(error);
+        for (const state of heads) {
+          state.readFailed(message);
+          if (!wasFailed) state.render();
+        }
       },
     );
   }

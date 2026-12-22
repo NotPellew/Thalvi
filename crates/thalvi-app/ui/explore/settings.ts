@@ -17,7 +17,7 @@ const WAKE_FAULT = "fail=wake-download&slow=wake-download";
 const KEYS = ["Tab", "Shift+Tab", "Enter", "Space", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"] as const;
 
 type Key = (typeof KEYS)[number];
-type WakeStatus = "Downloading…" | "Ready";
+type WakeStatus = "Downloading…" | "Ready" | "Unknown";
 
 /** One step. A generated click picks the n-th visible control; a regression click names its control. */
 type Action =
@@ -57,6 +57,7 @@ interface Observation {
     canDownload: boolean;
     downloadFocused: boolean;
   } | null;
+  running: number;
   now: number;
 }
 
@@ -169,7 +170,9 @@ async function settleAndObserve(): Promise<{ landed: { what: string; control: bo
       downloadFocused: canDownload && active === download,
     };
   }
-  return { landed, observation: { focus, onBody, progress, silent, unnamed, wake, now: Date.now() } };
+  const rawRunning: unknown = Reflect.get(window, "__fakeRunning");
+  const running = typeof rawRunning === "number" ? rawRunning : 0;
+  return { landed, observation: { focus, onBody, progress, silent, unnamed, wake, running, now: Date.now() } };
 }
 
 /** Scrolls the n-th visible control into view. Runs in the page. */
@@ -290,7 +293,7 @@ async function gotoSettings(page: Page, base: string, query: string): Promise<vo
 }
 
 function checkWakeStatus(wake: Observation["wake"], status: WakeStatus, model?: string): void {
-  const property = status === "Ready" ? "progressEnds" : "wakeDownloadStatus";
+  const property = status === "Ready" ? "progressEnds" : status === "Unknown" ? "wakeUnknown" : "wakeDownloadStatus";
   if (wake === null) throw new Violation(`${property}: the wake model row is hidden`);
   if (model !== undefined && wake.model !== model) {
     throw new Violation(`${property}: expected ${model} selected, saw "${wake.option}"`);
@@ -298,7 +301,7 @@ function checkWakeStatus(wake: Observation["wake"], status: WakeStatus, model?: 
   // Plain hides the redundant Ready badge; any other badge beside "— Ready" contradicts it.
   const badgeSays = wake.badge === status || (status === "Ready" && wake.badge === "");
   if (!badgeSays || !wake.option.endsWith(` — ${status}`) || wake.canDownload) {
-    throw new Violation(`${property}: expected ${status} with ${status === "Ready" ? "badge Ready or absent" : "badge Downloading…"}, Download unavailable, saw badge "${wake.badge}", option "${wake.option}", Download ${wake.canDownload ? "enabled" : "unavailable"}`);
+    throw new Violation(`${property}: expected ${status} with ${status === "Ready" ? "badge Ready or absent" : `badge ${status}`}, Download unavailable, saw badge "${wake.badge}", option "${wake.option}", Download ${wake.canDownload ? "enabled" : "unavailable"}`);
   }
 }
 
@@ -360,7 +363,10 @@ async function play(session: Session, steps: readonly Step[], query: string, log
         throw new Violation(`focusedRowInView: ${after.focus} has a clipped settings row`);
       }
       progressSince = after.progress.length > 0 ? (progressSince ?? after.now) : null;
-      if (progressSince !== null && after.now - progressSince > 20_000) throw new Violation(`progressEnds: ${after.progress.join(" | ")}`);
+      if (progressSince !== null) {
+        if (after.running === 0) throw new Violation(`progressEnds: ${after.progress.join(" | ")} with no call running`);
+        if (after.now - progressSince > 20_000) throw new Violation(`progressEnds: ${after.progress.join(" | ")}`);
+      }
       const wake = after.wake;
       const expectedWake = step.expect?.wake;
       if (expectedWake !== undefined) checkWakeStatus(wake, expectedWake.status, expectedWake.model);
@@ -595,6 +601,14 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
     title: "status refresh while the recognizer radio is focused",
     query: "fake",
     steps: [{ kind: "focus", name: "On this computer" }, { kind: "wait", ms: 5000 }],
+  },
+  {
+    issue: 1162,
+    title: "a failed wake model read says the state is unknown",
+    query: `${PINNED}&fail=wake-list`,
+    steps: [
+      { kind: "click", name: "Listening & keys", expect: { wake: { model: "hey_thalvi", status: "Unknown" }, refusal: "Thalvi could not read the wake models: the connection timed out." } },
+    ],
   },
 ];
 

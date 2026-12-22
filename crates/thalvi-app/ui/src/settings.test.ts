@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Draft, HistoryEntry, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WritingSettings } from "./contract.ts";
+import type { Draft, HistoryEntry, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WakeModelInfo, WritingSettings } from "./contract.ts";
 import { DownloadFailure } from "./contract.ts";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
@@ -971,6 +971,8 @@ describe("the wake word picker", () => {
   const badge = (label: string): string => rowOf(label).querySelector(".badge")?.textContent ?? "";
   const problem = (label: string): string =>
     rowOf(label).querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
+  const problems = (label: string): string[] =>
+    Array.from(rowOf(label).querySelectorAll(".note:not([hidden])"), (shown) => shown.textContent);
 
   it("shows catalog phrases and downloads the selected dictation head", async () => {
     const stub = await openCapture();
@@ -1066,19 +1068,99 @@ describe("the wake word picker", () => {
     expect(badge("Wake model (dictation)")).toBe("Ready");
   });
 
-  it("shows a dictation model downloaded while the window stayed open", async () => {
+  it("says the wake model state is unknown when the read fails and replaces it when a read works", async () => {
+    const stub = stubBackend(SETTINGS);
+    stub.backend.listWakeModels.mockRejectedValueOnce(new Error("The wake model list could not be read."));
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("listening");
+    expect(badge("Wake model (dictation)")).toBe("Unknown");
+    expect(problem("Wake model (dictation)")).toBe("The wake model list could not be read.");
+    expect(Array.from(control("Wake model (dictation)", "select").options).map((option) => option.textContent)).toEqual([
+      "Hey Thalvi — Unknown",
+      "Hey Mycroft — Unknown",
+      "Hey Jarvis — Unknown",
+      "Custom model…",
+    ]);
+    stub.backend.listWakeModels.mockResolvedValueOnce(structuredClone(WAKE_MODELS_INFO));
+    stub.emit({ state: "loading", notice: "Loading." });
+    await settle();
+    expect(badge("Wake model (dictation)")).toBe("Ready");
+    expect(problem("Wake model (dictation)")).toBe("");
+    expect(Array.from(control("Wake model (dictation)", "select").options).map((option) => option.textContent)).toEqual([
+      "Hey Thalvi — Ready",
+      "Hey Mycroft — Not downloaded",
+      "Hey Jarvis — Not downloaded",
+      "Custom model…",
+    ]);
+  });
+
+  it("keeps the failed read error through picker changes and a refused save until a read works", async () => {
+    const stub = stubBackend(SETTINGS);
+    stub.backend.listWakeModels.mockRejectedValue(new Error("The wake model list could not be read."));
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("listening");
+    const option = control("Wake model (dictation)", "select").options[0];
+    stub.emit({ state: "loading", notice: "Loading." });
+    await settle();
+    expect(control("Wake model (dictation)", "select").options[0]).toBe(option);
+    choose(control("Wake model (dictation)", "select"), "hey_mycroft");
+    await settle();
+    expect(sent(stub).wake.capture.model).toBe("hey_mycroft");
+    expect(badge("Wake model (dictation)")).toBe("Unknown");
+    expect(problems("Wake model (dictation)")).toEqual(["The wake model list could not be read."]);
+
+    stub.backend.saveSettings.mockRejectedValueOnce("Permission denied.");
+    choose(control("Wake model (dictation)", "select"), "hey_jarvis");
+    await settle();
+    expect(problems("Wake model (dictation)")).toEqual(["The wake model list could not be read.", "Permission denied."]);
+
+    stub.backend.listWakeModels.mockResolvedValue(structuredClone(WAKE_MODELS_INFO));
+    stub.emit({ state: "listening" });
+    await settle();
+    expect(badge("Wake model (dictation)")).toBe("Not downloaded");
+    expect(problems("Wake model (dictation)")).toEqual(["Permission denied."]);
+  });
+
+  it("ignores an older read that finishes after a newer one", async () => {
+    const stub = stubBackend(SETTINGS);
+    let failOld: (error: Error) => void = () => undefined;
+    let finishNew: (models: WakeModelInfo[]) => void = () => undefined;
+    stub.backend.listWakeModels
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOld = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishNew = resolve; }));
+    mountSettings(root, stub.backend);
+    await settle();
+    stub.emit({ state: "loading", notice: "Loading." });
+    finishNew(structuredClone(WAKE_MODELS_INFO));
+    await settle();
+    goTo("listening");
+    expect(badge("Wake model (dictation)")).toBe("Ready");
+    failOld(new Error("The old read failed."));
+    await settle();
+    expect(badge("Wake model (dictation)")).toBe("Ready");
+    expect(problem("Wake model (dictation)")).toBe("");
+  });
+
+  it("shows a dictation model downloaded while the window stayed open and drops its failed download", async () => {
     const settings = {
       ...SETTINGS,
       wake: { ...SETTINGS.wake, capture: { model: "hey_jarvis", threshold: 0.5 } },
     };
     const stub = await openCapture(settings);
     expect(badge("Wake model (dictation)")).toBe("Not downloaded");
+    stub.backend.downloadWakeModel.mockRejectedValueOnce("The download broke off.");
+    within(rowOf("Wake model (dictation)"), "Download").click();
+    await settle();
+    expect(problems("Wake model (dictation)")).toEqual(["The download broke off."]);
     stub.backend.listWakeModels.mockResolvedValueOnce(
       WAKE_MODELS_INFO.map((info) => ({ ...info, cached: info.cached || info.name === "hey_jarvis" })),
     );
     stub.emit({ state: "loading", notice: "Downloading the wake word model." });
     await settle();
     expect(badge("Wake model (dictation)")).toBe("Ready");
+    expect(problems("Wake model (dictation)")).toEqual([]);
     expect(Array.from(control("Wake model (dictation)", "select").options).map((option) => option.textContent)).toEqual([
       "Hey Thalvi — Ready",
       "Hey Mycroft — Not downloaded",
@@ -2028,6 +2110,27 @@ describe("the fake backend's asynchronous Settings actions", () => {
     }
     expect(await speech()).toBe(!fails);
     expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ status: fails ? "failed" : "done" }));
+  });
+
+  it.each([false, true])("counts a slow wake model read as running until it settles (fails: %s)", async (fails) => {
+    vi.useFakeTimers();
+    const params = new URLSearchParams({ slow: "wake-list" });
+    if (fails) params.set("fail", "wake-list");
+    const backend = fakeBackend(params);
+    const running = (): unknown => Reflect.get(window, "__fakeRunning");
+    const read = backend.listWakeModels();
+    const outcome = read.then(
+      (models) => ({ models, failure: null }),
+      (failure: unknown) => ({ models: null, failure }),
+    );
+    expect(running()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(running()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const settled = await outcome;
+    if (fails) expect(settled.failure instanceof Error ? settled.failure.message : "").toBe("Thalvi could not read the wake models: the connection timed out.");
+    else expect(settled.models?.find((model) => model.name === "hey_mycroft")?.cached).toBe(false);
+    expect(running()).toBe(0);
   });
 });
 

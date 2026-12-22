@@ -160,7 +160,7 @@ function lengthenSettings(base: Settings): Settings {
 
 const SENTENCE = "Hey, I'm running a few minutes late, can we push the call to half past?";
 const SLOW_MS = 2000;
-type Operation = "wake-download" | "speech-download" | "save" | "update-check";
+type Operation = "wake-list" | "wake-download" | "speech-download" | "save" | "update-check";
 
 function script(text: (value: string) => string): Status[] {
   const words = SENTENCE.split(" ");
@@ -200,8 +200,27 @@ export function fakeBackend(params: URLSearchParams): Backend {
   const long = params.has("long");
   const text = (value: string): string => long ? lengthen(value) : value;
   const link = (value: string): string => long ? lengthenUrl(value) : value;
-  const complete = (operation: Operation, run: () => Promise<void>): Promise<void> =>
-    slow.has(operation) ? new Promise<void>((resolve) => { setTimeout(resolve, SLOW_MS); }).then(run) : run();
+  let running = 0;
+  const showRunning = (): void => {
+    Reflect.set(window, "__fakeRunning", running);
+  };
+  showRunning();
+  const begin = (): (() => void) => {
+    running += 1;
+    showRunning();
+    return () => {
+      running -= 1;
+      showRunning();
+    };
+  };
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    const end = begin();
+    return work.finally(end);
+  };
+  const complete = <T>(operation: Operation, run: () => Promise<T>): Promise<T> => {
+    const work = slow.has(operation) ? new Promise<void>((resolve) => { setTimeout(resolve, SLOW_MS); }).then(run) : run();
+    return track(work);
+  };
   const statuses = script(text);
   const pinned = params.get("at");
   let index = 0;
@@ -453,7 +472,10 @@ export function fakeBackend(params: URLSearchParams): Backend {
     copyLoginLine: () => Promise.resolve(),
     validateSpeechModelFolder: (path) =>
       path.includes("missing") ? Promise.reject(new Error(text("Missing required file: tokens.txt"))) : Promise.resolve(),
-    listWakeModels: () => Promise.resolve(structuredClone(wakeModels)),
+    listWakeModels: () => complete("wake-list", () => {
+      if (fail.has("wake-list")) return Promise.reject(new Error(text("Thalvi could not read the wake models: the connection timed out.")));
+      return Promise.resolve(structuredClone(wakeModels));
+    }),
     validateWakeModels: (capture) => {
       if (!wakeModels.some((info) => info.name === capture) && (capture.includes("bad") || capture.includes("missing") || !capture.endsWith(".onnx"))) {
         return Promise.reject(new Error(text(`The wake model ${capture} could not be loaded: not a wake model.`)));
@@ -552,11 +574,13 @@ export function fakeBackend(params: URLSearchParams): Backend {
     onUpdate: (listener) => updateListeners.push(listener),
     checkForUpdates: () => {
       tell({ phase: { state: "checking" }, notes: null, notice: null });
+      const end = begin();
       setTimeout(() => {
         const phase: UpdateState["phase"] = fail.has("update-check")
           ? { state: "failed", message: text("Thalvi could not check for updates: the connection timed out.") }
           : { state: "upToDate" };
         tell({ phase, notes: null, notice: null });
+        end();
       }, slow.has("update-check") ? SLOW_MS : 800);
       return Promise.resolve();
     },
