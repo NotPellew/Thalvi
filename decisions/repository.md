@@ -27,6 +27,9 @@ Branches, CI, checks and releases.
   Linux WebGPU/ONNX integration opt out narrowly, each block with `// SAFETY:`.
   Why: desktop control and GPU discovery/placement need raw native calls.
   Rejected: workspace `forbid` (prevents these integrations), `unsafe` allowed everywhere.
+- **Outside issues are held.** `issue-hold` trusts named logins and keeps `ready` off everyone else's issues;
+  11 older `ghost` issues are exempt by number. Why: the repository is public and `ready` marks work an agent takes.
+  Rejected: the author association (`CONTRIBUTOR` needs one merged commit), limiting who may set `ready` (no such permission).
 - **Commit checks run on `pull_request`.** They need only read access, and
   changes to them take effect in the PR that makes them. Rejected:
   `pull_request_target`, which runs the base branch's workflow definition.

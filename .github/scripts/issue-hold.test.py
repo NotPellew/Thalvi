@@ -28,8 +28,6 @@ class EventCheck(unittest.TestCase):
             "owner-opened.json": [],
             "owner-reopened-ready.json": [],
             "owner-labeled-ready.json": [],
-            "agents-bot-opened.json": [],
-            "agents-bot-labeled-ready.json": [],
             "actions-bot-opened.json": [],
             "actions-bot-labeled-ready.json": [],
             "outside-contributor-opened.json": [("401", "add", "needs-decision")],
@@ -41,6 +39,8 @@ class EventCheck(unittest.TestCase):
                 ("404", "remove", "ready"),
             ],
             "outside-labeled-other.json": [],
+            "legacy-ghost-reopened-ready.json": [],
+            "new-ghost-opened-ready.json": [("1196", "add", "needs-decision"), ("1196", "remove", "ready")],
             "pull-request-labeled-ready.json": [],
         }
         for fixture, want in cases.items():
@@ -74,7 +74,7 @@ class SweepCheck(unittest.TestCase):
         fixture = (FIXTURES / "open-issues.json").read_text(encoding="utf-8")
         result = run("classify", stdin=fixture)
         self.assertIn("#201 NotPellew (User, OWNER): trusted, no change", result.stdout)
-        self.assertIn("#202 notpellew-agents[bot] (Bot, NONE): trusted, no change", result.stdout)
+        self.assertIn("#1001 ghost (User, NONE): legacy ghost, no change", result.stdout)
         self.assertIn("#203 github-actions[bot] (Bot, NONE): trusted, no change", result.stdout)
         self.assertIn("#204 outside-user (User, NONE): would add needs-decision, remove ready", result.stdout)
         self.assertIn("#206 outside-newcomer (User, FIRST_TIME_CONTRIBUTOR): no change", result.stdout)

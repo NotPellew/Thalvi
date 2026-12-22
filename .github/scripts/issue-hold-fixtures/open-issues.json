@@ -9,11 +9,11 @@
     "labels": [{"name": "ready"}]
   },
   {
-    "number": 202,
-    "title": "Agents bot issue",
-    "body": "Agents bot issue",
+    "number": 1001,
+    "title": "Legacy ghost issue",
+    "body": "Legacy ghost issue",
     "state": "open",
-    "user": {"login": "notpellew-agents[bot]", "type": "Bot"},
+    "user": {"login": "ghost", "type": "User"},
     "author_association": "NONE",
     "labels": [{"name": "ready"}]
   },

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prints label changes that hold issues from outside authors.
 
-Trusted authors are the repository owner, notpellew-agents[bot] and github-actions[bot].
+Trusted authors are the repository owner and github-actions[bot].
 Only the issue number, author login/type/association and label names are read.
 
 Usage:
@@ -15,7 +15,10 @@ import json
 import sys
 from pathlib import Path
 
-TRUSTED = frozenset({"notpellew", "notpellew-agents[bot]", "github-actions[bot]"})
+TRUSTED = frozenset({"notpellew", "github-actions[bot]"})
+# Open issues GitHub reported as author "ghost" when the hold was added. Numbers, because every
+# deleted account shows up as "ghost".
+LEGACY_GHOST = frozenset({652, 653, 755, 757, 764, 767, 772, 773, 778, 779, 1001})
 READY = "ready"
 NEEDS_DECISION = "needs-decision"
 
@@ -39,7 +42,7 @@ def is_pull_request(issue: dict) -> bool:
 
 
 def issue_changes(issue: dict, add_hold: bool, extra_labels: tuple[str, ...] = ()) -> list[tuple[int, str, str]]:
-    if is_pull_request(issue) or is_trusted(issue):
+    if is_pull_request(issue) or is_trusted(issue) or issue["number"] in LEGACY_GHOST:
         return []
     number = issue["number"]
     present = labels(issue) | set(extra_labels)
@@ -104,14 +107,17 @@ def classify(issues: list[dict]) -> int:
         login = user.get("login", "")
         kind = user.get("type", "")
         association = issue.get("author_association", "")
-        trusted = is_trusted(issue)
         changes = issue_changes(issue, add_hold=True)
         if changes:
             changing += 1
             detail = ", ".join(f"{action} {label}" for _, action, label in changes)
             outcome = f"would {detail}"
+        elif is_trusted(issue):
+            outcome = "trusted, no change"
+        elif issue["number"] in LEGACY_GHOST:
+            outcome = "legacy ghost, no change"
         else:
-            outcome = "trusted, no change" if trusted else "no change"
+            outcome = "no change"
         print(f"#{issue['number']} {login} ({kind}, {association}): {outcome}")
     print(f"classified {len(open_issues)} open issues; {changing} would change")
     return 0
