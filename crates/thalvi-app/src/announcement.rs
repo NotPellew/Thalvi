@@ -252,6 +252,9 @@ pub(crate) mod tests {
         }
     }
 
+    const UNREACHABLE_SERVER: &str = "Thalvi could not reach the speech server \"Settings → Speech & spelling\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.";
+    const MODEL_NOT_READY: &str = "The speech model \"Settings → Providers\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.";
+
     fn recognizer_failed(headline: &str, notice: &str) -> Status {
         Status::Failed {
             notice: notice.to_owned(),
@@ -341,14 +344,8 @@ pub(crate) mod tests {
                 "Speech recognition failed — Settings",
                 &format!("The speech server reported: {SECRET}"),
             ),
-            recognizer_failed(
-                "Can't reach speech server — Settings",
-                "Thalvi could not reach the speech server \"Settings → Speech & spelling\" at ws://127.0.0.1:9 (connection refused). Check that it is running, or fix its address under Settings → Providers.",
-            ),
-            recognizer_failed(
-                "Speech model not ready — Settings",
-                "The speech model \"Settings → Providers\" (nemotron_160ms) was not ready after 8 seconds. Nothing was delivered. Wait for it to finish loading, or pick another under Settings → Speech & spelling.",
-            ),
+            recognizer_failed("Can't reach speech server — Settings", UNREACHABLE_SERVER),
+            recognizer_failed("Speech model not ready — Settings", MODEL_NOT_READY),
             Status::Paused,
             loading(),
             Status::Listening,
