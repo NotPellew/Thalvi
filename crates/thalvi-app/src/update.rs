@@ -1566,7 +1566,8 @@ mod tests {
         rig.usable();
         Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
         assert_eq!(
-            rig.fake.script().downloads, 0,
+            rig.fake.script().downloads,
+            0,
             "the automatic check skipped the failed version"
         );
 
@@ -1585,16 +1586,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_newer_version_supersedes_a_failed_install() {
         let (rig, _) = restart_after_failed_install("No space left on device.");
-        rig.fake.script().answers.extend([
-            Answer::Offer("0.2.0"),
-            Answer::Offer("0.3.0"),
-        ]);
+        rig.fake
+            .script()
+            .answers
+            .extend([Answer::Offer("0.2.0"), Answer::Offer("0.3.0")]);
         rig.host.log().stops.push_back(Stop::Stopped);
         rig.usable();
         // The first automatic check offers the version that failed: skipped.
         Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
         assert_eq!(
-            rig.fake.script().downloads, 0,
+            rig.fake.script().downloads,
+            0,
             "the failed version is not downloaded"
         );
         // A day later the feed offers a newer version: downloaded as usual.
@@ -1604,10 +1606,7 @@ mod tests {
             script.downloads, 1,
             "a newer version is downloaded as usual"
         );
-        assert_eq!(
-            script.installs,
-            [("0.3.0".to_owned(), b"package".to_vec())]
-        );
+        assert_eq!(script.installs, [("0.3.0".to_owned(), b"package".to_vec())]);
         assert_eq!(rig.host.log().relaunches, [None]);
     }
 
