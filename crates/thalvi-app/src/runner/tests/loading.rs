@@ -698,9 +698,11 @@ async fn a_wake_head_downloaded_after_a_failed_first_start_starts_the_engine() {
             // The model is downloaded; saving the same config again must start the engine.
             cached.set(true);
             link.send(Control::Apply(Box::new(config)));
-            status_until(&mut status, "the engine did not start after the download", |shown| {
-                matches!(shown, Status::Listening)
-            })
+            status_until(
+                &mut status,
+                "the engine did not start after the download",
+                |shown| matches!(shown, Status::Listening),
+            )
             .await;
 
             let used = loaded.borrow().last().cloned();

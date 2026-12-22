@@ -589,8 +589,7 @@ async fn a_look_change_saved_while_the_engine_starts_still_opens_the_microphone(
                 // `start` reads it as pending and returns without opening.
                 script.link.send(Control::Apply(Box::new(change)));
                 pump_until(&format!("{label}: the microphone did not open"), || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                        && script.opens.get() >= 1
+                    matches!(&*script.status.borrow(), Status::Listening) && script.opens.get() >= 1
                 })
                 .await;
                 script.stop().await;
@@ -673,9 +672,10 @@ async fn a_look_change_saved_while_the_engine_rebuilds_still_opens_the_microphon
                 })));
                 load_release.send(()).unwrap();
 
-                pump_until(&format!("{label}: the microphone did not open after the rebuild"), || {
-                    link.status() == Status::Listening
-                })
+                pump_until(
+                    &format!("{label}: the microphone did not open after the rebuild"),
+                    || link.status() == Status::Listening,
+                )
                 .await;
                 link.send(Control::Quit);
                 running.await.unwrap();
