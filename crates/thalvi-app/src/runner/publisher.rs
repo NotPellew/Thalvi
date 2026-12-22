@@ -236,7 +236,7 @@ impl Publisher {
 
     /// Takes the speech model load failure off the status, if it still shows it, so the next load
     /// shows its progress or stays paused.
-    pub(super) fn load_started(&self, paused: bool) {
+    pub(super) fn load_started(&self, resting: Mode) {
         let Some(failure) = self
             .load_failure
             .lock()
@@ -247,7 +247,7 @@ impl Publisher {
         };
         self.update(|view| {
             if view.mode == Mode::Failed(failure) {
-                view.mode = if paused { Mode::Paused } else { Mode::Idle };
+                view.mode = resting;
             }
         });
     }

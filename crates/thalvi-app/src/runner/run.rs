@@ -224,7 +224,7 @@ impl<S: Rig> Runner<S> {
         if let Some(loading) = self.loading.take() {
             loading.abort();
         }
-        self.publisher.load_started(self.paused);
+        self.publisher.load_started(self.resting_mode());
         let local = self
             .session
             .as_ref()

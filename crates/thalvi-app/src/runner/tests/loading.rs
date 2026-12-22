@@ -273,7 +273,7 @@ async fn a_download_after_a_failed_load_takes_the_failure_off_and_the_reload_sho
     );
     assert!(reload_wanted(true, Some(&local)), "the model is not loaded");
 
-    publisher.load_started(false);
+    publisher.load_started(Mode::Idle);
     publisher.loading(Some(Step::Reading));
     assert!(
         matches!(*status.borrow(), Status::Loading { .. }),
@@ -301,7 +301,7 @@ async fn a_reload_takes_off_only_the_failure_a_model_load_showed() {
         publisher.mode(Mode::Idle);
         load_showing(&local, &publisher).await;
         publisher.mode(then);
-        publisher.load_started(false);
+        publisher.load_started(Mode::Idle);
         assert_eq!(publisher.view().mode, shown, "{case}");
     }
 }
@@ -763,38 +763,20 @@ async fn a_failed_model_load_shows_whenever_the_microphone_opens_until_the_model
     }
 }
 
-/// Fails the first load after the first gate, and loads after the second.
-struct FailsThenGated {
-    loads: std::sync::atomic::AtomicU32,
-    entered: mpsc::UnboundedSender<()>,
-    gates: [std::sync::Mutex<Option<oneshot::Receiver<()>>>; 2],
-}
+/// Each load shows its step, waits for its gate, then fails or loads as listed.
+struct EachGated(std::sync::Mutex<std::vec::IntoIter<(Step, oneshot::Receiver<()>, bool)>>);
 
-impl ModelSource for FailsThenGated {
+impl ModelSource for EachGated {
     type Model = NoModel;
 
     async fn load(
         &self,
         step: impl Fn(Step) + Send + Sync,
     ) -> Result<NoModel, thalvi_desktop::recognizer::RecognizerError> {
-        let load = self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.entered.send(());
-        let (step_shown, failed) = if load == 0 {
-            (Step::Fetching(gpu_files()), true)
-        } else {
-            (
-                Step::Fetching(cpu_files(CatalogSpeech::Nemotron160ms)),
-                false,
-            )
-        };
-        step(step_shown);
-        let gate = self.gates[usize::try_from(load).unwrap()]
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap();
+        let (shown, gate, fails) = self.0.lock().unwrap().next().unwrap();
+        step(shown);
         let _ = gate.await;
-        if failed {
+        if fails {
             Err(thalvi_desktop::recognizer::RecognizerError::said(
                 "Could not download the speech model.",
             ))
@@ -811,18 +793,16 @@ async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listen
         let reload_step = Step::Fetching(cpu_files(CatalogSpeech::Nemotron160ms));
         LocalSet::new()
             .run_until(async move {
-                let (entered_tx, mut entered) = mpsc::unbounded_channel();
                 let (first_release, first_gate) = oneshot::channel();
                 let (second_release, second_gate) = oneshot::channel();
                 let local = LocalRecognizer::new(
-                    FailsThenGated {
-                        loads: std::sync::atomic::AtomicU32::new(0),
-                        entered: entered_tx,
-                        gates: [
-                            std::sync::Mutex::new(Some(first_gate)),
-                            std::sync::Mutex::new(Some(second_gate)),
-                        ],
-                    },
+                    EachGated(std::sync::Mutex::new(
+                        Vec::from([
+                            (Step::Fetching(gpu_files()), first_gate, true),
+                            (reload_step, second_gate, false),
+                        ])
+                        .into_iter(),
+                    )),
                     "test",
                     "test",
                     Recorder::disabled().metrics(),
@@ -835,10 +815,10 @@ async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listen
                         ..FedOptions::default()
                     },
                 );
-                tokio::time::timeout(WAIT, entered.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
+                yield_until("the first load did not show its step", || {
+                    script.link.publisher.view().loading == Some(Step::Fetching(gpu_files()))
+                })
+                .await;
                 script.link.send(Control::Overlay(Some(Failure {
                     kind: FailureKind::Other,
                     headline: "Status overlay unavailable".to_owned(),
@@ -869,10 +849,6 @@ async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listen
                     .send(Control::ReloadSpeechModel(ListedSpeech::Catalog(
                         CatalogSpeech::ALL[0],
                     )));
-                tokio::time::timeout(WAIT, entered.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
                 yield_until("the reload did not show its step", || {
                     script.link.publisher.view().loading == Some(reload_step)
                 })
