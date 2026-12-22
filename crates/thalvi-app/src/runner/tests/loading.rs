@@ -273,7 +273,7 @@ async fn a_download_after_a_failed_load_takes_the_failure_off_and_the_reload_sho
     );
     assert!(reload_wanted(true, Some(&local)), "the model is not loaded");
 
-    publisher.load_started();
+    publisher.load_started(false);
     publisher.loading(Some(Step::Reading));
     assert!(
         matches!(*status.borrow(), Status::Loading { .. }),
@@ -301,7 +301,7 @@ async fn a_reload_takes_off_only_the_failure_a_model_load_showed() {
         publisher.mode(Mode::Idle);
         load_showing(&local, &publisher).await;
         publisher.mode(then);
-        publisher.load_started();
+        publisher.load_started(false);
         assert_eq!(publisher.view().mode, shown, "{case}");
     }
 }
@@ -757,6 +757,150 @@ async fn a_failed_model_load_shows_whenever_the_microphone_opens_until_the_model
                     "{case}: resumed: {:?}",
                     *script.status.borrow()
                 );
+                script.stop().await;
+            })
+            .await;
+    }
+}
+
+/// Fails the first load after the first gate, and loads after the second.
+struct FailsThenGated {
+    loads: std::sync::atomic::AtomicU32,
+    entered: mpsc::UnboundedSender<()>,
+    gates: [std::sync::Mutex<Option<oneshot::Receiver<()>>>; 2],
+}
+
+impl ModelSource for FailsThenGated {
+    type Model = NoModel;
+
+    async fn load(
+        &self,
+        step: impl Fn(Step) + Send + Sync,
+    ) -> Result<NoModel, thalvi_desktop::recognizer::RecognizerError> {
+        let load = self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.entered.send(());
+        let (step_shown, failed) = if load == 0 {
+            (Step::Fetching(gpu_files()), true)
+        } else {
+            (
+                Step::Fetching(cpu_files(CatalogSpeech::Nemotron160ms)),
+                false,
+            )
+        };
+        step(step_shown);
+        let gate = self.gates[usize::try_from(load).unwrap()]
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap();
+        let _ = gate.await;
+        if failed {
+            Err(thalvi_desktop::recognizer::RecognizerError::said(
+                "Could not download the speech model.",
+            ))
+        } else {
+            Ok(NoModel)
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listening() {
+    for paused in [true, false] {
+        let case = if paused { "paused" } else { "listening" };
+        let reload_step = Step::Fetching(cpu_files(CatalogSpeech::Nemotron160ms));
+        LocalSet::new()
+            .run_until(async move {
+                let (entered_tx, mut entered) = mpsc::unbounded_channel();
+                let (first_release, first_gate) = oneshot::channel();
+                let (second_release, second_gate) = oneshot::channel();
+                let local = LocalRecognizer::new(
+                    FailsThenGated {
+                        loads: std::sync::atomic::AtomicU32::new(0),
+                        entered: entered_tx,
+                        gates: [
+                            std::sync::Mutex::new(Some(first_gate)),
+                            std::sync::Mutex::new(Some(second_gate)),
+                        ],
+                    },
+                    "test",
+                    "test",
+                    Recorder::disabled().metrics(),
+                );
+                let mut script = FedRun::configured(
+                    false,
+                    paused,
+                    FedOptions {
+                        local: Some(Arc::new(local)),
+                        ..FedOptions::default()
+                    },
+                );
+                tokio::time::timeout(WAIT, entered.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                script.link.send(Control::Overlay(Some(Failure {
+                    kind: FailureKind::Other,
+                    headline: "Status overlay unavailable".to_owned(),
+                    notice: "The overlay surface closed.".to_owned(),
+                    causes: Vec::new(),
+                })));
+                status_until(
+                    &mut script.status,
+                    "the overlay failure was not shown",
+                    |status| {
+                        matches!(status, Status::Failed { headline, .. }
+                            if headline == "Status overlay unavailable")
+                    },
+                )
+                .await;
+                first_release.send(()).unwrap();
+                status_until(
+                    &mut script.status,
+                    "the model load failure did not replace the overlay failure",
+                    |status| {
+                        matches!(status, Status::Failed { notice, .. }
+                            if notice.starts_with("Could not download the speech model."))
+                    },
+                )
+                .await;
+                script
+                    .link
+                    .send(Control::ReloadSpeechModel(ListedSpeech::Catalog(
+                        CatalogSpeech::ALL[0],
+                    )));
+                tokio::time::timeout(WAIT, entered.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                yield_until("the reload did not show its step", || {
+                    script.link.publisher.view().loading == Some(reload_step)
+                })
+                .await;
+                let during = script.link.status();
+                second_release.send(()).unwrap();
+                pump_until("the reload did not finish", || {
+                    script.link.publisher.view().loading.is_none()
+                })
+                .await;
+                script.checkpoint().await;
+                let ended = script.link.status();
+                if paused {
+                    assert_eq!(ended, Status::Paused, "{case}: after the reload");
+                    assert_eq!(during, Status::Paused, "{case}: while reloading");
+                } else {
+                    let progress = Status::Loading {
+                        notice: load_notice(reload_step),
+                        downloading: true,
+                    };
+                    assert_eq!(during, progress, "{case}: the reload shows its progress");
+                    assert_eq!(
+                        script.link.publisher.view().mode,
+                        Mode::Idle,
+                        "{case}: after the reload"
+                    );
+                    assert_eq!(ended, Status::Listening, "{case}: after the reload");
+                }
                 script.stop().await;
             })
             .await;
