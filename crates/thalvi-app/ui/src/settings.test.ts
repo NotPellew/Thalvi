@@ -5392,6 +5392,20 @@ describe("focus after Add and Remove in Settings lists", () => {
       expect(document.activeElement).toBe(expected());
     },
   );
+
+  it("keeps a focused word chip in place when the app's status changes", async () => {
+    const stub = stubBackend({ ...SETTINGS, stt: twoPhrases });
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("recognition");
+    await settle();
+    const remove = labelled("Remove Cybrex2");
+    remove.focus();
+    stub.emit({ state: "recordingAudio" });
+    await settle();
+    // A rebuilt chip has to be focused again, and focusing it scrolls Settings back to the word list.
+    expect(document.activeElement).toBe(remove);
+  });
 });
 
 describe("desktop control", () => {

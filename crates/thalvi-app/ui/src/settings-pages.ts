@@ -95,6 +95,8 @@ export interface PageContext {
     look: (look: Look) => void;
     /** The app's state changed, so what a page shows from disk may be out of date. */
     refresh: () => void;
+    /** The held word list was read again. */
+    words: () => void;
     /** The update's state changed. */
     update: (state: UpdateState) => void;
   };
@@ -644,7 +646,8 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
       enabled = on;
       input.disabled = !on;
       add.disabled = !on;
-      render();
+      // Not a render: status changes come here, and focusing a rebuilt chip scrolls Settings back to it.
+      for (const remove of removes) remove.disabled = !on;
     },
     render,
   };
@@ -2597,11 +2600,7 @@ function speech(context: PageContext): SpeechRows {
   }
 
   const words = wordListTable(context);
-  const beforeWordsRefresh = context.live.refresh;
-  context.live.refresh = () => {
-    beforeWordsRefresh();
-    words.render();
-  };
+  context.live.words = words.render;
   const wordProblem = note();
   words.node.append(wordProblem);
   const learned = learning(context);

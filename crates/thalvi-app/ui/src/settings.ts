@@ -187,6 +187,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     opened: () => undefined,
     look: () => undefined,
     refresh: () => undefined,
+    words: () => undefined,
     update: () => undefined,
   };
   const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
@@ -406,7 +407,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       const loaded = await backend.getSettings();
       if (loaded.stt.phrases === undefined) delete settings.stt.phrases;
       else settings.stt.phrases = loaded.stt.phrases;
-      refresh();
+      live.words();
     }).catch((error: unknown) => {
       loadFailure = errorText(error);
       feedback();
