@@ -9,7 +9,7 @@ mod german;
 
 use german::{
     german_clock_word, german_continues, german_digits, german_estimate, german_hyphen_digits,
-    german_replacement, german_value,
+    german_minute, german_replacement, german_value,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -374,17 +374,27 @@ fn kept_in_context(
                     && matches!(before, Some("half" | "quarter")))
         }
         Tongue::German => {
+            let ends_phrase = tokens
+                .get(at + 1)
+                .filter(|word| whitespace_between(text, &tokens[at], word))
+                .is_none_or(|next| next.lower == "uhr");
+            let minute_before = at
+                .checked_sub(2)
+                .and_then(|index| tokens.get(index))
+                .is_some_and(|minute| {
+                    german_minute(&minute.lower).is_some()
+                        && whitespace_between(text, minute, &tokens[at - 1])
+                        && whitespace_between(text, &tokens[at - 1], &tokens[at])
+                });
             ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
                 && german_estimate(text, tokens, at, protected))
                 || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))
-                // A punctuation mark after the hour ends the phrase like the end of the text.
+                // The hour stays a word after a spoken minute ("fünf vor drei geht es los")
+                // and at the end of its phrase or before "Uhr".
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
-                    && tokens
-                        .get(at + 1)
-                        .filter(|word| whitespace_between(text, &tokens[at], word))
-                        .is_none_or(|next| next.lower == "uhr"))
+                    && (minute_before || ends_phrase))
         }
         Tongue::Other => false,
     }
@@ -909,6 +919,16 @@ mod tests {
             ("fünf Minuten vor drei", "5 Minuten vor drei"),
             ("vor fünfzehn Minuten", "vor 15 Minuten"),
             ("nach fünf Stunden", "nach 5 Stunden"),
+            ("nach drei Tagen", "nach 3 Tagen"),
+            (
+                "Es ist fünf vor drei geht es los.",
+                "Es ist fünf vor drei geht es los.",
+            ),
+            (
+                "Erst danach. Fünf vor drei geht es los.",
+                "Erst danach. Fünf vor drei geht es los.",
+            ),
+            ("zehn nach acht fahren wir", "zehn nach acht fahren wir"),
         ]
     }
 

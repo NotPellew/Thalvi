@@ -169,7 +169,7 @@ pub(super) fn german_value(word: &str) -> Option<u64> {
     german_below_1000(word)
 }
 
-fn german_minute(word: &str) -> Option<u64> {
+pub(super) fn german_minute(word: &str) -> Option<u64> {
     let value = german_part(word)?;
     (value <= 59).then_some(value)
 }
