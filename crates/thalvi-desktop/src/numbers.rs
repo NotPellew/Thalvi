@@ -378,14 +378,24 @@ fn kept_in_context(
                 .get(at + 1)
                 .filter(|word| whitespace_between(text, &tokens[at], word))
                 .is_none_or(|next| next.lower == "uhr");
-            let minute_before = at
-                .checked_sub(2)
-                .and_then(|index| tokens.get(index))
-                .is_some_and(|minute| {
-                    german_minute(&minute.lower).is_some()
-                        && whitespace_between(text, minute, &tokens[at - 1])
-                        && whitespace_between(text, &tokens[at - 1], &tokens[at])
-                });
+            let minute_before = matches!(previous, Some("nach" | "vor"))
+                && current.is_some_and(german_clock_word)
+                && at
+                    .checked_sub(2)
+                    .and_then(|index| tokens.get(index))
+                    .is_some_and(|minute| {
+                        german_digits(&minute.lower).is_none()
+                            && german_minute(&minute.lower).is_some()
+                            && at
+                                .checked_sub(3)
+                                .and_then(|index| tokens.get(index))
+                                .is_none_or(|longer| {
+                                    !(whitespace_between(text, longer, minute)
+                                        && german_continues(&longer.lower))
+                                })
+                            && whitespace_between(text, minute, &tokens[at - 1])
+                            && whitespace_between(text, &tokens[at - 1], &tokens[at])
+                    });
             ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
                 && german_estimate(text, tokens, at, protected))
                 || matches!(previous, Some("halb"))
@@ -929,6 +939,17 @@ mod tests {
                 "Erst danach. Fünf vor drei geht es los.",
             ),
             ("zehn nach acht fahren wir", "zehn nach acht fahren wir"),
+            (
+                "Wir spielen fünf gegen fünf auf dem Platz.",
+                "Wir spielen 5 gegen 5 auf dem Platz.",
+            ),
+            ("zehn nach fünfzig Jahren", "10 nach 50 Jahren"),
+            ("fünf vor hundert Leuten", "5 vor 100 Leuten"),
+            ("Es waren 40 vor zwei Jahren.", "Es waren 40 vor 2 Jahren."),
+            (
+                "Er stieg auf zwei Komma fünf nach drei Stunden.",
+                "Er stieg auf 2,5 nach 3 Stunden.",
+            ),
         ]
     }
 
