@@ -639,6 +639,8 @@ impl FedRun {
         use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeWake};
         use thalvi_desktop::recognizer::FakeRecognizer;
 
+        // Before the runner can log: a line first logged while the capture starts can stay off.
+        take_warnings();
         let (wake_detector, wake) = FakeWake::new();
         let (recognizer, server) = FakeRecognizer::new();
         let (cues, cue_control) = FakeCuePlayer::new();
@@ -816,8 +818,8 @@ impl std::io::Write for ThreadLog {
     }
 }
 
-/// Takes the warnings this thread logged since the last call; the first call in the process starts
-/// keeping them.
+/// Takes the warnings this thread logged since the last call or [`FedRun`]; the first call in the
+/// process starts keeping them.
 fn take_warnings() -> Vec<String> {
     static KEEPING: std::sync::Once = std::sync::Once::new();
     KEEPING.call_once(|| {

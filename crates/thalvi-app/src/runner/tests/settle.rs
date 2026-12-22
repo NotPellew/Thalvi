@@ -285,7 +285,6 @@ async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupport
                     0,
                 ),
             ] {
-                take_warnings();
                 let calls = Arc::new(Mutex::new(Vec::new()));
                 let seen = Arc::clone(&calls);
                 let failure = error.clone();

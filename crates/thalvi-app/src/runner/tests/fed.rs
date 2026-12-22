@@ -604,7 +604,6 @@ async fn scripted_feed_keeps_pause_keys_retry_and_a_connected_microphone() {
                         script.stop().await;
                     }
                     KeptFeed::Retry => {
-                        take_warnings();
                         for (attempt, before_retry_ms) in
                             [(1, 999), (2, 1_999), (3, 4_999), (4, 4_999)]
                         {
