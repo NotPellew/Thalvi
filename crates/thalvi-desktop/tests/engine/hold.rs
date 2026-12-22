@@ -400,6 +400,60 @@ async fn an_interrupted_listener_keeps_a_hold_or_reports_a_tap_before_it_resumes
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tap_before_a_held_press_is_told_once_and_kept_out_of_its_capture() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut rig, mut engine, mut frames) = Rig::new("{}");
+            let trigger = {
+                let mut listening = Box::pin(engine.listen(&mut frames));
+                tokio::select! {
+                    biased;
+                    result = &mut listening => panic!("listener ended: {result:?}"),
+                    () = std::future::ready(()) => {}
+                }
+                settle().await;
+                rig.key.set(true);
+                rig.key.set(false);
+                rig.key.set(true);
+                tokio::time::timeout(ms(5), &mut listening)
+                    .await
+                    .expect("the held press must start a capture")
+                    .unwrap()
+            };
+            assert_eq!(trigger, WakeTrigger::Key);
+            assert_eq!(
+                rig.notices(),
+                [Refusal::TooQuick.notice()],
+                "the idle tap is told when the held press is taken"
+            );
+            let task = tokio::task::spawn_local(async move {
+                let outcome = engine.capture(&mut frames, None).await;
+                let ignored = engine.take_ignored();
+                engine.finish().await;
+                (outcome, ignored)
+            });
+            settle().await;
+            rig.server.ready();
+            rig.at(100).await;
+            rig.key.set(false);
+            settle().await;
+            let (outcome, ignored) = finished(task).await;
+            assert_eq!(outcome, failed(CaptureError::HoldTooShort));
+            assert_eq!(
+                ignored,
+                [],
+                "the idle tap is not left to the capture started by the hold"
+            );
+            assert_eq!(
+                rig.notices(),
+                [Refusal::TooQuick.notice()],
+                "the capture does not report the idle tap as a refusal"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_press_after_the_callers_last_check_survives_resuming_the_listener() {
     let (rig, mut engine, mut frames) = Rig::new("{}");
     let mut presses = engine.stop_listening();
