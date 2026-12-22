@@ -222,12 +222,8 @@ fn wide_span_case() -> SpanCase {
 fn the_span_keeps_only_the_users_edit_between_the_anchors() {
     for case in span_cases().into_iter().chain([wide_span_case()]) {
         let mut spans = Spans::new("cyber x2");
-        if spans.observe(&case.first).is_break() {
-            assert_eq!(spans.kept(), case.expected.as_deref(), "{}", case.label);
-            continue;
-        }
-        for text in case.later {
-            if spans.observe(&text).is_break() {
+        for text in std::iter::once(&case.first).chain(case.later.iter()) {
+            if spans.observe(text).is_break() {
                 break;
             }
         }
