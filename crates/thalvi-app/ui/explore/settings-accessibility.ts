@@ -12,22 +12,6 @@ const viewports = [
 ] as const;
 const PINNED_TIME = new Date("2026-11-17T12:00:00Z");
 
-interface AxeViolation {
-  id: string;
-  impact: string | null;
-  help: string;
-  nodes: { target: (string | string[])[]; html: string; failureSummary: string | undefined }[];
-}
-
-interface AxeResults {
-  violations: AxeViolation[];
-}
-
-/** The in-page axe runner; defined by `page.addScriptTag`. */
-interface AxeWindow {
-  axe: { run(context: Document): Promise<AxeResults> };
-}
-
 async function open(page: Page, url: string): Promise<void> {
   await page.clock.setFixedTime(PINNED_TIME);
   await page.goto(url);
@@ -40,8 +24,7 @@ async function open(page: Page, url: string): Promise<void> {
 
 async function scan(page: Page, where: string): Promise<string[]> {
   const violations = await page.evaluate(async () => {
-    const runner = (window as unknown as AxeWindow).axe;
-    const results = await runner.run(document);
+    const results = await (window as unknown as { axe: typeof axe }).axe.run(document);
     return results.violations;
   });
   return violations.flatMap((violation) => violation.nodes.map((node) => {
