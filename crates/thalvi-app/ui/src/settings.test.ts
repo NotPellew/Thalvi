@@ -1066,6 +1066,33 @@ describe("the wake word picker", () => {
     expect(badge("Wake model (dictation)")).toBe("Ready");
   });
 
+  it("says the wake model state is unknown when the read fails and replaces it when a read works", async () => {
+    const stub = stubBackend(SETTINGS);
+    stub.backend.listWakeModels.mockRejectedValueOnce(new Error("The wake model list could not be read."));
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("listening");
+    expect(badge("Wake model (dictation)")).toBe("Unknown");
+    expect(problem("Wake model (dictation)")).toBe("The wake model list could not be read.");
+    expect(Array.from(control("Wake model (dictation)", "select").options).map((option) => option.textContent)).toEqual([
+      "Hey Thalvi — Unknown",
+      "Hey Mycroft — Unknown",
+      "Hey Jarvis — Unknown",
+      "Custom model…",
+    ]);
+    stub.backend.listWakeModels.mockResolvedValueOnce(structuredClone(WAKE_MODELS_INFO));
+    stub.emit({ state: "loading", notice: "Loading." });
+    await settle();
+    expect(badge("Wake model (dictation)")).toBe("Ready");
+    expect(problem("Wake model (dictation)")).toBe("");
+    expect(Array.from(control("Wake model (dictation)", "select").options).map((option) => option.textContent)).toEqual([
+      "Hey Thalvi — Ready",
+      "Hey Mycroft — Not downloaded",
+      "Hey Jarvis — Not downloaded",
+      "Custom model…",
+    ]);
+  });
+
   it("shows a dictation model downloaded while the window stayed open", async () => {
     const settings = {
       ...SETTINGS,
@@ -2028,6 +2055,27 @@ describe("the fake backend's asynchronous Settings actions", () => {
     }
     expect(await speech()).toBe(!fails);
     expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ status: fails ? "failed" : "done" }));
+  });
+
+  it.each([false, true])("counts a slow wake model read as running until it settles (fails: %s)", async (fails) => {
+    vi.useFakeTimers();
+    const params = new URLSearchParams({ slow: "wake-list" });
+    if (fails) params.set("fail", "wake-list");
+    const backend = fakeBackend(params);
+    const running = (): unknown => Reflect.get(window, "__fakeRunning");
+    const read = backend.listWakeModels();
+    const outcome = read.then(
+      (models) => ({ models, failure: null }),
+      (failure: unknown) => ({ models: null, failure }),
+    );
+    expect(running()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(running()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const settled = await outcome;
+    if (fails) expect(settled.failure instanceof Error ? settled.failure.message : "").toBe("Thalvi could not read the wake models: the connection timed out.");
+    else expect(settled.models?.find((model) => model.name === "hey_mycroft")?.cached).toBe(false);
+    expect(running()).toBe(0);
   });
 });
 

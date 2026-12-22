@@ -299,6 +299,7 @@ interface WakeHead {
   customPath: string;
   render: () => void;
   sayProblem: (message: string) => void;
+  sayReadProblem: (message: string | null) => void;
 }
 
 /** The dictation wake picker: catalog phrases with download badges, or a custom `.onnx` file. */
@@ -307,6 +308,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
   const infos = new Map<string, WakeModelInfo>();
   const downloading = new Set<string>();
   const heads: WakeHead[] = [];
+  let readFailed = false;
 
   function head(): { model: HTMLElement; threshold: HTMLElement } {
     const name = "dictation";
@@ -316,12 +318,23 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     const chosenFile = el("span", { class: "unit" });
     const applied = el("small", { class: "applied", role: "status" });
     const model = (): string => settings.wake.capture.model;
+    let readProblem: string | null = null;
     const state: WakeHead = {
       custom: !WAKE_MODELS.some(([known]) => known === model()),
       customPath: "",
       render: () => undefined,
       sayProblem: (message) => {
+        readProblem = null;
         say(problem, message);
+      },
+      sayReadProblem: (message) => {
+        if (message === null) {
+          if (readProblem !== null) say(problem, "");
+          readProblem = null;
+        } else {
+          readProblem = message;
+          say(problem, message);
+        }
       },
     };
     if (state.custom) state.customPath = model();
@@ -399,7 +412,13 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
       picker.replaceChildren(
         ...WAKE_MODELS.map(([known, label]) => {
           const info = infos.get(known);
-          const status = downloading.has(known) ? "Downloading…" : info ? (info.cached ? "Ready" : "Not downloaded") : "";
+          const status = downloading.has(known)
+            ? "Downloading…"
+            : readFailed
+              ? "Unknown"
+              : info
+                ? info.cached ? "Ready" : "Not downloaded"
+                : "";
           return el("option", { value: known }, status === "" ? label : `${label} — ${status}`);
         }),
         el("option", { value: CUSTOM_MODEL }, "Custom model…"),
@@ -412,13 +431,15 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
           : "Custom model"
         : downloading.has(model())
           ? "Downloading…"
-          : info
-            ? info.cached
-              ? "Ready"
-              : "Not downloaded"
-            : "Checking…";
-      badge.dataset["on"] = String(!state.custom && info?.cached === true);
-      const hideDownload = state.custom || downloading.has(model()) || info?.cached !== false;
+          : readFailed
+            ? "Unknown"
+            : info
+              ? info.cached
+                ? "Ready"
+                : "Not downloaded"
+              : "Checking…";
+      badge.dataset["on"] = String(!state.custom && !readFailed && info?.cached === true);
+      const hideDownload = state.custom || downloading.has(model()) || readFailed || info?.cached !== false;
       // Hiding a focused Download would drop focus to the page.
       if (hideDownload && document.activeElement === download) picker.focus();
       download.hidden = hideDownload;
@@ -479,13 +500,20 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
   function refresh(): void {
     backend.listWakeModels().then(
       (models) => {
-        const changed = models.some((info) => infos.get(info.name)?.cached !== info.cached);
+        const changed = readFailed || models.some((info) => infos.get(info.name)?.cached !== info.cached);
+        readFailed = false;
         for (const info of models) infos.set(info.name, info);
+        for (const state of heads) state.sayReadProblem(null);
         // Rebuilding the options would disturb a dropdown the user has open.
         if (changed) for (const state of heads) state.render();
       },
       (error: unknown) => {
-        for (const state of heads) state.sayProblem(errorText(error));
+        readFailed = true;
+        const message = errorText(error);
+        for (const state of heads) {
+          state.sayReadProblem(message);
+          state.render();
+        }
       },
     );
   }
