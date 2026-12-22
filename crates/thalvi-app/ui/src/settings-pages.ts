@@ -309,6 +309,7 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
   const downloading = new Set<string>();
   const heads: WakeHead[] = [];
   let readFailed = false;
+  let reads = 0;
 
   function head(): { model: HTMLElement; threshold: HTMLElement } {
     const name = "dictation";
@@ -318,23 +319,22 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     const chosenFile = el("span", { class: "unit" });
     const applied = el("small", { class: "applied", role: "status" });
     const model = (): string => settings.wake.capture.model;
+    let localProblem = "";
     let readProblem: string | null = null;
+    const showProblem = (): void => {
+      say(problem, localProblem !== "" ? localProblem : readProblem ?? "");
+    };
     const state: WakeHead = {
       custom: !WAKE_MODELS.some(([known]) => known === model()),
       customPath: "",
       render: () => undefined,
       sayProblem: (message) => {
-        readProblem = null;
-        say(problem, message);
+        localProblem = message;
+        showProblem();
       },
       sayReadProblem: (message) => {
-        if (message === null) {
-          if (readProblem !== null) say(problem, "");
-          readProblem = null;
-        } else {
-          readProblem = message;
-          say(problem, message);
-        }
+        readProblem = message;
+        showProblem();
       },
     };
     if (state.custom) state.customPath = model();
@@ -498,8 +498,10 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
 
   const nodes = head();
   function refresh(): void {
+    const read = ++reads;
     backend.listWakeModels().then(
       (models) => {
+        if (read !== reads) return;
         const changed = readFailed || models.some((info) => infos.get(info.name)?.cached !== info.cached);
         readFailed = false;
         for (const info of models) infos.set(info.name, info);
@@ -508,11 +510,13 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
         if (changed) for (const state of heads) state.render();
       },
       (error: unknown) => {
+        if (read !== reads) return;
+        const wasFailed = readFailed;
         readFailed = true;
         const message = errorText(error);
         for (const state of heads) {
           state.sayReadProblem(message);
-          state.render();
+          if (!wasFailed) state.render();
         }
       },
     );

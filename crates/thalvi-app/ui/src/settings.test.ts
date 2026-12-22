@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Draft, HistoryEntry, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WritingSettings } from "./contract.ts";
+import type { Draft, HistoryEntry, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WakeModelInfo, WritingSettings } from "./contract.ts";
 import { DownloadFailure } from "./contract.ts";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
@@ -1091,6 +1091,43 @@ describe("the wake word picker", () => {
       "Hey Jarvis — Not downloaded",
       "Custom model…",
     ]);
+  });
+
+  it("keeps the failed read error while the picker changes under Unknown", async () => {
+    const stub = stubBackend(SETTINGS);
+    stub.backend.listWakeModels.mockRejectedValue(new Error("The wake model list could not be read."));
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("listening");
+    const option = control("Wake model (dictation)", "select").options[0];
+    stub.emit({ state: "loading", notice: "Loading." });
+    await settle();
+    expect(control("Wake model (dictation)", "select").options[0]).toBe(option);
+    choose(control("Wake model (dictation)", "select"), "hey_mycroft");
+    await settle();
+    expect(sent(stub).wake.capture.model).toBe("hey_mycroft");
+    expect(badge("Wake model (dictation)")).toBe("Unknown");
+    expect(problem("Wake model (dictation)")).toBe("The wake model list could not be read.");
+  });
+
+  it("ignores an older read that finishes after a newer one", async () => {
+    const stub = stubBackend(SETTINGS);
+    let failOld: (error: Error) => void = () => undefined;
+    let finishNew: (models: WakeModelInfo[]) => void = () => undefined;
+    stub.backend.listWakeModels
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOld = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishNew = resolve; }));
+    mountSettings(root, stub.backend);
+    await settle();
+    stub.emit({ state: "loading", notice: "Loading." });
+    finishNew(structuredClone(WAKE_MODELS_INFO));
+    await settle();
+    goTo("listening");
+    expect(badge("Wake model (dictation)")).toBe("Ready");
+    failOld(new Error("The old read failed."));
+    await settle();
+    expect(badge("Wake model (dictation)")).toBe("Ready");
+    expect(problem("Wake model (dictation)")).toBe("");
   });
 
   it("shows a dictation model downloaded while the window stayed open", async () => {
