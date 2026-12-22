@@ -8,8 +8,8 @@ use crate::secondary::Language;
 mod german;
 
 use german::{
-    german_clock_word, german_continues, german_digits, german_estimate, german_hyphen_digits,
-    german_minute, german_replacement, german_value,
+    german_clock_word, german_continues, german_digits, german_estimate, german_follows_minute,
+    german_hyphen_digits, german_replacement, german_value,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -378,24 +378,8 @@ fn kept_in_context(
                 .get(at + 1)
                 .filter(|word| whitespace_between(text, &tokens[at], word))
                 .is_none_or(|next| next.lower == "uhr");
-            let minute_before = matches!(previous, Some("nach" | "vor"))
-                && current.is_some_and(german_clock_word)
-                && at
-                    .checked_sub(2)
-                    .and_then(|index| tokens.get(index))
-                    .is_some_and(|minute| {
-                        german_digits(&minute.lower).is_none()
-                            && german_minute(&minute.lower).is_some()
-                            && at
-                                .checked_sub(3)
-                                .and_then(|index| tokens.get(index))
-                                .is_none_or(|longer| {
-                                    !(whitespace_between(text, longer, minute)
-                                        && german_continues(&longer.lower))
-                                })
-                            && whitespace_between(text, minute, &tokens[at - 1])
-                            && whitespace_between(text, &tokens[at - 1], &tokens[at])
-                    });
+            // An hour that runs on into a decimal or percentage is that number, not an hour.
+            let minute_before = at == last && german_follows_minute(text, tokens, at);
             ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
                 && german_estimate(text, tokens, at, protected))
                 || matches!(previous, Some("halb"))
@@ -827,6 +811,7 @@ mod tests {
     }
 
     /// The German rule table: (said, delivered).
+    #[expect(clippy::too_many_lines, reason = "one row per case")]
     fn german_cases() -> Vec<(&'static str, &'static str)> {
         vec![
             (
@@ -940,6 +925,14 @@ mod tests {
             ),
             ("zehn nach acht fahren wir", "zehn nach acht fahren wir"),
             (
+                "Wir treffen uns Punkt fünf vor zwölf am Bahnhof.",
+                "Wir treffen uns Punkt fünf vor zwölf am Bahnhof.",
+            ),
+            (
+                "Die Note ging von eins nach drei Komma fünf.",
+                "Die Note ging von eins nach 3,5.",
+            ),
+            (
                 "Wir spielen fünf gegen fünf auf dem Platz.",
                 "Wir spielen 5 gegen 5 auf dem Platz.",
             ),
@@ -949,6 +942,10 @@ mod tests {
             (
                 "Er stieg auf zwei Komma fünf nach drei Stunden.",
                 "Er stieg auf 2,5 nach 3 Stunden.",
+            ),
+            (
+                "Er stieg auf zwei Punkt fünf nach drei Stunden.",
+                "Er stieg auf 2.5 nach 3 Stunden.",
             ),
         ]
     }
