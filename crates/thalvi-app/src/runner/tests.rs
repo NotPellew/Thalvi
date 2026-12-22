@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::rig::{Input, Loaded};
 use super::*;
-use crate::status::{Failure, Status};
+use crate::status::{Failure, FailureKind, Status};
 use crate::update::Stop;
 
 mod fed;
@@ -406,6 +406,7 @@ struct MicLab {
     local: Option<Arc<dyn Preload>>,
     recorder: RefCell<Option<Recorder>>,
     pause_on_rebuild: Option<mpsc::UnboundedSender<Control>>,
+    fail_rebuild: bool,
     cancel_on_audio_error: Option<mpsc::UnboundedSender<Control>>,
     /// Holds the first open of the microphone until the test sends.
     first_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
@@ -445,6 +446,13 @@ impl Rig for MicLab {
                 self.wake.borrow_mut().take().unwrap(),
                 self.cues.borrow_mut().take().unwrap(),
             )
+        } else if self.fail_rebuild {
+            return std::future::ready(Err(Failure {
+                kind: FailureKind::Recognizer,
+                notice: "The engine could not be rebuilt.".to_owned(),
+                headline: "Engine failed".to_owned(),
+                causes: Vec::new(),
+            }));
         } else {
             self.pause_on_rebuild
                 .as_ref()
@@ -596,12 +604,18 @@ struct FedRun {
     feeding: watch::Receiver<bool>,
 }
 
+#[derive(Clone, Copy)]
+enum OnRebuild {
+    Pause,
+    Fail,
+}
+
 struct FedOptions {
     config: DesktopConfig,
     history: Arc<History>,
     recorder: Recorder,
     local: Option<Arc<dyn Preload>>,
-    pause_on_rebuild: bool,
+    rebuild: Option<OnRebuild>,
     cancel_on_audio_error: bool,
     stop_during_focus: bool,
     first_open: Option<oneshot::Receiver<()>>,
@@ -616,7 +630,7 @@ impl Default for FedOptions {
             history: Arc::new(History::at("unused-scripted-feed")),
             recorder: Recorder::disabled(),
             local: None,
-            pause_on_rebuild: false,
+            rebuild: None,
             cancel_on_audio_error: false,
             stop_during_focus: false,
             first_open: None,
@@ -672,7 +686,9 @@ impl FedRun {
             cues: RefCell::new(Some(cues)),
             local: options.local,
             recorder: RefCell::new(Some(options.recorder)),
-            pause_on_rebuild: options.pause_on_rebuild.then(|| link.control.clone()),
+            pause_on_rebuild: matches!(options.rebuild, Some(OnRebuild::Pause))
+                .then(|| link.control.clone()),
+            fail_rebuild: matches!(options.rebuild, Some(OnRebuild::Fail)),
             cancel_on_audio_error: options.cancel_on_audio_error.then(|| link.control.clone()),
             first_open: Rc::new(RefCell::new(options.first_open)),
         };

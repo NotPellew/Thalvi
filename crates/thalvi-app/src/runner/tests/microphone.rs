@@ -196,7 +196,7 @@ async fn pausing_while_rebuilding_with_a_missing_microphone_keeps_the_key_refusa
                 true,
                 false,
                 FedOptions {
-                    pause_on_rebuild: true,
+                    rebuild: Some(OnRebuild::Pause),
                     ..FedOptions::default()
                 },
             );

@@ -161,6 +161,57 @@ async fn a_rebuild_shows_loading_until_it_is_applied_unless_paused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_rebuild_that_fails_while_paused_shows_the_failure_or_paused_never_listening() {
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::configured(
+                false,
+                true,
+                FedOptions {
+                    rebuild: Some(OnRebuild::Fail),
+                    ..FedOptions::default()
+                },
+            );
+            status_until(
+                &mut script.status,
+                "the app did not start paused",
+                |status| *status == Status::Paused,
+            )
+            .await;
+            let mut status = script.status.clone();
+            status.borrow_and_update();
+            script.link.send(Control::Apply(Box::new(
+                DesktopConfig::from_json_str(r#"{"cues":{"wake":false}}"#).unwrap(),
+            )));
+            let mut seen = Vec::new();
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    let current = status.borrow_and_update().clone();
+                    let failed = matches!(
+                        &current,
+                        Status::Failed { notice, .. }
+                            if notice == "The engine could not be rebuilt."
+                    );
+                    seen.push(current);
+                    if failed {
+                        break;
+                    }
+                    status.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("the failed rebuild did not settle");
+            assert!(
+                seen.iter()
+                    .all(|status| !matches!(status, Status::Listening | Status::KeyboardOnly)),
+                "a failed rebuild while paused reported listening: {seen:?}"
+            );
+            script.stop().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn quitting_while_a_rebuild_builds_leaves_its_chosen_microphone_unopened() {
     LocalSet::new()
         .run_until(async {

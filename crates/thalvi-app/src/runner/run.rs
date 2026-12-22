@@ -399,7 +399,7 @@ impl<S: Rig> Runner<S> {
             Control::HoldKeyWorks => {
                 self.hold_problem = None;
                 if self.publisher.hold_failed() {
-                    self.publisher.mode(Mode::Idle);
+                    self.publisher.mode(self.resting_mode());
                 }
             }
             Control::Overlay(failure) => self.overlay(failure),
@@ -451,8 +451,17 @@ impl<S: Rig> Runner<S> {
     fn overlay(&mut self, failure: Option<Failure>) {
         match failure {
             Some(failure) if !self.publisher.failed() => self.fail(failure),
-            None if self.publisher.overlay_failed() => self.publisher.mode(Mode::Idle),
+            None if self.publisher.overlay_failed() => self.publisher.mode(self.resting_mode()),
             _ => {}
+        }
+    }
+
+    /// Between captures: paused while the microphone is closed, otherwise the engine's own state.
+    fn resting_mode(&self) -> Mode {
+        if self.paused {
+            Mode::Paused
+        } else {
+            Mode::Idle
         }
     }
 
@@ -477,7 +486,7 @@ impl<S: Rig> Runner<S> {
             .as_ref()
             .is_some_and(|session| session.frames.is_some());
         if open {
-            self.publisher.mode(Mode::Idle);
+            self.publisher.mode(self.resting_mode());
         } else if self.session.is_some() {
             self.open_microphone().await;
         } else {
