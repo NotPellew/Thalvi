@@ -1,0 +1,15 @@
+{
+  "action": "labeled",
+  "label": {"name": "ready"},
+  "issue": {
+    "number": 406,
+    "title": "Outside pull request",
+    "body": "Pull requests are out of scope",
+    "state": "open",
+    "pull_request": {"url": "https://api.github.com/repos/NotPellew/Thalvi/pulls/406"},
+    "user": {"login": "outside-user", "type": "User"},
+    "author_association": "NONE",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

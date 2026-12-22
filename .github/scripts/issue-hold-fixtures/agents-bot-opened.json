@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 304,
+    "title": "Agents bot report",
+    "body": "Agents bot report",
+    "state": "open",
+    "user": {"login": "notpellew-agents[bot]", "type": "Bot"},
+    "author_association": "NONE",
+    "labels": []
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

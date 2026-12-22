@@ -1,0 +1,14 @@
+{
+  "action": "labeled",
+  "label": {"name": "ready"},
+  "issue": {
+    "number": 303,
+    "title": "Owner labelled report",
+    "body": "Owner report",
+    "state": "open",
+    "user": {"login": "NotPellew", "type": "User"},
+    "author_association": "OWNER",
+    "labels": [{"name": "ready"}]
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

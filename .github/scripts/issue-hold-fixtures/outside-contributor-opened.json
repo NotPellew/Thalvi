@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 401,
+    "title": "$(touch contributor-title-not-run)",
+    "body": "Outside report with an earlier merged commit <!-- $(touch body-not-run) -->",
+    "state": "open",
+    "user": {"login": "outside-contributor", "type": "User"},
+    "author_association": "CONTRIBUTOR",
+    "labels": []
+  },
+  "repository": {"full_name": "NotPellew/Thalvi"}
+}

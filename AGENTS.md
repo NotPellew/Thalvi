@@ -62,6 +62,7 @@ Fuzz (`fuzz/`, nightly): `cargo fuzz run <target> -- -max_total_time=300`. Soak:
 - PRs target `main` (title = merge subject), merge on required checks: problem then fix (`Closes`/`Reverts`/`Refs #N`), keep `.github/pull_request_template.md` headings (no comments), justify edited/deleted tests under Changed tests.
 - `try` label publishes test installers (remove to withdraw; consumed per commit on forks).
 - Issues optional (`.github/ISSUE_TEMPLATE/` or blank); labels: `area:desktop`, `windows`, `ready`, `ci-regression`.
+- An issue from an outside author is never built as written. To take it up, the owner's side files a new issue with the agreed scope. That issue's conversation is locked, and its body and comments do not mention the report.
 
 ## Docs
 
