@@ -662,7 +662,7 @@ async fn losing_the_preview_never_delays_release_or_loses_audio() {
     use thalvi_desktop::audio::InputGate;
     use thalvi_desktop::config::DesktopConfig;
     use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake};
-    use thalvi_desktop::engine::{Engine, EngineState, Parts, WakeTrigger};
+    use thalvi_desktop::engine::{AudioHoldOutcome, Engine, EngineState, Parts, WakeTrigger};
     use thalvi_desktop::hold::{Action, HoldInput};
 
     for stalled in [false, true] {
@@ -698,11 +698,12 @@ async fn losing_the_preview_never_delays_release_or_loses_audio() {
             let WakeTrigger::Audio(audio) = engine.listen(&mut frames).await.unwrap() else {
                 panic!("expected an audio hold");
             };
-            engine
-                .record_audio(&mut frames, audio, true)
-                .await
-                .unwrap()
-                .unwrap()
+            let AudioHoldOutcome::Released(clip) =
+                engine.record_audio(&mut frames, audio, true).await
+            else {
+                panic!("expected the hold to be released");
+            };
+            clip
         };
         let speak = async {
             key.set_action(Action::Audio, true);

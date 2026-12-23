@@ -28,7 +28,7 @@
         "Settling::start_watch": "c8f4474c259e8448a8ed6df4f75626a96900640463a806706cb3611bf29a7522",
         "Settling::keep": "52cc18f3771651cddd9b94419b359c604f342679eaff2b0ce9bb8574e6be14b0",
         "while_delivering": "44c9ca88ffdc531549d0ad1a1458db28ed734fbd0019ea608a8fd7f469e5ec4e",
-        "Runner::audio_hold": "43c4db6af428a29650aff1e37a6c3e78b4dafc9bcc038679d4010e678993e4e3"
+        "Runner::audio_hold": "bf1954cf65d517c040e5baabd60b2574ef0707512b4208f3956f98a4a9553ad9"
       }
     },
     "crates/thalvi-app/src/runner/apply.rs": {
@@ -167,9 +167,9 @@
     },
     "crates/thalvi-desktop/src/engine/audio_hold.rs": {
       "items": {
-        "Engine::record_audio": "43dc23980c87d0aa945cfb5685e4e316638e01cf82856288f61515b4b7ef9962",
+        "Engine::record_audio": "ab47b45003eba214d222ad426832be97af640a9a7d111789516e84354a1dc85c",
         "Engine::append_audio": "eaef3809469d6598ad79aed88719e00b0a84be66d05d4e314c35818a3b7e799a",
-        "Engine::collect_audio": "3e109f7d44f4d007f46d6ee734a93a89c1bbb071a749f9b7703407153458ce7a"
+        "Engine::collect_audio": "88ed4ebec826c382871670d727bae9fb9ca45eeba865ef4711acdd59f122569e"
       }
     },
     "crates/thalvi-app/src/runner/command.rs": {

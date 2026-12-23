@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::{Draft, Drafts};
-use thalvi_desktop::engine::{AudioHold, CaptureError, CaptureOutcome};
+use thalvi_desktop::engine::{AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
@@ -17,6 +17,7 @@ use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::RecognizerError;
+use thalvi_desktop::report::{UserError, causes};
 use tokio::sync::{oneshot, watch};
 
 use super::requests::{Requests, drive};
@@ -232,9 +233,15 @@ impl<S: Rig> Runner<S> {
             &mut requests,
         )
         .await;
-        let silent = matches!(&outcome, Some(Err(CaptureError::MicStopped)));
+        let silent = matches!(
+            &outcome,
+            Some(AudioHoldOutcome::Stopped {
+                error: CaptureError::MicStopped,
+                ..
+            })
+        );
         let mode = match outcome {
-            Some(Ok(Some(clip))) if !requests.ended => {
+            Some(AudioHoldOutcome::Released(clip)) if !requests.ended => {
                 let pasting = target.is_some();
                 match self
                     .delivery
@@ -265,11 +272,37 @@ impl<S: Rig> Runner<S> {
                     }),
                 }
             }
-            Some(Err(error)) => Mode::Failed(Failure {
+            Some(AudioHoldOutcome::Stopped {
+                clip: Some(clip),
+                error,
+            }) if !requests.ended => match self
+                .delivery
+                .copy_audio(engine.recorder(), clip, None)
+                .await
+            {
+                Ok((file, _)) => {
+                    while self.audio_copies.try_join_next().is_some() {}
+                    self.audio_copies.spawn(file.expire());
+                    Mode::Failed(Failure {
+                        notice: format!("{error} The recording is on the clipboard."),
+                        headline: error.headline(),
+                        causes: causes(&error),
+                        kind: FailureKind::Delivery,
+                    })
+                }
+                Err(copy_error) => Mode::Failed(Failure {
+                    headline: "Could not copy audio".to_owned(),
+                    ..Failure::of(&copy_error)
+                }),
+            },
+            Some(AudioHoldOutcome::Stopped { clip: None, error }) => Mode::Failed(Failure {
                 kind: FailureKind::Delivery,
                 ..Failure::of(&error)
             }),
-            _ => {
+            Some(AudioHoldOutcome::Released(_))
+            | Some(AudioHoldOutcome::Stopped { clip: Some(_), .. })
+            | Some(AudioHoldOutcome::Cancelled)
+            | None => {
                 feeder.cancel();
                 Mode::Idle
             }

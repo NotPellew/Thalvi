@@ -46,7 +46,7 @@ use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeFrame};
 use crate::writing::Writing;
-pub use audio_hold::{AudioClip, AudioHold};
+pub use audio_hold::{AudioClip, AudioHold, AudioHoldOutcome};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
 pub use submit_preview::{PreviewError, SubmitPreview};

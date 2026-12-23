@@ -1,5 +1,6 @@
 //! Toggle, start and stop keys.
 
+use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::engine::WakeTrigger;
 use thalvi_desktop::hold::{Action, KeyMode, Refusal};
@@ -215,16 +216,159 @@ async fn copy_audio_only_keeps_frames_inside_the_hold_and_never_opens_recognitio
                     rig.key.key(0, &audio, false);
                     rig.feed.send([4; FRAME_SAMPLES]);
                 }
-                let clip = finished(task).await;
+                let outcome = finished(task).await;
                 match end {
-                    End::Release => assert_eq!(
-                        clip.unwrap().unwrap().samples(),
-                        [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat()
-                    ),
-                    End::Tap => assert!(matches!(clip, Err(CaptureError::HoldTooShort))),
-                    End::Cancel => assert!(clip.unwrap().is_none()),
-                    End::MicStopped => assert!(matches!(clip, Err(CaptureError::MicStopped))),
+                    End::Release => {
+                        let AudioHoldOutcome::Released(clip) = outcome else {
+                            panic!("expected a released clip, got {outcome:?}");
+                        };
+                        assert_eq!(
+                            clip.samples(),
+                            [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat()
+                        );
+                    }
+                    End::Tap => assert!(matches!(
+                        outcome,
+                        AudioHoldOutcome::Stopped {
+                            clip: None,
+                            error: CaptureError::HoldTooShort
+                        }
+                    )),
+                    End::Cancel => assert!(matches!(outcome, AudioHoldOutcome::Cancelled)),
+                    End::MicStopped => {
+                        let AudioHoldOutcome::Stopped {
+                            clip: Some(clip),
+                            error: CaptureError::MicStopped,
+                        } = outcome
+                        else {
+                            panic!("expected a stopped clip with MicStopped, got {outcome:?}");
+                        };
+                        assert_eq!(
+                            clip.samples(),
+                            [2; FRAME_SAMPLES],
+                            "the audio recorded before the microphone went silent is kept"
+                        );
+                    }
                 }
+                assert_eq!(rig.server.calls(), []);
+                assert_eq!(rig.state(), EngineState::Listening);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_audio_hold_at_the_time_limit_keeps_the_recording() {
+    LocalSet::new()
+        .run_until(async {
+            let (rig, mut engine, mut frames) =
+                Rig::new(r#"{"capture_limits": {"max": 60}}"#);
+            let audio = bind(Action::Audio, KeyMode::Hold, "F8");
+            let task = tokio::task::spawn_local(async move {
+                let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
+                    panic!("expected an audio hold");
+                };
+                engine.record_audio(&mut frames, hold, true).await
+            });
+            settle().await;
+            rig.press_row(0, &audio).await;
+            rig.feed.send([2; FRAME_SAMPLES]);
+            settle().await;
+            rig.feed.send([3; FRAME_SAMPLES]);
+            settle().await;
+            rig.at(60_000).await;
+            let outcome = finished(task).await;
+            let AudioHoldOutcome::Stopped {
+                clip: Some(clip),
+                error: CaptureError::TooLong(limit),
+            } = outcome
+            else {
+                panic!("expected a stopped clip with TooLong, got {outcome:?}");
+            };
+            assert_eq!(limit, Duration::from_secs(60));
+            assert_eq!(
+                clip.samples(),
+                [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat(),
+                "the audio recorded before the limit is kept"
+            );
+            assert_eq!(rig.server.calls(), []);
+            assert_eq!(rig.state(), EngineState::Listening);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_audio_hold_with_a_lost_microphone_keeps_the_recording() {
+    LocalSet::new()
+        .run_until(async {
+            let (rig, mut engine, mut frames) = Rig::new("{}");
+            let audio = bind(Action::Audio, KeyMode::Hold, "F8");
+            let task = tokio::task::spawn_local(async move {
+                let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
+                    panic!("expected an audio hold");
+                };
+                engine.record_audio(&mut frames, hold, true).await
+            });
+            settle().await;
+            rig.press_row(0, &audio).await;
+            rig.feed.send([2; FRAME_SAMPLES]);
+            settle().await;
+            rig.feed.send([3; FRAME_SAMPLES]);
+            settle().await;
+            rig.feed.fail(AudioError::DeviceLost);
+            settle().await;
+            let outcome = finished(task).await;
+            let AudioHoldOutcome::Stopped {
+                clip: Some(clip),
+                error: CaptureError::Audio(AudioError::DeviceLost),
+            } = outcome
+            else {
+                panic!("expected a stopped clip with DeviceLost, got {outcome:?}");
+            };
+            assert_eq!(
+                clip.samples(),
+                [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat(),
+                "the audio recorded before the microphone was lost is kept"
+            );
+            assert_eq!(rig.server.calls(), []);
+            assert_eq!(rig.state(), EngineState::Listening);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_audio_hold_that_fails_before_any_audio_arrived_keeps_no_clip() {
+    LocalSet::new()
+        .run_until(async {
+            for fail in [
+                Some(AudioError::DeviceLost),
+                None, // the silence timeout with no frames at all
+            ] {
+                let (rig, mut engine, mut frames) = Rig::new("{}");
+                let audio = bind(Action::Audio, KeyMode::Hold, "F8");
+                let task = tokio::task::spawn_local(async move {
+                    let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap()
+                    else {
+                        panic!("expected an audio hold");
+                    };
+                    engine.record_audio(&mut frames, hold, true).await
+                });
+                settle().await;
+                rig.press_row(0, &audio).await;
+                settle().await;
+                match fail {
+                    Some(error) => rig.feed.fail(error),
+                    None => rig.at(3100).await,
+                }
+                settle().await;
+                let outcome = finished(task).await;
+                assert!(
+                    matches!(
+                        outcome,
+                        AudioHoldOutcome::Stopped { clip: None, .. }
+                    ),
+                    "no audio arrived, so no clip is kept: {outcome:?}"
+                );
                 assert_eq!(rig.server.calls(), []);
                 assert_eq!(rig.state(), EngineState::Listening);
             }
