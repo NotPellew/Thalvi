@@ -1,0 +1,125 @@
+namespace thalvi_settings
+
+/// One change to the settings file: a new value, or none to remove what is there.
+/// `path` holds object keys, and positions written as numbers in lists.
+pub struct Edit { path: Vec<str>, value: Option<std.json.Value> }
+
+pub fn at(dotted: str) -> Vec<str> { dotted.split(".") }
+
+pub fn at_in(dotted: str, name: str) -> Vec<str> {
+    let path = at(dotted)
+    path.push(name.clone())
+    path
+}
+
+pub fn text_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn flag_value(on: bool) -> std.json.Value { .Bool { value: on } }
+
+/// The value of a list of texts.
+pub fn texts_value(texts: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for t in texts { items.push(text_value(t)) }
+    .List { items: move items }
+}
+
+pub fn set_to(move path: Vec<str>, move value: std.json.Value) -> Edit { Edit { path: move path, value: .Some(move value) } }
+pub fn removal(move path: Vec<str>) -> Edit { Edit { path: move path, value: .None } }
+
+/// The value at `path`, if every step exists.
+pub fn lookup(root: std.json.Value, path: Vec<str>) -> Option<std.json.Value> {
+    let found = root.clone()
+    for step in path {
+        let next: Option<std.json.Value> = match found {
+            .Object { .. } => match found.get_view(step) { .Some(v) => .Some(v.to_owned()), .None => .None }
+            .List { items } => try {
+                let i = std.num.parse_u64(step)?
+                if i < items.len() { .Some(items[i].clone()) } else { .None }
+            } catch { std.Overflow { .. } | std.Malformed { .. } => .None }
+            _ => .None
+        }
+        let .Some(v) = next else { return .None }
+        found = v
+    }
+    .Some(found)
+}
+
+pub fn text_at(root: std.json.Value, path: Vec<str>, otherwise: str) -> str {
+    match lookup(root, path) {
+        .Some(v) => match v { .Str { value } => value.clone(), _ => otherwise.clone() }
+        .None => otherwise.clone()
+    }
+}
+
+pub fn flag_at(root: std.json.Value, path: Vec<str>, otherwise: bool) -> bool {
+    match lookup(root, path) {
+        .Some(v) => match v { .Bool { value } => value, _ => otherwise }
+        .None => otherwise
+    }
+}
+
+/// The number at `path` as the file spells it.
+pub fn number_at(root: std.json.Value, path: Vec<str>, otherwise: str) -> str {
+    match lookup(root, path) {
+        .Some(v) => match v { .Number { value } => value.text.clone(), _ => otherwise.clone() }
+        .None => otherwise.clone()
+    }
+}
+
+pub fn items_at(root: std.json.Value, path: Vec<str>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if lookup(root, path) is .Some(found) {
+        if found is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }
+    }
+    out
+}
+
+/// The texts of the list at `path`.
+pub fn texts_at(root: std.json.Value, path: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items_at(root, path) { if item is .Str { value } { out.push(value.clone()) } }
+    out
+}
+
+pub fn keys_at(root: std.json.Value, path: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if lookup(root, path) is .Some(found) {
+        if found is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys[i].clone()) } }
+    }
+    out
+}
+
+/// `root` after `edit`, with everything else as it was. Missing objects on the way are made.
+/// An index one past the end of a list adds to it.
+pub fn edited(root: std.json.Value, edit: Edit) -> std.json.Value { edited_from(root, edit, 0) }
+
+priv fn edited_from(node: std.json.Value, edit: Edit, depth: u64) -> std.json.Value {
+    let step = edit.path[depth]
+    let last = depth + 1 == edit.path.len()
+    if node is .List { items } {
+        let i = std.num.parse_u64(step) ?? items.len()
+        let out = std.buf.new<std.json.Value>()
+        for k in 0..items.len() {
+            if k != i { out.push(items[k].clone()); continue }
+            if !last { out.push(edited_from(items[k], edit, depth + 1)) }
+            else if edit.value is .Some(v) { out.push(v.clone()) }
+        }
+        if i >= items.len() && last { if edit.value is .Some(v) { out.push(v.clone()) } }
+        return .List { items: move out }
+    }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    let seen = false
+    if node is .Object { keys: old_keys, values: old } {
+        for k in 0..old_keys.len() {
+            if old_keys[k] != step { keys.push(old_keys[k].clone()); values.push(old[k].clone()); continue }
+            seen = true
+            if !last { keys.push(step.clone()); values.push(edited_from(old[k], edit, depth + 1)) }
+            else if edit.value is .Some(v) { keys.push(step.clone()); values.push(v.clone()) }
+        }
+    }
+    if !seen && edit.value is .Some(v) {
+        keys.push(step.clone())
+        values.push(if last { v.clone() } else { edited_from(.Null, edit, depth + 1) })
+    }
+    .Object { keys: move keys, values: move values }
+}

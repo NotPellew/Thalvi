@@ -1,0 +1,136 @@
+namespace thalvi_settings
+
+/// Thalvi's settings file as it was last read. Real Thalvi uses the same file, so only the values the user
+/// edits change, and a file that cannot be read is never written.
+pub struct Store {
+    path: str
+    /// The file's own text; empty while there is no file.
+    text: str = ""
+    /// Everything the file holds.
+    root: std.json.Value = .Null
+    /// What Thalvi makes of it: without the settings it ignores, and with its lists of defaults filled in.
+    used: std.json.Value = .Null
+    ignored: Vec<Ignored> = []
+    /// Why the file cannot be read; empty when it can.
+    problem: str = ""
+}
+
+pub fn config_folder() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let config = if xdg.starts_with("/") { xdg } else { std.path.join(std.sys.Env.var("HOME") ?? "", ".config") }
+    std.path.join(std.sys.Env.var("APPDATA") ?? config, "thalvi")
+}
+
+/// Where Thalvi keeps its history, recordings and models.
+pub fn data_folder() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let data = if xdg.starts_with("/") { xdg } else { std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share") }
+    std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? data, "thalvi")
+}
+
+pub fn Store.open(path: str) -> Store needs { std.sys.Fs } {
+    let s = Store { path: path.clone() }
+    s.show(s.read())
+    s
+}
+
+/// The file's text, or why it cannot be read.
+priv fn Store.read(s: Store) -> Result<str, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.read_text(s.path)?) } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { .Ok("") } else { .Err("The settings file ${s.path} cannot be read ($kind). Nothing is changed here until it can.") }
+        std.Malformed { .. } => .Err("The settings file ${s.path} is not text. Nothing is changed here until it is corrected.")
+    }
+}
+
+priv fn Store.show(mut s: Store, move read: Result<str, str>) {
+    s.problem = ""
+    s.root = known_json("{}")
+    s.text = match read {
+        .Ok(t) => t
+        .Err(reason) => { s.problem = reason; "" }
+    }
+    if !s.text.is_empty() {
+        try {
+            let root = std.json.Value.parse(s.text)?
+            if root is .Object { .. } { s.root = move root }
+            else { s.problem = "The settings file ${s.path} does not hold a JSON object. Nothing is changed here until it is corrected." }
+        } catch {
+            e => s.problem = "The settings file ${s.path} is damaged (${e.format()}). Nothing is changed here until it is corrected."
+        }
+    }
+    s.settle()
+}
+
+priv fn Store.settle(mut s: Store) {
+    s.ignored = ignored(s.root)
+    let used = s.root.clone()
+    for i in s.ignored {
+        // A repeated setting is there more than once.
+        while lookup(used, [i.key.clone()]) is .Some(_) { used = edited(used, removal([i.key.clone()])) }
+    }
+    for list in ["endings", "stt.entries", "keys", "wake.capture.model"] { used = with_defaults(used, list) }
+    s.used = move used
+}
+
+/// Reads the file again; true when it had changed.
+pub fn Store.reload(mut s: Store) -> bool needs { std.sys.Fs } {
+    let now = s.read()
+    match now {
+        .Ok(t) => if s.problem.is_empty() && t == s.text { return false }
+        .Err(reason) => if reason == s.problem { return false }
+    }
+    let before = s.problem.clone()
+    let old = s.text.clone()
+    s.show(move now)
+    s.problem != before || s.text != old
+}
+
+/// `root` with one of Thalvi's own lists or names written out where the file leaves it to the default,
+/// so that a part of it can be changed.
+priv fn with_defaults(root: std.json.Value, what: str) -> std.json.Value {
+    let path = at(what)
+    let missing = match lookup(root, path) { .Some(v) => v is .Null, .None => true }
+    match what {
+        "endings" => {
+            let out = if missing { edited(root, set_to(path.clone(), known_json(DEFAULT_ENDINGS))) } else { root.clone() }
+            let writes = false
+            for phrase in keys_at(out, path) { if text_at(out, at_in("endings", phrase), "") == "write" { writes = true } }
+            if !writes && lookup(out, at_in("endings", "write that out")) is .None { out = edited(out, set_to(at_in("endings", "write that out"), text_value("write"))) }
+            out
+        }
+        "stt.entries" => if missing { edited(root, set_to(path.clone(), known_json(DEFAULT_ENTRIES))) } else { root.clone() }
+        "keys" => if missing { edited(root, set_to(path.clone(), default_keys())) } else { root.clone() }
+        _ => if missing { edited(root, set_to(path.clone(), text_value("hey_thalvi"))) } else { root.clone() }
+    }
+}
+
+/// Changes the file: all of `edits` or, when Thalvi would refuse the result, none, with the reason.
+pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs } fails { Refused } {
+    if s.reload() { fail Refused { reason: "The settings changed outside this window and were read again. Make the change again." } }
+    if !s.problem.is_empty() { fail Refused { reason: s.problem.clone() } }
+    let root = s.root.clone()
+    for e in edits {
+        for i in s.ignored {
+            if i.key == e.path[0] { fail Refused { reason: "Thalvi ignores “${i.key}” in the settings file: ${i.reason} Correct it in the file first." } }
+        }
+        let key = std.text.join(e.path, ".")
+        for list in ["endings", "stt.entries", "keys"] { if key.starts_with(list) { root = with_defaults(root, list) } }
+        if key.starts_with("wake.capture") { root = with_defaults(root, "wake.capture.model") }
+        root = edited(root, e)
+    }
+    for found in ignored(root) {
+        let known = false
+        for i in s.ignored { if i.key == found.key { known = true } }
+        if !known { fail Refused { reason: found.reason.clone() } }
+    }
+    let text = std.json.format_pretty(root.encode()) ?? ""
+    if text.is_empty() || root.encode() == s.root.encode() { return }
+    text.push("\n")
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? "")?
+        std.sys.Fs.write(s.path, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The settings could not be saved to ${s.path} ($kind)." } }
+    s.root = move root
+    s.text = move text
+    s.settle()
+}

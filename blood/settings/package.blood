@@ -1,0 +1,6 @@
+/// `thalvi_settings`: Thalvi's settings window in Blood, a program of its own so that dictation does not link the GPU toolkit.
+Package {
+    name: "thalvi_settings"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+}

@@ -1,0 +1,21 @@
+namespace thalvi_settings
+
+/// The writing prompt Thalvi uses until the user sets their own.
+pub const DEFAULT_PROMPT: str = "You write text for the user from words they dictated. Their message is what they said. If it asks for a kind of text, such as an email or a message, or for a tone or wording, write that. Otherwise write what they meant as clear, correct text, keeping their own wording and meaning. Write in the language they spoke. Use only what they said: keep every fact, name and number, and add no sentences, offers, promises or commitments and no names or details they did not give. Never write placeholders such as [Name]: leave out a greeting or sign-off name you do not have. Reply with the finished text only, with line breaks only where the text needs them, such as between the parts of an email: no quotes, no notes, no comment on the request."
+
+priv const DEFAULT_ENDINGS: str = r#"{"finish dictation": "paste", "paste that": "paste", "write that out": "write", "submit": "submit", "do that": "task", "scratch that": "scratch", "never mind": "cancel"}"#
+priv const DEFAULT_ENTRIES: str = r#"[{"kind": "on_device", "id": "on-device", "name": "On this computer", "active": true, "model": "nemotron_160ms"}]"#
+priv const DEFAULT_KEYS_WINDOWS: str = r#"[{"action": "dictate", "mode": "hold", "key": "Alt+KeyZ"}, {"action": "audio", "mode": "hold", "key": "Alt+KeyX"}]"#
+priv const DEFAULT_KEYS_LINUX: str = r#"[{"action": "dictate", "mode": "hold", "key": "F9"}, {"action": "audio", "mode": "hold", "key": "F10"}]"#
+
+/// JSON written in this program.
+priv fn known_json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+pub fn default_control_key() -> str { if std.os.target() is .Windows { "Alt+KeyC" } else { "F11" } }
+
+pub fn default_keys() -> std.json.Value { known_json(if std.os.target() is .Windows { DEFAULT_KEYS_WINDOWS } else { DEFAULT_KEYS_LINUX }) }
+
+/// The keybind rows Thalvi uses with `root`.
+pub fn shown_keys(root: std.json.Value) -> Vec<std.json.Value> {
+    if lookup(root, ["keys"]) is .Some(v) && !(v is .Null) { items_at(root, ["keys"]) } else { items_at(default_keys(), []) }
+}

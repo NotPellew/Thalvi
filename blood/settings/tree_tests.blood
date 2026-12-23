@@ -1,0 +1,21 @@
+namespace thalvi_settings
+
+priv const TREE: str = r#"{"b": {"x": 1.50, "own": [1, 2]}, "zz": null, "list": ["a", "b"]}"#
+
+test "a change leaves everything around it as it was" {
+    let cases: Vec<(str, Option<str>, str)> = [
+        ("b.x", .Some("2"), r#"{"b":{"x":2,"own":[1,2]},"zz":null,"list":["a","b"]}"#),
+        ("b.new", .Some("true"), r#"{"b":{"x":1.50,"own":[1,2],"new":true},"zz":null,"list":["a","b"]}"#),
+        ("b.x", .None, r#"{"b":{"own":[1,2]},"zz":null,"list":["a","b"]}"#),
+        ("b.gone", .None, r#"{"b":{"x":1.50,"own":[1,2]},"zz":null,"list":["a","b"]}"#),
+        ("list.0", .None, r#"{"b":{"x":1.50,"own":[1,2]},"zz":null,"list":["b"]}"#),
+        ("list.1", .Some("\"c\""), r#"{"b":{"x":1.50,"own":[1,2]},"zz":null,"list":["a","c"]}"#),
+        ("list.2", .Some("\"c\""), r#"{"b":{"x":1.50,"own":[1,2]},"zz":null,"list":["a","b","c"]}"#),
+        ("deep.er.key", .Some("3"), r#"{"b":{"x":1.50,"own":[1,2]},"zz":null,"list":["a","b"],"deep":{"er":{"key":3}}}"#),
+    ]
+    let root = std.json.Value.parse(TREE)?
+    for (path, value, wanted) in cases {
+        let v: Option<std.json.Value> = match value { .Some(t) => .Some(std.json.Value.parse(t)?), .None => .None }
+        assert edited(root, Edit { path: at(path), value: move v }).encode() == wanted
+    }
+}
