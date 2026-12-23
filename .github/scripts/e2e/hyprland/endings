@@ -200,7 +200,7 @@ done
 echo exited > /tmp/out/quit-$cur_tag.txt"
   await 25 "the app to exit after quit" test -s "$run/out/quit-$cur_tag.txt"
   "$rig" hypr "$run" binds -j > "$out/binds-after-quit.json"
-  jq -e '[.[] | select(.key == "F9" or .key == "F10" or (.arg | contains("thalvi-desktop")))] | length == 0' \
+  jq -e '[.[] | select(.keycode == 75 or .keycode == 76 or (.arg | contains("thalvi-desktop")))] | length == 0' \
     "$out/binds-after-quit.json" > /dev/null || { echo "quit: hold binds remain" >&2; return 1; }
   [[ ! -e $run/rt/thalvi.sock ]] || { echo "quit: the request socket remains" >&2; return 1; }
 }

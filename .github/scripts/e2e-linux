@@ -343,6 +343,9 @@ echo gone > /tmp/out/gone-$tag.txt"
 
 # --- binds -----------------------------------------------------------------------------------------
 
+# Thalvi binds its keys by keycode, so Hyprland lists them without a key name.
+declare -A keycodes=([F9]=75 [F10]=76)
+
 binds_ready() {
   "$rig" hypr "$run" binds -j > "$2" 2>/dev/null || return 1
   check_four_binds "$2" "$1"
@@ -354,12 +357,12 @@ wait_binds() {  # wait_binds EXE OUT_JSON
 
 check_four_binds() {
   jq -e --arg exe "'$2'" '
-    [.[] | select(.key == "F9" or .key == "F10") | [.key, .modmask, .release, .dispatcher, .arg]]
+    [.[] | select(.keycode == 75 or .keycode == 76) | [.keycode, .modmask, .release, .dispatcher, .arg]]
     | sort == ([
-        ["F9", 0, false, "exec", ($exe + " key 0 down")],
-        ["F9", 0, true,  "exec", ($exe + " key 0 up")],
-        ["F10", 0, false, "exec", ($exe + " key 1 down")],
-        ["F10", 0, true,  "exec", ($exe + " key 1 up")]
+        [75, 0, false, "exec", ($exe + " key 0 down")],
+        [75, 0, true,  "exec", ($exe + " key 0 up")],
+        [76, 0, false, "exec", ($exe + " key 1 down")],
+        [76, 0, true,  "exec", ($exe + " key 1 up")]
       ] | sort)
   ' "$1" > /dev/null
 }
@@ -394,8 +397,8 @@ capturing() { state_has '.state == "capturing"'; }
 
 # The exec command of KEY's press (false) or release (true) bind, as Hyprland runs it.
 bind_command() {
-  "$rig" hypr "$run" binds -j | jq -er --arg key "$1" --argjson release "$2" \
-    'first(.[] | select(.key == $key and .release == $release and .dispatcher == "exec") | .arg)'
+  "$rig" hypr "$run" binds -j | jq -er --argjson code "${keycodes[$1]}" --argjson release "$2" \
+    'first(.[] | select(.keycode == $code and .release == $release and .dispatcher == "exec") | .arg)'
 }
 
 # Holds KEY through its exact binds: press command, CLIP into the microphone, release command.
