@@ -8,7 +8,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while F8 is held,
   then pastes the text if the same window is still in front, and otherwise only copies it.
 - **Wake word:** "Hey Thalvi" starts a hands-free dictation. `wake.blood` runs openWakeWord's three models in pure Blood
-  (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00001. It uses the models Thalvi has downloaded and
+  (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. It uses the models Thalvi has downloaded and
   the wake word and threshold from its settings, but listens even when Thalvi's own wake word is off. If both are on, both start.
   `thalvi wake FILE.wav` prints the scores for a recording.
 - **Hands-free:** a tap on F8 starts a dictation that goes on without the key. It ends with another tap, or with an ending
