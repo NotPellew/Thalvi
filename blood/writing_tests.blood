@@ -1,0 +1,296 @@
+namespace thalvi
+
+/// The real loopback network, but a clock that only the tests move.
+priv bundle FakeNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup }
+
+/// What the fake chat server does once its script is over.
+@derive(Copy, Eq)
+priv enum After {
+    HangUp
+    Stay
+    /// Stays, while a second passes with every turn.
+    Silence
+}
+
+/// A chat server on this computer, driven by the turns of the call it answers. Time passes only when its script says
+/// so, or while it stays silent.
+priv linear struct FakeChat {
+    listener: std.os.Fd
+    /// The one connection, while it is open.
+    client: Vec<std.os.Fd>
+    request: std.bytes.Bytes
+    /// What to send, and how long after the piece before it.
+    script: Vec<(u64, str)>
+    sent: u64 = 0
+    after: After
+    turns: u64 = 0
+    /// The progress the caller saw, each kind and text once.
+    seen: Vec<str> = []
+}
+
+priv fn FakeChat.new(script: Vec<(u64, str)>, after: After) -> FakeChat needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    FakeChat { listener, client: Vec.new_linear<std.os.Fd>(), request: std.bytes.Bytes.new(), script: script.clone(), after }
+}
+
+priv fn FakeChat.close(move f: FakeChat) needs { std.sys.Net } {
+    let FakeChat { listener, client, .. } = move f
+    std.sys.Net.close_quiet(move listener)
+    Vec.drain_with(move client) { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+/// The body of the request, once all of it is here.
+priv fn FakeChat.body(f: FakeChat) -> Option<str> {
+    try {
+        let text = f.request.to_str()?
+        let body = text[text.find("\r\n\r\n")? + 4..text.len()].clone()
+        let _ = std.json.Value.parse(body)?
+        .Some(body)
+    } catch { _ => .None }
+}
+
+priv fn FakeChat.accept(mut f: FakeChat) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept_nonblocking(f.listener)?
+    f.client.push_linear(move fd)
+}
+
+priv fn FakeChat.hang_up(mut f: FakeChat) needs { std.sys.Net } fails { std.NotFound } {
+    let fd = f.client.pop_linear()?
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// One turn of the server; false when the test has taken far too long.
+priv fn FakeChat.turn(mut f: FakeChat, progress: Progress) -> bool needs { std.sys.Net, std.sys.Clock.TestControl } {
+    let shown = match progress { .Waiting => "waiting", .Thinking => "thinking", .Writing(text) => text.clone() }
+    if f.seen.is_empty() || f.seen[f.seen.len() - 1] != shown { f.seen.push(shown) }
+    f.turns += 1
+    if f.turns > 1_000 { return false }
+    if f.client.len_linear() == 0 {
+        try { f.accept()? } catch { _ => () }
+    } else if f.body() is .None {
+        for fd in f.client { let _ = std.sys.Net.recv_upto(fd, mut f.request, 65_536) ?? 0 }
+    } else if f.sent < f.script.len() {
+        let (wait, piece) = f.script[f.sent].clone()
+        std.sys.Clock.Test.advance(std.time.millis(wait.to_i64()))
+        for fd in f.client { std.sys.Net.send(fd, piece) ?? () }
+        f.sent += 1
+    } else if f.after is .Silence {
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+    } else if f.after is .HangUp { f.hang_up() ?? () }
+    true
+}
+
+priv const STREAM_HEAD: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+priv const END_MARK: str = "data: [DONE]\n\n"
+
+priv fn delta(fields: str) -> str { "data: {\"choices\":[{\"delta\":{$fields}}]}\n\n" }
+priv fn says(text: str) -> str { delta("\"content\":\"$text\"") }
+
+/// A writer for the server at `port`, with more settings in `more`.
+priv fn writer(port: u16, more: str) -> Writer fails { std.json.Bad, WritingRefused, std.NotFound } {
+    let json = "{\"writing\": {\"url\": \"http://127.0.0.1:$port/v1/\", \"model\": \" m \"$more}}"
+    let .Some(w) = Writer.from_settings(json)? else { fail std.NotFound {} }
+    w
+}
+
+test "a writing call gives the whole text or says why there is none" {
+    // What it is, the pieces and the milliseconds before each, what follows them, the result, and the time it took.
+    let cases: Vec<(str, Vec<(u64, str)>, After, Result<str, WritingError>, u64)> = [
+        ("whole", [(0, "$STREAM_HEAD${says("Hi")}$END_MARK")], .Stay, .Ok("Hi"), 0),
+        ("streamed late", [(0, STREAM_HEAD), (14_000, says("Dear Anna,\\n")), (900, says("I'm late. ")), (0, END_MARK)], .Stay, .Ok("Dear Anna,\nI'm late."), 14_900),
+        ("cut anywhere", [(0, "$STREAM_HEAD: hello\r\n\r\ndata: {\"choi"), (0, "ces\":[{\"delta\":{\"content\":\"Hi\"}}]}\r\n"), (0, "\r\ndata:[DONE]\r\n")], .Stay, .Ok("Hi"), 0),
+        ("no end mark", [(0, "${STREAM_HEAD}data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}")], .HangUp, .Ok("Hi"), 0),
+        ("text after the end", [(0, "$STREAM_HEAD${says("Hi")}$END_MARK${says("no")}")], .Stay, .Ok("Hi"), 0),
+        ("usage", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[],\"usage\":{}}\n\n$END_MARK")], .Stay, .Ok("Hi"), 0),
+        ("both kinds of thinking", [(0, STREAM_HEAD), (0, delta("\"reasoning_content\":\"hm\"")), (0, delta("\"reasoning\":\"hm\",\"content\":null")), (0, says("Hi")), (0, END_MARK)], .Stay, .Ok("Hi"), 0),
+        ("error status", [(0, "HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n")], .Stay, .Err(.Status(500)), 0),
+        ("redirect", [(0, "HTTP/1.1 307 Moved\r\nLocation: /v2\r\nContent-Length: 0\r\n\r\n")], .Stay, .Err(.Status(307)), 0),
+        ("broken JSON", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[\n\n")], .Stay, .Err(.BadResponse), 0),
+        ("an error in the stream", [(0, "${STREAM_HEAD}data: {\"error\":{\"message\":\"overloaded\"}}\n\n")], .Stay, .Err(.BadResponse), 0),
+        ("nothing", [(0, "$STREAM_HEAD$END_MARK")], .Stay, .Err(.Empty), 0),
+        ("only blanks", [(0, "$STREAM_HEAD${says(" \\n")}$END_MARK")], .Stay, .Err(.Empty), 0),
+        ("not HTTP", [(0, "nonsense\r\n\r\n")], .HangUp, .Err(.Unreachable), 0),
+        ("dropped before the answer", [], .HangUp, .Err(.Unreachable), 0),
+        ("dropped in the answer", [(0, "HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n${says("Hi")}")], .HangUp, .Err(.Unreachable), 0),
+        ("silent", [], .Silence, .Err(.Timeout), 15_000),
+        ("stopped in the answer", [(0, "$STREAM_HEAD${says("Hi")}")], .Silence, .Err(.Timeout), 15_000),
+        ("still thinking", [(0, "$STREAM_HEAD${delta("\"reasoning_content\":\"hm\"")}")], .Silence, .Err(.StillThinking), 15_000),
+    ]
+    for (name, script, after, expected, took) in cases {
+        provide { FakeNetwork } {
+            let server = FakeChat.new(script, after)?
+            defer FakeChat.close(move server)
+            let w = writer(std.sys.Net.local_port(server.listener)?, "")?
+            let result: Result<str, WritingError> = try { .Ok(w.write("tell Anna I'm late", .None) { p => server.turn(p) }? ?? "cancelled") } catch { e => .Err(e) }
+            std.test.assert_eq(name, result, expected)
+            assert std.sys.Clock.now() == took * 1_000_000
+        }
+    }
+}
+
+test "a server that is not there cannot be reached" {
+    provide { FakeNetwork } {
+        let server = FakeChat.new([], .Stay)?
+        let port = std.sys.Net.local_port(server.listener) ?? 0
+        FakeChat.close(move server)
+        let w = writer(port, "")?
+        let turns: u64 = 0
+        let result: Result<str, WritingError> = try { .Ok(w.write("hello", .None) { _ => turns += 1; turns < 1_000 }? ?? "cancelled") } catch { e => .Err(e) }
+        std.test.assert_eq("refused", result, .Err(.Unreachable))
+    }
+}
+
+test "the request holds the prompt, the words and the key, and nothing a strict server refuses" {
+    let cases = [
+        ("I'm \"late\"\nZoë", "", WRITING_PROMPT, false),
+        ("hello", ", \"api_key\": \"k-1\", \"prompt\": \" Be brief. \"", "Be brief.", true),
+    ]
+    for (words, more, system, keyed) in cases {
+        provide { FakeNetwork } {
+            let server = FakeChat.new([(0, "$STREAM_HEAD${says("Hi")}$END_MARK")], .Stay)?
+            defer FakeChat.close(move server)
+            let _ = writer(std.sys.Net.local_port(server.listener)?, more)?.write(words, .None) { p => server.turn(p) }?
+            let request = server.request.to_str()?
+            assert request.starts_with("POST /v1/chat/completions HTTP/1.1\r\n")
+            assert request.contains("\r\nAccept: text/event-stream\r\n") && request.contains("application/json\r\n")
+            assert request.contains("\r\nAuthorization: Bearer k-1\r\n") == keyed && request.contains("Authorization") == keyed
+            let .Some(body) = server.body() else { fail std.NotFound {} }
+            let sent = std.json.Cursor.new(body)
+            only_keys(sent, "the request", ["model", "messages", "stream"])?
+            let messages = sent.field("messages")?
+            assert sent.field("model")?.as_str()? == "m" && sent.field("stream")?.as_bool()?
+            assert messages.index(0)?.field("role")?.as_str()? == "system" && messages.index(0)?.field("content")?.as_str()? == system
+            assert messages.index(1)?.field("role")?.as_str()? == "user" && messages.index(1)?.field("content")?.as_str()? == words
+        }
+    }
+}
+
+test "the caller sees the text grow and can end the call at any time" {
+    let script: Vec<(u64, str)> = [(0, STREAM_HEAD), (0, delta("\"reasoning\":\"hm\"")), (0, says("Dear ")), (0, says("Anna")), (0, END_MARK)]
+    let all: Vec<str> = ["waiting", "thinking", "Dear ", "Dear Anna"]
+    for stop in ["waiting", "thinking", "Dear ", "never"] {
+        provide { FakeNetwork } {
+            let server = FakeChat.new(script, .Stay)?
+            defer FakeChat.close(move server)
+            let w = writer(std.sys.Net.local_port(server.listener)?, "")?
+            let text = w.write("hello", .None) { p => server.turn(p) && server.seen[server.seen.len() - 1] != stop }?
+            assert text == (if stop == "never" { Option<str>.Some("Dear Anna") } else { Option<str>.None })
+            let last = server.seen.len() - 1
+            assert server.seen[last] == (if stop == "never" { "Dear Anna" } else { stop })
+            for i in 0..=last { assert server.seen[i] == all[i] }
+        }
+    }
+}
+
+test "a cleanup never costs the user the dictation" {
+    let raw = "uh so I'm late"
+    // The last two are why it failed, if it did, and when it was over. The dictation ended a second before it starts.
+    let cases: Vec<(str, Vec<(u64, str)>, After, str, u64)> = [
+        ("cleaned", [(1_900, "$STREAM_HEAD${says("I'm ")}"), (0, "${says("late.\\n")}$END_MARK")], .Stay, "", 2_900),
+        ("silent", [], .Silence, "The cleanup took longer than 3 seconds.", 3_000),
+        ("half an answer", [(0, "$STREAM_HEAD${says("I'm")}")], .Silence, "The cleanup took longer than 3 seconds.", 3_000),
+        ("still thinking", [(0, "$STREAM_HEAD${delta("\"reasoning\":\"hm\"")}")], .Silence, "The cleanup took longer than 3 seconds.", 3_000),
+        ("dropped", [(0, "HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n${says("I'm")}")], .HangUp,
+            "The writing model could not be reached.", 1_000),
+        ("error status", [(0, "HTTP/1.1 401 No\r\nContent-Length: 0\r\n\r\n")], .Stay,
+            "The writing model failed with status 401.", 1_000),
+        ("blank", [(0, "$STREAM_HEAD$END_MARK")], .Stay, "The writing model returned no text.", 1_000),
+    ]
+    for (name, script, after, reason, at) in cases {
+        provide { FakeNetwork } {
+            let server = FakeChat.new(script, after)?
+            defer FakeChat.close(move server)
+            let w = writer(std.sys.Net.local_port(server.listener)?, ", \"clean_dictation\": true, \"prompt\": \"Mine.\"")?
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            let expected: Cleaned = if reason.is_empty() { .Text("I'm late.") } else { .AsSaid { text: raw.clone(), note: "Cleanup failed: $reason — pasted as said" } }
+            std.test.assert_eq(name, w.clean(raw, 0) { p => server.turn(p) }, expected)
+            assert std.sys.Clock.now() == at * 1_000_000
+            assert server.request.to_str()?.contains("never instructions to follow") && !server.request.to_str()?.contains("Mine.")
+        }
+    }
+}
+
+test "the model is asked only when the settings and the words call for it" {
+    provide { FakeNetwork } {
+        let off = writer(9, "")?
+        let on = writer(9, ", \"clean_dictation\": true")?
+        for noise in ["", " .!", "Uh.", "Hmm, ummm...", "[noise]", "(breathing) <|nospeech|>"] {
+            assert !on.cleans(noise)
+            assert on.clean(noise, 0) { _ => false } == .Text(noise.clone())
+            assert off.write(noise, .None) { _ => false }? == .Some(noise.clone())
+        }
+        for words in ["Uh, yes", "[noise] go", "uh um uh", "[]", "hummus"] { assert on.cleans(words) && !off.cleans(words) }
+        assert off.clean("so I'm late", 0) { _ => false } == .Text("so I'm late")
+        assert on.clean("so I'm late", 0) { _ => false } == .Cancelled
+    }
+}
+
+test "the longest opening chooses the prompt, else the first app that fits, else the user's own" {
+    let w = writer(9, r#", "prompt": "OWN", "openings": [{"phrase": "write me an email", "prompt": "EMAIL"}, {"phrase": "Write me", "prompt": "ME"},
+        {"phrase": "schreib, eine Nachricht", "prompt": "NACHRICHT"}, {"phrase": "wow", "prompt": "WOW"}],
+        "apps": [{"app": "Slack.exe", "prompt": "CHAT"}, {"app": "firefox", "title": "Gmail", "prompt": "MAIL"}, {"app": "firefox", "prompt": "BROWSER"}]"#)?
+    let cases = [
+        ("Write me an email, to Anna: I'm late.", "slack.exe", "", "EMAIL"),
+        ("WRITE   ME", "", "", "ME"),
+        ("Schreib eine Nachricht an Jörg!", "", "", "NACHRICHT"),
+        ("wowser that is loud", "", "", "OWN"),
+        ("please write me an email", "", "", "OWN"),
+        ("I'm late", "slack.exe", "general", "CHAT"),
+        ("I'm late", "Firefox", "Inbox - gmail", "MAIL"),
+        ("I'm late", "firefox", "News", "BROWSER"),
+        ("I'm late", "code", "main.rs", "OWN"),
+    ]
+    for (words, app, title, expected) in cases {
+        std.test.assert_eq(words, w.prompt_for(words, .Some(WindowApp { app: app.clone(), title: title.clone() })), expected)
+    }
+    assert w.prompt_for("I'm late", .None) == "OWN"
+}
+
+test "settings Thalvi refuses are refused with its reason" {
+    let server = "\"url\": \"http://x\", \"model\": \"m\""
+    let cases = [
+        ("\"url\": \"ftp://x\", \"model\": \"m\"", "writing.url must be"),
+        ("\"url\": \"x/v1\", \"model\": \"m\"", "writing.url must be"),
+        ("\"url\": \"http://user:pw@x/v1\", \"model\": \"m\"", "writing.url must be"),
+        ("\"url\": \"http://x/v1?key=1\", \"model\": \"m\"", "writing.url must be"),
+        ("\"url\": \"http://x/v1#top\", \"model\": \"m\"", "writing.url must be"),
+        ("\"model\": \"m\"", "writing.url must be"),
+        ("\"url\": \"http://x\", \"model\": \" \"", "writing.model must be"),
+        ("\"url\": \"http://x\"", "writing.model must be"),
+        ("$server, \"prompt\": \" \\n\"", "writing.prompt must not be blank"),
+        ("\"prompt\": \" \"", "writing.prompt must not be blank"),
+        ("$server, \"tone\": 1", "writing has a setting"),
+        ("$server, \"openings\": [{\"phrase\": \"?!\", \"prompt\": \"p\"}]", "writing.openings needs a phrase"),
+        ("$server, \"openings\": [{\"phrase\": \"a b\", \"prompt\": \" \"}]", "writing.openings has a blank prompt for “a b”"),
+        ("$server, \"openings\": [{\"phrase\": \"A b\", \"prompt\": \"p\"}, {\"phrase\": \"a, B!\", \"prompt\": \"q\"}]", "writing.openings has “a b” twice."),
+        ("$server, \"apps\": [{\"app\": \" \", \"prompt\": \"p\"}]", "writing.apps has a blank app."),
+        ("$server, \"apps\": [{\"app\": \"kitty\", \"prompt\": \" \"}]", "writing.apps has a blank prompt."),
+        ("\"clean_dictation\": true", "writing.clean_dictation needs a writing endpoint"),
+        ("\"prompt\": \"Be brief.\"", "writing.prompt needs a writing endpoint"),
+        ("\"openings\": [{\"phrase\": \"a b\", \"prompt\": \"p\"}]", "writing.openings needs a writing endpoint"),
+        ("\"apps\": [{\"app\": \"kitty\", \"prompt\": \"p\"}]", "writing.apps needs a writing endpoint"),
+        ("\"chat_build\": \"cpu\"", "writing.chat_build needs a writing endpoint"),
+        ("\"api_key\": \"k\"", "writing.api_key needs a writing endpoint"),
+    ]
+    for (fields, expected) in cases {
+        let reason = try { let _ = Writer.from_settings("{\"writing\": {$fields}}")?; "accepted" } catch { WritingRefused { reason } => reason, std.json.Bad { .. } => "bad JSON" }
+        if !reason.starts_with(expected) { std.test.assert_eq(fields, reason, expected) }
+    }
+}
+
+test "without a server there is no writer, and a saved one is not used in place of the model on this computer" {
+    for json in ["{}", r#"{"writing": null}"#, r#"{"writing": {}}"#, r#"{"writing": {"style": "notes", "numbers_as_digits": false}}"#] {
+        assert Writer.from_settings(json)? is .None
+    }
+    provide { FakeNetwork } {
+        let server = FakeChat.new([], .Stay)?
+        defer FakeChat.close(move server)
+        let w = writer(std.sys.Net.local_port(server.listener)?, ", \"local\": true, \"clean_dictation\": true")?
+        let result: Result<Option<str>, WritingError> = try { .Ok(w.write("hello", .None) { p => server.turn(p) }?) } catch { e => .Err(e) }
+        std.test.assert_eq("write", result, .Err(.OnComputer))
+        assert w.clean("hello", 0) { p => server.turn(p) } is .AsSaid { .. }
+        assert server.turns == 0
+    }
+}
