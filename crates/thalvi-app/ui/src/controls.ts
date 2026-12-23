@@ -58,7 +58,22 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     }
   }
 
-  function escapable(input: HTMLElement & { value: string }, shown: Verdict, appliedValue: () => string): void {
+  /** Wires a typed field: saves on change and blur (WebKitGTK sends blur without change when the window hides), Escape restores the applied value. `commit` takes the typed string and resolves once the value is applied. */
+  function typed(input: HTMLElement & { value: string }, shown: Verdict, appliedValue: () => string, commit: (wanted: string) => Promise<void>): void {
+    // The value a save is running for, so a change followed by blur does not save twice.
+    let saving: string | null = null;
+    function save(): void {
+      if (input.value === appliedValue() || input.value === saving) return;
+      const wanted = input.value;
+      saving = wanted;
+      void attempt(shown, commit(wanted), () => {
+        input.setAttribute("aria-invalid", "true");
+      }).finally(() => {
+        if (saving === wanted) saving = null;
+      });
+    }
+    input.addEventListener("change", save);
+    input.addEventListener("blur", save);
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       input.value = appliedValue();
@@ -83,8 +98,6 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     if (options.label) input.setAttribute("aria-label", options.label);
     input.value = value;
     let kept = value;
-    // The value a save is running for; WebKitGTK sends blur without change when the window hides.
-    let saving: string | null = null;
     const shown = verdict();
     function acknowledge(saved: string): void {
       kept = saved;
@@ -93,19 +106,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
         shown.problem.hidden = true;
       }
     }
-    function save(): void {
-      if (input.value === kept || input.value === saving) return;
-      const wanted = input.value;
-      saving = wanted;
-      void attempt(shown, commit(wanted).then(() => { acknowledge(wanted); }), () => {
-        input.setAttribute("aria-invalid", "true");
-      }).finally(() => {
-        if (saving === wanted) saving = null;
-      });
-    }
-    input.addEventListener("change", save);
-    input.addEventListener("blur", save);
-    escapable(input, shown, () => kept);
+    typed(input, shown, () => kept, (wanted) => commit(wanted).then(() => { acknowledge(wanted); }));
     return { node: around(input, shown), field: input, acknowledge };
   }
 
@@ -120,28 +121,16 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     });
     input.value = String(value);
     let kept = String(value);
-    // The value a save is running for; WebKitGTK sends blur without change when the window hides.
-    let saving: string | null = null;
     const shown = verdict();
-    function save(): void {
-      if (input.value === kept || input.value === saving) return;
+    typed(input, shown, () => kept, (typedValue) => {
       const wanted = input.valueAsNumber;
       const unit = range.unit ? ` ${range.unit}` : "";
       const result =
         Number.isFinite(wanted) && wanted >= range.min && wanted <= range.max
           ? commit(wanted)
           : Promise.reject(new Error(`Enter a number from ${String(range.min)} to ${String(range.max)}${unit}.`));
-      const typedValue = input.value;
-      saving = typedValue;
-      void attempt(shown, result.then(() => { kept = typedValue; input.setAttribute("aria-invalid", "false"); }), () => {
-        input.setAttribute("aria-invalid", "true");
-      }).finally(() => {
-        if (saving === typedValue) saving = null;
-      });
-    }
-    input.addEventListener("change", save);
-    input.addEventListener("blur", save);
-    escapable(input, shown, () => kept);
+      return result.then(() => { kept = typedValue; input.setAttribute("aria-invalid", "false"); });
+    });
     const unit = range.unit ? el("span", { class: "unit" }, range.unit) : "";
     return { node: around(el("span", { class: "num" }, input, unit), shown), field: input };
   }

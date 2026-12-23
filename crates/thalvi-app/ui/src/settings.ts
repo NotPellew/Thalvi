@@ -371,10 +371,6 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     field.focus();
     // A number field has no caret.
     if (typing.start !== null && typing.end !== null) field.setSelectionRange(typing.start, typing.end);
-    // Setting a value from code is not an edit, so leaving the field would not apply it unless it is told.
-    field.addEventListener("blur", () => {
-      field.dispatchEvent(new Event("change", { bubbles: true }));
-    }, { once: true });
   }
 
   /** Shows a look at once; its stylesheet is already on the page. */

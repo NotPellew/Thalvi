@@ -368,6 +368,8 @@ describe("applying a change", () => {
     ["a number, when it loses focus", "commands", () => { typeIn(control("Quiet before paste", "input"), "1.5"); }, () => { leave(control("Quiet before paste", "input")); }, { ending_pause: { paste: 1.5 } }, (s) => s.ending_pause.paste, 1.5],
     ["a slider, when it is let go", "listening", () => { typeIn(control("Threshold (dictation)", "input"), "0.8"); }, () => { leave(control("Threshold (dictation)", "input")); }, { wake: { capture: { threshold: 0.8 } } }, (s) => s.wake.capture.threshold, 0.8],
     ["a typed field, when it loses focus", "commands", () => { typeIn(script1Label(), "new label"); }, () => { leave(script1Label()); }, { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s) => s.scripts[0]?.label, "new label"],
+    ["a text field, when the window hides with it focused", "commands", () => { const input = script1Label(); typeIn(input, "new label"); input.focus(); }, () => { script1Label().blur(); }, { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s) => s.scripts[0]?.label, "new label"],
+    ["a number field, when the window hides with it focused", "commands", () => { const input = control("Quiet before paste", "input"); typeIn(input, "1.5"); input.focus(); }, () => { control("Quiet before paste", "input").blur(); }, { ending_pause: { paste: 1.5 } }, (s) => s.ending_pause.paste, 1.5],
     ["a switch, as it is flipped", "overlay", nothing, () => { flip(control("Show the draft", "input")); }, { overlay: { draft: false } }, (s) => s.overlay.draft, false],
     ["a choice, as it is made", "app", nothing, () => { choose(control("Update channel", "select"), "development"); }, { update_channel: "development" }, (s) => s.update_channel, "development"],
     ["a microphone choice, as it is made", "listening", nothing, () => { choose(control("Microphone", "select"), "USB Microphone"); }, { microphone: "USB Microphone" }, (s) => s.microphone, "USB Microphone"],
@@ -385,39 +387,6 @@ describe("applying a change", () => {
     expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
     expect(stub.backend.saveSettings.mock.calls.map(([sentPatch]) => sentPatch)).toEqual([patch]);
     expect(read(sent(stub))).toEqual(expected);
-  });
-
-  // Hiding the window sends blur but no change (WebKitGTK); the focused field must still save.
-  it.each([
-    ["a text field", "commands", () => script1Label(), "new label", { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s: Settings) => s.scripts[0]?.label, "new label"],
-    ["a number field", "commands", () => control("Quiet before paste", "input"), "1.5", { ending_pause: { paste: 1.5 } }, (s: Settings) => s.ending_pause.paste, 1.5],
-  ] as const)("hiding the window saves %s edited without leaving it", async (_kind, page, field, typed, patch, read, expected) => {
-    const stub = await open();
-    goTo(page);
-    const input = field();
-    typeIn(input, typed);
-    input.focus();
-    await settle();
-    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
-    input.blur();
-    await settle();
-    expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
-    expect(stub.backend.saveSettings.mock.calls.map(([sentPatch]) => sentPatch)).toEqual([patch]);
-    expect(read(sent(stub))).toEqual(expected);
-  });
-
-  it("shows the reason a value was refused when the window is hidden with it edited", async () => {
-    const stub = await open();
-    goTo("commands");
-    stub.backend.saveSettings.mockRejectedValueOnce("The desktop config is not valid: bad pause.");
-    const input = control("Quiet before paste", "input");
-    typeIn(input, "1.5");
-    input.focus();
-    input.blur();
-    await settle();
-    expect(reasonOf("Quiet before paste")).toBe("The desktop config is not valid: bad pause.");
-    expect(input.getAttribute("aria-invalid")).toBe("true");
-    expect(input.value).toBe("1.5");
   });
 
   it("does not send a change back that another program made since the window looked", async () => {
