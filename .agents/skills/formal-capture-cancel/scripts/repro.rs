@@ -148,9 +148,7 @@ impl ReloadEngine {
         self.presses = presses;
     }
 
-    fn set_recordings(&mut self, _: thalvi_desktop::metrics::RecordKinds) {
-        panic!("this replay changes the live speech entry, not the recording switches");
-    }
+    fn set_recordings(&mut self, _: thalvi_desktop::metrics::RecordKinds) {}
 
     fn set_wake_words(&mut self, _: bool) {}
 
@@ -512,7 +510,12 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
             let (input, hold) = HoldInput::new();
             let mut runner = ReloadRunner {
                 config: config.clone(),
-                session: None,
+                session: Some(ReloadSession {
+                    engine: ReloadEngine {
+                        presses: Presses::new(hold.clone()),
+                    },
+                    frames: Some(()),
+                }),
                 paused: false,
                 stopping: false,
                 learning: None,

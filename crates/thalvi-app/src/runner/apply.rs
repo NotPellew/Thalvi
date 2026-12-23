@@ -20,8 +20,8 @@ impl<S: Rig> Runner<S> {
     pub(super) async fn apply(&mut self, config: DesktopConfig) {
         let seq = self.publisher.start_apply();
         // No engine runs (the first start failed): a saved config starts one, even when nothing
-        // changed, so a downloaded model takes effect.
-        let start = self.session.is_none() && !self.paused && !self.stopping;
+        // changed, so a downloaded model takes effect. `apply_engine` holds back while paused.
+        let start = self.session.is_none();
         if start || config != self.config {
             // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
             let wanted = config.microphone.clone();
