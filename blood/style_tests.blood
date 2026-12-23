@@ -1,0 +1,36 @@
+namespace thalvi
+
+/// What was said and its language, then the same polished, casual and as notes.
+priv const STYLES: [(str, str, str, str, str); 19] = [
+    ("yeah so i'm gonna send it tomorrow", "en", "Yeah so I'm going to send it tomorrow.", "yeah so i'm gonna send it tomorrow", "I'm gonna send it tomorrow"),
+    ("äh, ich bin heute müde", "de", "Ich bin heute müde.", "ich bin heute müde", "Ich bin heute müde"),
+    ("he said \"i'm gonna do it\" and left", "en", "He said \"i'm gonna do it\" and left.", "he said \"i'm gonna do it\" and left", "He said \"i'm gonna do it\" and left"),
+    ("ok, API and OK are fine", "en", "Ok, API and OK are fine.", "ok, API and OK are fine", "Ok, API and OK are fine"),
+    ("um, see https://example.com/a?b=1 for details", "en", "See https://example.com/a?b=1 for details.", "see https://example.com/a?b=1 for details", "See https://example.com/a?b=1 for details"),
+    ("hello", "en", "Hello.", "hello", "Hello"),
+    ("first line\nsecond line", "en", "First line.\nSecond line.", "first line\nsecond line", "First line\nSecond line"),
+    ("one new line two", "en", "One new line two.", "one new line two", "One\nTwo"),
+    ("um, uh hmm", "en", "um, uh hmm", "um, uh hmm", "um, uh hmm"),
+    ("bonjour, je suis là", "fr", "bonjour, je suis là.", "bonjour, je suis là", "bonjour, je suis là"),
+    ("erste Sache. Zweite Sache.", "de", "Erste Sache. Zweite Sache.", "erste Sache. zweite Sache.", "- Erste Sache\n- Zweite Sache"),
+    ("punkt bullet eins bullet point zwei", "de", "Punkt bullet eins bullet point zwei.", "punkt bullet eins bullet point zwei", "Punkt\n- Eins\n- Zwei"),
+    ("Yeah, so, I think it works", "en", "Yeah, so, I think it works.", "yeah, so, i think it works", "I think it works"),
+    ("um, uh, hello:\n uh, world", "en", "Hello:\nWorld.", "hello:\nworld", "Hello:\nWorld"),
+    ("Please wait...", "en", "Please wait...", "please wait...", "Please wait..."),
+    ("  please\t wait .  ", "en", "Please wait .", "please wait", "Please wait"),
+    ("he said „gonna“ then «kinda» and i wanna go", "en", "He said „gonna“ then «kinda» and I want to go.", "he said „gonna“ then «kinda» and i wanna go", "He said „gonna“ then «kinda» and i wanna go"),
+    ("write to Gonna@Example.test.", "en", "Write to Gonna@Example.test.", "write to Gonna@Example.test.", "Write to Gonna@Example.test."),
+    ("first new\nline second", "en", "First new.\nLine second.", "first new\nline second", "First new\nLine second")
+]
+
+test "each style shapes the same dictation" {
+    let wrong: Vec<str> = []
+    for (said, language, polished, casual, notes) in STYLES {
+        for (style, expected) in [(Style.AsSaid, said.clone()), (Style.Polished, polished.clone()), (Style.Casual, casual.clone()), (Style.Notes, notes.clone())] {
+            let rules = Rules { words: Set.new(), style, language: .Some(language.clone()) }
+            let written = rules.shape(said)
+            if written != expected { wrong.push("$said => $written") }
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}

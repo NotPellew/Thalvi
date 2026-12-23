@@ -1,0 +1,118 @@
+namespace thalvi
+
+/// What was said, and what is written.
+priv const ENGLISH_NUMBERS: [(str, str); 72] = [
+    ("I have fifteen open issues.", "I have 15 open issues."), ("buy two terabyte drives", "buy 2 terabyte drives"),
+    ("meet at three thirty", "meet at 3:30"), ("meet at three thirty five", "meet at 3:35"), ("meet at three oh five", "meet at 3:05"),
+    ("version two point five", "version 2.5"), ("twenty twenty six", "2026"), ("nineteen ninety", "1990"), ("twenty twenty", "2020"),
+    ("twenty six", "26"), ("a hundred and five", "105"), ("one hundred", "100"), ("one thousand two hundred", "1200"),
+    ("twelve thousand five hundred", "12,500"), ("one two three four", "1234"), ("fifteen percent", "15%"),
+    ("fifteen percent, then stop", "15%, then stop"), ("five pm", "5 pm"), ("zero", "0"), ("two drives", "2 drives"), ("one drive", "one drive"),
+    ("text (two) and [three].", "text (2) and [3]."), ("the other one", "the other one"), ("one of them", "one of them"), ("no one", "no one"),
+    ("someone", "someone"), ("one day", "one day"), ("I have one", "I have one"), ("the second one", "the second one"), ("at once", "at once"),
+    ("a couple", "a couple"), ("first of all", "first of all"), ("the fifteenth", "the fifteenth"), ("half past three", "half past three"),
+    ("quarter to three", "quarter to three"), ("twenty-two drives", "22 drives"), ("twenty-three", "23"), ("twenty second", "twenty second"),
+    ("twenty-second", "twenty-second"), ("the twenty second of May", "the twenty second of May"), ("twenty seconds", "20 seconds"),
+    ("the other one is enough", "the other one is enough"), ("no one knows", "no one knows"),
+    ("a different one is fine", "a different one is fine"), ("the thinking one, then the fast one", "the thinking one, then the fast one"),
+    ("one thing I noticed", "one thing I noticed"), ("this one and that one", "this one and that one"),
+    ("which one do you mean", "which one do you mean"), ("One thing first.", "One thing first."),
+    ("I talked to one person", "I talked to one person"), ("give one to a friend", "give one to a friend"),
+    ("Give one to 2FA support.", "Give one to 2FA support."), ("Office hours are one to 2pm.", "Office hours are 1 to 2pm."),
+    ("Send Cybrex2 to one person.", "Send Cybrex2 to one person."), ("Use the larger one. To 2 places.", "Use the larger one. To 2 places."),
+    ("Pick two. To one friend.", "Pick 2. To one friend."), ("Who did you give one to? Two people.", "Who did you give one to? 2 people."),
+    ("What did you add two to? One of them.", "What did you add 2 to? One of them."), ("quarter to one", "quarter to one"),
+    ("version one point five", "version 1.5"), ("about one to three billion", "about 1 to 3,000,000,000"), ("meet at one thirty", "meet at 1:30"),
+    ("one percent", "1%"), ("twenty one", "21"), ("one to two pages", "1 to 2 pages"), ("one pm", "1 pm"), ("three to one odds", "3 to 1 odds"),
+    ("one or two", "one or 2"), ("one to a hundred pages", "1 to 100 pages"), ("one to 2 pages", "1 to 2 pages"),
+    ("two hundred to one odds", "200 to 1 odds"), ("from 2 to one", "from 2 to 1")
+]
+
+priv const GERMAN_NUMBERS: [(str, str); 90] = [
+    ("Ich habe fünfzehn offene Tickets.", "Ich habe 15 offene Tickets."), ("zwei Komma fünf", "2,5"), ("drei Uhr dreißig", "3:30 Uhr"),
+    ("um drei Uhr dreißig", "um 3:30 Uhr"), ("um vierzehn Uhr dreißig", "um 14:30 Uhr"), ("neun Uhr fünf", "9:05 Uhr"),
+    ("um ein Uhr dreißig", "um 1:30 Uhr"), ("null Uhr fünfzehn", "0:15 Uhr"), ("um vierzehn Uhr", "um 14 Uhr"), ("um ein Uhr", "um 1 Uhr"),
+    ("um zwei Uhr einundzwanzig", "um 2:21 Uhr"), ("eine Uhr zwanzig Euro", "eine Uhr 20 Euro"),
+    ("um drei Uhr eine Stunde", "um 3 Uhr eine Stunde"), ("drei Uhr eins", "3:01 Uhr"),
+    ("Wir treffen uns um 9 Uhr fünf.", "Wir treffen uns um 9:05 Uhr."), ("um neun Uhr 5", "um 9:05 Uhr"), ("um 14 Uhr 30", "um 14 Uhr 30"),
+    ("um 9 Uhr", "um 9 Uhr"), ("um 9 Uhr 75", "um 9 Uhr 75"), ("Neue Version drei Punkt 10 Punkt eins.", "Neue Version 3.10.1."),
+    ("Ubuntu vierundzwanzig Punkt 04", "Ubuntu 24.04"), ("Ubuntu 24 Punkt 04", "Ubuntu 24 Punkt 04"),
+    ("Version 2.5 Punkt eins", "Version 2.5 Punkt eins"), ("Cybrex2 Punkt eins", "Cybrex2 Punkt eins"), ("5 Prozent", "5 Prozent"),
+    ("um neun Uhr 5G bleibt", "um 9 Uhr 5G bleibt"), ("Version drei Punkt 10-12", "Version 3 Punkt 10-12"),
+    ("Version eins Punkt neun-null", "Version 1.90"), ("um 9 Uhr fünf MEZ", "um 9:05 Uhr MEZ"),
+    ("Version drei Punkt 10 Punkt eins Beta", "Version 3.10.1 Beta"), ("ab 9 Uhr fünf Prozent Rabatt", "ab 9 Uhr 5 % Rabatt"),
+    ("ab neun Uhr fünf Prozent Rabatt", "ab 9 Uhr 5 % Rabatt"), ("Version zwei Punkt vier", "Version 2.4"),
+    ("Version drei Punkt zehn Punkt eins", "Version 3.10.1"), ("Version eins Punkt zwei", "Version 1.2"),
+    ("Version neun Punkt einundzwanzig Punkt zwei", "Version 9.21.2"), ("um drei Punkt.", "um 3 Punkt."), ("Punkt drei Uhr", "Punkt 3 Uhr"),
+    ("in zwei, drei Tagen", "in zwei, drei Tagen"), ("in zwei drei Tagen", "in zwei drei Tagen"), ("zwei oder drei Tage", "zwei oder drei Tage"),
+    ("ein, zwei Tage", "ein, zwei Tage"), ("zehn, zwölf Leute", "zehn, zwölf Leute"), ("zwei, zwanzig Leute", "2, 20 Leute"),
+    ("null oder zwei Treffer", "null oder zwei Treffer"), ("elf , zwölf Leute", "elf , zwölf Leute"),
+    ("zwei oder drei Prozent", "zwei oder drei Prozent"), ("ein oder zwei Prozent", "ein oder zwei Prozent"),
+    ("Seite zwei, drei und vier", "Seite 2, 3 und 4"), ("zwei, drei, vier Tage", "2, 3, 4 Tage"),
+    ("vier sieben eins eins, zwei Tage", "4711, 2 Tage"), ("vier sieben eins eins", "4711"), ("sieben-fünf", "75"),
+    ("zweitausendsechsundzwanzig", "2026"), ("fünfzehn Prozent", "15 %"), ("zwei Laufwerke", "2 Laufwerke"), ("dreihundertfünfzig", "350"),
+    ("einundzwanzig", "21"), ("eintausend", "1000"), ("zwölftausendfünfhundert", "12.500"), ("eins zwei drei", "123"),
+    ("ein Laufwerk", "ein Laufwerk"), ("einer von ihnen", "einer von ihnen"), ("eine Frage", "eine Frage"), ("erste", "erste"),
+    ("fünfzehnte", "fünfzehnte"), ("zweieinhalb", "zweieinhalb"), ("halb drei", "halb drei"), ("Viertel nach drei", "Viertel nach drei"),
+    ("gegen fünf Uhr", "gegen fünf Uhr"), ("vor fünf. 2026 geht es los", "vor fünf. 2026 geht es los"),
+    ("fünf nach neun. 10:30 Uhr", "fünf nach neun. 10:30 Uhr"), ("fünf vor drei", "fünf vor drei"), ("zehn nach acht", "zehn nach acht"),
+    ("fünf vor halb drei", "fünf vor halb drei"), ("fünf Minuten vor drei", "5 Minuten vor drei"), ("vor fünfzehn Minuten", "vor 15 Minuten"),
+    ("nach fünf Stunden", "nach 5 Stunden"), ("nach drei Tagen", "nach 3 Tagen"),
+    ("Es ist fünf vor drei geht es los.", "Es ist fünf vor drei geht es los."),
+    ("Erst danach. Fünf vor drei geht es los.", "Erst danach. Fünf vor drei geht es los."),
+    ("zehn nach acht fahren wir", "zehn nach acht fahren wir"),
+    ("Wir treffen uns Punkt fünf vor zwölf am Bahnhof.", "Wir treffen uns Punkt fünf vor zwölf am Bahnhof."),
+    ("Die Note ging von eins nach drei Komma fünf.", "Die Note ging von eins nach 3,5."),
+    ("Wir spielen fünf gegen fünf auf dem Platz.", "Wir spielen 5 gegen 5 auf dem Platz."), ("zehn nach fünfzig Jahren", "10 nach 50 Jahren"),
+    ("fünf vor hundert Leuten", "5 vor 100 Leuten"), ("Es waren 40 vor zwei Jahren.", "Es waren 40 vor 2 Jahren."),
+    ("Er stieg auf zwei Komma fünf nach drei Stunden.", "Er stieg auf 2,5 nach 3 Stunden."),
+    ("Er stieg auf zwei Punkt fünf nach drei Stunden.", "Er stieg auf 2.5 nach 3 Stunden.")
+]
+
+priv fn numbers_in(text: str, language: Option<str>, listed: [str]) -> str {
+    let rules = Rules { words: Set.new(), language: language.clone() }
+    rules.words = listed_words(listed) ?? Set.new()
+    rules.format(text)
+}
+
+/// The cases that come out wrong, as said and as written.
+priv fn wrong_numbers(cases: [(str, str)], language: str) -> Vec<str> {
+    let wrong: Vec<str> = []
+    for (said, expected) in cases {
+        let written = numbers_in(said, .Some(language.clone()), [])
+        if written != expected { wrong.push("$said => $written") }
+        // Written numbers stay as they are.
+        let again = numbers_in(expected, .Some(language.clone()), [])
+        if again != expected { wrong.push("$expected => $again") }
+    }
+    wrong
+}
+
+test "English number words become digits" { assert std.text.join(wrong_numbers(ENGLISH_NUMBERS, "en"), "; ") == "" }
+
+test "German number words become digits" { assert std.text.join(wrong_numbers(GERMAN_NUMBERS, "de"), "; ") == "" }
+
+test "another language keeps its words, and plain ASCII counts as English" {
+    assert numbers_in("dos tres", .Some("es"), []) == "dos tres"
+    assert numbers_in("dos tres", .Some("fr"), []) == "dos tres"
+    assert numbers_in("fünfzehn", .Some("es"), []) == "fünfzehn"
+    assert numbers_in("dos tres", .None, []) == "dos tres"
+    assert numbers_in("I have fifteen", .None, []) == "I have 15"
+    assert numbers_in("Año dos mil veintiséis", .None, []) == "Año dos mil veintiséis"
+}
+
+test "a listed word is never changed" {
+    let words = ["Cybrex2", "four terabyte"]
+    assert numbers_in("Cybrex2 two drives", .Some("en"), words) == "Cybrex2 2 drives"
+    assert numbers_in("four terabyte two", .Some("en"), words) == "four terabyte 2"
+    assert numbers_in("three four", .Some("en"), words) == "3 four"
+    assert numbers_in("Haus Drei, vier Mieter", .Some("de"), ["Haus Drei"]) == "Haus Drei, 4 Mieter"
+}
+
+test "a long run of digits is one number, and plain text stays" {
+    let said: Vec<str> = []
+    for i in 0..40u64 { said.push(ENGLISH_UNITS[i % 10].clone()) }
+    assert numbers_in(std.text.join(said, " "), .Some("en"), []) == "0123456789012345678901234567890123456789"
+    let plain = "the quick brown fox jumps over a lazy dog ".repeat(400)
+    assert numbers_in(plain, .Some("en"), []) == plain
+}

@@ -1,0 +1,230 @@
+namespace thalvi
+
+/// The value of a German number word that is no compound.
+priv fn german_word(word: str) -> Option<u64> {
+    let value: u64 = match word {
+        "null" => 0
+        "eins" | "ein" | "eine" | "einer" | "eines" | "einem" => 1
+        "zwei" => 2
+        "drei" => 3
+        "vier" => 4
+        "fünf" => 5
+        "sechs" => 6
+        "sieben" => 7
+        "acht" => 8
+        "neun" => 9
+        "zehn" => 10
+        "elf" => 11
+        "zwölf" => 12
+        "dreizehn" => 13
+        "vierzehn" => 14
+        "fünfzehn" => 15
+        "sechzehn" => 16
+        "siebzehn" => 17
+        "achtzehn" => 18
+        "neunzehn" => 19
+        "zwanzig" => 20
+        "dreißig" => 30
+        "vierzig" => 40
+        "fünfzig" => 50
+        "sechzig" => 60
+        "siebzig" => 70
+        "achtzig" => 80
+        "neunzig" => 90
+        "hundert" => 100
+        "tausend" => 1_000
+        "million" | "millionen" => 1_000_000
+        "milliarde" | "milliarden" => 1_000_000_000
+        _ => return .None
+    }
+    .Some(value)
+}
+
+priv fn german_unit(word: str) -> Option<u64> { if german_word(word) is .Some(value) && value < 10 { .Some(value) } else { .None } }
+
+/// The words "ein" to "eins" on their own are articles and pronouns, and stay.
+priv fn is_german_article(word: str) -> bool { german_word(word) == Option.Some(1u64) }
+
+priv fn german_below_100(word: str) -> Option<u64> {
+    if german_word(word) is .Some(value) { return .Some(value) }
+    if !word.contains("und") { return .None }
+    let at = word.find("und") ?? 0
+    let .Some(unit) = german_unit(word[0..at]) else { return .None }
+    let .Some(ten) = german_word(word[at + 3..word.len()]) else { return .None }
+    if ten >= 20 && ten <= 90 { .Some(unit + ten) } else { .None }
+}
+
+priv fn german_below_1000(word: str) -> Option<u64> {
+    if !word.contains("hundert") { return german_below_100(word) }
+    let at = word.find("hundert") ?? 0
+    let hundreds = if at == 0 { Option.Some(1u64) } else { german_below_100(word[0..at]) }
+    let .Some(times) = hundreds else { return .None }
+    if times > 9 { return .None }
+    let rest = word[at + 7..word.len()]
+    if rest.is_empty() { return .Some(times * 100) }
+    if german_below_100(rest) is .Some(value) { .Some(times * 100 + value) } else { .None }
+}
+
+/// The value of a German number word, compounds included.
+pub fn german_value(word: str) -> Option<u64> {
+    if !word.contains("tausend") { return german_below_1000(word) }
+    let at = word.find("tausend") ?? 0
+    let thousands = if at == 0 { Option.Some(1u64) } else { german_below_1000(word[0..at]) }
+    let .Some(times) = thousands else { return .None }
+    let rest = word[at + 7..word.len()]
+    if rest.is_empty() { return .Some(times * 1_000) }
+    if german_below_1000(rest) is .Some(value) { .Some(times * 1_000 + value) } else { .None }
+}
+
+/// The value of digits a recognizer wrote in place of a number word. One with a point, comma or colon in it
+/// is a number already written out, so it has none.
+pub fn german_digits(word: str) -> Option<u64> {
+    if word.is_empty() || skip_forward(word, 0, word.len(), "0123456789") < word.len() { return .None }
+    try { .Some(std.num.parse_u64(word)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// Single digits joined by hyphens, as a recognizer writes a spoken code: "sieben-fünf".
+pub fn german_hyphen_digits(word: str) -> Option<str> {
+    let parts = word.split("-")
+    let digits = digit_run(parts, { part => german_unit(part) })
+    if digits.len() >= 2 && digits.len() == parts.len() { .Some(digits) } else { .None }
+}
+
+/// Whether a number may go on with `word`: a number word, or one that makes a time, decimal, percentage or version.
+pub fn german_continues(word: str) -> bool {
+    word == "uhr" || word == "komma" || word == "prozent" || word == "punkt" || german_value(word).is_some()
+}
+
+/// One number of a clock time or version: digits, a number word or "eins", but no article.
+priv fn german_part(word: str) -> Option<u64> {
+    if word == "eins" { return .Some(1) }
+    if is_german_article(word) { return .None }
+    if german_value(word) is .Some(value) { .Some(value) } else { german_digits(word) }
+}
+
+priv fn german_minute(word: str) -> Option<u64> { if german_part(word) is .Some(value) && value <= 59 { .Some(value) } else { .None } }
+
+/// How many of `words` make a number, and its digits.
+pub fn german_number(words: [str]) -> Option<(u64, str)> {
+    let first = words[0]
+    if german_hyphen_digits(first) is .Some(digits) { return .Some((1, digits.clone())) }
+    // Two digits are two numbers ("zwei drei Tage"); a longer run is one ("vier sieben eins").
+    let digits = digit_run(words, { word => german_unit(word) })
+    if digits.len() >= 3 { return .Some((digits.len(), digits)) }
+    let second = phrase_word(words, 1)
+    let third = phrase_word(words, 2)
+    if second == "uhr" {
+        // DIN 5008: "14:30 Uhr". "ein Uhr" is the hour; "eine Uhr" is a clock. Digits alone were written by the
+        // recognizer and stay; a number before "Prozent" is a percentage.
+        let hour: Option<u64> = if first == "ein" { .Some(1) } else if first == "eins" { .None } else { german_part(first) }
+        let written = german_digits(first).is_some() && german_digits(third).is_some()
+        if hour is .Some(h) && h <= 23 && !written && german_minute(third) is .Some(minute) && phrase_word(words, 3) != "prozent" {
+            return .Some((3, if minute < 10 { "$h:0$minute Uhr" } else { "$h:$minute Uhr" }))
+        }
+        if first == "ein" { return .Some((1, "1")) }
+    }
+    if german_version(words) is .Some((used, version)) { return .Some((used, version.clone())) }
+    if is_german_article(first) { return .None }
+    let .Some(value) = german_value(first) else { return .None }
+    if second == "prozent" { return .Some((2, "${grouped(value, ".")} %")) }
+    if second == "komma" {
+        let fraction = digit_run(words[2..words.len()], { word => german_unit(word) })
+        return if fraction.is_empty() { .None } else { .Some((2 + fraction.len(), "${grouped(value, ".")},$fraction")) }
+    }
+    .Some((1, grouped(value, ".")))
+}
+
+/// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1". One of digits alone
+/// was written by the recognizer and stays.
+priv fn german_version(words: [str]) -> Option<(u64, str)> {
+    let .Some(version) = german_version_part(words[0]) else { return .None }
+    let out = version.clone()
+    let spoken = german_digits(words[0]).is_none()
+    let used: u64 = 1
+    while phrase_word(words, used) == "punkt" {
+        let next = phrase_word(words, used + 1)
+        let .Some(part) = german_version_part(next) else { break }
+        out.push(".")
+        out.push(part)
+        spoken = spoken || german_digits(next).is_none()
+        used += 2
+    }
+    if used > 1 && spoken { .Some((used, out)) } else { .None }
+}
+
+/// One number of a version. Digits stay as written, so that "24 Punkt 04" is "24.04".
+priv fn german_version_part(word: str) -> Option<str> {
+    if german_hyphen_digits(word) is .Some(digits) { return .Some(digits.clone()) }
+    let .Some(value) = german_part(word) else { return .None }
+    .Some(if german_digits(word).is_some() { word.clone() } else { "$value" })
+}
+
+/// An hour, or "halb", that a phrase like "fünf vor drei" counts towards.
+priv fn is_clock_word(word: str) -> bool { word == "halb" || (german_value(word) is .Some(value) && value >= 1 && value <= 12) }
+
+/// Whether the number from `at` to `last` stays words: an estimate ("zwei, drei Tage") or a relative time ("halb drei",
+/// "fünf vor drei").
+pub fn german_stays(text: str, words: [NumberWord], at: u64, last: u64, listed: Set<str>) -> bool {
+    if (at == last || (last == at + 1 && words[last].lower == "prozent")) && is_estimate(text, words, at, listed) { return true }
+    if at + 2 < words.len() && is_clock_word(words[at + 2].lower) && (words[at + 1].lower == "vor" || words[at + 1].lower == "nach") {
+        return true
+    }
+    if at == 0 { return false }
+    let previous = words[at - 1].lower
+    if previous == "halb" { return true }
+    if previous != "nach" && previous != "vor" && previous != "gegen" { return false }
+    // An hour that runs on into a decimal or percentage is that number, not an hour.
+    (at == last && follows_minute(text, words, at))
+        || at + 1 == words.len() || !is_spaced(text, words, at, at + 1) || words[at + 1].lower == "uhr"
+}
+
+/// Whether the hour at `at` follows a spoken minute and "nach" or "vor".
+priv fn follows_minute(text: str, words: [NumberWord], at: u64) -> bool {
+    if at < 2 { return false }
+    let minute = at - 2
+    if words[at - 1].lower != "nach" && words[at - 1].lower != "vor" { return false }
+    if !is_clock_word(words[at].lower) || german_digits(words[minute].lower).is_some() || german_minute(words[minute].lower).is_none() { return false }
+    if !is_spaced(text, words, minute, at - 1) || !is_spaced(text, words, at - 1, at) { return false }
+    // A minute that ends a longer number, as in "zwei Komma fünf", is no minute.
+    if minute == 0 || !is_spaced(text, words, minute - 1, minute) || !german_continues(words[minute - 1].lower) { return true }
+    // "Punkt fünf vor zwölf" means exactly; a version has a number before "Punkt".
+    words[minute - 1].lower == "punkt"
+        && !(minute > 1 && is_spaced(text, words, minute - 2, minute - 1) && german_version_part(words[minute - 2].lower).is_some())
+}
+
+/// Whether the word `at` is half of an estimate: two numbers up to twelve beside each other, which German writes as
+/// words. Both stand alone: neither runs on into a time, decimal, version or digit run, is a listed word, or belongs to
+/// a list of three or more ("Seite zwei, drei und vier").
+priv fn is_estimate(text: str, words: [NumberWord], at: u64, listed: Set<str>) -> bool {
+    for distance in 1..=2u64 {
+        if is_estimate_pair(text, words, at, at + distance, listed) { return true }
+        if at >= distance && is_estimate_pair(text, words, at - distance, at, listed) { return true }
+    }
+    false
+}
+
+priv fn is_small(words: [NumberWord], i: u64, listed: Set<str>) -> bool {
+    i < words.len() && !listed.contains(words[i].lower) && german_value(words[i].lower) is .Some(value) && value <= 12
+}
+
+/// Whether two small numbers are next to each other, or have "oder", or "und" in a list, between them.
+priv fn are_linked(text: str, words: [NumberWord], first: u64, second: u64, listed: Set<str>, list: bool) -> bool {
+    if !is_small(words, first, listed) || !is_small(words, second, listed) { return false }
+    if second == first + 1 {
+        let gap = trimmed(text[words[first].end..words[second].start])
+        return gap.is_empty() || gap == ","
+    }
+    let between = words[first + 1].lower
+    (between == "oder" || (list && between == "und")) && is_spaced(text, words, first, first + 1) && is_spaced(text, words, first + 1, second)
+}
+
+priv fn is_estimate_pair(text: str, words: [NumberWord], first: u64, second: u64, listed: Set<str>) -> bool {
+    if !are_linked(text, words, first, second, listed, false) { return false }
+    if first > 0 && ((german_continues(words[first - 1].lower) && is_spaced(text, words, first - 1, first))
+        || are_linked(text, words, first - 1, first, listed, true)) { return false }
+    if first > 1 && are_linked(text, words, first - 2, first, listed, true) { return false }
+    let after = second + 1
+    if after < words.len() && words[after].lower != "prozent" && german_continues(words[after].lower)
+        && is_spaced(text, words, second, after) { return false }
+    !are_linked(text, words, second, second + 1, listed, true) && !are_linked(text, words, second, second + 2, listed, true)
+}

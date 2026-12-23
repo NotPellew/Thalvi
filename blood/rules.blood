@@ -1,0 +1,186 @@
+namespace thalvi
+
+/// The language whose rules apply to a text.
+@derive(Copy, Eq)
+pub enum Tongue { English, German, Other }
+
+/// The tongue of a known language, or English for plain ASCII in an unknown one.
+priv fn Tongue.of(language: Option<str>, ascii: bool) -> Tongue {
+    match language {
+        .Some(code) => if code == "en" { .English } else if code == "de" { .German } else { .Other }
+        .None => if ascii { .English } else { .Other }
+    }
+}
+
+/// Text, and the parts of it that no later rule may change.
+pub struct Marked {
+    text: str
+    kept: Vec<(u64, u64)> = []
+}
+
+struct Replacement {
+    /// What was heard, folded.
+    heard: str
+    /// The characters in it: the longest match wins.
+    length: u64
+    written: str
+}
+
+/// Thalvi's local rules for finished text, from its settings.
+pub struct Rules {
+    priv replacements: Vec<Replacement> = []
+    /// The word list, whose words never become digits.
+    priv words: Set<str>
+    priv numbers: bool = true
+    priv layout: bool = false
+    priv symbols: bool = false
+    priv style: Style = Style.AsSaid
+    /// The language spoken, such as `de`: what the active server is told, until it reports what it heard.
+    pub language: Option<str> = .None
+}
+
+priv const MAX_ENTRIES: u64 = 100
+priv const MAX_REPLACEMENT: u64 = 60
+priv const MAX_LISTED_WORD: u64 = 40
+
+/// The rules in Thalvi's `desktop.json`, with Thalvi's defaults for what it leaves out.
+pub fn Rules.from_settings(json: str) -> Rules fails { std.json.Bad } {
+    let settings = std.json.Cursor.new(json)
+    let rules = Rules { words: Set.new() }
+    if settings.opt_field("stt")? is .Some(stt) {
+        if stt.opt_field("replacements")? is .Some(entries) { rules.replacements = replacements(entries)? }
+        if stt.opt_field("phrases")? is .Some(phrases) { rules.words = listed_words(phrases.decode<Vec<str>>()?)? }
+        if stt.opt_field("entries")? is .Some(entries) { rules.language = active_language(entries)? }
+    }
+    if settings.opt_field("writing")? is .Some(writing) {
+        rules.numbers = writing.bool_or("numbers_as_digits", true)?
+        rules.layout = writing.bool_or("spoken_formatting", false)?
+        rules.symbols = writing.bool_or("spoken_symbols", false)?
+        rules.style = match writing.str_or("style", "as_said")? {
+            "as_said" => .AsSaid
+            "polished" => .Polished
+            "casual" => .Casual
+            "notes" => .Notes
+            _ => fail bad_setting("style", "as_said, polished, casual or notes")
+        }
+    }
+    rules
+}
+
+priv fn bad_setting(field: str, expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .Some(field.clone()), expected: expected.clone(), found: .Str }
+}
+
+priv fn active_language(entries: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let rest = entries
+    while rest.next_elem()? is .Some(entry) {
+        if !entry.bool_or("active", false)? || entry.str_or("kind", "")? != "open_ai" { continue }
+        let code = lower_case(trimmed(entry.str_or("language", "")?))
+        return if code.is_empty() { .None } else { .Some(code) }
+    }
+    .None
+}
+
+/// The entries of the word list and the words in them, in lower case.
+priv fn listed_words(phrases: [str]) -> Set<str> fails { std.json.Bad } {
+    if phrases.len() > MAX_ENTRIES { fail bad_setting("phrases", "at most 100 entries") }
+    let out: Set<str> = Set.new()
+    for phrase in phrases {
+        let entry = lower_case(trimmed(phrase))
+        if entry.is_empty() || trimmed(phrase).char_count() > MAX_LISTED_WORD { fail bad_setting("phrases", "1 to 40 characters") }
+        let start: u64 = 0
+        for (at, c) in entry.char_indices() {
+            if std.text.is_alphanumeric(std.text.Char(c)) { continue }
+            if at > start { out.insert(entry[start..at].clone()) }
+            start = at + std.text.scalar_len(entry.byte(at))
+        }
+        if start < entry.len() { out.insert(entry[start..entry.len()].clone()) }
+        out.insert(entry)
+    }
+    out
+}
+
+priv fn replacements(entries: std.json.Cursor) -> Vec<Replacement> fails { std.json.Bad } {
+    let out: Vec<Replacement> = []
+    let rest = entries
+    while rest.next_elem()? is .Some(entry) {
+        let heard = entry.field("heard")?.as_str()?
+        let written = entry.field("written")?.as_str()?
+        let length = heard.char_count()
+        if length > MAX_REPLACEMENT || !has_alphanumeric(heard) { fail bad_setting("heard", "1 to 60 characters with a letter or digit") }
+        if written.is_empty() || written.char_count() > MAX_REPLACEMENT { fail bad_setting("written", "1 to 60 characters") }
+        let folded = fold_case(heard)
+        for known in out { if known.heard == folded { fail bad_setting("heard", "a phrase that is listed once, ignoring case") } }
+        out.push(Replacement { heard: folded, length, written })
+    }
+    if out.len() > MAX_ENTRIES { fail bad_setting("replacements", "at most 100 entries") }
+    out
+}
+
+/// Corrects and formats finished text: phrase replacements, then spoken layout and symbols, then numbers.
+///
+/// Thalvi's optional cleanup by a language model comes after this and before `Rules.shape`.
+pub fn Rules.format(r: Rules, text: str) -> str {
+    let ascii = text.is_ascii()
+    let marked = spoken_marks(replaced(text, r.replacements), r.layout, r.symbols)
+    if !r.numbers { return marked.text.clone() }
+    digits_written(marked, Tongue.of(r.language, ascii), r.words)
+}
+
+/// Shapes formatted text in the chosen dictation style: the last step before a paste.
+pub fn Rules.shape(r: Rules, text: str) -> str { styled(text, r.style, Tongue.of(r.language, text.is_ascii())) }
+
+priv fn fold_case(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_char(std.text.fold_char(std.text.Char(c))) }
+    out
+}
+
+@derive(Copy)
+struct Match { start: u64, end: u64, rule: u64, length: u64 }
+
+/// `source` with every phrase replaced that starts and ends at a word boundary. The longest phrase wins,
+/// then the earliest, and what was written is not searched again.
+priv fn replaced(source: str, rules: [Replacement]) -> Marked {
+    if rules.len() == 0 { return Marked { text: source.clone() } }
+    let folded = ""
+    // Where each segment starts in `folded` and in `source`, which can differ in length.
+    let bounds: Vec<(u64, u64)> = []
+    for (from, to) in segments(source) {
+        bounds.push((folded.len(), from))
+        folded.push(fold_case(source[from..to]))
+    }
+    bounds.push((folded.len(), source.len()))
+    let matches: Vec<Match> = []
+    for i in 0..bounds.len() {
+        let (at, start) = bounds[i]
+        for k in 0..rules.len() {
+            if !folded.matches_at(at, rules[k].heard) { continue }
+            for j in i..bounds.len() {
+                let (end, source_end) = bounds[j]
+                if end < at + rules[k].heard.len() { continue }
+                if end == at + rules[k].heard.len() { matches.push(Match { start, end: source_end, rule: k, length: rules[k].length }) }
+                break
+            }
+        }
+    }
+    matches.sort_by { (a: Match, b: Match) -> Ordering => if a.length != b.length { b.length.cmp(a.length) } else { a.start.cmp(b.start) } }
+    let chosen: Vec<Match> = []
+    for m in matches {
+        let free = true
+        for other in chosen { if m.start < other.end && other.start < m.end { free = false } }
+        if free { chosen.push(m) }
+    }
+    chosen.sort_by { (a: Match, b: Match) -> Ordering => a.start.cmp(b.start) }
+    let out = Marked { text: "" }
+    let copied: u64 = 0
+    for m in chosen {
+        out.text.push(source[copied..m.start])
+        let start = out.text.len()
+        out.text.push(rules[m.rule].written)
+        out.kept.push((start, out.text.len()))
+        copied = m.end
+    }
+    out.text.push(source[copied..source.len()])
+    out
+}

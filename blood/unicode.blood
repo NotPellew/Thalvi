@@ -1,0 +1,228 @@
+namespace thalvi
+
+/// What a character means for word boundaries (UAX #29, Word_Break).
+@derive(Copy, Eq)
+priv enum Break {
+    Other, Newline, Return, Letter, Hebrew, Number, Katakana, Joiner, Flag, Extend, ZeroWidthJoiner, Space
+    DoubleQuote, SingleQuote, MidLetter, MidNumber, MidBoth
+}
+
+priv fn Break.is_letter(b: Break) -> bool { b == Break.Letter || b == Break.Hebrew }
+
+priv fn Break.is_newline(b: Break) -> bool { b == Break.Newline || b == Break.Return }
+
+/// Marks, format characters and joiners belong to the character before them.
+priv fn Break.is_attached(b: Break) -> bool { b == Break.Extend || b == Break.ZeroWidthJoiner }
+
+priv fn Break.is_core(b: Break) -> bool { b.is_letter() || b == Break.Number || b == Break.Katakana }
+
+/// What may stand inside a word between two letters, and inside a number between two digits.
+priv fn Break.is_mid_word(b: Break) -> bool { b == Break.MidLetter || b == Break.MidBoth || b == Break.SingleQuote }
+
+priv fn Break.is_mid_number(b: Break) -> bool { b == Break.MidNumber || b == Break.MidBoth || b == Break.SingleQuote }
+
+/// Sets that Blood's own tables cannot tell apart, as first and last character.
+priv const FORMATS: [(u32, u32); 13] = [(0xad, 0xad), (0x61c, 0x61c), (0x180e, 0x180e), (0x200e, 0x200f), (0x202a, 0x202e),
+    (0x2060, 0x2064), (0x2066, 0x206f), (0xfeff, 0xfeff), (0xfff9, 0xfffb), (0x13430, 0x1343f), (0x1bca0, 0x1bca3),
+    (0x1d173, 0x1d17a), (0xe0001, 0xe0001)]
+priv const KATAKANA: [(u32, u32); 13] = [(0x3031, 0x3035), (0x309b, 0x309c), (0x30a0, 0x30fa), (0x30fc, 0x30ff),
+    (0x31f0, 0x31ff), (0x32d0, 0x32fe), (0x3300, 0x3357), (0xff66, 0xff9d), (0x1aff0, 0x1affe), (0x1b000, 0x1b000),
+    (0x1b120, 0x1b122), (0x1b155, 0x1b155), (0x1b164, 0x1b167)]
+/// Scripts written without spaces between words, where every character is its own segment.
+priv const UNSPACED: [(u32, u32); 17] = [(0xe01, 0xe46), (0xe81, 0xec6), (0xedc, 0xedf), (0x1000, 0x108f), (0x109a, 0x109c),
+    (0x1780, 0x17dc), (0x1950, 0x19c9), (0x1a20, 0x1aad), (0x3006, 0x303a), (0x3041, 0x309f), (0x3400, 0x9fff),
+    (0xa9e0, 0xa9fe), (0xaa60, 0xaadd), (0xf900, 0xfad9), (0x11700, 0x11746), (0x16ff2, 0x1b2fb), (0x20000, 0x3ffff)]
+/// Numbers that are not digits, such as `²` and `½`.
+priv const NUMBER_SIGNS: [(u32, u32); 14] = [(0xb2, 0xbe), (0x9f4, 0x9f9), (0xb72, 0xb77), (0xbf0, 0xbf2), (0xc78, 0xc7e),
+    (0xd58, 0xd5e), (0xd70, 0xd78), (0xf2a, 0xf33), (0x1369, 0x137c), (0x17f0, 0x17f9), (0x2070, 0x2793), (0x2cfd, 0x2cfd),
+    (0x3192, 0x33ff), (0xa830, 0xa835)]
+/// Signs that count as letters.
+priv const LETTER_SIGNS: [(u32, u32); 7] = [(0xb8, 0xb8), (0x2c2, 0x2ff), (0x55a, 0x55e), (0x58a, 0x58a), (0x5f3, 0x5f3),
+    (0xa708, 0xa721), (0xa789, 0xa78a)]
+
+priv fn is_in(ranges: [(u32, u32)], c: u32) -> bool {
+    for (first, last) in ranges { if c >= first && c <= last { return true } }
+    false
+}
+
+/// Whether the character `c` joins the one before it when it follows `before`.
+priv fn joins(before: str, c: std.text.Char) -> bool {
+    let text = before.clone()
+    text.push_char(c)
+    text.cluster_at(0).end == text.len()
+}
+
+priv fn Break.of(c: std.text.Char) -> Break {
+    if c < 0x80 {
+        return if std.text.is_alphabetic(c) { .Letter } else if c >= 0x30 && c <= 0x39 { .Number }
+            else {
+                match c {
+                    0x20 => .Space
+                    0x0d => .Return
+                    0x0a | 0x0b | 0x0c => .Newline
+                    0x22 => .DoubleQuote
+                    0x27 => .SingleQuote
+                    0x2e => .MidBoth
+                    0x3a => .MidLetter
+                    0x2c | 0x3b => .MidNumber
+                    0x5f => .Joiner
+                    _ => .Other
+                }
+            }
+    }
+    match c {
+        0x85 | 0x2028 | 0x2029 => .Newline
+        0x200d => .ZeroWidthJoiner
+        0xb7 | 0x387 | 0x55f | 0x5f4 | 0x2027 | 0xfe13 | 0xfe55 | 0xff1a => .MidLetter
+        0x37e | 0x589 | 0x60c | 0x60d | 0x66c | 0x7f8 | 0x2044 | 0xfe50 | 0xfe54 | 0xff0c | 0xff1b => .MidNumber
+        0x2018 | 0x2019 | 0x2024 | 0xfe52 | 0xff07 | 0xff0e => .MidBoth
+        0x202f | 0x203f | 0x2040 | 0x2054 | 0xfe33 | 0xfe34 | 0xfe4d | 0xfe4e | 0xfe4f | 0xff3f => .Joiner
+        _ => if c < 0x300 && c != 0xad {
+            if std.text.is_alphabetic(c) || is_in(LETTER_SIGNS, c) { .Letter } else { .Other }
+        } else if is_in(FORMATS, c) || joins("a", c) { .Extend }
+        else if std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) { if is_in(NUMBER_SIGNS, c) { .Other } else { .Number } }
+        else if is_in(KATAKANA, c) { .Katakana }
+        else if is_in(UNSPACED, c) { .Other }
+        else if (c >= 0x5d0 && c <= 0x5f2) || (c >= 0xfb1d && c <= 0xfb4f) { .Hebrew }
+        else if c >= 0x1f1e6 && c <= 0x1f1ff { .Flag }
+        else if std.text.is_alphabetic(c) || is_in(LETTER_SIGNS, c) { .Letter }
+        else if std.text.is_whitespace(c) && c != 0x2007 { .Space }
+        else { .Other }
+    }
+}
+
+/// Where each piece of `text` between two Unicode word boundaries starts and ends.
+pub fn segments(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if text.is_empty() { return out }
+    let kinds: Vec<(u64, Break)> = []
+    for (at, c) in text.char_indices() { kinds.push((at, Break.of(std.text.Char(c)))) }
+    let start: u64 = 0
+    // The last two characters without what is attached to them, and the flags in a row.
+    let before = Break.Other
+    let (_, last) = kinds[0]
+    let flags: u64 = if last == Break.Flag { 1 } else { 0 }
+    for i in 1..kinds.len() {
+        let (at, kind) = kinds[i]
+        let (_, touching) = kinds[i - 1]
+        if touching.is_newline() || kind.is_newline() {
+            if !(touching == Break.Return && text.byte(at) == 10) {
+                out.push((start, at))
+                start = at
+            }
+            before = Break.Other
+            last = kind
+            flags = 0
+            continue
+        }
+        if kind.is_attached() { continue }
+        let next = Break.Other
+        for j in i + 1..kinds.len() {
+            let (_, following) = kinds[j]
+            if following.is_attached() { continue }
+            next = following
+            break
+        }
+        let joined = (touching == Break.ZeroWidthJoiner && joins("👩\u{200d}", text.decode_char(at).c))
+            || (touching == Break.Space && kind == Break.Space)
+            || binds(before, last, kind, next)
+            || (last == Break.Flag && kind == Break.Flag && flags % 2 == 1)
+        if !joined {
+            out.push((start, at))
+            start = at
+        }
+        flags = if kind == Break.Flag { flags + 1 } else { 0 }
+        before = last
+        last = kind
+    }
+    out.push((start, text.len()))
+    out
+}
+
+/// Whether `last` and `kind` belong to one word, given what surrounds them.
+priv fn binds(before: Break, last: Break, kind: Break, next: Break) -> bool {
+    ((last.is_letter() || last == Break.Number) && (kind.is_letter() || kind == Break.Number))
+        || (last.is_letter() && kind.is_mid_word() && next.is_letter())
+        || (before.is_letter() && last.is_mid_word() && kind.is_letter())
+        || (last == Break.Hebrew && kind == Break.SingleQuote)
+        || (last == Break.Hebrew && kind == Break.DoubleQuote && next == Break.Hebrew)
+        || (before == Break.Hebrew && last == Break.DoubleQuote && kind == Break.Hebrew)
+        || (last == Break.Number && kind.is_mid_number() && next == Break.Number)
+        || (before == Break.Number && last.is_mid_number() && kind == Break.Number)
+        || (last == Break.Katakana && kind == Break.Katakana)
+        || ((last.is_core() || last == Break.Joiner) && kind == Break.Joiner)
+        || (last == Break.Joiner && kind.is_core())
+}
+
+/// The segments of `text` with a letter or digit in them.
+pub fn word_spans(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for (from, to) in segments(text) { if has_alphanumeric(text[from..to]) { out.push((from, to)) } }
+    out
+}
+
+pub fn has_alphanumeric(text: str) -> bool {
+    for c in text.chars() { if std.text.is_alphanumeric(std.text.Char(c)) { return true } }
+    false
+}
+
+/// `text` in lower case. `İ` is the one character that becomes two.
+pub fn lower_case(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == 0x130 { out.push("i\u{307}") } else { out.push_char(std.text.lower_char(std.text.Char(c))) }
+    }
+    out
+}
+
+/// `text` with only its first character in upper or lower case.
+pub fn with_first_case(text: str, upper: bool) -> str {
+    if text.is_empty() { return "" }
+    let first = text.decode_char(0)
+    let head = text[0..first.len]
+    let out = if !upper { lower_case(head) } else if head == "ß" { "SS" } else { std.text.upper(head) }
+    out.push(text[first.len..text.len()])
+    out
+}
+
+pub fn is_upper_case(c: std.text.Char) -> bool { std.text.upper_char(c) == c && std.text.lower_char(c) != c }
+
+pub fn starts_upper(text: str) -> bool { !text.is_empty() && is_upper_case(text.decode_char(0).c) }
+
+/// The first place from `at` on, but not past `end`, whose character is not in `set`; the characters are `set`
+/// itself, or white space when it is empty.
+pub fn skip_forward(text: str, at: u64, end: u64, set: str) -> u64 {
+    let i = at
+    while i < end {
+        let d = text.decode_char(i)
+        if !is_one_of(set, d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+/// The same from `at` backwards, but not before `start`.
+pub fn skip_backward(text: str, start: u64, at: u64, set: str) -> u64 {
+    let i = at
+    while i > start {
+        let before = text.char_start_before(i)
+        if !is_one_of(set, text.decode_char(before).c) { break }
+        i = before
+    }
+    i
+}
+
+/// Whether `set` has the character `c`, or `c` is white space when it is empty.
+pub fn is_one_of(set: str, c: std.text.Char) -> bool {
+    if set.is_empty() { return std.text.is_whitespace(c) }
+    for known in set.chars() { if known == c { return true } }
+    false
+}
+
+/// `text` without white space around it, which includes the Unicode kinds that `str.trim` leaves.
+pub fn trimmed(text: str) -> str {
+    let from = skip_forward(text, 0, text.len(), "")
+    text[from..skip_backward(text, from, text.len(), "")].clone()
+}
+
+pub fn is_blank(text: str) -> bool { skip_forward(text, 0, text.len(), "") == text.len() }

@@ -1,0 +1,170 @@
+namespace thalvi
+
+/// A mark that replaces a spoken command, and where it keeps a space.
+@derive(Eq)
+struct Mark {
+    text: str
+    space_before: bool = false
+    space_after: bool = false
+}
+
+priv fn Mark.prefix(text: str) -> Mark { Mark { text: text.clone(), space_before: true } }
+
+priv fn Mark.suffix(text: str) -> Mark { Mark { text: text.clone(), space_after: true } }
+
+priv fn Mark.joined(text: str) -> Mark { Mark { text: text.clone() } }
+
+enum Command {
+    Insert(Mark)
+    /// Quotes that open and close in the same language belong together.
+    Open(Tongue)
+    Close(Tongue)
+}
+
+struct Edit { start: u64, end: u64, mark: Mark }
+
+/// The command of two words, in lower case and with a single space between them.
+priv fn command_pair(said: str, layout: bool, symbols: bool) -> Option<Command> {
+    match said {
+        "new line" | "line break" | "neue zeile" if layout => .Some(.Insert(Mark.joined("\n")))
+        "new paragraph" | "neuer absatz" if layout => .Some(.Insert(Mark.joined("\n\n")))
+        "open quote" | "anführungszeichen auf" if layout => .Some(.Insert(Mark.prefix("\"")))
+        "close quote" | "anführungszeichen zu" if layout => .Some(.Insert(Mark.suffix("\"")))
+        "zitat ende" if layout => .Some(.Close(.German))
+        "hash sign" if symbols => .Some(.Insert(Mark.prefix("#")))
+        "at sign" | "at-zeichen" if symbols => .Some(.Insert(Mark.prefix("@")))
+        _ => .None
+    }
+}
+
+priv fn command_single(said: str, layout: bool, symbols: bool) -> Option<Command> {
+    match said {
+        "zeilenumbruch" if layout => .Some(.Insert(Mark.joined("\n")))
+        "quote" if layout => .Some(.Open(.English))
+        "unquote" if layout => .Some(.Close(.English))
+        "zitat" if layout => .Some(.Open(.German))
+        "comma" | "komma" if symbols => .Some(.Insert(Mark.suffix(",")))
+        "colon" | "doppelpunkt" if symbols => .Some(.Insert(Mark.suffix(":")))
+        "semicolon" | "semikolon" if symbols => .Some(.Insert(Mark.suffix(";")))
+        "hashtag" if symbols => .Some(.Insert(Mark.prefix("#")))
+        "underscore" | "unterstrich" if symbols => .Some(.Insert(Mark.joined("_")))
+        "hyphen" | "bindestrich" if symbols => .Some(.Insert(Mark.joined("-")))
+        "slash" | "schrägstrich" if symbols => .Some(.Insert(Mark.joined("/")))
+        _ => .None
+    }
+}
+
+/// Turns spoken commands for `layout` and `symbols` into what they name. What they insert is kept as well.
+pub fn spoken_marks(move marked: Marked, layout: bool, symbols: bool) -> Marked {
+    if !layout && !symbols { return marked }
+    let edits = find_edits(marked, layout, symbols)
+    if edits.len() == 0 { marked } else { with_edits(marked, edits) }
+}
+
+priv fn find_edits(marked: Marked, layout: bool, symbols: bool) -> Vec<Edit> {
+    let text: view str = marked.text
+    let edits: Vec<Edit> = []
+    let words = word_spans(text)
+    // An open quote: its language, the first word in it and the place of its command.
+    let opening: Option<(Tongue, u64, u64, u64)> = .None
+    let next: u64 = 0
+    while next < words.len() {
+        let index = next
+        next += 1
+        let (start, end) = words[index]
+        let (floor, ceiling) = room(marked, start)
+        if end > ceiling { continue }
+        let said = lower_case(text[start..end])
+        let command: Option<Command> = .None
+        if index + 1 < words.len() {
+            let (from, to) = words[index + 1]
+            let gap = if is_blank(text[end..from]) { " " } else { text[end..from] }
+            if to <= ceiling { command = command_pair("$said$gap${lower_case(text[from..to])}", layout, symbols) }
+            if command.is_some() {
+                end = to
+                next += 1
+            }
+        }
+        if command.is_none() { command = command_single(said, layout, symbols) }
+        let (from, to) = with_punctuation(text, floor, start, end, ceiling)
+        match command {
+            .None => ()
+            .Some(.Insert(mark)) => edits.push(Edit { start: from, end: to, mark: mark.clone() })
+            .Some(.Open(tongue)) => opening = .Some((tongue, index + 1, from, to))
+            .Some(.Close(tongue)) => {
+                if opening is .Some((known, first, open_from, open_to)) && known == tongue {
+                    opening = .None
+                    if first < index {
+                        edits.push(Edit { start: open_from, end: open_to, mark: Mark.prefix("\"") })
+                        edits.push(Edit { start: from, end: to, mark: Mark.suffix("\"") })
+                    }
+                }
+            }
+        }
+    }
+    edits.sort_by { (a: Edit, b: Edit) -> Ordering => a.start.cmp(b.start) }
+    edits
+}
+
+/// The stretch around `at` that no kept part reaches into.
+priv fn room(marked: Marked, at: u64) -> (u64, u64) {
+    let floor: u64 = 0
+    for (from, to) in marked.kept {
+        if to > at { return (floor, from) }
+        floor = to
+    }
+    (floor, marked.text.len())
+}
+
+/// The command from `start` to `end` with the spaces and punctuation a recognizer put around it.
+priv fn with_punctuation(text: str, floor: u64, start: u64, end: u64, ceiling: u64) -> (u64, u64) {
+    // A sentence ending before the command belongs to what came before it.
+    let from = skip_backward(text, floor, start, "")
+    from = skip_backward(text, floor, from, ",:;")
+    from = skip_backward(text, floor, from, "")
+    let to = skip_forward(text, end, ceiling, ".,:;!?")
+    to = skip_forward(text, to, ceiling, "")
+    // A separated mark is noise only if it is not attached to the next word.
+    while to < ceiling {
+        let next = skip_forward(text, to, ceiling, ".,:;!?")
+        if next < ceiling && !std.text.is_whitespace(text.decode_char(next).c) { break }
+        to = skip_forward(text, next, ceiling, "")
+    }
+    (from, to)
+}
+
+priv fn with_edits(marked: Marked, edits: [Edit]) -> Marked {
+    let out = Marked { text: "" }
+    let copied: u64 = 0
+    let space_after = false
+    for edit in edits {
+        let has_source = copied < edit.start
+        if has_source { copy_part(mut out, marked, copied, edit.start, space_after) }
+        let spaced = if has_source { !ends_open(out.text) } else { space_after }
+        if edit.mark.space_before && spaced { out.text.push(" ") }
+        let start = out.text.len()
+        out.text.push(edit.mark.text)
+        out.kept.push((start, out.text.len()))
+        space_after = edit.mark.space_after
+        copied = std.num.max(copied, edit.end)
+    }
+    copy_part(mut out, marked, copied, marked.text.len(), space_after)
+    out
+}
+
+/// Whether nothing needs a space after `text`.
+priv fn ends_open(text: str) -> bool {
+    if text.is_empty() { return false }
+    let last = text.decode_char(text.char_start_before(text.len())).c
+    std.text.is_whitespace(last) || is_one_of("([{“‘", last)
+}
+
+/// Appends a part of `source` and what is kept in it, after a space if it is wanted and needed.
+priv fn copy_part(mut out: Marked, source: Marked, start: u64, end: u64, space: bool) {
+    if start == end { return }
+    let first = source.text.decode_char(start).c
+    if space && !std.text.is_whitespace(first) && !is_one_of(")]}”’\",:;.!?", first) { out.text.push(" ") }
+    let offset = out.text.len()
+    for (from, to) in source.kept { if from >= start && from < end { out.kept.push((offset + from - start, offset + to - start)) } }
+    out.text.push(source.text[start..end])
+}
