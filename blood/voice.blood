@@ -1,0 +1,392 @@
+/// Tells speech from noise: a port of WebRTC's voice activity detector for 16 kHz audio in 20 ms
+/// parts and its "aggressive" mode, which is what Thalvi uses. See LICENSE-webrtc.
+///
+/// The original is fixed-point C whose results depend on 16-bit wrapping, so every value here is an
+/// `i32` and `w` marks each place where the C code stores into an `int16_t`.
+namespace thalvi
+
+/// Samples in one part.
+pub const VOICE_PART: u64 = 320
+
+priv const BANDS: u64 = 6
+priv const MIN_ENERGY: i32 = 10
+
+// Two Gaussians for each of the six bands: the first six entries, then the second six. Q7.
+priv const NOISE_WEIGHTS: [i32; 12] = [34, 62, 72, 66, 53, 25, 94, 66, 56, 62, 75, 103]
+priv const SPEECH_WEIGHTS: [i32; 12] = [48, 82, 45, 87, 50, 47, 80, 46, 83, 41, 78, 81]
+priv const NOISE_MEANS: [i32; 12] = [6_738, 4_892, 7_065, 6_715, 6_771, 3_369, 7_646, 3_863, 7_820, 7_266, 5_020, 4_362]
+priv const SPEECH_MEANS: [i32; 12] = [8_306, 10_085, 10_078, 11_823, 11_843, 6_309, 9_473, 9_571, 10_879, 7_581, 8_180, 7_483]
+priv const NOISE_STDS: [i32; 12] = [378, 1_064, 493, 582, 688, 593, 474, 697, 475, 688, 421, 455]
+priv const SPEECH_STDS: [i32; 12] = [555, 505, 567, 524, 585, 1_231, 509, 828, 492, 1_540, 1_079, 850]
+
+priv const BAND_WEIGHTS: [i32; 6] = [6, 8, 10, 12, 14, 16]
+priv const BAND_OFFSETS: [i32; 6] = [368, 368, 272, 176, 176, 176]
+priv const MIN_DIFFERENCE: [i32; 6] = [544, 544, 576, 576, 576, 576]
+priv const MAX_SPEECH: [i32; 6] = [11_392, 11_392, 11_520, 11_520, 11_520, 11_520]
+priv const MAX_NOISE: [i32; 6] = [9_216, 9_088, 8_960, 8_832, 8_704, 8_576]
+priv const MIN_MEANS: [i32; 2] = [640, 768]
+priv const MIN_STD: i32 = 384
+
+// The aggressive mode's settings for 20 ms parts.
+priv const BAND_THRESHOLD: i32 = 78
+priv const TOTAL_THRESHOLD: i32 = 260
+priv const SHORT_HANGOVER: i32 = 3
+priv const LONG_HANGOVER: i32 = 5
+priv const LONG_SPEECH: i32 = 6
+
+/// The detector. It adapts to the room, so it must hear every part in order.
+pub struct Voice {
+    priv down: [i32; 2]
+    priv upper: [i32; 5]
+    priv lower: [i32; 5]
+    priv high_pass: [i32; 4]
+    priv noise_means: [i32; 12]
+    priv speech_means: [i32; 12]
+    priv noise_stds: [i32; 12]
+    priv speech_stds: [i32; 12]
+    /// The 16 smallest recent energies of each band, ascending, and how long ago each was heard.
+    priv lows: [i32; 96]
+    priv ages: [i32; 96]
+    priv medians: [i32; 6]
+    priv parts: u64 = 0
+    priv hangover: i32 = 0
+    priv speaking: i32 = 0
+}
+
+pub fn Voice.new() -> Voice {
+    Voice {
+        down: [0; 2]
+        upper: [0; 5]
+        lower: [0; 5]
+        high_pass: [0; 4]
+        noise_means: NOISE_MEANS
+        speech_means: SPEECH_MEANS
+        noise_stds: NOISE_STDS
+        speech_stds: SPEECH_STDS
+        lows: [10_000; 96]
+        ages: [0; 96]
+        medians: [1_600; 6]
+    }
+}
+
+/// Whether the next 20 ms hold speech, or closely follow it.
+pub fn Voice.hears(mut v: Voice, part: [i16]) -> bool requires part.len() == VOICE_PART {
+    let narrow: [i32; 160] = [0; 160]
+    halve(part, mut v.down, mut narrow)
+    let features: [i32; 6] = [0; 6]
+    let energy = v.measure(narrow, mut features)
+    v.decide(features, energy)
+}
+
+/// Wraps to 16 bits, as storing into an `int16_t` does.
+@inline
+priv fn w(x: i32) -> i32 { x.to_i16().to_i32() }
+
+/// 16 kHz to 8 kHz.
+@overflow(wrap)
+priv fn halve(input: [i16], mut state: [i32], mut out: [i32]) {
+    let up = state[0]
+    let low = state[1]
+    for n in 0..out.len() {
+        let a = input[2 * n].to_i32()
+        let b = input[2 * n + 1].to_i32()
+        let x = w((up >> 1) + ((5_243 * a) >> 14))
+        up = a - ((5_243 * x) >> 12)
+        let y = w((low >> 1) + ((1_392 * b) >> 14))
+        low = b - ((1_392 * y) >> 12)
+        out[n] = w(x + y)
+    }
+    state[0] = up
+    state[1] = low
+}
+
+/// Splits into bands and stores each band's energy, in dB (Q4). Returns the overall energy, exact
+/// only while it is small.
+priv fn Voice.measure(mut v: Voice, input: [i32], mut features: [i32]) -> i32 {
+    let total: i32 = 0
+    let high: [i32; 80] = [0; 80]
+    let low: [i32; 80] = [0; 80]
+    v.split(0, input, mut high, mut low)
+
+    let a: [i32; 40] = [0; 40]
+    let b: [i32; 40] = [0; 40]
+    v.split(1, high, mut a, mut b)
+    features[5] = log_energy(a, BAND_OFFSETS[5], mut total)
+    features[4] = log_energy(b, BAND_OFFSETS[4], mut total)
+
+    v.split(2, low, mut a, mut b)
+    features[3] = log_energy(a, BAND_OFFSETS[3], mut total)
+
+    let c: [i32; 20] = [0; 20]
+    let d: [i32; 20] = [0; 20]
+    v.split(3, b, mut c, mut d)
+    features[2] = log_energy(c, BAND_OFFSETS[2], mut total)
+
+    let e: [i32; 10] = [0; 10]
+    let f: [i32; 10] = [0; 10]
+    v.split(4, d, mut e, mut f)
+    features[1] = log_energy(e, BAND_OFFSETS[1], mut total)
+
+    let g: [i32; 10] = [0; 10]
+    remove_rumble(f, mut v.high_pass, mut g)
+    features[0] = log_energy(g, BAND_OFFSETS[0], mut total)
+    total
+}
+
+/// Splits `input` into its upper and lower half band, each at half the rate.
+@overflow(wrap)
+priv fn Voice.split(mut v: Voice, stage: u64, input: [i32], mut high: [i32], mut low: [i32]) {
+    all_pass(input, 0, 20_972, mut v.upper[stage], mut high)
+    all_pass(input, 1, 5_571, mut v.lower[stage], mut low)
+    for i in 0..high.len() {
+        let h = high[i]
+        high[i] = w(h - low[i])
+        low[i] = w(low[i] + h)
+    }
+}
+
+@overflow(wrap)
+priv fn all_pass(input: [i32], from: u64, coefficient: i32, mut state: i32, mut out: [i32]) {
+    let s = state * 65_536
+    for i in 0..out.len() {
+        let x = input[from + 2 * i]
+        let y = w((s + coefficient * x) >> 16)
+        out[i] = y
+        s = (x * 16_384 - coefficient * y) * 2
+    }
+    state = w(s >> 16)
+}
+
+/// Removes what lies below 80 Hz.
+@overflow(wrap)
+priv fn remove_rumble(input: [i32], mut state: [i32], mut out: [i32]) {
+    for i in 0..input.len() {
+        let zeros = 6_631 * input[i] - 13_262 * state[0] + 6_631 * state[1]
+        state[1] = state[0]
+        state[0] = input[i]
+        let y = w((zeros + 7_756 * state[2] - 5_620 * state[3]) >> 14)
+        state[3] = state[2]
+        state[2] = y
+        out[i] = y
+    }
+}
+
+@overflow(wrap)
+priv fn log_energy(band: [i32], offset: i32, mut total: i32) -> i32 {
+    let peak: i32 = -1
+    for x in band { peak = std.num.max(peak, w(if x > 0 { x } else { 0 - x })) }
+    let length_bits = 32 - leading_zeros(band.len().to_i32())
+    let headroom = spare_bits(peak * peak)
+    let shifts = if peak == 0 || headroom > length_bits { 0 } else { length_bits - headroom }
+    let sum: i32 = 0
+    for x in band { sum += (x * x) >> shifts }
+    if sum == 0 { return offset }
+
+    // Scaled to 15 bits, the top bit is the whole part of the logarithm and the rest nearly its fraction.
+    let energy = sum.to_u32()
+    let extra = 17 - leading_zeros(sum)
+    energy = if extra < 0 { energy << (0 - extra).to_u32() } else { energy >> extra.to_u32() }
+    shifts += extra
+    let log2 = 14_336 + ((energy & 0x3FFF) >> 4).to_i32()
+    let decibels = std.num.max(w(((24_660 * log2) >> 19) + ((shifts * 24_660) >> 9)), 0)
+    if total <= MIN_ENERGY {
+        total = w(total + if shifts >= 0 { MIN_ENERGY + 1 } else { w((energy >> (0 - shifts).to_u32()).to_i32()) })
+    }
+    w(decibels + offset)
+}
+
+priv fn leading_zeros(x: i32) -> i32 { x.to_u32().leading_zeros().to_i32() }
+
+/// How far `x` can shift left without overflow; 0 for 0.
+priv fn spare_bits(x: i32) -> i32 {
+    if x == 0 { return 0 }
+    leading_zeros(if x < 0 { ~x } else { x }) - 1
+}
+
+/// `x` under a normal distribution (Q20), and its distance from the mean in variances (Q11).
+@overflow(wrap)
+priv fn gaussian(x: i32, mean: i32, std_dev: i32) -> (i32, i32) {
+    let inverse = w((131_072 + (std_dev >> 1)) / std_dev)
+    let rounded = inverse >> 2
+    let inverse_squared = w((rounded * rounded) >> 2)
+    let distance = w(w(x << 3) - mean)
+    let delta = w((inverse_squared * distance) >> 10)
+    let exponent = (delta * distance) >> 9
+    if exponent >= 22_005 { return (0, delta) }
+    let power = w(0 - w((5_909 * exponent) >> 12))
+    let mantissa = 0x400 | (power & 0x3FF)
+    (inverse * (mantissa >> (((~power) >> 10) + 1)), delta)
+}
+
+/// Divides as the C helper does, whose divisor is an `int16_t`.
+@overflow(wrap)
+priv fn divide(a: i32, b: i32) -> i32 {
+    let divisor = w(b)
+    if divisor == 0 { -1 } else { w(a / divisor) }
+}
+
+/// Divides the magnitude and puts the sign back.
+@overflow(wrap)
+priv fn divide_signed(a: i32, b: i32) -> i32 {
+    if a > 0 { divide(a, b) } else { w(0 - divide(0 - a, b)) }
+}
+
+/// Moves both means of a band by `offset` and returns their weighted sum (Q14).
+@overflow(wrap)
+priv fn shift_means(mut means: [i32], weights: [i32], band: u64, offset: i32) -> i32 {
+    means[band] = w(means[band] + offset)
+    means[band + BANDS] = w(means[band + BANDS] + offset)
+    means[band] * weights[band] + means[band + BANDS] * weights[band + BANDS]
+}
+
+/// How likely each of a band's two Gaussians is, given that one of them is right (Q14).
+@overflow(wrap)
+priv fn shares(first: i32, both: i32) -> Option<(i32, i32)> {
+    let whole = w(both >> 12)
+    if whole <= 0 { return .None }
+    let share = divide((first & -4_096) << 2, whole)
+    .Some((share, w(16_384 - share)))
+}
+
+/// Compares the speech and the noise model, then teaches the one that fits better.
+@overflow(wrap)
+priv fn Voice.decide(mut v: Voice, features: [i32], energy: i32) -> bool {
+    let speech = false
+    if energy > MIN_ENERGY {
+        let noise_deltas: [i32; 12] = [0; 12]
+        let speech_deltas: [i32; 12] = [0; 12]
+        let noise_shares: [i32; 12] = [0; 12]
+        let speech_shares: [i32; 12] = [0; 12]
+        let total: i32 = 0
+        for band in 0..BANDS {
+            let other = band + BANDS
+            let x = features[band]
+            let (n0, dn0) = gaussian(x, v.noise_means[band], v.noise_stds[band])
+            let (n1, dn1) = gaussian(x, v.noise_means[other], v.noise_stds[other])
+            let (s0, ds0) = gaussian(x, v.speech_means[band], v.speech_stds[band])
+            let (s1, ds1) = gaussian(x, v.speech_means[other], v.speech_stds[other])
+            noise_deltas[band] = dn0
+            noise_deltas[other] = dn1
+            speech_deltas[band] = ds0
+            speech_deltas[other] = ds1
+            let noise_first = NOISE_WEIGHTS[band] * n0
+            let noise_both = noise_first + NOISE_WEIGHTS[other] * n1
+            let speech_first = SPEECH_WEIGHTS[band] * s0
+            let speech_both = speech_first + SPEECH_WEIGHTS[other] * s1
+
+            let noise_shift = if noise_both == 0 { 31 } else { spare_bits(noise_both) }
+            let speech_shift = if speech_both == 0 { 31 } else { spare_bits(speech_both) }
+            let ratio = noise_shift - speech_shift
+            total += ratio * BAND_WEIGHTS[band]
+            if ratio * 4 > BAND_THRESHOLD { speech = true }
+
+            let (a, b) = shares(noise_first, noise_both) ?? (16_384, 0)
+            noise_shares[band] = a
+            noise_shares[other] = b
+            let (c, d) = shares(speech_first, speech_both) ?? (0, 0)
+            speech_shares[band] = c
+            speech_shares[other] = d
+        }
+        if total >= TOTAL_THRESHOLD { speech = true }
+
+        // The limit on a speech mean comes from the band before it, as in the original.
+        let max_speech: i32 = 12_800
+        for band in 0..BANDS {
+            let x = features[band]
+            let quietest = v.quietest(x, band)
+            let noise_mean = w(shift_means(mut v.noise_means, NOISE_WEIGHTS, band, 0) >> 6)
+            for k in 0..2u64 {
+                let g = band + k * BANDS
+                let step = k.to_i32()
+                let old_noise = v.noise_means[g]
+                let mean = old_noise
+                if !speech {
+                    let change = w((noise_shares[g] * noise_deltas[g]) >> 11)
+                    mean = w(mean + w((change * 655) >> 22))
+                }
+                let drift = w((quietest << 4) - noise_mean)
+                mean = w(mean + w((drift * 154) >> 9))
+                v.noise_means[g] = std.num.min(std.num.max(mean, (step + 5) << 7), (72 + step - band.to_i32()) << 7)
+
+                if speech {
+                    let old_speech = v.speech_means[g]
+                    let change = w((speech_shares[g] * speech_deltas[g]) >> 11)
+                    let moved = w(old_speech + ((w((change * 6_554) >> 21) + 1) >> 1))
+                    v.speech_means[g] = std.num.min(std.num.max(moved, MIN_MEANS[k]), max_speech + 640)
+                    let distance = w(x - w((old_speech + 4) >> 3))
+                    let error = ((speech_deltas[g] * distance) >> 3) - 4_096
+                    let update = ((speech_shares[g] >> 2) * error) >> 4
+                    let rounded = w(divide_signed(update, v.speech_stds[g] * 10) + 128)
+                    v.speech_stds[g] = std.num.max(w(v.speech_stds[g] + (rounded >> 8)), MIN_STD)
+                } else {
+                    let distance = w(x - (old_noise >> 3))
+                    let error = ((noise_deltas[g] * distance) >> 3) - 4_096
+                    let update = (w((noise_shares[g] + 2) >> 2) * error) >> 14
+                    let rounded = w(divide_signed(update, v.noise_stds[g]) + 32)
+                    v.noise_stds[g] = std.num.max(w(v.noise_stds[g] + (rounded >> 6)), MIN_STD)
+                }
+            }
+
+            let noise_sum = shift_means(mut v.noise_means, NOISE_WEIGHTS, band, 0)
+            let speech_sum = shift_means(mut v.speech_means, SPEECH_WEIGHTS, band, 0)
+            let difference = w(w(speech_sum >> 9) - w(noise_sum >> 9))
+            if difference < MIN_DIFFERENCE[band] {
+                let missing = w(MIN_DIFFERENCE[band] - difference)
+                speech_sum = shift_means(mut v.speech_means, SPEECH_WEIGHTS, band, w((13 * missing) >> 2))
+                noise_sum = shift_means(mut v.noise_means, NOISE_WEIGHTS, band, 0 - w((3 * missing) >> 2))
+            }
+            max_speech = MAX_SPEECH[band]
+            let speech_excess = w(speech_sum >> 7) - max_speech
+            if speech_excess > 0 { shift_means(mut v.speech_means, SPEECH_WEIGHTS, band, 0 - speech_excess) }
+            let noise_excess = w(noise_sum >> 7) - MAX_NOISE[band]
+            if noise_excess > 0 { shift_means(mut v.noise_means, NOISE_WEIGHTS, band, 0 - noise_excess) }
+        }
+        v.parts += 1
+    }
+
+    if speech {
+        v.speaking = std.num.min(v.speaking + 1, LONG_SPEECH + 1)
+        v.hangover = if v.speaking > LONG_SPEECH { LONG_HANGOVER } else { SHORT_HANGOVER }
+        v.speaking = std.num.min(v.speaking, LONG_SPEECH)
+        return true
+    }
+    v.speaking = 0
+    if v.hangover == 0 { return false }
+    v.hangover -= 1
+    true
+}
+
+/// Notes a band's energy and returns a smoothed low point of its last 100 parts.
+@overflow(wrap)
+priv fn Voice.quietest(mut v: Voice, feature: i32, band: u64) -> i32 {
+    let first = band * 16
+    let last = first + 15
+    for i in first..=last {
+        if v.ages[i] != 100 {
+            v.ages[i] = w(v.ages[i] + 1)
+            continue
+        }
+        for j in i..last {
+            v.lows[j] = v.lows[j + 1]
+            v.ages[j] = v.ages[j + 1]
+        }
+        v.ages[last] = 101
+        v.lows[last] = 10_000
+    }
+    let at = first
+    while at <= last && feature >= v.lows[at] { at += 1 }
+    if at <= last {
+        let i = last
+        while i > at {
+            v.lows[i] = v.lows[i - 1]
+            v.ages[i] = v.ages[i - 1]
+            i -= 1
+        }
+        v.lows[at] = feature
+        v.ages[at] = 1
+    }
+    let median: i32 = if v.parts > 2 { v.lows[first + 2] } else if v.parts > 0 { v.lows[first] } else { 1_600 }
+    let keep: i32 = if v.parts == 0 { 0 } else if median < v.medians[band] { 6_553 } else { 32_439 }
+    v.medians[band] = w(((keep + 1) * v.medians[band] + (32_767 - keep) * median + 16_384) >> 15)
+    v.medians[band]
+}

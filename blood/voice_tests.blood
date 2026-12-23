@@ -1,0 +1,57 @@
+namespace thalvi
+
+/// Pseudo-random numbers the C reference draws too.
+@overflow(wrap)
+priv fn draw(mut state: u32) -> i32 {
+    state = state * 1_664_525 + 1_013_904_223
+    (state >> 16).to_i32()
+}
+
+@overflow(wrap)
+priv fn mix(mut hash: u64, x: i32) { hash = (hash ^ x.to_u32().to_u64()) * 1_099_511_628_211 }
+
+priv fn mix_all(mut hash: u64, xs: [i32]) { for x in xs { mix(mut hash, x) } }
+
+/// Hashes the detector's whole state after every part of `seconds` of noise and buzzing at levels
+/// that change each second, and counts the parts with speech.
+priv fn trace(seconds: u64, seed: u32) -> (u64, u64) {
+    let v = Voice.new()
+    let state = seed
+    let hash: u64 = 14_695_981_039_346_656_037
+    let spoken: u64 = 0
+    let part: [i16; 320] = [0; 320]
+    for _ in 0..seconds {
+        let noise = (1i32 << (draw(mut state) % 16)) - 1
+        let buzz: i32 = if draw(mut state) % 2 == 1 { draw(mut state) % 30_000 } else { 0 }
+        for p in 0..50i32 {
+            for i in 0..320i32 {
+                let saw = ((p * 320 + i) * 140) % 16_000 - 8_000
+                let x = draw(mut state) % (2 * noise + 1) - noise + saw * (buzz / 16) / 500
+                part[i.to_u64()] = std.num.clamp(x, -32_768, 32_767).to_i16()
+            }
+            let heard = v.hears(part)
+            if heard { spoken += 1 }
+            mix(mut hash, if heard { 1 } else { 0 })
+            mix_all(mut hash, v.down)
+            mix_all(mut hash, v.upper)
+            mix_all(mut hash, v.lower)
+            mix_all(mut hash, v.high_pass)
+            mix_all(mut hash, v.noise_means)
+            mix_all(mut hash, v.speech_means)
+            mix_all(mut hash, v.noise_stds)
+            mix_all(mut hash, v.speech_stds)
+            mix_all(mut hash, v.lows)
+            mix_all(mut hash, v.ages)
+            mix_all(mut hash, v.medians)
+            mix(mut hash, v.hangover)
+            mix(mut hash, v.speaking)
+        }
+    }
+    (hash, spoken)
+}
+
+test "the detector matches WebRTC's own, state and all" {
+    assert trace(20, 1) == (3_696_283_982_158_993_873, 629)
+    assert trace(20, 2) == (109_546_067_064_766_941, 768)
+    assert trace(20, 3) == (9_447_666_894_940_811_675, 746)
+}

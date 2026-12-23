@@ -9,6 +9,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   then pastes the text if the same window is still in front, and otherwise only copies it.
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
+- `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
+  internal value. Nothing calls it yet; dictating without holding a key will need it to hear when you stop.
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
@@ -17,9 +19,13 @@ clipboard and paste (`win/desktop_win.c`, `linux/desktop_linux.c`).
 **Every change must keep working on Linux and Windows.** Both build from the same `package.blood` and `package.lock`. A change
 to an `extern service` changes both C files, and a change that was tried on only one system says so in its commit.
 
+## Tried
+
+- Pasting only when the detector heard three 80 ms frames of speech. Dropped: without it, the speech server already returned
+  nothing for silence, hiss, fan noise and typing, so it could only lose quiet speech.
+
 ## Missing
 
-- A speech check: from a quiet room the server can make up words, and they are pasted.
 - Putting back what was on the clipboard before a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
@@ -81,5 +87,5 @@ on Linux with the same `BLOOD_GIT`.
 | No tray icon | [#169](https://github.com/anomalyco/blood/issues/169) |
 | No transparent windows on Linux | [#160](https://github.com/anomalyco/blood/issues/160) |
 | An array length cannot be a named `const` | part of [#234](https://github.com/anomalyco/blood/issues/234) |
-| No microphone capture | not reported yet |
-| A `package.lock` from Windows is refused on Linux when a package holds an executable file | not reported yet |
+| No microphone capture | [#610](https://github.com/anomalyco/blood/issues/610) |
+| A `package.lock` from Windows is refused on Linux when a package holds an executable file | [#633](https://github.com/anomalyco/blood/issues/633) |
