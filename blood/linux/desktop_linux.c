@@ -3,6 +3,7 @@
 #include "hyprland.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,21 +77,38 @@ static bool front_is_terminal(void) {
     return false;
 }
 
-// Copies UTF-8 `text`, then pastes it if `window` is still in front. Text that was not pasted stays on
-// the clipboard for good.
-int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
-    if (!clipboard_take(text, length)) return -EIO;
-    if (window == 0 || thalvi_window_front() != window) {
-        clipboard_keep();
-        return COPIED;
-    }
+// Presses the paste keys in `window` if it is still in front.
+static bool press_paste(uint64_t window) {
+    if (window == 0 || thalvi_window_front() != window) return false;
     char request[128];
     // Hyprland sends this to the window itself, so a switch right now cannot misdirect it.
     snprintf(request, sizeof request, "dispatch sendshortcut %s, V, address:0x%llx",
         front_is_terminal() ? "CTRL SHIFT" : "CTRL", (unsigned long long)window);
-    if (hyprland_command(request)) return PASTED;
+    return hyprland_command(request);
+}
+
+// Copies UTF-8 `text`, then pastes it if `window` is still in front. Text that was not pasted stays on
+// the clipboard for good.
+int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
+    if (!clipboard_take(text, length)) return -EIO;
+    if (press_paste(window)) return PASTED;
     clipboard_keep();
     return COPIED;
+}
+
+// The same with the file at `path`, which stays on the clipboard either way.
+int32_t thalvi_window_paste_file(uint64_t window, const char *path, size_t length) {
+    static const char PLAIN[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/";
+    char uri[3 * PATH_MAX + 16] = "file://";
+    size_t used = strlen(uri);
+    if (length == 0 || length >= PATH_MAX || path[0] != '/') return -EINVAL;
+    for (size_t i = 0; i < length; i++) {
+        if (path[i] && strchr(PLAIN, path[i])) uri[used++] = path[i];
+        else used += (size_t)sprintf(uri + used, "%%%02X", (unsigned char)path[i]);
+    }
+    used += (size_t)sprintf(uri + used, "\r\n");
+    if (!clipboard_take_file(uri, used)) return -EIO;
+    return press_paste(window) ? PASTED : COPIED;
 }
 
 // Presses Enter in `window` if it is still in front.
@@ -122,6 +140,7 @@ static uint64_t copy_field(uint64_t window, const char *field, char *out, size_t
     return length;
 }
 
+// The class of `window`.
 uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
     return copy_field(window, "\n\tclass: ", out, room);
 }

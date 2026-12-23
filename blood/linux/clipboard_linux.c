@@ -22,7 +22,7 @@ enum { READ_MS = 1000, RESTORE_MS = 500 };
 // How long the helper has to answer, and a program to take what it asked to paste.
 enum { ANSWER_S = 3, WRITE_S = 10 };
 
-typedef enum { TAKE, KEEP, RESTORE } op_t;
+typedef enum { TAKE, TAKE_FILE, KEEP, RESTORE } op_t;
 typedef struct { op_t op; size_t length; } command_t;
 
 typedef struct {
@@ -241,6 +241,15 @@ static bool take(char *text, size_t length) {
     return source;
 }
 
+// Takes ownership of `uris`. What it replaces is gone: the file stays until something else is copied.
+static bool take_file(char *uris, size_t length) {
+    contents_t file = {.clips = {{strdup("text/uri-list"), uris, length}}, .count = 1};
+    pending = false;
+    clear(&before);
+    offer(&file);
+    return source;
+}
+
 static bool restore(void) {
     if (!pending) return true;
     pending = false;
@@ -284,10 +293,10 @@ static bool obey(void) {
         return true;
     }
     bool ok;
-    if (command.op == TAKE) {
-        char *text = malloc(command.length);
-        if (!text || !receive_all(STDIN_FILENO, text, command.length)) return false;
-        ok = take(text, command.length);
+    if (command.op == TAKE || command.op == TAKE_FILE) {
+        char *data = malloc(command.length);
+        if (!data || !receive_all(STDIN_FILENO, data, command.length)) return false;
+        ok = command.op == TAKE ? take(data, command.length) : take_file(data, command.length);
     } else {
         ok = restore();
     }
@@ -367,10 +376,10 @@ static bool send_all(const void *data, size_t length) {
 }
 
 // Whether the helper did it. One that does not answer is left alone; the next text starts another.
-static bool request(op_t op, const char *text, size_t length) {
+static bool request(op_t op, const char *data, size_t length) {
     const command_t command = {.op = op, .length = length};
     bool ok = op == KEEP;
-    if (send_all(&command, sizeof command) && send_all(text, length) && (ok || receive_all(helper, &ok, sizeof ok))) return ok;
+    if (send_all(&command, sizeof command) && send_all(data, length) && (ok || receive_all(helper, &ok, sizeof ok))) return ok;
     close(helper);
     helper = -1;
     return false;
@@ -378,6 +387,10 @@ static bool request(op_t op, const char *text, size_t length) {
 
 bool clipboard_take(const char *text, size_t length) {
     return (helper >= 0 || start_helper()) && request(TAKE, text, length);
+}
+
+bool clipboard_take_file(const char *uris, size_t length) {
+    return (helper >= 0 || start_helper()) && request(TAKE_FILE, uris, length);
 }
 
 void clipboard_keep(void) {
