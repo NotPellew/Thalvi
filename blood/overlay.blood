@@ -103,6 +103,8 @@ pub enum Stage {
     HandsFree
     /// The key is up and the last words are on their way.
     Finishing
+    /// The chat model is at it.
+    Working(str)
     /// An action that waits for quiet, with what it is and when it comes.
     Pending(str)
     Done(str)
@@ -473,6 +475,7 @@ priv fn paint_pill(mut p: Paint, stage: Stage, label: Face, message: Face, rippl
         .Listening => ("LISTENING", MUTED, LINE)
         .HandsFree => ("LISTENING · PRESS YOUR KEY TO STOP", MUTED, LINE)
         .Finishing => ("FINISHING…", MUTED, LINE)
+        .Working(text) => (text.clone(), MUTED, LINE)
         .Pending(text) => (text.clone(), ACCENT, ACCENT)
         .Done(text) => (text.clone(), DONE, DONE)
         .Failed(text) => (text.clone(), FAILED, FAILED)

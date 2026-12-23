@@ -319,6 +319,14 @@ uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
     return length > 0 ? (uint64_t)length : 0;
 }
 
+// Writes the title of `window` as UTF-8 and returns its length.
+uint64_t thalvi_window_title(uint64_t window, char *out, size_t room) {
+    wchar_t title[512];
+    int units = GetWindowTextW((HWND)(uintptr_t)window, title, ARRAYSIZE(title));
+    int length = units > 0 ? WideCharToMultiByte(CP_UTF8, 0, title, units, out, (int)room, nullptr, nullptr) : 0;
+    return length > 0 ? (uint64_t)length : 0;
+}
+
 // Whether `window` is a terminal: the console host or Windows Terminal.
 int32_t thalvi_window_terminal(uint64_t window) {
     wchar_t class[64];

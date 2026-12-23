@@ -60,6 +60,9 @@ pub struct Transcript {
     pub finals: u64 = 0
 }
 
+/// A finished text, to show instead of what was heard.
+pub fn Transcript.of(text: str) -> Transcript { Transcript { done: text.clone() } }
+
 pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
     match event {
         .Started => t.open = true

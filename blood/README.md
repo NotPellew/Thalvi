@@ -21,6 +21,10 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Submit and tasks:** "submit" pastes and presses Enter, and "do that" runs one of the tasks in Thalvi's settings or opens a
   spoken web address. Both wait for 2.5 s of quiet and count down in the overlay. A whole dictation that names a task needs no
   ending. Words before "do that" that name no task are pasted, "do that" included.
+- **Chat model:** "write that out" and the write key have the server from Thalvi's settings put the words into proper text, with
+  its prompt for the app or the first words. If that fails, the words are copied. The cleanup of dictations, when it is on, gives
+  up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
+  key stops either and drops the text (`writing.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
   (`rules.blood`). Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Sounds:** Thalvi's five, each with its own switch in the settings.
@@ -61,8 +65,8 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- The keys that write a text out and that record audio. They only say so.
-- The ending "write that out", which stays in the text as words.
+- The key that records audio. It only says so.
+- The chat model on this computer. Writing and cleanup need a server.
 - In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.

@@ -10,6 +10,7 @@ pub extern service DesktopSys {
     fn window_enter(window: u64) -> i32 = "thalvi_window_enter"
     /// Writes the name of the app `window` belongs to and returns its length.
     fn window_name(window: u64, mut out: [u8]) -> u64 = "thalvi_window_name"
+    fn window_title(window: u64, mut out: [u8]) -> u64 = "thalvi_window_title"
     /// Nonzero when `window` is a terminal, where a pasted line break can run a command.
     fn window_terminal(window: u64) -> i32 = "thalvi_window_terminal"
 }
@@ -100,7 +101,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// the microphone fails. Changed settings count from the next dictation on.
 pub fn dictate(file: SettingsFile, mut source: Source)
     needs { MicSys, DesktopSys, KeySys, OverlaySys, CueSys, AppSys, Network, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.os.Libc }
-    fails { MicError, MicStalled, NoServer, std.json.Bad, std.sys.IoError, std.Malformed } {
+    fails { MicError, MicStalled, NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
     let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
@@ -117,7 +118,7 @@ pub fn dictate(file: SettingsFile, mut source: Source)
 
 priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
     needs { MicSys, DesktopSys, KeySys, OverlaySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
-    fails { MicError, MicStalled, NoServer, std.json.Bad, std.sys.IoError, std.Malformed } {
+    fails { MicError, MicStalled, NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     defer DesktopSys.clipboard_restore()
     let stamp = file.stamp()
     let json = std.sys.Fs.read_text(file.path)?
@@ -171,12 +172,12 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
         }
         if pressed is .None && !called { continue }
         let window = DesktopSys.window_front()
-        let start = Start { window, name: name_of(window), key: .None, follows: recent.has(window, std.sys.Clock.now()) }
+        let start = Start { window, name: name_of(window), title: title_of(window), key: .None, follows: recent.has(window, std.sys.Clock.now()) }
         if pressed is .Some(event) {
             let refusal = match event.action {
                 .Dictate => if event.mode == .Stop { "Nothing to stop" } else { "" }
                 .PasteLast => if last.is_empty() { "No dictation to paste yet" } else { "" }
-                .Write => "Writing is not in Blood yet"
+                .Write => if event.mode == .Stop { "Nothing to stop" } else if settings.writer is .None { "No writing model is set up" } else { "" }
                 .Audio => "Audio recording is not in Blood yet"
             }
             if !refusal.is_empty() {
@@ -243,6 +244,12 @@ priv fn name_of(window: u64) -> str needs { DesktopSys } {
     std.text.from_utf8(name[0..length].to_vec()) ?? ""
 }
 
+priv fn title_of(window: u64) -> str needs { DesktopSys } {
+    let title: Vec<u8> = Vec.filled(1_024, 0u8)
+    let length = DesktopSys.window_title(window, mut title)
+    std.text.from_utf8(title[0..length].to_vec()) ?? ""
+}
+
 /// Notes a dictation in the history. Failing to do so must not cost the user the dictation.
 priv fn keep(history: History, text: str, target: str, outcome: Outcome) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     try { history.add(text, target, outcome)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
@@ -296,6 +303,7 @@ priv struct Start {
     window: u64
     /// The app the window belongs to; empty when the desktop does not tell.
     name: str
+    title: str
     /// The press that started it; without one it was the wake word.
     key: Option<KeyEvent>
     /// Right after another dictation into the same window.
@@ -360,6 +368,9 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
     let ended = pressed
     let complete = true
     let due = Due.Nothing
+    // The text that a waiting "submit" will send, which the overlay shows meanwhile.
+    let ready: Option<Prepared> = .None
+    let ready_at = pressed
     if hands_free { overlay.show(.HandsFree, transcript) }
     while true {
         let (released, ends) = (false, false)
@@ -393,6 +404,17 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
                 .Phrase(ending) => (endings.pause(ending), if ending is .Submit { "SEND" } else if ending is .Task { "TASK" } else { "" })
                 .Whole(_) => (endings.task_ms, "TASK")
             }
+            if due is .Phrase(.Submit) {
+                let raw = sendable(endings, transcript.text())
+                if ready is .None || (ready is .Some(p) && p.raw != raw) {
+                    let cleans = settings.cleans(raw)
+                    ready = prepare(settings, raw, std.sys.Clock.now(), keys, transcript, mut overlay)
+                    if ready is .None { return dropped(settings, start, raw, transcript, mut overlay)? }
+                    // The wait lets the user read the text, so it starts once they can.
+                    ready_at = if cleans { std.sys.Clock.now() } else { pressed }
+                }
+                still = std.num.min(still, since_ms(ready_at))
+            }
             if !(due is .Nothing) && still >= wait {
                 // The words stood through the quiet, so there is nothing left to wait for.
                 ended = std.sys.Clock.now()
@@ -404,13 +426,15 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
                 session.send(Vec.filled(RELEASE_SILENCE, 0i16))?
             }
             if action.is_empty() {
+                ready = .None
                 if announced { overlay.note(.HandsFree, transcript) }
                 announced = false
             } else {
                 if !announced { settings.cues.play(.Provisional) }
                 announced = true
                 let to = if action == "SEND" && !start.name.is_empty() { " TO ${std.text.upper(start.name)}" } else { "" }
-                overlay.note(.Pending("$action$to IN ${(wait - still + 999) / 1_000} s"), transcript)
+                let stage = Stage.Pending("$action$to IN ${(wait - still + 999) / 1_000} s")
+                if ready is .Some(p) { overlay.note(move stage, Transcript.of(p.text)) } else { overlay.note(move stage, transcript) }
             }
             let limit = if since_ms(last_words) >= endings.idle_ms { "${endings.idle_ms / 1_000} seconds without words" }
                 else if since_ms(pressed) >= endings.max_ms { "${endings.max_ms / 1_000} seconds" }
@@ -426,7 +450,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
         for i in 0..std.num.min(deaf, got) { packet[i] = 0.0 }
         deaf -= std.num.min(deaf, got)
         overlay.hear(packet[0..got])
-        overlay.tick(transcript)
+        if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
         quiet.hear(packet[0..got])
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
         if pcm.len() == 0 { continue }
@@ -439,29 +463,108 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
             last_words = std.sys.Clock.now()
         }
     }
-    let timing = "${since_ms(ended)} ms after the end (connected in $opened ms).${if complete { "" } else { " The end may be missing." }}"
-    settle(settings, start, due, hands_free, mut last, transcript, mut overlay, timing)?
+    let timing = "(connected in $opened ms).${if complete { "" } else { " The end may be missing." }}"
+    settle(settings, start, due, hands_free, move ready, ended, keys, mut last, transcript, mut overlay, timing)?
+}
+
+/// A text ready to be pasted.
+priv struct Prepared {
+    /// The words it was made from.
+    raw: str
+    text: str
+    /// Why it was not cleaned up, if it should have been.
+    note: str
+}
+
+/// What "submit" at the end of `text` sends.
+priv fn sendable(endings: Endings, text: str) -> str {
+    if endings.find(text) is .Some((_, before)) { endings.corrected(before) } else { "" }
+}
+
+priv fn Settings.cleans(s: Settings, text: str) -> bool { if s.writer is .Some(w) { w.cleans(text) } else { false } }
+
+/// Applies the text rules, and the chat model's cleanup when the settings ask for it. `.None` when the user pressed a key
+/// meanwhile, which drops the text.
+priv fn prepare(settings: Settings, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
+    needs { Network, KeySys, OverlaySys } {
+    let text = settings.rules.format(raw)
+    let note = ""
+    if settings.cleans(text) && settings.writer is .Some(writer) {
+        overlay.show(.Working("CLEANING UP…"), transcript)
+        let cleaned = writer.clean(text, ended) { _ =>
+            overlay.tick(transcript)
+            !pressed_again(keys)
+        }
+        match cleaned {
+            .Text(t) => text = t.clone()
+            .AsSaid { text: t, note: why } => { text = t.clone(); note = why.clone() }
+            .Cancelled => return .None
+        }
+    }
+    .Some(Prepared { raw: raw.clone(), text: settings.rules.shape(text), note })
+}
+
+/// Whether a key went down that ends things.
+priv fn pressed_again(keys: Keys) -> bool needs { KeySys } {
+    let again = false
+    while keys.next() is .Some(event) { if event.down && event.action != .PasteLast { again = true } }
+    again
+}
+
+/// Ends a dictation the user does not want.
+priv fn dropped(settings: Settings, start: Start, text: str, transcript: Transcript, mut overlay: Overlay) -> Landed
+    needs { OverlaySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    settings.cues.play(.Cancelled)
+    overlay.show(.Done("Dropped"), transcript)
+    std.sys.Stdio.write_out("Dropped.\n")?
+    keep(settings.history, text, start.name, .Cancelled)
+    .Nowhere
+}
+
+/// What the chat model made of the words.
+priv enum Composed {
+    Text(str)
+    Cancelled
+    /// Why there is no text.
+    Failed(str)
+}
+
+/// Has the chat model put `words` into proper text.
+priv fn compose(settings: Settings, start: Start, words: str, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Composed
+    needs { Network, KeySys, OverlaySys } {
+    let .Some(writer) = settings.writer else { return .Failed(WritingError.NotSetUp.message()) }
+    overlay.show(.Working("WRITING…"), transcript)
+    let window = WindowApp { app: start.name.clone(), title: start.title.clone() }
+    try {
+        let written = writer.write(words, .Some(window)) { progress =>
+            match progress {
+                .Waiting => overlay.tick(transcript)
+                .Thinking => { overlay.note(.Working("THINKING…"), transcript); overlay.tick(transcript) }
+                .Writing(text) => { overlay.note(.Working("WRITING…"), Transcript.of(text)); overlay.tick(Transcript.of(text)) }
+            }
+            !pressed_again(keys)
+        }?
+        if written is .Some(text) { .Text(text.clone()) } else { .Cancelled }
+    } catch { e => .Failed(e.message()) }
 }
 
 /// Pastes, sends, runs or drops the text of a dictation that has ended.
-priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
-    needs { DesktopSys, OverlaySys, CueSys, AppSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, move ready: Option<Prepared>, ended: u64, keys: Keys,
+    mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
+    needs { DesktopSys, KeySys, OverlaySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let text = transcript.text()
     let enter = false
+    // A key keeps the action it started with unless the words name another.
+    let write = if start.key is .Some(k) { k.action == .Write } else { false }
     let task: Option<Task> = .None
     if hands_free {
         let before = if settings.endings.find(text) is .Some((_, rest)) { settings.endings.corrected(rest) } else { "" }
         text = settings.endings.corrected(text)
         match due {
-            .Phrase(.Cancel) => {
-                settings.cues.play(.Cancelled)
-                overlay.show(.Done("Dropped"), transcript)
-                std.sys.Stdio.write_out("Dropped.\n")?
-                keep(settings.history, before, start.name, .Cancelled)
-                return .Nowhere
-            }
+            .Phrase(.Cancel) => return dropped(settings, start, before, transcript, mut overlay)?
+            .Phrase(.Write) => { text = before; write = true }
             .Phrase(.Paste) => text = before
-            .Phrase(.Submit) => { text = before; enter = true }
+            .Phrase(.Submit) => { text = before; enter = true; write = false }
             // Words that name no task are pasted whole: "do that" was part of them.
             .Phrase(.Task) => task = settings.tasks.decide(before)
             .Whole(whole) => task = .Some(whole.clone())
@@ -483,13 +586,36 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, mut
         std.sys.Stdio.write_out("No speech was heard.\n")?
         return .Nowhere
     }
-    text = settings.rules.shape(settings.rules.format(text))
+    let note = ""
+    if write {
+        let words = settings.rules.format(text)
+        match compose(settings, start, words, keys, transcript, mut overlay) {
+            .Text(written) => text = written.clone()
+            .Cancelled => return dropped(settings, start, words, transcript, mut overlay)?
+            .Failed(reason) => {
+                let why = "$reason${if DesktopSys.window_paste(0, words) >= 0 { " Your words are copied." } else { "" }}"
+                settings.cues.play(.Error)
+                overlay.show(.Failed(why.clone()), transcript)
+                std.sys.Stdio.write_out("$why\n  $words\n")?
+                keep(settings.history, words, start.name, .Failed)
+                return .Nowhere
+            }
+        }
+    } else {
+        let waiting = ready.take()
+        if !(enter && waiting is .Some(p) && p.raw == text) { waiting = prepare(settings, text, ended, keys, transcript, mut overlay) }
+        let .Some(p) = waiting else { return dropped(settings, start, text, transcript, mut overlay)? }
+        text = p.text.clone()
+        note = p.note.clone()
+    }
     if !text.is_empty() { last = text.clone() }
-    let (landed, note) = deliver(start, text, enter)
+    let (landed, result) = deliver(start, text, enter)
     let worked = landed is .Pasted | .Sent
+    // That it was not cleaned up matters more than that it was pasted.
+    if note.is_empty() || !worked { note = result }
     settings.cues.play(if worked { .Accepted } else { .Error })
     overlay.show(if worked || note.starts_with("Copied") { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
-    std.sys.Stdio.write_out("$note $timing\n  $text\n")?
+    std.sys.Stdio.write_out("$note ${since_ms(ended)} ms after the end $timing\n  $text\n")?
     keep(settings.history, text, start.name, if worked { .Accepted } else { .Failed })
     landed
 }

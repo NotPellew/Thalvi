@@ -32,6 +32,7 @@ test "what a hands-free dictation waits for" {
     let s = Settings.parse(r#"{"stt": {"entries": [{"kind": "realtime", "active": true, "address": "ws://a", "model": "m"}]}}"#, "")?
     assert waits(s, "Hello. Paste that.") == "Ending.Paste 700"
     assert waits(s, "Hello. Submit.") == "Ending.Submit 2500" && waits(s, "Submit") == "Ending.Submit 2500"
+    assert waits(s, "Dear Anna, thanks. Write that out.") == "Ending.Write 700"
     assert waits(s, "Open example.com, do that.") == "Ending.Task 2500"
     assert waits(s, "Open example.com.") == "whole"
     assert waits(s, "Bad one. Scratch that. Open example.com.") == "whole"

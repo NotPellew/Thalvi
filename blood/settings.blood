@@ -6,6 +6,7 @@ pub struct Settings {
     endings: Endings
     tasks: Tasks
     rules: Rules
+    writer: Option<Writer>
     cues: Cues
     history: History
     wake: WakeSettings
@@ -13,12 +14,13 @@ pub struct Settings {
 }
 
 /// `data` is Thalvi's data folder.
-pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, NoServer } {
+pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, NoServer, WritingRefused } {
     Settings {
         server: Server.from_settings(json)?
         endings: Endings.from_settings(json)?
         tasks: Tasks.from_settings(json)?
         rules: Rules.from_settings(json)?
+        writer: Writer.from_settings(json)?
         cues: Cues.from_settings(json)?
         history: History.from_settings(json, data)?
         wake: WakeSettings.from_settings(json)?

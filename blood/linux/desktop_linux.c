@@ -282,15 +282,23 @@ static const char *window_field(const char *from, const char *field, size_t *len
     return at;
 }
 
-// Writes the class of `window` and returns its length; 0 when it is not in front any more.
-uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
+// Writes a field of `window` and returns its length; 0 when it is not in front any more.
+static uint64_t copy_field(uint64_t window, const char *field, char *out, size_t room) {
     size_t length;
     if (window == 0 || thalvi_window_front() != window) return 0;
-    const char *class = window_field(reply, "\n\tclass: ", &length);
-    if (!class) return 0;
+    const char *value = window_field(reply, field, &length);
+    if (!value) return 0;
     if (length > room) length = room;
-    memcpy(out, class, length);
+    memcpy(out, value, length);
     return length;
+}
+
+uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
+    return copy_field(window, "\n\tclass: ", out, room);
+}
+
+uint64_t thalvi_window_title(uint64_t window, char *out, size_t room) {
+    return copy_field(window, "\n\ttitle: ", out, room);
 }
 
 // Whether `window` is a terminal; 0 when it is not in front any more.

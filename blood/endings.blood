@@ -4,6 +4,8 @@ namespace thalvi
 @derive(Copy, Eq, Show)
 pub enum Ending {
     Paste
+    /// Has the chat model put the words into proper text, then pastes that.
+    Write
     /// Pastes, then presses Enter.
     Submit
     /// Runs one of the user's tasks.
@@ -26,6 +28,8 @@ pub struct Endings {
     pub max_ms: u64
 }
 
+priv const WRITE_PHRASE: str = "write that out"
+
 /// The phrases, pause and limits in Thalvi's `desktop.json`, with Thalvi's defaults for what it leaves out.
 pub fn Endings.from_settings(json: str) -> Endings fails { std.json.Bad } {
     let settings = std.json.Cursor.new(json)
@@ -34,14 +38,18 @@ pub fn Endings.from_settings(json: str) -> Endings fails { std.json.Bad } {
         let actions = entries.decode<Map<str, str>>()?
         for phrase in actions.keys_view() {
             let action = actions.get_cloned_str(phrase) ?? ""
-            let ending = if action == "paste" { Ending.Paste } else if action == "scratch" { Ending.Scratch }
+            let ending = if action == "paste" { Ending.Paste } else if action == "write" { Ending.Write } else if action == "scratch" { Ending.Scratch }
                 else if action == "cancel" { Ending.Cancel } else if action == "submit" { Ending.Submit }
                 else if action == "task" { Ending.Task } else { continue }
             phrases.push((phrase.clone(), ending))
         }
+        // Settings saved before this ending existed get its phrase, if that is free.
+        let missing = true
+        for (phrase, ending) in phrases { if ending == .Write || std.text.eq_fold(phrase, WRITE_PHRASE) { missing = false } }
+        if missing { phrases.push((WRITE_PHRASE.clone(), Ending.Write)) }
     } else {
         phrases = [
-            ("paste that", Ending.Paste), ("finish dictation", Ending.Paste), ("submit", Ending.Submit)
+            ("paste that", Ending.Paste), ("finish dictation", Ending.Paste), (WRITE_PHRASE.clone(), Ending.Write), ("submit", Ending.Submit)
             ("do that", Ending.Task), ("scratch that", Ending.Scratch), ("never mind", Ending.Cancel)
         ]
     }
