@@ -1,0 +1,159 @@
+/// Whether Blood starts when the user logs in. The system's own entry is the truth; `blood.json`, beside Thalvi's settings,
+/// keeps the user's choice, so that a start can put a lost entry back. Thalvi's `start_at_login` would start both programs.
+namespace thalvi
+
+/// The system's own entry for this app.
+pub service LoginEntry {
+    /// 1 when the system will start this app at login, 0 when not, negative when it does not tell.
+    fn enabled() -> i32
+    /// Nonzero when the user turned the entry off in the system's own list.
+    fn turned_off() -> i32
+    /// Has `program` start at login, also when the user had turned that off in the system. Negative on failure.
+    fn enable(program: str) -> i32
+    fn disable() -> i32
+    /// Nonzero when this session would never run the entry.
+    fn unavailable() -> i32
+}
+
+pub extern service LoginSys {
+    fn login_enabled() -> i32 = "thalvi_login_enabled"
+    fn login_turned_off() -> i32 = "thalvi_login_turned_off"
+    fn login_enable(program: [u8]) -> i32 = "thalvi_login_enable"
+    fn login_disable() -> i32 = "thalvi_login_disable"
+    fn login_unavailable() -> i32 = "thalvi_login_unavailable"
+}
+
+pub layer LoginEntry.System: LoginEntry needs { LoginSys } {
+    fn enabled() -> i32 { LoginSys.login_enabled() }
+    fn turned_off() -> i32 { LoginSys.login_turned_off() }
+    fn enable(program: str) -> i32 { LoginSys.login_enable(program) }
+    fn disable() -> i32 { LoginSys.login_disable() }
+    fn unavailable() -> i32 { LoginSys.login_unavailable() }
+}
+
+/// What the settings show for it.
+@derive(Eq, Show)
+pub enum LoginState {
+    On
+    /// `problem` says why it is off although the user wants it on; otherwise it is empty.
+    Off { problem: str }
+    /// There is no switch. `line` is what the user can add to `hyprland.conf` instead, or empty.
+    Unavailable { reason: str, line: str }
+}
+
+@derive(Eq, Show)
+pub struct LoginFailed { pub reason: str }
+
+@derive(std.Json)
+priv struct BloodChoices { start_at_login: bool = false }
+
+priv const TURNED_OFF: str = "Thalvi in Blood is turned off in the system's list of startup apps. Turn it on there, or switch it off and on here."
+priv const NOT_INSTALLED: str = "Only an installed Thalvi in Blood can start at login. This copy was not installed."
+priv const NO_AUTOSTART: str = "Hyprland does not start login entries by itself, so a switch here would do nothing. To start Thalvi in Blood at login, add this line to hyprland.conf:"
+
+pub struct Login {
+    /// This program; `.None` for one that was built and not installed, which must not replace the installed one's entry.
+    priv program: Option<str>
+    /// Where the user's choice is kept.
+    priv choices: str
+}
+
+/// `config` is the folder of Thalvi's settings.
+pub fn Login.here(config: str) -> Login needs { std.sys.Process, std.sys.Fs } {
+    Login { program: installed_program(), choices: std.path.join(config, "blood.json") }
+}
+
+/// This program's path with `/`, when its uninstaller is next to it.
+pub fn installed_program() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let program = (std.sys.Process.self_path() ?? "").replace("\\", "/")
+    let folder = std.path.parent(program) ?? return .None
+    let uninstaller = if std.os.target() is .Windows { "uninstall.exe" } else { "uninstall" }
+    if std.sys.Fs.exists(std.path.join(folder, uninstaller)) ?? false { .Some(program) } else { .None }
+}
+
+pub fn Login.state(l: Login) -> LoginState needs { LoginEntry, std.sys.Fs } fails { LoginFailed } {
+    if l.refusal() is .Some(why) { return why.clone() }
+    if entry_there()? { return .On }
+    .Off { problem: if l.wanted() && LoginEntry.turned_off() != 0 { TURNED_OFF } else { "" } }
+}
+
+/// Adds or removes the entry, looks whether the system kept that, and only then notes the user's choice.
+pub fn Login.set(l: Login, on: bool) needs { LoginEntry, std.sys.Fs } fails { LoginFailed } {
+    if l.refusal() is .Some(.Unavailable { reason, line }) { fail LoginFailed { reason: if line.is_empty() { reason.clone() } else { "$reason $line" } } }
+    l.change(on)?
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(l.choices) ?? "")?
+        std.sys.Fs.write_atomic(l.choices, std.bytes.of_str(std.json.encode(BloodChoices { start_at_login: on })))?
+    } catch {
+        e => fail LoginFailed { reason: "Thalvi in Blood changed its startup entry but could not save that choice, so it may be undone when it next starts: ${e.kind.message()}" }
+    }
+}
+
+/// Puts back an entry the user wants but which is gone or names another place, unless the user turned it off in the system.
+pub fn Login.restore(l: Login) needs { LoginEntry, std.sys.Fs } fails { LoginFailed } {
+    if !l.wanted() || l.refusal() is .Some(_) { return }
+    if LoginEntry.turned_off() != 0 { fail LoginFailed { reason: TURNED_OFF } }
+    l.change(true)?
+}
+
+priv fn Login.change(l: Login, on: bool) needs { LoginEntry } fails { LoginFailed } {
+    let status = if on { LoginEntry.enable(l.program ?? "") } else { LoginEntry.disable() }
+    if status < 0 {
+        let what = if on { "could not be set to start at login" } else { "could not be stopped from starting at login" }
+        fail LoginFailed { reason: "Thalvi in Blood $what: the system refused (error ${-status})." }
+    }
+    if entry_there()? != on {
+        let what = if on { "added its startup entry, but the system reports it as off" } else { "removed its startup entry, but the system still reports it as on" }
+        fail LoginFailed { reason: "Thalvi in Blood $what. Check the system's list of startup apps." }
+    }
+}
+
+priv fn entry_there() -> bool needs { LoginEntry } fails { LoginFailed } {
+    let status = LoginEntry.enabled()
+    if status < 0 { fail LoginFailed { reason: "Thalvi in Blood could not check its startup entry: the system refused (error ${-status})." } }
+    status > 0
+}
+
+/// Why there is no switch here, if so.
+priv fn Login.refusal(l: Login) -> Option<LoginState> needs { LoginEntry } {
+    let .Some(program) = l.program else { return .Some(.Unavailable { reason: NOT_INSTALLED, line: "" }) }
+    if LoginEntry.unavailable() == 0 { return .None }
+    .Some(.Unavailable { reason: NO_AUTOSTART, line: exec_once(program) })
+}
+
+/// Whether the user switched it on. A damaged file counts as off, as a missing one does.
+pub fn Login.wanted(l: Login) -> bool needs { std.sys.Fs } {
+    try { std.json.decode<BloodChoices>(std.sys.Fs.read_text(l.choices)?)?.start_at_login } catch { _ => false }
+}
+
+/// The line that starts `program` with Hyprland, which runs the value in a shell and takes a single `#` for a comment.
+priv fn exec_once(program: str) -> str {
+    let plain = true
+    for b in std.bytes.of_str(program) {
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+        if !letter && !"_-./:@%+=,".contains(std.text.from_scalar(b.to_u32())) { plain = false }
+    }
+    let quoted = if plain { program.clone() } else { "'${program.replace("'", "'\\''")}'" }
+    "exec-once = $quoted --login".replace("#", "##")
+}
+
+/// `thalvi login` for the settings window, which is a program of its own.
+@derive(std.Json)
+pub struct LoginReport {
+    /// "on", "off" or "unavailable".
+    state: str
+    /// Why it is off or has no switch, or why the change failed.
+    problem: str = ""
+    line: str = ""
+}
+
+pub fn Login.report(l: Login, change: Option<bool>) -> LoginReport needs { LoginEntry, std.sys.Fs } {
+    let failure = ""
+    if change is .Some(on) { try { l.set(on)? } catch { LoginFailed { reason } => failure = reason } }
+    let state: LoginState = try { l.state()? } catch { LoginFailed { reason } => .Unavailable { reason, line: "" } }
+    match state {
+        .On => LoginReport { state: "on", problem: failure }
+        .Off { problem } => LoginReport { state: "off", problem: if failure.is_empty() { problem.clone() } else { failure } }
+        .Unavailable { reason, line } => LoginReport { state: "unavailable", problem: reason.clone(), line: line.clone() }
+    }
+}

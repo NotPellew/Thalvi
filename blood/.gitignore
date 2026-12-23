@@ -3,3 +3,4 @@
 *.wav
 /thalvi
 /settings/thalvi-settings
+/package/out/

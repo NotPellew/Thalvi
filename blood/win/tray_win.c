@@ -56,6 +56,14 @@ static void refresh(DWORD message) {
     icon = next;
 }
 
+static void choose(int item) {
+    AcquireSRWLockExclusive(&lock);
+    state.clicked |= 1u << item;
+    // Whoever pauses or quits does not want the dictation that goes on either.
+    if ((item == PAUSE || item == QUIT) && state.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
+    ReleaseSRWLockExclusive(&lock);
+}
+
 static void show_menu(void) {
     wchar_t title[ARRAYSIZE(state.title)];
     HMENU menu = CreatePopupMenu();
@@ -77,11 +85,7 @@ static void show_menu(void) {
     int item = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr);
     PostMessageW(window, WM_NULL, 0, 0);
     DestroyMenu(menu);
-    AcquireSRWLockExclusive(&lock);
-    if (item > 0) state.clicked |= 1u << item;
-    // Whoever pauses or quits does not want the dictation that goes on either.
-    if ((item == PAUSE || item == QUIT) && state.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
-    ReleaseSRWLockExclusive(&lock);
+    if (item > 0) choose(item);
 }
 
 static LRESULT CALLBACK handle(HWND at, UINT message, WPARAM wide, LPARAM low) {
@@ -89,6 +93,9 @@ static LRESULT CALLBACK handle(HWND at, UINT message, WPARAM wide, LPARAM low) {
         refresh(NIM_MODIFY);
     } else if (message == CLICKED) {
         if (LOWORD(low) == WM_RBUTTONUP || LOWORD(low) == WM_LBUTTONUP) show_menu();
+    } else if (message == WM_COMMAND && LOWORD(wide) == QUIT) {
+        // From `thalvi quit`.
+        choose(QUIT);
     } else if (message == taskbar_created) {
         // Explorer started anew and forgot every icon.
         refresh(NIM_ADD);

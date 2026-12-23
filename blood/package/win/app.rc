@@ -1,0 +1,25 @@
+// Compiled once for each program, with VERSION, COMMAS (the version as four numbers), FILE and TITLE defined.
+1 ICON "../../../crates/thalvi-app/icons/icon.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION COMMAS
+PRODUCTVERSION COMMAS
+FILEOS 0x40004
+FILETYPE 1
+{
+  BLOCK "StringFileInfo"
+  {
+    BLOCK "040904B0"
+    {
+      VALUE "FileDescription", TITLE
+      VALUE "FileVersion", VERSION
+      VALUE "OriginalFilename", FILE
+      VALUE "ProductName", "Thalvi in Blood"
+      VALUE "ProductVersion", VERSION
+    }
+  }
+  BLOCK "VarFileInfo"
+  {
+    VALUE "Translation", 0x409, 1200
+  }
+}

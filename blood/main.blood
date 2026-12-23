@@ -22,6 +22,9 @@ const USAGE: str = """
     thalvi chat install             download the chat model that writes and cleans up on this computer, 2.5 GB
     thalvi speech install           download the speech model that the settings choose on this computer, 0.8 GB
     thalvi wake FILE.wav            print how sure the wake word model is, for every 80 ms
+    thalvi login [on | off]         show or change whether an installed copy starts at login
+    thalvi quit                     have the copy that runs from the same folder quit
+    thalvi version
     """
 
 @derive(Copy)
@@ -63,9 +66,14 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, http.DnsLookup, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, Fields.Live, Pasting.Live } {
+    provide { std.sys.Host, std.os.Libc, http.DnsLookup, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, Fields.Live, Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
+        let heard = StartSys.start_output() != 0
+        let args = std.os.args()
+        // What the login entry passes.
+        let login = args.len() == 1 && args[0] == "--login"
         try {
-            let args = std.os.args()
+            let config = std.path.parent(settings_path()) ?? ""
+            if run_command(args, config)? is .Some(status) { return status }
             if args.len() == 3 && args[0] == "record" {
                 let pcm = record(std.num.parse_u64(args[1])?)?
                 std.sys.Fs.write(args[2], audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)?)?
@@ -104,9 +112,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("The chat model is installed.")
                 return 0
             }
-            if args.len() != 0 && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
+            if args.len() != 0 && !login && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
+            if args.len() != 2 { try { Login.here(config).restore()? } catch { LoginFailed { reason } => std.sys.Stdio.eprintln(reason) } }
             let clip: Option<audio.WavClip> = if args.len() == 2 { .Some(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?) } else { .None }
-            provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } {
+            provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live, Installer.Live } {
                 dictate(SettingsFile { path: settings_path(), data: data_folder(), clips: clips_folder() }, clip)?
             }
             0
@@ -114,15 +123,15 @@ pub fn main() -> u8 {
             Usage {} => { std.sys.Stdio.eprintln(USAGE); 2 }
             std.Malformed { .. } => { std.sys.Stdio.eprintln("SECONDS must be a whole number, and files must be valid"); 2 }
             std.Overflow { .. } => { std.sys.Stdio.eprintln("SECONDS is too large"); 2 }
-            BadModel {} => { std.sys.Stdio.eprintln("the wake word model cannot be used"); 1 }
-            NoServer {} => { std.sys.Stdio.eprintln("Thalvi's settings choose no speech recognizer that runs in Blood"); 1 }
-            WritingRefused { reason } => { std.sys.Stdio.eprintln(reason); 1 }
-            std.json.Bad { .. } => { std.sys.Stdio.eprintln("Thalvi's settings could not be read"); 1 }
-            MicError { code } => { std.sys.Stdio.eprintln("the microphone failed: error $code"); 1 }
-            MicStalled {} => { std.sys.Stdio.eprintln("the microphone stopped delivering audio"); 1 }
-            audio.Error { .. } => { std.sys.Stdio.eprintln("the audio could not be encoded or decoded"); 1 }
-            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Stdio.eprintln("Thalvi in Blood is running already"); 1 }
-            std.sys.IoError { kind: _, path } => { std.sys.Stdio.eprintln("could not read or write $path"); 1 }
+            BadModel {} => give_up("the wake word model cannot be used")
+            NoServer {} => give_up("Thalvi's settings choose no speech recognizer that runs in Blood")
+            WritingRefused { reason } => give_up(reason)
+            std.json.Bad { .. } => give_up("Thalvi's settings could not be read")
+            MicError { code } => give_up("the microphone failed: error $code")
+            MicStalled {} => give_up("the microphone stopped delivering audio")
+            audio.Error { .. } => give_up("the audio could not be encoded or decoded")
+            std.sys.IoError { kind: .WouldBlock, .. } => already_running(login, heard)
+            std.sys.IoError { kind: _, path } => give_up("could not read or write $path")
         }
     }
 }
