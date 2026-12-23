@@ -1,0 +1,285 @@
+namespace thalvi
+
+/// What the apps of a test show, in order, and what was asked of them.
+pub struct Shown {
+    fields: Vec<FieldAnswer>
+    /// Pull requests the menu selects, and the ones it needs a moment for.
+    offered: Vec<u32> = []
+    /// What a menu that offers nothing answers.
+    menu: MenuAnswer = .Nothing
+    pick: Pick = .Pressed
+    /// How many pastes arrive before the window changes.
+    pastes: u64 = 1_000
+    /// The number at the end of the last paste.
+    typed: str = ""
+    calls: Vec<str> = []
+}
+
+/// Looks into a test's apps.
+pub service FakeApps {
+    fn calls() -> Vec<str>;
+    fn show(answer: FieldAnswer);
+}
+
+priv fn shared(shown: Shown) -> std.sync.Shared<std.sync.Mutex<Shown>> { std.sync.Shared.new_mutex<Shown>(shown.clone()) }
+
+pub layer FakeApps.Script(shown: Shown): Fields, Pasting, FakeApps {
+    let state: std.sync.Shared<std.sync.Mutex<Shown>> = shared(shown)
+    fn listen(on: bool) { std.sync.Shared.with_mutex(state) { mut s => s.calls.push("listen $on") } }
+    fn arm(window: u64) { std.sync.Shared.with_mutex(state) { mut s => s.calls.push("arm $window") } }
+    fn ask(find: bool) { std.sync.Shared.with_mutex(state) { mut s => s.calls.push(if find { "find" } else { "read" }) } }
+    fn answer() -> FieldAnswer {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.fields.is_empty() { return .Text { text: "", front: true } }
+            let next = s.fields[0].clone()
+            // An app that hangs goes on hanging.
+            if !(next is .Waiting) { s.fields = s.fields[1..].to_vec() }
+            next
+        }
+    }
+    fn ask_menu(window: u64, menu: str) { std.sync.Shared.with_mutex(state) { mut s => if !s.calls.contains("menu $window $menu") { s.calls.push("menu $window $menu") } } }
+    fn answer_menu() -> MenuAnswer {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            for n in s.offered { if s.typed.ends_with("#$n") { return .Selected("Open #$n A title") } }
+            s.menu.clone()
+        }
+    }
+    fn pick(window: u64) -> Pick { std.sync.Shared.with_mutex(state) { mut s => s.calls.push("tab"); s.pick } }
+    fn paste(window: u64, text: str) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.calls.push(if window == 0 { "copy \"$text\"" } else { "paste \"$text\"" })
+            s.typed = text.clone()
+            if window == 0 || s.pastes == 0 { return 1 }
+            s.pastes -= 1
+            0
+        }
+    }
+    fn enter(window: u64) -> i32 { std.sync.Shared.with_mutex(state) { mut s => s.calls.push("enter"); 0 } }
+    fn calls() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => s.calls.clone() } }
+    fn show(answer: FieldAnswer) { std.sync.Shared.with_mutex(state) { mut s => s.fields.push(answer.clone()) } }
+}
+
+priv fn reads_as(t: str) -> FieldAnswer { .Text { text: t.clone(), front: true } }
+priv fn texts(all: Vec<str>) -> Vec<FieldAnswer> { all.map { t => reads_as(t) } }
+
+/// Lets `ms` pass, with a tick every 10 ms as while the microphone is read, or until the watch ends.
+priv fn wait_for(mut l: Learning, ms: u64) -> Option<Watched> needs { Fields, std.sys.Clock, std.sys.Clock.TestControl } {
+    for _ in 0..ms / 10 {
+        let ended = l.tick()
+        if ended is .Some(_) { return ended }
+        std.sys.Clock.Test.advance(std.time.millis(10))
+    }
+    .None
+}
+
+/// Switched on, with "cyber x2" just pasted into window 7.
+priv fn pasted_cyber() -> Learning needs { Fields, std.sys.Clock } {
+    let l = Learning {}
+    let _ = l.switch(true)
+    l.arm(7, "notepad.exe")
+    l.follow("cyber x2", [])
+    l
+}
+
+priv fn asked(calls: Vec<str>) -> u64 { calls.filter({ c => c == "find" || c == "read" }).len() }
+
+test "only the user's edit between the anchors is kept" {
+    // Three-byte characters, so 200 bytes on each side of the paste cut one in two.
+    let (left, right) = ("", "")
+    for i in 0..100u32 { left.push_scalar(0x4e00 + i); right.push_scalar(0x4e64 + i) }
+    let cases: Vec<(str, Vec<str>, str)> = [
+        ("an edit inside the paste", ["before cyber x2 after", "before Cybrex2 after"], "Cybrex2"),
+        ("text typed outside the paste is excluded", ["before cyber x2 after", "typed before Cybrex2 after typed later"], "Cybrex2"),
+        ("a missing anchor keeps the last good version", ["before cyber x2 after", "before Cybrex2 after", "everything changed"], "Cybrex2"),
+        ("a twice-found anchor keeps the last good version", ["before cyber x2 after", "before Cybrex2 after", "before Cybrex2 after before something"], "Cybrex2"),
+        ("an unchanged paste", ["before cyber x2 after", "before cyber x2 after"], ""),
+        ("a field emptied after edits", ["before cyber x2 after", "before Cybrex2 after", ""], "Cybrex2"),
+        ("empty anchors at the field's start and end", ["cyber x2", "Cybrex2"], "Cybrex2"),
+        ("a whole field edited, then sent", ["cyber x2", "Cybrex2", ""], "Cybrex2"),
+        ("a whole field sent without edits", ["cyber x2", ""], ""),
+        ("the words before it were deleted", ["before cyber x2 after", "Cybrex2 after"], ""),
+        ("text appended at the field's end", ["before cyber x2", "before cyber x2 Some other text."], ""),
+        ("text added at the field's start", ["cyber x2 after", "Some other text. cyber x2 after"], ""),
+        ("a whole field with text appended", ["cyber x2", "cyber x2 Some other text."], ""),
+        ("an edit at the field's end", ["before cyber x2", "before Cybrex2 Some other text."], "Cybrex2 Some other text."),
+        ("anchors that cut a character in two", ["${left}cyber x2$right", "${left}Cybrex2$right"], "Cybrex2"),
+    ]
+    for (name, reads, expected) in cases {
+        let spans = Spans { pasted: "cyber x2" }
+        for read in reads { if !spans.observe(read) { break } }
+        std.test.assert_eq(name, spans.kept() ?? "", expected)
+    }
+}
+
+test "only names the user corrected become suggestions" {
+    // What it is, the paste, the user's version, the word list, and each word with what was heard.
+    let cases: Vec<(str, str, str, Vec<str>, str)> = [
+        ("a corrected name", "send the Cyber X2 build log", "Send the Cybrex2 build log.", [], "Cybrex2<Cyber X2"),
+        ("an inserted link", "send the log", "send the log https://gitea.example/x/y/issues/103", [], ""),
+        ("an inserted name", "send the log", "send the log Cybrex2", [], ""),
+        ("a lowercase edit", "hello wrld", "hello world", [], ""),
+        ("an all-caps word", "run it on the gpu", "run it on the GPU", [], "GPU<gpu"),
+        ("a single capital letter", "so i think", "so I think", [], ""),
+        ("deleted words at the start", "um so send the Cyber X2 build", "send the Cybrex2 build", [], "Cybrex2<Cyber X2"),
+        ("a rewrite", "one two three four", "completely different words here with many more tokens", [], ""),
+        ("a word already in the list", "the cybrex2 build", "the Cybrex2 build", ["Cybrex2"], ""),
+        ("at most five", "meet ada lovelace and grace hopper and alan turing and cybrex2 and qwen and thalvi",
+            "Meet Ada Lovelace and Grace Hopper and Alan Turing and Cybrex2 and Qwen and Thalvi", [],
+            "Ada<ada, Lovelace<lovelace, Grace<grace, Hopper<hopper, Alan<alan"),
+    ]
+    for (name, pasted, cleaned, known, expected) in cases {
+        let shown = suggestions(pasted, cleaned, known).map { s => "${s.word}<${s.heard}" }
+        std.test.assert_eq(name, std.text.join(shown, ", "), expected)
+    }
+}
+
+test "a watch ends with the field, keeps the latest version and logs none of it" {
+    let private = "CYBER-X2-PRIVATE-FIELD-TEXT-7f3a"
+    let left = "$private${std.text.repeat("z", 210)} before "
+    let right = " after${std.text.repeat("q", 210)}"
+    let cases: Vec<(WatchEnd, str, str, FieldAnswer, u64)> = [
+        (.Closed, "before ", "", .Closed, 2),
+        (.Protected, "before ", "", .Protected, 2),
+        (.Unreadable, "before ", "", .Unreadable, 2),
+        (.Unreadable, "before ", "", reads_as("before Cybrex2 ${std.text.repeat("x", FIELD_CHARS)}"), 3),
+        (.Emptied, left.clone(), right.clone(), reads_as(" \r\n"), 3),
+        (.FocusLeft, left, right, .Text { text: "${left}Cybrex2$right", front: false }, 3),
+    ]
+    for (end, before, after, last, reads) in cases {
+        let shown = Shown { fields: [reads_as("${before}cyber x2$after"), reads_as("${before}Cybrex2$after"), last.clone(), reads_as("never read")] }
+        provide { FakeApps.Script(shown), std.sys.Clock.Test } {
+            let l = pasted_cyber()
+            let .Some(w) = wait_for(mut l, 5_000) else { std.test.fail_msg("$end: the watch goes on"); return }
+            assert w.end == end && w.reads == reads
+            assert w.corrected == .Some("Cybrex2") && w.said == "cyber x2"
+            assert l.suggestions == [Suggestion { word: "Cybrex2", heard: "cyber x2" }]
+            for word in [private.clone(), "before", "after", "cyber x2", "Cybrex2"] { assert !w.summary().contains(word) }
+            let calls = FakeApps.calls()
+            assert calls[calls.len() - 1] == "arm 0"
+            assert wait_for(mut l, 5_000) is .None
+            assert FakeApps.calls() == calls
+        }
+    }
+}
+
+test "a new paste or the switch ends a watch, and nothing is read after it" {
+    for by_switch in [false, true] {
+        provide { FakeApps.Script(Shown { fields: texts(["before cyber x2 after", "before Cybrex2 after"]) }), std.sys.Clock.Test } {
+            let l = pasted_cyber()
+            FakeApps.show(.Waiting)
+            assert wait_for(mut l, 600) is .None
+            let ended = if by_switch { l.switch(false) } else { l.stop() }
+            let .Some(w) = ended else { std.test.fail_msg("there was no watch"); return }
+            assert w.end == (if by_switch { WatchEnd.SwitchedOff } else { WatchEnd.Cancelled }) && w.corrected == .Some("Cybrex2")
+            let before = asked(FakeApps.calls())
+            assert wait_for(mut l, 10_000) is .None && l.stop() is .None
+            assert asked(FakeApps.calls()) == before
+        }
+    }
+}
+
+test "a field is read four times a second for five minutes" {
+    provide { FakeApps.Script(Shown { fields: Vec.filled(2_000, reads_as("cyber x2")) }), std.sys.Clock.Test } {
+        let l = pasted_cyber()
+        let .Some(w) = wait_for(mut l, 400_000) else { std.test.fail_msg("the watch goes on"); return }
+        assert w.end == .TimeUp && w.corrected is .None
+        assert w.reads >= 1_190 && w.reads <= 1_201
+        assert std.sys.Clock.now() == 300_000 * 1_000_000
+    }
+}
+
+test "what is typed after the field was emptied is not learned" {
+    for (sent, expected) in [("cyber x2", ""), ("Cybrex2", "Cybrex2")] {
+        provide { FakeApps.Script(Shown { fields: texts(["cyber x2", sent.clone(), "", "Pin is 4711 Keepass"]) }), std.sys.Clock.Test } {
+            let l = pasted_cyber()
+            let .Some(w) = wait_for(mut l, 5_000) else { std.test.fail_msg("the watch goes on"); return }
+            assert w.end == .Emptied && w.reads == 3 && (w.corrected ?? "") == expected
+        }
+    }
+}
+
+test "the paste is looked for during a second, and each refusal has its own reason" {
+    let hint = "notepad.exe shares no text with Thalvi."
+    let full = "${std.text.repeat("x", FIELD_CHARS - 9)} cyber x2"
+    // What it is, what the field answers until nothing comes any more, and what the user hears; empty while it is watched.
+    let cases: Vec<(str, Vec<FieldAnswer>, str)> = [
+        ("found at once", [reads_as("cyber x2")], ""),
+        ("found once the app got to it", [.Unreadable, reads_as(""), reads_as("before "), reads_as("before cyber x2")], ""),
+        ("as long as a field may be", [reads_as(full)], ""),
+        ("line ends of Windows", [reads_as("one\r\ncyber x2")], ""),
+        ("focus elsewhere, or no text", Vec.filled(100, .Unreadable), hint.clone()),
+        ("another field", Vec.filled(100, reads_as("nothing pasted here")), hint.clone()),
+        ("no accessibility", [.NoService], "Thalvi can't reach this desktop's accessibility service."),
+        ("an app that hangs", [], hint),
+    ]
+    for (name, answers, limit) in cases {
+        provide { FakeApps.Script(Shown { fields: answers.clone() }), std.sys.Clock.Test } {
+            let l = pasted_cyber()
+            FakeApps.show(.Waiting)
+            // Not longer than a read may take after it was found.
+            assert wait_for(mut l, if limit.is_empty() { 300 } else { 2_000 }) is .None
+            std.test.assert_eq(name, l.limit is .Some(why) && !limit.is_empty() && why.starts_with(limit), !limit.is_empty())
+            std.test.assert_eq("$name: goes on", l.stop() is .Some(_), limit.is_empty())
+        }
+    }
+}
+
+test "of a password field nothing is kept, and nothing is asked while learning is off" {
+    provide { FakeApps.Script(Shown { fields: [.Protected] }), std.sys.Clock.Test } {
+        let l = pasted_cyber()
+        let .Some(w) = wait_for(mut l, 1_000) else { std.test.fail_msg("the watch goes on"); return }
+        assert w.end == .Protected && w.reads == 0 && w.corrected is .None && l.limit is .None
+    }
+    provide { FakeApps.Script(Shown { fields: [] }), std.sys.Clock.Test } {
+        let l = Learning {}
+        l.arm(7, "notepad.exe")
+        l.follow("cyber x2", [])
+        assert wait_for(mut l, 1_000) is .None && FakeApps.calls().is_empty()
+    }
+}
+
+test "at most ten different names wait for the user" {
+    let names = ["A1", "B1", "C1", "D1", "D1", "E1", "F1", "G1", "H1", "I1", "J1", "K1"]
+    provide { FakeApps.Script(Shown { fields: [] }), std.sys.Clock.Test } {
+        let l = Learning {}
+        let _ = l.switch(true)
+        for name in names {
+            FakeApps.show(reads_as("the word here"))
+            FakeApps.show(reads_as("the $name here"))
+            FakeApps.show(.Closed)
+            l.arm(7, "")
+            l.follow("the word here", [])
+            assert wait_for(mut l, 5_000) is .Some(_)
+        }
+        assert std.text.join(l.suggestions.map({ s => s.word.clone() }), " ") == "A1 B1 C1 D1 E1 F1 G1 H1 I1 J1"
+        l.remove("C1")
+        assert std.text.join(l.suggestions.map({ s => s.word.clone() }), " ") == "A1 B1 D1 E1 F1 G1 H1 I1 J1"
+    }
+}
+
+test "the switch and the word list come from Thalvi's settings" {
+    let cases: Vec<(str, bool, Vec<str>)> = [
+        ("{}", false, []),
+        (r#"{"stt": {"learn_from_corrections": true}}"#, true, []),
+        (r#"{"stt": {"learn_from_corrections": null, "phrases": [" Cybrex2 ", "Thalvi"]}}"#, false, ["Cybrex2", "Thalvi"]),
+    ]
+    for (json, on, known) in cases { assert LearnRules.from_settings(json)? == LearnRules { on, known: known.clone() } }
+}
+
+test "a correction goes beside its dictation in the history" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("blood-learn")?
+        defer std.r#test.TempDir.close(move dir)?
+        let folder = dir.path().clone()
+        let on = History.from_settings("{}", folder)?
+        on.add("cyber x2", "", .Accepted)?
+        on.add("cyber x2", "", .Accepted)?
+        on.add("something newer", "", .Accepted)?
+        on.correct("cyber x2", "Cybrex2")?
+        History.from_settings(r#"{"history": {"enabled": false}}"#, folder)?.correct("cyber x2", "Something else")?
+        on.correct("no such dictation", "Nothing")?
+        let entries = std.json.decode<Vec<Entry>>(std.sys.Fs.read_text(std.path.join(folder, "history.json"))?)?
+        assert entries.map({ e => e.corrected.clone() }) == [.None, .Some("Cybrex2"), .None]
+        assert entries[1].text == "cyber x2"
+    }
+}
