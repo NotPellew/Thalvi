@@ -43,6 +43,8 @@ pub fn LocalSettings.from_settings(json: str) -> Option<LocalSettings> fails { s
 pub enum Order {
     /// To have the model ready.
     Load(LocalSettings)
+    /// To free the model's memory.
+    Unload
     Begin { id: u64, settings: LocalSettings }
     Audio(Vec<i16>)
     /// The audio is over for now: every word in it is wanted.
@@ -82,6 +84,9 @@ pub fn LocalSpeech.new() -> LocalSpeech {
 /// loading is tried again.
 pub fn LocalSpeech.warm(s: LocalSpeech, settings: LocalSettings) { let _ = s.orders.try_send(.Load(settings.clone())) }
 
+/// Frees the model, which the settings no longer choose.
+pub fn LocalSpeech.unload(s: LocalSpeech) { let _ = s.orders.try_send(.Unload) }
+
 /// Ends `recognize`, also in the middle of loading a model. No model can be loaded afterwards.
 pub fn LocalSpeech.stop(s: LocalSpeech) needs { OnnxSys } {
     std.sync.Channel.close(s.orders)
@@ -102,11 +107,11 @@ priv struct Desk {
     waiting: std.VecDeque<Order>
 }
 
-/// Drops everything but the models to have ready.
+/// Drops everything but which model to have ready.
 priv fn Desk.forget(mut d: Desk) {
     for _ in 0..d.waiting.len() {
         let .Some(order) = d.waiting.pop_front() else { return }
-        if order is .Load(_) { d.waiting.push_back(move order) }
+        if order is .Load(_) || order is .Unload { d.waiting.push_back(move order) }
     }
 }
 
@@ -147,7 +152,7 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
 }
 
 /// Loads the model `settings` name and carries out `first` and what follows with it. Returns the order that needs another
-/// model, or needs this one loaded again after it failed.
+/// model or none, or needs this one loaded again after it failed.
 priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings, first: Order) -> Option<Order>
     needs { OnnxSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
     let model = Transducer.load(settings.model, data, runtime, settings.phrases)?
@@ -176,6 +181,7 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
                     d.tell(session, .Ready(std.sys.Clock.now()))
                 }
             }
+            .Unload => return .Some(.Unload)
             .Drop => recognition = .None
             .Audio(_) | .End => {
                 let pcm: Vec<i16> = if order is .Audio(first_frame) { first_frame.clone() } else { [] }

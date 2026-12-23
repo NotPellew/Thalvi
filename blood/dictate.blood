@@ -344,7 +344,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         tried = .None
                     }
                     learned(settings, learning.switch(next.learning.on), mut last)
-                    if next.recognizer.local() is .Some(l) { if settings.recognizer.local() != .Some(l.clone()) { speech.warm(l) } }
+                    let local = next.recognizer.local()
+                    if local != settings.recognizer.local() {
+                        if local is .Some(l) { speech.warm(l) } else { speech.unload() }
+                    }
                     settings = move next
                     chat.follow(settings.writer)
                     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })

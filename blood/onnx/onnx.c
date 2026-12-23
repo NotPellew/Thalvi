@@ -82,6 +82,7 @@ void thalvi_onnx_close(uint64_t handle) {
         free(n->output_names[i]);
     }
     free(n);
+    thalvi_onnx_trim();
 }
 
 static int32_t name_values(Network *n, char *why, size_t room) {
@@ -127,6 +128,8 @@ int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint
     failed = failed || name_values(n, why, room);
     if (options) api->ReleaseSessionOptions(options);
     free(file);
+    // Reading a network takes as much memory again as the network.
+    thalvi_onnx_trim();
     if (failed) {
         if (n) thalvi_onnx_close((uint64_t)n);
         return 1;

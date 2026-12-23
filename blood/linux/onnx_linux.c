@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../onnx/library.h"
@@ -11,3 +12,5 @@ void *thalvi_onnx_symbol(const char *file, const char *name) {
     void *library = dlopen(file, RTLD_NOW | RTLD_LOCAL);
     return library ? dlsym(library, name) : nullptr;
 }
+
+void thalvi_onnx_trim(void) { malloc_trim(0); }
