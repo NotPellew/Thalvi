@@ -22,6 +22,7 @@ use thalvi_desktop::speech_device::SpeechDevices;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
+use crate::app::ActiveDownloads;
 use crate::status::{Failure, STARTING_NOTICE, Status};
 use crate::update::Stop;
 pub(crate) use apply::needs_rebuild;
@@ -88,15 +89,16 @@ pub enum Control {
 }
 
 /// A request to stop for an update: `prepare` saves what the next start needs, given whether
-/// listening is paused, and runs only once the engine has found itself idle.
+/// listening is paused, or answers why Thalvi cannot stop; it runs only once the engine has found
+/// itself idle.
 pub struct Restart {
-    prepare: Box<dyn FnOnce(bool) -> Result<(), String> + Send>,
+    prepare: Box<dyn FnOnce(bool) -> Result<(), Stop> + Send>,
     reply: oneshot::Sender<Stop>,
 }
 
 impl Restart {
     pub fn new(
-        prepare: impl FnOnce(bool) -> Result<(), String> + Send + 'static,
+        prepare: impl FnOnce(bool) -> Result<(), Stop> + Send + 'static,
         reply: oneshot::Sender<Stop>,
     ) -> Self {
         Self {
@@ -358,6 +360,29 @@ impl EngineLink {
         self.send(Control::Feed(feed));
         // The engine is gone only while the app quits or after it failed.
         ended.await.unwrap_or(FeedEnd::Cancelled)
+    }
+
+    /// Stops the engine for an update unless it is in use or one of `downloads` runs, which could
+    /// not resume. `save` keeps what the next start needs, given whether listening is paused.
+    pub(crate) async fn stop_if_idle(
+        &self,
+        downloads: Arc<ActiveDownloads>,
+        save: impl FnOnce(bool) -> Result<(), String> + Send + 'static,
+    ) -> Stop {
+        let (reply, answer) = oneshot::channel();
+        self.send(Control::RestartIfIdle(Restart::new(
+            move |paused| {
+                // Read when the engine answers: a download can start while the request waits.
+                if downloads.has_active() {
+                    return Err(Stop::Busy);
+                }
+                save(paused).map_err(Stop::Refused)
+            },
+            reply,
+        )));
+        answer
+            .await
+            .unwrap_or_else(|_| Stop::Refused("Thalvi's engine is not running.".to_owned()))
     }
 
     /// Stops the engine and waits until the microphone and the recognizer are closed.

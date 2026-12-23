@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
 
 use super::*;
+use crate::app::ActiveDownloads;
 use crate::overlay::Visibility;
 use crate::runner::publisher::load_showing;
 use crate::runner::rig::{Loaded, load_wake};
@@ -835,6 +836,74 @@ async fn startup_shows_the_speech_model_download_before_the_first_capture() {
             })
             .await;
             script.stop().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_waits_for_a_download_by_the_engine_or_by_settings_then_goes_ahead() {
+    LocalSet::new()
+        .run_until(async {
+            let (release_engine, gate) = oneshot::channel();
+            let local = LocalRecognizer::new(
+                Scripted {
+                    gate: std::sync::Mutex::new(Some(gate)),
+                    fails: false,
+                },
+                "test",
+                "test",
+                Recorder::disabled().metrics(),
+            );
+            let mut script = FedRun::configured(
+                false,
+                false,
+                FedOptions {
+                    local: Some(Arc::new(local)),
+                    ..FedOptions::default()
+                },
+            );
+            let downloads = Arc::new(ActiveDownloads::new());
+            status_until(
+                &mut script.status,
+                "the engine did not download",
+                |status| {
+                    matches!(
+                        status,
+                        Status::Loading {
+                            downloading: true,
+                            ..
+                        }
+                    )
+                },
+            )
+            .await;
+            let refused = |_| panic!("a busy app saves nothing");
+            let stop = script.link.stop_if_idle(Arc::clone(&downloads), refused);
+            assert_eq!(stop.await, Stop::Busy, "the engine downloads");
+
+            release_engine.send(()).unwrap();
+            status_until(&mut script.status, "the model did not load", |status| {
+                matches!(status, Status::Listening)
+            })
+            .await;
+            let (release_settings, gate) = oneshot::channel::<()>();
+            let running = Arc::clone(&downloads);
+            let download = tokio::task::spawn_local(async move { running.run("chat", gate).await });
+            yield_until("the Settings download did not start", || {
+                downloads.has_active()
+            })
+            .await;
+            let stop = script.link.stop_if_idle(Arc::clone(&downloads), refused);
+            assert_eq!(stop.await, Stop::Busy, "Settings downloads");
+
+            release_settings.send(()).unwrap();
+            assert_eq!(download.await.unwrap(), Ok(Ok(())));
+            let stop = script.link.stop_if_idle(downloads, |_| Ok(()));
+            assert_eq!(stop.await, Stop::Stopped, "both downloads ended");
+            tokio::time::timeout(WAIT, script.running)
+                .await
+                .expect("the runner did not stop for the update")
+                .unwrap();
         })
         .await;
 }

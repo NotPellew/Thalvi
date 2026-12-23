@@ -437,6 +437,11 @@ impl Windows {
     }
 }
 
+/// Whether a process with `pid` is running now.
+pub fn pid_running(pid: u32) -> bool {
+    win32::process_by_pid(pid).is_some()
+}
+
 impl<A: Win32> Windows<A> {
     fn new(api: A) -> Result<Self, HostError> {
         let api = Arc::new(api);

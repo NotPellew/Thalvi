@@ -305,6 +305,11 @@ impl Desktop {
     }
 }
 
+/// Whether a process with `pid` is running now.
+pub fn pid_running(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
 /// A target from the other desktop, which the app never hands to this one.
 fn foreign() -> HostError {
     HostError::NothingTyped("The target belongs to another desktop. Nothing was pasted.".to_owned())

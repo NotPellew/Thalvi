@@ -771,7 +771,7 @@ impl FedRun {
     async fn checkpoint(&self) {
         let (reply, done) = oneshot::channel();
         self.link.send(Control::RestartIfIdle(Restart::new(
-            |_| Err("Observation only.".to_owned()),
+            |_| Err(Stop::Refused("Observation only.".to_owned())),
             reply,
         )));
         let stopped = tokio::time::timeout(WAIT, done)

@@ -350,7 +350,7 @@ impl Case {
     async fn checkpoint(&self) {
         let (reply, received) = oneshot::channel();
         self.link.send(Control::RestartIfIdle(Restart::new(
-            |_| Err("Observation only.".to_owned()),
+            |_| Err(Stop::Refused("Observation only.".to_owned())),
             reply,
         )));
         let result = tokio::time::timeout(quiet_bound(&self.config), received)
@@ -694,7 +694,9 @@ impl Case {
         self.link.send(Control::RestartIfIdle(Restart::new(
             move |_| {
                 if refuse {
-                    Err("The update could not be prepared.".to_owned())
+                    Err(Stop::Refused(
+                        "The update could not be prepared.".to_owned(),
+                    ))
                 } else {
                     Ok(())
                 }

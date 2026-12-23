@@ -448,8 +448,12 @@ impl<S: Rig> Runner<S> {
                 let _ = reply.send(result);
             }
             Control::RestartIfIdle(restart) => {
-                let held = self.key_state.borrow().is_down();
-                return answer_restart(restart, self.paused, held, *self.feeding.borrow());
+                let busy = Busy {
+                    held: self.key_state.borrow().is_down(),
+                    feeding: *self.feeding.borrow(),
+                    downloading: self.publisher.downloading(),
+                };
+                return answer_restart(restart, self.paused, busy);
             }
             Control::Quit => return Flow::Quit,
         }
@@ -551,12 +555,11 @@ pub(super) fn hold_failure(notice: String) -> Failure {
     }
 }
 
-/// Answers a request to stop for an update. Only an idle engine agrees, with no hold key down and
-/// no clip being fed, and only after `prepare` has saved what the next start needs; a refusal
-/// leaves the engine running.
-pub(super) fn answer_restart(restart: Restart, paused: bool, held: bool, feeding: bool) -> Flow {
+/// Answers a request to stop for an update. Only an idle engine agrees, and only after `prepare`
+/// has saved what the next start needs; a refusal leaves the engine running.
+pub(super) fn answer_restart(restart: Restart, paused: bool, busy: Busy) -> Flow {
     let Restart { prepare, reply } = restart;
-    if held || feeding {
+    if busy.held || busy.feeding || busy.downloading {
         let _ = reply.send(Stop::Busy);
         return Flow::Continue;
     }
@@ -565,11 +568,22 @@ pub(super) fn answer_restart(restart: Restart, paused: bool, held: bool, feeding
             let _ = reply.send(Stop::Stopped);
             Flow::Quit
         }
-        Err(message) => {
-            let _ = reply.send(Stop::Refused(message));
+        Err(stop) => {
+            let _ = reply.send(stop);
             Flow::Continue
         }
     }
+}
+
+/// What keeps the engine from stopping for an update between captures.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Busy {
+    /// A hold key is down.
+    pub(super) held: bool,
+    /// A clip is being fed.
+    pub(super) feeding: bool,
+    /// The engine is downloading its speech model.
+    pub(super) downloading: bool,
 }
 
 /// How long to wait before reopening a microphone that `failures` attempts could not open.
