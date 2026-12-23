@@ -1,0 +1,40 @@
+/// Checks minisign signatures, the kind Thalvi's releases carry, with Blood's own Ed25519 and BLAKE2b. Blood calls its
+/// cryptography unaudited and not for production, which is one more reason that updates are switched off.
+namespace thalvi
+
+/// The signature is damaged, was made with another key, or belongs to another file.
+@derive(Eq, Show)
+pub struct BadSignature {}
+
+priv const TRUSTED: str = "trusted comment: "
+
+/// Verifies that `signature`, the text of a `.minisig` file, was made for `data` with the key whose public half is `key`,
+/// the second line of a minisign public key file. Returns the trusted comment, which the signature covers too.
+pub fn verify_minisign(key: str, signature: str, data: [u8]) -> str fails { BadSignature } {
+    let public = decoded(key, 42)?
+    let lines = signature.replace("\r", "").split("\n")
+    if lines.len() < 4 || !lines[2].starts_with(TRUSTED) { fail BadSignature {} }
+    let made = decoded(lines[1], 74)?
+    let whole = decoded(lines[3], 64)?
+    let comment = lines[2][TRUSTED.len()..lines[2].len()].clone()
+    // "Ed" is Ed25519; a signature with "ED" is for the BLAKE2b hash of the file, and one with "Ed" for the file itself.
+    if public[0] != 'E' || public[1] != 'd' || made[0] != 'E' || public[2..10] != made[2..10] { fail BadSignature {} }
+    let point: [u8; 32] = [0u8; 32]
+    for i in 0..32 { point[i] = public[10 + i] }
+    let hash = std.crypto.blake2b_512(data)
+    let holds = match made[1] {
+        'D' => std.crypto.ed25519_verify_bytes(point, hash, made[10..74])
+        'd' => std.crypto.ed25519_verify_bytes(point, data, made[10..74])
+        _ => std.crypto.SignatureCheck.Invalid
+    }
+    let covered = made[10..74].to_vec()
+    for b in std.bytes.of_str(comment) { covered.push(b) }
+    if !(holds is .Valid) || !(std.crypto.ed25519_verify_bytes(point, covered, whole) is .Valid) { fail BadSignature {} }
+    comment
+}
+
+priv fn decoded(text: str, length: u64) -> Vec<u8> fails { BadSignature } {
+    let bytes = try { std.enc.base64_decode_vec(text, .Standard)? } catch { _ => fail BadSignature {} }
+    if bytes.len() != length { fail BadSignature {} }
+    bytes
+}

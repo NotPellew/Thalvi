@@ -1,0 +1,128 @@
+namespace thalvi
+
+priv fn v(text: str) -> semver.Version { semver.Version.parse(text) ?? semver.Version.new(0, 0, 0) }
+
+test "an update is only ever newer, and Stable takes no development build" {
+    let cases: Vec<(str, str, bool)> = [
+        ("1.2.3", "1.2.4", true), ("1.2.3", "1.10.0", true), ("1.2.3", "1.2.3", false), ("1.2.3", "1.2.2", false),
+        ("1.2.4-dev.3", "1.2.4", true), ("1.2.4", "1.2.4-dev.9", false), ("1.2.4-dev.9", "1.2.4-dev.10", true),
+        ("1.2.4-dev.10", "1.2.4-dev.9", false), ("1.2.3", "1.2.4-dev.1", true),
+    ]
+    for (current, offered, newer) in cases {
+        assert may_install(v(current), .Development, v(offered))? == newer
+        let stable: Option<bool> = try { .Some(may_install(v(current), .Stable, v(offered))?) } catch { UpdateFailed { .. } => .None }
+        assert stable == (if offered.contains("dev") { .None } else { .Some(newer) })
+    }
+}
+
+test "the update channel is Thalvi's setting" {
+    assert UpdateChannel.from_settings(r#"{"update_channel": "development"}"#) == .Development
+    for json in ["{}", r#"{"update_channel": "stable"}"#, r#"{"update_channel": "nightly"}"#, r#"{"update_channel": 3}"#] {
+        assert UpdateChannel.from_settings(json) == .Stable
+    }
+}
+
+priv fn test_feed() -> UpdateFeed { UpdateFeed { stable: "https://x.example/stable.json", development: "https://x.example/dev.json", key: TAURI_KEY } }
+
+/// A feed that offers `version` with this signature for both systems.
+priv fn offer(version: str, signature: str) -> str {
+    let package = "{\"signature\": \"${std.enc.base64_str(std.bytes.of_str(signature), .Standard)}\", \"url\": \"https://x.example/package\"}"
+    "{\"version\": \"$version\", \"notes\": \"\", \"platforms\": {\"windows-x86_64\": $package, \"linux-x86_64\": $package}}"
+}
+
+/// Serves `json` as the Stable feed, one development build as the other, and `package` as every package.
+priv fn serving(json: str, package: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.any(.Exact { path: "/stable.json" }, served(json)))
+        .with_route(http.StubRoute.any(.Exact { path: "/dev.json" }, served(offer("2.0.0-dev.1", TAURI_SIGNATURE))))
+        .with_default_reply(served(package))
+}
+
+/// The version found, "" for none, or why the search failed.
+priv fn search(channel: UpdateChannel, current: str, skip: str) -> str needs { http.Client } {
+    try {
+        let found = find_update(test_feed(), channel, v(current), skip)?
+        if found is .Some(update) { "$channel ${update.version} ${update.bytes.len()}" } else { "" }
+    } catch { UpdateFailed { reason } => reason }
+}
+
+test "an update is taken only when it is newer, signed with Blood's key, and signed as that version" {
+    // The signature is Tauri's own test signature for the text "test" as version 2.0.0.
+    let good = offer("2.0.0", TAURI_SIGNATURE)
+    let cases: Vec<(str, str, str, str, str, u64)> = [
+        // The feed, the package, the current version, the one to skip, what comes of it, and the requests.
+        (good.clone(), "test", "1.0.0", "", "UpdateChannel.Stable 2.0.0 4", 2),
+        (good.clone(), "test", "2.0.0", "", "", 1),
+        (good.clone(), "test", "3.0.0", "", "", 1),
+        (good.clone(), "test", "1.0.0", "2.0.0", "", 1),
+        (good.clone(), "tampered", "1.0.0", "", "failed its signature check", 2),
+        // An old package under a new number.
+        (offer("2.0.1", TAURI_SIGNATURE), "test", "2.0.0", "", "failed its signature check", 2),
+        // Another key, which signed no version either.
+        (offer("2.0.0", HASHED), "test", "1.0.0", "", "failed its signature check", 2),
+        (offer("2.0.0-dev.1", TAURI_SIGNATURE), "test", "1.0.0", "", "a development build", 1),
+        (offer("two", TAURI_SIGNATURE), "test", "1.0.0", "", "was not valid", 1),
+        ("<html>", "test", "1.0.0", "", "was not valid", 1),
+        (r#"{"version": "2.0.0", "platforms": {}}"#, "test", "1.0.0", "", "no package for this computer", 1),
+    ]
+    for (json, package, current, skip, says, requests) in cases {
+        provide { http.Client.Stub(serving(json, package)) } {
+            let got = search(.Stable, current, skip)
+            assert if says.is_empty() { got.is_empty() } else { got.contains(says) }
+            assert http.ClientStubCtrl.request_count() == requests
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(.Ok { status: 404 })) } {
+        assert search(.Stable, "1.0.0", "").contains("could not reach the update server")
+    }
+}
+
+/// The packages started, each as its folder and content.
+priv service FakeInstaller { fn started() -> Vec<str> }
+
+priv fn no_packages() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>([]) }
+
+priv layer FakeInstaller.Script(works: bool): Installer, FakeInstaller {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<str>>> = no_packages()
+    fn start(folder: str, bytes: [u8]) fails { std.sys.IoError } {
+        if !works { fail std.sys.io(.Denied, folder) }
+        let content = std.text.from_utf8_slice(bytes) ?? ""
+        std.sync.Shared.with_mutex(all) { mut a => a.push("$folder $content") }
+    }
+    fn started() -> Vec<str> { std.sync.Shared.with_mutex(all) { mut a => a.clone() } }
+}
+
+priv fn waiting(channel: UpdateChannel) -> Updates {
+    let u = Updates.new("/config", "/data")
+    let _ = u.ready.try_send(Update { version: v("2.0.0"), channel, bytes: std.bytes.of_str("test") })
+    u
+}
+
+test "a waiting update installs once, on its own channel, and the next start knows what came of it" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, FakeInstaller.Script(true) } {
+        std.sys.Fs.make_dir_all("/config")?
+        let other = waiting(.Development)
+        defer Updates.release(move other)
+        assert !other.install(.Stable, "1.0.0", false) && !std.sys.Fs.exists("/config/blood-update.json")?
+        let u = waiting(.Stable)
+        defer Updates.release(move u)
+        assert u.arrive("1.0.0").news.is_empty()
+        assert u.install(.Stable, "1.0.0", true) && !u.install(.Stable, "1.0.0", true)
+        assert FakeInstaller.started() == ["/data/blood-update test"]
+        // The same version came back: it is told each time and skipped, but only the first start stays paused.
+        let failed = u.arrive("1.0.0")
+        assert failed.paused && failed.skip == "2.0.0" && failed.news.contains("did not finish")
+        let again = u.arrive("1.0.0")
+        assert !again.paused && again.skip == "2.0.0"
+        assert u.arrive("2.0.0").news == "Updated to 2.0.0." && u.arrive("2.0.0").news.is_empty()
+    }
+}
+
+test "an installer that does not start leaves the app running and nothing to report later" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, FakeInstaller.Script(false) } {
+        std.sys.Fs.make_dir_all("/config")?
+        let u = waiting(.Stable)
+        defer Updates.release(move u)
+        assert !u.install(.Stable, "1.0.0", false) && u.arrive("1.0.0").skip.is_empty()
+    }
+}

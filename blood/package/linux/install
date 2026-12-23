@@ -1,0 +1,52 @@
+#!/bin/sh
+# Installs Thalvi in Blood for this user, or updates it, beside a released Thalvi and without touching it.
+# With --update, which the app itself passes, it is started again afterwards, whatever happened.
+set -eu
+
+name=thalvi-blood
+from=$(cd "$(dirname "$0")" && pwd)
+to=$HOME/.local/opt/$name
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+icons=$data/icons/hicolor/128x128/apps
+link=$HOME/.local/bin/$name
+
+finish() {
+    status=$?
+    rm -rf "$to.new"
+    if [ "${1:-}" = --update ] && [ -x "$to/thalvi" ]; then setsid "$to/thalvi" </dev/null >/dev/null 2>&1 & fi
+    exit $status
+}
+trap 'finish "${1:-}"' EXIT
+
+if [ -e "$to" ] && [ ! -x "$to/uninstall" ]; then
+    echo "$to is there already and is not Thalvi in Blood." >&2
+    exit 1
+fi
+rm -rf "$to.new" "$to.old"
+mkdir -p "$(dirname "$to")" "$data/applications" "$icons" "$(dirname "$link")"
+cp -R "$from" "$to.new"
+rm -f "$to.new/install"
+
+if [ -x "$to/thalvi" ] && ! "$to/thalvi" quit; then
+    echo "Quit Thalvi in Blood from its tray icon, then try again." >&2
+    exit 1
+fi
+if [ -e "$to" ]; then mv "$to" "$to.old"; fi
+mv "$to.new" "$to"
+rm -rf "$to.old"
+
+cp "$to/$name.png" "$icons/$name.png"
+if [ -L "$link" ] || [ ! -e "$link" ]; then ln -sfn "$to/thalvi" "$link"; fi
+# What the format reads specially is escaped: a backslash twice over, because the file escapes it once more.
+program=$(printf '%s' "$to/thalvi" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\&/g' -e 's/%/%%/g')
+cat >"$data/applications/$name.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Thalvi in Blood
+Comment=Dictates into the app in front
+Exec="$program"
+Icon=$name
+Categories=Utility;
+Terminal=false
+EOF
+echo "Installed in $to. $to/uninstall removes it."

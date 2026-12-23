@@ -37,6 +37,14 @@ Lock {
       caps: [.Clock]
     }
     LockedDep {
+      name: "semver"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "e586e2d8076a789720155edb95ad0f23c80dc050"
+      hash: "blake3:7d04f920bdd6dc3ca2d8cdd3027e4706bd5de19b01c02bb064d322802ea9487d"
+      path: "pkg/semver"
+    }
+    LockedDep {
       name: "svg"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

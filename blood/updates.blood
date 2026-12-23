@@ -1,0 +1,243 @@
+/// Keeps an installed copy up to date by Thalvi's rules: the channel from its settings, a signature that also names the
+/// version, never an older one, and installing only while nobody dictates. It is switched off, because Blood has no
+/// releases: `update_feed` names no feed, so nothing is asked and nothing installed. The README says what a feed needs.
+namespace thalvi
+
+pub struct UpdateFeed {
+    /// The addresses of a `latest.json` each, as Tauri's updater reads it.
+    stable: str
+    development: str
+    /// The second line of the minisign public key file. It has to be Blood's own key, not Thalvi's.
+    key: str
+}
+
+/// Where updates come from. `.None` switches them off.
+pub fn update_feed() -> Option<UpdateFeed> { .None }
+
+@derive(Copy, Eq, Show)
+pub enum UpdateChannel { Stable, Development }
+
+/// Thalvi's own setting; what it would refuse counts as Stable, its default.
+pub fn UpdateChannel.from_settings(json: str) -> UpdateChannel {
+    if (std.json.Cursor.new(json).str_or("update_channel", "stable") ?? "stable") == "development" { .Development } else { .Stable }
+}
+
+/// A newer version, downloaded and verified.
+pub struct Update {
+    pub version: semver.Version
+    pub channel: UpdateChannel
+    pub bytes: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct UpdateFailed { pub reason: str }
+
+/// How long after the start the first check comes, and how long after a check the next one.
+priv const FIRST_CHECK_NS: u64 = 10_000_000_000
+priv const CHECK_EVERY_NS: u64 = 86_400_000_000_000
+priv const CHECK_MS: u64 = 20_000
+priv const DOWNLOAD_MS: u64 = 1_200_000
+priv const FEED_BYTES: u64 = 1_048_576
+priv const PACKAGE_BYTES: u64 = 268_435_456
+
+/// Whether `offered` may replace `current`: only a newer one, and no development build on Stable.
+pub fn may_install(current: semver.Version, channel: UpdateChannel, offered: semver.Version) -> bool fails { UpdateFailed } {
+    if channel == .Stable && offered.is_prerelease() {
+        fail UpdateFailed { reason: "The Stable update feed offered $offered, a development build, so Thalvi in Blood ignored it." }
+    }
+    offered.cmp_precedence(current) == .Greater
+}
+
+/// Asks the channel's feed, and downloads and verifies what it offers when that is newer than `current`. `skip` is the
+/// version whose installation failed.
+pub fn find_update(feed: UpdateFeed, channel: UpdateChannel, current: semver.Version, skip: str) -> Option<Update> needs { http.Client } fails { UpdateFailed } {
+    let unusable = UpdateFailed { reason: "The update information was not valid, so Thalvi in Blood ignored it." }
+    let answer = fetched(match channel { .Stable => feed.stable, .Development => feed.development }, CHECK_MS, FEED_BYTES)?
+    let offered = try { offer_in(answer)? } catch { _ => fail unusable }
+    let version = try { semver.Version.parse(offered.version)? } catch { _ => fail unusable }
+    if !may_install(current, channel, version)? || version.to_str() == skip { return .None }
+    let .Some(package) = offered.package else { fail UpdateFailed { reason: "The update to $version has no package for this computer." } }
+    let bytes = fetched(package.url, DOWNLOAD_MS, PACKAGE_BYTES)?
+    let refused = UpdateFailed { reason: "The downloaded update to $version failed its signature check, so it was not installed." }
+    let comment = try {
+        let signature = std.text.from_utf8(std.enc.base64_decode_vec(package.signature, .Standard)?)?
+        verify_minisign(feed.key, signature, bytes)?
+    } catch { _ => fail refused }
+    // The feed itself is not signed, so only this keeps it from passing off an old package as a new version.
+    if signed_version(comment) != version.to_str() { fail refused }
+    .Some(Update { version, channel, bytes })
+}
+
+/// The version in a trusted comment such as "timestamp:1\tfile:setup.exe\tversion:1.2.3", or an empty text.
+priv fn signed_version(comment: str) -> str {
+    for field in comment.split("\t") { if field.starts_with("version:") { return field.replace("version:", "") } }
+    ""
+}
+
+priv struct OfferedPackage { signature: str, url: str }
+priv struct Offered { version: str, package: Option<OfferedPackage> }
+
+priv fn offer_in(feed: [u8]) -> Offered fails { std.json.Bad } {
+    let json = std.json.Cursor.new(feed)
+    let package: Option<OfferedPackage> = .None
+    if json.field("platforms")?.opt_field(if std.os.target() is .Windows { "windows-x86_64" } else { "linux-x86_64" })? is .Some(p) {
+        package = .Some(OfferedPackage { signature: p.field("signature")?.as_str()?, url: p.field("url")?.as_str()? })
+    }
+    Offered { version: json.field("version")?.as_str()?, package }
+}
+
+priv fn fetched(url: str, within_ms: u64, limit: u64) -> Vec<u8> needs { http.Client } fails { UpdateFailed } {
+    let options = http.RequestOptions { timeout: .Some(http.ClientTimeout { total_ms: within_ms }), max_response_bytes: .Some(limit) }
+    try {
+        provide { http.Client.Redirects(http.RedirectConfig {}) } { http.ClientResponse.filter_status_ok(http.Client.get(url, options)?)?.body }
+    } catch { _ => fail UpdateFailed { reason: "Thalvi in Blood could not reach the update server." } }
+}
+
+/// Starts the package that replaces this copy, which then has to quit.
+pub service Installer {
+    /// `folder` is Blood's own, for the package.
+    fn start(folder: str, bytes: [u8]) fails { std.sys.IoError }
+}
+
+pub layer Installer.Live: Installer needs { std.sys.Process, std.sys.Fs } {
+    fn start(folder: str, bytes: [u8]) fails { std.sys.IoError } {
+        let windows = std.os.target() is .Windows
+        std.sys.Fs.remove_tree(folder)?
+        std.sys.Fs.make_dir_all(folder)?
+        let package = std.path.join(folder, if windows { "setup.exe" } else { "package.tar.gz" })
+        std.sys.Fs.write_atomic(package, bytes)?
+        let command = std.sys.command(package)
+        command.args = ["/S", "/UPDATE"]
+        if !windows {
+            let unpacked = run_unseen("tar", ["-xzf", package.clone(), "-C", folder.clone()], TAR_S)?
+            if !(unpacked.status is .Code { code: 0 }) { fail std.sys.io(.Other { code: 0 }, package) }
+            command = std.sys.command(std.path.join(folder, "thalvi-blood/install"))
+            command.args = ["--update"]
+        }
+        // It outlives this program.
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true }
+        match std.sys.IoChild.detach(std.sys.spawn_io(command, options)?) {
+            .Ok(_) => ()
+            .Err(kept) => {
+                let std.sys.IoDetachError { child, error } = move kept
+                std.sys.IoChild.abort(move child)
+                fail error
+            }
+        }
+    }
+}
+
+/// Left for the next start by the version that begins an update.
+@derive(std.Json)
+priv struct UpdateNote {
+    from: str
+    to: str
+    /// Listening was paused, and stays so.
+    paused: bool = false
+}
+
+/// What the update driver and the thread that hears the user tell each other, for the whole time Blood runs. Its fields make it
+/// linear; the keyword would keep a task from borrowing it.
+pub struct Updates {
+    priv wanted: std.sync.Channel<UpdateChannel>
+    priv ready: std.sync.Channel<Update>
+    /// The note's file, and the folder for packages.
+    priv note: str
+    priv folder: str
+}
+
+/// `config` is the folder of Thalvi's settings and `data` the one of its data.
+pub fn Updates.new(config: str, data: str) -> Updates {
+    Updates {
+        wanted: std.sync.Channel.unbounded(), ready: std.sync.Channel.unbounded()
+        note: std.path.join(config, "blood-update.json"), folder: std.path.join(data, "blood-update")
+    }
+}
+
+/// Ends `run` once it waits.
+pub fn Updates.close(u: Updates) { std.sync.Channel.close(u.wanted) }
+
+/// After `run` has ended.
+pub fn Updates.release(move u: Updates) {
+    let Updates { wanted, ready, .. } = move u
+    std.sync.Channel.release(move wanted)
+    std.sync.Channel.release(move ready)
+}
+
+/// Takes over the channel each time the settings were read. Another one is checked at once.
+pub fn Updates.follow(u: Updates, channel: UpdateChannel) { let _ = u.wanted.try_send(channel) }
+
+/// What the start after an update makes of it.
+pub struct UpdateArrival {
+    pub paused: bool = false
+    /// For the user; empty when there was no update.
+    pub news: str = ""
+    /// The version whose installation failed, which `run` must not try again.
+    pub skip: str = ""
+}
+
+pub fn Updates.arrive(u: Updates, current: str) -> UpdateArrival needs { std.sys.Fs } {
+    let left: Option<UpdateNote> = try { .Some(std.json.decode<UpdateNote>(std.sys.Fs.read_text(u.note)?)?) } catch { _ => .None }
+    let .Some(note) = left else { return UpdateArrival {} }
+    std.sys.Fs.remove_tree(u.folder) ?? ()
+    if note.from != current {
+        std.sys.Fs.remove(u.note) ?? ()
+        return UpdateArrival { paused: note.paused, news: "Updated to $current." }
+    }
+    // It stays until another version runs. Only the first start after the update is paused by it.
+    u.leave(UpdateNote { paused: false, ..note.clone() }) ?? ()
+    UpdateArrival { paused: note.paused, news: "The update to ${note.to} did not finish, so Thalvi in Blood is still $current.", skip: note.to.clone() }
+}
+
+priv fn Updates.leave(u: Updates, note: UpdateNote) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(u.note, std.bytes.of_str(std.json.encode(note)))?
+}
+
+/// Checks `feed` shortly after the start, then once a day, until `close`. What it finds waits for `install`, and nothing else
+/// is asked meanwhile. This blocks, so it has a task of its own.
+pub fn Updates.run(u: Updates, feed: Option<UpdateFeed>, current: str, skip: str) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let .Some(from) = feed else { return }
+    let version = semver.Version.parse(current) ?? return
+    let channel = u.wanted.recv() ?? return
+    let due = std.sys.Clock.now() + FIRST_CHECK_NS
+    while true {
+        let now = std.sys.Clock.now()
+        if now < due {
+            match u.wanted.recv_timeout(due - now) {
+                .Ok(next) => {
+                    if next == channel { continue }
+                    channel = next
+                    while u.ready.try_recv() is .Ok(_) {}
+                }
+                .Err(.Closed) => return
+                .Err(.Timeout) => ()
+            }
+        }
+        due = std.sys.Clock.now() + CHECK_EVERY_NS
+        if u.ready.len() != 0 { continue }
+        try {
+            let found = find_update(from, channel, version, skip)?
+            if found.take() is .Some(update) { let _ = u.ready.try_send(move update) }
+        } catch { UpdateFailed { reason } => std.sys.Stdio.eprintln(reason) }
+    }
+}
+
+/// Starts the installation of the update that waits, if any; then the app has to quit at once. Call it only from the thread
+/// that hears the user and while nothing goes on, so that no dictation can begin in between.
+pub fn Updates.install(u: Updates, channel: UpdateChannel, current: str, paused: bool) -> bool needs { Installer, std.sys.Fs, std.sys.Stdio } {
+    match u.ready.try_recv() {
+        .Ok(update) => {
+            if update.channel != channel { return false }
+            try {
+                u.leave(UpdateNote { from: current.clone(), to: update.version.to_str(), paused })?
+                Installer.start(u.folder, update.bytes)?
+                true
+            } catch { std.sys.IoError { kind, .. } => {
+                std.sys.Fs.remove(u.note) ?? ()
+                std.sys.Stdio.eprintln("The update to ${update.version} could not be installed: ${kind.message()}")
+                false
+            } }
+        }
+        .Err(_) => false
+    }
+}

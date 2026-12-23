@@ -140,7 +140,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// Dictates into the window in front whenever one of the user's keys is held or was pressed, or the wake word is heard, until
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, ChatRuntime, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, ChatRuntime, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
@@ -148,7 +148,18 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
     defer std.sync.Channel.release(move news)
     let chat = LocalChat.new(file.data)
     defer LocalChat.release(move chat)
+    let updates = Updates.new(std.path.parent(file.path) ?? "", file.data)
+    defer Updates.release(move updates)
+    let arrival = updates.arrive(VERSION)
+    if !arrival.news.is_empty() { std.sys.Stdio.eprintln(arrival.news) }
+    // Only an installed copy can be replaced.
+    let feed: Option<UpdateFeed> = if installed_program() is .Some(_) { update_feed() } else { .None }
     scope {
+        let updater = fork { updates.run(feed, VERSION, arrival.skip) }
+        defer {
+            updates.close()
+            std.tasks.Task.cancel(move updater)
+        }
         let keeper = fork { chat.run() }
         defer {
             chat.close()
@@ -161,12 +172,12 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
         }
         // Two at once would both paste.
         std.sys.Fs.make_dir_all(file.data)?
-        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, chat, wanted, news)? }?
+        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, chat, updates, arrival.paused, wanted, news)? }?
     }
 }
 
-priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -176,6 +187,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
     let json = std.sys.Fs.read_text(file.path)?
     let settings = Settings.parse(json, file.data)?
     chat.follow(settings.writer)
+    let channel = UpdateChannel.from_settings(json)
+    updates.follow(channel)
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
@@ -196,7 +209,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
     std.sys.Stdio.write_out("${keys.hint()} Ctrl+C quits.\n")?
     let framer = Framer.new(source.rate(), SAMPLE_RATE)
     defer TraySys.tray_close()
-    let paused = false
+    let paused = was_paused
     // Whether the user knows that the microphone does not open, and when it was tried.
     let told = false
     let tried: Option<u64> = .None
@@ -264,6 +277,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
                     learned(settings, learning.switch(next.learning.on), mut last)
                     settings = move next
                     chat.follow(settings.writer)
+                    channel = UpdateChannel.from_settings(text)
+                    updates.follow(channel)
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
@@ -283,7 +298,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
             let .Some(event) = keys.next() else { break }
             if event.down { pressed = .Some(event) }
         }
-        if pressed is .None && !called { continue }
+        if pressed is .None && !called {
+            if pasted is .None && updates.install(channel, VERSION, paused) { return }
+            continue
+        }
         learned(settings, learning.stop(), mut last)
         let window = DesktopSys.window_front()
         let start = Start { window, name: name_of(window), title: title_of(window), key: .None, follows: recent.has(window, std.sys.Clock.now()) }
