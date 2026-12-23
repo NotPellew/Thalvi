@@ -40,8 +40,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   before the cursor, so after Enter or a click elsewhere the space is one too many.
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it.
-- **Overlay:** Thalvi's Plain look in its dark colours, with the words as they are heard. Blood draws it, text included
-  (`overlay.blood`, `font.blood`); C only opens the window.
+- **Overlay:** Thalvi's four looks, Plain and Neon also in light colours, with the words as they are heard. Blood draws them, text
+  included (`overlay.blood`, `looks.blood`); C only opens the window.
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
@@ -78,7 +78,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 ## Missing
 
 - The chat model on this computer. Writing and cleanup need a server.
-- In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
+- In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.

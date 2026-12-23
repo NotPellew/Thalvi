@@ -144,6 +144,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
+    overlay.follow_system()
     overlay.apply(json)?
     let detector = load_wake(settings.wake, file.data, wanted)
     let checked = std.sys.Clock.now()
@@ -203,6 +204,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
         give_back(mut pasted)
         if since_ms(checked) >= SETTINGS_MS {
             checked = std.sys.Clock.now()
+            overlay.follow_system()
             let now = file.stamp()
             if now != stamp {
                 stamp = now
@@ -543,7 +545,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
             due = if still < std.num.min(ANNOUNCE_MS, endings.pause_ms) { .Nothing } else { settings.due(transcript.text()) }
             let (wait, action) = match due {
                 .Nothing => (0u64, "")
-                .Phrase(ending) => (endings.pause(ending), if ending is .Submit { "SEND" } else if ending is .Task { "TASK" } else { "" })
+                .Phrase(ending) => (endings.pause(ending), if ending is .Submit { "SUBMIT" } else if ending is .Task { "TASK" } else { "" })
                 .Whole(_) => (endings.task_ms, "TASK")
             }
             if due is .Phrase(.Submit) {
@@ -574,7 +576,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
             } else {
                 if !announced { settings.cues.play(.Provisional) }
                 announced = true
-                let to = if action == "SEND" && !start.name.is_empty() { " TO ${std.text.upper(start.name)}" } else { "" }
+                let to = if action == "SUBMIT" && !start.name.is_empty() { " TO ${std.text.upper(start.name)}" } else { "" }
                 let stage = Stage.Pending("$action$to IN ${(wait - still + 999) / 1_000} s")
                 if ready is .Some(p) { overlay.note(move stage, Transcript.of(p.text)) } else { overlay.note(move stage, transcript) }
             }

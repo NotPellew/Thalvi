@@ -8,6 +8,8 @@ pub extern service OverlaySys {
     /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus or clicks.
     /// Negative when that failed.
     fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 = "thalvi_overlay_show"
+    /// Whether the system uses dark colours: 1 or 0. It is asked twice a second, so it must answer at once.
+    fn overlay_dark() -> i32 = "thalvi_overlay_dark"
     fn overlay_hide() = "thalvi_overlay_hide"
 }
 
@@ -60,7 +62,7 @@ pub fn Stage.label(s: Stage) -> str {
 }
 
 /// Whether the words are about to be sent just as they are shown.
-pub fn Stage.sends(s: Stage) -> bool { s is .Pending(text) && text.starts_with("SEND") }
+pub fn Stage.sends(s: Stage) -> bool { s is .Pending(text) && text.starts_with("SUBMIT") }
 
 /// The ending a countdown leads to, as the card names it; empty without one.
 pub fn Stage.ending(s: Stage) -> str { if s is .Pending(_) { if s.sends() { "submit" } else { "task" } } else { "" } }
@@ -135,7 +137,7 @@ priv fn read_settings(mut o: Overlay, json: str) fails { std.json.Bad } {
 }
 
 /// Follows the system's colours, dark or light, where the settings leave the choice to it.
-pub fn Overlay.follow_system(mut o: Overlay, dark: bool) { o.system_dark = dark }
+pub fn Overlay.follow_system(mut o: Overlay) needs { OverlaySys } { o.system_dark = OverlaySys.overlay_dark() != 0 }
 
 /// Gets ready to draw on the monitor in use.
 priv fn Overlay.place(mut o: Overlay) needs { OverlaySys } {
