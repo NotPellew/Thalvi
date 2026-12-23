@@ -63,12 +63,14 @@ pub fn Login.here(config: str) -> Login needs { std.sys.Process, std.sys.Fs } {
     Login { program: installed_program(), choices: std.path.join(config, "blood.json") }
 }
 
-/// This program's path with `/`, when its uninstaller is next to it.
+/// This program's path with `/`, when it was installed: its uninstaller is next to it.
 pub fn installed_program() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     let program = (std.sys.Process.self_path() ?? "").replace("\\", "/")
     let folder = std.path.parent(program) ?? return .None
     let uninstaller = if std.os.target() is .Windows { "uninstall.exe" } else { "uninstall" }
-    if std.sys.Fs.exists(std.path.join(folder, uninstaller)) ?? false { .Some(program) } else { .None }
+    // The unpacked Linux archive has both scripts; `install` leaves itself out.
+    let unpacked = std.sys.Fs.exists(std.path.join(folder, "install")) ?? false
+    if !unpacked && (std.sys.Fs.exists(std.path.join(folder, uninstaller)) ?? false) { .Some(program) } else { .None }
 }
 
 pub fn Login.state(l: Login) -> LoginState needs { LoginEntry, std.sys.Fs } fails { LoginFailed } {
