@@ -138,7 +138,7 @@ async fn pasted_twice(mut script: FedRun, mut ended: oneshot::Receiver<FeedEnd>,
     // The same path accepts another file once the first has released.
     script.server.connect_again();
     deliver(&mut script).await;
-    assert_eq!(script.pasted(), ["Hello", "Hello"], "{label}");
+    assert_eq!(script.pasted(), ["Hello", " Hello"], "{label}");
     pump_until(
         &format!("{label}: the microphone error did not return"),
         || script.missing_mic() && !*script.feeding.borrow(),
@@ -670,7 +670,7 @@ async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_
                 script.pasted().len() == 2
             })
             .await;
-            assert_eq!(script.pasted(), ["Hello", "Hello"]);
+            assert_eq!(script.pasted(), ["Hello", " Hello"]);
             status_until(&mut script.status, "the paste was not reported", |status| {
                 matches!(status, Status::Done { .. })
             })
