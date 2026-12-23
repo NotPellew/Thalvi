@@ -1,0 +1,36 @@
+namespace thalvi
+
+priv fn rows(keys: str) -> str {
+    try {
+        let out = ""
+        for b in keys_from_settings("{\"keys\": $keys}", true)? { out = "$out${b.action} ${b.mode} ${b.name} ${b.modifiers} ${b.scan};" }
+        out
+    } catch { _ => "refused" }
+}
+
+priv fn row(action: str, mode: str, key: str) -> str { "{\"action\": \"$action\", \"mode\": \"$mode\", \"key\": \"$key\"}" }
+
+test "a key is found by its place on the keyboard" {
+    for (name, modifiers, scan) in [("Alt+KeyZ", 4u32, 0x2Cu32), ("Shift+Win+Space", 10, 0x39), ("Ctrl+Alt+Digit1", 5, 2), ("Alt+Digit0", 4, 0x0B),
+        ("Win+KeyP", 8, 0x19), ("Alt+KeyL", 4, 0x26), ("Alt+KeyM", 4, 0x32), ("F1", 0, 0x3B), ("F10", 0, 0x44), ("F12", 0, 0x58), ("AltRight", 0, 0x38)] {
+        assert rows("[${row("dictate", "hold", name)}]") == "Action.Dictate KeyMode.Hold $name $modifiers $scan;"
+    }
+}
+
+test "keys that would get in the way are refused" {
+    for name in ["KeyZ", "Space", "Alt", "", "Alt+", "Alt+Alt+KeyZ", "Shift+AltRight", "alt+KeyZ", "Alt+KeyÄ", "Alt+Keyz", "F13", "Digit1"] {
+        assert rows("[${row("dictate", "hold", name)}]") == "refused"
+    }
+    assert rows("[${row("dictate", "hold", "F9")}, ${row("write", "hold", "F9")}]") == "refused"
+    assert rows("[${row("dictate", "start", "F9")}]") == "refused" && rows("[${row("dictate", "stop", "F9")}]") == "refused"
+    assert rows("[${row("audio", "toggle", "F9")}]") == "refused"
+    assert rows("[${row("paste_last", "hold", "F9")}]") == "refused" && rows("[${row("paste_last", "start", "Alt+KeyV")}]") == "refused"
+    assert rows("[${row("dictate", "start", "F9")}, ${row("dictate", "stop", "F10")}]") != "refused"
+    assert rows("[]") == ""
+}
+
+test "without keys in the settings each system has its own" {
+    let windows = keys_from_settings("{}", true)?
+    let linux = keys_from_settings("{}", false)?
+    assert windows[0].name == "Alt+KeyZ" && windows[1].name == "Alt+KeyX" && linux[0].name == "F9" && linux[1].name == "F10"
+}

@@ -9,6 +9,7 @@ pub struct Settings {
     cues: Cues
     history: History
     wake: WakeSettings
+    keys: Vec<KeyBind>
 }
 
 /// `data` is Thalvi's data folder.
@@ -21,5 +22,6 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         cues: Cues.from_settings(json)?
         history: History.from_settings(json, data)?
         wake: WakeSettings.from_settings(json)?
+        keys: keys_from_settings(json, std.os.target() is .Windows)?
     }
 }

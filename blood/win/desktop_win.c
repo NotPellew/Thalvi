@@ -1,4 +1,4 @@
-// The dictation key, pasting and switching apps. Every key call comes from the thread that registered the key.
+// Pasting and switching apps.
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -6,34 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { KEY_ID = 1 };
 enum { PASTED = 0, COPIED = 1 };
 enum { NOT_OPEN = 1, NOT_FOCUSED = 2, NO_SUCH_KEY = 3 };
 
 static int32_t last_error(void) {
     DWORD code = GetLastError();
     return code ? HRESULT_FROM_WIN32(code) : E_FAIL;
-}
-
-// Takes the virtual key `vk` away from every other program. Fails when another one has it.
-int32_t thalvi_key_register(uint32_t vk) {
-    return RegisterHotKey(nullptr, KEY_ID, MOD_NOREPEAT, vk) ? S_OK : last_error();
-}
-
-void thalvi_key_unregister(void) {
-    UnregisterHotKey(nullptr, KEY_ID);
-}
-
-// Whether the key was pressed since the last call.
-uint32_t thalvi_key_pressed(void) {
-    MSG message;
-    uint32_t pressed = 0;
-    while (PeekMessageW(&message, nullptr, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) pressed = 1;
-    return pressed;
-}
-
-uint32_t thalvi_key_held(uint32_t vk) {
-    return (GetAsyncKeyState((int)vk) & 0x8000) != 0;
 }
 
 // The file name of the program `window` belongs to, such as "Code.exe"; empty when Windows does not tell.
@@ -290,10 +268,22 @@ static int32_t copy(const char *text, size_t length) {
     return result;
 }
 
+// Waits until the user holds no modifier, which would join the keys sent; false when they hold one on.
+static bool hands_off(void) {
+    static const int MODIFIERS[] = {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN};
+    for (int tries = 0; tries < 100; tries++) {
+        bool held = false;
+        for (size_t i = 0; i < ARRAYSIZE(MODIFIERS); i++) held |= (GetAsyncKeyState(MODIFIERS[i]) & 0x8000) != 0;
+        if (!held) return true;
+        Sleep(10);
+    }
+    return false;
+}
+
 // Presses `keys` together, in order, and lets them go again. A partly sent chord leaves no key down.
 static bool press(const WORD *keys, UINT count) {
     INPUT inputs[16] = {};
-    if (count == 0 || 2 * count > ARRAYSIZE(inputs)) return false;
+    if (count == 0 || 2 * count > ARRAYSIZE(inputs) || !hands_off()) return false;
     for (UINT i = 0; i < count; i++) {
         inputs[i] = (INPUT){.type = INPUT_KEYBOARD, .ki = {.wVk = keys[i]}};
         inputs[2 * count - 1 - i] = (INPUT){.type = INPUT_KEYBOARD, .ki = {.wVk = keys[i], .dwFlags = KEYEVENTF_KEYUP}};

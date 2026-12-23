@@ -1,0 +1,210 @@
+/// The user's keys, from Thalvi's settings.
+namespace thalvi
+
+pub extern service KeySys {
+    /// Adds a key before `key_start`; the first is row 0. `scan` is its Windows scan code on both systems.
+    fn key_add(modifiers: u32, scan: u32, hold: u32) = "thalvi_key_add"
+    /// Nonzero when this desktop gives out no keys.
+    fn key_start() -> i32 = "thalvi_key_start"
+    /// Why a row does not work: 1 when another program has the key, 2 when this desktop cannot give it out.
+    fn key_refused(row: u32) -> i32 = "thalvi_key_refused"
+    /// What happened next: a row's number from 1 on when its key went down, minus that when it came up, 0 for nothing.
+    fn key_next() -> i32 = "thalvi_key_next"
+    fn key_stop() = "thalvi_key_stop"
+}
+
+/// What a key does.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Dictate
+    Write
+    Audio
+    /// Pastes the last dictation again.
+    PasteLast
+}
+
+@derive(Copy, Eq, Show)
+pub enum KeyMode {
+    /// Lasts while the key is down.
+    Hold
+    /// A press starts, the next one ends.
+    Toggle
+    Start
+    Stop
+}
+
+/// Whether a press can end what another one started.
+pub fn KeyMode.ends(m: KeyMode) -> bool { m != .Start }
+
+@derive(Eq)
+pub struct KeyBind {
+    pub action: Action
+    pub mode: KeyMode
+    /// As in the settings, such as `Alt+KeyZ`: where the key is, not what it types.
+    pub name: str
+    priv modifiers: u32
+    priv scan: u32
+}
+
+priv const MODIFIERS: [(str, u32); 4] = [("Ctrl", 1), ("Shift", 2), ("Alt", 4), ("Win", 8)]
+
+/// Rows of the keyboard with the scan code of their first key.
+priv const LETTERS: [(str, u32); 3] = [("QWERTYUIOP", 0x10), ("ASDFGHJKL", 0x1E), ("ZXCVBNM", 0x2C)]
+
+priv fn scan_of(key: str) -> Option<u32> {
+    match key {
+        "Space" => return .Some(0x39)
+        "AltRight" => return .Some(0x38)
+        "Digit0" => return .Some(0x0B)
+        "F11" => return .Some(0x57)
+        "F12" => return .Some(0x58)
+        _ => ()
+    }
+    if key.starts_with("Key") && key.len() == 4 {
+        for (row, first) in LETTERS { for i in 0..row.len() { if row.byte(i) == key.byte(3) { return .Some(first + i.to_u32()) } } }
+    }
+    for n in 1u32..10 { if key == "Digit$n" { return .Some(n + 1) } }
+    for n in 1u32..11 { if key == "F$n" { return .Some(n + 0x3A) } }
+    .None
+}
+
+priv fn bad_key(expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .Some("keys"), expected: expected.clone(), found: .Str }
+}
+
+/// A bind of `name`, which must be modifiers and a key; one that types needs a modifier.
+priv fn KeyBind.of(action: Action, mode: KeyMode, name: str) -> KeyBind fails { std.json.Bad } {
+    let modifiers: u32 = 0
+    let scan: Option<u32> = .None
+    let parts = std.text.split(name, "+")
+    for i in 0..parts.len() {
+        if i + 1 == parts.len() { scan = scan_of(parts[i]); break }
+        let bit: u32 = 0
+        for (known, value) in MODIFIERS { if known == parts[i] { bit = value } }
+        if bit == 0 || (modifiers & bit) != 0 { fail bad_key("a key such as Alt+KeyZ or F9") }
+        modifiers = modifiers | bit
+    }
+    let .Some(code) = scan else { fail bad_key("a key such as Alt+KeyZ or F9") }
+    let altgr = code == 0x38
+    if altgr && modifiers != 0 { fail bad_key("AltRight without a modifier") }
+    if modifiers == 0 && !altgr && !parts[0].starts_with("F") { fail bad_key("a modifier, or typing the key would start a dictation") }
+    KeyBind { action, mode, name: name.clone(), modifiers, scan: code }
+}
+
+/// The key rows of Thalvi's settings, or the defaults of the system the program runs on.
+pub fn keys_from_settings(json: str, windows: bool) -> Vec<KeyBind> fails { std.json.Bad } {
+    let out: Vec<KeyBind> = []
+    if std.json.Cursor.new(json).opt_field("keys")? is .Some(rows) {
+        while rows.next_elem()? is .Some(row) {
+            let action: Action = match row.field("action")?.as_str()? {
+                "dictate" => .Dictate
+                "write" => .Write
+                "audio" => .Audio
+                "paste_last" => .PasteLast
+                _ => fail bad_key("dictate, write, audio or paste_last")
+            }
+            let mode: KeyMode = match row.field("mode")?.as_str()? {
+                "hold" => .Hold
+                "toggle" => .Toggle
+                "start" => .Start
+                "stop" => .Stop
+                _ => fail bad_key("hold, toggle, start or stop")
+            }
+            let bind = KeyBind.of(action, mode, row.field("key")?.as_str()?)?
+            for known in out {
+                if known.modifiers == bind.modifiers && known.scan == bind.scan { fail bad_key("each key only once") }
+            }
+            if action == .Audio && mode != .Hold { fail bad_key("hold for the audio key") }
+            // The paste goes out while the key is down, and a modifier held then would join it.
+            if action == .PasteLast && (mode != .Start || bind.modifiers != 0 || bind.scan == 0x38) {
+                fail bad_key("start and a key without a modifier for paste_last")
+            }
+            out.push(bind)
+        }
+    } else {
+        out.push(KeyBind.of(.Dictate, .Hold, if windows { "Alt+KeyZ" } else { "F9" })?)
+        out.push(KeyBind.of(.Audio, .Hold, if windows { "Alt+KeyX" } else { "F10" })?)
+    }
+    let actions: [Action; 3] = [.Dictate, .Write, .Audio]
+    for action in actions {
+        let (rows, starts, ends) = (0u64, false, false)
+        for b in out {
+            if b.action != action { continue }
+            rows += 1
+            starts = starts || b.mode != .Stop
+            ends = ends || b.mode.ends()
+        }
+        if rows > 0 && !(starts && ends) { fail bad_key("a key that starts and a key that ends each action") }
+    }
+    out
+}
+
+/// The keys while they are taken from every other program.
+pub linear struct Keys { priv binds: Vec<KeyBind> }
+
+/// The key that dictates when another program, such as Thalvi itself, has all of the user's.
+priv const SPARE: str = "F8"
+
+/// Takes the keys. The ones that do not work are named on the console.
+pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, std.sys.Stdio } {
+    let k = Keys { binds: [] }
+    let dictates = false
+    for b in wanted { k.binds.push(b.clone()) }
+    if !k.start() {
+        std.sys.Stdio.eprintln("This desktop gives out no keys, so only the wake word starts a dictation. On Linux, keys need Hyprland.")
+        return k
+    }
+    for i in 0..k.binds.len() {
+        let why = KeySys.key_refused(i.to_u32())
+        let name = k.binds[i].name
+        if why == 1 { std.sys.Stdio.eprintln("Another program already uses $name.") }
+        if why == 2 { std.sys.Stdio.eprintln("Hyprland can bind only F1 to F12 without a modifier, not $name.") }
+        if why == 0 && k.binds[i].action == .Dictate { dictates = true }
+    }
+    if dictates { return k }
+    let spare: Option<KeyBind> = try { .Some(KeyBind.of(.Dictate, .Hold, SPARE)?) } catch { _ => .None }
+    if spare.take() is .Some(f8) {
+        KeySys.key_stop()
+        k.binds.push(f8)
+        let _ = k.start()
+        std.sys.Stdio.eprintln("$SPARE dictates instead.")
+    }
+    k
+}
+
+priv fn Keys.start(k: Keys) -> bool needs { KeySys } {
+    for b in k.binds { KeySys.key_add(b.modifiers, b.scan, if b.mode == .Hold { 1 } else { 0 }) }
+    KeySys.key_start() == 0
+}
+
+pub fn Keys.close(move k: Keys) needs { KeySys } {
+    KeySys.key_stop()
+    let Keys { binds: _ } = move k
+}
+
+/// A key that went down or came up.
+pub struct KeyEvent {
+    pub row: u64
+    pub down: bool
+    pub action: Action
+    pub mode: KeyMode
+}
+
+/// The oldest event nobody asked for yet.
+pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys } {
+    let event = KeySys.key_next()
+    if event == 0 { return .None }
+    let row = event.abs().to_u64() - 1
+    if row >= k.binds.len() { return .None }
+    .Some(KeyEvent { row, down: event > 0, action: k.binds[row].action, mode: k.binds[row].mode })
+}
+
+/// How to dictate, for the console.
+pub fn Keys.hint(k: Keys) -> str {
+    for b in k.binds {
+        if b.action != .Dictate { continue }
+        if b.mode == .Hold { return "Hold ${b.name} and speak, or tap it and speak." }
+        if b.mode != .Stop { return "Press ${b.name} and speak." }
+    }
+    "Say the wake word and speak."
+}

@@ -1,0 +1,247 @@
+// The user's keys, from a low-level keyboard hook on a thread of its own. The hook keeps a key it knows
+// from the app in front, and passes every other one. It follows Thalvi's `HoldHook`.
+#include <windows.h>
+#include <stdint.h>
+
+enum { ROWS = 32, EVENTS = 64 };
+enum { CTRL = 1, SHIFT = 2, ALT = 4, LOGO = 8 };
+enum { ALT_RIGHT = 0x38 };
+// How long AltGr must be down alone to count: it also types characters such as `@` together with another key.
+enum { ALONE_MS = 200 };
+// A key that no keyboard has. Tapped before the release of an Alt or Win key whose other key was kept
+// from the app, or the app would take that release for a lone press, which opens its menu.
+enum { MASK_KEY = 0xE8 };
+
+typedef enum { PASS, SWALLOW, MASK } verdict_t;
+
+typedef struct {
+    uint32_t modifiers;
+    DWORD scan;
+    bool hold;  // Reported once more when the key and its modifiers are up again.
+    enum { UP, PASSED, SWALLOWED } main;
+    uint32_t masks;  // Alt and Win keys whose next release needs the mask.
+    bool holding;
+    // For AltGr alone:
+    enum { GR_UP, GR_ALONE, GR_CHORDED, GR_CHORD } altgr;
+    bool altgr_ctrl;  // The left Ctrl that is down is the one Windows adds to AltGr.
+    ULONGLONG waits_from;  // Set while the press may still become a chord.
+    KBDLLHOOKSTRUCT previous;
+    bool previous_down;
+} row_t;
+
+static struct {
+    row_t rows[ROWS];
+    uint32_t count;
+    bool has_altgr;
+    int32_t events[EVENTS];  // A row's number from 1 on when it went down, and minus that when it came up.
+    uint32_t first, length;
+    HANDLE thread, ready;
+    DWORD thread_id, error;
+} keys;
+static SRWLOCK lock = SRWLOCK_INIT;
+
+static bool is_down(int vk) {
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+static void report(uint32_t row, bool down) {
+    // Nobody asked for a long time, so the oldest matters least.
+    if (keys.length == EVENTS) {
+        keys.first = (keys.first + 1) % EVENTS;
+        keys.length--;
+    }
+    keys.events[(keys.first + keys.length++) % EVENTS] = down ? (int32_t)row + 1 : -(int32_t)row - 1;
+}
+
+static uint32_t modifier_of(DWORD vk) {
+    switch (vk) {
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return CTRL;
+        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return SHIFT;
+        case VK_MENU: case VK_LMENU: case VK_RMENU: return ALT;
+        case VK_LWIN: case VK_RWIN: return LOGO;
+        default: return 0;
+    }
+}
+
+// The modifiers that are down after `event`. Asked every time: releases on the lock screen reach no hook.
+static uint32_t modifiers_after(const KBDLLHOOKSTRUCT *event, bool down) {
+    static const DWORD SIDES[] = {VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN};
+    uint32_t held = 0;
+    for (size_t i = 0; i < ARRAYSIZE(SIDES); i++) {
+        // AltGr belongs to its own row when there is one, and then never counts as Alt.
+        if (keys.has_altgr && SIDES[i] == VK_RMENU) continue;
+        // Windows may not have counted this very event yet.
+        if (event->vkCode == SIDES[i] ? down : is_down((int)SIDES[i])) held |= modifier_of(SIDES[i]);
+    }
+    return held;
+}
+
+static void end_if_clear(uint32_t at, uint32_t held) {
+    row_t *row = &keys.rows[at];
+    if (!row->holding || row->main == SWALLOWED || (held & row->modifiers)) return;
+    // Text pasted while a modifier is still down would reach the app as a shortcut.
+    row->holding = false;
+    report(at, false);
+}
+
+static verdict_t on_key(uint32_t at, const KBDLLHOOKSTRUCT *event, bool down) {
+    row_t *row = &keys.rows[at];
+    uint32_t held = modifiers_after(event, down);
+    uint32_t modifier = keys.has_altgr && event->vkCode == VK_RMENU ? 0 : modifier_of(event->vkCode);
+    verdict_t verdict = PASS;
+    if (modifier) {
+        if (!down && !(held & modifier) && (row->masks & modifier)) {
+            row->masks &= ~modifier;
+            verdict = MASK;
+        }
+    } else if (event->scanCode == row->scan && !(event->flags & LLKHF_EXTENDED)) {
+        if (!down) {
+            if (row->main == SWALLOWED) verdict = SWALLOW;
+            row->main = UP;
+        } else if (row->main == SWALLOWED) {
+            return SWALLOW;
+        } else if (row->main == UP && held == row->modifiers) {
+            row->main = SWALLOWED;
+            row->masks |= row->modifiers & (ALT | LOGO);
+            if (!row->holding) report(at, true);
+            row->holding = row->hold;
+            return SWALLOW;
+        } else {
+            row->main = PASSED;
+        }
+    }
+    end_if_clear(at, held);
+    return verdict;
+}
+
+// AltGr alone stays the app's, since it may still type a character together with the next key.
+static verdict_t on_altgr(uint32_t at, const KBDLLHOOKSTRUCT *event, bool down) {
+    static const int OTHERS[] = {VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_LWIN, VK_RWIN};
+    row_t *row = &keys.rows[at];
+    bool together = row->previous_down && row->previous.time == event->time;
+    bool after_ctrl = together && row->previous.vkCode == VK_LCONTROL;
+    bool after_altgr = together && row->previous.vkCode == VK_RMENU;
+    row->previous = *event;
+    row->previous_down = down;
+    if (event->vkCode == VK_RMENU) {
+        if (down && row->altgr == GR_UP) {
+            row->altgr_ctrl = after_ctrl;
+            row->altgr = GR_ALONE;
+            for (size_t i = 0; i < ARRAYSIZE(OTHERS); i++) {
+                if (is_down(OTHERS[i]) && !(after_ctrl && OTHERS[i] == VK_LCONTROL)) row->altgr = GR_CHORD;
+            }
+            if (row->altgr == GR_ALONE) row->waits_from = GetTickCount64();
+        } else if (!down) {
+            bool alone = row->altgr == GR_ALONE;
+            // A press that never counted has no end either.
+            if (row->holding) report(at, false);
+            row->holding = row->altgr_ctrl = false;
+            row->waits_from = 0;
+            row->altgr = GR_UP;
+            return alone ? MASK : PASS;
+        }
+    } else if (down && row->altgr == GR_ALONE) {
+        if (event->vkCode == VK_LCONTROL && (row->altgr_ctrl || after_altgr)) {
+            row->altgr_ctrl = true;
+        } else {
+            row->altgr = GR_CHORDED;
+            row->waits_from = 0;
+        }
+    }
+    return PASS;
+}
+
+static LRESULT CALLBACK hook(int code, WPARAM message, LPARAM at) {
+    const KBDLLHOOKSTRUCT *event = (const KBDLLHOOKSTRUCT *)at;
+    // What programs send, this one's pasting included, is no key press.
+    if (code != HC_ACTION || (event->flags & LLKHF_INJECTED)) return CallNextHookEx(nullptr, code, message, at);
+    bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    verdict_t verdict = PASS;
+    AcquireSRWLockExclusive(&lock);
+    for (uint32_t i = 0; i < keys.count; i++) {
+        verdict_t next = keys.rows[i].scan == ALT_RIGHT ? on_altgr(i, event, down) : on_key(i, event, down);
+        if (next == SWALLOW || verdict == PASS) verdict = next;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (verdict == MASK) {
+        DWORD extended = event->flags & LLKHF_EXTENDED ? KEYEVENTF_EXTENDEDKEY : 0;
+        INPUT inputs[] = {
+            {.type = INPUT_KEYBOARD, .ki = {.wVk = MASK_KEY}},
+            {.type = INPUT_KEYBOARD, .ki = {.wVk = MASK_KEY, .dwFlags = KEYEVENTF_KEYUP}},
+            {.type = INPUT_KEYBOARD, .ki = {.wVk = (WORD)event->vkCode, .dwFlags = KEYEVENTF_KEYUP | extended}}};
+        // Without its replay, as toward an elevated window, the release itself must go through.
+        if (SendInput(ARRAYSIZE(inputs), inputs, sizeof inputs[0]) == ARRAYSIZE(inputs)) return 1;
+    }
+    return verdict == SWALLOW ? 1 : CallNextHookEx(nullptr, code, message, at);
+}
+
+static DWORD WINAPI watch(void *) {
+    MSG message;
+    HHOOK installed = SetWindowsHookExW(WH_KEYBOARD_LL, hook, GetModuleHandleW(nullptr), 0);
+    keys.error = installed ? ERROR_SUCCESS : GetLastError();
+    // Gives this thread the queue that `thalvi_key_stop` posts to.
+    PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    SetEvent(keys.ready);
+    if (!installed) return 0;
+    // Windows calls the hook from inside this wait.
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {}
+    UnhookWindowsHookEx(installed);
+    return 0;
+}
+
+// Adds a key before `thalvi_key_start`: its place on the keyboard as a scan code, the modifiers it needs,
+// and whether its release matters. The first key added is row 0.
+void thalvi_key_add(uint32_t modifiers, uint32_t scan, uint32_t hold) {
+    if (keys.count == ROWS) return;
+    keys.has_altgr |= scan == ALT_RIGHT;
+    keys.rows[keys.count++] = (row_t){.modifiers = modifiers, .scan = scan, .hold = hold != 0};
+}
+
+// Nonzero when this desktop gives out no keys.
+int32_t thalvi_key_start(void) {
+    keys.ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!keys.ready) return 1;
+    keys.thread = CreateThread(nullptr, 0, watch, nullptr, 0, &keys.thread_id);
+    if (keys.thread) WaitForSingleObject(keys.ready, INFINITE);
+    CloseHandle(keys.ready);
+    if (keys.thread && !keys.error) return 0;
+    if (keys.thread) CloseHandle(keys.thread);
+    keys.thread = nullptr;
+    return 1;
+}
+
+// Why a row does not work; 0 when it does. Windows refuses none.
+int32_t thalvi_key_refused(uint32_t) {
+    return 0;
+}
+
+// What happened next: a row's number from 1 on when its key went down, minus that when it came up, and
+// 0 for nothing.
+int32_t thalvi_key_next(void) {
+    int32_t event = 0;
+    AcquireSRWLockExclusive(&lock);
+    for (uint32_t i = 0; i < keys.count; i++) {
+        row_t *row = &keys.rows[i];
+        if (!row->waits_from || GetTickCount64() - row->waits_from < ALONE_MS) continue;
+        row->waits_from = 0;
+        row->holding = row->hold;
+        report(i, true);
+    }
+    if (keys.length > 0) {
+        event = keys.events[keys.first];
+        keys.first = (keys.first + 1) % EVENTS;
+        keys.length--;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return event;
+}
+
+// Gives all keys back and forgets them.
+void thalvi_key_stop(void) {
+    if (keys.thread) {
+        PostThreadMessageW(keys.thread_id, WM_QUIT, 0, 0);
+        WaitForSingleObject(keys.thread, INFINITE);
+        CloseHandle(keys.thread);
+    }
+    ZeroMemory(&keys, sizeof keys);
+}

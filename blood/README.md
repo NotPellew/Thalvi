@@ -5,13 +5,16 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 ## Works
 
-- **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while F8 is held,
+- **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while the key is held,
   then pastes the text if the same window is still in front, and otherwise only copies it.
 - **Wake word:** "Hey Thalvi" starts a hands-free dictation. `wake.blood` runs openWakeWord's three models in pure Blood
   (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. "Hey Mycroft" and "Hey Jarvis" work too. It
   shares Thalvi's models and downloads missing ones in the background (`models.blood`). It takes the wake word and threshold from its settings, but listens even when Thalvi's own wake word is off. If both are on, both start.
   `thalvi wake FILE.wav` prints the scores for a recording.
-- **Hands-free:** a tap on F8 starts a dictation that goes on without the key. It ends with another tap, or with an ending
+- **Keys:** the rows from Thalvi's settings, with Hold, Toggle, Start and Stop, and the key that pastes the last dictation again;
+  without any, Alt+Z on Windows and F9 on Linux (`keys.blood`). On Windows a keyboard hook keeps them from the app in front.
+  Quit Thalvi first: on Windows both would start, and on Linux F8 dictates while Thalvi has the keys.
+- **Hands-free:** a tap on a Hold key, or any other key, starts a dictation that goes on without the key. It ends with another press, or with an ending
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
   the sentence before it. Without new words it stops after a minute, and only copies the text. The pause and limits come
   from the settings too.
@@ -35,8 +38,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   internal value. It hears the quiet after an ending phrase.
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
-package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
-clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
+package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), the keys
+(`win/keys_win.c`, `linux/desktop_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
@@ -58,6 +61,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
+- The keys that write a text out and that record audio. They only say so.
 - The ending "write that out", which stays in the text as words.
 - In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
