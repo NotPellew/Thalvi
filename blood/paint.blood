@@ -1,0 +1,267 @@
+/// The overlay's drawing surface. Shapes are in points: pixels at a scale of 100 percent.
+namespace thalvi
+
+pub const WIDTH: f64 = 460.0
+pub const HEIGHT: f64 = 200.0
+priv const PI: f64 = 3.141592653589793
+
+/// A box: left, top, width, height.
+@derive(Copy)
+pub struct Area {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+/// The area `by` wider on every side.
+pub fn Area.grown(a: Area, by: f64) -> Area { Area { x: a.x - by, y: a.y - by, w: a.w + 2.0 * by, h: a.h + 2.0 * by } }
+
+/// A colour somewhere along a gradient, 0 to 1.
+@derive(Copy)
+pub struct Stop {
+    at: f64
+    color: svg.Rgba8
+    opacity: f64
+}
+
+/// The surface, and what drawing on it reuses.
+pub struct Paint {
+    canvas: svg.Canvas
+    scale: f64
+    /// The shape that the next fill draws.
+    path: svg.PathBuf
+    priv raster: svg.RasterScratch
+    priv light: svg.LinearGradient
+    priv shader: svg.GradShader
+    /// One side of a line that is being outlined.
+    priv side: Vec<svg.Pt>
+}
+
+pub fn Paint.new(percent: u32) -> Paint fails { svg.Error } {
+    let scale = percent.to_f64() / 100.0
+    let width = (WIDTH * scale).ceil().to_u64()
+    let height = (HEIGHT * scale).ceil().to_u64()
+    let light = svg.linear_gradient_new(svg.span_empty())
+    light.units = .UserSpaceOnUse
+    Paint {
+        canvas: svg.canvas_try_new(width, height)?
+        scale
+        path: svg.path_buf_new(4_096)
+        raster: svg.raster_scratch_new(width, height)
+        light
+        shader: svg.grad_shader_new()
+        side: []
+    }
+}
+
+/// Fills the path and empties it.
+pub fn Paint.fill(mut p: Paint, color: svg.Rgba8, opacity: f64) { p.fill_as(.NonZero, color, opacity) }
+
+priv fn Paint.fill_as(mut p: Paint, rule: svg.FillRule, color: svg.Rgba8, opacity: f64) {
+    svg.raster_fill_solid(mut p.canvas, p.path, svg.tf_scale(p.scale, p.scale), rule, svg.pack_premul(color, opacity), mut p.raster)
+    p.path.clear()
+}
+
+/// Fills the path with a gradient between two points and empties it.
+pub fn Paint.fill_light(mut p: Paint, from: svg.Pt, to: svg.Pt, stops: [Stop]) {
+    p.light.x1 = from.x
+    p.light.y1 = from.y
+    p.light.x2 = to.x
+    p.light.y2 = to.y
+    p.light.stops.clear()
+    for s in stops { p.light.stops.push(svg.GradStop { offset: s.at, color: s.color, opacity: s.opacity }) }
+    let tf = svg.tf_scale(p.scale, p.scale)
+    if svg.prepare_linear_gradient(p.light, tf, svg.bbox_empty(), 1.0, mut p.shader) {
+        svg.raster_fill_gradient(mut p.canvas, p.path, tf, .NonZero, p.shader, mut p.raster)
+    }
+    p.path.clear()
+}
+
+/// Fills the path with a gradient from `left` to `right`.
+pub fn Paint.fill_across(mut p: Paint, left: f64, right: f64, stops: [Stop]) {
+    p.fill_light(svg.Pt { x: left, y: 0.0 }, svg.Pt { x: right, y: 0.0 }, stops)
+}
+
+/// Adds a box to the path. The corners are Thalvi's, which bulge a little more than circles.
+pub fn round_box(mut path: svg.PathBuf, a: Area, radius: f64) {
+    if a.w <= 0.0 || a.h <= 0.0 { return }
+    let (right, bottom) = (a.x + a.w, a.y + a.h)
+    let r = radius.clamp(0.0, std.num.min(a.w, a.h) / 2.0)
+    path.move_to(a.x + r, a.y)
+    path.line_to(right - r, a.y)
+    path.quad_to(right, a.y, right, a.y + r)
+    path.line_to(right, bottom - r)
+    path.quad_to(right, bottom, right - r, bottom)
+    path.line_to(a.x + r, bottom)
+    path.quad_to(a.x, bottom, a.x, bottom - r)
+    path.line_to(a.x, a.y + r)
+    path.quad_to(a.x, a.y, a.x + r, a.y)
+    path.close()
+}
+
+pub fn Paint.box(mut p: Paint, a: Area, radius: f64, color: svg.Rgba8, opacity: f64) {
+    round_box(mut p.path, a, radius)
+    p.fill(color, opacity)
+}
+
+/// A box with a gradient from its left edge to its right one.
+pub fn Paint.box_across(mut p: Paint, a: Area, radius: f64, stops: [Stop]) {
+    round_box(mut p.path, a, radius)
+    p.fill_across(a.x, a.x + a.w, stops)
+}
+
+/// A border one point wide inside the edge of a box.
+pub fn Paint.border(mut p: Paint, a: Area, radius: f64, color: svg.Rgba8) {
+    let r = std.num.min(radius, (std.num.min(a.w, a.h) - 1.0) / 2.0)
+    round_box(mut p.path, a, r + 0.5)
+    round_box(mut p.path, a.grown(-1.0), r - 0.5)
+    p.fill_as(.EvenOdd, color, 1.0)
+}
+
+/// Adds a line through `points` to the path, with straight ends and pointed corners.
+pub fn Paint.line(mut p: Paint, points: [svg.Pt], width: f64) {
+    let last = points.len() - 1
+    p.side.clear()
+    let before = direction(points[0], points[1])
+    for i in 0..=last {
+        let after = if i < last { direction(points[i], points[i + 1]) } else { before }
+        // The corner lies on the line halfway between both normals, the further out the sharper it is.
+        let (nx, ny) = (0.0 - before.y - after.y, before.x + after.x)
+        let length = nx * nx + ny * ny
+        let reach = if length > 0.25 { width / length } else { 0.0 }
+        let at = points[i]
+        let (dx, dy) = (nx * reach, ny * reach)
+        if i == 0 { p.path.move_to(at.x + dx, at.y + dy) } else { p.path.line_to(at.x + dx, at.y + dy) }
+        p.side.push(svg.Pt { x: at.x - dx, y: at.y - dy })
+        before = after
+    }
+    for i in 0..=last { p.path.line_to(p.side[last - i].x, p.side[last - i].y) }
+    p.path.close()
+}
+
+priv fn direction(a: svg.Pt, b: svg.Pt) -> svg.Pt {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let length = std.num.max((dx * dx + dy * dy).sqrt(), 0.000001)
+    svg.Pt { x: dx / length, y: dy / length }
+}
+
+/// Adds a closed shape to the path.
+pub fn polygon(mut path: svg.PathBuf, points: [svg.Pt]) {
+    path.move_to(points[0].x, points[0].y)
+    for i in 1..points.len() { path.line_to(points[i].x, points[i].y) }
+    path.close()
+}
+
+/// Draws `letters` from `x` in the line that starts at `top`.
+pub fn Paint.text(mut p: Paint, fonts: Fonts, face: Face, letters: [Letter], x: f64, top: f64, color: svg.Rgba8) {
+    p.trace(fonts, face, letters, x, top)
+    p.fill(color, 1.0)
+}
+
+/// How strongly each pixel in the canvas's top rows is covered, 0 to 255: a shape that can be blurred.
+pub struct Mask {
+    width: u64
+    height: u64
+    cover: Vec<u8>
+}
+
+/// Takes the path as a mask over the top `rows` points, and empties it.
+pub fn Paint.mask(mut p: Paint, rows: f64) -> Mask {
+    let width = p.canvas.width
+    let height = std.num.min((rows * p.scale).ceil().to_u64(), p.canvas.height)
+    let blank = svg.Canvas { width, height, pixels: Vec.filled<u8>(width * height * 4, 0) }
+    svg.raster_fill_solid(mut blank, p.path, svg.tf_scale(p.scale, p.scale), .NonZero, 0xFFFF_FFFF, mut p.raster)
+    p.path.clear()
+    let pixels: [u8] = blank.pixels
+    let cover = [pixels[i * 4 + 3] for i in 0..width * height]
+    Mask { width, height, cover }
+}
+
+/// Blurs by about `radius` pixels, with three passes of a moving average each way.
+pub fn Mask.blur(mut m: Mask, radius: f64) {
+    let r = std.num.max((radius / 2.0 + 0.5).floor().to_u64(), 1)
+    let size = m.cover.len()
+    let one: Vec<f32> = Vec.filled(size, 0.0)
+    let other: Vec<f32> = Vec.filled(size, 0.0)
+    for i in 0..size { one[i] = m.cover[i].to_f32() }
+    let (a, b) = (one.slice_mut(0, size), other.slice_mut(0, size))
+    blur_columns(mut a, mut b, m.width, m.height, r)
+    // Pixels under each other can be averaged eight at a time, so the other way is done on its side.
+    turn(b, mut a, m.width, m.height)
+    blur_columns(mut a, mut b, m.height, m.width, r)
+    turn(b, mut a, m.height, m.width)
+    for i in 0..size { m.cover[i] = a[i].to_u8() }
+}
+
+/// Swaps rows and columns.
+priv fn turn(from: [f32], mut to: [f32], width: u64, height: u64) {
+    for y in 0..height {
+        let row = from[y * width..(y + 1) * width]
+        let at = y
+        for x in 0..width {
+            to[at] = row[x]
+            at += height
+        }
+    }
+}
+
+/// Three passes from top to bottom. The result is in `b`.
+priv fn blur_columns(mut a: [f32], mut b: [f32], width: u64, height: u64, r: u64) {
+    let sums: Vec<f32> = Vec.filled(width, 0.0)
+    let s = sums.slice_mut(0, width)
+    blur_down(a, mut b, mut s, height, r)
+    blur_down(b, mut a, mut s, height, r)
+    blur_down(a, mut b, mut s, height, r)
+}
+
+/// Replaces each pixel with the mean of the `2 r + 1` around it; past the edges the outermost one repeats.
+priv fn blur_down(from: [f32], mut to: [f32], mut sums: [f32], height: u64, r: u64) {
+    let width = sums.len
+    let last = (height - 1) * width
+    let share = 1.0f32 / (2 * r + 1).to_f32()
+    let shares = std.simd.f32x8.splat(share)
+    for x in 0..width { sums[x] = from[x] * r.to_f32() }
+    for y in 0..=r {
+        let row = std.num.min(y * width, last)
+        for x in 0..width { sums[x] += from[row + x] }
+    }
+    for y in 0..height {
+        let out = y * width
+        let add = std.num.min((y + r + 1) * width, last)
+        let drop = if y > r { (y - r) * width } else { 0 }
+        let x: u64 = 0
+        while x + 8 <= width {
+            let sum = std.simd.f32x8.load_slice(sums, x)
+            std.simd.f32x8.store_slice(sum * shares, mut to, out + x)
+            let next = sum + std.simd.f32x8.load_slice(from, add + x) - std.simd.f32x8.load_slice(from, drop + x)
+            std.simd.f32x8.store_slice(next, mut sums, x)
+            x += 8
+        }
+        while x < width {
+            to[out + x] = sums[x] * share
+            sums[x] = sums[x] + from[add + x] - from[drop + x]
+            x += 1
+        }
+    }
+}
+
+/// Keeps what `other` covers too.
+pub fn Mask.keep(mut m: Mask, other: Mask) {
+    for i in 0..m.cover.len() { m.cover[i] = ((m.cover[i].to_u32() * other.cover[i].to_u32() + 127) / 255).to_u8() }
+}
+
+/// The mask in one colour, to put over a canvas of the same width.
+pub fn Mask.tinted(m: Mask, color: svg.Rgba8, opacity: f64) -> svg.Canvas {
+    // There are only 256 results.
+    let shades = [svg.pack_premul(color, opacity * i.to_f64() / 255.0) for i in 0..256u64]
+    let pixels: Vec<u8> = Vec.filled(m.cover.len() * 4, 0)
+    let out = pixels.slice_mut(0, pixels.len())
+    for i in 0..m.cover.len() {
+        if m.cover[i] != 0 { std.bytes.store_u32_le_slice(mut out, i * 4, shades[m.cover[i].to_u64()]) }
+    }
+    svg.Canvas { width: m.width, height: m.height, pixels }
+}
+
+/// Puts `layer` over the top rows of the surface.
+pub fn Paint.lay(mut p: Paint, layer: svg.Canvas, opacity: f64) { svg.composite_layer(mut p.canvas, layer, opacity) }

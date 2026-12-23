@@ -1,0 +1,95 @@
+/// The voice as the overlay shows it: how loud it is, how loud it was, and how far its waves have moved.
+namespace thalvi
+
+/// The ribbon's trail: how often it notes the loudness, and how many notes it keeps.
+priv const TRAIL_MS: f64 = 50.0
+priv const TRAIL: u64 = 32
+/// The same for the wave of the Holo and Gunmetal looks.
+priv const HISTORY_MS: f64 = 80.0
+priv const HISTORY: u64 = 40
+/// A longer pause between two steps than this counts as one this long.
+priv const LONGEST_STEP_MS: f64 = 2_000.0
+
+@derive(Copy)
+pub struct Ripple {
+    energy: f64 = 0.0
+    samples: u64 = 0
+    /// -60 to -10 dB as 0 to 1.
+    level: f64 = 0.0
+    smoothed: f64 = 0.0
+    /// The level without the room's noise, quick to rise and slower to fall.
+    live: f64 = 0.0
+    phase: f64 = 0.0
+    /// `live` over time. The newest is last.
+    trail: [f64; 32] = [0.0; 32]
+    trail_age: f64 = 0.0
+    /// `level` over time. The newest is last.
+    history: [f64; 40] = [0.0; 40]
+    history_age: f64 = 0.0
+}
+
+pub fn Ripple.hear(mut r: Ripple, samples: [f32]) {
+    for s in samples { r.energy += (s * s).to_f64() }
+    r.samples += samples.len()
+}
+
+@inline
+priv fn unit(x: f64) -> f64 { x.clamp(0.0, 1.0) }
+
+/// The share of the way to a new value covered in `seconds`, when `rate` is covered in a sixtieth of one.
+priv fn pace(rate: f64, seconds: f64) -> f64 { 1.0 - (1.0 - rate).pow(seconds * 60.0) }
+
+/// Moves on by `waited` ms, taking in what was heard since the last step.
+pub fn Ripple.step(mut r: Ripple, waited: f64) {
+    if r.samples > 0 {
+        let mean = (r.energy / r.samples.to_f64()).sqrt()
+        r.level = unit((20.0 * std.num.max(mean, 0.000001).log10() + 60.0) / 50.0)
+        r.energy = 0.0
+        r.samples = 0
+    }
+    let ms = std.num.min(waited, LONGEST_STEP_MS)
+    let seconds = std.num.min(ms, 50.0) / 1_000.0
+    r.smoothed += (r.level - r.smoothed) * pace(if r.level > r.smoothed { 0.35 } else { 0.08 }, seconds)
+    r.phase += 1.1 * std.num.min(ms, 100.0) / 1_000.0 + 3.2 * seconds * r.smoothed
+    let voice = unit((r.level - 0.06) / 0.94).pow(0.85)
+    r.live += (voice - r.live) * pace(if voice > r.live { 0.41 } else { 0.22 }, seconds)
+    if voice == 0.0 && r.live < 0.003 { r.live = 0.0 }
+    r.trail_age += ms
+    while r.trail_age >= TRAIL_MS {
+        r.trail_age -= TRAIL_MS
+        for i in 1..TRAIL { r.trail[i - 1] = r.trail[i] }
+        r.trail[TRAIL - 1] = r.live
+    }
+    r.history_age += ms
+    while r.history_age >= HISTORY_MS {
+        r.history_age -= HISTORY_MS
+        for i in 1..HISTORY { r.history[i - 1] = r.history[i] }
+        r.history[HISTORY - 1] = r.level
+    }
+}
+
+/// The value `notes` back in `past`, where `now` came `age` notes after the newest one.
+priv fn recall(past: [f64], now: f64, age: f64, notes: f64) -> f64 {
+    let newest = past.len() - 1
+    if notes < age { return now + (past[newest] - now) * (notes / age) }
+    let whole = (notes - age).floor()
+    let share = notes - age - whole
+    let back = whole.to_u64()
+    let older = if back < newest { past[newest - back - 1] } else { 0.0 }
+    (if back <= newest { past[newest - back] } else { 0.0 }) * (1.0 - share) + older * share
+}
+
+/// The loudness of the voice `seconds` ago.
+pub fn Ripple.back(r: Ripple, seconds: f64) -> f64 {
+    recall(r.trail, r.live, r.trail_age / TRAIL_MS, seconds * 1_000.0 / TRAIL_MS)
+}
+
+/// How far the wave of Holo and Gunmetal swings at `x`, 0 to 1 along it, as a share of its height. Sounds start in
+/// the middle and travel outwards; `seconds` on any clock moves it a little in silence.
+pub fn Ripple.swing(r: Ripple, x: f64, seconds: f64) -> f64 {
+    let distance = (x - 0.5).abs() * 2.0
+    let recent = recall(r.history, r.smoothed, r.history_age / HISTORY_MS, distance * 14.0)
+    let breathing = 0.035 + 0.012 * (seconds * 2.2).sin()
+    let off = (x - 0.5) / 0.27
+    0.47 * (0.0 - off * off).exp() * (breathing + 0.95 * std.num.max(r.smoothed * (1.0 - distance * 0.6), recent))
+}

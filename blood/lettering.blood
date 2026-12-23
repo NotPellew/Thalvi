@@ -1,0 +1,238 @@
+/// The overlay's text: which font has which character, how wide it is, and where lines wrap.
+namespace thalvi
+
+// Windows, then Debian and Ubuntu, Arch, Fedora and openSUSE.
+priv const LABEL_FONTS: [str; 7] = [
+    "C:/Windows/Fonts/CascadiaMono.ttf"
+    "C:/Windows/Fonts/consolab.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/truetype/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
+]
+priv const MESSAGE_FONTS: [str; 16] = [
+    "C:/Windows/Fonts/seguisb.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
+    "/usr/share/fonts/noto/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf"
+    "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/google-noto/NotoSans-Bold.ttf"
+    "/usr/share/fonts/truetype/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/truetype/NotoSans-Bold.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf"
+    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/truetype/DejaVuSans-Bold.ttf"
+]
+priv const WORDS_FONTS: [str; 12] = [
+    "C:/Windows/Fonts/segoeui.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/google-noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/truetype/NotoSans-Regular.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans.ttf"
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"
+    "/usr/share/fonts/truetype/DejaVuSans.ttf"
+]
+/// Where characters come from that the fonts above lack, such as ✓, → and ♥. All that are there are used.
+priv const SYMBOL_FONTS: [str; 10] = [
+    "C:/Windows/Fonts/seguisym.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans.ttf"
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"
+    "/usr/share/fonts/truetype/DejaVuSans.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"
+    "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf"
+    "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf"
+    "/usr/share/fonts/truetype/NotoSansSymbols2-Regular.ttf"
+    "/usr/share/fonts/gnu-free/FreeSerif.ttf"
+]
+
+@derive(Copy, Eq)
+pub enum Typeface { Label, Message, Words }
+
+/// One kind of text.
+@derive(Copy, Eq)
+pub struct Face {
+    typeface: Typeface
+    size: f64
+    line: f64
+    tracking: f64 = 0.0
+}
+
+/// The fonts there are. Without any, text takes no room and nothing is drawn.
+pub struct Fonts {
+    priv all: Vec<Font>
+    /// Where in `all` the font of each typeface is, or `NO_FONT`.
+    priv own: [u64; 3]
+    /// From here on come the fonts for what those lack.
+    priv symbols: u64
+}
+
+priv const NO_FONT: u64 = 0xFFFF_FFFF
+
+/// Adds the first of `paths` that holds a usable font, or all that do.
+priv fn Fonts.add(mut f: Fonts, paths: [str], every: bool) -> u64 needs { std.sys.Fs } {
+    let first = NO_FONT
+    for path in paths {
+        let font = try { Font.parse(move std.sys.Fs.read(path)?)? } catch { _ => continue }
+        if first == NO_FONT { first = f.all.len() }
+        f.all.push(move font)
+        if !every { break }
+    }
+    first
+}
+
+pub fn Fonts.load() -> Fonts needs { std.sys.Fs } {
+    let f = Fonts { all: [], own: [NO_FONT; 3], symbols: 0 }
+    f.own = [f.add(LABEL_FONTS, false), f.add(MESSAGE_FONTS, false), f.add(WORDS_FONTS, false)]
+    f.symbols = f.all.len()
+    f.add(SYMBOL_FONTS, true)
+    f
+}
+
+@derive(Copy)
+pub struct Letter {
+    /// Its font's place in `Fonts`.
+    font: u64
+    glyph: u64
+    width: f64
+    space: bool
+}
+
+priv fn Fonts.of(f: Fonts, typeface: Typeface) -> u64 { f.own[match typeface { .Label => 0u64, .Message => 1, .Words => 2 }] }
+
+/// Which font draws a character, and its glyph there.
+priv fn Fonts.find(f: Fonts, typeface: Typeface, c: u32) -> Option<(u64, u64)> {
+    let own = f.of(typeface)
+    let words = f.of(.Words)
+    for at in [own, words] {
+        if at == NO_FONT { continue }
+        let glyph = f.all[at].glyph(c)
+        if glyph != 0 { return .Some((at, glyph)) }
+    }
+    for at in f.symbols..f.all.len() {
+        let glyph = f.all[at].glyph(c)
+        if glyph != 0 { return .Some((at, glyph)) }
+    }
+    .None
+}
+
+/// Whether a character only changes how others look or join, so that without shaping it shows nothing.
+priv fn is_invisible(c: u32) -> bool {
+    c < 32 || c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069)
+        || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || (c >= 0xE0000 && c <= 0xE01EF)
+}
+
+/// Every character of `text` has one letter, so that places in the two match.
+pub fn Fonts.letters(f: Fonts, face: Face, text: str) -> Vec<Letter> {
+    let out: Vec<Letter> = []
+    let own = f.of(face.typeface)
+    for c in text.chars() {
+        if is_invisible(c) {
+            out.push(Letter { font: 0, glyph: 0, width: 0.0, space: false })
+            continue
+        }
+        // A character that no font has shows as its own font's box.
+        let (font, glyph) = f.find(face.typeface, c) ?? (own, 0u64)
+        let width = if font == NO_FONT { 0.0 } else { f.all[font].advance(glyph, face.size) + face.tracking }
+        out.push(Letter { font, glyph, width, space: c == 32 })
+    }
+    out
+}
+
+/// The same, cut with an ellipsis where it is wider than `room`.
+pub fn Fonts.letters_within(f: Fonts, face: Face, text: str, room: f64) -> Vec<Letter> {
+    let letters = f.letters(face, text)
+    if width_of(letters) <= room { return letters }
+    let end = f.letters(face, "…")
+    let left = room - width_of(end)
+    let kept: u64 = 0
+    while kept < letters.len() && left >= letters[kept].width {
+        left -= letters[kept].width
+        kept += 1
+    }
+    letters.truncate(kept)
+    for l in end { letters.push(l) }
+    letters
+}
+
+/// Adds the outlines of `letters` to the path, from `x` in the line that starts at `top`.
+pub fn Paint.trace(mut p: Paint, f: Fonts, face: Face, letters: [Letter], x: f64, top: f64) {
+    let own = f.of(face.typeface)
+    let main = if own == NO_FONT { f.of(.Words) } else { own }
+    if main == NO_FONT { if f.all.is_empty() { return } else { main = 0 } }
+    // All fonts in a line stand on the baseline of its own one, which lies between two pixels to be sharp.
+    let baseline = ((top + f.all[main].baseline(face.size, face.line)) * p.scale).floor() / p.scale
+    let pen = x
+    for l in letters {
+        if l.width > 0.0 && !l.space { f.all[l.font].draw(l.glyph, pen, baseline, face.size, mut p.path) }
+        pen += l.width
+    }
+}
+
+pub fn width_of(letters: [Letter]) -> f64 {
+    let width = 0.0
+    for l in letters { width += l.width }
+    width
+}
+
+/// `letters` without the spaces at the end.
+pub fn without_tail(letters: [Letter]) -> [Letter] {
+    let end = letters.len()
+    while end > 0 && letters[end - 1].space { end -= 1 }
+    letters[0..end]
+}
+
+/// Where each line starts when `letters` wrap at `width`: after a space, or within a word too long for a line.
+pub fn wrap(letters: [Letter], width: f64) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let start: u64 = 0
+    let after_space: u64 = 0
+    let used = 0.0
+    for i in 0..letters.len() {
+        let l = letters[i]
+        if used + l.width > width && !l.space && i > start {
+            start = if after_space > start { after_space } else { i }
+            starts.push(start)
+            used = width_of(letters[start..i])
+        }
+        used += l.width
+        if l.space { after_space = i + 1 }
+    }
+    starts
+}
+
+/// Where line `n` ends.
+pub fn line_end(starts: [u64], n: u64, letters: u64) -> u64 { if n + 1 < starts.len() { starts[n + 1] } else { letters } }
+
+/// A text laid out in lines. It is kept from frame to frame, because a long dictation has thousands of letters.
+pub struct Laid {
+    text: str = ""
+    face: Option<Face> = .None
+    width: f64 = 0.0
+    /// How many letters are final.
+    settled: u64 = 0
+    letters: Vec<Letter> = []
+    starts: Vec<u64> = [0]
+}
+
+pub fn Laid.set(mut l: Laid, fonts: Fonts, face: Face, text: str, settled: u64, width: f64) {
+    if l.text != text || l.width != width || !(l.face is .Some(f) && f == face) {
+        l.text = text.clone()
+        l.face = .Some(face)
+        l.width = width
+        l.letters = fonts.letters(face, text)
+        l.starts = wrap(l.letters, width)
+    }
+    l.settled = std.num.min(settled, l.letters.len())
+}
