@@ -145,18 +145,15 @@ where
         }
         let limit = self.limits.max();
         let mut last_frame = started;
-        let mut stopped: Option<CaptureError> = None;
-        loop {
+        let stopped = loop {
             tokio::select! {
                 biased;
                 _ = self.cancel.changed() => return AudioHoldOutcome::Cancelled,
                 () = tokio::time::sleep_until(started + limit) => {
-                    stopped = Some(CaptureError::TooLong(limit));
-                    break;
+                    break Some(CaptureError::TooLong(limit));
                 }
                 () = tokio::time::sleep_until(last_frame + MIC_TIMEOUT) => {
-                    stopped = Some(CaptureError::MicStopped);
-                    break;
+                    break Some(CaptureError::MicStopped);
                 }
                 changed = self.key.changed() => {
                     if changed.is_err() {
@@ -167,16 +164,13 @@ where
                         self.refuse_key(Refusal::Capturing, count, None);
                     }
                     if self.key.is_over(hold.number) {
-                        break;
+                        break None;
                     }
                 }
                 next = frames.next() => {
                     let queued = match next {
                         Ok(queued) => queued,
-                        Err(error) => {
-                            stopped = Some(CaptureError::Audio(error));
-                            break;
-                        }
+                        Err(error) => break Some(CaptureError::Audio(error)),
                     };
                     last_frame = Instant::now();
                     if hold.includes(&queued) {
@@ -196,24 +190,20 @@ where
                     self.set_state(&EngineState::RecordingAudio { preview: words });
                 }
             }
+        };
+        let mut tail = Vec::new();
+        let stopped = stopped.or_else(|| {
+            take_queued_before(frames, &hold.release, &mut tail)
+                .err()
+                .or_else(|| frames.failure())
+                .map(CaptureError::Audio)
+        });
+        for queued in tail.iter().filter(|q| hold.includes(q)) {
+            pcm.extend_from_slice(&queued.frame);
         }
         if let Some(error) = stopped {
             let clip = (!pcm.is_empty()).then_some(AudioClip(pcm));
             return AudioHoldOutcome::Stopped { clip, error };
-        }
-        let mut tail = Vec::new();
-        let failure = take_queued_before(frames, &hold.release, &mut tail)
-            .err()
-            .or_else(|| frames.failure());
-        if let Some(error) = failure {
-            let clip = (!pcm.is_empty()).then_some(AudioClip(pcm));
-            return AudioHoldOutcome::Stopped {
-                clip,
-                error: error.into(),
-            };
-        }
-        for queued in tail.iter().filter(|q| hold.includes(q)) {
-            pcm.extend_from_slice(&queued.frame);
         }
         if started.elapsed() < MIN_HOLD || pcm.is_empty() {
             return AudioHoldOutcome::Stopped {

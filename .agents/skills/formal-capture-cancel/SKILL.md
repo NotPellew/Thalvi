@@ -87,7 +87,7 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 88,650 distinct states (305,666 generated) with no
+A faithful run here explores 89,592 distinct states (308,422 generated) with no
 error; a warm full check takes about 2 s, and the self-test about 5 s. The model includes
 submit cleanup, preview, confirmation and the separate audio hold. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.
@@ -223,9 +223,9 @@ stateDiagram-v2
   s10 --> settling: load fails
   s10 --> listening: model ready
   s10 --> s7: the microphone failed
-  s11 --> s14: release, cancel or error
+  s11 --> s14: release, cancel, or error (± kept clip)
   s12 --> s11: reads a control
-  s12 --> settling: release, cancel or error
+  s12 --> settling: release, cancel, or error (± kept clip)
   s13 --> s4: queued audio reached the recognizer
   s13 --> settling: recovery finishes
   s13 --> s14: recovery finishes

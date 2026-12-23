@@ -243,8 +243,14 @@ impl<S: Rig> Runner<S> {
                 ..
             })
         );
-        let mode = match outcome {
-            Some(AudioHoldOutcome::Released(clip)) if !requests.ended => {
+        let (clip, stopped) = match outcome {
+            Some(AudioHoldOutcome::Released(clip)) => (Some(clip), None),
+            Some(AudioHoldOutcome::Stopped { clip, error }) => (clip, Some(error)),
+            Some(AudioHoldOutcome::Cancelled) | None => (None, None),
+        };
+        let mode = match (clip, stopped) {
+            (Some(clip), stopped) if !requests.ended => {
+                let target = target.filter(|_| stopped.is_none());
                 let pasting = target.is_some();
                 match self
                     .delivery
@@ -254,19 +260,31 @@ impl<S: Rig> Runner<S> {
                     Ok((file, delivery)) => {
                         while self.audio_copies.try_join_next().is_some() {}
                         self.audio_copies.spawn(file.expire());
-                        Mode::Done {
-                            route: CaptureRoute::Paste,
-                            notice: match delivery {
-                                AudioDelivery::Copied if pasting => {
-                                    "Not pasted · Ctrl+V to attach within 5 min"
+                        if let Some(error) = stopped {
+                            Mode::Failed(Failure {
+                                notice: format!("{error} The recording is on the clipboard."),
+                                kind: FailureKind::Delivery,
+                                ..Failure::of(&error)
+                            })
+                        } else {
+                            Mode::Done {
+                                route: CaptureRoute::Paste,
+                                notice: match delivery {
+                                    AudioDelivery::Copied if pasting => {
+                                        "Not pasted · Ctrl+V to attach within 5 min"
+                                    }
+                                    AudioDelivery::Copied => {
+                                        "Audio copied · Ctrl+V to attach within 5 min"
+                                    }
+                                    AudioDelivery::PasteRequested => {
+                                        "Paste requested · Check the app"
+                                    }
+                                    AudioDelivery::CheckDraft => {
+                                        "Check the app before pasting again"
+                                    }
                                 }
-                                AudioDelivery::Copied => {
-                                    "Audio copied · Ctrl+V to attach within 5 min"
-                                }
-                                AudioDelivery::PasteRequested => "Paste requested · Check the app",
-                                AudioDelivery::CheckDraft => "Check the app before pasting again",
+                                .to_owned(),
                             }
-                            .to_owned(),
                         }
                     }
                     Err(error) => Mode::Failed(Failure {
@@ -275,38 +293,11 @@ impl<S: Rig> Runner<S> {
                     }),
                 }
             }
-            Some(AudioHoldOutcome::Stopped {
-                clip: Some(clip),
-                error,
-            }) if !requests.ended => match self
-                .delivery
-                .copy_audio(engine.recorder(), clip, None)
-                .await
-            {
-                Ok((file, _)) => {
-                    while self.audio_copies.try_join_next().is_some() {}
-                    self.audio_copies.spawn(file.expire());
-                    Mode::Failed(Failure {
-                        notice: format!("{error} The recording is on the clipboard."),
-                        kind: FailureKind::Delivery,
-                        ..Failure::of(&error)
-                    })
-                }
-                Err(copy_error) => Mode::Failed(Failure {
-                    headline: "Could not copy audio".to_owned(),
-                    ..Failure::of(&copy_error)
-                }),
-            },
-            Some(AudioHoldOutcome::Stopped { clip: None, error }) => Mode::Failed(Failure {
+            (None, Some(error)) => Mode::Failed(Failure {
                 kind: FailureKind::Delivery,
                 ..Failure::of(&error)
             }),
-            Some(
-                AudioHoldOutcome::Released(_)
-                | AudioHoldOutcome::Stopped { clip: Some(_), .. }
-                | AudioHoldOutcome::Cancelled,
-            )
-            | None => {
+            _ => {
                 feeder.cancel();
                 Mode::Idle
             }

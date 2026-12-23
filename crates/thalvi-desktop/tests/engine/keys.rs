@@ -300,37 +300,41 @@ async fn an_audio_hold_at_the_time_limit_keeps_the_recording() {
 async fn an_audio_hold_with_a_lost_microphone_keeps_the_recording() {
     LocalSet::new()
         .run_until(async {
-            let (rig, mut engine, mut frames) = Rig::new("{}");
-            let audio = bind(Action::Audio, KeyMode::Hold, "F8");
-            let task = tokio::task::spawn_local(async move {
-                let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
-                    panic!("expected an audio hold");
+            for released in [false, true] {
+                let (rig, mut engine, mut frames) = Rig::new("{}");
+                let audio = bind(Action::Audio, KeyMode::Hold, "F8");
+                let task = tokio::task::spawn_local(async move {
+                    let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
+                        panic!("expected an audio hold");
+                    };
+                    engine.record_audio(&mut frames, hold, true).await
+                });
+                settle().await;
+                rig.press_row(0, &audio).await;
+                rig.feed.send([2; FRAME_SAMPLES]);
+                settle().await;
+                rig.feed.send([3; FRAME_SAMPLES]);
+                rig.feed.fail(AudioError::DeviceLost);
+                if released {
+                    // The engine sees the release before it reads the last frame and the loss.
+                    rig.key.key(0, &audio, false);
+                }
+                let outcome = finished(task).await;
+                let AudioHoldOutcome::Stopped {
+                    clip: Some(clip),
+                    error: CaptureError::Audio(AudioError::DeviceLost),
+                } = outcome
+                else {
+                    panic!("expected a stopped clip with DeviceLost, got {outcome:?}");
                 };
-                engine.record_audio(&mut frames, hold, true).await
-            });
-            settle().await;
-            rig.press_row(0, &audio).await;
-            rig.feed.send([2; FRAME_SAMPLES]);
-            settle().await;
-            rig.feed.send([3; FRAME_SAMPLES]);
-            settle().await;
-            rig.feed.fail(AudioError::DeviceLost);
-            settle().await;
-            let outcome = finished(task).await;
-            let AudioHoldOutcome::Stopped {
-                clip: Some(clip),
-                error: CaptureError::Audio(AudioError::DeviceLost),
-            } = outcome
-            else {
-                panic!("expected a stopped clip with DeviceLost, got {outcome:?}");
-            };
-            assert_eq!(
-                clip.samples(),
-                [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat(),
-                "the audio recorded before the microphone was lost is kept"
-            );
-            assert_eq!(rig.server.calls(), []);
-            assert_eq!(rig.state(), EngineState::Listening);
+                assert_eq!(
+                    clip.samples(),
+                    [[2; FRAME_SAMPLES], [3; FRAME_SAMPLES]].concat(),
+                    "released {released}: the audio recorded before the microphone was lost is kept"
+                );
+                assert_eq!(rig.server.calls(), []);
+                assert_eq!(rig.state(), EngineState::Listening);
+            }
         })
         .await;
 }
