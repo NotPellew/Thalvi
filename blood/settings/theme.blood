@@ -1,0 +1,125 @@
+namespace thalvi_settings
+
+/// The colours of Thalvi's Plain look in one scheme.
+@derive(Copy)
+pub struct Palette {
+    dark: bool
+    bg: ui.Color
+    surface: ui.Color
+    raised: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    border: ui.Color
+    accent: ui.Color
+    on_accent: ui.Color
+    failed: ui.Color
+    pending: ui.Color
+    nav_text: ui.Color
+    primary_hover: ui.Color
+    choice_on: ui.Color
+    nav_bg: ui.Color
+    nav_current: ui.Color
+    nav_hover: ui.Color
+    line_soft: ui.Color
+    row_line: ui.Color
+    field: ui.Color
+    field_edge: ui.Color
+    soft: ui.Color
+    soft_edge: ui.Color
+    soft_hover: ui.Color
+    danger: ui.Color
+    danger_edge: ui.Color
+    danger_hover: ui.Color
+    danger_solid: ui.Color
+    danger_solid_hover: ui.Color
+    info: ui.Color
+    ring: ui.Color
+    knob: ui.Color
+    dead_track: ui.Color
+    dead_knob: ui.Color
+    track: ui.Color
+}
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn palette(dark: bool) -> Palette { if dark { dark_palette() } else { light_palette() } }
+
+priv fn dark_palette() -> Palette {
+    Palette {
+        dark: true
+        bg: rgb(0x141516)
+        surface: rgb(0x27292b)
+        raised: rgb(0x343739)
+        text: rgb(0xf2f4f6)
+        muted: rgb(0xbec3c8)
+        border: rgb(0x565c62)
+        accent: rgb(0x6abaff)
+        on_accent: rgb(0x141516)
+        failed: rgb(0xf09c91)
+        pending: rgb(0xf2bc57)
+        nav_text: rgb(0x82c4fd)
+        primary_hover: rgb(0x63adec)
+        choice_on: rgb(0x263748)
+        nav_bg: rgb(0x1d1f21)
+        nav_current: rgb(0x33373b)
+        nav_hover: rgb(0x292d31)
+        line_soft: rgb(0x3e3e3e)
+        row_line: rgb(0x444a50)
+        field: rgb(0x1a1c1e)
+        field_edge: rgb(0x7a858f)
+        soft: rgb(0x33373b)
+        soft_edge: rgb(0x6c7781)
+        soft_hover: rgb(0x40464c)
+        danger: rgb(0xffaeb5)
+        danger_edge: rgb(0x964c58)
+        danger_hover: rgb(0x4c2932)
+        danger_solid: rgb(0xb0392f)
+        danger_solid_hover: rgb(0x9b3229)
+        info: rgb(0x2b333b)
+        ring: rgb(0xa5afb8)
+        knob: rgb(0xd6d6d6)
+        dead_track: rgb(0x3c3c3c)
+        dead_knob: rgb(0x6e6e6e)
+        track: rgb(0x212121)
+    }
+}
+
+priv fn light_palette() -> Palette {
+    Palette {
+        dark: false
+        bg: rgb(0xe7e8e9)
+        surface: rgb(0xffffff)
+        raised: rgb(0xdfe1e3)
+        text: rgb(0x17191b)
+        muted: rgb(0x484d52)
+        border: rgb(0xa4abb2)
+        accent: rgb(0x1364ab)
+        on_accent: rgb(0xffffff)
+        failed: rgb(0xa3352b)
+        pending: rgb(0x875400)
+        nav_text: rgb(0x145691)
+        primary_hover: rgb(0x2670b2)
+        choice_on: rgb(0xe8f1fa)
+        nav_bg: rgb(0xdddfe1)
+        nav_current: rgb(0xcdd2d7)
+        nav_hover: rgb(0xd5d9dd)
+        line_soft: rgb(0xd5d5d5)
+        row_line: rgb(0xd7dde2)
+        field: rgb(0xf7f8f9)
+        field_edge: rgb(0x79828a)
+        soft: rgb(0xeef0f2)
+        soft_edge: rgb(0x9ea8b0)
+        soft_hover: rgb(0xe1e6eb)
+        danger: rgb(0x9a2536)
+        danger_edge: rgb(0xe4bfc4)
+        danger_hover: rgb(0xf9e1e4)
+        danger_solid: rgb(0xb3261e)
+        danger_solid_hover: rgb(0x9e211a)
+        info: rgb(0xeff4fa)
+        ring: rgb(0x5f6b75)
+        knob: rgb(0xffffff)
+        dead_track: rgb(0xdedede)
+        dead_knob: rgb(0xf8f8f8)
+        track: rgb(0x707070)
+    }
+}

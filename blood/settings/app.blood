@@ -1,0 +1,556 @@
+namespace thalvi_settings
+
+/// What a control says about its last change: that it was applied, or why it was refused.
+pub struct Note { ok: bool, text: str }
+
+/// The form of a new or an edited speech server; its texts are drafts called `server.*`.
+pub struct ServerForm {
+    /// The server's place in the list; none for a new one.
+    at: Option<u64>
+    kind: str
+    key: Secret = Secret {}
+    /// The saved key goes when the form is saved.
+    clear: bool = false
+}
+
+pub struct App {
+    store: Store
+    /// Thalvi's data folder.
+    data: str
+    dark: bool = false
+    system_dark: bool = false
+    page: str = "recognition"
+    query: str = ""
+    /// What was typed and is not saved, by the field's name.
+    drafts: Map<str, str> = Map.new()
+    /// The field whose draft is saved as soon as anything else happens.
+    typing: Option<Field> = .None
+    notes: Map<str, Note> = Map.new()
+    /// Folds and forms the user has opened.
+    open: Set<str> = Set.new()
+    /// The choice whose menu is open, and the button that waits for a yes.
+    menu: str = ""
+    asking: str = ""
+    server: Option<ServerForm> = .None
+    writing_key: Secret = Secret {}
+    /// The key being recorded: a row's name, or empty.
+    recording: str = ""
+    /// Whether the system delivers the keys to record, or the window's own must do.
+    system_keys: bool = false
+    /// Apps that have a name but no window yet, which Thalvi would refuse.
+    new_apps: Vec<str> = []
+    area: Option<Area> = .None
+    microphones: Vec<str> = []
+    microphones_problem: str = ""
+    history: Vec<Entry> = []
+    history_problem: str = ""
+    history_shown: u64 = HISTORY_STEP
+    /// Text on its way to the clipboard, and the area that waits for what is on it.
+    copying: Option<str> = .None
+    pasting: bool = false
+    /// Scrolls the page to its top: a new page starts there.
+    visit: u64 = 0
+}
+
+pub const HISTORY_STEP: u64 = 50
+
+pub enum Act {
+    RemoveEnding { phrase: str }
+    AddEnding
+    RemoveWord { at: u64 }
+    AddWord
+    RemoveReplacement { at: u64 }
+    AddReplacement
+    RemoveSkipped { at: u64 }
+    AddSkipped
+    RemoveApp { name: str }
+    AddApp
+    RemoveScript { at: u64 }
+    AddScript
+    RemoveOpening { at: u64 }
+    AddOpening
+    RemoveStyle { at: u64 }
+    AddStyle
+    RemoveKey { at: u64 }
+    RestoreKeys
+    ClearWritingKey
+    RestorePrompt
+    EditServer { at: Option<u64>, kind: str }
+    CloseServer
+    SaveServer
+    RemoveServer
+    ClearServerKey
+    DeleteEntry { id: str }
+    ClearHistory
+    MoreHistory
+    OpenRecordings
+}
+
+pub enum Msg {
+    Open { page: str }
+    /// Shows another page with a fold open.
+    Jump { page: str, fold: str }
+    Search { text: str }
+    Flip { id: str, on: bool }
+    Choose { id: str, path: Vec<str>, value: str }
+    /// Keeps a choice for a form that is saved as a whole.
+    Keep { id: str, value: str }
+    Menu { id: str }
+    Typed { id: str, text: str }
+    /// A draft that is saved when the field is left.
+    TypedIn { field: Field, text: str }
+    Done
+    Revert { id: str }
+    Secret { id: str, change: ui.FieldChange }
+    Area { field: Field, start: str, input: AreaInput }
+    Fold { id: str }
+    Ask { id: str }
+    Act { act: Act }
+    Copy { id: str, text: str }
+    Record { id: str }
+    Pressed { key: str }
+    KeyTick
+    Pasted { text: str }
+    Tick
+    Close
+}
+
+pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, Desktop } {
+    let s = App { store: Store.open(path), data: data.clone() }
+    s.system_dark = Desktop.dark()
+    s.see_scheme()
+    s.list_microphones()
+    s.read_history()
+    s
+}
+
+priv fn App.see_scheme(mut s: App) {
+    s.dark = match text_at(s.store.used, at("color_scheme"), "system") { "dark" => true, "light" => false, _ => s.system_dark }
+}
+
+priv fn App.list_microphones(mut s: App) needs { Desktop } {
+    s.microphones_problem = ""
+    s.microphones = try { Desktop.microphones()? } catch { Refused { reason } => { s.microphones_problem = reason; [] } }
+}
+
+priv fn App.read_history(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
+    s.history_problem = ""
+    s.history = try { read_history(s.data)? } catch { Refused { reason } => { s.history_problem = reason; [] } }
+}
+
+pub fn App.draft(s: App, id: str, saved: str) -> str { s.drafts.get(id) ?? saved.clone() }
+
+pub fn App.is_open(s: App, id: str) -> bool { s.open.contains(id) }
+
+pub fn App.say(mut s: App, id: str, ok: bool, text: str) { s.notes.insert(id.clone(), Note { ok, text: text.clone() }) }
+
+priv fn App.unsay(mut s: App, id: str) { let _ = s.notes.remove(id) }
+priv fn App.forget(mut s: App, id: str) { let _ = s.drafts.remove(id) }
+priv fn App.unfold(mut s: App, id: str) { let _ = s.open.insert(id.clone()) }
+priv fn App.fold(mut s: App, id: str) { let _ = s.open.remove(id) }
+
+/// Saves `edits` and says next to the control `id` how that went.
+priv fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs } {
+    try {
+        s.store.apply(edits)?
+        s.say(id, true, "Applied.")
+        s.see_scheme()
+        true
+    } catch { Refused { reason } => { s.say(id, false, reason); s.see_scheme(); false } }
+}
+
+/// Saves the field that was typed in, if any.
+pub fn App.settle(mut s: App) needs { std.sys.Fs } {
+    let .Some(field) = s.typing.take() else { return }
+    let .Some(text) = s.drafts.lookup(field.id) else { return }
+    try {
+        let edits = match field.taking {
+            .Writing => writing_edits(s.store.used, s.writing_form())?
+            .WakeFile => { need_file(text.trim())?; field_edits(field, text)? }
+            .ModelFolder => { need_model(text.trim())?; field_edits(field, text)? }
+            _ => field_edits(field, text)?
+        }
+        if !s.save(field.id, edits) { return }
+    } catch { Refused { reason } => { s.say(field.id, false, reason); return } }
+    s.forget(field.id)
+    if field.taking is .Writing {
+        for id in ["writing.url", "writing.model", "writing.api_key", "writing.prompt"] {
+            s.forget(id)
+            if id != field.id { s.unsay(id) }
+        }
+        s.writing_key = Secret {}
+    }
+    if field.taking is .ModelFolder { s.fold("${field.id}.own") }
+    if field.taking is .WakeFile { s.fold("wake.capture.model.own") }
+    if field.path.len() == 3 && field.path[0] == "apps" { s.drop_new_app(field.path[1]) }
+}
+
+priv fn App.drop_new_app(mut s: App, name: str) {
+    let left: Vec<str> = []
+    for other in s.new_apps { if other != name { left.push(other.clone()) } }
+    s.new_apps = left
+}
+
+pub fn App.saved_prompt(s: App) -> str { text_at(s.store.used, at("writing.prompt"), DEFAULT_PROMPT) }
+
+priv fn App.writing_form(s: App) -> WritingForm {
+    let used = s.store.used
+    WritingForm {
+        url: s.draft("writing.url", text_at(used, at("writing.url"), ""))
+        model: s.draft("writing.model", text_at(used, at("writing.model"), ""))
+        prompt: s.draft("writing.prompt", s.saved_prompt())
+        key: if s.writing_key.value().is_empty() { .None } else { .Some(s.writing_key.value()) }
+    }
+}
+
+priv fn need_file(path: str) needs { std.sys.Fs } fails { Refused } {
+    if !(std.sys.Fs.exists(path) ?? false) { fail Refused { reason: "There is no file at $path." } }
+}
+
+priv fn need_model(folder: str) needs { std.sys.Fs } fails { Refused } {
+    if folder.is_empty() { fail Refused { reason: "Type the folder path first." } }
+    for name in ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"] {
+        if !(std.sys.Fs.exists(std.path.join(folder, name)) ?? false) { fail Refused { reason: "The folder $folder has no $name." } }
+    }
+}
+
+pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+    let stays = match msg {
+        .TypedIn { field, .. } | .Area { field, .. } => match s.typing { .Some(typing) => typing.id == field.id, .None => true }
+        .Secret { .. } | .Tick | .Pasted { .. } | .Revert { .. } => true
+        _ => false
+    }
+    if !stays { s.settle() }
+    if !(msg is .Menu { .. } | .Tick | .Pasted { .. }) { s.menu = "" }
+    if !(msg is .KeyTick | .Pressed { .. } | .Tick) && !s.recording.is_empty() { s.stop_recording() }
+    match msg {
+        .Open { page } => s.go(page)
+        .Jump { page, fold } => {
+            s.go(page)
+            if !fold.is_empty() { s.unfold(fold) }
+        }
+        .Search { text } => s.query = text.clone()
+        .Flip { id, on } => {
+            try { let _ = s.save(id, flip_edits(s.store.used, id, on)?) } catch { Refused { reason } => s.say(id, false, reason) }
+        }
+        .Choose { id, path, value } => {
+            if value == OWN {
+                s.unfold("$id.own")
+                return
+            }
+            s.fold("$id.own")
+            if id == "server" {
+                for entry in items_at(s.store.used, at("stt.entries")) { s.unsay("server.${text_at(entry, ["id"], "")}") }
+            }
+            let note = if id == "server" { "server.$value" } else { id.clone() }
+            let _ = s.save(note, choice_edits(s.store.used, id, path, value))
+        }
+        .Keep { id, value } => {
+            s.drafts.insert(id.clone(), value.clone())
+            if id == "server.kind" { if s.server.take() is .Some(form) { s.edit_server(form.at, value) } }
+        }
+        .Menu { id } => s.menu = if s.menu == id { "" } else { id.clone() }
+        .Typed { id, text } => { s.drafts.insert(id.clone(), text.clone()) }
+        .TypedIn { field, text } => {
+            s.drafts.insert(field.id.clone(), text.clone())
+            s.typing = .Some(field.clone())
+        }
+        .Done => {}
+        .Revert { id } => {
+            s.forget(id)
+            s.unsay(id)
+            s.typing = .None
+            if id == "writing.api_key" { s.writing_key = Secret {} }
+        }
+        .Secret { id, change } => {
+            if id == "server.api_key" {
+                if s.server.take() is .Some(form) { form.key.change(change); s.server = .Some(form) }
+                return
+            }
+            s.writing_key.change(change)
+            s.drafts.insert(id.clone(), "")
+            s.typing = .Some(field_at(id, .Writing))
+        }
+        .Area { field, start, input } => s.type_in_area(field, start, input)
+        .Pasted { text } => s.paste_in_area(text)
+        .Fold { id } => if s.is_open(id) { s.fold(id) } else { s.unfold(id) }
+        .Ask { id } => s.asking = id.clone()
+        .Act { act } => { s.asking = ""; s.act(act, mut c) }
+        .Copy { id, text } => { s.copying = .Some(text.clone()); s.say(id, true, "Copied to the clipboard.") }
+        .Record { id } => {
+            s.unsay(id)
+            s.recording = id.clone()
+            s.system_keys = Desktop.keys_start()
+        }
+        .KeyTick => if Desktop.keys_next() is .Some(key) { s.record(key) }
+        .Pressed { key } => s.record(key)
+        .Tick => {
+            s.system_dark = Desktop.dark()
+            let _ = s.store.reload()
+            s.see_scheme()
+        }
+        .Close => c.quit()
+    }
+}
+
+/// The value of a choice that shows a field for a path of the user's own.
+pub const OWN: str = "__own"
+
+priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+    s.page = page.clone()
+    s.query = ""
+    s.visit += 1
+    if page == "history" { s.read_history() }
+    if page == "listening" { s.list_microphones() }
+}
+
+priv fn App.stop_recording(mut s: App) needs { Desktop } {
+    if s.system_keys { Desktop.keys_stop() }
+    s.recording = ""
+}
+
+/// Uses the key that was pressed for the row that asked for one; Escape keeps the old one.
+priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop } {
+    let id = s.recording.clone()
+    s.stop_recording()
+    if id.is_empty() || key.ends_with("Escape") { return }
+    let edits: Vec<Edit> = if id == "keys.new" {
+        let row = std.json.object()
+        row.push("action", text_value("dictate"))
+        row.push("mode", text_value("hold"))
+        row.push("key", text_value(key))
+        [set_to(at("keys.${items_at(s.store.used, ["keys"]).len()}"), (move row).finish())]
+    } else { [set_to(if id == "control_key" { at(id) } else { at("$id.key") }, text_value(key))] }
+    if !s.save(id, edits) {
+        let reason = (s.notes.get(id) ?? Note { ok: false, text: "" }).text
+        let shown = if reason.starts_with("The key \"$key\" is not a key name") {
+            "${key_label(key)} can't be used as a key. Use a letter, a digit, Space or F1 to F12, alone or with Ctrl, Shift, Alt or Win."
+        } else { key_label(reason) }
+        s.say(id, false, shown)
+    }
+}
+
+/// Adds `item` to the list at `path`, or says what is wrong; the drafts in `from` go once it is saved.
+priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> bool needs { std.sys.Fs } {
+    let n = items_at(s.store.used, at(path)).len()
+    let edit = if n == 0 {
+        let items = std.buf.new<std.json.Value>()
+        items.push(move item)
+        set_to(at(path), std.json.Value.List { items: move items })
+    } else { set_to(at("$path.$n"), move item) }
+    if !s.save(path, [edit]) { return false }
+    for id in from.split(" ") { s.forget(id) }
+    s.unsay(path)
+    true
+}
+
+/// Removes an item of the list at `path`, and the list with its last item where `whole` says so.
+priv fn App.remove_item(mut s: App, path: str, i: u64, whole: bool) needs { std.sys.Fs } {
+    let last = items_at(s.store.used, at(path)).len() == 1
+    if s.save(path, [removal(if last && whole { at(path) } else { at("$path.$i") })]) { s.unsay(path) }
+    s.forget_drafts("$path.")
+}
+
+/// Drops drafts and notes that name places in a list that has moved.
+priv fn App.forget_drafts(mut s: App, prefix: str) {
+    let ids: Vec<str> = []
+    for id in s.drafts.keys_view() { if id.starts_with(prefix) { ids.push(id.clone()) } }
+    for id in s.notes.keys_view() { if id.starts_with(prefix) { ids.push(id.clone()) } }
+    for id in ids { s.forget(id); s.unsay(id) }
+}
+
+priv fn pair(a: str, x: str, b: str, y: str) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push(a, text_value(x))
+    o.push(b, text_value(y))
+    o
+}
+
+priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+    let used = s.store.used.clone()
+    match act {
+        .RemoveEnding { phrase } => if s.save("endings", [removal(at_in("endings", phrase))]) { s.unsay("endings") }
+        .AddEnding => {
+            let words = normal_phrase(s.draft("new.ending", ""))
+            if words.is_empty() { s.say("endings", false, "Type the phrase to add first."); return }
+            if keys_at(used, ["endings"]).contains(words) { s.say("endings", false, "“$words” is already in the list."); return }
+            if s.save("endings", [set_to(at_in("endings", words), text_value(s.draft("new.ending.action", "paste")))]) {
+                s.forget("new.ending")
+                s.unsay("endings")
+                c.focus(s.field_place(0, "endings", "add", "new.ending"))
+            }
+        }
+        .RemoveWord { at: i } => s.remove_item("stt.phrases", i, true)
+        .AddWord => {
+            let word = s.draft("new.word", "").trim().clone()
+            if word.is_empty() { s.say("stt.phrases", false, "Type the word to add first."); return }
+            if texts_at(used, at("stt.phrases")).contains(word) { s.say("stt.phrases", false, "$word is already in the list."); return }
+            if s.add("stt.phrases", text_value(word), "new.word") { c.focus(s.field_place(1, "stt.phrases", "add", "new.word")) }
+        }
+        .RemoveReplacement { at: i } => s.remove_item("stt.replacements", i, true)
+        .AddReplacement => {
+            let rule = pair("heard", s.draft("new.heard", ""), "written", s.draft("new.written", ""))
+            if s.add("stt.replacements", (move rule).finish(), "new.heard new.written") { c.focus(s.field_place(1, "stt.replacements", "add", "new.heard")) }
+        }
+        .RemoveSkipped { at: i } => s.remove_item("audio.skip", i, false)
+        .AddSkipped => {
+            let name = s.draft("new.skipped", "").trim().clone()
+            if name.is_empty() { s.say("audio.skip", false, "Type the app name to add first."); return }
+            for other in texts_at(used, at("audio.skip")) {
+                if std.text.eq_fold(other, name) { s.say("audio.skip", false, "$name is already on the list."); return }
+            }
+            if s.add("audio.skip", text_value(name), "new.skipped") { s.fold("audio.skip.new") }
+        }
+        .RemoveApp { name } => {
+            if s.new_apps.contains(name) { s.drop_new_app(name); s.unsay("apps") }
+            else if s.save("apps", [removal(at_in("apps", name))]) { s.unsay("apps") }
+            s.forget_drafts("apps.$name.")
+        }
+        .AddApp => {
+            let name = s.draft("new.app", "").trim().clone()
+            if name.is_empty() { s.say("apps", false, "Type the app's name first."); return }
+            if keys_at(used, ["apps"]).contains(name) || s.new_apps.contains(name) { s.say("apps", false, "An app named $name already exists."); return }
+            s.new_apps.push(name.clone())
+            s.unfold("app.$name")
+            s.forget("new.app")
+            s.say("apps", true, "Give $name its window classes or executables to save it.")
+        }
+        .RemoveScript { at: i } => s.remove_item("scripts", i, false)
+        .AddScript => {
+            let (phrase, destination) = (s.draft("new.script.phrase", ""), s.draft("new.script.destination", ""))
+            if blank(phrase) || blank(destination) { s.say("scripts", false, "Type the phrase and the destination first."); return }
+            let script = pair("phrase", phrase, "action", s.draft("new.script.action", "open_url"))
+            script.push("destination", text_value(destination))
+            let _ = s.add("scripts", (move script).finish(), "new.script.phrase new.script.destination")
+        }
+        .RemoveOpening { at: i } => s.remove_item("writing.openings", i, true)
+        .AddOpening => {
+            let phrase = opening_words(s.draft("new.opening", ""))
+            if phrase.is_empty() { s.say("writing.openings", false, "Type the phrase to add first."); return }
+            for known in items_at(used, at("writing.openings")) {
+                if opening_words(text_at(known, ["phrase"], "")) == phrase { s.say("writing.openings", false, "“$phrase” is already in the list."); return }
+            }
+            if !has_endpoint(used) { s.say("writing.openings", false, "Set the writing endpoint first: the address and the model."); return }
+            let _ = s.add("writing.openings", pair("phrase", phrase, "prompt", s.saved_prompt()).finish(), "new.opening")
+        }
+        .RemoveStyle { at: i } => s.remove_item("writing.apps", i, true)
+        .AddStyle => {
+            let name = s.draft("new.style.app", "").trim().clone()
+            if name.is_empty() { s.say("writing.apps", false, "Type the app name to add first."); return }
+            if !has_endpoint(used) { s.say("writing.apps", false, "Set the writing endpoint first: the address and the model."); return }
+            let style = pair("app", name, "prompt", s.saved_prompt())
+            let title = s.draft("new.style.title", "").trim().clone()
+            if !title.is_empty() { style.push("title", text_value(title)) }
+            if s.add("writing.apps", (move style).finish(), "new.style.app new.style.title") { s.fold("writing.apps.new") }
+        }
+        .RemoveKey { at: i } => {
+            if s.save("keys.$i", [removal(at("keys.$i"))]) { s.forget_drafts("keys."); s.fold("keys.$i") }
+        }
+        .RestoreKeys => if s.save("keys.new", [set_to(["keys"], default_keys())]) { s.forget_drafts("keys.") }
+        .ClearWritingKey => {
+            s.writing_key = Secret {}
+            let _ = s.save("writing.api_key", [removal(at("writing.api_key"))])
+        }
+        .RestorePrompt => {
+            s.area = .None
+            s.forget("writing.prompt")
+            let _ = s.save("writing.prompt", [removal(at("writing.prompt"))])
+        }
+        .EditServer { at: i, kind } => {
+            s.edit_server(i, kind)
+            c.focus(s.field_place(0, if kind == "on_device" { "server" } else { "servers" }, "form,part server.name", "server.name"))
+        }
+        .CloseServer => s.close_server()
+        .SaveServer => s.save_server()
+        .RemoveServer => {
+            if s.server is .Some(form) && form.at is .Some(i) {
+                if s.save("server.form", [removal(at("stt.entries.$i"))]) { s.close_server(); s.say("servers", true, "Applied.") }
+            }
+        }
+        .ClearServerKey => {
+            if s.server.take() is .Some(form) { form.clear = true; s.server = .Some(form) }
+            c.focus(s.field_place(0, "servers", "form,where,part server.api_key", "server.api_key"))
+        }
+        .DeleteEntry { id } => {
+            try { delete_entry(s.data, id)?; s.read_history() } catch { Refused { reason } => s.history_problem = reason }
+            s.forget_drafts("history.entry.")
+        }
+        .ClearHistory => {
+            try { clear_history(s.data)?; s.read_history() } catch { Refused { reason } => s.history_problem = reason }
+        }
+        .MoreHistory => s.history_shown += HISTORY_STEP
+        .OpenRecordings => {
+            let folder = std.path.join(s.data, "recordings")
+            if !(std.sys.Fs.exists(folder) ?? false) { s.say("recordings.folder", false, "Nothing has been recorded yet. Turn a recording on in the settings.") }
+            else if !Desktop.open_folder(folder) { s.say("recordings.folder", false, "The folder $folder could not be opened.") }
+            else { s.unsay("recordings.folder") }
+        }
+    }
+}
+
+/// The name a new server of this kind starts with.
+priv fn kind_name(kind: str) -> str {
+    match kind { "realtime" => "Realtime transcription (WebSocket)", "open_ai" => "OpenAI transcriptions", _ => "On this computer" }
+}
+
+priv fn App.free_name(s: App, base: str) -> str {
+    let taken: Set<str> = Set.new()
+    for entry in items_at(s.store.used, at("stt.entries")) { taken.insert(std.text.lower(text_at(entry, ["name"], ""))) }
+    let name = base.clone()
+    let n: u64 = 2
+    while taken.contains(std.text.lower(name)) { name = "$base $n"; n += 1 }
+    name
+}
+
+/// Opens the form of the server at place `i`, or of a new one.
+priv fn App.edit_server(mut s: App, i: Option<u64>, kind: str) {
+    s.close_server()
+    if i is .Some(place) {
+        let entry = lookup(s.store.used, at("stt.entries.$place")) ?? .Null
+        for name in ["name", "address", "model", "language"] { s.drafts.insert("server.$name", text_at(entry, [name.clone()], "")) }
+        s.drafts.insert("server.request", text_at(entry, ["request"], "transcriptions"))
+        s.server = .Some(ServerForm { at: i, kind: text_at(entry, ["kind"], "") })
+        return
+    }
+    s.drafts.insert("server.name", s.free_name(kind_name(kind)))
+    s.server = .Some(ServerForm { at: .None, kind: kind.clone() })
+}
+
+priv fn App.close_server(mut s: App) {
+    s.server = .None
+    s.forget_drafts("server.")
+    s.unsay("servers")
+}
+
+priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(form) = s.server else { return }
+    let entries = items_at(s.store.used, at("stt.entries"))
+    let place = form.at ?? entries.len()
+    let entry: std.json.Value = if form.at is .Some(i) { entries[i].clone() } else {
+        let made = pair("kind", form.kind, "id", "e-${std.time.wall_ns()}")
+        made.push("active", flag_value(false))
+        (move made).finish()
+    }
+    let name = s.draft("server.name", "").trim().clone()
+    for i in 0..entries.len() {
+        if i != place && std.text.lower(text_at(entries[i], ["name"], "")) == std.text.lower(name) {
+            s.say("server.form", false, "Two recognizers are called \"$name\". Give each its own name.")
+            return
+        }
+    }
+    entry = edited(entry, set_to(["name"], text_value(name)))
+    if form.kind != "on_device" {
+        for part in ["address", "model"] { entry = edited(entry, set_to([part.clone()], text_value(s.draft("server.$part", "").trim()))) }
+        if !form.key.value().is_empty() { entry = edited(entry, set_to(["api_key"], text_value(form.key.value()))) }
+        else if form.clear { entry = edited(entry, removal(["api_key"])) }
+    }
+    if form.kind == "open_ai" {
+        entry = edited(entry, set_to(["request"], text_value(s.draft("server.request", "transcriptions"))))
+        entry = edited(entry, set_to(["language"], text_value(s.draft("server.language", "").trim())))
+    }
+    try { check_server(entry)? } catch { Refused { reason } => { s.say("server.form", false, reason); return } }
+    if s.save("server.form", [set_to(at("stt.entries.$place"), entry)]) {
+        s.close_server()
+        s.say("servers", true, "Applied.")
+    }
+}

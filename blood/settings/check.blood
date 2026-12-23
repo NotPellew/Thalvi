@@ -1,0 +1,486 @@
+namespace thalvi_settings
+
+/// Why Thalvi would not take a setting, in the words of its own settings loader.
+pub struct Refused { reason: str }
+
+/// A setting in the file that Thalvi ignores, and why.
+pub struct Ignored { key: str, reason: str }
+
+/// The settings Thalvi knows, in the order it reads them: a later one may depend on an earlier one.
+priv const KEYS: str = "wake cues ending_pause capture_limits endings stt apps scripts overlay microphone look color_scheme update_channel recordings history start_at_login show_in_menu keys desktop_control control_key audio writing gnome_paste"
+priv const MAX_LIST: u64 = 100
+priv const LANGUAGES: str = " aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu "
+/// Digits, letters, Space, the function keys and AltGr: the keys Thalvi can bind.
+priv const FUNCTION_KEYS: str = " F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 "
+
+/// Every setting in `root` that Thalvi would ignore, as its own loader finds them.
+pub fn ignored(root: std.json.Value) -> Vec<Ignored> {
+    let out: Vec<Ignored> = []
+    let kept: std.json.Value = std.json.Value.parse("{}") ?? .Null
+    let present = keys_at(root, [])
+    for key in KEYS.split(" ") {
+        let times: u64 = 0
+        for k in present { if k == key { times += 1 } }
+        if times == 0 { continue }
+        try {
+            if times > 1 { refuse("duplicate field `$key`")? }
+            let v = lookup(root, [key.clone()]) ?? .Null
+            distinct_fields(v)?
+            check_key(key, v, kept)?
+            kept = edited(kept, set_to([key.clone()], v.clone()))
+        } catch { Refused { reason } => out.push(Ignored { key: key.clone(), reason }) }
+    }
+    out
+}
+
+priv fn refuse(reason: str) fails { Refused } { fail Refused { reason: reason.clone() } }
+
+priv fn need(ok: bool, reason: str) fails { Refused } { if !ok { refuse(reason)? } }
+
+priv fn distinct_fields(v: std.json.Value) fails { Refused } {
+    match v {
+        .Object { keys, values } => {
+            let seen: Set<str> = Set.new()
+            for i in 0..keys.len() {
+                need(seen.insert(keys[i].clone()), "duplicate field `${keys[i]}`")?
+                distinct_fields(values[i])?
+            }
+        }
+        .List { items } => { for i in 0..items.len() { distinct_fields(items[i])? } }
+        _ => {}
+    }
+}
+
+/// Refuses `v` unless it is an object with only the space-separated `fields`.
+priv fn object(v: std.json.Value, fields: str) fails { Refused } {
+    let .Object { keys, .. } = v else { fail Refused { reason: "invalid type: expected an object" } }
+    let known = fields.split(" ")
+    for i in 0..keys.len() { need(known.contains(keys[i]), "unknown field `${keys[i]}`")? }
+}
+
+priv fn member(v: std.json.Value, name: str) -> Option<std.json.Value> { lookup(v, [name.clone()]) }
+
+/// Whether `name` is one of the space-separated `names`.
+pub fn listed(names: str, name: str) -> bool { names.split(" ").contains(name) }
+
+priv fn is_text(v: std.json.Value) -> bool { v is .Str { .. } }
+
+/// Refuses the named members unless each is absent, or true or false.
+priv fn switches(v: std.json.Value, names: str) fails { Refused } {
+    for name in names.split(" ") {
+        if member(v, name) is .Some(m) { need(m is .Bool { .. }, "`$name` must be true or false")? }
+    }
+}
+
+/// The text member called `name`; none when it is absent, or null where `nullable`.
+priv fn text(v: std.json.Value, name: str, nullable: bool) -> Option<str> fails { Refused } {
+    let .Some(m) = member(v, name) else { return .None }
+    if m is .Str { value } { return .Some(value.clone()) }
+    need(nullable && m is .Null, "`$name` must be text")?
+    .None
+}
+
+priv fn required_text(v: std.json.Value, name: str) -> str fails { Refused } {
+    let .Some(t) = text(v, name, false)? else { fail Refused { reason: "missing field `$name`" } }
+    t
+}
+
+/// The items of a list member; none when it is absent.
+priv fn list(v: std.json.Value, name: str) -> Vec<std.json.Value> fails { Refused } {
+    let .Some(m) = member(v, name) else { return [] }
+    need(m is .List { .. }, "`$name` must be a list")?
+    items_at(m, [])
+}
+
+priv fn texts(v: std.json.Value, name: str) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    for item in list(v, name)? {
+        need(is_text(item), "`$name` must be a list of texts")?
+        if item is .Str { value } { out.push(value.clone()) }
+    }
+    out
+}
+
+pub fn chars(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+pub fn blank(s: str) -> bool { s.trim().is_empty() }
+
+priv fn number(v: std.json.Value, name: str, low: f64, high: f64, whole: bool, reason: str) fails { Refused } {
+    let .Some(m) = member(v, name) else { return }
+    if m is .Null { return }
+    let .Number { value } = m else { fail Refused { reason: reason.clone() } }
+    let n = std.num.parse_f64(value.text) ?? high + 1.0
+    need(n >= low && n <= high, reason)?
+    if whole { need(is_whole(value.text), reason)? }
+}
+
+priv fn is_whole(digits: str) -> bool {
+    try { let _ = std.num.parse_u64(digits)?; true } catch { std.Overflow { .. } | std.Malformed { .. } => false }
+}
+
+/// Whether `url` is an address of one of the space-separated `schemes` with a host and no
+/// credentials, and, where it is a server's base address, no query or fragment.
+pub fn address_ok(url: str, schemes: str, base: bool) -> bool {
+    let text = url.trim()
+    let parsed = try { std.url.parse(text)? } catch { std.Malformed { .. } => return false }
+    listed(schemes, parsed.scheme) && !parsed.host.is_empty() && parsed.username().is_empty() && parsed.password().is_empty()
+        && (!base || (!text.contains("?") && !text.contains("#")))
+}
+
+priv fn check_key(key: str, v: std.json.Value, kept: std.json.Value) fails { Refused } {
+    match key {
+        "wake" => check_wake(v)?
+        "cues" => { object(v, "wake provisional cancelled accepted error")?; switches(v, "wake provisional cancelled accepted error")? }
+        "overlay" => { object(v, "show draft")?; switches(v, "show draft")? }
+        "recordings" => { object(v, "metrics text audio")?; switches(v, "metrics text audio")? }
+        "start_at_login" | "show_in_menu" | "desktop_control" | "gnome_paste" => need(v is .Bool { .. }, "`$key` must be true or false")?
+        "look" => need(one_of(v, "plain gunmetal holo neon"), "look must be plain, gunmetal, holo or neon.")?
+        "color_scheme" => need(one_of(v, "system light dark"), "color_scheme must be system, light or dark.")?
+        "update_channel" => need(one_of(v, "stable development"), "update_channel must be stable or development.")?
+        "ending_pause" => {
+            object(v, "paste submit task")?
+            for name in ["paste", "submit", "task"] { number(v, name, 0.0, 5.0, false, "The $name pause must be a number of seconds from 0 to 5.")? }
+        }
+        "capture_limits" => {
+            object(v, "idle max")?
+            number(v, "idle", 10.0, 600.0, true, "The idle limit must be a whole number of seconds from 10 to 600.")?
+            number(v, "max", 60.0, 3600.0, true, "The max limit must be a whole number of seconds from 60 to 3600.")?
+        }
+        "history" => {
+            object(v, "enabled limit")?
+            switches(v, "enabled")?
+            number(v, "limit", 1.0, 1000.0, true, "The history limit must be a whole number of entries from 1 to 1000.")?
+        }
+        "endings" => check_endings(v)?
+        "stt" => check_speech(v)?
+        "apps" => {
+            need(v is .Object { .. }, "`apps` must be an object")?
+            for name in keys_at(v, []) { check_app(name, member(v, name) ?? .Null)? }
+        }
+        "scripts" => check_scripts(v, kept)?
+        "microphone" => {
+            need(v is .Null || is_text(v), "`microphone` must be text")?
+            if v is .Str { value } { need(!blank(value), "microphone must be nonempty text.")? }
+        }
+        "keys" => if !(v is .Null) { check_keys(v)? }
+        "control_key" => if !(v is .Null) {
+            let .Str { value } = v else { fail Refused { reason: "`control_key` must be text" } }
+            check_key_name(value)?
+        }
+        "audio" => {
+            object(v, "paste skip")?
+            switches(v, "paste")?
+            for app in texts(v, "skip")? { need(!blank(app), "audio.skip needs an app name in each entry.")? }
+        }
+        "writing" => if !(v is .Null) { check_writing(v)? }
+        _ => {}
+    }
+    if key == "keys" || key == "desktop_control" || key == "control_key" { check_control(edited(kept, set_to([key.clone()], v.clone())))? }
+}
+
+priv fn one_of(v: std.json.Value, names: str) -> bool {
+    if v is .Str { value } { listed(names, value) } else { false }
+}
+
+priv fn check_wake(v: std.json.Value) fails { Refused } {
+    object(v, "capture enabled")?
+    switches(v, "enabled")?
+    let .Some(capture) = member(v, "capture") else { return }
+    object(capture, "model threshold")?
+    let model = required_text(capture, "model")?
+    need(listed("hey_thalvi hey_mycroft hey_jarvis", model) || is_wake_file(model),
+        "Unknown wake model \"$model\". Use hey_thalvi, hey_mycroft, hey_jarvis, or the path of an .onnx file.")?
+    let wrong = "A wake threshold must be above 0 and at most 1."
+    number(capture, "threshold", 0.0, 1.0, false, wrong)?
+    need((std.num.parse_f64(number_at(capture, ["threshold"], "1")) ?? 0.0) > 0.0, wrong)?
+}
+
+/// Whether `path` names a file with the extension `onnx`; a bare `.onnx` has none.
+priv fn is_wake_file(path: str) -> bool {
+    let name = file_name(path)
+    name.ends_with(".onnx") && name != ".onnx"
+}
+
+pub fn file_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Lowercase with single spaces, as spoken phrases are compared.
+pub fn normal_phrase(phrase: str) -> str { std.text.join(std.text.split_whitespace(std.text.lower(phrase)), " ") }
+
+priv fn check_endings(v: std.json.Value) fails { Refused } {
+    need(v is .Object { .. }, "`endings` must be an object")?
+    let phrases: Set<str> = Set.new()
+    let actions: Set<str> = Set.new()
+    for phrase in keys_at(v, []) {
+        let words = normal_phrase(phrase)
+        need(!words.is_empty(), "An ending phrase must not be empty.")?
+        need(phrases.insert(words.clone()), "Ending phrases must be distinct.")?
+        let action = text_at(v, [phrase.clone()], "")
+        need(listed("paste write submit task scratch cancel", action), "unknown ending `$action`")?
+        actions.insert(action)
+    }
+    // Thalvi adds its own write phrase to a file from before there was one.
+    if !phrases.contains("write that out") { actions.insert("write") }
+    need(actions.len() == 6, "Configure paste, write, submit, task, scratch, and cancel endings.")?
+}
+
+priv fn check_speech(v: std.json.Value) fails { Refused } {
+    if v is .Null { return }
+    object(v, "entries phrases replacements learn_from_corrections")?
+    if !(member(v, "learn_from_corrections") is .Some(m) && m is .Null) { switches(v, "learn_from_corrections")? }
+    if member(v, "entries") is .Some(entries) && !(entries is .Null) {
+        let names: Set<str> = Set.new()
+        let ids: Set<str> = Set.new()
+        let active: u64 = 0
+        for entry in list(v, "entries")? {
+            check_server(entry)?
+            let name = text_at(entry, ["name"], "").trim().clone()
+            need(names.insert(std.text.lower(name)), "Two speech servers are called \"$name\". Give each its own name.")?
+            need(ids.insert(text_at(entry, ["id"], "").trim().clone()), "Speech server \"$name\" has no id, or one that is too long or shared with another.")?
+            if flag_at(entry, ["active"], false) { active += 1 }
+        }
+        need(active == 1, "Exactly one live speech server must be active: a realtime recognizer or this computer.")?
+    }
+    let words = texts(v, "phrases")?
+    need(words.len() <= MAX_LIST, "The word list can hold at most 100 entries.")?
+    for word in words { need(!blank(word) && chars(word.trim()) <= 40, "Each word list entry must be 1 to 40 characters.")? }
+    let rules = list(v, "replacements")?
+    need(rules.len() <= MAX_LIST, "Replacements can hold at most 100 entries.")?
+    let heard: Vec<str> = []
+    for rule in rules {
+        object(rule, "heard written")?
+        let from = required_text(rule, "heard")?
+        let to = required_text(rule, "written")?
+        need(chars(from) >= 1 && chars(from) <= 60, "Heard phrases must be 1 to 60 characters.")?
+        need(!opening_words(from).is_empty(), "A heard phrase must contain a letter or digit.")?
+        need(chars(to) >= 1 && chars(to) <= 60, "Written replacements must be 1 to 60 characters.")?
+        for known in heard { need(!std.text.eq_fold(known, from), "Each heard phrase must be unique, ignoring case.")? }
+        heard.push(from)
+    }
+}
+
+/// Checks one speech server as it is added or edited, whether or not it is in use.
+pub fn check_server(entry: std.json.Value) fails { Refused } {
+    let kind = required_text(entry, "kind")?
+    match kind {
+        "realtime" => object(entry, "kind id name active address model api_key")?
+        "open_ai" => object(entry, "kind id name active address model api_key request language")?
+        "on_device" => object(entry, "kind id name active model")?
+        _ => refuse("unknown speech server kind `$kind`")?
+    }
+    switches(entry, "active")?
+    let name = required_text(entry, "name")?.trim().clone()
+    need(!name.is_empty() && chars(name) <= 60, "Every speech server needs a name of 1 to 60 characters.")?
+    let id = required_text(entry, "id")?
+    need(!blank(id) && chars(id.trim()) <= 64, "Speech server \"$name\" has no id, or one that is too long or shared with another.")?
+    if kind == "on_device" {
+        if text(entry, "model", true)? is .Some(model) {
+            need(listed("nemotron_160ms unified_160ms parakeet_tdt_v3 whisper_turbo_cpu whisper_turbo_vulkan", model) || model.contains("/") || model.contains("\\"),
+                "Speech server \"$name\": Unknown speech model \"$model\". Use nemotron_160ms, unified_160ms, parakeet_tdt_v3 or the path of a folder holding encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx and tokens.txt.")?
+        }
+        return
+    }
+    let _ = text(entry, "api_key", false)?
+    let address = required_text(entry, "address")?
+    if kind == "realtime" {
+        need(address_ok(address, "ws wss", true), "Speech server \"$name\": the address must be a ws or wss URL with a host and no credentials, query or fragment.")?
+    } else {
+        need(address_ok(address, "http https", true), "Speech server \"$name\": the address must be an http or https URL with a host, no credentials, query or fragment.")?
+    }
+    need(!blank(required_text(entry, "model")?), "Speech server \"$name\": the model must be nonempty text.")?
+    if kind == "open_ai" {
+        let request = text(entry, "request", false)? ?? "transcriptions"
+        need(request == "transcriptions" || request == "chat", "unknown request `$request`")?
+        let language = std.text.lower((text(entry, "language", false)? ?? "").trim())
+        need(language.is_empty() || (language.len() == 2 && LANGUAGES.contains(" $language ")),
+            "Speech server \"$name\": the language must be a two-letter ISO 639-1 code such as de, or empty.")?
+    }
+}
+
+priv fn check_app(name: str, app: std.json.Value) fails { Refused } {
+    object(app, "classes executables input_keys references")?
+    let classes = texts(app, "classes")?
+    let executables = texts(app, "executables")?
+    need(classes.len() + executables.len() > 0, "apps.$name needs window classes or executables.")?
+    for c in classes { need(!blank(c), "apps.$name window class must be nonempty text.")? }
+    for e in executables { need(!blank(e), "apps.$name executable must be nonempty text.")? }
+    let keys = texts(app, "input_keys")?
+    for k in keys { need(!blank(k), "apps.$name key must be nonempty text.")? }
+    for i in 0..keys.len() {
+        let key = keys[i].trim()
+        let ok = if i + 1 < keys.len() { listed("ctrl shift alt logo", std.text.lower(key)) } else { is_key_symbol(key) }
+        need(ok, "Input keys must be modifiers followed by one named key.")?
+    }
+    if text(app, "references", true)? is .Some(r) { need(r == "t3-pull-request", "unknown references `$r`")? }
+}
+
+priv fn is_key_symbol(s: str) -> bool {
+    for c in s.chars() { if !(c < 128 && (c == 95 || std.text.is_alphanumeric(std.text.Char(c)))) { return false } }
+    true
+}
+
+priv fn check_scripts(v: std.json.Value, kept: std.json.Value) fails { Refused } {
+    need(v is .List { .. }, "`scripts` must be a list")?
+    let apps = keys_at(kept, ["apps"])
+    let phrases: Set<str> = Set.new()
+    let lost = ""
+    let labels: Vec<str> = []
+    for script in items_at(v, []) {
+        object(script, "phrase action destination label")?
+        let phrase = required_text(script, "phrase")?
+        let action = required_text(script, "action")?
+        let destination = required_text(script, "destination")?.trim().clone()
+        let label = text(script, "label", true)?
+        need(!blank(phrase), "script phrase must be nonempty text.")?
+        need(!destination.is_empty(), "script destination must be nonempty text.")?
+        if action == "open_url" {
+            need(address_ok(destination, "http https", false), "A script URL must be an http or https address with a host and no credentials.")?
+        } else {
+            need(action == "focus_app", "unknown script action `$action`")?
+            if !apps.contains(destination) && (lost.is_empty() || lost == destination) {
+                lost = destination.clone()
+                labels.push("\"${(label ?? normal_phrase(phrase)).trim()}\"")
+            }
+        }
+        if label is .Some(l) { need(!blank(l), "script label must be nonempty text.")? }
+        need(phrases.insert(normal_phrase(phrase)), "Script phrases must be distinct.")?
+    }
+    if labels.len() == 1 { refuse("The script ${labels[0]} still uses $lost. Remove that script or point it at another app first.")? }
+    if labels.len() > 1 {
+        let last = labels.pop() ?? ""
+        refuse("The scripts ${std.text.join(labels, ", ")} and $last still use $lost. Remove those scripts or point them at another app first.")?
+    }
+}
+
+/// Refuses a name that is not modifiers and one key joined by `+`.
+pub fn check_key_name(name: str) fails { Refused } {
+    let unknown = "The key \"$name\" is not a key name such as Alt+KeyZ: modifiers Ctrl, Shift, Alt or Win, then a key such as KeyZ, Digit1, F9 or Space, joined by +."
+    let parts = name.split("+")
+    let key = parts.pop() ?? ""
+    let function = !key.is_empty() && FUNCTION_KEYS.contains(" $key ")
+    need(function || key == "Space" || key == "AltRight" || one_key(key, "Key", 65, 90) || one_key(key, "Digit", 48, 57), unknown)?
+    let seen: Set<str> = Set.new()
+    for part in parts { need(listed("Ctrl Shift Alt Win", part) && seen.insert(part.clone()), unknown)? }
+    need(key != "AltRight" || parts.is_empty(), unknown)?
+    need(!parts.is_empty() || function || key == "AltRight", "The key \"$name\" needs a modifier, or typing it would start a capture.")?
+}
+
+priv fn one_key(key: str, prefix: str, low: u8, high: u8) -> bool {
+    key.len() == prefix.len() + 1 && key.starts_with(prefix) && key.byte(prefix.len()) >= low && key.byte(prefix.len()) <= high
+}
+
+/// `name` with its modifiers in the order Thalvi writes them.
+pub fn ordered_key(name: str) -> str {
+    let parts = name.split("+")
+    let key = parts.pop() ?? ""
+    let out = ""
+    for m in ["Ctrl", "Shift", "Alt", "Win"] { if parts.contains(m) { out.push("$m+") } }
+    "$out$key"
+}
+
+priv fn check_keys(v: std.json.Value) fails { Refused } {
+    need(v is .List { .. }, "`keys` must be a list")?
+    let known: Set<str> = Set.new()
+    for bind in items_at(v, []) {
+        object(bind, "action mode key")?
+        let key = required_text(bind, "key")?
+        check_key_name(key)?
+        key = ordered_key(key)
+        let mode = required_text(bind, "mode")?
+        let action = required_text(bind, "action")?
+        need(listed("dictate write audio paste_last", action), "unknown action `$action`")?
+        need(listed("hold toggle start stop", mode), "unknown mode `$mode`")?
+        need(known.insert(key.clone()), "The key $key is bound more than once. Give each keybind its own key.")?
+        need(action != "audio" || mode == "hold", "Record audio requires Hold mode. Release the key to paste the recording.")?
+        if action == "paste_last" {
+            need(mode == "start", "Paste last dictation requires Start mode. A press pastes; the release does nothing.")?
+            need(!key.contains("+") && key != "AltRight", "Paste last dictation needs a key without a modifier, such as F8: a held modifier would reach the paste.")?
+        }
+    }
+    for (action, label) in [("dictate", "Dictate"), ("write", "Write"), ("audio", "Record audio")] {
+        let modes: Set<str> = Set.new()
+        for bind in items_at(v, []) { if text_at(bind, ["action"], "dictate") == action { modes.insert(text_at(bind, ["mode"], "")) } }
+        if modes.len() == 0 || modes.contains("hold") || modes.contains("toggle") { continue }
+        need(modes.contains("start"), "The $label keys can end a capture but none can start one. Give a row Hold or Toggle mode, or add a Start key.")?
+        need(modes.contains("stop"), "The $label keys can start a capture but none can end it. Give a row Hold or Toggle mode, or add a Stop key.")?
+    }
+}
+
+priv fn check_control(root: std.json.Value) fails { Refused } {
+    if !flag_at(root, ["desktop_control"], false) { return }
+    let control = ordered_key(text_at(root, ["control_key"], default_control_key()))
+    for bind in shown_keys(root) {
+        need(ordered_key(text_at(bind, ["key"], "")) != control, "$control is already assigned to another shortcut. Choose another Control key.")?
+    }
+}
+
+/// Reads a phrase as openings are compared: lowercase, runs of anything but letters and digits one space.
+pub fn opening_words(phrase: str) -> str {
+    let out = ""
+    for word in std.text.split_whitespace(phrase_letters(std.text.lower(phrase))) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+priv fn phrase_letters(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let ch = std.text.Char(c)
+        if std.text.is_alphanumeric(ch) { std.text.push_char(mut out, ch) } else { out.push(" ") }
+    }
+    out
+}
+
+pub fn has_endpoint(root: std.json.Value) -> bool {
+    flag_at(root, at("writing.local"), false)
+        || (!blank(text_at(root, at("writing.url"), "")) && !blank(text_at(root, at("writing.model"), "")))
+}
+
+priv fn check_writing(v: std.json.Value) fails { Refused } {
+    object(v, "url model api_key local chat_build prompt openings apps clean_dictation style numbers_as_digits spoken_formatting spoken_symbols")?
+    switches(v, "local clean_dictation numbers_as_digits spoken_formatting spoken_symbols")?
+    let url = text(v, "url", true)?
+    let model = text(v, "model", true)?
+    let key = text(v, "api_key", false)? ?? ""
+    let prompt = text(v, "prompt", true)?
+    let build = text(v, "chat_build", true)?
+    if build is .Some(b) { need(b == "vulkan" || b == "cpu", "unknown chat_build `$b`")? }
+    let style = text(v, "style", false)? ?? "as_said"
+    need(listed("as_said polished casual notes", style), "unknown style `$style`")?
+    let openings = list(v, "openings")?
+    let apps = list(v, "apps")?
+    let local = flag_at(v, ["local"], false)
+    need(!flag_at(v, ["clean_dictation"], false) || local || !blank(url ?? ""), "writing.clean_dictation needs a writing endpoint. Set one under Settings → Providers first.")?
+    if url is .None && model is .None && !local {
+        let own_prompt = prompt is .Some(p) && !blank(p) && p.trim() != DEFAULT_PROMPT
+        for (set, name) in [(own_prompt, "prompt"), (openings.len() > 0, "openings"), (apps.len() > 0, "apps"), (build is .Some(_), "chat_build"), (!key.is_empty(), "api_key")] {
+            need(!set, "writing.$name needs a writing endpoint. Set one under Settings → Providers first.")?
+        }
+    } else if url is .Some(_) || model is .Some(_) {
+        need(url is .Some(u) && (model is .None || address_ok(u, "http https", true)), "writing.url must be an http or https URL with a host, no credentials, query or fragment.")?
+        need(model is .Some(m) && !blank(m), "writing.model must be nonempty text.")?
+    }
+    if prompt is .Some(p) { need(!blank(p), "writing.prompt must not be blank. Restore the default to start over.")? }
+    let phrases: Set<str> = Set.new()
+    for opening in openings {
+        object(opening, "phrase prompt")?
+        let phrase = opening_words(required_text(opening, "phrase")?)
+        need(!phrase.is_empty(), "writing.openings needs a phrase with at least one word in every rule.")?
+        need(!blank(required_text(opening, "prompt")?), "writing.openings has a blank prompt for “$phrase”.")?
+        need(phrases.insert(phrase.clone()), "writing.openings has “$phrase” twice.")?
+    }
+    for app in apps {
+        object(app, "app title prompt")?
+        need(!blank(required_text(app, "app")?), "writing.apps has a blank app.")?
+        need(!blank(required_text(app, "prompt")?), "writing.apps has a blank prompt.")?
+        let _ = text(app, "title", true)?
+    }
+}

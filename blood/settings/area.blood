@@ -1,0 +1,185 @@
+namespace thalvi_settings
+
+/// A field for a key: it shows a dot for each character and keeps the text itself apart.
+pub struct Secret {
+    priv shown: ui.TextField = ui.TextField {}
+    priv real: ui.TextField = ui.TextField {}
+}
+
+priv const DOT: str = "•"
+
+pub fn Secret.value(s: Secret) -> str { s.real.value.clone() }
+
+pub fn Secret.dots(s: Secret) -> ui.TextField { s.shown.clone() }
+
+priv fn dots(n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(DOT) }
+    out
+}
+
+/// The place in the text that is behind the place `at` between the dots.
+priv fn Secret.behind(s: Secret, at: u64) -> u64 {
+    let to: u64 = 0
+    for _ in 0..at / DOT.len() { if to < s.real.value.len() { to = std.text.next_grapheme(s.real.value, to) } }
+    to
+}
+
+/// Makes the change that was made to the dots to the text behind them.
+pub fn Secret.change(mut s: Secret, change: ui.FieldChange) {
+    let behind = change.clone()
+    behind.selection = ui.FieldSelection { anchor: s.behind(change.selection.anchor), caret: s.behind(change.selection.caret) }
+    behind.basis = .None
+    let front = change.clone()
+    front.text = dots(graphemes(change.text))
+    let _ = s.real.apply_change(behind)
+    let _ = s.shown.apply_change(front)
+    let n = graphemes(s.real.value)
+    if s.shown.value.len() != n * DOT.len() { s.shown.set(dots(n)) }
+}
+
+priv fn graphemes(s: str) -> u64 {
+    let (n, i): (u64, u64) = (0, 0)
+    while i < s.len() { i = std.text.next_grapheme(s, i); n += 1 }
+    n
+}
+
+/// A text of several lines being edited: the toolkit's own fields hold one line.
+pub struct Area {
+    id: str
+    text: str
+    anchor: u64
+    caret: u64
+    focused: bool = true
+    priv undo: Vec<(str, u64)> = []
+    priv redo: Vec<(str, u64)> = []
+    /// The last edit typed one character, so the next one joins it.
+    priv typing: bool = false
+}
+
+pub enum AreaInput {
+    Focus
+    Blur
+    Move { to: u64, extend: bool }
+    Select { from: u64, to: u64 }
+    Type { text: str }
+    Delete { to: u64 }
+    Copy
+    Cut
+    Paste
+    Undo
+    Redo
+}
+
+priv const UNDO_STEPS: u64 = 100
+
+pub fn Area.new(id: str, text: str) -> Area { Area { id: id.clone(), text: text.clone(), anchor: text.len(), caret: text.len() } }
+
+/// Replaces what is selected.
+priv fn Area.put(mut a: Area, text: str) {
+    let one = a.anchor == a.caret && text.len() == 1 && text != "\n"
+    if !(one && a.typing) {
+        a.undo.push((a.text.clone(), a.caret))
+        if a.undo.len() > UNDO_STEPS { let _ = a.undo.try_remove(0) }
+    }
+    a.typing = one
+    a.redo = []
+    let (from, to) = a.selected()
+    a.text = "${a.text[0..from]}$text${a.text[to..a.text.len()]}"
+    a.caret = from + text.len()
+    a.anchor = a.caret
+}
+
+pub fn Area.selected(a: Area) -> (u64, u64) { (std.num.min(a.anchor, a.caret), std.num.max(a.anchor, a.caret)) }
+
+priv fn Area.step(mut a: Area, back: bool) {
+    let last = if back { a.undo.try_pop() } else { a.redo.try_pop() }
+    let .Some((text, caret)) = last else { return }
+    let now = (a.text.clone(), a.caret)
+    if back { a.redo.push(now) } else { a.undo.push(now) }
+    a.text = text
+    a.caret = caret
+    a.anchor = caret
+    a.typing = false
+}
+
+pub fn Area.take(mut a: Area, input: AreaInput) {
+    match input {
+        .Focus => a.focused = true
+        .Blur => a.focused = false
+        .Move { to, extend } => { a.caret = to; if !extend { a.anchor = to }; a.typing = false }
+        .Select { from, to } => { a.anchor = from; a.caret = to; a.typing = false }
+        .Type { text } => a.put(text.replace("\r\n", "\n").replace("\r", "\n"))
+        .Delete { to } => { if a.anchor == a.caret { a.anchor = to }; if a.anchor != a.caret { a.put("") } }
+        .Cut => if a.anchor != a.caret { a.put("") }
+        .Undo => a.step(true)
+        .Redo => a.step(false)
+        .Copy | .Paste => {}
+    }
+}
+
+/// Edits the text of `field`, which holds `start` before the first change.
+pub fn App.type_in_area(mut s: App, field: Field, start: str, input: AreaInput) needs { std.sys.Fs } {
+    let a = match s.area.take() { .Some(a) => if a.id == field.id && a.text == start { a } else { Area.new(field.id, start) }, .None => Area.new(field.id, start) }
+    if input is .Copy | .Cut {
+        let (from, to) = a.selected()
+        if from < to { s.copying = .Some(a.text[from..to].clone()) }
+    }
+    if input is .Paste { s.pasting = true }
+    a.take(input)
+    if a.text != start {
+        s.drafts.insert(field.id.clone(), a.text.clone())
+        s.typing = .Some(field.clone())
+    }
+    s.area = .Some(move a)
+    if input is .Blur { s.settle() }
+}
+
+pub fn App.paste_in_area(mut s: App, text: str) {
+    s.pasting = false
+    let .Some(a) = s.area.take() else { return }
+    a.take(.Type { text: text.clone() })
+    s.drafts.insert(a.id.clone(), a.text.clone())
+    s.area = .Some(move a)
+}
+
+/// The start of the word before `at`, or the end of the one after it.
+pub fn word_step(text: str, at: u64, forward: bool) -> u64 {
+    let i = at
+    let seen = false
+    while if forward { i < text.len() } else { i > 0 } {
+        let next = if forward { std.text.next_grapheme(text, i) } else { std.text.prev_grapheme(text, i) }
+        let letter = !blank(if forward { text[i..next] } else { text[next..i] })
+        if seen && !letter { break }
+        seen = seen || letter
+        i = next
+    }
+    i
+}
+
+/// Splits `text` into lines no wider than `room`, at blanks where it can. A line keeps the blanks at its end.
+pub fn wrap(text: str, room: f32, wide: |u64, u64| -> f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, blank_at, i): (u64, u64, u64) = (0, 0, 0)
+    let x: f32 = 0.0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        if text.byte(i) == 10 {
+            out.push((from, i))
+            from = next; blank_at = next; i = next; x = 0.0
+            continue
+        }
+        let w = wide(i, next)
+        if x + w > room && text.byte(i) != 32 && i > from {
+            let to = if blank_at > from { blank_at } else { i }
+            out.push((from, to))
+            from = to; blank_at = to; i = to; x = 0.0
+            continue
+        }
+        x += w
+        if text.byte(i) == 32 { blank_at = next }
+        i = next
+    }
+    out.push((from, text.len()))
+    out
+}

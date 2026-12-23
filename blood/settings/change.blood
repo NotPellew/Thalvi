@@ -1,0 +1,144 @@
+namespace thalvi_settings
+
+/// How what is typed into a field becomes a change to the file.
+pub enum Taking {
+    /// As typed.
+    Text
+    /// Without the blanks around it.
+    Trimmed
+    /// Removed when blank.
+    Optional
+    /// A list of names with commas between them.
+    Names
+    Number { min: f64, max: f64, unit: str }
+    /// The address, model, key and prompt of the writing model, which go together.
+    Writing
+    WakeFile
+    ModelFolder
+}
+
+/// A text field that changes the settings file. `id` names its draft, its note and its place on the page.
+pub struct Field { id: str, path: Vec<str>, taking: Taking }
+
+pub fn field_at(dotted: str, move taking: Taking) -> Field { Field { id: dotted.clone(), path: at(dotted), taking: move taking } }
+
+pub fn number_value(text: str) -> std.json.Value fails { Refused } {
+    let v = std.json.Value.parse(text.trim()) ?? .Null
+    if !(v is .Number { .. }) { fail Refused { reason: "" } }
+    v
+}
+
+/// A number as a row shows it: two decimals at most, without zeros at the end.
+pub fn shown_number(text: str) -> str {
+    let n = std.num.parse_f64(text) ?? return text.clone()
+    let cents = std.f64.round(n * 100.0).to_i64()
+    let rest = cents % 100
+    if rest == 0 { return "${cents / 100}" }
+    if rest % 10 == 0 { return "${cents / 100}.${rest / 10}" }
+    if rest < 10 { "${cents / 100}.0$rest" } else { "${cents / 100}.$rest" }
+}
+
+pub fn names_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") { if !blank(part) { out.push(part.trim().clone()) } }
+    out
+}
+
+pub fn default_threshold(model: str) -> str { if model == "hey_thalvi" { "0.7" } else { "0.5" } }
+
+/// What stays of the writing settings when no model rewrites: the rules this computer applies itself.
+priv fn local_formatting(root: std.json.Value) -> Edit {
+    let kept = std.json.object()
+    for name in ["style", "numbers_as_digits", "spoken_formatting", "spoken_symbols"] {
+        if lookup(root, at_in("writing", name)) is .Some(v) { kept.push(name, v) }
+    }
+    set_to(["writing"], (move kept).finish())
+}
+
+/// The changes a switch makes.
+pub fn flip_edits(root: std.json.Value, id: str, on: bool) -> Vec<Edit> fails { Refused } {
+    match id {
+        "writing.numbers_as_digits" => [if on { removal(at(id)) } else { set_to(at(id), flag_value(false)) }]
+        "writing.spoken_formatting" | "writing.spoken_symbols" => [if on { set_to(at(id), flag_value(true)) } else { removal(at(id)) }]
+        "writing.clean_dictation" => {
+            if !has_endpoint(root) { fail Refused { reason: "Set up a writing model under Providers first." } }
+            [if on { set_to(at(id), flag_value(true)) } else { removal(at(id)) }]
+        }
+        _ => [set_to(at(id), flag_value(on))]
+    }
+}
+
+/// The changes a choice makes.
+pub fn choice_edits(root: std.json.Value, id: str, path: Vec<str>, value: str) -> Vec<Edit> {
+    if id == "wake.capture.model" { return [set_to(path.clone(), text_value(value)), set_to(at("wake.capture.threshold"), known_json(default_threshold(value)))] }
+    if id == "writing.style" && value == "as_said" { return [removal(path.clone())] }
+    if id == "microphone" && value.is_empty() { return [removal(path.clone())] }
+    if id == "writing.source" {
+        if value == "local" { return [set_to(at("writing.local"), flag_value(true))] }
+        let manual = !blank(text_at(root, at("writing.url"), "")) && !blank(text_at(root, at("writing.model"), ""))
+        return [if manual { set_to(at("writing.local"), flag_value(false)) } else { local_formatting(root) }]
+    }
+    if id == "server" { return use_server(root, value) }
+    if path.len() == 3 && path[0] == "keys" && path[2] == "action" {
+        let mode = at("keys.${path[1]}.mode")
+        let was = text_at(root, path, "dictate")
+        let edits: Vec<Edit> = [set_to(path.clone(), text_value(value))]
+        if value == "audio" { edits.push(set_to(mode, text_value("hold"))) }
+        else if value == "paste_last" { edits.push(set_to(mode, text_value("start"))) }
+        else if was == "audio" || was == "paste_last" { edits.push(set_to(mode, text_value("hold"))) }
+        return edits
+    }
+    [set_to(path.clone(), text_value(value))]
+}
+
+priv fn use_server(root: std.json.Value, id: str) -> Vec<Edit> {
+    let edits: Vec<Edit> = []
+    let entries = items_at(root, at("stt.entries"))
+    for i in 0..entries.len() {
+        let wanted = text_at(entries[i], ["id"], "") == id
+        if flag_at(entries[i], ["active"], false) != wanted { edits.push(set_to(at("stt.entries.$i.active"), flag_value(wanted))) }
+    }
+    edits
+}
+
+/// What the user has typed for the writing model; what is saved where nothing was typed.
+pub struct WritingForm { url: str, model: str, prompt: str, key: Option<str> }
+
+pub fn writing_edits(root: std.json.Value, form: WritingForm) -> Vec<Edit> fails { Refused } {
+    let custom = form.prompt.trim() != DEFAULT_PROMPT
+    let rules = items_at(root, at("writing.openings")).len() + items_at(root, at("writing.apps")).len() > 0
+    let local = flag_at(root, at("writing.local"), false)
+    let (no_url, no_model) = (blank(form.url), blank(form.model))
+    if !local && no_url && no_model {
+        if custom || rules || !(form.key ?? "").is_empty() { fail Refused { reason: "Set the address and the model of the writing endpoint first." } }
+        return [local_formatting(root)]
+    }
+    if !local && (no_url || no_model) { fail Refused { reason: "The address and the model of the writing endpoint go together: fill in both." } }
+    let edits: Vec<Edit> = []
+    if !no_url || !no_model {
+        edits.push(set_to(at("writing.url"), text_value(form.url)))
+        edits.push(set_to(at("writing.model"), text_value(form.model)))
+    }
+    if form.key is .Some(key) { edits.push(set_to(at("writing.api_key"), text_value(key))) }
+    edits.push(if custom { set_to(at("writing.prompt"), text_value(form.prompt)) } else { removal(at("writing.prompt")) })
+    edits
+}
+
+/// The changes the text typed into a field makes.
+pub fn field_edits(field: Field, text: str) -> Vec<Edit> fails { Refused } {
+    let path = field.path.clone()
+    match field.taking {
+        .Text | .Writing => [set_to(path, text_value(text))]
+        .Trimmed | .WakeFile | .ModelFolder => [set_to(path, text_value(text.trim()))]
+        .Optional => [if blank(text) { removal(path) } else { set_to(path, text_value(text.trim())) }]
+        .Names => [set_to(path, texts_value(names_list(text)))]
+        .Number { min, max, unit } => {
+            let space = if unit.is_empty() { "" } else { " " }
+            let wrong = "Enter a number from ${shown_number("$min")} to ${shown_number("$max")}$space$unit."
+            let v = try { number_value(text)? } catch { Refused { .. } => fail Refused { reason: wrong } }
+            let n = std.num.parse_f64(text.trim()) ?? min - 1.0
+            if n < min || n > max { fail Refused { reason: wrong } }
+            [set_to(path, v)]
+        }
+    }
+}

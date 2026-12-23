@@ -1,0 +1,73 @@
+namespace thalvi_settings
+
+/// One saved dictation, as the History page shows it.
+pub struct Entry {
+    id: str
+    when: str
+    /// The app it went to; empty when none is known.
+    target: str
+    outcome: str
+    text: str
+    /// What was heard, when the text was corrected afterwards; empty otherwise.
+    heard: str
+}
+
+/// The saved dictations, newest first.
+pub fn read_history(folder: str) -> Vec<Entry> needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let out: Vec<Entry> = []
+    let items = history_items(folder)?
+    for k in 0..items.len() {
+        let e = items[items.len() - 1 - k].clone()
+        let text = text_at(e, ["text"], "")
+        let corrected = text_at(e, ["corrected"], "")
+        out.push(Entry {
+            id: number_at(e, ["id"], "")
+            when: local_time(number_at(e, ["timestamp_ms"], "0"))
+            target: if text_at(e, ["route"], "") == "control" { "Control" } else { text_at(e, ["target"], "") }
+            outcome: match text_at(e, ["outcome"], "") { "accepted" => "Delivered", "cancelled" => "Cancelled", _ => "Failed" }
+            heard: if corrected.is_empty() { "" } else { text.clone() }
+            text: if corrected.is_empty() { text } else { corrected }
+        })
+    }
+    out
+}
+
+priv fn history_items(folder: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(folder, "history.json")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return [] }
+            fail Refused { reason: "The history file $path cannot be read ($kind)." }
+        }
+        _ => fail Refused { reason: "The history file $path is damaged (not text). Clear the history to start a new one." }
+    }
+    let root = try { std.json.Value.parse(text)? } catch {
+        e => fail Refused { reason: "The history file $path is damaged (${e.format()}). Clear the history to start a new one." }
+    }
+    if !(root is .List { .. }) { fail Refused { reason: "The history file $path is damaged (not a list). Clear the history to start a new one." } }
+    items_at(root, [])
+}
+
+priv fn local_time(ms: str) -> str needs { std.sys.Clock } {
+    try {
+        let t = std.time.local(std.time.Timestamp { ns: std.num.parse_i64(ms)? * 1_000_000 })?
+        std.time.format_civil(t, "%e %b %Y, %H:%M").trim().clone()
+    } catch { _ => "—" }
+}
+
+/// Deletes one entry from the file as it is now, since Thalvi may have added to it.
+pub fn delete_entry(folder: str, id: str) needs { std.sys.Fs } fails { Refused } {
+    let kept = std.buf.new<std.json.Value>()
+    for e in history_items(folder)? { if number_at(e, ["id"], "") != id { kept.push(e.clone()) } }
+    let path = std.path.join(folder, "history.json")
+    let text = std.json.Value.List { items: move kept }.encode()
+    try { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+    catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The history file $path could not be saved ($kind)." } }
+}
+
+/// Removes the history file, a damaged one too.
+pub fn clear_history(folder: str) needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(folder, "history.json")
+    try { std.sys.Fs.remove(path)? }
+    catch { std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { reason: "The history file $path could not be removed ($kind)." } } }
+}

@@ -1,0 +1,114 @@
+namespace thalvi_settings
+
+/// What the window asks of the desktop.
+pub service Desktop {
+    /// Whether the system asks for dark windows.
+    fn dark() -> bool
+    fn microphones() -> Vec<str> fails { Refused }
+    /// Whether the folder could be opened.
+    fn open_folder(path: str) -> bool
+    /// Starts reading keys by their place on the keyboard; `false` when the window's own keys must do.
+    fn keys_start() -> bool
+    /// The next key pressed, by its name in the settings file.
+    fn keys_next() -> Option<str>
+    fn keys_stop()
+}
+
+pub layer Desktop.System: Desktop needs { SystemSys } {
+    fn dark() -> bool { SystemSys.dark() == 1 }
+    fn microphones() -> Vec<str> fails { Refused } { microphone_names()? }
+    fn open_folder(path: str) -> bool { SystemSys.open_folder(path) >= 0 }
+    fn keys_start() -> bool { SystemSys.keys_start() == 1 }
+    fn keys_next() -> Option<str> {
+        let key = SystemSys.keys_next()
+        if key == 0 { .None } else { .Some(scanned_key(key)) }
+    }
+    fn keys_stop() { SystemSys.keys_stop() }
+}
+
+pub extern service SystemSys {
+    /// 1 when the system asks for dark windows, otherwise 0.
+    fn dark() -> i32 = "thalvi_settings_dark"
+    /// Writes the names of the microphones into `out`, a line each, and returns their length in bytes.
+    /// Negative when they cannot be listed.
+    fn microphones(mut out: [u8]) -> i64 = "thalvi_settings_microphones"
+    /// Negative when the folder could not be opened.
+    fn open_folder(path: [u8]) -> i32 = "thalvi_settings_open_folder"
+    /// Starts reading keys by their place on the keyboard while this program's window is in front, and keeps
+    /// them from doing anything else. 0 when the system has no such thing and the window's own keys must do.
+    fn keys_start() -> i32 = "thalvi_settings_keys_start"
+    /// The next key pressed: its scan code, with 0x100 for the extended set, and above that 0x10000 for Ctrl,
+    /// 0x20000 for Shift, 0x40000 for Alt and 0x80000 for Win. 0 when there was none.
+    fn keys_next() -> u32 = "thalvi_settings_keys_next"
+    fn keys_stop() = "thalvi_settings_keys_stop"
+}
+
+priv fn microphone_names() -> Vec<str> needs { SystemSys } fails { Refused } {
+    let bytes: Vec<u8> = Vec.filled(65_536, 0u8)
+    let n = SystemSys.microphones(mut bytes)
+    if n < 0 { fail Refused { reason: "Microphones could not be listed: the system refused (${n})." } }
+    bytes.truncate(n.to_u64())
+    let out: Vec<str> = []
+    for name in (bytes.to_str() ?? "").split("\n") { if !name.is_empty() && !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Rows of the keyboard: the scan code of the first key, then the names of the keys from there on.
+priv const KEY_ROWS: str = "2:Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0|16:KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI KeyO KeyP|30:KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK KeyL|44:KeyZ KeyX KeyC KeyV KeyB KeyN KeyM|57:Space|59:F1 F2 F3 F4 F5 F6 F7 F8 F9 F10|87:F11 F12|312:AltRight|1:Escape"
+
+/// A key from `SystemSys.keys_next` as the settings file names it.
+pub fn scanned_key(key: u32) -> str {
+    let code = (key & 0xffff).to_u64()
+    let name = "Key$code"
+    for row in KEY_ROWS.split("|") {
+        let at = std.num.parse_u64(row.split(":")[0]) ?? 0
+        let names = row.split(":")[1].split(" ")
+        if code >= at && code < at + names.len() { name = names[code - at].clone() }
+    }
+    let out = ""
+    if key & 0x10000 != 0 { out.push("Ctrl+") }
+    if key & 0x20000 != 0 { out.push("Shift+") }
+    if key & 0x40000 != 0 { out.push("Alt+") }
+    if key & 0x80000 != 0 { out.push("Win+") }
+    "$out$name"
+}
+
+/// A key the window itself received, as the settings file names it.
+pub fn typed_key(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let name = match key {
+        .Escape => "Escape"
+        .Space => "Space"
+        .F { n } => "F$n"
+        .Char { ch } => {
+            let c = std.text.from_scalar(ch)
+            let digit = ch >= 48 && ch <= 57
+            if digit { "Digit$c" } else { "Key${std.text.upper(c)}" }
+        }
+        other => "$other".replace("KeyIn.", "")
+    }
+    let out = ""
+    if mods.cmd { out.push("Ctrl+") }
+    if mods.shift { out.push("Shift+") }
+    if mods.opt { out.push("Alt+") }
+    if mods.ctrl { out.push("Win+") }
+    "$out$name"
+}
+
+/// A key as the keyboard shows it: `Alt+KeyZ` is "Alt+Z" and `AltRight` is "AltGr".
+pub fn key_label(text: str) -> str {
+    let out = text.replace("AltRight", "AltGr")
+    for prefix in ["Digit", "Key"] {
+        let from: u64 = 0
+        while from < out.len() {
+            let at = out.find_from(prefix, from) ?? break
+            let c = at + prefix.len()
+            let single = c < out.len() && is_name_byte(out.byte(c)) && (c + 1 >= out.len() || !is_word_byte(out.byte(c + 1)))
+            if single { out = "${out[0..at]}${out[c..out.len()]}" }
+            from = at + 1
+        }
+    }
+    out
+}
+
+priv fn is_name_byte(b: u8) -> bool { is_digit(b) || (b >= 65 && b <= 90) }
+priv fn is_word_byte(b: u8) -> bool { is_name_byte(b) || (b >= 97 && b <= 122) }

@@ -1,0 +1,78 @@
+namespace thalvi_settings
+
+/// A file a user might have, with settings this program does not know.
+priv const FILE: str = r#"{"future": {"b": [1.50, "x"]}, "cues": {"wake": false}, "stt": {"entries": [
+    {"kind": "realtime", "id": "a", "name": "Den", "active": true, "address": "ws://10.0.0.2:8012", "model": "m", "api_key": "k-1"}]},
+    "history": {"limit": 20}, "history_note": "mine"}"#
+
+priv fn saved(before: str, edits: Vec<Edit>) -> str fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (answer, after) = provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        if !before.is_empty() { std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(before))? }
+        let s = Store.open("/c/desktop.json")
+        let answer = try { s.apply(edits)?; "" } catch { Refused { reason } => "refused: $reason" }
+        (answer, if std.sys.Fs.exists("/c/desktop.json")? { std.sys.Fs.read_text("/c/desktop.json")? } else { "" })
+    }
+    if answer.is_empty() { return std.json.Value.parse(after)?.encode() }
+    assert after == before
+    answer
+}
+
+test "saving changes only what was edited" {
+    let whole = std.json.Value.parse(FILE)?.encode()
+    let cases: Vec<(str, Edit, str, str)> = [
+        (FILE, set_to(at("cues.wake"), flag_value(true)), r#""cues":{"wake":false}"#, r#""cues":{"wake":true}"#),
+        (FILE, set_to(at("history.enabled"), flag_value(false)), r#"{"limit":20}"#, r#"{"limit":20,"enabled":false}"#),
+        (FILE, set_to(at("stt.entries.0.name"), text_value("Büro")), r#""Den""#, r#""Büro""#),
+        (FILE, set_to(at("look"), text_value("neon")), r#""history_note":"mine""#, r#""history_note":"mine","look":"neon""#),
+    ]
+    for (file, edit, old, new) in cases { assert saved(file, [edit.clone()])? == whole.replace(old, new) }
+}
+
+test "a list Thalvi keeps by default is written out when a part of it changes" {
+    let ending = saved("", [set_to(at_in("endings", "that is all"), text_value("paste"))])?
+    assert ending.contains(r#""never mind":"cancel""#) && ending.contains(r#""that is all":"paste""#)
+    let threshold = saved("{}", [set_to(at("wake.capture.threshold"), std.json.Value.parse("0.6")?)])?
+    assert threshold == r#"{"wake":{"capture":{"model":"hey_thalvi","threshold":0.6}}}"#
+    assert saved("{}", [set_to(at("keys.0.key"), text_value("F9"))])?.contains(r#""action":"audio""#)
+    assert saved("{}", [set_to(at("stt.learn_from_corrections"), flag_value(true))])? == r#"{"stt":{"learn_from_corrections":true}}"#
+}
+
+test "nothing is written when Thalvi would refuse the result or the file is damaged" {
+    let wake = set_to(at("cues.wake"), flag_value(true))
+    let cases: Vec<(str, Edit, str)> = [
+        (FILE, set_to(at("history.limit"), std.json.Value.parse("0")?), "The history limit must be a whole number"),
+        (FILE, set_to(at("stt.entries.0.address"), text_value("http://x")), "the address must be a ws or wss URL"),
+        (FILE, removal(at("stt.entries.0")), "Exactly one live speech server must be active"),
+        ("{\"cues\": {\"wake\": 3}}", wake.clone(), "Thalvi ignores “cues” in the settings file"),
+        ("{\"cues\": {}, \"cues\": {}}", wake.clone(), "duplicate field `cues`"),
+        ("{\"cues\": ", wake.clone(), "is damaged"),
+        ("[]", wake.clone(), "does not hold a JSON object"),
+        ("\u{feff}{}", wake.clone(), "is damaged"),
+        ("{\"apps\": {\"T\": {\"classes\": [\"t\"]}}, \"scripts\": [{\"phrase\": \"p\", \"action\": \"focus_app\", \"destination\": \"T\"}]}", removal(at("apps.T")), "The script \"p\" still uses T."),
+    ]
+    for (file, edit, reason) in cases {
+        let answer = saved(file, [edit.clone()])?
+        assert answer.starts_with("refused: ") && answer.contains(reason)
+    }
+}
+
+test "a setting Thalvi ignores does not stop changes to others" {
+    let after = saved("{\"cues\": {\"wake\": 3}}", [set_to(at("look"), text_value("neon"))])?
+    assert after == r#"{"cues":{"wake":3},"look":"neon"}"#
+}
+
+test "a file changed elsewhere is read again before anything is written" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/desktop.json", std.bytes.of_str("{}"))?
+        let s = Store.open("/c/desktop.json")
+        std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(r#"{"look": "holo"}"#))?
+        let edit = set_to(at("cues.wake"), flag_value(false))
+        let reason = try { s.apply([edit.clone()])?; "" } catch { Refused { reason } => reason }
+        assert reason.starts_with("The settings changed outside this window")
+        assert text_at(s.used, at("look"), "plain") == "holo"
+        s.apply([edit])?
+        assert std.json.Value.parse(std.sys.Fs.read_text("/c/desktop.json")?)?.encode() == r#"{"look":"holo","cues":{"wake":false}}"#
+    }
+}

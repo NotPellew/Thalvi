@@ -1,0 +1,33 @@
+namespace thalvi_settings
+
+priv fn shell(s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.Main {}, "Thalvi settings", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(780.0, 680.0), min: .Some(ui.app.Size.new(400.0, 400.0)) }
+        theme: if s.dark { .Dark } else { .Light }
+    })
+    sh.on_close(.Close)
+    sh.every("look", std.time.millis(1_000), .Tick)
+    if s.system_keys && !s.recording.is_empty() { sh.every("keys", std.time.millis(15), .KeyTick) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, SystemSys, Desktop.System, ui.WindowHost } {
+        let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME")
+        let s = App.open(std.path.join(config_folder(), "desktop.json"), data_folder())
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.font(FACE_MONO_BOLD, if std.os.target() is .Windows { "Consolas" } else { "monospace" }, 2u8)
+        let id = ui.app.Main {}
+        while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v, gnome) }, { mut s, move msg, mut c => s.update(move msg, mut c) }) {
+            if s.copying.take() is .Some(text) { r.with_window(id) { mut w => let _ = w.clipboard_write(text) } }
+            if s.pasting {
+                let text = ""
+                r.with_window(id) { mut w => text = w.clipboard_read() ?? "" }
+                r.send(mut s, id, .Pasted { text }) { mut s, move msg, mut c => s.update(move msg, mut c) }
+            }
+        }
+        // What was typed last is saved when the window closes too.
+        s.settle()
+    }
+    0
+}
