@@ -1,0 +1,419 @@
+/// The chat model on this computer: Thalvi's pinned llama.cpp and Qwen3 4B, their download into Thalvi's folder of
+/// models, and the one `llama-server` that runs them.
+///
+/// Looking for a graphics card, starting the server and asking whether it is ready can each take seconds. They happen
+/// in the task that runs `LocalChat.run`; the thread that hears the user only leaves a question on the board.
+namespace thalvi
+
+/// Which prebuilt llama.cpp runs the model.
+@derive(Copy, Eq, Show)
+pub enum ChatBuild { Vulkan, Cpu }
+
+/// What a build needs: the archive of its llama.cpp, the folder of models' subfolder that is unpacked into, and the model.
+pub struct ChatFiles {
+    pub runtime: ModelFile
+    pub folder: str
+    pub model: ModelFile
+}
+
+priv const LLAMA: str = "https://github.com/ggml-org/llama.cpp/releases/download/b12255/"
+priv const QWEN: str = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/"
+
+priv fn ChatBuild.files(b: ChatBuild) -> ChatFiles {
+    let windows = std.os.target() is .Windows
+    let (archive, size, sha256): (str, u64, str) = match b {
+        .Vulkan => if windows { ("llama-b12255-bin-win-vulkan-x64.zip", 37_897_090, "12460d097486a06eb1c3b745194eb1436d315bcc23003a74a40a11e2721167c8") }
+            else { ("llama-b12255-bin-ubuntu-vulkan-x64.tar.gz", 35_981_697, "82443355c8893a15516e760da40c32c99f5fd39825812424dbcadeb6d67baf61") }
+        .Cpu => if windows { ("llama-b12255-bin-win-cpu-x64.zip", 24_931_718, "ec06d7b2f3fc4f7cff3e395e3e85c0de5f928b6a62a8647bbf85776351385597") }
+            else { ("llama-b12255-bin-ubuntu-x64.tar.gz", 23_155_724, "e49f3492de6ca193766f84fa954490a9e32e733be8ac3ec53d08749775461aa7") }
+    }
+    ChatFiles {
+        runtime: pinned(.ChatRuntime, "runtimes/", LLAMA, archive, size, sha256)
+        folder: match b { .Vulkan => "runtimes/b12255-vulkan", .Cpu => "runtimes/b12255-cpu" }
+        model: pinned(.ChatModel, "", QWEN, "Qwen3-4B-Q4_K_M.gguf", 2_497_280_256, "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")
+    }
+}
+
+priv fn is_server(name: str) -> bool { name == "llama-server" || name == "llama-server.exe" }
+
+/// The unpacked `llama-server`, when the runtime is installed.
+priv fn ChatFiles.server(f: ChatFiles, data: str) -> Option<str> needs { std.sys.Fs } { find_server(std.path.join(models_folder(data), f.folder), 3) }
+
+priv fn find_server(dir: str, depth: u64) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? []
+    for entry in entries {
+        let path = std.path.join(dir, entry.name)
+        if !(entry.kind is .Dir) { if is_server(entry.name) { return .Some(path) } }
+        else if depth > 0 && find_server(path, depth - 1) is .Some(found) { return .Some(found.clone()) }
+    }
+    .None
+}
+
+/// Downloads and unpacks the llama.cpp of `requested` and downloads the model, whichever is missing, then does the same for
+/// the CPU's llama.cpp when no graphics card can be used. `progress` is told each new percent, of each round anew.
+/// It blocks until all is there, like `fetch_models`, so it needs a task of its own while the user dictates.
+pub fn LocalChat.install(c: LocalChat, requested: Option<ChatBuild>, progress: |u64|) needs { http.Client, ChatRuntime, std.sys.Fs, std.sys.Process } fails { ModelError } {
+    let build = requested ?? .Vulkan
+    install_files(c.files(build), c.data, c.tar, progress)?
+    let chosen = c.usable_build(requested)
+    if chosen != build { install_files(c.files(chosen), c.data, c.tar, progress)? }
+}
+
+/// The build to run: the CPU's when that is asked for, or when llama.cpp itself finds no graphics card it can use.
+priv fn LocalChat.usable_build(c: LocalChat, requested: Option<ChatBuild>) -> ChatBuild needs { ChatRuntime, std.sys.Fs } {
+    if requested == .Some(.Cpu) { return .Cpu }
+    let .Some(server) = c.vulkan.server(c.data) else { return .Cpu }
+    for line in ChatRuntime.devices(server).split("\n") { if trimmed(line).starts_with("Vulkan") { return .Vulkan } }
+    .Cpu
+}
+
+priv fn install_files(files: ChatFiles, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
+    let runtime = files.server(data) is .None
+    let total = files.model.size + (if runtime { files.runtime.size } else { 0 })
+    let done: u64 = 0
+    let shown: Option<u64> = .None
+    if runtime {
+        fetch_models([files.runtime.clone()], data) { percent =>
+            let now = files.runtime.size * percent / total
+            if shown != .Some(now) { shown = .Some(now); progress(now) }
+        }?
+        done = files.runtime.size
+        let archive = files.runtime.path(data)
+        let unpacked: Option<str> = try { unpack(tar, archive, std.path.join(models_folder(data), files.folder))?; .None } catch { NotUnpacked { why } => .Some(why) }
+        std.sys.Fs.remove(archive) ?? ()
+        if unpacked is .Some(why) { fail files.runtime.error(data, false, .NotUnpacked { why: why.clone() }) }
+    }
+    fetch_models([files.model.clone()], data) { percent =>
+        let now = (done * 100 + files.model.size * percent) / total
+        if shown != .Some(now) { shown = .Some(now); progress(now) }
+    }?
+    if shown != .Some(100) { progress(100) }
+}
+
+priv struct NotUnpacked { why: str }
+
+/// Unpacks `archive` into `folder`, which appears whole or not at all.
+priv fn unpack(tar: str, archive: str, folder: str) needs { std.sys.Fs, std.sys.Process } fails { NotUnpacked } {
+    check_members(run_tar(tar, ["-tf", archive.clone()])?.split("\n"))?
+    let part = "$folder.${std.sys.Process.pid()}.part"
+    try {
+        std.sys.Fs.remove_tree(part)?
+        std.sys.Fs.make_dir_all(part)?
+        let _ = run_tar(tar, ["-xf", archive.clone(), "-C", part.clone()])?
+        std.sys.Fs.remove_tree(folder)?
+        std.sys.Fs.rename(part, folder)?
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Fs.remove_tree(part) ?? (); fail NotUnpacked { why: kind.message() } }
+        NotUnpacked { why } => { std.sys.Fs.remove_tree(part) ?? (); fail NotUnpacked { why } }
+    }
+}
+
+/// The longest `tar` may take, and the longest llama.cpp may look for graphics cards.
+priv const TAR_S: u64 = 120
+priv const DEVICES_S: u64 = 20
+
+priv fn run_tar(tar: str, args: [str]) -> str needs { std.sys.Process } fails { NotUnpacked } {
+    let output = try { run_unseen(tar, args, TAR_S)? } catch { std.sys.IoError { kind, .. } => fail NotUnpacked { why: "tar could not run: ${kind.message()}" } }
+    if !(output.status is .Code { code: 0 }) { fail NotUnpacked { why: "tar failed: ${trimmed(output.stderr)}" } }
+    output.stdout
+}
+
+/// Runs a program without a window or input to its end, for at most `seconds`.
+priv fn run_unseen(program: str, args: [str], seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
+    command.args = args.to_vec()
+    command.timeout_ns = seconds * 1_000_000_000
+    std.sys.IoChild.close(std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: false })?)?
+}
+
+/// Refuses an archive with a member outside its folder, or without exactly one `llama-server`.
+priv fn check_members(members: [str]) fails { NotUnpacked } {
+    let servers: u64 = 0
+    for line in members {
+        let member = trimmed(line).replace("\\", "/")
+        let last = ""
+        let climbs = false
+        for part in member.split("/") {
+            if part == ".." { climbs = true }
+            last = part.clone()
+        }
+        if climbs || member.starts_with("/") || (member.len() > 1 && member.byte(1) == ':') {
+            fail NotUnpacked { why: "the archive holds “${trimmed(line)}”, outside its folder" }
+        }
+        if is_server(last) { servers += 1 }
+    }
+    if servers == 0 { fail NotUnpacked { why: "the archive holds no llama-server" } }
+    if servers > 1 { fail NotUnpacked { why: "the archive holds more than one llama-server" } }
+}
+
+/// The programs of llama.cpp. Tests stand in for them here.
+pub shareable service ChatRuntime {
+    /// A port on this computer that nothing listens on.
+    fn port() -> u16 fails { std.sys.IoError };
+    /// What `server` prints about the graphics cards it can use, empty when it fails.
+    fn devices(server: str) -> str;
+    /// Starts the one server with the environment `env`. It ends with this program, however that ends.
+    fn start(server: str, args: Vec<str>, env: Vec<str>) fails { std.sys.IoError };
+    /// Whether no server runs.
+    fn exited() -> bool;
+    /// Whether the server at `port` has loaded its model.
+    fn healthy(port: u16) -> bool;
+    /// Kills the server, if there is one, and waits for its end.
+    fn stop();
+}
+
+priv const HEALTH_MS: u64 = 2_000
+
+priv fn no_server() -> std.sync.Mutex<Vec<std.sys.IoChild>> { std.sync.Mutex.new(Vec.new_linear<std.sys.IoChild>()) }
+
+priv fn drop_server(move held: std.sync.Mutex<Vec<std.sys.IoChild>>) needs { std.sys.Process } {
+    Vec.drain_with(std.sync.Mutex.into_inner(move held)) { move child => std.sys.IoChild.abort(move child) }
+}
+
+pub layer ChatRuntime.Live: ChatRuntime needs { Network, std.sys.Process } {
+    let held: std.sync.Mutex<Vec<std.sys.IoChild>> = no_server()
+    defer drop_server(move held)
+    fn port() -> u16 fails { std.sys.IoError } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.local_port(listener)?
+    }
+    fn devices(server: str) -> str {
+        try {
+            let output = run_unseen(server, ["--list-devices"], DEVICES_S)?
+            if output.status is .Code { code: 0 } { output.stdout } else { "" }
+        } catch { _ => "" }
+    }
+    fn start(server: str, args: Vec<str>, env: Vec<str>) fails { std.sys.IoError } {
+        let child = start_server(server, args, env)?
+        held.with { mut slot => slot.push_linear(move child) }
+    }
+    fn exited() -> bool {
+        held.with { mut slot => if slot.len_linear() == 0 { true } else { try { slot[0].try_wait()? is .Some(_) } catch { _ => true } } }
+    }
+    fn healthy(port: u16) -> bool { says_healthy(port, HEALTH_MS) }
+    fn stop() {
+        let ended = held.with { mut slot => std.mem.replace(mut slot, Vec.new_linear<std.sys.IoChild>()) }
+        Vec.drain_with(move ended) { move child => std.sys.IoChild.abort(move child) }
+    }
+}
+
+/// Ends the whole process group once its input closes, which the system does when this program is gone.
+priv const TIED: str = r#"exec 3<&0; (read -r _ <&3; kill -KILL 0) & exec "$0" "$@" 3<&- </dev/null"#
+
+/// Starts `server` so that it cannot outlive this program. On Windows `own_group` puts it into a job that ends with this
+/// program's handle; elsewhere a shell in its process group waits for the pipe to break.
+priv fn start_server(server: str, args: Vec<str>, env: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let windows = std.os.target() is .Windows
+    let command = std.sys.command(if windows { server } else { "/bin/sh" })
+    if !windows { command.args = ["-c", TIED, server.clone()] }
+    for arg in args { command.args.push(arg.clone()) }
+    command.env = .Some(env.clone())
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: if windows { .Null } else { .Pipe }, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false })?
+}
+
+/// How often a running server is looked at, and how long one may take to load its model.
+priv const CHILD_LOOK_MS: u64 = 100
+priv const LOAD_S: u64 = 60
+/// How long the port's answer does not count. No model loads this fast, and a server whose port another program took in
+/// the meantime has ended by then, so that program never gets the words.
+priv const UNPROVEN_MS: u64 = 500
+/// How often the caller of `Writer.ready` gets its turn.
+priv const WAIT_MS: i64 = 20
+
+/// What the thread that hears the user and the task that keeps the server tell each other.
+priv struct Board {
+    /// The build asked for when the settings choose the model on this computer, `.None` when they do not.
+    wanted: Option<Option<ChatBuild>> = .None
+    /// Counts the changes of `wanted`.
+    choice: u64 = 0
+    /// Counts the questions for a server that was not ready, and how many came before the last change of `wanted`.
+    asked: u64 = 0
+    outdated: u64 = 0
+    ready: Option<Endpoint> = .None
+    /// The next start is not the first.
+    again: bool = false
+    /// Why there is no server, for the questions up to this one.
+    failed: Option<(u64, WritingError)> = .None
+}
+
+/// The model on this computer, for the whole time Blood runs. Its fields make it linear; the keyword would keep a task from
+/// borrowing it.
+pub struct LocalChat {
+    priv board: std.sync.Mutex<Board>
+    priv bell: std.sync.Channel<bool>
+    /// Thalvi's data folder.
+    priv data: str
+    /// The environment of the server, but for its key. Kept because a task of its own cannot read it.
+    priv env: Vec<str>
+    /// The system's `tar`. The one of Windows also reads zip files, which another one on the path may not.
+    priv tar: str
+    priv vulkan: ChatFiles
+    priv cpu: ChatFiles
+}
+
+priv fn LocalChat.files(c: LocalChat, build: ChatBuild) -> ChatFiles { match build { .Vulkan => c.vulkan.clone(), .Cpu => c.cpu.clone() } }
+
+/// `data` is Thalvi's data folder.
+pub fn LocalChat.new(data: str) -> LocalChat needs { std.sys.Env } { chat_with(data, ChatBuild.Vulkan.files(), ChatBuild.Cpu.files()) }
+
+priv fn chat_with(data: str, vulkan: ChatFiles, cpu: ChatFiles) -> LocalChat needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !name.is_empty() && !name.contains("=") && std.text.ascii_lower_str(name) != "llama_api_key" { env.push("$name=$value") }
+    }
+    let tar = if std.os.target() is .Windows { std.path.join(std.sys.Env.var("SystemRoot") ?? "C:/Windows", "System32/tar.exe") } else { "tar" }
+    LocalChat { board: std.sync.Mutex.new(Board {}), bell: std.sync.Channel.new(1), data: data.clone(), env, tar, vulkan: vulkan.clone(), cpu: cpu.clone() }
+}
+
+/// Ends `run`, which stops the server.
+pub fn LocalChat.close(c: LocalChat) { std.sync.Channel.close(c.bell) }
+
+/// After `run` has ended.
+pub fn LocalChat.release(move c: LocalChat) {
+    let LocalChat { board, bell, .. } = move c
+    let _ = std.sync.Mutex.into_inner(move board)
+    std.sync.Channel.release(move bell)
+}
+
+/// Takes over the choice in the settings each time they were read. Another choice stops the server and forgets its crashes.
+pub fn LocalChat.follow(c: LocalChat, writer: Option<Writer>) {
+    let wanted: Option<Option<ChatBuild>> = if writer is .Some(w) { w.here } else { .None }
+    let changed = c.board.with { mut b =>
+        if b.wanted == wanted { return false }
+        b = Board { wanted, choice: b.choice + 1, asked: b.asked, outdated: b.asked }
+        true
+    }
+    if changed { let _ = c.bell.try_send(true) }
+}
+
+/// Keeps the server until `close`: starts it when `Writer.ready` first needs it, once more after it ended, and stops it.
+/// This blocks, so it has a task of its own.
+pub fn LocalChat.run(c: LocalChat) needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+    defer ChatRuntime.stop()
+    let keeper = Keeper {}
+    while !std.sync.Channel.is_closed(c.bell) {
+        look_after(mut keeper, c)
+        // Without a server only the bell has news, and it ends the wait at once.
+        let _ = c.bell.recv_timeout(if keeper.server is .Some(_) { CHILD_LOOK_MS * 1_000_000 } else { 60_000_000_000 })
+    }
+}
+
+priv struct Started {
+    endpoint: Endpoint
+    port: u16
+    at: u64
+    ready: bool
+}
+
+priv struct Keeper {
+    choice: u64 = 0
+    build: ChatBuild = .Cpu
+    starts: u64 = 0
+    /// The last question that got its server or its answer.
+    answered: u64 = 0
+    server: Option<Started> = .None
+}
+
+/// Whether the server came before, which decides how a failure is told.
+priv fn failed_start(again: bool) -> WritingError { if again { .Stopped } else { .StartFailed } }
+
+/// Does what is to be done now.
+priv fn look_after(mut k: Keeper, c: LocalChat) needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+    let (wanted, choice, asked, outdated) = c.board.with { mut b => (b.wanted, b.choice, b.asked, b.outdated) }
+    if choice != k.choice {
+        ChatRuntime.stop()
+        k = Keeper { choice, answered: outdated }
+    }
+    let .Some(requested) = wanted else { return }
+    if k.server.clone() is .Some(server) {
+        if ChatRuntime.exited() {
+            k.end()
+            if server.ready { k.tell(c, .Ended); return }
+            k.tell(c, .Failed(failed_start(k.starts > 1)))
+        } else if !server.ready {
+            if since_ms(server.at) >= UNPROVEN_MS && ChatRuntime.healthy(server.port) && !ChatRuntime.exited() {
+                k.server = .Some(Started { ready: true, ..server.clone() })
+                k.tell(c, .Ready(server.endpoint.clone()))
+            } else if since_ms(server.at) >= LOAD_S * 1_000 {
+                k.end()
+                k.tell(c, .Failed(failed_start(k.starts > 1)))
+            }
+        }
+        return
+    }
+    if asked > k.answered { try { k.start(c, requested)? } catch { e => k.tell(c, .Failed(e)) } }
+}
+
+priv fn Keeper.end(mut k: Keeper) needs { ChatRuntime } {
+    ChatRuntime.stop()
+    k.server = .None
+}
+
+/// What became of the server.
+priv enum ChatNews { Ready(Endpoint), Ended, Failed(WritingError) }
+
+/// Puts it on the board, unless the settings chose anew meanwhile.
+priv fn Keeper.tell(mut k: Keeper, c: LocalChat, news: ChatNews) {
+    let choice = k.choice
+    k.answered = c.board.with { mut b =>
+        if b.choice == choice {
+            match news {
+                .Ready(endpoint) => b.ready = .Some(endpoint.clone())
+                .Ended => { b.ready = .None; b.again = true }
+                .Failed(why) => b.failed = .Some((b.asked, why))
+            }
+        }
+        b.asked
+    }
+}
+
+priv fn Keeper.start(mut k: Keeper, c: LocalChat, requested: Option<ChatBuild>)
+    needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } fails { WritingError } {
+    if k.starts == 0 { k.build = c.usable_build(requested) }
+    let files = c.files(k.build)
+    let .Some(server) = files.server(c.data) else { fail .NotInstalled }
+    if !models_ready([files.model.clone()], c.data) { fail .NotInstalled }
+    if k.starts >= 2 { fail .Stopped }
+    k.starts += 1
+    try {
+        let port = ChatRuntime.port()?
+        let key = hex(std.sys.Random.bytes(32)?)
+        // Other accounts can read the arguments of a process, but not its environment.
+        let env = c.env.clone()
+        env.push("LLAMA_API_KEY=$key")
+        ChatRuntime.start(server, server_args(files.model.path(c.data), port, k.build), env)?
+        k.server = .Some(Started { endpoint: Endpoint { url: "http://127.0.0.1:$port/v1", model: files.model.name, key }, port, at: std.sys.Clock.now(), ready: false })
+    } catch { _ => fail failed_start(k.starts > 1) }
+}
+
+/// Loopback only, and without thinking.
+priv fn server_args(model: str, port: u16, build: ChatBuild) -> Vec<str> needs { std.os.Libc } {
+    ["--host", "127.0.0.1", "--port", "$port", "--reasoning-budget", "0", "--temp", "0", "--jinja",
+        "--chat-template-kwargs", r#"{"enable_thinking":false}"#, "--ctx-size", "2048", "--parallel", "1",
+        "--threads", "${std.num.min(std.os.cpu_count(), 8)}", "--gpu-layers", if build == .Vulkan { "99" } else { "0" }, "-m", model.clone()]
+}
+
+/// The writer to write or clean `text` with. One for the model on this computer waits here until that is loaded, and starts
+/// it if need be. Every 20 ms `turn` hears whether it is a start again and may end the wait by returning false, which gives
+/// `.None`; the model goes on loading for the next text. For a cleanup, `ended` is when the dictation ended, and the wait counts
+/// towards its three seconds. If no model comes, the writer that is returned fails with the reason.
+pub fn Writer.ready(w: Writer, chat: LocalChat, text: str, ended: Option<u64>, turn: |bool| -> bool) -> Option<Writer> needs { std.sys.Clock } {
+    if w.here is .None || !has_words(text) { return .Some(w.clone()) }
+    let mine: Option<u64> = .None
+    loop {
+        let (ready, failed, asked, again) = chat.board.with { mut b =>
+            if b.ready is .None && mine is .None { b.asked += 1 }
+            (b.ready.clone(), b.failed, b.asked, b.again)
+        }
+        if ready is .Some(endpoint) { return .Some(Writer { endpoint: .Some(endpoint.clone()), ..w.clone() }) }
+        if mine is .None {
+            mine = .Some(asked)
+            let _ = chat.bell.try_send(true)
+        }
+        if failed is .Some((until, why)) { if until >= (mine ?? asked) { return .Some(Writer { missing: why, ..w.clone() }) } }
+        if !turn(again) { return .None }
+        if ended is .Some(at) { if std.sys.Clock.now() >= at + CLEANUP_MS * 1_000_000 { return .Some(Writer { missing: .Timeout, ..w.clone() }) } }
+        std.sys.Clock.sleep(std.time.millis(WAIT_MS))
+    }
+}

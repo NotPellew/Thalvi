@@ -1,0 +1,327 @@
+namespace thalvi
+
+/// What a started stand-in for `llama-server` does.
+@derive(Copy, Eq)
+priv enum Born { Healthy, Loading, Dead, PortTaken, Refused }
+
+priv struct Llama {
+    born: Born = .Healthy
+    /// What its search for graphics cards prints.
+    cards: str = ""
+    port: u16 = 9
+    running: bool = false
+    healthy: bool = false
+    /// The arguments of each start, and its environment, a line each.
+    args: Vec<str> = []
+    env: Vec<str> = []
+}
+
+priv service FakeLlama {
+    fn change(to: Llama);
+    fn now() -> Llama;
+}
+
+priv fn lines(parts: [str]) -> str {
+    let out = ""
+    for part in parts { out.push(part); out.push("\n") }
+    trimmed(out)
+}
+
+priv fn spaced(parts: [str]) -> str {
+    let out = ""
+    for part in parts { out.push(part); out.push(" ") }
+    out
+}
+
+priv fn one_llama() -> std.sync.Shared<std.sync.Mutex<Llama>> { std.sync.Shared.new_mutex<Llama>(Llama {}) }
+
+priv layer FakeLlama.Script: ChatRuntime, FakeLlama {
+    let state: std.sync.Shared<std.sync.Mutex<Llama>> = one_llama()
+    fn port() -> u16 { std.sync.Shared.with_mutex(state) { mut s => s.port } }
+    fn devices(server: str) -> str { std.sync.Shared.with_mutex(state) { mut s => s.cards.clone() } }
+    fn start(server: str, args: Vec<str>, env: Vec<str>) fails { std.sys.IoError } {
+        let refused = std.sync.Shared.with_mutex(state) { mut s =>
+            if s.born == .Refused { return true }
+            s.args.push("$server ${spaced(args)}")
+            s.env.push(lines(env))
+            s.running = s.born == .Healthy || s.born == .Loading
+            s.healthy = s.born == .Healthy || s.born == .PortTaken
+            false
+        }
+        if refused { fail std.sys.io(.Denied, server) }
+    }
+    fn exited() -> bool { std.sync.Shared.with_mutex(state) { mut s => !s.running } }
+    fn healthy(port: u16) -> bool { std.sync.Shared.with_mutex(state) { mut s => s.healthy } }
+    fn stop() { std.sync.Shared.with_mutex(state) { mut s => s.running = false; s.healthy = false } }
+    fn change(to: Llama) { std.sync.Shared.with_mutex(state) { mut s => s = to.clone() } }
+    fn now() -> Llama { std.sync.Shared.with_mutex(state) { mut s => s.clone() } }
+}
+
+priv bundle FakeComputer = { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test, std.sys.Random.Live, std.os.Libc, FakeLlama.Script }
+
+priv fn small(kind: ModelKind, name: str, body: [u8]) -> ModelFile {
+    ModelFile { kind, name: name.clone(), url: "https://models.example/$name", size: body.len(), sha256: hex(std.crypto.sha256(body)) }
+}
+
+priv fn small_files(folder: str, runtime: [u8]) -> ChatFiles {
+    ChatFiles { runtime: small(.ChatRuntime, "runtimes/$folder.tar", runtime), folder: "runtimes/$folder", model: small(.ChatModel, "m.gguf", "gguf") }
+}
+
+/// A model on this computer in `/data`, installed with the llama.cpp of each folder in `runtimes`.
+priv fn installed(runtimes: [str], settings: str) -> LocalChat needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.json.Bad, WritingRefused } {
+    for folder in runtimes {
+        std.sys.Fs.make_dir_all("/data/models/runtimes/$folder/llama")?
+        std.sys.Fs.write("/data/models/runtimes/$folder/llama/llama-server", std.bytes.of_str("x"))?
+    }
+    std.sys.Fs.make_dir_all("/data/models")?
+    std.sys.Fs.write("/data/models/m.gguf", std.bytes.of_str("gguf"))?
+    let writer = here(settings)?
+    let chat = chat_with("/data", small_files("vulkan", "x"), small_files("cpu", "x"))
+    chat.follow(writer)
+    chat
+}
+
+/// The writer of settings that choose the model on this computer.
+priv fn here(more: str) -> Option<Writer> fails { std.json.Bad, WritingRefused } { Writer.from_settings("{\"writing\": {\"local\": true$more}}")? }
+
+priv fn chosen(more: str) -> Writer fails { std.json.Bad, WritingRefused, std.NotFound } {
+    let .Some(w) = here(more)? else { fail std.NotFound {} }
+    w
+}
+
+/// Asks for the model once, for at most `turns` turns of the caller, with the keeper working between them. What came of it: `ready`,
+/// `cancelled` or the reason.
+priv fn use_once(mut keeper: Keeper, chat: LocalChat, turns: u64) -> str
+    needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.json.Bad, WritingRefused, std.NotFound } {
+    look_after(mut keeper, chat)
+    let left = turns
+    let got = chosen("")?.ready(chat, "hello", .None) { _ =>
+        look_after(mut keeper, chat)
+        left -= 1
+        left > 0
+    }
+    if got is .Some(w) { if w.endpoint is .Some(_) { "ready" } else { w.missing.message() } } else { "cancelled" }
+}
+
+priv const SOON: u64 = 50
+priv const STARTS_FAILED: str = "The chat model could not start. Check its installation under Settings → Providers."
+priv const STOPPED: str = "The chat model stopped again. Switch it off and on under Settings → Providers before trying again."
+
+test "the server gets a fresh key with every start, where other accounts cannot see it" {
+    provide { FakeComputer } {
+        let chat = installed(["cpu"], "")?
+        defer LocalChat.release(move chat)
+        let keeper = Keeper {}
+        assert use_once(mut keeper, chat, SOON)? == "ready"
+        FakeLlama.change(Llama { running: false, ..FakeLlama.now() })
+        assert use_once(mut keeper, chat, SOON)? == "ready"
+        let llama = FakeLlama.now()
+        assert llama.args.len() == 2 && llama.env[0] != llama.env[1]
+        for i in 0..2 {
+            let key = llama.env[i][llama.env[i].find("LLAMA_API_KEY=")? + 14..].clone()
+            assert key.len() == 64 && !llama.args[i].contains(key)
+            assert llama.args[i].contains(" --host 127.0.0.1 ")
+        }
+    }
+}
+
+test "a server that ends is started once more, and not a third time until the settings choose anew" {
+    provide { FakeComputer } {
+        let chat = installed(["cpu"], "")?
+        defer LocalChat.release(move chat)
+        let keeper = Keeper {}
+        for expected in ["ready", "ready", STOPPED, STOPPED] {
+            std.test.assert_eq("use", use_once(mut keeper, chat, SOON)?, expected)
+            FakeLlama.change(Llama { running: false, ..FakeLlama.now() })
+        }
+        assert FakeLlama.now().args.len() == 2
+        // Reading the same settings again changes nothing.
+        chat.follow(here("")?)
+        assert use_once(mut keeper, chat, SOON)? == STOPPED
+        chat.follow(.None)
+        chat.follow(here("")?)
+        look_after(mut keeper, chat)
+        assert !FakeLlama.now().running
+        assert use_once(mut keeper, chat, SOON)? == "ready"
+        assert FakeLlama.now().args.len() == 3
+        // Nobody needs it once the settings choose something else.
+        chat.follow(.Some(writer(9, "")?))
+        look_after(mut keeper, chat)
+        assert !FakeLlama.now().running
+    }
+}
+
+test "a start that fails says so, and the next use tries again" {
+    for (name, born, turns) in [("cannot run", Born.Refused, SOON), ("ends at once", .Dead, SOON), ("another program answers at its port", .PortTaken, SOON), ("never ready", .Loading, 4_000)] {
+        provide { FakeComputer } {
+            let chat = installed(["cpu"], "")?
+            defer LocalChat.release(move chat)
+            let keeper = Keeper {}
+            FakeLlama.change(Llama { born })
+            std.test.assert_eq(name, use_once(mut keeper, chat, turns)?, STARTS_FAILED)
+            assert !FakeLlama.now().running
+            FakeLlama.change(Llama { born: .Healthy, ..FakeLlama.now() })
+            std.test.assert_eq(name, use_once(mut keeper, chat, SOON)?, "ready")
+        }
+    }
+}
+
+test "without its files nothing is started" {
+    for missing in ["/data/models/m.gguf", "/data/models/runtimes"] {
+        provide { FakeComputer } {
+            let chat = installed(["cpu"], "")?
+            defer LocalChat.release(move chat)
+            std.sys.Fs.remove_tree(missing)?
+            assert use_once(mut Keeper {}, chat, SOON)? == "The chat model is not installed. Download it under Settings → Providers."
+            assert FakeLlama.now().args.is_empty()
+        }
+    }
+}
+
+test "a wait that ends early leaves the model loading for the next text" {
+    provide { FakeComputer } {
+        let chat = installed(["cpu"], ", \"clean_dictation\": true")?
+        defer LocalChat.release(move chat)
+        let keeper = Keeper {}
+        FakeLlama.change(Llama { born: .Loading })
+        assert use_once(mut keeper, chat, SOON)? == "cancelled"
+        let ended = std.sys.Clock.now()
+        let .Some(late) = chosen(", \"clean_dictation\": true")?.ready(chat, "so I'm late", .Some(ended)) { _ => look_after(mut keeper, chat); true } else { assert false; return }
+        let waited = std.sys.Clock.now() - ended
+        assert waited >= 3_000_000_000 && waited < 3_100_000_000
+        provide { FakeNetwork } {
+            std.test.assert_eq("cleanup", late.clean("so I'm late", 0) { _ => true },
+                .AsSaid { text: "so I'm late", note: "Cleanup failed: The cleanup took longer than 3 seconds. — pasted as said" })
+        }
+        FakeLlama.change(Llama { healthy: true, ..FakeLlama.now() })
+        assert use_once(mut keeper, chat, SOON)? == "ready"
+        assert FakeLlama.now().args.len() == 1
+    }
+}
+
+test "llama.cpp's own search for a graphics card chooses the build, unless the CPU was asked for" {
+    let card = "Available devices:\r\n  Vulkan0: AMD Radeon 8060S (65536 MiB)\r\n"
+    let cases = [
+        ("a card", "vulkan cpu", card.clone(), "", "vulkan"),
+        ("a card as asked", "vulkan cpu", card.clone(), ", \"chat_build\": \"vulkan\"", "vulkan"),
+        ("a card but the CPU asked for", "vulkan cpu", card.clone(), ", \"chat_build\": \"cpu\"", "cpu"),
+        ("no card", "vulkan cpu", "Available devices:\n  CPU: llvmpipe (0 MiB)\n", "", "cpu"),
+        ("a search that fails", "vulkan cpu", "", "", "cpu"),
+        ("no llama.cpp for cards", "cpu", card.clone(), ", \"chat_build\": \"vulkan\"", "cpu"),
+    ]
+    for (name, runtimes, cards, settings, expected) in cases {
+        provide { FakeComputer } {
+            let chat = installed(runtimes.split(" "), settings)?
+            defer LocalChat.release(move chat)
+            FakeLlama.change(Llama { cards: cards.clone() })
+            assert use_once(mut Keeper {}, chat, SOON)? == "ready"
+            let started = FakeLlama.now().args[0].clone()
+            std.test.assert_eq(name, started.starts_with("/data/models/runtimes/$expected/"), true)
+            std.test.assert_eq(name, started.contains(" --gpu-layers 0 "), expected == "cpu")
+        }
+    }
+}
+
+test "a text is written with the key of the model that was started for it" {
+    provide { FakeNetwork, std.sys.MemFs, std.sys.Env.Empty, std.os.Libc, FakeLlama.Script } {
+        let server = FakeChat.new([(0, "$STREAM_HEAD${says("Hi")}$END_MARK")], .Stay)?
+        defer FakeChat.close(move server)
+        FakeLlama.change(Llama { port: std.sys.Net.local_port(server.listener)? })
+        let chat = installed(["cpu"], "")?
+        defer LocalChat.release(move chat)
+        let keeper = Keeper {}
+        // Noise needs no model.
+        let .Some(idle) = chosen("")?.ready(chat, "[noise]", .None) { _ => false } else { assert false; return }
+        assert idle.write("[noise]", .None) { _ => true }? == .Some("[noise]")
+        let .Some(w) = chosen("")?.ready(chat, "hello", .None) { _ => look_after(mut keeper, chat); true } else { assert false; return }
+        assert w.write("hello", .None) { p => server.turn(p) }? == .Some("Hi")
+        let env = FakeLlama.now().env[0].clone()
+        assert server.request.to_str()?.contains("\r\nAuthorization: Bearer ${env[env.find("LLAMA_API_KEY=")? + 14..]}\r\n")
+    }
+}
+
+test "closing ends the task and its server" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Live, std.sys.Random.Live, std.os.Libc, std.tasks.PoolTasks, FakeLlama.Script } {
+        let chat = installed(["cpu"], "")?
+        defer LocalChat.release(move chat)
+        let writer = chosen("")?
+        scope {
+            let run = fork { chat.run() }
+            let left: u64 = 500
+            let got = writer.ready(chat, "hello", .None) { _ => left -= 1; left > 0 }
+            let started = got is .Some(_) && FakeLlama.now().running
+            chat.close()
+            std.tasks.Task.join_ok(move run)
+            assert started
+        }
+        assert !FakeLlama.now().running
+    }
+}
+
+test "an archive holds one server and nothing outside its folder" {
+    let cases = [
+        ("llama/\nllama/llama-server\nllama/libllama.so\n", ""),
+        ("llama-server.exe\r\nggml.dll\r\n", ""),
+        ("a/llama-server/\na/llama-server", ""),
+        ("../llama-server", "outside its folder"),
+        ("a/../../llama-server", "outside its folder"),
+        ("/usr/bin/llama-server", "outside its folder"),
+        ("C:\\Windows\\llama-server.exe", "outside its folder"),
+        ("a\\..\\..\\llama-server.exe", "outside its folder"),
+        ("a/llama-server\nb/llama-server.exe", "more than one"),
+        ("a/libllama.so", "no llama-server"),
+    ]
+    for (listing, expected) in cases {
+        let why = try { check_members(listing.split("\n"))?; "" } catch { NotUnpacked { why } => why }
+        if expected.is_empty() { std.test.assert_eq(listing, why, "") } else { std.test.assert_eq(listing, why.contains(expected), true) }
+    }
+}
+
+/// An uncompressed tar with one file, or bytes that are no archive when `name` is empty.
+priv fn archive_of(name: str) -> Vec<u8> {
+    if name.is_empty() { return Vec.filled(1_024, 65u8) }
+    let head: Vec<u8> = Vec.filled(512, 0u8)
+    for (at, text) in [(0u64, name.clone()), (100, "0000755"), (108, "0000000"), (116, "0000000"), (124, "00000000001"), (136, "00000000000"), (148, "        "), (156, "0"), (257, "ustar"), (263, "00")] {
+        for i in 0..text.len() { head[at + i] = text.byte(i) }
+    }
+    let sum: u64 = 0
+    for b in head { sum += b.to_u64() }
+    for i in 0u64..6 { head[148 + i] = 48 + (sum >> (15 - 3 * i) & 7).to_u8() }
+    head[154] = 0
+    let out = head.clone()
+    out.push(120)
+    for _ in 0u64..1_535 { out.push(0) }
+    out
+}
+
+test "installing unpacks llama.cpp and fetches the model, and says what is wrong with a download" {
+    let cases = [
+        ("whole", "bin/llama-server", "gguf", ""),
+        ("a damaged model", "bin/llama-server", "gguX", "The downloaded chat model m.gguf did not match its expected checksum (4 bytes arrived of 4)"),
+        ("no archive", "", "gguf", "The downloaded chat runtime runtimes/cpu.tar could not be unpacked: tar failed: "),
+        ("an archive without a server", "bin/other", "gguf", "The downloaded chat runtime runtimes/cpu.tar could not be unpacked: the archive holds no llama-server"),
+    ]
+    for (name, member, model, expected) in cases {
+        let archive = archive_of(member)
+        let config = http.ClientStubConfig.empty()
+            .with_route(http.StubRoute.any(.Url { url: "https://models.example/runtimes/cpu.tar" }, .Ok { status: 200, body: archive.clone() }))
+            .with_route(http.StubRoute.any(.Url { url: "https://models.example/m.gguf" }, served(model)))
+        provide { std.sys.Host, FakeLlama.Script, http.Client.Stub(config) } {
+            let folder = std.test.TempDir.with_prefix("chat")?
+            defer std.test.TempDir.close(move folder)?
+            let data = folder.path().clone()
+            let files = small_files("cpu", archive)
+            let chat = chat_with(data, files, files)
+            defer LocalChat.release(move chat)
+            let told: Vec<u64> = []
+            let failed = try { chat.install(.Some(.Cpu)) { percent => told.push(percent) }?; "" } catch { e => e.message() }
+            if !failed.starts_with(expected) || failed.is_empty() != expected.is_empty() { std.test.assert_eq(name, failed, expected) }
+            assert std.sys.Fs.exists("$data/models/m.gguf")? == expected.is_empty()
+            if expected.is_empty() { assert told[told.len() - 1] == 100 }
+            // Neither the archive nor a half unpacked folder stays.
+            let unpacked = member == "bin/llama-server"
+            assert std.sys.Fs.exists("$data/models/runtimes/cpu/bin/llama-server")? == unpacked
+            assert std.sys.Fs.list("$data/models/runtimes")?.len() == (if unpacked { 1 } else { 0 })
+        }
+    }
+}

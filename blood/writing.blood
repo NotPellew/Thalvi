@@ -25,8 +25,11 @@ pub enum CertificateProblem { UntrustedIssuer, Expired, WrongHost, Invalid }
 pub enum WritingError {
     /// For the caller, when the settings have no `Writer`.
     NotSetUp
-    /// The settings choose the model on this computer, which only Thalvi itself can start.
-    OnComputer
+    /// The model on this computer, or the llama.cpp that runs it, is missing.
+    NotInstalled
+    StartFailed
+    /// The model on this computer ended a second time.
+    Stopped
     Timeout
     /// The time was up while the model had only reasoned.
     StillThinking
@@ -41,7 +44,9 @@ pub enum WritingError {
 pub fn WritingError.message(e: WritingError) -> str {
     match e {
         .NotSetUp => "No writing model is set up. Add one under Settings → Providers."
-        .OnComputer => "Thalvi in Blood cannot run the chat model on this computer. Choose a server under Settings → Providers."
+        .NotInstalled => "The chat model is not installed. Download it under Settings → Providers."
+        .StartFailed => "The chat model could not start. Check its installation under Settings → Providers."
+        .Stopped => "The chat model stopped again. Switch it off and on under Settings → Providers before trying again."
         .Timeout => "The writing model took longer than ${WRITING_MS / 1_000} seconds."
         .StillThinking => "The writing model was still thinking after ${WRITING_MS / 1_000} seconds. Turn off its thinking on the model server."
         .Unreachable => "The writing model could not be reached."
@@ -92,8 +97,12 @@ pub struct WindowApp {
 
 /// The chat model from Thalvi's settings.
 pub struct Writer {
-    /// `.None` when the settings choose the model on this computer.
+    /// `.None` until `Writer.ready` when the settings choose the model on this computer.
     priv endpoint: Option<Endpoint>
+    /// Why there is no endpoint.
+    priv missing: WritingError = .NotInstalled
+    /// The build asked for, when the settings choose the model on this computer.
+    priv here: Option<Option<ChatBuild>>
     priv prompt: str
     priv openings: Vec<Opening>
     priv apps: Vec<AppStyle>
@@ -136,6 +145,7 @@ pub fn Writer.from_settings(json: str) -> Option<Writer> fails { std.json.Bad, W
     let writer = Writer {
         // A saved server must not get the words of someone who chose the model on this computer.
         endpoint: if local { .None } else { endpoint.clone() }
+        here: if !local { .None } else if build is .Some(name) { .Some(.Some(if name == "cpu" { .Cpu } else { .Vulkan })) } else { .Some(.None) }
         prompt
         openings: if openings is .Some(list) { read_openings(list)? } else { [] }
         apps: if apps is .Some(list) { read_apps(list)? } else { [] }
@@ -253,11 +263,11 @@ pub enum Progress {
 }
 
 /// Has the model put `words` into proper text. `turn` gets the progress at least every 50 ms or so, and
-/// ends the call by returning false, which gives `.None`. Without words to write from, they come back as they are.
+/// ends the call by returning false, which gives `.None`. A writer for the model on this computer comes from `Writer.ready`. Without words to write from, they come back as they are.
 pub fn Writer.write(w: Writer, words: str, window: Option<WindowApp>, turn: |Progress| -> bool) -> Option<str>
     needs { Network } fails { WritingError } {
     if !has_words(words) { return .Some(words.clone()) }
-    let .Some(endpoint) = w.endpoint else { fail .OnComputer }
+    let .Some(endpoint) = w.endpoint else { fail w.missing }
     endpoint.ask(w.prompt_for(words, window), words, std.sys.Clock.now() + WRITING_MS * 1_000_000, turn)?
 }
 
@@ -279,7 +289,7 @@ pub fn Writer.cleans(w: Writer, text: str) -> bool { w.cleaning && has_words(tex
 pub fn Writer.clean(w: Writer, text: str, ended: u64, turn: |Progress| -> bool) -> Cleaned needs { Network } {
     if !w.cleans(text) { return .Text(text.clone()) }
     try {
-        let .Some(endpoint) = w.endpoint else { fail WritingError.OnComputer }
+        let .Some(endpoint) = w.endpoint else { fail w.missing }
         match endpoint.ask(CLEANUP_PROMPT, text, ended + CLEANUP_MS * 1_000_000, turn)? {
             .Some(cleaned) => .Text(cleaned)
             .None => .Cancelled
@@ -302,7 +312,7 @@ priv struct ChatRequest { model: str, messages: Vec<ChatMessage>, stream: bool }
 priv fn Endpoint.ask(e: Endpoint, system: str, user: str, deadline: u64, turn: |Progress| -> bool) -> Option<str>
     needs { Network } fails { WritingError } {
     // The limits of the request itself stay off: `deadline` covers all of it.
-    let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true).with_max_idle_per_host(0)
+    let config = client_config()
     let core = try { http.ClientReactorCore.open(config)? } catch { _ => fail .Unreachable }
     defer http.ClientReactorCore.shutdown(move core)
     let prepared = e.prepare(config, system, user)?
@@ -336,6 +346,25 @@ priv fn Endpoint.prepare(e: Endpoint, config: http.ClientReactorConfig, system: 
         let secure = http.parse_url(e.url)?.scheme is http.Scheme.Https
         config.resolve_request(move request, if secure { .Some(tls.TrustStore.system()?) } else { .None })?
     } catch { _ => fail .Unreachable }
+}
+
+/// Whether the server on this computer at `port` says within `limit_ms` that it is ready.
+priv fn says_healthy(port: u16, limit_ms: u64) -> bool needs { Network } {
+    try {
+        let core = http.ClientReactorCore.open(client_config())?
+        defer http.ClientReactorCore.shutdown(move core)
+        let request = http.ClientRequest.get("http://127.0.0.1:$port/health")
+        let _ = core.submit_open(client_config().resolve_request(move request, .None)?, std.sys.Clock.now())
+        let deadline = std.sys.Clock.now() + limit_ms * 1_000_000
+        let .Some(opened) = open_answer(mut core, Answer {}, deadline) { _ => true }? else { return false }
+        let (status, _, body) = http.OpenedResponse.into_parts(move opened)
+        let _ = core.submit_close(move body, true, std.sys.Clock.now())
+        status >= 200 && status < 300
+    } catch { _ => false }
+}
+
+priv fn client_config() -> http.ClientReactorConfig {
+    http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true).with_max_idle_per_host(0)
 }
 
 /// Gives the caller its turn, then lets the connection work for a moment; false when the caller ends the call.
