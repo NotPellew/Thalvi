@@ -111,6 +111,9 @@ int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint
     OrtSessionOptions *options = nullptr;
     int32_t failed = !n || !file ? refuse("its path cannot be used", why, room) : check(api->CreateSessionOptions(&options), why, room);
     failed = failed || check(api->SetIntraOpNumThreads(options, (int)threads), why, room) || check(api->SetInterOpNumThreads(options, 1), why, room);
+    // Microsoft's build keeps idle threads spinning between two steps, unlike the one in Thalvi. That uses several times the
+    // processor time, and takes longer when other programs are running.
+    failed = failed || check(api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0"), why, room);
     if (!failed) {
         lock();
         loading = options;
