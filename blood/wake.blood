@@ -1,0 +1,376 @@
+/// Hears the wake word, as Thalvi does with ONNX Runtime: every 80 ms become eight rows of a
+/// spectrogram, the last 76 rows one embedding, and the last 16 embeddings one score.
+///
+/// The embedding network never pads time and its strides multiply to eight rows, so each layer keeps
+/// its last rows and works only on new ones. The result is the same as over all 76 rows.
+namespace thalvi
+
+/// Samples in one frame.
+pub const WAKE_FRAME: u64 = 1_280
+
+priv const BINS: u64 = 257
+priv const WINDOW: u64 = 512
+priv const HOP: u64 = 160
+priv const MELS: u64 = 32
+priv const MEL_ROWS: u64 = 76
+priv const EMBEDDING: u64 = 96
+priv const CONTEXT: u64 = 16
+/// Samples before a frame that its spectrogram also needs.
+priv const LEAD_IN: u64 = 480
+/// openWakeWord ignores the first scores after a start.
+priv const WARM_UP: u64 = 5
+/// Real wakes peak above this within the head's 16 frames, faint false ones below; the same limit as Thalvi's.
+priv const MIN_PEAK: i32 = 1_500
+
+/// `out += w * x`.
+priv fn add_scaled(mut out: [f32], w: [f32], x: f32) requires out.len() == w.len() {
+    for i in 0..out.len() { out[i] += w[i] * x }
+}
+
+priv fn append(mut out: Vec<f32>, xs: [f32]) { for x in xs { out.push(x) } }
+
+priv fn owned(xs: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(xs.len())
+    append(mut out, xs)
+    out
+}
+
+/// Swaps rows and columns, so that `add_scaled` can walk the outputs of one input.
+priv fn by_input(values: [f32], outputs: u64) -> Vec<f32> {
+    let inputs = values.len() / outputs
+    let out: Vec<f32> = Vec.with_capacity(values.len())
+    for i in 0..inputs { for o in 0..outputs { out.push(values[o * inputs + i]) } }
+    out
+}
+
+priv struct Spectrogram {
+    real: Vec<f32>
+    imag: Vec<f32>
+    mel: Vec<f32>
+}
+
+priv fn Spectrogram.new(model: Model) -> Spectrogram fails { BadModel } {
+    let filters: Vec<Vec<f32>> = []
+    let mel: Vec<f32> = []
+    for n in model.nodes {
+        if n.kind != "Conv" && n.kind != "MatMul" { continue }
+        if n.inputs.len() < 2 { fail BadModel {} }
+        let w = model.find(n.inputs[1])?
+        if n.kind == "MatMul" { mel = w.values.clone(); continue }
+        if w.values.len() != BINS * WINDOW { fail BadModel {} }
+        filters.push(by_input(w.values, BINS))
+    }
+    if filters.len() != 2 || mel.len() != BINS * MELS { fail BadModel {} }
+    Spectrogram { real: filters[0].clone(), imag: filters[1].clone(), mel }
+}
+
+/// The rows of `samples`, one after the other.
+priv fn Spectrogram.rows(s: Spectrogram, samples: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let from: u64 = 0
+    let top: f32 = -1_000.0
+    while from + WINDOW <= samples.len() {
+        let real: [f32; 257] = [0.0; 257]
+        let imag: [f32; 257] = [0.0; 257]
+        for i in 0..WINDOW {
+            let x = samples[from + i]
+            if x == 0.0 { continue }
+            add_scaled(mut real, s.real[i * BINS..(i + 1) * BINS], x)
+            add_scaled(mut imag, s.imag[i * BINS..(i + 1) * BINS], x)
+        }
+        let row: [f32; 32] = [0.0; 32]
+        for b in 0..BINS { add_scaled(mut row, s.mel[b * MELS..(b + 1) * MELS], real[b] * real[b] + imag[b] * imag[b]) }
+        for power in row {
+            let db = (std.f64.log10(std.num.max(power.to_f64(), 1.0e-10)) * 10.0).to_f32()
+            top = std.num.max(top, db)
+            out.push(db)
+        }
+        from += HOP
+    }
+    // The scale of the embedding network's training data.
+    for i in 0..out.len() { out[i] = std.num.max(out[i], top - 80.0) / 10.0 + 2.0 }
+    out
+}
+
+/// A step of the embedding network: a convolution, or without weights a maximum over two cells. It
+/// takes one row in time, whose cells hold `inputs` channels each.
+pub struct Layer {
+    /// By time, width, input and output.
+    weights: Vec<f32> = []
+    bias: Vec<f32> = []
+    time: u64
+    width: u64
+    inputs: u64
+    outputs: u64
+    alpha: f32 = 1.0
+    floor: f32 = -1.0e30
+    /// The rows a later one still needs.
+    past: Vec<Vec<f32>> = []
+}
+
+priv fn layers(model: Model) -> Vec<Layer> fails { BadModel } {
+    let out: Vec<Layer> = []
+    let channels: u64 = 1
+    for n in model.nodes {
+        if n.kind == "Reshape" { continue }
+        if n.kind == "MaxPool" {
+            if n.kernel.len() != 2 || n.strides.len() != 2 || n.kernel[1] != 2 || n.kernel[0] > 2 || n.kernel[0] == 0 { fail BadModel {} }
+            if n.kernel[0] != n.strides[0] || n.strides[1] != 2 { fail BadModel {} }
+            out.push(Layer { time: n.kernel[0], width: 2, inputs: channels, outputs: channels })
+        } else if n.kind == "Conv" {
+            let w = model.find(n.inputs[1])?
+            if w.dims.len() != 4 || w.dims[1] != channels { fail BadModel {} }
+            let c = Layer { time: w.dims[2], width: w.dims[3], inputs: channels, outputs: w.dims[0] }
+            if (c.time != 1 && c.time != 3) || (c.width != 1 && c.width != 3) || c.outputs == 0 { fail BadModel {} }
+            for t in 0..c.time { for x in 0..c.width { for i in 0..c.inputs { for o in 0..c.outputs {
+                c.weights.push(w.values[((o * c.inputs + i) * c.time + t) * c.width + x])
+            } } } }
+            c.bias = if n.inputs.len() > 2 { model.find(n.inputs[2])?.values.clone() } else { Vec.filled(c.outputs, 0.0f32) }
+            if c.bias.len() != c.outputs { fail BadModel {} }
+            channels = c.outputs
+            out.push(move c)
+        } else if n.kind == "LeakyRelu" || n.kind == "Max" {
+            if out.len() == 0 { fail BadModel {} }
+            let last = out.len() - 1
+            if n.kind == "Max" { out[last].floor = model.find(n.inputs[1])?.values[0] } else { out[last].alpha = n.alpha }
+        } else { fail BadModel {} }
+    }
+    if channels != EMBEDDING { fail BadModel {} }
+    out
+}
+
+/// Takes the next row and returns the one it completes, if any.
+pub fn Layer.push(mut c: Layer, move row: Vec<f32>) -> Option<Vec<f32>> {
+    if c.weights.is_empty() { return c.pool(move row) }
+    c.past.push(move row)
+    if c.past.len() < c.time { return .None }
+    let cells = c.past[0].len() / c.inputs
+    let side = c.width / 2
+    let out: Vec<f32> = Vec.with_capacity(cells * c.outputs)
+    for _ in 0..cells { append(mut out, c.bias) }
+    for t in 0..c.time {
+        for cell in 0..cells {
+            for x in 0..c.width {
+                // Beyond the edges everything is 0.
+                if cell + x < side || cell + x - side >= cells { continue }
+                let from = (cell + x - side) * c.inputs
+                for i in 0..c.inputs {
+                    let at = ((t * c.width + x) * c.inputs + i) * c.outputs
+                    add_scaled(mut out[cell * c.outputs..(cell + 1) * c.outputs], c.weights[at..at + c.outputs], c.past[t][from + i])
+                }
+            }
+        }
+    }
+    let _ = c.past.remove(0) ?? []
+    for i in 0..out.len() { out[i] = std.num.max(if out[i] < 0.0 { out[i] * c.alpha } else { out[i] }, c.floor) }
+    .Some(out)
+}
+
+priv fn Layer.pool(mut p: Layer, move row: Vec<f32>) -> Option<Vec<f32>> {
+    let pairs = row.len() / p.inputs / 2
+    let out: Vec<f32> = Vec.with_capacity(pairs * p.inputs)
+    for cell in 0..pairs { for i in 0..p.inputs {
+        out.push(std.num.max(row[2 * cell * p.inputs + i], row[(2 * cell + 1) * p.inputs + i]))
+    } }
+    if p.time == 1 { return .Some(out) }
+    let .Some(first) = p.past.try_pop() else {
+        p.past.push(move out)
+        return .None
+    }
+    for i in 0..out.len() { out[i] = std.num.max(out[i], first[i]) }
+    .Some(out)
+}
+
+/// A step of a wake word's own small network. Each adds one list of values; the numbers say which
+/// earlier lists it takes, 0 being the 16 embeddings.
+priv enum Step {
+    /// The bias plus the values times the weights, which are by input and output.
+    Linear(u64, Vec<f32>, Vec<f32>)
+    Relu(u64)
+    Sigmoid(u64)
+    Add(u64, u64)
+}
+
+priv fn lookup(names: [(str, u64)], name: str) -> u64 fails { BadModel } {
+    for (known, at) in names { if known == name { return at } }
+    fail BadModel {}
+}
+
+priv fn steps(model: Model) -> Vec<Step> fails { BadModel } {
+    let out: Vec<Step> = []
+    // The length of each list, and what each name stands for.
+    let sizes: Vec<u64> = [EMBEDDING * CONTEXT]
+    let names: Vec<(str, u64)> = []
+    for n in model.nodes {
+        if n.kind == "Constant" { continue }
+        if n.inputs.is_empty() { fail BadModel {} }
+        if names.is_empty() { names.push((n.inputs[0].clone(), 0)) }
+        let from = lookup(names, n.inputs[0])?
+        let size = sizes[from]
+        if n.kind == "Flatten" || n.kind == "Squeeze" || n.kind == "Unsqueeze" {
+            names.push((n.output.clone(), from))
+            continue
+        }
+        if n.kind == "Relu" { out.push(.Relu(from)) } else if n.kind == "Sigmoid" { out.push(.Sigmoid(from)) }
+        else if n.inputs.len() < 2 { fail BadModel {} }
+        else if n.kind == "Add" {
+            let other = lookup(names, n.inputs[1])?
+            if sizes[other] != size { fail BadModel {} }
+            out.push(.Add(from, other))
+        } else if n.kind == "Gemm" || n.kind == "MatMul" {
+            let w = model.find(n.inputs[1])?
+            // `Gemm` stores its weights by output here, `MatMul` by input.
+            let across = if n.kind == "Gemm" { 1u64 } else { 0u64 }
+            if w.dims.len() != 2 || w.dims[across] != size || w.dims[1 - across] == 0 { fail BadModel {} }
+            let outputs = w.dims[1 - across]
+            let table = if across == 1 { by_input(w.values, outputs) } else { w.values.clone() }
+            let bias: Vec<f32> = Vec.filled(outputs, 0.0f32)
+            if n.inputs.len() > 2 { bias = model.find(n.inputs[2])?.values.clone() }
+            if bias.len() != outputs { fail BadModel {} }
+            out.push(.Linear(from, table, bias))
+            size = outputs
+        } else { fail BadModel {} }
+        names.push((n.output.clone(), sizes.len()))
+        sizes.push(size)
+    }
+    if sizes[sizes.len() - 1] != 1 { fail BadModel {} }
+    out
+}
+
+priv fn run(steps: [Step], move features: Vec<f32>) -> f32 {
+    let lists: Vec<Vec<f32>> = [move features]
+    for step in steps {
+        let next: Vec<f32> = match step {
+            .Linear(from, weights, bias) => {
+                let sum = bias.clone()
+                let n = bias.len()
+                for i in 0..lists[from].len() { add_scaled(mut sum, weights[i * n..(i + 1) * n], lists[from][i]) }
+                sum
+            }
+            .Relu(from) => lists[from].map(|x| std.num.max(x, 0.0))
+            .Sigmoid(from) => lists[from].map(|x| (1.0 / (1.0 + std.f64.exp(0.0 - x.to_f64()))).to_f32())
+            .Add(a, b) => {
+                let sum = lists[a].clone()
+                add_scaled(mut sum, lists[b], 1.0)
+                sum
+            }
+        }
+        lists.push(move next)
+    }
+    lists[lists.len() - 1][0]
+}
+
+/// The files of the wake word Thalvi's settings name, and how sure the model must be.
+pub struct WakeSettings {
+    /// Full path, or a file name in Thalvi's folder of models.
+    pub head: str
+    pub threshold: f32
+    /// Whether Thalvi itself listens for the wake word.
+    pub used: bool
+}
+
+pub fn WakeSettings.from_settings(json: str) -> WakeSettings fails { std.json.Bad } {
+    let out = WakeSettings { head: "hey_thalvi_v0.0.14.onnx", threshold: 0.7, used: true }
+    let .Some(wake) = std.json.Cursor.new(json).opt_field("wake")? else { return out }
+    out.used = wake.bool_or("enabled", true)?
+    let .Some(capture) = wake.opt_field("capture")? else { return out }
+    let model = capture.str_or("model", "hey_thalvi")?
+    if model != "hey_thalvi" {
+        out.head = if model.ends_with(".onnx") { model.clone() } else { "${model}_v0.1.onnx" }
+        out.threshold = 0.5
+    }
+    out.threshold = capture.f64_or("threshold", out.threshold.to_f64())?.to_f32()
+    out
+}
+
+/// The wake word detector. It must hear every 80 ms frame of 16 kHz audio in order.
+pub struct Wake {
+    priv spectrogram: Spectrogram
+    priv layers: Vec<Layer>
+    priv steps: Vec<Step>
+    /// The embeddings of noise that a start begins with, so that the first score has a full context.
+    priv seed: Vec<f32>
+    priv threshold: f32
+    /// The last samples, then the last embeddings, then the loudest sample of the last frames.
+    priv tail: Vec<f32> = []
+    priv features: Vec<f32> = []
+    priv peaks: [i32; 16] = [0; 16]
+    priv frames: u64 = 0
+}
+
+pub fn Wake.new(spectrogram: [u8], embedding: [u8], head: [u8], threshold: f32) -> Wake fails { BadModel } {
+    let w = Wake {
+        spectrogram: Spectrogram.new(Model.parse(spectrogram)?)?
+        layers: layers(Model.parse(embedding)?)?
+        steps: steps(Model.parse(head)?)?
+        seed: []
+        threshold
+    }
+    let noise: Vec<f32> = []
+    let state: u32 = 1
+    for _ in 0..64_000u64 { noise.push(((draw_noise(mut state) % 2_000).to_i32() - 1_000).to_f32()) }
+    let rows = w.spectrogram.rows(noise)
+    // Only the last 16 windows count.
+    let windows = (rows.len() / MELS - MEL_ROWS) / 8 + 1
+    w.embed(rows[(windows - CONTEXT) * 8 * MELS..rows.len()])
+    w.seed = w.features.clone()
+    w.reset()
+    w
+}
+
+@overflow(wrap)
+priv fn draw_noise(mut state: u32) -> u32 {
+    state = state * 1_664_525 + 1_013_904_223
+    state >> 16
+}
+
+/// Forgets what it heard, so that nothing said before counts.
+pub fn Wake.reset(mut w: Wake) {
+    for i in 0..w.layers.len() {
+        w.layers[i].past.clear()
+    }
+    w.tail.clear()
+    w.peaks = [0; 16]
+    w.frames = 0
+    w.features = w.seed.clone()
+    // The first frame has no samples before it and so completes only 5 of the first 76 rows.
+    w.embed(Vec.filled((MEL_ROWS - 5) * MELS, 1.0f32))
+}
+
+/// Feeds rows to the embedding network and keeps the last 16 embeddings.
+priv fn Wake.embed(mut w: Wake, rows: [f32]) {
+    for r in 0..rows.len() / MELS {
+        let row: Option<Vec<f32>> = .Some(owned(rows[r * MELS..(r + 1) * MELS]))
+        for i in 0..w.layers.len() {
+            let .Some(input) = row.take() else { break }
+            row = w.layers[i].push(move input)
+        }
+        if row is .Some(embedding) { append(mut w.features, embedding) }
+    }
+    let keep = EMBEDDING * CONTEXT
+    if w.features.len() > keep { w.features = owned(w.features[w.features.len() - keep..w.features.len()]) }
+}
+
+/// How sure the model is that the wake word just ended, from 0 to 1.
+pub fn Wake.score(mut w: Wake, frame: [i16]) -> f32 {
+    let peak: i32 = 0
+    for s in frame {
+        w.tail.push(s.to_f32())
+        peak = std.num.max(peak, s.to_i32().abs())
+    }
+    w.peaks[w.frames % CONTEXT] = peak
+    let rows = w.spectrogram.rows(w.tail)
+    w.tail = owned(w.tail[w.tail.len() - LEAD_IN..w.tail.len()])
+    w.embed(rows)
+    w.frames += 1
+    if w.frames <= WARM_UP { return 0.0 }
+    run(w.steps, w.features.clone())
+}
+
+/// Whether the wake word was just said, by someone near enough.
+pub fn Wake.hears(mut w: Wake, frame: [i16]) -> bool {
+    let score = w.score(frame)
+    let loudest: i32 = 0
+    for p in w.peaks { loudest = std.num.max(loudest, p) }
+    score >= w.threshold && loudest >= MIN_PEAK
+}

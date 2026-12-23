@@ -1,0 +1,36 @@
+namespace thalvi
+
+priv fn refused(file: [u8]) -> bool { try { let _ = Model.parse(file)?; false } catch { BadModel {} => true } }
+
+test "a file that is no model is refused" {
+    assert refused([])
+    assert refused("not a model, just text that goes on for a while")
+    // A graph that claims to be longer than the file, and a number that never ends.
+    assert refused([0x3a, 0x7f, 0x0a])
+    assert refused([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+}
+
+test "a layer over single rows gives what it gives over the whole picture" {
+    // Three rows in time and three cells wide: the sum of a cell and its neighbours, negative ones at a fifth.
+    let sum = Layer { weights: Vec.filled(9, 1.0f32), bias: [-20.0f32], time: 3, width: 3, inputs: 1, outputs: 1, alpha: 0.2, floor: -1.0 }
+    let none = sum.push(owned([1.0f32, 2.0, 3.0]))
+    let still_none = sum.push(owned([4.0f32, 5.0, 6.0]))
+    assert none is .None && still_none is .None
+    let .Some(first) = sum.push(owned([7.0f32, 8.0, 9.0])) else { assert false; return }
+    assert first[0] == 7.0 && first[1] == 25.0 && first[2] == 13.0
+    let .Some(second) = sum.push(owned([-100.0f32, 0.0, 0.0])) else { assert false; return }
+    assert second[0] == -1.0 && second[2] == 8.0
+    let largest = Layer { time: 2, width: 2, inputs: 1, outputs: 1 }
+    let waiting = largest.push(owned([1.0f32, 5.0, 2.0, 2.0]))
+    assert waiting is .None
+    let .Some(top) = largest.push(owned([3.0f32, 4.0, 9.0, 1.0])) else { assert false; return }
+    assert top.len() == 2 && top[0] == 5.0 && top[1] == 9.0
+}
+
+test "the wake word comes from the settings" {
+    let named = WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "hey_mycroft", "threshold": 0.4}, "enabled": false}}"#)?
+    assert named.head == "hey_mycroft_v0.1.onnx" && !named.used && named.threshold > 0.39 && named.threshold < 0.41
+    let own = WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "/home/me/my.onnx"}}}"#)?
+    assert own.head == "/home/me/my.onnx" && own.used && own.threshold == 0.5
+    assert WakeSettings.from_settings("{}")?.head == "hey_thalvi_v0.0.14.onnx"
+}

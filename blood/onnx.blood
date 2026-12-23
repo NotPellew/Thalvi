@@ -1,0 +1,159 @@
+/// Reads what the wake word needs from an ONNX file: its operations in order and its weights.
+/// ONNX is a protobuf message; the numbers below are field numbers from `onnx.proto`.
+namespace thalvi
+
+/// The file is not an ONNX model, or not one the wake word can use.
+@derive(Copy, Show)
+pub struct BadModel {}
+
+/// One operation. `at` and `ints` hold the attributes the wake models use.
+pub struct Node {
+    pub kind: str
+    pub inputs: Vec<str>
+    pub output: str
+    pub alpha: f32 = 0.0
+    pub strides: Vec<u64> = []
+    pub kernel: Vec<u64> = []
+}
+
+pub struct Weights {
+    pub name: str
+    pub dims: Vec<u64>
+    pub values: Vec<f32>
+}
+
+pub struct Model {
+    pub nodes: Vec<Node> = []
+    pub weights: Vec<Weights> = []
+}
+
+priv const F32: u64 = 1
+
+/// A protobuf field: a number, or the bytes `from..to` of the file.
+@derive(Copy)
+priv struct Field {
+    number: u64
+    value: u64
+    from: u64
+    to: u64
+}
+
+priv fn varint(file: [u8], mut at: u64, end: u64) -> u64 fails { BadModel } {
+    let out: u64 = 0
+    for i in 0..10u64 {
+        if at >= end { fail BadModel {} }
+        let b = file[at].to_u64()
+        at += 1
+        if i == 9 && b > 1 { fail BadModel {} }
+        out = out | ((b & 127) << (i * 7))
+        if b < 128 { return out }
+    }
+    fail BadModel {}
+}
+
+/// The field at `at`, which moves past it; `.None` at `end`.
+priv fn next_field(file: [u8], mut at: u64, end: u64) -> Option<Field> fails { BadModel } {
+    if at == end { return .None }
+    let key = varint(file, mut at, end)?
+    let field = Field { number: key >> 3, value: 0, from: 0, to: 0 }
+    let wire = key & 7
+    if wire == 0 {
+        field.value = varint(file, mut at, end)?
+        return .Some(field)
+    }
+    let size = if wire == 2 { varint(file, mut at, end)? } else if wire == 1 { 8 } else if wire == 5 { 4 } else { fail BadModel {} }
+    if size > end - at { fail BadModel {} }
+    field.from = at
+    at += size
+    field.to = at
+    .Some(field)
+}
+
+priv fn text(file: [u8], field: Field) -> str fails { BadModel } {
+    try { std.text.from_utf8_slice(file[field.from..field.to])? } catch { std.Malformed { .. } => fail BadModel {} }
+}
+
+priv fn float_at(file: [u8], at: u64) -> f32 {
+    std.f32.from_bits(file[at].to_u32() | (file[at + 1].to_u32() << 8) | (file[at + 2].to_u32() << 16) | (file[at + 3].to_u32() << 24))
+}
+
+pub fn Model.parse(file: [u8]) -> Model fails { BadModel } {
+    let model = Model {}
+    let at: u64 = 0
+    while next_field(file, mut at, file.len())? is .Some(part) {
+        if part.number != 7 { continue }
+        let inner = part.from
+        while next_field(file, mut inner, part.to)? is .Some(item) {
+            if item.number == 1 { model.nodes.push(node(file, item)?) }
+            if item.number == 5 {
+                if weights(file, item)? is .Some(w) { model.weights.push(w) }
+            }
+        }
+    }
+    if model.nodes.is_empty() { fail BadModel {} }
+    model
+}
+
+priv fn node(file: [u8], part: Field) -> Node fails { BadModel } {
+    let n = Node { kind: "", inputs: [], output: "" }
+    let at = part.from
+    while next_field(file, mut at, part.to)? is .Some(item) {
+        if item.number == 1 { n.inputs.push(text(file, item)?) }
+        if item.number == 2 { n.output = text(file, item)? }
+        if item.number == 4 { n.kind = text(file, item)? }
+        if item.number == 5 {
+            let name = ""
+            let ints: Vec<u64> = []
+            let number: f32 = 0.0
+            let inner = item.from
+            while next_field(file, mut inner, item.to)? is .Some(a) {
+                if a.number == 1 { name = text(file, a)? }
+                if a.number == 2 && a.to - a.from == 4 { number = float_at(file, a.from) }
+                if a.number == 8 && a.to == a.from { ints.push(a.value) }
+                if a.number == 8 && a.to > a.from {
+                    let packed = a.from
+                    while packed < a.to { ints.push(varint(file, mut packed, a.to)?) }
+                }
+            }
+            if name == "alpha" { n.alpha = number }
+            if name == "strides" { n.strides = move ints } else if name == "kernel_shape" { n.kernel = move ints }
+        }
+    }
+    n
+}
+
+/// `.None` for weights that are not 32-bit floats, such as shapes.
+priv fn weights(file: [u8], part: Field) -> Option<Weights> fails { BadModel } {
+    let w = Weights { name: "", dims: [], values: [] }
+    let kind: u64 = 0
+    let from: u64 = 0
+    let to: u64 = 0
+    let at = part.from
+    while next_field(file, mut at, part.to)? is .Some(item) {
+        if item.number == 1 && item.to == item.from { w.dims.push(item.value) }
+        if item.number == 1 && item.to > item.from {
+            let packed = item.from
+            while packed < item.to { w.dims.push(varint(file, mut packed, item.to)?) }
+        }
+        if item.number == 2 { kind = item.value }
+        if item.number == 8 { w.name = text(file, item)? }
+        if item.number == 9 { from = item.from; to = item.to }
+    }
+    if kind != F32 { return .None }
+    let count: u64 = 1
+    for d in w.dims {
+        // No wake model comes near this, and it keeps the product from overflowing.
+        if d > 10_000_000 || count > 10_000_000 { fail BadModel {} }
+        count *= d
+    }
+    if to - from != count * 4 { fail BadModel {} }
+    w.values = Vec.with_capacity(count)
+    for i in 0..count { w.values.push(float_at(file, from + i * 4)) }
+    .Some(w)
+}
+
+/// The weights called `name`.
+pub fn Model.find(m: Model, name: str) -> Weights fails { BadModel } {
+    for w in m.weights { if w.name == name { return Weights { name: w.name.clone(), dims: w.dims.clone(), values: w.values.clone() } } }
+    fail BadModel {}
+}
