@@ -1315,7 +1315,7 @@ fn part_pid(name: &str) -> Option<u32> {
 
 /// Removes partial download files left by processes that no longer run; a running process's
 /// file is left alone.
-pub fn cleanup_stale_parts(dir: &Path) {
+fn cleanup_stale_parts(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
