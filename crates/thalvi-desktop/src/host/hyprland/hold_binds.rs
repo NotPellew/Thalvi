@@ -427,7 +427,11 @@ impl<R: CommandRunner> Shared<R> {
             }
             commands.push(format!("keyword unbind , {key}"));
             for row in others {
-                let bind = if row.release { "bindrti" } else { "bind" };
+                // A `;` would split the batch mid-arg; such a bind is dropped rather than corrupted.
+                if row.arg.contains(';') {
+                    continue;
+                }
+                let bind = if row.release { "bindr" } else { "bind" };
                 commands.push(format!(
                     "keyword {bind} , {key}, {}, {}",
                     row.dispatcher, row.arg
@@ -666,7 +670,7 @@ mod tests {
     /// How long a test waits for something that must happen.
     const WAIT: Duration = Duration::from_secs(30);
 
-    /// The binds of a Hyprland that obeys `keyword bind`, `bindrti` and `unbind` through
+    /// The binds of a Hyprland that obeys `keyword bind`, `bindr`, `bindrti` and `unbind` through
     /// `hyprctl --batch` and lists them as `hyprctl -j binds` does.
     struct Compositor {
         binds: Mutex<Vec<serde_json::Value>>,
@@ -728,7 +732,12 @@ mod tests {
                             _ => {
                                 let (dispatcher, arg) =
                                     (fields.next().unwrap(), fields.next().unwrap());
-                                binds.push(row(key, name == "bindrti", dispatcher, arg));
+                                binds.push(row(
+                                    key,
+                                    name == "bindrti" || name == "bindr",
+                                    dispatcher,
+                                    arg,
+                                ));
                             }
                         }
                         replies.push_str("ok\n");
@@ -1022,6 +1031,51 @@ mod tests {
                 .iter()
                 .any(|(key, _, arg)| key == "F9" && arg.contains(EXE)),
             "Thalvi's old binds on F9 are gone: {bound:?}"
+        );
+    }
+
+    #[test]
+    fn a_user_release_bind_is_readded_as_bindr_not_bindrti() {
+        let hypr = Compositor::new(Vec::new());
+        let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
+        let watch = watch.unwrap();
+        hypr.binds
+            .lock()
+            .unwrap()
+            .push(row("F9", true, "exec", "obs"));
+        drop(watch);
+        assert_eq!(
+            hypr.bound(),
+            [("F9".to_owned(), true, "obs".to_owned())],
+            "the user's release bind survives as a release bind"
+        );
+        let last = hypr.commands().last().unwrap().clone();
+        assert!(
+            last.contains("keyword bindr , F9"),
+            "re-add uses bindr, not bindrti: {last}"
+        );
+        assert!(
+            !last.contains("bindrti , F9, exec, obs"),
+            "bindrti would add transparent and ignore-mods: {last}"
+        );
+    }
+
+    #[test]
+    fn a_user_bind_with_a_semicolon_in_its_arg_is_not_readded() {
+        let hypr = Compositor::new(Vec::new());
+        let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
+        let watch = watch.unwrap();
+        hypr.binds
+            .lock()
+            .unwrap()
+            .push(row("F9", false, "exec", "sh -c 'a; b'"));
+        drop(watch);
+        // The bind is dropped rather than corrupted by the batch split on ';'.
+        assert_eq!(hypr.bound(), [], "the ';' arg bind is not re-added");
+        let last = hypr.commands().last().unwrap().clone();
+        assert!(
+            !last.contains("sh -c"),
+            "the ';' arg is kept out of the batch: {last}"
         );
     }
 
