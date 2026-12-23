@@ -34,6 +34,8 @@ int64_t thalvi_settings_microphones(uint8_t *out, uint64_t room) {
     for (void **hint = hints; *hint; hint++) {
         char *way = snd_device_name_get_hint(*hint, "IOID");
         char *name = snd_device_name_get_hint(*hint, "DESC");
+        // As Thalvi names one without a description.
+        if (!name) name = snd_device_name_get_hint(*hint, "NAME");
         if (name && (!way || strcmp(way, "Input") == 0)) {
             size_t n = strcspn(name, "\n");
             if (used + n + 1 <= room) {
