@@ -1,6 +1,6 @@
 namespace thalvi
 
-/// Windows refused the microphone; `code` is its HRESULT.
+/// The system refused the microphone; `code` is an HRESULT on Windows and a negative errno on Linux.
 @derive(Copy)
 pub struct MicError { code: i32 }
 

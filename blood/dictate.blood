@@ -1,6 +1,8 @@
 namespace thalvi
 
 pub extern service DesktopSys {
+    /// `vk` is a Windows virtual key code on both systems. Negative when another program has the key,
+    /// positive when the desktop cannot give it out.
     fn key_register(vk: u32) -> i32 = "thalvi_key_register"
     fn key_unregister() = "thalvi_key_unregister"
     fn key_pressed() -> u32 = "thalvi_key_pressed"
@@ -16,6 +18,10 @@ priv const HOLD_KEY: u32 = 0x77
 @derive(Copy)
 pub struct KeyTaken {}
 
+/// This desktop gives out no hold keys.
+@derive(Copy)
+pub struct NoHoldKey {}
+
 /// Silence sent at release: a streaming server writes a word only after hearing past it.
 priv const RELEASE_SILENCE_MS: u64 = 800
 /// The longest wait for the last words after release.
@@ -28,8 +34,10 @@ priv fn since_ms(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now
 
 /// Dictates into the window in front whenever F8 is held, until the microphone fails.
 pub fn dictate(server: Server, mut source: Source) needs { MicSys, DesktopSys, Network, std.sys.Stdio }
-    fails { MicError, MicStalled, KeyTaken, std.sys.IoError } {
-    if DesktopSys.key_register(HOLD_KEY) < 0 { fail KeyTaken {} }
+    fails { MicError, MicStalled, KeyTaken, NoHoldKey, std.sys.IoError } {
+    let registered = DesktopSys.key_register(HOLD_KEY)
+    if registered < 0 { fail KeyTaken {} }
+    if registered > 0 { fail NoHoldKey {} }
     defer DesktopSys.key_unregister()
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
     std.sys.Stdio.write_out("Hold F8 and speak. Ctrl+C quits.\n")?
@@ -75,7 +83,7 @@ priv fn hold(server: Server, mut source: Source, mut packet: Vec<f32>, window: u
         return
     }
     let pasted = DesktopSys.window_paste(window, text)
-    let note = if pasted < 0 { "The clipboard is in use, so nothing was pasted" }
+    let note = if pasted < 0 { "The clipboard could not be set, so nothing was pasted" }
         else if pasted == 0 { "Pasted" }
         else { "Copied, because the window changed" }
     let ending = if complete { "" } else { " The end may be missing." }
