@@ -351,14 +351,18 @@ impl<R: CommandRunner> Shared<R> {
     }
 
     fn unbind(&self, keys: &[String]) {
-        if keys.is_empty() {
-            return;
-        }
-        let batch = keys
+        let commands: Vec<_> = keys
             .iter()
             .map(|key| format!("keyword unbind , {key}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+            .collect();
+        self.run_batch(&commands);
+    }
+
+    fn run_batch(&self, commands: &[String]) {
+        if commands.is_empty() {
+            return;
+        }
+        let batch = commands.join("; ");
         if let Err(error) = self.run.run("hyprctl", &["--batch", &batch], None) {
             (self.tell)(HoldReport::Problem(format!(
                 "Thalvi could not remove its hold key binds from Hyprland: {error} They stay until Hyprland reloads its config."
@@ -414,18 +418,15 @@ impl<R: CommandRunner> Shared<R> {
         };
         let mut commands = Vec::new();
         for key in keys {
-            let on_key: Vec<_> = rows.iter().filter(|row| row.on(key)).collect();
-            if !on_key
+            let (own, others): (Vec<_>, Vec<_>) = rows
                 .iter()
-                .any(|row| owned.iter().any(|bind| bind.is(row)))
-            {
+                .filter(|row| row.on(key))
+                .partition(|row| owned.iter().any(|bind| bind.is(row)));
+            if own.is_empty() {
                 continue;
             }
             commands.push(format!("keyword unbind , {key}"));
-            for row in on_key
-                .iter()
-                .filter(|row| !owned.iter().any(|bind| bind.is(row)))
-            {
+            for row in others {
                 let bind = if row.release { "bindrti" } else { "bind" };
                 commands.push(format!(
                     "keyword {bind} , {key}, {}, {}",
@@ -433,15 +434,7 @@ impl<R: CommandRunner> Shared<R> {
                 ));
             }
         }
-        if commands.is_empty() {
-            return;
-        }
-        let batch = commands.join("; ");
-        if let Err(error) = self.run.run("hyprctl", &["--batch", &batch], None) {
-            (self.tell)(HoldReport::Problem(format!(
-                "Thalvi could not remove its hold key binds from Hyprland: {error} They stay until Hyprland reloads its config."
-            )));
-        }
+        self.run_batch(&commands);
     }
 
     /// Puts the binds back after Hyprland dropped them, unless something else took a key meanwhile.
