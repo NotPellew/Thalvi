@@ -1,0 +1,218 @@
+/// Thalvi's Plain and Neon looks: a pill with a ribbon that follows the voice, and under it a card with the words
+/// heard so far.
+namespace thalvi
+
+/// What there is to draw, besides the words that were heard or will be sent.
+pub struct View {
+    stage: Stage
+    /// Whether the words are shown.
+    has_words: bool
+    ripple: Ripple
+    /// The time on the overlay's own clock.
+    seconds: f64
+    caret: bool
+    /// How much of a countdown is left, 0 to 1.
+    left: f64
+}
+
+priv const PILL_TOP: f64 = 26.0
+priv const PILL_SIDE: f64 = 12.0
+priv const PILL_LEFT: f64 = 10.0
+priv const PILL_RIGHT: f64 = 14.0
+priv const PILL_INSET_Y: f64 = 6.0
+priv const EDGE: f64 = 1.0
+priv const MARKS_HEIGHT: f64 = 22.0
+priv const MARKS_WIDTH: f64 = 71.0
+priv const PART_GAP: f64 = 10.0
+priv const DOT_SIZE: f64 = 10.0
+priv const BARS: u64 = 9
+priv const BAR_WIDTH: f64 = 3.0
+priv const BAR_REST: f64 = 4.0
+priv const CARD_GAP: f64 = 6.0
+priv const CARD_WIDTH: f64 = (WIDTH - 2.0 * PILL_SIDE) * 0.92
+priv const CARD_RADIUS: f64 = 12.0
+priv const CARD_INSET_X: f64 = 13.0
+priv const CARD_INSET_Y: f64 = 9.0
+pub const CARD_TEXT_WIDTH: f64 = CARD_WIDTH - 2.0 * EDGE - 2.0 * CARD_INSET_X
+priv const CARD_LINES: u64 = 3
+priv const COUNTDOWN_GAP: f64 = 8.0
+priv const COUNTDOWN_HEIGHT: f64 = 4.0
+
+priv const LABEL: Face = Face { typeface: .Label, size: 11.0, line: 14.0, tracking: 1.32 }
+pub const MESSAGE: Face = Face { typeface: .Message, size: 13.0, line: 17.0 }
+pub const DRAFT: Face = Face { typeface: .Words, size: 13.0, line: 18.85 }
+
+pub fn draw_pill(mut p: Paint, fonts: Fonts, view: View, words: Laid, colors: PillColors) {
+    let tone = view.stage.tone()
+    let live = view.stage.is_live()
+    let text = view.stage.label()
+    let (ink, border) = colors.tone(tone)
+    let marks = if live { MARKS_WIDTH + PART_GAP } else { 0.0 }
+    let around = 2.0 * EDGE + PILL_LEFT + PILL_RIGHT + marks
+    let room = WIDTH - 2.0 * PILL_SIDE - around
+    // The label while something goes on is one line; a result wraps.
+    let face = if live { LABEL } else { MESSAGE }
+    let letters = if live { fonts.letters_within(face, text, room) } else { fonts.letters(face, text) }
+    let starts = wrap(letters, room + 0.001)
+    let width = 0.0
+    for n in 0..starts.len() { width = std.num.max(width, width_of(without_tail(letters[starts[n]..line_end(starts, n, letters.len())]))) }
+    let inner = if live { MARKS_HEIGHT } else { starts.len().to_f64() * face.line }
+    let pill = Area { x: (WIDTH - around - width) / 2.0, y: PILL_TOP, w: around + width, h: inner + 2.0 * (PILL_INSET_Y + EDGE) }
+    p.surface(pill, pill.h / 2.0, colors, colors.pill, colors.pill_opacity, border)
+    let x = pill.x + EDGE + PILL_LEFT
+    let middle = pill.y + pill.h / 2.0
+    if live { p.marks(view, tone, colors, pill, x, middle) }
+    let top = middle - starts.len().to_f64() * face.line / 2.0
+    for n in 0..starts.len() {
+        p.trace(fonts, face, letters[starts[n]..line_end(starts, n, letters.len())], x + marks, top + n.to_f64() * face.line)
+    }
+    p.fill(ink, 1.0)
+    if view.has_words { p.card(fonts, view, words, colors, pill.y + pill.h + CARD_GAP) }
+}
+
+/// A box with its shadow and border.
+priv fn Paint.surface(mut p: Paint, a: Area, radius: f64, colors: PillColors, fill: svg.Rgba8, opacity: f64, border: svg.Rgba8) {
+    if colors.effects {
+        for (spread, share) in [(12.0f64, 0.05f64), (8.0, 0.08), (4.0, 0.12)] {
+            let shadow = Area { x: a.x - spread, y: a.y + 6.0 - spread / 2.0, w: a.w + 2.0 * spread, h: a.h + spread }
+            p.box(shadow, radius + spread, rgb(0), share)
+        }
+    }
+    p.box(a, radius, fill, opacity)
+    p.border(a, radius, border)
+}
+
+/// What stands before the pill's label: the ribbon while Thalvi listens, and otherwise a dot and resting bars.
+priv fn Paint.marks(mut p: Paint, view: View, tone: Tone, colors: PillColors, pill: Area, x: f64, middle: f64) {
+    if tone == .Live || tone == .Recording {
+        let backwards = tone == .Recording
+        let ribbon = if backwards { colors.recording } else { colors.dictation }
+        p.rim(view.ripple, backwards, ribbon.accent, pill)
+        p.ribbon(view.ripple, backwards, ribbon, x, middle)
+        return
+    }
+    let working = tone == .Working
+    let ink = if working { colors.dot } else { colors.pending }
+    if colors.effects && !working { p.box(Area { x: x - 4.0, y: middle - 9.0, w: 18.0, h: 18.0 }, 9.0, ink, 0.25) }
+    // The dot pulses once a second.
+    let shine = if working { 1.0 - 0.65 * (0.5 - 0.5 * (2.0 * PI * view.seconds).cos()) } else { 1.0 }
+    p.box(Area { x, y: middle - DOT_SIZE / 2.0, w: DOT_SIZE, h: DOT_SIZE }, DOT_SIZE / 2.0, ink, shine)
+    for i in 0..BARS {
+        let left = x + DOT_SIZE + PART_GAP + i.to_f64() * 2.0 * BAR_WIDTH
+        round_box(mut p.path, Area { x: left, y: middle - BAR_REST / 2.0, w: BAR_WIDTH, h: BAR_REST }, BAR_WIDTH / 2.0)
+    }
+    if working { p.fill(colors.muted, 0.6) } else { p.fill(colors.pending, 1.0) }
+}
+
+/// Two lights that travel along the pill's edges, as bright as the voice is loud.
+priv fn Paint.rim(mut p: Paint, r: Ripple, backwards: bool, color: svg.Rgba8, pill: Area) {
+    let volume = std.num.min(r.live * 0.68 + r.back(0.11) * 0.4 + r.back(0.24) * 0.22, 1.0)
+    if volume == 0.0 { return }
+    let phase = (if backwards { r.phase } else { 0.0 - r.phase }) * 0.69
+    for (y, offset) in [(pill.y, phase.sin()), (pill.y + pill.h - 1.2, (phase - 0.8).cos())] {
+        let edge = Area { x: pill.x + pill.h / 2.0, y, w: pill.w - pill.h, h: 1.2 }
+        p.box_across(edge, 0.0, [
+            Stop { at: 0.0, color, opacity: 0.0 }, Stop { at: 0.5 + 0.37 * offset, color, opacity: volume }, Stop { at: 1.0, color, opacity: 0.0 }
+        ])
+    }
+}
+
+priv const RIBBON_STEPS: u64 = 72
+
+/// Three translucent bands that twist around each other and swell with the voice.
+pub fn Paint.ribbon(mut p: Paint, r: Ripple, backwards: bool, colors: Ribbon, x: f64, middle: f64) {
+    let phase = if backwards { 0.0 - r.phase } else { r.phase }
+    let strength = 0.55 * r.live + 0.55 * r.back(0.05) + 0.62 * r.back(0.09) + 0.55 * r.back(0.16)
+        + 0.4 * r.back(0.32) + 0.12 * r.back(0.41)
+    strength = unit((strength - 0.018) * 1.25)
+    let idle = 0.24 + 0.05 * (phase * 1.4).sin()
+    let lift = idle + (0.53 - idle) * strength
+    let fade = 0.86 + 0.14 * strength
+    let swell: Vec<f64> = []
+    for i in 0..=RIBBON_STEPS {
+        let u = i.to_f64() / RIBBON_STEPS.to_f64()
+        // The voice runs out from the middle, or in from the right while audio is recorded.
+        let delay = if backwards { (1.0 - u) * 0.3 } else { (u - 0.5).abs() * 0.54 }
+        let voice = r.back(delay) * 0.51 + r.back(delay + 0.055) * 0.29 + r.back(delay + 0.132) * 0.2
+        swell.push(MARKS_HEIGHT / 2.0 * std.num.max((PI * u).sin(), 0.0) * (lift + 0.45 * voice))
+    }
+    let pitch = 8.8 + 0.4 * (phase * 0.45).sin()
+    let glint = 0.55 + 0.23 * (phase * 1.3).sin()
+    let highlights = [colors.accent, colors.tip, colors.body]
+    let front: Vec<svg.Pt> = []
+    let back: Vec<svg.Pt> = []
+    for n in 0..3u64 {
+        let layer = n.to_f64()
+        front.clear()
+        back.clear()
+        for i in 0..=RIBBON_STEPS {
+            let u = i.to_f64() / RIBBON_STEPS.to_f64()
+            let angle = u * pitch + phase * (0.73 + layer * 0.076) + layer * 2.08
+                + 0.38 * (u * 2.0 * PI + r.phase * 0.43 + layer).sin()
+            let px = x + u * MARKS_WIDTH
+            front.push(svg.Pt { x: px, y: middle + swell[i] * (0.78 * angle.sin() + 0.19 * (angle * 1.63 + layer).cos()) })
+            back.push(svg.Pt { x: px, y: middle + swell[i] * (0.68 * (angle + 1.4 + layer * 0.34).sin() + 0.18 * (angle * 1.62 + layer).cos()) })
+        }
+        p.path.move_to(front[0].x, front[0].y)
+        for i in 1..=RIBBON_STEPS { p.path.line_to(front[i].x, front[i].y) }
+        for i in 0..=RIBBON_STEPS { p.path.line_to(back[RIBBON_STEPS - i].x, back[RIBBON_STEPS - i].y) }
+        p.path.close()
+        p.fill(highlights[n], 0.21 * fade)
+        p.line(back, 0.7)
+        p.fill(colors.body, 0.8 * fade)
+        p.line(front, 1.0)
+        p.fill_across(x, x + MARKS_WIDTH, [
+            Stop { at: 0.0, color: colors.base, opacity: fade }, Stop { at: glint - 0.25, color: colors.body, opacity: fade }
+            Stop { at: glint, color: highlights[n], opacity: fade }, Stop { at: 1.0, color: colors.accent, opacity: fade }
+        ])
+    }
+}
+
+/// The last lines of the words: finished ones bright, the rest muted. A countdown adds what it leads to and a bar.
+priv fn Paint.card(mut p: Paint, fonts: Fonts, view: View, words: Laid, colors: PillColors, top: f64) {
+    let sending = view.stage.sends()
+    let left = (WIDTH - CARD_WIDTH) / 2.0 + EDGE + CARD_INSET_X
+    let first_top = top + EDGE + CARD_INSET_Y
+    let last = words.starts.len() - 1
+    let end = width_of(words.letters[words.starts[last]..words.letters.len()])
+    let count = words.starts.len()
+    let badge = fonts.letters(DRAFT, view.stage.ending())
+    let counting = badge.len() > 0
+    let badge_width = width_of(badge) + 8.0
+    let badge_x = end + 5.2
+    if counting && badge_x + badge_width > CARD_TEXT_WIDTH {
+        count += 1
+        badge_x = 0.0
+    }
+    let shown = std.num.min(count, CARD_LINES)
+    let text_height = shown.to_f64() * DRAFT.line
+    let height = 2.0 * (EDGE + CARD_INSET_Y) + text_height + (if counting { COUNTDOWN_GAP + COUNTDOWN_HEIGHT } else { 0.0 })
+    let fill = if sending { rgb(SENDING) } else { colors.card }
+    let card = Area { x: (WIDTH - CARD_WIDTH) / 2.0, y: top, w: CARD_WIDTH, h: height }
+    p.surface(card, CARD_RADIUS, colors, fill, if sending { 1.0 } else { colors.card_opacity }, colors.line)
+    let ink = if sending { rgb(SENDING_TEXT) } else { colors.text }
+    // Settled words first, then the ones that may still change, so that each colour takes one fill.
+    for settled in [true, false] {
+        for n in count - shown..words.starts.len() {
+            let from = words.starts[n]
+            let to = line_end(words.starts, n, words.letters.len())
+            let split = std.num.clamp(words.settled, from, to)
+            let y = first_top + (n + shown - count).to_f64() * DRAFT.line
+            if settled {
+                p.trace(fonts, DRAFT, words.letters[from..split], left, y)
+            } else {
+                p.trace(fonts, DRAFT, words.letters[split..to], left + width_of(words.letters[from..split]), y)
+            }
+        }
+        p.fill(if settled { ink } else { colors.muted }, 1.0)
+    }
+    let last_top = first_top + (shown - 1).to_f64() * DRAFT.line
+    if view.caret { p.box(Area { x: left + end + 1.0, y: last_top + 3.0, w: 2.0, h: 14.0 }, 0.0, colors.accent, 1.0) }
+    if !counting { return }
+    let badge_ink = if sending { ink } else { colors.pending }
+    p.box(Area { x: left + badge_x, y: last_top + 1.0, w: badge_width, h: DRAFT.line - 2.0 }, 4.0, badge_ink, 0.22)
+    p.text(fonts, DRAFT, badge, left + badge_x + 4.0, last_top, badge_ink)
+    let bar = Area { x: left, y: first_top + text_height + COUNTDOWN_GAP, w: CARD_TEXT_WIDTH, h: COUNTDOWN_HEIGHT }
+    p.box(bar, 2.0, colors.line, 1.0)
+    p.box(Area { w: bar.w * view.left, ..bar }, 2.0, colors.pending, 1.0)
+}

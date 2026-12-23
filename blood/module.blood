@@ -1,0 +1,388 @@
+/// Thalvi's Holo and Gunmetal looks: a panel that hangs from the top of the screen, with a wave over one line of
+/// text and a glowing line along its bottom.
+namespace thalvi
+
+priv const MODULE_WIDTH: f64 = 370.0
+priv const MODULE_HEIGHT: f64 = 84.0
+priv const MODULE_LEFT: f64 = (WIDTH - MODULE_WIDTH) / 2.0
+/// How much further in the panel's sides are at the bottom, and the slot's.
+priv const SHOULDER: f64 = 16.0
+priv const SLANT: f64 = 13.0
+/// Where the wave and the text are.
+priv const SLOT: Area = Area { x: MODULE_LEFT + 14.0, y: 2.0, w: MODULE_WIDTH - 28.0, h: MODULE_HEIGHT - 6.0 }
+/// How far down the panel's shadow reaches.
+priv const MODULE_ROWS: f64 = 110.0
+
+priv const SWING_WIDTH: f64 = 332.0
+priv const SWING_HEIGHT: f64 = 44.0
+priv const SWING_LEFT: f64 = SLOT.x + 5.0
+priv const SWING_STEP: f64 = 4.0
+priv const SWING_STEPS: u64 = 83
+/// Strands on each side of the middle one.
+priv const STRANDS: u64 = 4
+
+priv const TICKER_INSET: f64 = 24.0
+priv const TICKER_TOP: f64 = SLOT.y + 52.0
+priv const TICKER_FADE: f64 = 36.0
+pub const TICKER_WIDTH: f64 = SLOT.w - 2.0 * TICKER_INSET
+
+priv const SHINE_CYCLE: f64 = 7.0
+priv const SHINE_FROM: f64 = 4.9
+
+priv const TAG: Face = Face { typeface: .Label, size: 11.0, line: 14.0, tracking: 1.54 }
+pub const TICKER: Face = Face { typeface: .Words, size: 14.0, line: 22.0 }
+
+/// The parts of a module that stay as they are, drawn once for each look and scale.
+pub struct Panel {
+    look: Look
+    scale: f64
+    still: svg.Canvas
+    /// The glow behind the wave, for a wave above words and for one alone.
+    halos: [svg.Canvas; 2]
+}
+
+priv fn pt(x: f64, y: f64) -> svg.Pt { svg.Pt { x, y } }
+
+/// The corners of a box whose bottom edge is `inset` further in on each side, clockwise from the top left.
+priv fn trapezoid(a: Area, inset: f64) -> [svg.Pt; 4] {
+    [pt(a.x, a.y), pt(a.x + a.w, a.y), pt(a.x + a.w - inset, a.y + a.h), pt(a.x + inset, a.y + a.h)]
+}
+
+/// A trapezoid with a gradient from top to bottom.
+priv fn Paint.shade(mut p: Paint, a: Area, inset: f64, stops: [(f64, u32)]) {
+    let lights: Vec<Stop> = []
+    for (at, color) in stops { lights.push(Stop { at, color: rgb(color), opacity: 1.0 }) }
+    polygon(mut p.path, trapezoid(a, inset))
+    p.fill_light(pt(0.0, a.y), pt(0.0, a.y + a.h), lights)
+}
+
+/// Draws the parts that stay as they are. The surface is left empty.
+pub fn Panel.draw(look: Look, mut p: Paint) -> Panel {
+    svg.canvas_clear(mut p.canvas, 0)
+    let outer = Area { x: MODULE_LEFT, y: 0.0, w: MODULE_WIDTH, h: MODULE_HEIGHT }
+    let panel = Area { x: outer.x + 1.0, y: 0.0, w: outer.w - 2.0, h: outer.h - 1.0 }
+    polygon(mut p.path, trapezoid(Area { y: 6.0, ..outer }, SHOULDER))
+    let shadow = p.mask(MODULE_ROWS)
+    shadow.blur(6.0 * p.scale)
+    p.lay(shadow.tinted(rgb(0), 0.6), 1.0)
+    if look is .Holo { p.holo(outer, panel) } else { p.gunmetal(outer, panel) }
+    let pixels = p.canvas.pixels.slice(0, shadow.cover.len() * 4)
+    let still = svg.Canvas { width: shadow.width, height: shadow.height, pixels }
+    let halos = p.halos()
+    svg.canvas_clear(mut p.canvas, 0)
+    Panel { look, scale: p.scale, still, halos }
+}
+
+/// A metal frame around dark glass.
+priv fn Paint.gunmetal(mut p: Paint, outer: Area, panel: Area) {
+    p.shade(outer, SHOULDER, [(0.0, 0x3A3A3A), (0.8, 0x5A5A5A), (1.0, 0x9A9A9A)])
+    p.shade(panel, SHOULDER, [(0.0, 0x1C1C1C), (0.6, 0x2C2C2C), (1.0, 0x3C3C3C)])
+    p.mesh(panel, 0.06)
+    p.shade(Area { x: SLOT.x - 1.0, y: SLOT.y, w: SLOT.w + 2.0, h: SLOT.h + 1.0 }, SLANT, [(0.0, 0x555555), (1.0, 0x888888)])
+    p.shade(SLOT, SLANT, [(0.0, 0x03080D), (1.0, 0x0A1820)])
+    round_box(mut p.path, Area { h: 14.0, ..SLOT }, 0.0)
+    p.fill_light(pt(0.0, SLOT.y), pt(0.0, SLOT.y + 14.0), [
+        Stop { at: 0.0, color: rgb(0), opacity: 0.85 }, Stop { at: 1.0, color: rgb(0), opacity: 0.0 }
+    ])
+}
+
+/// A steel-blue frame around a field with fine lines and glowing corners.
+priv fn Paint.holo(mut p: Paint, outer: Area, panel: Area) {
+    let rim = rgb(0x5D92B4)
+    let lit = rgb(MODULE_LIT)
+    polygon(mut p.path, trapezoid(outer, SHOULDER))
+    p.fill(rim, 1.0)
+    p.shade(panel, SHOULDER, [(0.0, 0x0F2530), (0.55, 0x081419), (1.0, 0x0B1A21)])
+    p.mesh(panel, 0.042)
+    let y = 0.0
+    while y < panel.h {
+        // Each line ends at the slanted sides.
+        let (above, below) = (SHOULDER * y / panel.h, SHOULDER * std.num.min(y + 1.0, panel.h) / panel.h)
+        let line = Area { x: panel.x + above, y, w: panel.w - 2.0 * above, h: std.num.min(1.0, panel.h - y) }
+        polygon(mut p.path, trapezoid(line, below - above))
+        y += 3.0
+    }
+    p.fill(lit, 0.045)
+    // A soft light inside the frame: a blurred line along the panel's edge, cut off outside.
+    polygon(mut p.path, trapezoid(panel, SHOULDER))
+    let inside = p.mask(MODULE_ROWS)
+    let corners = trapezoid(panel, SHOULDER)
+    p.line([corners[0], corners[1], corners[2], corners[3], corners[0]], 18.0)
+    let light = p.mask(MODULE_ROWS)
+    light.blur(9.0 * p.scale)
+    light.keep(inside)
+    p.lay(light.tinted(rim, 0.3), 1.0)
+    p.brackets()
+    let glow = p.mask(MODULE_ROWS)
+    glow.blur(3.0 * p.scale)
+    p.lay(glow.tinted(lit, 0.9), 1.0)
+    p.brackets()
+    p.fill(lit, 1.0)
+}
+
+/// Adds Holo's corner pieces and the caps on its sides to the path.
+priv fn Paint.brackets(mut p: Paint) {
+    let reach = 20.0
+    let side = (SHOULDER * SHOULDER + MODULE_HEIGHT * MODULE_HEIGHT).sqrt()
+    let (dx, dy) = (SHOULDER / side * reach, MODULE_HEIGHT / side * reach)
+    for right in [false, true] {
+        let edge = if right { MODULE_LEFT + MODULE_WIDTH } else { MODULE_LEFT }
+        let inwards = if right { 0.0 - 1.0 } else { 1.0 }
+        p.line([
+            pt(edge + inwards * (SHOULDER + dx), MODULE_HEIGHT - dy), pt(edge + inwards * SHOULDER, MODULE_HEIGHT)
+            pt(edge + inwards * (SHOULDER + reach), MODULE_HEIGHT)
+        ], 2.0)
+        p.line([
+            pt(edge + inwards * (SHOULDER * 0.35 + 9.0), MODULE_HEIGHT * 0.3), pt(edge + inwards * (SHOULDER * 0.65 + 9.0), MODULE_HEIGHT * 0.7)
+        ], 2.0)
+    }
+}
+
+priv fn is_on(panel: Area, at: svg.Pt) -> bool {
+    let inset = SHOULDER * at.y / panel.h
+    at.y <= panel.h && at.x >= panel.x + inset && at.x <= panel.x + panel.w - inset
+}
+
+/// A mesh of hexagons in faint white, where it lies on the panel.
+priv fn Paint.mesh(mut p: Paint, panel: Area, opacity: f64) {
+    let corners: [(f64, f64); 6] = [(8.0, 0.0), (16.0, 4.62), (16.0, 13.86), (8.0, 18.47), (0.0, 13.86), (0.0, 4.62)]
+    // Neighbours share their upright edges, which are therefore drawn twice, as in Thalvi.
+    for second in [false, true] {
+        let top = 0.0
+        while top < panel.h {
+            let left = panel.x
+            while left < panel.x + panel.w {
+                for i in 0..7u64 {
+                    // Edge 4 is the left one: the right one of the hexagon before, if there is one.
+                    if second != (i == 4 && left > panel.x) { continue }
+                    let a = corners[if i < 6 { i } else { 3 }]
+                    let b: (f64, f64) = if i < 6 { corners[(i + 1) % 6] } else { (8.0, 27.7) }
+                    let (from, to) = (pt(left + a.0, top + a.1), pt(left + b.0, top + b.1))
+                    if is_on(panel, from) && is_on(panel, to) { p.line([from, to], 1.0) }
+                }
+                left += 16.0
+            }
+            top += 27.7
+        }
+        p.fill(rgb(0xFFFFFF), opacity)
+    }
+}
+
+// Where the wave starts below the slot's top.
+priv const WAVE_OVER_TEXT: f64 = 2.0
+priv const WAVE_ALONE: f64 = 17.0
+
+/// The soft light behind the wave, over words and alone.
+priv fn Paint.halos(mut p: Paint) -> [svg.Canvas; 2] {
+    let width = 160.0
+    let height = 30.0
+    round_box(mut p.path, Area { x: SWING_LEFT + (SWING_WIDTH - width) / 2.0, y: SLOT.y + WAVE_OVER_TEXT + 7.0, w: width, h: height }, height / 2.0)
+    let glow = p.mask(MODULE_HEIGHT)
+    glow.blur(10.0 * p.scale)
+    // Nothing of it shows above the slot.
+    for i in 0..(SLOT.y * p.scale).to_u64() * glow.width { glow.cover[i] = 0 }
+    let over_text = glow.tinted(rgb(MODULE_LIT), 0.2)
+    let down = ((WAVE_ALONE - WAVE_OVER_TEXT) * p.scale + 0.5).to_u64() * glow.width * 4
+    let alone: Vec<u8> = Vec.with_capacity(down + over_text.pixels.len())
+    for _ in 0..down { alone.push(0) }
+    alone.append_copy(over_text.pixels)
+    let height = glow.height + down / (glow.width * 4)
+    [move over_text, svg.Canvas { width: glow.width, height, pixels: alone }]
+}
+
+pub fn draw_module(mut p: Paint, fonts: Fonts, view: View, words: Laid, panel: Panel) {
+    p.lay(panel.still, 1.0)
+    if panel.look is .Holo { p.sheen(view.seconds) }
+    let tone = view.stage.tone()
+    let ink = module_tone(tone)
+    if view.stage is .Done(_) {
+        p.confirmation(fonts, view.stage.label(), ink)
+        p.strip(view, tone, ink, panel.look)
+        return
+    }
+    let has_line = view.has_words || view.stage is .Failed(_)
+    let wave_top = SLOT.y + (if has_line { WAVE_OVER_TEXT } else { WAVE_ALONE })
+    match view.stage {
+        // The wave says enough.
+        .Listening | .HandsFree => {
+            p.lay(panel.halos[if has_line { 0u64 } else { 1 }], std.num.min(view.ripple.smoothed * 1.3, 1.0))
+            p.swinging(view.ripple, view.seconds, ink, wave_top)
+        }
+        .Recording => {
+            let letters = fonts.letters(TAG, view.stage.label())
+            let offset = MARKS_WIDTH + PART_GAP
+            let left = SLOT.x + (SLOT.w - offset - width_of(letters)) / 2.0
+            p.ribbon(view.ripple, true, jade_dark(), left, wave_top + SWING_HEIGHT / 2.0)
+            p.text(fonts, TAG, letters, left + offset, wave_top + (SWING_HEIGHT - TAG.line) / 2.0, ink)
+        }
+        .Failed(_) => p.tag(fonts, "FAILED", ink, wave_top)
+        _ => p.tag(fonts, view.stage.label(), ink, wave_top)
+    }
+    if has_line {
+        let muted = rgb(MODULE_MUTED)
+        p.box_across(Area { x: SLOT.x + TICKER_INSET, y: SLOT.y + 48.0, w: TICKER_WIDTH, h: 1.0 }, 0.0, [
+            Stop { at: 0.0, color: rgb(0), opacity: 0.0 }, Stop { at: 0.5, color: muted, opacity: 0.25 }, Stop { at: 1.0, color: rgb(0), opacity: 0.0 }
+        ])
+        if view.stage is .Failed(why) { p.notice(fonts, why) } else { p.ticker(fonts, view, words) }
+    }
+    p.strip(view, tone, ink, panel.look)
+}
+
+/// Holo's sheen, which crosses the panel every few seconds.
+priv fn Paint.sheen(mut p: Paint, seconds: f64) {
+    let at = seconds % SHINE_CYCLE
+    if at < SHINE_FROM { return }
+    let panel = Area { x: MODULE_LEFT + 1.0, y: 0.0, w: MODULE_WIDTH - 2.0, h: MODULE_HEIGHT - 1.0 }
+    let x = panel.x - 80.0 + 720.0 * (at - SHINE_FROM) / (SHINE_CYCLE - SHINE_FROM)
+    // The band's part on the panel: at each side, the panel's slanted edge can cut it.
+    let on_left: Vec<svg.Pt> = []
+    let on_right: Vec<svg.Pt> = []
+    for i in 0..=8u64 {
+        let y = panel.h * i.to_f64() / 8.0
+        let inset = SHOULDER * y / panel.h
+        let (from, to) = (std.num.max(x, panel.x + inset), std.num.min(x + 70.0, panel.x + panel.w - inset))
+        if from >= to { continue }
+        on_left.push(pt(from, y))
+        on_right.push(pt(to, y))
+    }
+    if on_left.len() < 2 { return }
+    for i in 0..on_left.len() { on_right.push(on_left[on_left.len() - 1 - i]) }
+    polygon(mut p.path, on_right)
+    let white = rgb(0xFFFFFF)
+    p.fill_across(x, x + 70.0, [
+        Stop { at: 0.0, color: rgb(0), opacity: 0.0 }, Stop { at: 0.5, color: white, opacity: 0.07 }, Stop { at: 1.0, color: rgb(0), opacity: 0.0 }
+    ])
+}
+
+/// Nine strands that twist around each other, faint at both ends.
+priv fn Paint.swinging(mut p: Paint, r: Ripple, seconds: f64, color: svg.Rgba8, top: f64) {
+    let turn = 2.0 * PI
+    // Every strand is a mix of the same two waves.
+    let one: Vec<f64> = []
+    let other: Vec<f64> = []
+    for i in 0..=SWING_STEPS {
+        let x = i.to_f64() * SWING_STEP / SWING_WIDTH
+        let swing = SWING_HEIGHT * r.swing(x, seconds)
+        one.push(swing * ((turn * 3.1 * x + r.phase).sin() * 0.62 + (turn * 5.2 * x - r.phase * 1.35 + 1.0).sin() * 0.38))
+        other.push(swing * ((turn * 2.5 * x - r.phase * 0.8 + 2.0).sin() * 0.55 + (turn * 4.3 * x + r.phase * 1.1).sin() * 0.45))
+    }
+    let middle = top + SWING_HEIGHT / 2.0
+    let points: Vec<svg.Pt> = []
+    // A wide faint line under a thin bright one.
+    for (width, strength) in [(3.2f64, 0.07f64), (1.0, 0.55)] {
+        for n in 0..=2 * STRANDS {
+            let side = n.to_f64() / STRANDS.to_f64() - 1.0
+            let (sin, cos) = ((side * 1.25).sin(), (side * 1.25).cos())
+            let opacity = strength * (0.45 + 0.55 * (1.0 - side.abs()))
+            points.clear()
+            for i in 0..=SWING_STEPS { points.push(pt(SWING_LEFT + i.to_f64() * SWING_STEP, middle + one[i] * cos + other[i] * sin)) }
+            p.line(points, width)
+            p.fill_across(SWING_LEFT, SWING_LEFT + SWING_WIDTH, [
+                Stop { at: 0.0, color, opacity: 0.0 }, Stop { at: 0.18, color, opacity: 0.6 * opacity }, Stop { at: 0.5, color, opacity }
+                Stop { at: 0.82, color, opacity: 0.6 * opacity }, Stop { at: 1.0, color, opacity: 0.0 }
+            ])
+        }
+    }
+}
+
+/// A label between two short lines that fade away from it.
+priv fn Paint.tag(mut p: Paint, fonts: Fonts, label: str, color: svg.Rgba8, top: f64) {
+    let line = 34.0
+    let gap = 12.0
+    let letters = fonts.letters_within(TAG, label, SWING_WIDTH - 2.0 * (line + gap))
+    let width = width_of(letters)
+    let left = SWING_LEFT + (SWING_WIDTH - width) / 2.0
+    let y = top + SWING_HEIGHT / 2.0
+    // The colour turns to black as it fades, as in Thalvi.
+    let clear = Stop { at: 0.0, color: rgb(0), opacity: 0.0 }
+    let full = Stop { at: 0.0, color, opacity: 1.0 }
+    p.box_across(Area { x: left - gap - line, y: y - 0.75, w: line, h: 1.5 }, 1.0, [clear, Stop { at: 1.0, ..full }])
+    p.box_across(Area { x: left + width + gap, y: y - 0.75, w: line, h: 1.5 }, 1.0, [full, Stop { at: 1.0, ..clear }])
+    p.text(fonts, TAG, letters, left, y - TAG.line / 2.0, color)
+}
+
+/// What came of the dictation, in the middle of the slot.
+priv fn Paint.confirmation(mut p: Paint, fonts: Fonts, text: str, color: svg.Rgba8) {
+    let room = SLOT.w - 16.0
+    let letters = fonts.letters(MESSAGE, text)
+    let starts = wrap(letters, room)
+    let lines = std.num.min(starts.len(), (SLOT.h / MESSAGE.line).to_u64())
+    if lines < starts.len() {
+        letters = fonts.letters_within(MESSAGE, text, room * lines.to_f64() * 0.9)
+        starts = wrap(letters, room)
+        lines = std.num.min(starts.len(), lines)
+    }
+    let top = SLOT.y + (SLOT.h - lines.to_f64() * MESSAGE.line) / 2.0
+    for n in 0..lines {
+        let line = without_tail(letters[starts[n]..line_end(starts, n, letters.len())])
+        p.trace(fonts, MESSAGE, line, SLOT.x + (SLOT.w - width_of(line)) / 2.0, top + n.to_f64() * MESSAGE.line)
+    }
+    p.fill(color, 1.0)
+}
+
+/// One line that fades out at its end when it is too long.
+priv fn Paint.notice(mut p: Paint, fonts: Fonts, text: str) {
+    let left = SLOT.x + TICKER_INSET
+    let right = left + TICKER_WIDTH
+    let letters = fonts.letters(TICKER, text)
+    let color = rgb(MODULE_TEXT)
+    if width_of(letters) <= TICKER_WIDTH {
+        p.text(fonts, TICKER, letters, left, TICKER_TOP, color)
+        return
+    }
+    p.trace(fonts, TICKER, letters, left, TICKER_TOP)
+    p.fill_across(right - TICKER_FADE, right, [Stop { at: 0.0, color, opacity: 1.0 }, Stop { at: 1.0, color, opacity: 0.0 }])
+}
+
+/// The words on one line. When they are too long, the newest stay in view and the oldest fade out.
+priv fn Paint.ticker(mut p: Paint, fonts: Fonts, view: View, words: Laid) {
+    let left = SLOT.x + TICKER_INSET
+    let ink = rgb(MODULE_TEXT)
+    if view.stage.sends() {
+        p.box(Area { x: left, y: TICKER_TOP, w: TICKER_WIDTH, h: TICKER.line }, 0.0, rgb(SENDING), 1.0)
+        ink = rgb(SENDING_TEXT)
+    }
+    let from = words.letters.len()
+    // Room for the caret stays free at the end.
+    let room = TICKER_WIDTH - 3.0
+    let used = 0.0
+    while from > 0 && used <= room {
+        from -= 1
+        used += words.letters[from].width
+    }
+    let start = std.num.min(left, left + room - used)
+    let split = std.num.max(words.settled, from)
+    let middle = start + width_of(words.letters[from..split])
+    for (a, b, x, color) in [(from, split, start, ink), (split, words.letters.len(), middle, rgb(MODULE_MUTED))] {
+        p.trace(fonts, TICKER, words.letters[a..b], x, TICKER_TOP)
+        if start < left {
+            p.fill_across(left, left + TICKER_FADE, [Stop { at: 0.0, color, opacity: 0.0 }, Stop { at: 1.0, color, opacity: 1.0 }])
+        } else {
+            p.fill(color, 1.0)
+        }
+    }
+    if view.caret { p.box(Area { x: start + used + 1.0, y: TICKER_TOP + 4.0, w: 2.0, h: TICKER.size }, 0.0, rgb(MODULE_LIT), 1.0) }
+}
+
+/// The glowing line at the bottom: whole while Thalvi listens, shorter and shorter in a countdown, and a light that
+/// runs to and fro while it works.
+priv fn Paint.strip(mut p: Paint, view: View, tone: Tone, color: svg.Rgba8, look: Look) {
+    let inset = SHOULDER + (if look is .Holo { 22.0 } else { 4.0 })
+    let full = Area { x: MODULE_LEFT + inset, y: MODULE_HEIGHT - 2.0, w: MODULE_WIDTH - 2.0 * inset, h: 2.0 }
+    let clear = Stop { at: 0.0, color: rgb(0), opacity: 0.0 }
+    if tone == .Working {
+        let phase = (view.seconds / 1.3) % 2.0
+        let eased = 0.5 - 0.5 * (PI * std.num.min(phase, 2.0 - phase)).cos()
+        p.box(full, 0.0, color, 0.2)
+        let width = full.w * 0.3
+        p.box_across(Area { x: full.x + eased * width * 2.33, w: width, ..full }, 0.0, [clear, Stop { at: 0.5, color, opacity: 1.0 }, Stop { at: 1.0, ..clear }])
+        return
+    }
+    let width = full.w * (if tone == .Pending { view.left } else { 1.0 })
+    let line = Area { x: full.x + (full.w - width) / 2.0, w: width, ..full }
+    for (spread, opacity) in [(5.0f64, 0.12f64), (3.0, 0.2), (0.0, 1.0)] {
+        p.box_across(Area { y: line.y - spread, h: line.h + 2.0 * spread, ..line }, 1.0 + spread, [
+            clear, Stop { at: 0.2, color, opacity }, Stop { at: 0.8, color, opacity }, Stop { at: 1.0, ..clear }
+        ])
+    }
+}
