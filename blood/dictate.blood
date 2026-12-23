@@ -227,10 +227,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let json = std.sys.Fs.read_text(file.path)?
     let settings = Settings.parse(json, file.data)?
     chat.follow(settings.writer)
-    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     if settings.recognizer.local() is .Some(l) { speech.warm(l) }
     let channel = UpdateChannel.from_settings(json)
     updates.follow(channel)
+    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
@@ -350,9 +350,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     }
                     settings = move next
                     chat.follow(settings.writer)
-                    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
                     channel = UpdateChannel.from_settings(text)
                     updates.follow(channel)
+                    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
