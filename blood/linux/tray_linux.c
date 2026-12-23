@@ -1,17 +1,12 @@
-// The tray icon and its menu: a StatusNotifierItem with a `com.canonical.dbusmenu`, served from a thread of
-// their own so that no panel can hold up the app. The icon shows whenever a panel with a tray runs.
+// The tray icon and its menu: a StatusNotifierItem with a `com.canonical.dbusmenu`, served from the bus's thread
+// (`bus_linux.c`). The icon shows whenever a panel with a tray runs.
+#include "bus_linux.h"
 #include <pthread.h>
-#include <poll.h>
-#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include <sys/eventfd.h>
-#include <systemd/sd-bus.h>
-#include <time.h>
-#include <unistd.h>
 
-enum { SIDE = 32, RETRY_MS = 5000, CLOSE_S = 2 };
+enum { SIDE = 32 };
 enum { PAUSED = 1, CAN_CANCEL = 2, CAN_COPY = 4 };
 // The same numbers as in `tray.blood`; the menu itself is 0, and its first line, the title, comes last here.
 enum { MENU, PAUSE, CANCEL, COPY, SETTINGS, QUIT, TITLE };
@@ -34,12 +29,11 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     look_t look;
     uint32_t clicked;  // One bit for each item chosen and not asked for yet.
-    bool closing;
+    bool wanted;       // The app has shown something.
 } state;
-// What the panel was told last; only the tray's thread uses it.
+// What the panel was told last, if anything; only the bus's thread uses these.
 static look_t shown;
-static pthread_t thread;
-static int wake = -1;
+static bool served;
 
 static int get_title(sd_bus *, const char *, const char *, const char *, sd_bus_message *reply, void *, sd_bus_error *) {
     return sd_bus_message_append(reply, "s", shown.title);
@@ -212,16 +206,15 @@ static int on_watcher(sd_bus_message *signal, void *, sd_bus_error *) {
     return err >= 0 && *after ? enlist(sd_bus_message_get_bus(signal)) : err;
 }
 
-static int join_bus(sd_bus **bus) {
-    int err = sd_bus_open_user(bus);
-    if (err >= 0) err = sd_bus_add_object_vtable(*bus, nullptr, ITEM_PATH, ITEM_NAME, ITEM, (void *)&FIXED);
-    if (err >= 0) err = sd_bus_add_object_vtable(*bus, nullptr, MENU_PATH, MENU_NAME, MENU_TABLE, (void *)&FIXED);
-    if (err >= 0) err = sd_bus_add_match_async(*bus, nullptr, "type='signal',sender='org.freedesktop.DBus',"
+static int join(sd_bus *bus) {
+    int err = sd_bus_add_object_vtable(bus, nullptr, ITEM_PATH, ITEM_NAME, ITEM, (void *)&FIXED);
+    if (err >= 0) err = sd_bus_add_object_vtable(bus, nullptr, MENU_PATH, MENU_NAME, MENU_TABLE, (void *)&FIXED);
+    if (err >= 0) err = sd_bus_add_match_async(bus, nullptr, "type='signal',sender='org.freedesktop.DBus',"
         "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" WATCHER "'", on_watcher, nullptr, nullptr);
-    return err < 0 ? err : enlist(*bus);
+    return err < 0 ? err : enlist(bus);
 }
 
-// Tells the panel what changed.
+// Tells the panel what changes with `next`.
 static int refresh(sd_bus *bus, const look_t *next) {
     bool pixels = memcmp(shown.pixels, next->pixels, sizeof shown.pixels) != 0;
     bool title = strcmp(shown.title, next->title) != 0;
@@ -229,7 +222,6 @@ static int refresh(sd_bus *bus, const look_t *next) {
     sd_bus_message *signal = nullptr;
     int err = 0;
     shown = *next;
-    if (!bus) return 0;
     if (pixels) err = sd_bus_emit_signal(bus, ITEM_PATH, ITEM_NAME, "NewIcon", "");
     if (err >= 0 && title) err = sd_bus_emit_signal(bus, ITEM_PATH, ITEM_NAME, "NewTitle", "");
     if (err >= 0 && title) err = sd_bus_emit_signal(bus, ITEM_PATH, ITEM_NAME, "NewToolTip", "");
@@ -243,43 +235,17 @@ static int refresh(sd_bus *bus, const look_t *next) {
     return err;
 }
 
-// Waits until the bus or the app wants something; without a bus, until it is time to try again.
-static void wait_for_work(sd_bus *bus) {
-    struct pollfd wanted[] = {{.fd = wake, .events = POLLIN}, {.fd = -1}};
-    int timeout = RETRY_MS;
-    uint64_t due, now;
-    struct timespec clock;
-    if (bus) {
-        wanted[1] = (struct pollfd){.fd = sd_bus_get_fd(bus), .events = (short)sd_bus_get_events(bus)};
-        timeout = -1;
-        if (sd_bus_get_timeout(bus, &due) >= 0 && due != UINT64_MAX) {
-            clock_gettime(CLOCK_MONOTONIC, &clock);
-            now = (uint64_t)clock.tv_sec * 1000000 + (uint64_t)clock.tv_nsec / 1000;
-            timeout = due > now ? (int)((due - now) / 1000 + 1) : 0;
-        }
-    }
-    eventfd_t rung;
-    if (poll(wanted, 2, timeout) > 0 && wanted[0].revents) eventfd_read(wake, &rung);
-}
-
-static void *run(void *) {
-    sd_bus *bus = nullptr;
-    for (;;) {
-        pthread_mutex_lock(&lock);
-        look_t next = state.look;
-        bool closing = state.closing;
-        pthread_mutex_unlock(&lock);
-        if (closing) break;
-        int err = refresh(bus, &next);
-        if (!bus) err = join_bus(&bus);
-        while (err >= 0 && (err = sd_bus_process(bus, nullptr)) > 0) {}
-        // The session's bus is not there, or it went away.
-        if (err < 0) bus = sd_bus_close_unref(bus);
-        wait_for_work(bus);
-    }
-    // The panel drops the icon of a program that leaves the bus.
-    sd_bus_close_unref(bus);
-    return nullptr;
+int tray_serve(sd_bus *bus, bool fresh) {
+    pthread_mutex_lock(&lock);
+    look_t next = state.look;
+    bool wanted = state.wanted;
+    pthread_mutex_unlock(&lock);
+    if (fresh) served = false;
+    if (!wanted) return 0;
+    if (served) return refresh(bus, &next);
+    shown = next;
+    served = true;
+    return join(bus);
 }
 
 // Shows 32 x 32 RGBA `pixels` with `title`; the first call adds the icon. Nonzero when there can be no tray.
@@ -294,20 +260,11 @@ int32_t thalvi_tray_show(const uint8_t *pixels, size_t size, const char *title, 
     memcpy(state.look.title, title, length);
     state.look.title[length] = 0;
     state.look.flags = flags;
+    state.wanted = true;
     pthread_mutex_unlock(&lock);
-    if (wake >= 0) return eventfd_write(wake, 1) == 0 ? 0 : 1;
-    wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (wake < 0) return 1;
-    // The app's signals are for its own threads.
-    sigset_t all, before;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &before);
-    int err = pthread_create(&thread, nullptr, run, nullptr);
-    pthread_sigmask(SIG_SETMASK, &before, nullptr);
-    if (err == 0) return 0;
-    close(wake);
-    wake = -1;
-    return 1;
+    if (!bus_start()) return 1;
+    bus_wake();
+    return 0;
 }
 
 // Whether `item` was chosen since the last call.
@@ -320,13 +277,5 @@ uint32_t thalvi_tray_clicked(uint32_t item) {
 }
 
 void thalvi_tray_close(void) {
-    if (wake < 0) return;
-    pthread_mutex_lock(&lock);
-    state.closing = true;
-    pthread_mutex_unlock(&lock);
-    eventfd_write(wake, 1);
-    struct timespec end;
-    clock_gettime(CLOCK_REALTIME, &end);
-    end.tv_sec += CLOSE_S;
-    pthread_timedjoin_np(thread, nullptr, &end);
+    bus_stop();
 }

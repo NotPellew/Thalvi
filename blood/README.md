@@ -58,7 +58,7 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
 
-The tray speaks D-Bus through `libsystemd` (sd-bus). `libdbus` loads that library itself on the usual desktops, so nothing
+The tray and the desktop's dark or light setting come over D-Bus, through `libsystemd` (sd-bus, `linux/bus_linux.c`). `libdbus` loads that library itself on the usual desktops, so nothing
 weighs less, and GIO would bring in all of GLib.
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
