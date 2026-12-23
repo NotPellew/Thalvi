@@ -1,0 +1,151 @@
+/// The log-mel features of the streaming speech model, made as the audio comes in. They match kaldi-native-fbank as
+/// sherpa-onnx sets it up for NeMo's transducers: 25 ms Hann windows every 10 ms, centred on their frame and reflected
+/// at the start, 0.97 pre-emphasis, a 512-point power spectrum and 128 Slaney mel bins up to 8 kHz.
+namespace thalvi
+
+pub const MEL_BINS: u64 = 128
+/// Samples between the starts of two feature frames.
+pub const MEL_HOP: u64 = 160
+
+priv const MEL_WINDOW: u64 = 400
+priv const FFT: u64 = 512
+priv const SPECTRUM: u64 = 257
+priv const PRE_EMPHASIS: f32 = 0.97
+
+/// A triangle over the spectrum: the first bin it covers and the weights from there on.
+priv struct MelFilter {
+    first: u64
+    weights: Vec<f32>
+}
+
+/// What every stream computes with.
+pub struct MelTables {
+    priv window: Vec<f32>
+    priv filters: Vec<MelFilter>
+    priv cosines: Vec<f32>
+    priv sines: Vec<f32>
+}
+
+// The model's integer arithmetic turns the last bit of a feature into other encoder output, so these are rounded as exactly
+// as the C library's, which Thalvi uses.
+priv fn ln32(x: f32) -> f32 { x.to_f64().ln().to_f32() }
+priv fn exp32(x: f32) -> f32 { x.to_f64().exp().to_f32() }
+priv fn cos32(x: f32) -> f32 { x.to_f64().cos().to_f32() }
+priv fn sin32(x: f32) -> f32 { x.to_f64().sin().to_f32() }
+
+priv fn slaney_mel(hz: f32) -> f32 { if hz <= 1_000.0 { hz * 3.0 / 200.0 } else { 15.0 + 14.545078 * ln32(hz / 1_000.0) } }
+
+priv fn slaney_hz(mel: f32) -> f32 { if mel <= 15.0 { 200.0 / 3.0 * mel } else { 1_000.0 * exp32((mel - 15.0) * 0.06875178) } }
+
+priv fn mel_filter(bin: u64) -> MelFilter {
+    let step = slaney_mel(8_000.0) / (MEL_BINS + 1).to_f32()
+    let left = slaney_hz(bin.to_f32() * step)
+    let center = slaney_hz((bin + 1).to_f32() * step)
+    let right = slaney_hz((bin + 2).to_f32() * step)
+    let filter = MelFilter { first: 0, weights: [] }
+    for i in 0..SPECTRUM {
+        let hz: f32 = 16_000.0 / FFT.to_f32() * i.to_f32()
+        if hz <= left || hz >= right { continue }
+        if filter.weights.is_empty() { filter.first = i }
+        let slope = if hz <= center { (hz - left) / (center - left) } else { (right - hz) / (right - center) }
+        filter.weights.push(slope * 2.0 / (right - left))
+    }
+    filter
+}
+
+pub fn MelTables.new() -> MelTables {
+    let t = MelTables { window: [], filters: [], cosines: [], sines: [] }
+    for i in 0..MEL_WINDOW { t.window.push(0.5 - 0.5 * cos32(std.f32.TAU * i.to_f32() / MEL_WINDOW.to_f32())) }
+    for bin in 0..MEL_BINS { t.filters.push(mel_filter(bin)) }
+    for k in 0..FFT / 2 {
+        let angle = 0.0 - std.f32.TAU * k.to_f32() / FFT.to_f32()
+        t.cosines.push(cos32(angle))
+        t.sines.push(sin32(angle))
+    }
+    t
+}
+
+/// A radix-2 FFT of `FFT` complex samples in place.
+priv fn MelTables.transform(t: MelTables, mut re: [f32], mut im: [f32]) {
+    let j: u64 = 0
+    for i in 1..FFT {
+        let bit = FFT / 2
+        while j & bit != 0 { j = j ^ bit; bit = bit / 2 }
+        j = j | bit
+        if i < j {
+            let (a, b) = (re[i], im[i])
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = a
+            im[j] = b
+        }
+    }
+    let half: u64 = 1
+    while half < FFT {
+        let stride = FFT / (2 * half)
+        let start: u64 = 0
+        while start < FFT {
+            for k in 0..half {
+                let (cosine, sine) = (t.cosines[k * stride], t.sines[k * stride])
+                let (a, b) = (start + k, start + k + half)
+                let real = re[b] * cosine - im[b] * sine
+                let imaginary = re[b] * sine + im[b] * cosine
+                re[b] = re[a] - real
+                im[b] = im[a] - imaginary
+                re[a] += real
+                im[a] += imaginary
+            }
+            start += 2 * half
+        }
+        half *= 2
+    }
+}
+
+/// Where a stream of samples stands.
+pub struct Mel {
+    /// The samples later frames still need. The first is number `offset` of the stream.
+    priv kept: Vec<f32> = []
+    priv offset: u64 = 0
+    priv frames: u64 = 0
+}
+
+/// Sample `at` of the stream, reflected around the first one for the frames that start before it.
+priv fn Mel.sample(m: Mel, at: i64) -> f32 { m.kept[(if at < 0 { 0 - at - 1 } else { at }).to_u64() - m.offset] }
+
+/// Adds 16 kHz samples in `-1.0..=1.0` and appends the `MEL_BINS` values of every frame they complete to `out`.
+pub fn Mel.push(mut m: Mel, tables: MelTables, samples: [f32], mut out: Vec<f32>) {
+    for s in samples { m.kept.push(s) }
+    // A frame is centred on the middle of its hop.
+    while m.frames * MEL_HOP + MEL_HOP / 2 + MEL_WINDOW / 2 <= m.offset + m.kept.len() {
+        m.frame(tables, mut out)
+        m.frames += 1
+    }
+    let middle = m.frames * MEL_HOP + MEL_HOP / 2
+    if middle > MEL_WINDOW / 2 + m.offset {
+        let done = middle - MEL_WINDOW / 2 - m.offset
+        m.kept = m.kept.view_of()[done..m.kept.len()].to_vec()
+        m.offset += done
+    }
+}
+
+priv fn Mel.frame(m: Mel, tables: MelTables, mut out: Vec<f32>) {
+    let start = (m.frames * MEL_HOP + MEL_HOP / 2).to_i64() - (MEL_WINDOW / 2).to_i64()
+    let re: [f32; 512] = [0.0; 512]
+    let im: [f32; 512] = [0.0; 512]
+    // The window is zero at the first sample, which therefore needs no emphasis.
+    let before = m.sample(start)
+    for i in 1..MEL_WINDOW {
+        let now = m.sample(start + i.to_i64())
+        re[i] = (now - PRE_EMPHASIS * before) * tables.window[i]
+        before = now
+    }
+    tables.transform(mut re, mut im)
+    for filter in tables.filters {
+        let energy: f32 = 0.0
+        for i in 0..filter.weights.len() {
+            let at = filter.first + i
+            energy += filter.weights[i] * (re[at] * re[at] + im[at] * im[at])
+        }
+        out.push(ln32(std.f32.max(energy, std.f32.EPSILON)))
+    }
+}

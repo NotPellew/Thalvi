@@ -1,0 +1,359 @@
+/// Nemotron Streaming on this computer: a NeMo transducer with a cache-aware encoder, on ONNX Runtime. It hears 160 ms at
+/// a time and keeps in its caches what it needs of the rest.
+namespace thalvi
+
+/// Every call is safe from any task, as long as only one uses a handle.
+pub shareable extern service OnnxSys {
+    /// Loads ONNX Runtime from the library at `path`; again is free. This and the calls below that write into `why` return 0
+    /// when they worked.
+    fn onnx_start(path: [u8], mut why: [u8]) -> i32 = "thalvi_onnx_start"
+    /// Reads the network at `path`.
+    fn onnx_open(path: [u8], threads: u32, mut handle: u64, mut inputs: u64, mut why: [u8]) -> i32 = "thalvi_onnx_open"
+    fn onnx_close(handle: u64) = "thalvi_onnx_close"
+    /// Ends the reading that is under way and refuses every later one.
+    fn onnx_stop() = "thalvi_onnx_stop"
+    /// The number the network states about itself under `key`, or -1.
+    fn onnx_number(handle: u64, key: [u8]) -> i64 = "thalvi_onnx_number"
+    /// Hears `window` feature frames, stored bin by bin, and renews the caches.
+    fn onnx_encode(handle: u64, features: [f32], window: u64, channel_shape: [i64], time_shape: [i64], mut channel: [f32], mut time: [f32],
+        mut cached: i64, mut frames: u64, mut why: [u8]) -> i32 = "thalvi_onnx_encode"
+    /// What the encoder made of them, channel by channel.
+    fn onnx_encoded(handle: u64, mut out: [f32], mut why: [u8]) -> i32 = "thalvi_onnx_encoded"
+    fn onnx_predict(handle: u64, token: i32, layers: u64, mut output: [f32], mut first: [f32], mut second: [f32], mut why: [u8]) -> i32 = "thalvi_onnx_predict"
+    fn onnx_join(handle: u64, frame: [f32], predicted: [f32], mut scores: [f32], mut why: [u8]) -> i32 = "thalvi_onnx_join"
+}
+
+/// ONNX Runtime 1.31.0 as Microsoft releases it, the version Thalvi has built in. The file is the library out of the
+/// archive for x86-64.
+priv struct RuntimeFile { name: str, sha256: str }
+
+priv fn runtime_file() -> RuntimeFile {
+    if std.os.linux() {
+        RuntimeFile { name: "libonnxruntime.so.1.31.0", sha256: "469849977cb60744ea160927e1a3a0643fd4c55c0aff743251c6d293402e334e" }
+    } else {
+        RuntimeFile { name: "onnxruntime.dll", sha256: "0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c" }
+    }
+}
+
+/// Silence after speech that ends a stretch of it.
+priv const ENDPOINT_MS: u64 = 600
+/// Blank frames to wait for words that the look-ahead found before the stretch ends anyway.
+priv const HOLD_FRAMES: u64 = 4
+/// Silence after a window that lets the tail of its last frame through.
+priv const WINDOW_TAIL: u64 = 400
+
+priv fn reason_in(why: [u8]) -> str {
+    let end: u64 = 0
+    while end < why.len() && why[end] != 0 { end += 1 }
+    std.text.from_utf8_slice(why[0..end]) ?? "for no known reason"
+}
+
+/// Loads the runtime out of `folder` after checking that it is the pinned one.
+priv fn start_runtime(folder: str) needs { OnnxSys, std.sys.Fs } fails { SpeechError } {
+    let file = runtime_file()
+    let path = std.path.join(folder, file.name)
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail SpeechError { reason: "ONNX Runtime, which runs the speech model, is missing: $path" } }
+    let hash = std.crypto.Sha256.new()
+    hash.update(bytes)
+    let digest = ""
+    std.enc.push_hex_in(mut digest, hash.finish(), 32, .Lower)
+    if digest != file.sha256 { fail SpeechError { reason: "ONNX Runtime at $path is damaged or another version" } }
+    let why: [u8; 512] = [0; 512]
+    if OnnxSys.onnx_start(path, mut why) != 0 { fail SpeechError { reason: "ONNX Runtime at $path could not be used: ${reason_in(why)}" } }
+}
+
+/// One of the model's three networks.
+priv linear struct Graph {
+    handle: u64
+    inputs: u64
+}
+
+priv fn Graph.open(path: str, threads: u32) -> Graph needs { OnnxSys } fails { SpeechError } {
+    let handle: u64 = 0
+    let inputs: u64 = 0
+    let why: [u8; 512] = [0; 512]
+    if OnnxSys.onnx_open(path, threads, mut handle, mut inputs, mut why) != 0 {
+        fail SpeechError { reason: "the speech model $path could not be loaded: ${reason_in(why)}" }
+    }
+    Graph { handle, inputs }
+}
+
+priv fn Graph.close(move n: Graph) needs { OnnxSys } {
+    let Graph { handle, inputs: _ } = move n
+    OnnxSys.onnx_close(handle)
+}
+
+/// The sizes the encoder states about itself.
+@derive(Copy)
+priv struct Shape {
+    /// Feature frames per call, and how many of them the next call moves on by.
+    window: u64
+    shift: u64
+    channel: [i64; 3]
+    time: [i64; 3]
+    /// Feature frames per encoded frame.
+    subsampling: u64
+    layers: u64
+    hidden: u64
+    /// The blank's token, which is the last.
+    blank: u64
+}
+
+priv fn Graph.number(n: Graph, key: str) -> i64 needs { OnnxSys } fails { SpeechError } {
+    let number = OnnxSys.onnx_number(n.handle, key)
+    // No size of a speech model comes near this, and it keeps products from overflowing.
+    if number < 0 || number > 1_000_000 { fail SpeechError { reason: "the speech model does not say its $key" } }
+    number
+}
+
+priv fn Graph.shape(n: Graph) -> Shape needs { OnnxSys } fails { SpeechError } {
+    let s = Shape {
+        window: n.number("window_size")?.to_u64()
+        shift: n.number("chunk_shift")?.to_u64()
+        channel: [n.number("cache_last_channel_dim1")?, n.number("cache_last_channel_dim2")?, n.number("cache_last_channel_dim3")?]
+        time: [n.number("cache_last_time_dim1")?, n.number("cache_last_time_dim2")?, n.number("cache_last_time_dim3")?]
+        subsampling: n.number("subsampling_factor")?.to_u64()
+        layers: n.number("pred_rnn_layers")?.to_u64()
+        hidden: n.number("pred_hidden")?.to_u64()
+        blank: n.number("vocab_size")?.to_u64()
+    }
+    if n.inputs != 5 || n.number("feat_dim")?.to_u64() != MEL_BINS || s.shift == 0 || s.shift > s.window || s.subsampling == 0 || s.layers == 0 {
+        fail SpeechError { reason: "the speech model is no streaming NeMo transducer" }
+    }
+    s
+}
+
+priv fn Shape.dim(s: Shape) -> u64 { s.channel[2].to_u64() }
+
+/// A loaded model.
+pub linear struct Transducer {
+    priv encoder: Graph
+    priv decoder: Graph
+    priv joiner: Graph
+    priv shape: Shape
+    priv pieces: Vec<str>
+    priv tree: PhraseTree
+    priv tables: MelTables
+}
+
+/// As many threads as Thalvi gives the encoder on a processor with `logical` hardware threads: all but two.
+priv fn encoder_threads(logical: u64) -> u32 { std.num.min(std.num.clamp(std.num.max(logical, 2) - 2, 4, 16), std.num.max(logical, 1)).to_u32() }
+
+/// The pieces in a `tokens.txt`, whose lines read "piece number".
+priv fn read_pieces(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) != 32 { end -= 1 }
+        out.push("${line[0..if end == 0 { line.len() } else { end - 1 }]}")
+    }
+    out
+}
+
+/// Loads Nemotron Streaming from Thalvi's data folder and ONNX Runtime from the folder `runtime`. Takes seconds, and more than
+/// a gigabyte of memory meanwhile.
+pub fn Transducer.load(data: str, runtime: str, phrases: [str]) -> Transducer needs { OnnxSys, std.sys.Fs, std.tasks.Tasks } fails { SpeechError } {
+    let files = SpeechModel.Nemotron.files()
+    if !models_ready(files, data) { fail SpeechError { reason: "the speech model Nemotron Streaming is not downloaded, or damaged" } }
+    start_runtime(runtime)?
+    let text = try { std.sys.Fs.read_text(files[3].path(data))? } catch { _ => fail SpeechError { reason: "the speech model's tokens cannot be read" } }
+    let encoder = Graph.open(files[0].path(data), encoder_threads(std.tasks.Tasks.width()))?
+    errdefer Graph.close(move encoder)
+    let decoder = Graph.open(files[1].path(data), 1)?
+    errdefer Graph.close(move decoder)
+    let joiner = Graph.open(files[2].path(data), 1)?
+    errdefer Graph.close(move joiner)
+    let shape = encoder.shape()?
+    let pieces = read_pieces(text)
+    if decoder.inputs != 4 || joiner.inputs != 2 || pieces.len() != shape.blank + 1 { fail SpeechError { reason: "the speech model's files do not belong together" } }
+    let tree = PhraseTree.new(phrases, pieces.view_of()[0..shape.blank])
+    Transducer { encoder, decoder, joiner, shape, pieces, tree, tables: MelTables.new() }
+}
+
+pub fn Transducer.close(move t: Transducer) needs { OnnxSys } {
+    let Transducer { encoder, decoder, joiner, .. } = move t
+    Graph.close(move encoder)
+    Graph.close(move decoder)
+    Graph.close(move joiner)
+}
+
+/// Favours other words from the next recognition on.
+pub fn Transducer.favour(mut t: Transducer, phrases: [str]) { t.tree = PhraseTree.new(phrases, t.pieces.view_of()[0..t.shape.blank]) }
+
+/// The predictor's output for the last token, and its state.
+priv struct Predictor {
+    output: Vec<f32>
+    first: Vec<f32>
+    second: Vec<f32>
+}
+
+priv fn broke(why: [u8]) -> SpeechError { SpeechError { reason: "recognizing speech on this computer failed: ${reason_in(why)}" } }
+
+priv fn Predictor.advance(mut p: Predictor, model: Transducer, token: u64) needs { OnnxSys } fails { SpeechError } {
+    let why: [u8; 512] = [0; 512]
+    if OnnxSys.onnx_predict(model.decoder.handle, token.to_i32(), model.shape.layers, mut p.output, mut p.first, mut p.second, mut why) != 0 { fail broke(why) }
+}
+
+/// What the model carries from one window to the next.
+priv struct Carried {
+    mel: Mel
+    /// Feature frames not heard yet, one after the other.
+    features: Vec<f32>
+    channel: Vec<f32>
+    time: Vec<f32>
+    cached: i64
+    /// `.None` until the first window.
+    predictor: Option<Predictor>
+    /// Where the text so far stands in the word list.
+    place: u64
+}
+
+priv fn zeros(shape: [i64; 3]) -> Vec<f32> { Vec.filled((shape[0] * shape[1] * shape[2]).to_u64(), 0.0f32) }
+
+/// Takes 16 kHz samples and returns the tokens of every encoded frame they complete; none is a blank.
+priv fn Carried.push(mut c: Carried, model: Transducer, samples: [f32]) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    c.mel.push(model.tables, samples, mut c.features)
+    let shape = model.shape
+    let out: Vec<Vec<u64>> = []
+    while c.features.len() >= shape.window * MEL_BINS {
+        let bins: Vec<f32> = Vec.filled(shape.window * MEL_BINS, 0.0f32)
+        for t in 0..shape.window { for m in 0..MEL_BINS { bins[m * shape.window + t] = c.features[t * MEL_BINS + m] } }
+        c.features = c.features.view_of()[shape.shift * MEL_BINS..c.features.len()].to_vec()
+        let frames: u64 = 0
+        let why: [u8; 512] = [0; 512]
+        if OnnxSys.onnx_encode(model.encoder.handle, bins, shape.window, shape.channel, shape.time, mut c.channel, mut c.time, mut c.cached, mut frames, mut why) != 0 {
+            fail broke(why)
+        }
+        let encoded: Vec<f32> = Vec.filled(frames * shape.dim(), 0.0f32)
+        if OnnxSys.onnx_encoded(model.encoder.handle, mut encoded, mut why) != 0 { fail broke(why) }
+        c.decode(model, encoded, frames, mut out)?
+    }
+    out
+}
+
+/// The greedy search over `frames` encoded frames.
+priv fn Carried.decode(mut c: Carried, model: Transducer, encoded: [f32], frames: u64, mut out: Vec<Vec<u64>>) needs { OnnxSys } fails { SpeechError } {
+    let shape = model.shape
+    let predictor = if c.predictor.take() is .Some(p) { p.clone() } else {
+        let state = shape.layers * shape.hidden
+        let fresh = Predictor { output: Vec.filled(shape.hidden, 0.0f32), first: Vec.filled(state, 0.0f32), second: Vec.filled(state, 0.0f32) }
+        fresh.advance(model, shape.blank)?
+        fresh
+    }
+    let column: Vec<f32> = Vec.filled(shape.dim(), 0.0f32)
+    let scores: Vec<f32> = Vec.filled(shape.blank + 1, 0.0f32)
+    let why: [u8; 512] = [0; 512]
+    for frame in 0..frames {
+        for i in 0..column.len() { column[i] = encoded[i * frames + frame] }
+        let tokens: Vec<u64> = []
+        for _ in 0..MAX_TOKENS_PER_FRAME {
+            if OnnxSys.onnx_join(model.joiner.handle, column, predictor.output, mut scores, mut why) != 0 { fail broke(why) }
+            let .Some(token) = model.tree.pick(mut c.place, scores) else { break }
+            tokens.push(token)
+            predictor.advance(model, token)?
+        }
+        out.push(move tokens)
+    }
+    c.predictor = .Some(move predictor)
+}
+
+@derive(Copy, Eq)
+pub enum StretchEnd {
+    GoesOn
+    /// It is over unless words that were already spoken are still to come out.
+    Unsure
+    Over
+}
+
+/// The words since the last final text. The model hears a word some frames after it is spoken, so a pause alone does not
+/// end a stretch while such words are on their way.
+pub struct Stretch {
+    pub tokens: Vec<u64> = []
+    priv blanks: u64 = 0
+    /// Whether the model was asked for words to come in this silence.
+    priv looked: bool = false
+    priv shown: str = ""
+}
+
+/// Takes the tokens of the next encoded frame, which lasts `frame_ms`.
+pub fn Stretch.take(mut s: Stretch, tokens: [u64], frame_ms: u64) -> StretchEnd {
+    if tokens.is_empty() { s.blanks += 1 } else {
+        for token in tokens { s.tokens.push(token) }
+        // A frame with tokens ends in a blank too.
+        s.blanks = 1
+        s.looked = false
+    }
+    let enough = (ENDPOINT_MS + frame_ms - 1) / frame_ms
+    if s.tokens.is_empty() || s.blanks < enough { return .GoesOn }
+    if s.looked { return if s.blanks >= enough + HOLD_FRAMES { .Over } else { .GoesOn } }
+    s.looked = true
+    .Unsure
+}
+
+/// The text of `tokens`.
+pub fn spell(tokens: [u64], pieces: [str]) -> str {
+    let out = ""
+    for token in tokens { if token < pieces.len() { out.push(pieces[token]) } }
+    out.replace(WORD_START, " ").trim()
+}
+
+/// One dictation heard by a `Transducer`.
+pub struct Recognition {
+    priv carried: Carried
+    priv stretch: Stretch
+}
+
+pub fn Recognition.new(model: Transducer) -> Recognition {
+    Recognition {
+        carried: Carried { mel: Mel {}, features: [], channel: zeros(model.shape.channel), time: zeros(model.shape.time), cached: 0, predictor: .None, place: 0 }
+        stretch: Stretch {}
+    }
+}
+
+/// The tokens that silence would still bring out of what was heard, without a trace in `r`.
+priv fn Recognition.look_ahead(r: Recognition, model: Transducer) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let ahead = r.carried.clone()
+    ahead.push(model, Vec.filled(model.shape.window * MEL_HOP + WINDOW_TAIL, 0.0f32))?
+}
+
+/// Ends the stretch. The predictor keeps its text and the encoder its sound; only the word list starts afresh.
+priv fn Recognition.settle(mut r: Recognition, model: Transducer, mut out: Vec<SpeechEvent>) {
+    if r.stretch.tokens.is_empty() { return }
+    out.push(.Final(spell(r.stretch.tokens, model.pieces)))
+    r.stretch = Stretch {}
+    r.carried.place = 0
+}
+
+/// Hears more 16 kHz audio and returns what became of the text.
+pub fn Recognition.hear(mut r: Recognition, model: Transducer, pcm: [i16]) -> Vec<SpeechEvent> needs { OnnxSys } fails { SpeechError } {
+    let samples: Vec<f32> = Vec.with_capacity(pcm.len())
+    for s in pcm { samples.push(s.to_f32() / 32_768.0) }
+    let out: Vec<SpeechEvent> = []
+    let frame_ms = model.shape.subsampling * MEL_HOP / 16
+    for tokens in r.carried.push(model, samples)? {
+        let over = match r.stretch.take(tokens, frame_ms) {
+            .GoesOn => false
+            .Over => true
+            .Unsure => {
+                let coming = false
+                for later in r.look_ahead(model)? { if !later.is_empty() { coming = true } }
+                !coming
+            }
+        }
+        if over { r.settle(model, mut out) }
+    }
+    let text = spell(r.stretch.tokens, model.pieces)
+    if text != r.stretch.shown {
+        out.push(.Partial(text.clone()))
+        r.stretch.shown = text
+    }
+    out
+}
+
+/// The audio is over: returns the last final text, with the words the model had not brought out yet.
+pub fn Recognition.finish(mut r: Recognition, model: Transducer) -> Vec<SpeechEvent> needs { OnnxSys } fails { SpeechError } {
+    for tokens in r.look_ahead(model)? { for token in tokens { r.stretch.tokens.push(token) } }
+    let out: Vec<SpeechEvent> = []
+    r.settle(model, mut out)
+    out
+}

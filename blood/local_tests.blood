@@ -1,0 +1,124 @@
+namespace thalvi
+
+test "a stretch ends after 600 ms of blanks, unless words are still to come" {
+    let word: Vec<u64> = [7u64]
+    let nothing: Vec<u64> = []
+    let s = Stretch {}
+    for _ in 0..20u64 { assert s.take(nothing, 80) == .GoesOn }
+    assert s.take(word, 80) == .GoesOn
+    // The frame with the word counts as the first of eight.
+    for _ in 0..6u64 { assert s.take(nothing, 80) == .GoesOn }
+    assert s.take(nothing, 80) == .Unsure
+    for _ in 0..3u64 { assert s.take(nothing, 80) == .GoesOn }
+    assert s.take(nothing, 80) == .Over
+    // A word that arrives while waiting starts the pause again.
+    let t = Stretch {}
+    let _ = t.take(word, 80)
+    for _ in 0..8u64 { let _ = t.take(nothing, 80) }
+    assert t.take(word, 80) == .GoesOn
+    for _ in 0..6u64 { assert t.take(nothing, 80) == .GoesOn }
+    assert t.take(nothing, 80) == .Unsure
+}
+
+test "pieces make words" {
+    let pieces = read_pieces("\u{2581}Please 0\n\u{2581}send 1\ning 2\n<blk> 3\n")
+    assert pieces.len() == 4
+    assert spell([0u64, 1, 2], pieces) == "Please sending"
+    assert spell([], pieces) == ""
+}
+
+test "the encoder gets all threads but two" {
+    for (logical, threads) in [(1u64, 1u32), (2, 2), (4, 4), (8, 6), (16, 14), (64, 16)] { assert encoder_threads(logical) == threads }
+}
+
+test "the active entry of the settings chooses the model" {
+    let fresh = LocalSettings.from_settings("{}")?
+    assert fresh is .Some(f) && f.model == .Nemotron && f.phrases.is_empty()
+    let named = LocalSettings.from_settings(r#"{"stt": {"phrases": ["Cybrex2"], "entries": [
+        {"kind": "realtime", "active": false, "address": "ws://a", "model": "m"},
+        {"kind": "on_device", "active": true, "model": "parakeet_tdt_v3"}]}}"#)?
+    assert named is .Some(n) && n.model == .Parakeet && n.phrases.len() == 1
+    let unnamed = LocalSettings.from_settings(r#"{"stt": {"entries": [{"kind": "on_device", "active": true}]}}"#)?
+    assert unnamed is .Some(u) && u.model == .Nemotron
+    let server = LocalSettings.from_settings(r#"{"stt": {"entries": [{"kind": "realtime", "active": true}, {"kind": "on_device", "active": false}]}}"#)?
+    assert server is .None
+    let folder = try { LocalSettings.from_settings(r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "/my/model"}]}}"#)?; "" } catch {
+        SpeechError { reason } => reason
+        std.json.Bad { .. } => ""
+    }
+    assert folder.contains("/my/model")
+}
+
+/// What `hear` fails with, if it does.
+priv fn trouble(mut s: LocalSession, mut t: Transcript) -> str needs { std.sys.Clock } {
+    try { let _ = s.hear(mut t, 0)?; "" } catch { SpeechError { reason } => reason }
+}
+
+priv const NEMOTRON_SETTINGS: LocalSettings = LocalSettings { model: .Nemotron, phrases: [] }
+
+test "a session hears only its own words and knows when the last ones came" {
+    provide { std.sys.Clock.Test } {
+        let speech = LocalSpeech.new()
+        defer LocalSpeech.release(move speech)
+        let settings = NEMOTRON_SETTINGS
+        let s = LocalSession.open(speech, settings)
+        defer LocalSession.close(move s)
+        let t = Transcript {}
+        assert s.is_loading()
+        s.send(Vec.filled(1_300, 1i16))?
+        s.end()
+        // The model has the session, a whole frame, one filled up with silence, and the end.
+        assert speech.orders.len() == 4
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(0) })
+        let _ = speech.heard.try_send(Heard { id: 7, news: .Heard([.Final("from before")]) })
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard([.Partial("Please")]) })
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard([]) })
+        assert s.hear(mut t, 0)? && !s.is_loading() && !s.is_done() && t.text() == "Please" && t.is_open()
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Ended([.Final("Please send")]) })
+        assert s.hear(mut t, 0)? && s.is_done() && t.text() == "Please send" && !t.is_open()
+        assert !s.hear(mut t, 0)?
+    }
+}
+
+test "a session fails once the model is three seconds behind, not while it loads" {
+    provide { std.sys.Clock.Test } {
+        let speech = LocalSpeech.new()
+        defer LocalSpeech.release(move speech)
+        let settings = NEMOTRON_SETTINGS
+        let s = LocalSession.open(speech, settings)
+        defer LocalSession.close(move s)
+        let t = Transcript {}
+        s.send(Vec.filled(1_280, 1i16))?
+        std.sys.Clock.Test.advance(std.time.seconds(20))
+        assert trouble(mut s, mut t) == ""
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(std.sys.Clock.now()) })
+        std.sys.Clock.Test.advance(std.time.millis(2_900))
+        assert trouble(mut s, mut t) == ""
+        // Words that were heard before it fell behind are kept.
+        s.send(Vec.filled(1_280, 1i16))?
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard([.Partial("Please")]) })
+        assert trouble(mut s, mut t) == ""
+        std.sys.Clock.Test.advance(std.time.millis(3_100))
+        assert trouble(mut s, mut t).contains("keep up") && t.text() == "Please"
+    }
+}
+
+test "a session is told in plain words why there is no model" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys } {
+        let speech = LocalSpeech.new()
+        let settings = NEMOTRON_SETTINGS
+        let orders = speech.orders
+        let heard = speech.heard
+        scope {
+            let worker = fork { recognize(orders, heard, "/data", "/runtime") }
+            let s = LocalSession.open(speech, settings)
+            let t = Transcript {}
+            let why = try { while !s.hear(mut t, 1_000)? {}; "" } catch { SpeechError { reason } => reason }
+            assert why.contains("not downloaded")
+            LocalSession.close(move s)
+            std.sync.Channel.close(orders)
+            let _ = std.tasks.Task.join(move worker)
+        }
+        LocalSpeech.release(move speech)
+    }
+}

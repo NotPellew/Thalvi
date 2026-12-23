@@ -1,0 +1,42 @@
+namespace thalvi
+
+/// The noise the expected values were made from, scaled like 16-bit PCM.
+priv fn noise(len: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let state: u64 = 1
+    for _ in 0..len {
+        state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296
+        out.push(((state / 65_536 % 2_000).to_f32() - 1_000.0) / 32_768.0)
+    }
+    out
+}
+
+priv struct Expected { frame: u64, head: [f32; 6], sum: f32, last: f32 }
+
+test "frames match kaldi-native-fbank however the samples arrive" {
+    // From its OnlineFbank with sherpa-onnx's options for NeMo, as in Thalvi's own test.
+    let expected = [
+        Expected { frame: 0, head: [-14.7502, -14.1768, -13.792, -12.9314, -15.7662, -13.4385], sum: -1058.12, last: -6.2776 },
+        Expected { frame: 1, head: [-14.2031, -14.7839, -15.9424, -13.3898, -13.4911, -13.4919], sum: -1047.203, last: -4.9056 },
+        Expected { frame: 5, head: [-13.5087, -12.7021, -12.2374, -11.5336, -12.5787, -11.6715], sum: -1018.261, last: -5.5949 },
+    ]
+    let samples = noise(4_000)
+    let tables = MelTables.new()
+    for size in [4_000u64, 1_280, 1] {
+        let mel = Mel {}
+        let out: Vec<f32> = []
+        let at: u64 = 0
+        while at < samples.len() {
+            let end = std.num.min(at + size, samples.len())
+            mel.push(tables, samples.view_of()[at..end], mut out)
+            at = end
+        }
+        assert out.len() == 24 * MEL_BINS
+        for e in expected {
+            let sum: f32 = 0.0
+            for i in 0..MEL_BINS { sum += out[e.frame * MEL_BINS + i] }
+            for i in 0..6u64 { assert (out[e.frame * MEL_BINS + i] - e.head[i]).abs() < 0.002 }
+            assert (out[e.frame * MEL_BINS + 127] - e.last).abs() < 0.002 && (sum - e.sum).abs() < 0.2
+        }
+    }
+}
