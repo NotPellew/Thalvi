@@ -213,12 +213,39 @@ fn restart_answer(
 fn only_an_idle_engine_stops_for_an_update_after_saving_whether_it_was_paused() {
     let refused = || Stop::Refused("The restart note could not be saved.".to_owned());
     for (paused, held, fed, downloading, save_fails, answer, quits, saved) in [
-        (false, false, false, false, false, Stop::Stopped, true, vec![false]),
-        (true, false, false, false, false, Stop::Stopped, true, vec![true]),
+        (
+            false,
+            false,
+            false,
+            false,
+            false,
+            Stop::Stopped,
+            true,
+            vec![false],
+        ),
+        (
+            true,
+            false,
+            false,
+            false,
+            false,
+            Stop::Stopped,
+            true,
+            vec![true],
+        ),
         (false, true, false, false, false, Stop::Busy, false, vec![]),
         (true, false, true, false, false, Stop::Busy, false, vec![]),
         (false, false, false, true, false, Stop::Busy, false, vec![]),
-        (false, false, false, false, true, refused(), false, vec![false]),
+        (
+            false,
+            false,
+            false,
+            false,
+            true,
+            refused(),
+            false,
+            vec![false],
+        ),
     ] {
         assert_eq!(
             restart_answer(paused, (held, fed, downloading), save_fails),
