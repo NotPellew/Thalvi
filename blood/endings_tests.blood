@@ -35,6 +35,12 @@ test "scratching drops one sentence" {
     assert e.corrected("Scratch that itch. Version 1.5 is out.") == "Scratch that itch. Version 1.5 is out."
 }
 
+test "a misheard phrase is noticed by its first word near the end" {
+    let e = Endings.from_settings(SETTINGS)?
+    assert e.nearly("Hello. Paste.") && e.nearly("Hello. Paste it, say it.") && e.nearly("paste")
+    assert !e.nearly("Paste it into the box.") && !e.nearly("Hello there.") && !e.nearly("")
+}
+
 test "settings without endings get Thalvi's own" {
     let e = Endings.from_settings("{}")?
     assert e.pause_ms == 700 && e.idle_ms == 60_000 && e.max_ms == 300_000

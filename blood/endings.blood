@@ -68,6 +68,21 @@ pub fn Endings.find(e: Endings, text: str) -> Option<(Ending, str)> {
     found
 }
 
+/// Whether the last words could be a misheard phrase: one of them starts a phrase, as in "Paste it, say."
+pub fn Endings.nearly(e: Endings, text: str) -> bool {
+    let said = words(text)
+    for i in std.num.max(said.len(), 4) - 4..said.len() {
+        let (from, to) = said[i]
+        for (phrase, _) in e.phrases {
+            let wanted = words(phrase)
+            if wanted.len() == 0 { continue }
+            let (a, b) = wanted[0]
+            if std.text.eq_fold(text[from..to], phrase[a..b]) { return true }
+        }
+    }
+    false
+}
+
 /// `text` without the sentences that were scratched. This works on the text and not on finished
 /// stretches of speech, because a server may finish none before the end.
 pub fn Endings.corrected(e: Endings, text: str) -> str {

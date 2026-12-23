@@ -25,8 +25,8 @@ pub struct KeyTaken {}
 @derive(Copy)
 pub struct NoHoldKey {}
 
-/// Silence sent at release: a streaming server writes a word only after hearing past it.
-priv const RELEASE_SILENCE_MS: u64 = 800
+/// Samples of silence sent at release, 800 ms: a streaming server writes a word only after hearing past it.
+priv const RELEASE_SILENCE: u64 = 19_200
 /// The longest wait for the last words after release.
 priv const FINISH_MS: u64 = 5_000
 /// How long the server must stay quiet before a dictation counts as complete.
@@ -101,6 +101,7 @@ priv fn take(server: Server, endings: Endings, mut source: Source, mut packet: V
     let pcm: Vec<i16> = []
     let hands_free = false
     if DesktopSys.key_held(HOLD_KEY) == 0 && opened < UNSEEN_TAP_MS { hands_free = true }
+    let asked = false
     let words = ""
     let last_words = pressed
     let ended = pressed
@@ -123,10 +124,18 @@ priv fn take(server: Server, endings: Endings, mut source: Source, mut packet: V
                 complete = finish(mut session, mut framer, mut transcript, mut overlay, ended)?
                 break
             }
-            // The words stood through the quiet, so there is nothing left to wait for.
-            if quiet.ms() >= endings.pause_ms && endings.find(transcript.text()) is .Some((ending, _)) && !(ending is .Scratch) {
-                ended = std.sys.Clock.now()
-                break
+            if quiet.ms() < endings.pause_ms { asked = false } else {
+                let text = transcript.text()
+                // The words stood through the quiet, so there is nothing left to wait for.
+                if endings.find(text) is .Some((ending, _)) && !(ending is .Scratch) {
+                    ended = std.sys.Clock.now()
+                    break
+                }
+                // The server often hears a phrase right only once it finishes the stretch of speech.
+                if !asked && transcript.is_open() && endings.nearly(text) {
+                    asked = true
+                    session.send(Vec.filled(RELEASE_SILENCE, 0i16))?
+                }
             }
             let limit = if since_ms(last_words) >= endings.idle_ms { "${endings.idle_ms / 1_000} seconds without words" }
                 else if since_ms(pressed) >= endings.max_ms { "${endings.max_ms / 1_000} seconds" }
@@ -195,7 +204,7 @@ priv fn finish(mut session: Session, mut framer: Framer, mut transcript: Transcr
     needs { Network, OverlaySys } fails { SpeechError } {
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
-    for _ in 0..SPEECH_RATE.to_u64() * RELEASE_SILENCE_MS / 1_000 { pcm.push(0) }
+    for _ in 0..RELEASE_SILENCE { pcm.push(0) }
     session.send(pcm)?
     overlay.show(.Finishing, transcript)
     let finals = transcript.finals

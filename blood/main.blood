@@ -16,7 +16,7 @@ pub fn record(seconds: u64) -> Vec<i16> needs { MicSys, std.sys.Clock } fails { 
 }
 
 const USAGE: str = """
-    thalvi                          hold F8 to dictate, using the realtime server in Thalvi's settings
+    thalvi                          hold or tap F8 to dictate, using the realtime server in Thalvi's settings
     thalvi --from FILE.wav          the same, hearing a recording instead of the microphone
     thalvi record SECONDS FILE.wav  record the microphone
     """

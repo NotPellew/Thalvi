@@ -39,7 +39,8 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Taking "scratch that" from finished stretches of speech, as Thalvi does. Dropped: the realtime server finishes none while
   audio keeps coming, not even after 3 s of silence, so the phrase works on sentences in the text.
 - Asking the server for a final text after "paste that". Dropped: it rewrites the whole text each time and could garble the
-  phrase, and the words had already stood through the quiet.
+  phrase, and the words had already stood through the quiet. It is asked only when the last words merely resemble a phrase,
+  as in "Paste it": with a synthetic voice that raised recognized phrases from 9 to 18 of 36.
 
 ## Missing
 
