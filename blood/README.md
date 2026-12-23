@@ -9,6 +9,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   then pastes the text if the same window is still in front, and otherwise only copies it.
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it.
+- **Overlay:** Thalvi's Plain look in its dark colours, with the words as they are heard. Blood draws it, text included
+  (`overlay.blood`, `font.blood`); C only opens the window.
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
@@ -16,7 +18,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
-clipboard and paste (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`).
+clipboard and paste (`win/desktop_win.c`, with the overlay's window in `win/overlay_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`).
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
@@ -31,6 +33,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
+- In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.

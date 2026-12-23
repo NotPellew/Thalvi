@@ -32,7 +32,7 @@ priv fn settings_path() -> str needs { std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, MicSys, DesktopSys } {
+    provide { std.sys.Host, http.DnsLookup, MicSys, DesktopSys, OverlaySys } {
         try {
             let args = std.os.args()
             if args.len() == 3 && args[0] == "record" {

@@ -1,0 +1,24 @@
+namespace thalvi
+
+/// Letters one point wide, wrapped at `width`; each line's text, joined by `|`.
+priv fn wrapped(text: str, width: f64) -> str {
+    let letters: Vec<Letter> = []
+    for c in text.chars() { letters.push(Letter { glyph: 1, width: 1.0, space: c == 32 }) }
+    let starts = wrap(letters, width)
+    let out = ""
+    let i: u64 = 0
+    for c in text.chars() {
+        for s in starts { if s == i && i > 0 { out.push("|") } }
+        out.push_scalar(c)
+        i += 1
+    }
+    out
+}
+
+test "words wrap at spaces, and a word too long for a line breaks" {
+    assert wrapped("", 8.0) == ""
+    assert wrapped("one two", 8.0) == "one two"
+    assert wrapped("one two three four", 8.0) == "one two |three |four"
+    assert wrapped("one two  three", 7.0) == "one two  |three"
+    assert wrapped("a verylongword b", 6.0) == "a |verylo|ngword |b"
+}

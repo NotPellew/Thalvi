@@ -87,6 +87,13 @@ pub fn Transcript.text(t: Transcript) -> str {
     out.trim()
 }
 
+/// How many characters of `text` are final.
+pub fn Transcript.settled(t: Transcript) -> u64 {
+    let n: u64 = 0
+    for _ in t.done.trim().chars() { n += 1 }
+    n
+}
+
 priv fn joined(a: str, b: str) -> str {
     let left = a.trim()
     let right = b.trim()

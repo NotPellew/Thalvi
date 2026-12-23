@@ -1,0 +1,450 @@
+/// The status overlay: Thalvi's Plain look, a pill with a ribbon that follows the voice, and under it a
+/// card with the words heard so far. Drawn here into plain memory; the system only shows the pixels.
+namespace thalvi
+
+pub extern service OverlaySys {
+    /// Picks the monitor in use and returns its scale in percent, or 0 when it cannot show an overlay.
+    fn overlay_place() -> u32 = "thalvi_overlay_place"
+    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus or clicks.
+    /// Negative when that failed.
+    fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 = "thalvi_overlay_show"
+    fn overlay_hide() = "thalvi_overlay_hide"
+}
+
+// Sizes are in points: pixels at a scale of 100 percent.
+priv const WIDTH: f64 = 460.0
+priv const HEIGHT: f64 = 200.0
+priv const TOP: f64 = 26.0
+priv const BORDER: f64 = 1.0
+priv const PILL_HEIGHT: f64 = 36.0
+priv const PILL_LEFT: f64 = 10.0
+priv const PILL_RIGHT: f64 = 14.0
+priv const RIBBON_WIDTH: f64 = 71.0
+priv const RIBBON_HEIGHT: f64 = 22.0
+priv const RIBBON_STEPS: u64 = 72
+priv const GAP: f64 = 10.0
+priv const CARD_TOP: f64 = TOP + PILL_HEIGHT + 6.0
+priv const CARD_WIDTH: f64 = 401.0
+priv const CARD_RADIUS: f64 = 12.0
+priv const CARD_INSET_X: f64 = 14.0
+priv const CARD_INSET_Y: f64 = 10.0
+priv const CARD_LINES: u64 = 3
+
+priv const FRAME_MS: u64 = 16
+priv const DONE_MS: u64 = 1_000
+priv const FAILED_MS: u64 = 5_000
+priv const CARET_MS: u64 = 500
+/// How often the ribbon notes the loudness, and how many notes it keeps.
+priv const TRAIL_MS: f64 = 50.0
+priv const TRAIL: u64 = 32
+
+priv const PILL: svg.Rgba8 = svg.Rgba8 { r: 20, g: 21, b: 22, a: 255 }
+priv const CARD: svg.Rgba8 = svg.Rgba8 { r: 39, g: 41, b: 43, a: 255 }
+priv const LINE: svg.Rgba8 = svg.Rgba8 { r: 86, g: 92, b: 98, a: 255 }
+priv const TEXT: svg.Rgba8 = svg.Rgba8 { r: 242, g: 244, b: 246, a: 255 }
+priv const MUTED: svg.Rgba8 = svg.Rgba8 { r: 190, g: 195, b: 200, a: 255 }
+priv const ACCENT: svg.Rgba8 = svg.Rgba8 { r: 106, g: 186, b: 255, a: 255 }
+priv const DONE: svg.Rgba8 = svg.Rgba8 { r: 131, g: 199, b: 151, a: 255 }
+priv const FAILED: svg.Rgba8 = svg.Rgba8 { r: 240, g: 156, b: 145, a: 255 }
+priv const RIBBON: [svg.Rgba8; 4] = [
+    svg.Rgba8 { r: 46, g: 71, b: 226, a: 255 }
+    svg.Rgba8 { r: 68, g: 123, b: 255, a: 255 }
+    svg.Rgba8 { r: 156, g: 204, b: 255, a: 255 }
+    svg.Rgba8 { r: 119, g: 183, b: 255, a: 255 }
+]
+
+/// What the pill says.
+@derive(Eq)
+pub enum Stage {
+    Listening
+    /// The key is up and the last words are on their way.
+    Finishing
+    Done(str)
+    Failed(str)
+}
+
+/// One kind of text; without a font it takes no room and draws nothing.
+priv struct Face {
+    font: Option<Font>
+    size: f64
+    line: f64
+    tracking: f64
+}
+
+/// The first of `paths` that holds a usable font.
+priv fn Face.load(paths: [str], size: f64, line: f64, tracking: f64) -> Face needs { std.sys.Fs } {
+    for path in paths {
+        let font = try { Font.parse(move std.sys.Fs.read(path)?)? } catch { _ => continue }
+        return Face { font: .Some(font), size, line, tracking }
+    }
+    Face { font: .None, size, line, tracking }
+}
+
+@derive(Copy)
+priv struct Letter {
+    glyph: u64
+    width: f64
+    space: bool
+}
+
+priv fn Face.letters(f: Face, text: str) -> Vec<Letter> {
+    let out: Vec<Letter> = []
+    if f.font is .Some(font) {
+        for c in text.chars() {
+            let glyph = font.glyph(c)
+            out.push(Letter { glyph, width: font.advance(glyph, f.size) + f.tracking, space: c == 32 })
+        }
+    }
+    out
+}
+
+priv fn width_of(letters: [Letter]) -> f64 {
+    let width = 0.0
+    for l in letters { width += l.width }
+    width
+}
+
+/// Where each line starts when `letters` wrap at `width`: after a space, or within a word too long for a line.
+priv fn wrap(letters: [Letter], width: f64) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let start: u64 = 0
+    let after_space: u64 = 0
+    let used = 0.0
+    for i in 0..letters.len() {
+        let l = letters[i]
+        if used + l.width > width && !l.space && i > start {
+            start = if after_space > start { after_space } else { i }
+            starts.push(start)
+            used = width_of(letters[start..i])
+        }
+        used += l.width
+        if l.space { after_space = i + 1 }
+    }
+    starts
+}
+
+/// How loud the voice was lately, smoothed for the ribbon.
+priv struct Ripple {
+    energy: f64 = 0.0
+    samples: u64 = 0
+    level: f64 = 0.0
+    smoothed: f64 = 0.0
+    live: f64 = 0.0
+    phase: f64 = 0.0
+    /// The newest is last.
+    trail: [f64; 32] = [0.0; 32]
+    trail_age: f64 = 0.0
+}
+
+priv fn Ripple.hear(mut r: Ripple, samples: [f32]) {
+    for s in samples { r.energy += (s * s).to_f64() }
+    r.samples += samples.len()
+}
+
+@inline
+priv fn unit(x: f64) -> f64 { x.clamp(0.0, 1.0) }
+
+/// The share of the way to a new value covered in `seconds`, when `rate` is covered in a sixtieth of one.
+priv fn pace(rate: f64, seconds: f64) -> f64 { 1.0 - (1.0 - rate).pow(seconds * 60.0) }
+
+/// Moves on by `ms`, taking in what was heard since the last step.
+priv fn Ripple.step(mut r: Ripple, ms: f64) {
+    if r.samples > 0 {
+        let mean = (r.energy / r.samples.to_f64()).sqrt()
+        // -60 to -10 dB fill the range.
+        r.level = unit((20.0 * std.num.max(mean, 0.000001).log10() + 60.0) / 50.0)
+        r.energy = 0.0
+        r.samples = 0
+    }
+    let seconds = std.num.min(ms, 50.0) / 1_000.0
+    r.smoothed += (r.level - r.smoothed) * pace(if r.level > r.smoothed { 0.35 } else { 0.08 }, seconds)
+    r.phase += seconds * (1.1 + 3.2 * r.smoothed)
+    let voice = unit((r.level - 0.06) / 0.94).pow(0.85)
+    r.live += (voice - r.live) * pace(if voice > r.live { 0.41 } else { 0.22 }, seconds)
+    r.trail_age += ms
+    while r.trail_age >= TRAIL_MS {
+        r.trail_age -= TRAIL_MS
+        for i in 1..TRAIL { r.trail[i - 1] = r.trail[i] }
+        r.trail[TRAIL - 1] = r.live
+    }
+}
+
+priv fn Ripple.note(r: Ripple, back: u64) -> f64 { if back < TRAIL { r.trail[TRAIL - 1 - back] } else { 0.0 } }
+
+/// The loudness `seconds` ago.
+priv fn Ripple.back(r: Ripple, seconds: f64) -> f64 {
+    let age = r.trail_age / TRAIL_MS
+    let notes = seconds * 1_000.0 / TRAIL_MS
+    if notes < age { return r.live + (r.trail[TRAIL - 1] - r.live) * (notes / age) }
+    let whole = (notes - age).floor()
+    let share = notes - age - whole
+    r.note(whole.to_u64()) * (1.0 - share) + r.note(whole.to_u64() + 1) * share
+}
+
+/// The drawing surface and what drawing on it reuses.
+priv struct Paint {
+    canvas: svg.Canvas
+    scale: f64
+    path: svg.PathBuf
+    stroke: svg.PathBuf
+    raster: svg.RasterScratch
+    stroker: svg.StrokeScratch
+    shader: svg.GradShader
+}
+
+priv fn Paint.new(percent: u32) -> Paint fails { svg.Error } {
+    let scale = percent.to_f64() / 100.0
+    let width = (WIDTH * scale).ceil().to_u64()
+    let height = (HEIGHT * scale).ceil().to_u64()
+    Paint {
+        canvas: svg.canvas_try_new(width, height)?
+        scale
+        path: svg.path_buf_new(256)
+        stroke: svg.path_buf_new(1_024)
+        raster: svg.raster_scratch_new(width, height)
+        stroker: svg.stroke_scratch_new()
+        shader: svg.grad_shader_new()
+    }
+}
+
+/// Fills the path and empties it.
+priv fn Paint.fill(mut p: Paint, color: svg.Rgba8, opacity: f64) {
+    svg.raster_fill_solid(mut p.canvas, p.path, svg.tf_scale(p.scale, p.scale), .NonZero, svg.pack_premul(color, opacity), mut p.raster)
+    p.path.clear()
+}
+
+/// A box with round corners and a thin border inside its edge.
+priv fn Paint.panel(mut p: Paint, x: f64, y: f64, width: f64, height: f64, radius: f64, fill: svg.Rgba8, border: svg.Rgba8) {
+    svg.build_rect_path(mut p.path, x, y, width, height, radius, radius)
+    p.fill(border, 1.0)
+    let inner = radius - BORDER
+    svg.build_rect_path(mut p.path, x + BORDER, y + BORDER, width - 2.0 * BORDER, height - 2.0 * BORDER, inner, inner)
+    p.fill(fill, 1.0)
+}
+
+/// Draws `letters` from `x` in the line that starts at `top`.
+priv fn Paint.text(mut p: Paint, face: Face, letters: [Letter], x: f64, top: f64, color: svg.Rgba8) {
+    if face.font is .Some(font) {
+        let pen = x
+        let baseline = top + font.baseline(face.size, face.line)
+        for l in letters {
+            font.draw(l.glyph, pen, baseline, face.size, mut p.path)
+            pen += l.width
+        }
+        p.fill(color, 1.0)
+    }
+}
+
+/// Three translucent bands that twist around each other and swell with the voice.
+priv fn Paint.ribbon(mut p: Paint, r: Ripple, x: f64, centre: f64) {
+    let pi = 3.141592653589793
+    let strength = 0.55 * r.live + 0.55 * r.back(0.05) + 0.62 * r.back(0.09) + 0.55 * r.back(0.16)
+        + 0.4 * r.back(0.32) + 0.12 * r.back(0.41)
+    strength = unit((strength - 0.018) * 1.25)
+    let idle = 0.24 + 0.05 * (r.phase * 1.4).sin()
+    let lift = idle + (0.53 - idle) * strength
+    let fade = 0.86 + 0.14 * strength
+    let swell: Vec<f64> = []
+    for i in 0..=RIBBON_STEPS {
+        let u = i.to_f64() / RIBBON_STEPS.to_f64()
+        let delay = (u - 0.5).abs() * 0.54
+        let voice = r.back(delay) * 0.51 + r.back(delay + 0.055) * 0.29 + r.back(delay + 0.132) * 0.2
+        swell.push(RIBBON_HEIGHT / 2.0 * std.num.max((pi * u).sin(), 0.0) * (lift + 0.45 * voice))
+    }
+    let base = RIBBON[0]
+    let body = RIBBON[1]
+    let accent = RIBBON[3]
+    let pitch = 8.8 + 0.4 * (r.phase * 0.45).sin()
+    let glint = 0.55 + 0.23 * (r.phase * 1.3).sin()
+    let highlights = [accent, RIBBON[2], body]
+    let front = svg.path_buf_new(80)
+    let back = svg.path_buf_new(80)
+    for n in 0..3u64 {
+        let layer = n.to_f64()
+        front.clear()
+        back.clear()
+        let returning: Vec<svg.Pt> = []
+        for i in 0..=RIBBON_STEPS {
+            let u = i.to_f64() / RIBBON_STEPS.to_f64()
+            let angle = u * pitch + r.phase * (0.73 + layer * 0.076) + layer * 2.08
+                + 0.38 * (u * 2.0 * pi + r.phase * 0.43 + layer).sin()
+            let px = x + u * RIBBON_WIDTH
+            let ahead = centre + swell[i] * (0.78 * angle.sin() + 0.19 * (angle * 1.63 + layer).cos())
+            let behind = centre + swell[i] * (0.68 * (angle + 1.4 + layer * 0.34).sin() + 0.18 * (angle * 1.62 + layer).cos())
+            if i == 0 {
+                front.move_to(px, ahead)
+                back.move_to(px, behind)
+                p.path.move_to(px, ahead)
+            } else {
+                front.line_to(px, ahead)
+                back.line_to(px, behind)
+                p.path.line_to(px, ahead)
+            }
+            returning.push(svg.Pt { x: px, y: behind })
+        }
+        for i in 0..returning.len() {
+            let to = returning[returning.len() - 1 - i]
+            p.path.line_to(to.x, to.y)
+        }
+        p.path.close()
+        p.fill(highlights[n], 0.21 * fade)
+
+        p.outline(back, 0.7)
+        p.fill(body, 0.8 * fade)
+
+        p.outline(front, 1.0)
+        let light = svg.linear_gradient_new(svg.span_empty())
+        light.units = .UserSpaceOnUse
+        light.x1 = x
+        light.x2 = x + RIBBON_WIDTH
+        light.stops = [
+            svg.GradStop { offset: 0.0, color: base, opacity: 1.0 }
+            svg.GradStop { offset: glint - 0.25, color: body, opacity: 1.0 }
+            svg.GradStop { offset: glint, color: highlights[n], opacity: 1.0 }
+            svg.GradStop { offset: 1.0, color: accent, opacity: 1.0 }
+        ]
+        p.fill_light(light, fade)
+    }
+}
+
+priv fn Paint.outline(mut p: Paint, line: svg.PathBuf, width: f64) {
+    let style = svg.StrokeStyle { width, cap: .Butt, join: .Round, miter_limit: 4.0 }
+    svg.expand_stroke(line, style, 0.1, mut p.stroker, mut p.path)
+}
+
+/// Fills the path with a gradient and empties it.
+priv fn Paint.fill_light(mut p: Paint, light: svg.LinearGradient, opacity: f64) {
+    let tf = svg.tf_scale(p.scale, p.scale)
+    if svg.prepare_linear_gradient(light, tf, svg.path_bbox(p.path), opacity, mut p.shader) {
+        svg.raster_fill_gradient(mut p.canvas, p.path, tf, .NonZero, p.shader, mut p.raster)
+    }
+    p.path.clear()
+}
+
+/// The overlay. Without a screen to show it on, everything here does nothing.
+pub struct Overlay {
+    priv label: Face
+    priv message: Face
+    priv words: Face
+    priv ripple: Ripple
+    priv paint: Option<Paint>
+    priv stage: Stage
+    priv visible: bool
+    priv drawn: u64
+    priv changed: u64
+}
+
+pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
+    Overlay {
+        label: Face.load(["C:/Windows/Fonts/consolab.ttf"], 11.0, 14.0, 1.32)
+        message: Face.load(["C:/Windows/Fonts/seguisb.ttf"], 13.0, 17.0, 0.0)
+        words: Face.load(["C:/Windows/Fonts/segoeui.ttf"], 13.0, 18.85, 0.0)
+        ripple: Ripple {}
+        paint: .None
+        stage: .Listening
+        visible: false
+        drawn: 0
+        changed: 0
+    }
+}
+
+/// Shows a new stage at once.
+pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+    if stage is .Listening {
+        o.ripple = Ripple {}
+        let percent = OverlaySys.overlay_place()
+        let fits = o.paint is .Some(p) && p.scale == percent.to_f64() / 100.0
+        if percent == 0 { o.paint = .None } else if !fits {
+            o.paint = try { .Some(Paint.new(percent)?) } catch { _ => .None }
+        }
+    }
+    o.stage = move stage
+    o.changed = std.sys.Clock.now()
+    o.drawn = o.changed
+    o.draw(transcript)
+}
+
+/// Takes in what the microphone heard, for the ribbon.
+pub fn Overlay.hear(mut o: Overlay, samples: [f32]) { o.ripple.hear(samples) }
+
+/// Draws the next frame when it is due.
+pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+    let waited = since_ms(o.drawn)
+    if !o.visible || waited < FRAME_MS { return }
+    o.ripple.step(waited.to_f64())
+    o.drawn = std.sys.Clock.now()
+    o.draw(transcript)
+}
+
+/// Hides a result that was shown long enough.
+pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, std.sys.Clock } {
+    let shown = match o.stage {
+        .Done(_) => DONE_MS
+        .Failed(_) => FAILED_MS
+        _ => return
+    }
+    if o.visible && since_ms(o.changed) >= shown { o.hide() }
+}
+
+pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys } {
+    OverlaySys.overlay_hide()
+    o.visible = false
+}
+
+priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+    let .Some(p) = o.paint.take() else { return }
+    svg.canvas_clear(mut p.canvas, 0)
+    let caret = o.stage is .Listening && since_ms(o.changed) / CARET_MS % 2 == 0
+    paint_pill(mut p, o.stage, o.label, o.message, o.ripple)
+    let live = o.stage is .Listening || o.stage is .Finishing
+    if live { paint_card(mut p, o.words, transcript, caret) }
+    o.visible = OverlaySys.overlay_show(p.canvas.width.to_u32(), p.canvas.height.to_u32(), p.canvas.pixels) >= 0
+    o.paint = .Some(move p)
+}
+
+priv fn paint_pill(mut p: Paint, stage: Stage, label: Face, message: Face, ripple: Ripple) {
+    let (text, color, border) = match stage {
+        .Listening => ("LISTENING", MUTED, LINE)
+        .Finishing => ("FINISHING…", MUTED, LINE)
+        .Done(text) => (text.clone(), DONE, DONE)
+        .Failed(text) => (text.clone(), FAILED, FAILED)
+    }
+    let live = stage is .Listening || stage is .Finishing
+    let marks = if live { RIBBON_WIDTH + GAP } else { 0.0 }
+    let face = if live { label } else { message }
+    let letters = face.letters(text)
+    let width = 2.0 * BORDER + PILL_LEFT + PILL_RIGHT + marks + width_of(letters)
+    let x = (WIDTH - width) / 2.0
+    let centre = TOP + PILL_HEIGHT / 2.0
+    p.panel(x, TOP, width, PILL_HEIGHT, PILL_HEIGHT / 2.0, PILL, border)
+    let inner = x + BORDER + PILL_LEFT
+    if live { p.ribbon(ripple, inner, centre) }
+    p.text(face, letters, inner + marks, centre - face.line / 2.0, color)
+}
+
+/// The last lines of what was heard: finished text bright, the rest muted.
+priv fn paint_card(mut p: Paint, face: Face, transcript: Transcript, caret: bool) {
+    let letters = face.letters(transcript.text())
+    let settled = std.num.min(transcript.settled(), letters.len())
+    let starts = wrap(letters, CARD_WIDTH - 2.0 * CARD_INSET_X)
+    let shown = std.num.min(starts.len(), CARD_LINES)
+    let left = (WIDTH - CARD_WIDTH) / 2.0
+    p.panel(left, CARD_TOP, CARD_WIDTH, shown.to_f64() * face.line + 2.0 * CARD_INSET_Y, CARD_RADIUS, CARD, LINE)
+    let top = CARD_TOP + CARD_INSET_Y
+    let end = left + CARD_INSET_X
+    for n in starts.len() - shown..starts.len() {
+        let from = starts[n]
+        let to = if n + 1 < starts.len() { starts[n + 1] } else { letters.len() }
+        let split = std.num.clamp(settled, from, to)
+        let x = left + CARD_INSET_X
+        p.text(face, letters[from..split], x, top, TEXT)
+        let muted = x + width_of(letters[from..split])
+        p.text(face, letters[split..to], muted, top, MUTED)
+        end = muted + width_of(letters[split..to])
+        top += face.line
+    }
+    if caret {
+        svg.build_rect_path(mut p.path, end + 1.0, top - face.line + 3.0, 2.0, 14.0, 0.0, 0.0)
+        p.fill(ACCENT, 1.0)
+    }
+}

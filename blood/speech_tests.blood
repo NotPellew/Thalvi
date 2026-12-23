@@ -30,7 +30,7 @@ test "stretches of speech join into one line" {
         r#"{"type":"transcript","transcript":" How\nare"}"#,
     ])?
     assert t.text() == "Hello there. How are"
-    assert t.is_open() && t.finals == 1
+    assert t.is_open() && t.finals == 1 && t.settled() == 12
     t.apply(SpeechEvent.parse(r#"{"type":"speechComplete","transcript":"How are you, Zoë?"}"#)?)
     assert t.text() == "Hello there. How are you, Zoë?"
     assert !t.is_open() && t.finals == 2
