@@ -202,14 +202,10 @@ where
             return AudioHoldOutcome::Stopped { clip, error };
         }
         let mut tail = Vec::new();
-        if let Err(error) = take_queued_before(frames, &hold.release, &mut tail) {
-            let clip = (!pcm.is_empty()).then_some(AudioClip(pcm));
-            return AudioHoldOutcome::Stopped {
-                clip,
-                error: error.into(),
-            };
-        }
-        if let Some(error) = frames.failure() {
+        let failure = take_queued_before(frames, &hold.release, &mut tail)
+            .err()
+            .or_else(|| frames.failure());
+        if let Some(error) = failure {
             let clip = (!pcm.is_empty()).then_some(AudioClip(pcm));
             return AudioHoldOutcome::Stopped {
                 clip,

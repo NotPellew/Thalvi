@@ -17,7 +17,6 @@ use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::RecognizerError;
-use thalvi_desktop::report::{UserError, causes};
 use tokio::sync::{oneshot, watch};
 
 use super::requests::{Requests, drive};
@@ -289,9 +288,8 @@ impl<S: Rig> Runner<S> {
                     self.audio_copies.spawn(file.expire());
                     Mode::Failed(Failure {
                         notice: format!("{error} The recording is on the clipboard."),
-                        headline: error.headline(),
-                        causes: causes(&error),
                         kind: FailureKind::Delivery,
+                        ..Failure::of(&error)
                     })
                 }
                 Err(copy_error) => Mode::Failed(Failure {
