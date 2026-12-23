@@ -261,8 +261,7 @@ async fn copy_audio_only_keeps_frames_inside_the_hold_and_never_opens_recognitio
 async fn an_audio_hold_at_the_time_limit_keeps_the_recording() {
     LocalSet::new()
         .run_until(async {
-            let (rig, mut engine, mut frames) =
-                Rig::new(r#"{"capture_limits": {"max": 60}}"#);
+            let (rig, mut engine, mut frames) = Rig::new(r#"{"capture_limits": {"max": 60}}"#);
             let audio = bind(Action::Audio, KeyMode::Hold, "F8");
             let task = tokio::task::spawn_local(async move {
                 let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
@@ -347,8 +346,7 @@ async fn an_audio_hold_that_fails_before_any_audio_arrived_keeps_no_clip() {
                 let (rig, mut engine, mut frames) = Rig::new("{}");
                 let audio = bind(Action::Audio, KeyMode::Hold, "F8");
                 let task = tokio::task::spawn_local(async move {
-                    let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap()
-                    else {
+                    let WakeTrigger::Audio(hold) = engine.listen(&mut frames).await.unwrap() else {
                         panic!("expected an audio hold");
                     };
                     engine.record_audio(&mut frames, hold, true).await
@@ -363,10 +361,7 @@ async fn an_audio_hold_that_fails_before_any_audio_arrived_keeps_no_clip() {
                 settle().await;
                 let outcome = finished(task).await;
                 assert!(
-                    matches!(
-                        outcome,
-                        AudioHoldOutcome::Stopped { clip: None, .. }
-                    ),
+                    matches!(outcome, AudioHoldOutcome::Stopped { clip: None, .. }),
                     "no audio arrived, so no clip is kept: {outcome:?}"
                 );
                 assert_eq!(rig.server.calls(), []);
