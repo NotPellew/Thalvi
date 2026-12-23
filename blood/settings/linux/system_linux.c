@@ -73,8 +73,22 @@ static FILE *dialog;
 static char picked[4096];
 static size_t picked_length;
 
+static bool on_path(const char *program) {
+    const char *folder = getenv("PATH");
+    while (folder && *folder) {
+        char path[4096];
+        size_t length = strcspn(folder, ":");
+        int size = snprintf(path, sizeof path, "%.*s/%s", (int)length, folder, program);
+        if (length && size > 0 && (size_t)size < sizeof path && access(path, X_OK) == 0) return true;
+        folder += length;
+        if (*folder) folder++;
+    }
+    return false;
+}
+
 int32_t thalvi_settings_pick_start(const uint8_t *title, uint64_t title_len, const uint8_t *ending, uint64_t ending_len) {
     if (dialog || title_len > 200 || ending_len > 30) return 1;
+    if (!on_path("zenity") && !on_path("kdialog")) return 1;
     char name[256], pattern[64];
     snprintf(name, sizeof name, "%.*s", (int)title_len, (const char *)title);
     snprintf(pattern, sizeof pattern, "*%.*s", (int)ending_len, (const char *)ending);
