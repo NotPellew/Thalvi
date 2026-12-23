@@ -18,6 +18,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Submit and tasks:** "submit" pastes and presses Enter, and "do that" runs one of the tasks in Thalvi's settings or opens a
   spoken web address. Both wait for 2.5 s of quiet and count down in the overlay. A whole dictation that names a task needs no
   ending. Words before "do that" that name no task are pasted, "do that" included.
+- **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
+  (`rules.blood`). Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Sounds:** Thalvi's five, each with its own switch in the settings.
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
 - Changed settings count from the next dictation on, without a restart.
@@ -62,7 +64,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
-- Holding text back from terminals. Line breaks and control characters become spaces.
 
 ## Set up
 

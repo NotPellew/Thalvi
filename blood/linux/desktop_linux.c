@@ -293,6 +293,11 @@ uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
     return length;
 }
 
+// Whether `window` is a terminal; 0 when it is not in front any more.
+int32_t thalvi_window_terminal(uint64_t window) {
+    return window != 0 && thalvi_window_front() == window && front_is_terminal();
+}
+
 static bool in_lines(const char *lines, size_t total, const char *wanted, size_t length) {
     for (size_t at = 0; at < total;) {
         const char *end = memchr(lines + at, '\n', total - at);

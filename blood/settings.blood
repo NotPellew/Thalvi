@@ -5,6 +5,7 @@ pub struct Settings {
     server: Server
     endings: Endings
     tasks: Tasks
+    rules: Rules
     cues: Cues
     history: History
     wake: WakeSettings
@@ -16,6 +17,7 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         server: Server.from_settings(json)?
         endings: Endings.from_settings(json)?
         tasks: Tasks.from_settings(json)?
+        rules: Rules.from_settings(json)?
         cues: Cues.from_settings(json)?
         history: History.from_settings(json, data)?
         wake: WakeSettings.from_settings(json)?

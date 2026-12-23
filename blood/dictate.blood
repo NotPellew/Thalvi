@@ -16,6 +16,8 @@ pub extern service DesktopSys {
     fn window_enter(window: u64) -> i32 = "thalvi_window_enter"
     /// Writes the name of the app `window` belongs to and returns its length.
     fn window_name(window: u64, mut out: [u8]) -> u64 = "thalvi_window_name"
+    /// Nonzero when `window` is a terminal, where a pasted line break can run a command.
+    fn window_terminal(window: u64) -> i32 = "thalvi_window_terminal"
 }
 
 /// F8: Thalvi itself uses F9 and F10.
@@ -223,7 +225,7 @@ priv struct Start {
 priv enum Landed {
     Nowhere
     Pasted
-    /// Pasted and sent off with Enter.
+    /// Pasted, and the next dictation there starts afresh: sent off with Enter, or ended with a line break.
     Sent
 }
 
@@ -386,6 +388,16 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, tra
         std.sys.Stdio.write_out("No speech was heard.\n")?
         return .Nowhere
     }
+    text = settings.rules.shape(settings.rules.format(text))
+    if !enter && text.contains("\n") && DesktopSys.window_terminal(start.window) != 0 {
+        let copied = DesktopSys.window_paste(0, text) >= 0
+        let note = if copied { "Copied, not pasted: line breaks can run commands in a terminal" } else { "Not pasted: line breaks can run commands in a terminal" }
+        settings.cues.play(.Error)
+        overlay.show(.Failed(note.clone()), transcript)
+        std.sys.Stdio.write_out("$note $timing\n  $text\n")?
+        keep(settings.history, text, start.name, "paste", .Failed)
+        return .Nowhere
+    }
     let result: i32 = if text.is_empty() { 0 } else { DesktopSys.window_paste(start.window, if start.follows { continued(text) } else { text.clone() }) }
     let sent = false
     if enter && result == 0 {
@@ -402,7 +414,8 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, tra
     overlay.show(if worked || result > 0 { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
     std.sys.Stdio.write_out("$note $timing\n  $text\n")?
     keep(settings.history, text, start.name, if enter { "submit" } else { "paste" }, if worked { .Accepted } else { .Failed })
-    if result != 0 { .Nowhere } else if sent { .Sent } else { .Pasted }
+    // Nothing continues a text that ends in a line break.
+    if result != 0 { .Nowhere } else if sent || text.ends_with("\n") { .Sent } else { .Pasted }
 }
 
 /// Ends a hands-free dictation nobody ended. What was said is only copied: nobody expects a paste now.

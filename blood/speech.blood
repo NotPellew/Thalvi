@@ -94,10 +94,10 @@ pub fn Transcript.settled(t: Transcript) -> u64 {
     n
 }
 
-/// `text` as it goes right after other text: with a space, unless it starts with punctuation that
-/// belongs to the word before.
+/// `text` as it goes right after other text: with a space, unless it starts with one, with a line break
+/// or with punctuation that belongs to the word before.
 pub fn continued(text: str) -> str {
-    for mark in [".", ",", ";", ":", "!", "?", ")", "…"] { if text.starts_with(mark) { return text.clone() } }
+    for mark in [" ", "\n", "\t", ".", ",", ";", ":", "!", "?", ")", "…"] { if text.starts_with(mark) { return text.clone() } }
     " $text"
 }
 

@@ -265,6 +265,15 @@ static int32_t copy(const char *text, size_t length) {
     const DWORD no = 0;
     int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, wide, ARRAYSIZE(wide) - 1);
     if (units == 0) return last_error();
+    // Some programs show a lone line feed as no break at all.
+    int breaks = 0;
+    for (int i = 0; i < units; i++) breaks += wide[i] == L'\n';
+    if (units + breaks >= (int)ARRAYSIZE(wide)) return E_OUTOFMEMORY;
+    for (int from = units, to = units + breaks; from < to;) {
+        wide[--to] = wide[--from];
+        if (wide[from] == L'\n') wide[--to] = L'\r';
+    }
+    units += breaks;
     wide[units] = 0;
     if (!open_clipboard()) return last_error();
     // The dictation before this one may still be there, waiting for what it replaced.
@@ -318,6 +327,13 @@ uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
     program_of((HWND)(uintptr_t)window, name, ARRAYSIZE(name));
     int length = WideCharToMultiByte(CP_UTF8, 0, name, lstrlenW(name), out, (int)room, nullptr, nullptr);
     return length > 0 ? (uint64_t)length : 0;
+}
+
+// Whether `window` is a terminal: the console host or Windows Terminal.
+int32_t thalvi_window_terminal(uint64_t window) {
+    wchar_t class[64];
+    if (!GetClassNameW((HWND)(uintptr_t)window, class, ARRAYSIZE(class))) return 0;
+    return lstrcmpW(class, L"ConsoleWindowClass") == 0 || lstrcmpW(class, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0;
 }
 
 // The virtual key called `name`, or 0.
