@@ -1720,7 +1720,7 @@ mod tests {
             "the dictation twice, then the original: {writes:?}"
         );
         assert_eq!(writes[0], vec![Format::text("one")]);
-        assert_eq!(writes[1], vec![Format::text(" two")]);
+        assert_eq!(writes[1], vec![Format::text("two")]);
         assert_eq!(writes[2], mine);
     }
 
