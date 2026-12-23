@@ -48,6 +48,9 @@ pub struct App {
     /// Text on its way to the clipboard, and the area that waits for what is on it.
     copying: Option<str> = .None
     pasting: bool = false
+    /// A dialog to pick a wake word file is open.
+    picking: bool = false
+    live: Live = Live {}
     /// Scrolls the page to its top: a new page starts there.
     visit: u64 = 0
 }
@@ -84,6 +87,19 @@ pub enum Act {
     ClearHistory
     MoreHistory
     OpenRecordings
+    Fetch { what: str }
+    CancelFetch { what: str }
+    /// Deletes what was downloaded.
+    RemoveFiles { what: str }
+    /// Stops the switch to another model that the recognizer at `path` waits for.
+    KeepModel { path: str }
+    PickWakeFile
+    AddName { word: str }
+    DismissName { word: str }
+    SkipCurrentApp
+    StyleCurrentApp
+    ResetDraft
+    DiscardDraft
 }
 
 pub enum Msg {
@@ -110,17 +126,21 @@ pub enum Msg {
     Record { id: str }
     Pressed { key: str }
     KeyTick
+    /// Looks for news of the helper, and for a file that was picked.
+    NewsTick
     Pasted { text: str }
     Tick
     Close
 }
 
-pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, Desktop } {
+pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
     let s = App { store: Store.open(path), data: data.clone() }
     s.system_dark = Desktop.dark()
     s.see_scheme()
     s.list_microphones()
-    s.read_history()
+    s.load_history()
+    s.live.dismissed = read_dismissed(s.data)
+    s.watch()
     s
 }
 
@@ -133,7 +153,7 @@ priv fn App.list_microphones(mut s: App) needs { Desktop } {
     s.microphones = try { Desktop.microphones()? } catch { Refused { reason } => { s.microphones_problem = reason; [] } }
 }
 
-priv fn App.read_history(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
+pub fn App.load_history(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
     s.history_problem = ""
     s.history = try { read_history(s.data)? } catch { Refused { reason } => { s.history_problem = reason; [] } }
 }
@@ -144,13 +164,13 @@ pub fn App.is_open(s: App, id: str) -> bool { s.open.contains(id) }
 
 pub fn App.say(mut s: App, id: str, ok: bool, text: str) { s.notes.insert(id.clone(), Note { ok, text: text.clone() }) }
 
-priv fn App.unsay(mut s: App, id: str) { let _ = s.notes.remove(id) }
+pub fn App.unsay(mut s: App, id: str) { let _ = s.notes.remove(id) }
 priv fn App.forget(mut s: App, id: str) { let _ = s.drafts.remove(id) }
 priv fn App.unfold(mut s: App, id: str) { let _ = s.open.insert(id.clone()) }
 priv fn App.fold(mut s: App, id: str) { let _ = s.open.remove(id) }
 
 /// Saves `edits` and says next to the control `id` how that went.
-priv fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs } {
+pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs } {
     try {
         s.store.apply(edits)?
         s.say(id, true, "Applied.")
@@ -163,6 +183,7 @@ priv fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.
 pub fn App.settle(mut s: App) needs { std.sys.Fs } {
     let .Some(field) = s.typing.take() else { return }
     let .Some(text) = s.drafts.lookup(field.id) else { return }
+    if field.taking is .Draft { return }
     try {
         let edits = match field.taking {
             .Writing => writing_edits(s.store.used, s.writing_form())?
@@ -214,15 +235,15 @@ priv fn need_model(folder: str) needs { std.sys.Fs } fails { Refused } {
     }
 }
 
-pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
     let stays = match msg {
         .TypedIn { field, .. } | .Area { field, .. } => match s.typing { .Some(typing) => typing.id == field.id, .None => true }
-        .Secret { .. } | .Tick | .Pasted { .. } | .Revert { .. } => true
+        .Secret { .. } | .Tick | .NewsTick | .Pasted { .. } | .Revert { .. } => true
         _ => false
     }
     if !stays { s.settle() }
-    if !(msg is .Menu { .. } | .Tick | .Pasted { .. }) { s.menu = "" }
-    if !(msg is .KeyTick | .Pressed { .. } | .Tick) && !s.recording.is_empty() { s.stop_recording() }
+    if !(msg is .Menu { .. } | .Tick | .NewsTick | .Pasted { .. }) { s.menu = "" }
+    if !(msg is .KeyTick | .Pressed { .. } | .Tick | .NewsTick) && !s.recording.is_empty() { s.stop_recording() }
     match msg {
         .Open { page } => s.go(page)
         .Jump { page, fold } => {
@@ -231,6 +252,11 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         }
         .Search { text } => s.query = text.clone()
         .Flip { id, on } => {
+            if id == "listening" {
+                s.live.wanted = .Some(on)
+                Helper.send("watch", if on { "listen" } else { "pause" })
+                return
+            }
             try { let _ = s.save(id, flip_edits(s.store.used, id, on)?) } catch { Refused { reason } => s.say(id, false, reason) }
         }
         .Choose { id, path, value } => {
@@ -243,7 +269,9 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
                 for entry in items_at(s.store.used, at("stt.entries")) { s.unsay("server.${text_at(entry, ["id"], "")}") }
             }
             let note = if id == "server" { "server.$value" } else { id.clone() }
+            if path.len() == 4 && path[1] == "entries" && path[3] == "model" { s.switch_model(id, value); return }
             let _ = s.save(note, choice_edits(s.store.used, id, path, value))
+            if id == "wake.capture.model" && s.live.stand("wake $value") is .Missing { s.fetch("wake $value") }
         }
         .Keep { id, value } => {
             s.drafts.insert(id.clone(), value.clone())
@@ -284,7 +312,12 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         }
         .KeyTick => if Desktop.keys_next() is .Some(key) { s.record(key) }
         .Pressed { key } => s.record(key)
+        .NewsTick => {
+            s.hear()
+            if s.picking { s.hear_picked() }
+        }
         .Tick => {
+            s.watch()
             s.system_dark = Desktop.dark()
             let _ = s.store.reload()
             s.see_scheme()
@@ -300,8 +333,30 @@ priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop
     s.page = page.clone()
     s.query = ""
     s.visit += 1
-    if page == "history" { s.read_history() }
+    if page == "history" { s.load_history() }
     if page == "listening" { s.list_microphones() }
+}
+
+/// Uses the wake word file the user picked.
+priv fn App.hear_picked(mut s: App) needs { std.sys.Fs, Desktop } {
+    let picked = Desktop.picked()
+    if picked is .Open { return }
+    s.picking = false
+    let .File { path } = picked else { return }
+    let field = wake_file()
+    s.drafts.insert(field.id.clone(), path.clone())
+    s.typing = .Some(field)
+    s.settle()
+}
+
+/// The field for a wake word file of the user's own.
+pub fn wake_file() -> Field { Field { id: "wake.capture.model.path", path: at("wake.capture.model"), taking: .WakeFile } }
+
+/// The app that is in front apart from this window; says at `id` when none is known.
+priv fn App.current_app(mut s: App, id: str, hint: str) -> str {
+    let app = text_at(s.live.news, ["app"], "")
+    if app.is_empty() { s.say(id, false, "Thalvi doesn't know which app you were in yet. Choose Add by name, or $hint and try again.") } else { s.unsay(id) }
+    app
 }
 
 priv fn App.stop_recording(mut s: App) needs { Desktop } {
@@ -366,7 +421,7 @@ priv fn pair(a: str, x: str, b: str, y: str) -> std.json.ObjectBuilder {
     o
 }
 
-priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
     let used = s.store.used.clone()
     match act {
         .RemoveEnding { phrase } => if s.save("endings", [removal(at_in("endings", phrase))]) { s.unsay("endings") }
@@ -393,6 +448,10 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if s.add("stt.replacements", (move rule).finish(), "new.heard new.written") { c.focus(s.field_place(1, "stt.replacements", "add", "new.heard")) }
         }
         .RemoveSkipped { at: i } => s.remove_item("audio.skip", i, false)
+        .SkipCurrentApp => {
+            let app = s.current_app("audio.skip", "switch to the app")
+            if !app.is_empty() { s.drafts.insert("new.skipped", app); s.act(.AddSkipped, mut c) }
+        }
         .AddSkipped => {
             let name = s.draft("new.skipped", "").trim().clone()
             if name.is_empty() { s.say("audio.skip", false, "Type the app name to add first."); return }
@@ -433,6 +492,14 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if !has_endpoint(used) { s.say("writing.openings", false, "Set the writing endpoint first: the address and the model."); return }
             let _ = s.add("writing.openings", pair("phrase", phrase, "prompt", s.saved_prompt()).finish(), "new.opening")
         }
+        .StyleCurrentApp => {
+            let app = s.current_app("writing.apps", "write into the app once")
+            if app.is_empty() { return }
+            s.drafts.insert("new.style.app", app)
+            s.drafts.insert("new.style.title", text_at(s.live.news, ["title"], ""))
+            s.unfold("writing.apps.new")
+            c.focus(s.field_place(1, "writing.apps", "add,title", "new.style.title"))
+        }
         .RemoveStyle { at: i } => s.remove_item("writing.apps", i, true)
         .AddStyle => {
             let name = s.draft("new.style.app", "").trim().clone()
@@ -472,13 +539,35 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             c.focus(s.field_place(0, "servers", "form,where,part server.api_key", "server.api_key"))
         }
         .DeleteEntry { id } => {
-            try { delete_entry(s.data, id)?; s.read_history() } catch { Refused { reason } => s.history_problem = reason }
+            try { delete_entry(s.data, id)?; s.load_history() } catch { Refused { reason } => s.history_problem = reason }
             s.forget_drafts("history.entry.")
         }
         .ClearHistory => {
-            try { clear_history(s.data)?; s.read_history() } catch { Refused { reason } => s.history_problem = reason }
+            try { clear_history(s.data)?; s.forget_dismissed(); s.load_history() } catch { Refused { reason } => s.history_problem = reason }
         }
         .MoreHistory => s.history_shown += HISTORY_STEP
+        .Fetch { what } => s.fetch(what)
+        .CancelFetch { what } => s.cancel_fetch(what)
+        .RemoveFiles { what } => s.remove_files(what)
+        .KeepModel { path } => s.switch_model(path, text_at(used, at(path), "nemotron_160ms"))
+        .PickWakeFile => {
+            s.unsay(wake_file().id)
+            s.picking = Desktop.pick_start("Choose a wake model", ".onnx")
+            if !s.picking { s.say(wake_file().id, false, "This desktop has no dialog to pick a file. Type its path instead.") }
+        }
+        .AddName { word } => {
+            s.unsay("suggested")
+            if s.add("stt.phrases", text_value(word), "") { c.focus(s.field_place(1, "stt.phrases", "add", "new.word")) }
+        }
+        .DismissName { word } => { s.unsay("suggested"); s.dismiss(word) }
+        .ResetDraft => { s.area = .None; s.forget(DRAFT_TEXT) }
+        .DiscardDraft => {
+            s.area = .None
+            s.forget(DRAFT_TEXT)
+            s.unsay(DRAFT_TEXT)
+            s.live.draft = s.live.newer.take()
+            if s.live.draft is .None { Helper.send("watch", "forget") }
+        }
         .OpenRecordings => {
             let folder = std.path.join(s.data, "recordings")
             if !(std.sys.Fs.exists(folder) ?? false) { s.say("recordings.folder", false, "Nothing has been recorded yet. Turn a recording on in the settings.") }

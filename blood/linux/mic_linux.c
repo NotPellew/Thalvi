@@ -251,6 +251,16 @@ int32_t thalvi_mic_read(uint64_t handle, float *out, size_t cap, uint32_t timeou
     return err < 0 ? err : 0;
 }
 
+// Writes the name the open device was asked for and returns its length: none for the default one, which the sound system
+// may change at any time.
+uint64_t thalvi_mic_name(uint64_t handle, char *out, size_t room) {
+    const mic_t *mic = (const mic_t *)(uintptr_t)handle;
+    size_t length = strlen(mic->name);
+    if (length > room) return 0;
+    memcpy(out, mic->name, length);
+    return length;
+}
+
 void thalvi_mic_close(uint64_t handle) {
     mic_leave((mic_t *)(uintptr_t)handle, PATIENCE_MS);
 }

@@ -4,6 +4,7 @@
 #include <mmdeviceapi.h>
 #include <propsys.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,4 +111,59 @@ uint32_t thalvi_settings_keys_next(void) {
 void thalvi_settings_keys_stop(void) {
     if (hook) UnhookWindowsHookEx(hook);
     hook = nullptr;
+}
+
+// The dialog has a thread of its own, because it stays until the user is done with it and the window must go on.
+static struct {
+    wchar_t title[128], pattern[32], path[1024];
+    HWND window;
+    HANDLE thread;
+} pick;
+
+static DWORD WINAPI show_dialog(void *unused) {
+    (void)unused;
+    IFileOpenDialog *dialog = nullptr;
+    IShellItem *item = nullptr;
+    wchar_t *path = nullptr;
+    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, &IID_IFileOpenDialog, (void **)&dialog);
+    if (SUCCEEDED(hr)) {
+        IFileOpenDialog_SetTitle(dialog, pick.title);
+        IFileOpenDialog_SetOptions(dialog, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+        const COMDLG_FILTERSPEC type = {pick.pattern, pick.pattern};
+        IFileOpenDialog_SetFileTypes(dialog, 1, &type);
+        hr = IFileOpenDialog_Show(dialog, pick.window);
+    }
+    if (SUCCEEDED(hr)) hr = IFileOpenDialog_GetResult(dialog, &item);
+    if (SUCCEEDED(hr)) hr = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path);
+    if (SUCCEEDED(hr) && lstrlenW(path) < (int)ARRAYSIZE(pick.path)) lstrcpyW(pick.path, path);
+    CoTaskMemFree(path);
+    if (item) IShellItem_Release(item);
+    if (dialog) IFileOpenDialog_Release(dialog);
+    if (SUCCEEDED(com)) CoUninitialize();
+    return 0;
+}
+
+static bool widen(const uint8_t *text, uint64_t len, wchar_t *out, int room) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, out, room - 1);
+    out[n] = 0;
+    return n > 0;
+}
+
+int32_t thalvi_settings_pick_start(const uint8_t *title, uint64_t title_len, const uint8_t *ending, uint64_t ending_len) {
+    if (pick.thread) return 1;
+    pick.pattern[0] = L'*';
+    pick.path[0] = 0;
+    if (!widen(title, title_len, pick.title, ARRAYSIZE(pick.title)) || !widen(ending, ending_len, pick.pattern + 1, ARRAYSIZE(pick.pattern) - 1)) return 1;
+    pick.window = GetActiveWindow();
+    pick.thread = CreateThread(nullptr, 0, show_dialog, nullptr, 0, nullptr);
+    return pick.thread ? 0 : 1;
+}
+
+int64_t thalvi_settings_picked(uint8_t *out, uint64_t room) {
+    if (!pick.thread) return 0;
+    if (WaitForSingleObject(pick.thread, 0) == WAIT_TIMEOUT) return -1;
+    CloseHandle(pick.thread);
+    pick.thread = nullptr;
+    return WideCharToMultiByte(CP_UTF8, 0, pick.path, lstrlenW(pick.path), (char *)out, (int)room, nullptr, nullptr);
 }

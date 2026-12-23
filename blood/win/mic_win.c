@@ -27,6 +27,8 @@ typedef struct {
     IAudioCaptureClient *capture;
     HANDLE ready;
     bool com;
+    // The device as Windows shows it, in UTF-8.
+    char name[256];
 } mic_t;
 
 static void mic_free(mic_t *mic) {
@@ -62,6 +64,17 @@ static HRESULT find_named(IMMDeviceEnumerator *devices, const wchar_t *wanted, I
     return SUCCEEDED(hr) && !*found ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : hr;
 }
 
+static void read_name(IMMDevice *device, mic_t *mic) {
+    IPropertyStore *properties = nullptr;
+    PROPVARIANT name;
+    PropVariantInit(&name);
+    if (SUCCEEDED(IMMDevice_OpenPropertyStore(device, STGM_READ, &properties)) && SUCCEEDED(IPropertyStore_GetValue(properties, &FRIENDLY_NAME, &name)) &&
+        name.vt == VT_LPWSTR && !WideCharToMultiByte(CP_UTF8, 0, name.pwszVal, -1, mic->name, sizeof mic->name, nullptr, nullptr))
+        mic->name[0] = 0;
+    PropVariantClear(&name);
+    if (properties) IPropertyStore_Release(properties);
+}
+
 static HRESULT mic_start(mic_t *mic, const wchar_t *name, uint32_t *rate) {
     IMMDeviceEnumerator *devices = nullptr;
     IMMDevice *device = nullptr;
@@ -71,6 +84,7 @@ static HRESULT mic_start(mic_t *mic, const wchar_t *name, uint32_t *rate) {
     mic->com = true;
     hr = CoCreateInstance(&ID_DEVICE_ENUMERATOR, nullptr, CLSCTX_ALL, &ID_IDEVICE_ENUMERATOR, (void **)&devices);
     if (SUCCEEDED(hr)) hr = *name ? find_named(devices, name, &device) : IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eCapture, eConsole, &device);
+    if (SUCCEEDED(hr)) read_name(device, mic);
     if (SUCCEEDED(hr)) hr = IMMDevice_Activate(device, &ID_IAUDIO_CLIENT, CLSCTX_ALL, nullptr, (void **)&mic->client);
     if (SUCCEEDED(hr)) hr = IAudioClient_GetMixFormat(mic->client, &mix);
     if (SUCCEEDED(hr)) {
@@ -142,6 +156,15 @@ int32_t thalvi_mic_read(uint64_t handle, float *out, size_t cap, uint32_t timeou
     }
     *got = frames;
     return IAudioCaptureClient_ReleaseBuffer(mic->capture, frames);
+}
+
+// Writes the name of the open device and returns its length.
+uint64_t thalvi_mic_name(uint64_t handle, char *out, size_t room) {
+    const mic_t *mic = (const mic_t *)(uintptr_t)handle;
+    size_t length = strlen(mic->name);
+    if (length > room) return 0;
+    memcpy(out, mic->name, length);
+    return length;
 }
 
 void thalvi_mic_close(uint64_t handle) {

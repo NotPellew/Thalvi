@@ -12,6 +12,16 @@ pub service Desktop {
     /// The next key pressed, by its name in the settings file.
     fn keys_next() -> Option<str>
     fn keys_stop()
+    /// Lets the user pick a file whose name ends with `ending`; false when the system offers no dialog.
+    fn pick_start(title: str, ending: str) -> bool
+    fn picked() -> Picking
+}
+
+pub enum Picking {
+    /// The dialog is still open.
+    Open
+    Cancelled
+    File { path: str }
 }
 
 pub layer Desktop.System: Desktop needs { SystemSys } {
@@ -24,6 +34,13 @@ pub layer Desktop.System: Desktop needs { SystemSys } {
         if key == 0 { .None } else { .Some(scanned_key(key)) }
     }
     fn keys_stop() { SystemSys.keys_stop() }
+    fn pick_start(title: str, ending: str) -> bool { SystemSys.pick_start(title, ending) == 0 }
+    fn picked() -> Picking {
+        let path: Vec<u8> = Vec.filled(4_096, 0u8)
+        let n = SystemSys.picked(mut path)
+        if n < 0 { return .Open }
+        if n == 0 { .Cancelled } else { .File { path: std.text.from_utf8(path[0..n.to_u64()].to_vec()) ?? "" } }
+    }
 }
 
 pub extern service SystemSys {
@@ -41,6 +58,10 @@ pub extern service SystemSys {
     /// 0x20000 for Shift, 0x40000 for Alt and 0x80000 for Win. 0 when there was none.
     fn keys_next() -> u32 = "thalvi_settings_keys_next"
     fn keys_stop() = "thalvi_settings_keys_stop"
+    /// Opens a dialog to pick a file whose name ends with `ending`, without waiting for it. Nonzero when there is none.
+    fn pick_start(title: [u8], ending: [u8]) -> i32 = "thalvi_settings_pick_start"
+    /// Writes the path of the picked file and returns its length; 0 when none was picked, -1 while the dialog is open.
+    fn picked(mut out: [u8]) -> i64 = "thalvi_settings_picked"
 }
 
 priv fn microphone_names() -> Vec<str> needs { SystemSys } fails { Refused } {

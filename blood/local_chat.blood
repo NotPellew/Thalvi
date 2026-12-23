@@ -37,7 +37,7 @@ priv fn ChatBuild.files(b: ChatBuild) -> ChatFiles {
 priv fn is_server(name: str) -> bool { name == "llama-server" || name == "llama-server.exe" }
 
 /// The unpacked `llama-server`, when the runtime is installed.
-priv fn ChatFiles.server(f: ChatFiles, data: str) -> Option<str> needs { std.sys.Fs } { find_server(std.path.join(models_folder(data), f.folder), 3) }
+pub fn ChatFiles.server(f: ChatFiles, data: str) -> Option<str> needs { std.sys.Fs } { find_server(std.path.join(models_folder(data), f.folder), 3) }
 
 priv fn find_server(dir: str, depth: u64) -> Option<str> needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) ?? []

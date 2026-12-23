@@ -1,5 +1,7 @@
 // What the settings window asks of Linux. Every call comes from the window's own thread.
 #include <alsa/asoundlib.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -65,3 +67,42 @@ int32_t thalvi_settings_open_folder(const uint8_t *path, uint64_t len) {
 int32_t thalvi_settings_keys_start(void) { return 0; }
 uint32_t thalvi_settings_keys_next(void) { return 0; }
 void thalvi_settings_keys_stop(void) {}
+
+// The dialog is a program of the desktop's: zenity with GNOME's, or else kdialog.
+static FILE *dialog;
+static char picked[4096];
+static size_t picked_length;
+
+int32_t thalvi_settings_pick_start(const uint8_t *title, uint64_t title_len, const uint8_t *ending, uint64_t ending_len) {
+    if (dialog || title_len > 200 || ending_len > 30) return 1;
+    char name[256], pattern[64];
+    snprintf(name, sizeof name, "%.*s", (int)title_len, (const char *)title);
+    snprintf(pattern, sizeof pattern, "*%.*s", (int)ending_len, (const char *)ending);
+    // As variables, so that the shell takes nothing in them for a command.
+    setenv("THALVI_PICK_TITLE", name, 1);
+    setenv("THALVI_PICK_PATTERN", pattern, 1);
+    dialog = popen("if command -v zenity >/dev/null; then exec zenity --file-selection --title=\"$THALVI_PICK_TITLE\" --file-filter=\"$THALVI_PICK_PATTERN\"; "
+                   "else exec kdialog --title \"$THALVI_PICK_TITLE\" --getopenfilename \"$HOME\" \"$THALVI_PICK_PATTERN\"; fi 2>/dev/null", "re");
+    if (!dialog) return 1;
+    picked_length = 0;
+    fcntl(fileno(dialog), F_SETFL, O_NONBLOCK);
+    return 0;
+}
+
+int64_t thalvi_settings_picked(uint8_t *out, uint64_t room) {
+    if (!dialog) return 0;
+    ssize_t got = read(fileno(dialog), picked + picked_length, sizeof picked - picked_length);
+    if (got < 0 && (errno == EAGAIN || errno == EINTR)) return -1;
+    if (got > 0) {
+        picked_length += (size_t)got;
+        if (picked_length < sizeof picked) return -1;
+    }
+    pclose(dialog);
+    dialog = nullptr;
+    size_t length = 0;
+    while (length < picked_length && picked[length] != '\n') length++;
+    // A path that was cut off is none.
+    if (got > 0 || length > room) return 0;
+    memcpy(out, picked, length);
+    return (int64_t)length;
+}

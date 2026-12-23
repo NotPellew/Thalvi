@@ -7,11 +7,13 @@ priv fn shell(s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     })
     sh.on_close(.Close)
     sh.every("look", std.time.millis(1_000), .Tick)
+    // The microphone's level moves only on its own page.
+    sh.every("news", std.time.millis(if s.page == "listening" && s.live.running { 66 } else { 250 }), .NewsTick)
     if s.system_keys && !s.recording.is_empty() { sh.every("keys", std.time.millis(15), .KeyTick) }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, SystemSys, Desktop.System, ui.WindowHost } {
+    provide { std.sys.Host, SystemSys, Desktop.System, Helper.Thalvi, ui.WindowHost } {
         let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME")
         let s = App.open(std.path.join(config_folder(), "desktop.json"), data_folder())
         let r = ui.app.Runner.open<ui.app.Main, Msg>()

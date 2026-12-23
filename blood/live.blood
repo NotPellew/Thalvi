@@ -1,0 +1,133 @@
+/// What the running program shows the settings window: a piece of memory that it writes and never waits for. The window's
+/// helper (`helper.blood`) reads it, and leaves wishes there.
+namespace thalvi
+
+pub extern service LiveSys {
+    /// Makes the memory that belongs to the data folder `folder`; nonzero when that failed.
+    fn live_open(folder: [u8]) -> i32 = "thalvi_live_open"
+    fn live_close() = "thalvi_live_close"
+    fn live_level(level: f32) = "thalvi_live_level"
+    /// Puts a text into slot 0 or 1; nonzero when it does not fit.
+    fn live_tell(slot: u32, text: [u8]) -> i32 = "thalvi_live_tell"
+    /// What was wished for since the last call, a bit each.
+    fn live_wishes() -> u32 = "thalvi_live_wishes"
+    /// Copies a slot and the level of the program that runs with `folder` and returns the length: -1 when none
+    /// runs, -2 when it could not be read this time.
+    fn live_look(folder: [u8], slot: u32, mut level: f32, mut out: [u8]) -> i64 = "thalvi_live_look"
+    /// Wishes for `wish` from that program and takes back `not`; nonzero when none runs.
+    fn live_wish(folder: [u8], wish: u32, not: u32) -> i32 = "thalvi_live_wish"
+    /// Nonzero when `window` is an app of the user's, not the desktop or Thalvi's settings.
+    fn live_app(window: u64) -> i32 = "thalvi_live_app"
+}
+
+/// What the settings window can ask of the running program.
+@derive(Copy, Eq)
+pub enum Wish {
+    Pause
+    Listen
+    /// Forget the last dictation.
+    Forget
+    /// Look for the wake word's models again.
+    Wake
+    /// End the chat model's server, whose files are to go.
+    FreeChat
+}
+
+priv fn Wish.bit(w: Wish) -> u32 { match w { .Pause => 1, .Listen => 2, .Forget => 4, .Wake => 8, .FreeChat => 16 } }
+
+/// The wish that this one takes back.
+priv fn Wish.opposite(w: Wish) -> u32 { match w { .Pause => Wish.Listen.bit(), .Listen => Wish.Pause.bit(), _ => 0 } }
+
+/// A name that the user corrected, for the settings window.
+@derive(std.Json, Eq)
+pub struct LiveName { word: str, heard: str }
+
+/// What goes on, apart from the level and the last dictation.
+@derive(std.Json, Eq)
+pub struct LiveStatus {
+    paused: bool = false
+    /// Whether a microphone is open, and its name; empty when the system does not tell.
+    open: bool = false
+    microphone: str = ""
+    /// Why the microphone is not open; empty while it need not be told.
+    problem: str = ""
+    /// Names the user corrected since the program started, and why the last field could not be watched.
+    names: Vec<LiveName> = []
+    limit: str = ""
+}
+
+/// The last dictation, also one that failed or was cancelled.
+@derive(std.Json, Eq)
+pub struct LastDictation {
+    text: str
+    /// What was pasted, when the user has corrected it since; empty otherwise.
+    heard: str = ""
+    target: str = ""
+    /// As in the history: `accepted`, `cancelled` or `failed`.
+    outcome: str = "accepted"
+}
+
+/// More than an hour of speech.
+priv const LAST_BYTES: u64 = 100_000
+priv const STATUS_SLOT: u32 = 0
+priv const LAST_SLOT: u32 = 1
+
+pub fn LastDictation.tell(d: LastDictation) needs { LiveSys } {
+    if d.text.is_empty() { return }
+    let short = LastDictation { text: d.text[0..d.text.floor_char_boundary(std.num.min(d.text.len(), LAST_BYTES))].clone(), ..d.clone() }
+    let _ = LiveSys.live_tell(LAST_SLOT, std.json.encode(short))
+}
+
+pub fn forget_last() needs { LiveSys } { let _ = LiveSys.live_tell(LAST_SLOT, "") }
+
+/// Tells the status when it has changed.
+pub struct Live { priv told: Option<LiveStatus> = .None }
+
+pub fn Live.show(mut l: Live, status: LiveStatus) needs { LiveSys } {
+    if l.told is .Some(told) && told == status { return }
+    let _ = LiveSys.live_tell(STATUS_SLOT, std.json.encode(status))
+    l.told = .Some(status.clone())
+}
+
+pub fn live_names(found: Vec<Suggestion>) -> Vec<LiveName> {
+    let out: Vec<LiveName> = []
+    for s in found { out.push(LiveName { word: s.word.clone(), heard: s.heard.clone() }) }
+    out
+}
+
+/// How loud `samples` are, as Thalvi's meter shows it: -60 to -10 dB as 0 to 1.
+pub fn loudness(samples: [f32]) -> f32 {
+    if samples.len() == 0 { return 0.0 }
+    let energy: f64 = 0.0
+    for s in samples { energy += (s * s).to_f64() }
+    let mean = (energy / samples.len().to_f64()).sqrt()
+    ((20.0 * std.num.max(mean, 0.000001).log10() + 60.0) / 50.0).clamp(0.0, 1.0).to_f32()
+}
+
+/// The running program, seen from another one.
+pub struct Running { status: LiveStatus, last: Option<LastDictation>, level: f32 }
+
+priv const LOOK_ROOM: u64 = 262_144
+
+/// What the program that runs with the data folder `folder` shows; `.None` when none runs.
+pub fn Running.look(folder: str) -> Option<Running> needs { LiveSys } {
+    let bytes: Vec<u8> = Vec.filled(LOOK_ROOM, 0u8)
+    let level: f32 = 0.0
+    let n = LiveSys.live_look(folder, STATUS_SLOT, mut level, mut bytes)
+    if n == -1 { return .None }
+    let status: LiveStatus = if n > 0 { std.json.decode<LiveStatus>(std.text.from_utf8(bytes[0..n.to_u64()].to_vec()) ?? "") ?? LiveStatus {} } else { LiveStatus {} }
+    let m = LiveSys.live_look(folder, LAST_SLOT, mut level, mut bytes)
+    let last: Option<LastDictation> = if m > 0 { try { .Some(std.json.decode<LastDictation>(std.text.from_utf8(bytes[0..m.to_u64()].to_vec())?)?) } catch { _ => .None } } else { .None }
+    .Some(Running { status, last, level })
+}
+
+pub fn Wish.make(w: Wish, folder: str) needs { LiveSys } { let _ = LiveSys.live_wish(folder, w.bit(), w.opposite()) }
+
+/// What was wished for since the last call.
+pub fn wishes() -> Vec<Wish> needs { LiveSys } {
+    let bits = LiveSys.live_wishes()
+    let out: Vec<Wish> = []
+    if bits == 0 { return out }
+    for w in [Wish.Pause, Wish.Listen, Wish.Forget, Wish.Wake, Wish.FreeChat] { if bits & w.bit() != 0 { out.push(w) } }
+    out
+}

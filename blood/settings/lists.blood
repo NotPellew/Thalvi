@@ -78,6 +78,7 @@ priv fn words(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
             }
         }
     }
+    suggested(s, mut v, f, w)
     v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
         draft_field(s, mut v, f, "new.word", "New word", "Add a name or term", .Fill, .Act { act: .AddWord })
         button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddWord })
@@ -111,6 +112,8 @@ priv fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     note(s, mut v, f, "stt.replacements", false)
 }
 
+priv const CURRENT_APP: str = "Add the app you're in now"
+
 priv fn skipped(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     let list = texts_at(s.store.used, at("audio.skip"))
     for i in 0..list.len() {
@@ -119,7 +122,10 @@ priv fn skipped(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
             button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveSkipped { at: i } })
         }
     }
-    v.row("offer", ui.Box { h: .Hug }) { mut v => button(mut v, f, "show", "Add by name", .Soft, true, .Fold { id: "audio.skip.new" }) }
+    v.row("offer", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        button(mut v, f, "current", CURRENT_APP, .Soft, true, .Act { act: .SkipCurrentApp })
+        button(mut v, f, "show", "Add by name", .Soft, true, .Fold { id: "audio.skip.new" })
+    }
     if s.is_open("audio.skip.new") {
         v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
             mini(mut v, f, "app", "App", w - 66.0) { mut v => draft_field(s, mut v, f, "new.skipped", "App that gets no paste", "Slack.exe or firefox", .Fill, .Act { act: .AddSkipped }) }
@@ -258,7 +264,10 @@ priv fn styles(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
             }
         }
     }
-    v.row("offer", ui.Box { h: .Hug }) { mut v => button(mut v, f, "show", "Add by name", .Soft, true, .Fold { id: "writing.apps.new" }) }
+    v.row("offer", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        button(mut v, f, "current", CURRENT_APP, .Soft, true, .Act { act: .StyleCurrentApp })
+        button(mut v, f, "show", "Add by name", .Soft, true, .Fold { id: "writing.apps.new" })
+    }
     if s.is_open("writing.apps.new") {
         let each = (w - 74.0) / 2.0
         v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
@@ -361,15 +370,38 @@ priv fn wake_model(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     let model = text_at(s.store.used, at(id), "hey_thalvi")
     let own = !listed("hey_thalvi hey_mycroft hey_jarvis", model)
     let shows = own || s.is_open("$id.own")
-    let options: Vec<(str, str)> = [("hey_thalvi", "Hey Thalvi"), ("hey_mycroft", "Hey Mycroft"), ("hey_jarvis", "Hey Jarvis"), (OWN, "Custom model…")]
-    choice(s, mut v, f, id, "Wake model (dictation)", options, if shows { OWN } else { model }, true, std.num.min(w, 240.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
+    let options: Vec<(str, str)> = []
+    for (name, title) in [("hey_thalvi", "Hey Thalvi"), ("hey_mycroft", "Hey Mycroft"), ("hey_jarvis", "Hey Jarvis")] {
+        // The percentage stands beside the choice.
+        let how = if s.live.stand("wake $name") is .Fetching { .. } { "Downloading…" } else { stand_words(s, "wake $name") }
+        options.push((name.clone(), if how.is_empty() { title.clone() } else { "$title — $how" }))
+    }
+    options.push((OWN, "Custom model…"))
+    let what = "wake $model"
+    let stand = s.live.stand(what)
+    let lacks = !shows && stand is .Missing | .Fetching { .. }
+    let how = if shows { if own { "Custom model" } else { "No file chosen" } } else if stand is .Unknown { if s.live.helped { "Checking…" } else { "Unknown" } } else { stand_words(s, what) }
+    v.row("pick", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        let beside = v.measure_text(how, mono(12.0)) + 26.0 + (if lacks { 106.0 } else { 0.0 })
+        choice(s, mut v, f, id, "Wake model (dictation)", options, if shows { OWN } else { model }, true, std.num.clamp(w - beside, 120.0, 240.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
+        badge(mut v, f, "how", how, !shows && stand is .Ready)
+        if lacks {
+            if stand is .Missing { button(mut v, f, "get", "Download", .Soft, true, .Act { act: .Fetch { what: what.clone() } }) }
+            else { button(mut v, f, "cancel", "Cancel", .Soft, true, .Act { act: .CancelFetch { what: what.clone() } }) }
+        }
+    }
+    note_beside(s, mut v, f, what)
     if shows {
+        v.row("browse", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            button(mut v, f, "browse", "Browse…", .Soft, !s.picking, .Act { act: .PickWakeFile })
+            if own { label(mut v, "file", file_name(model), f.p.muted, font(12.0, ui.FACE_REGULAR)) }
+        }
         mini(mut v, f, "file", "Path of the .onnx file", w) { mut v =>
-            saved_field(s, mut v, f, "Path of the .onnx file", Field { id: "$id.path", path: at(id), taking: .WakeFile }, if own { model } else { "" }, "/path/to/model.onnx", w)
+            saved_field(s, mut v, f, "Path of the .onnx file", wake_file(), if own { model } else { "" }, "/path/to/model.onnx", w)
             note(s, mut v, f, "$id.path", false)
         }
     }
-    v.col("model note", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, id, false) }
+    note_beside(s, mut v, f, id)
 }
 
 /// A recognizer that runs on this computer.
@@ -383,6 +415,15 @@ priv fn models() -> Vec<Model> {
         Model { id: "unified_160ms", title: "Nemotron Unified", facts: "25 languages · 647 MB", about: "From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU on Linux, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi. Languages: $EUROPE. License: OpenMDW-1.1." },
         Model { id: "parakeet_tdt_v3", title: "Parakeet TDT v3", facts: "25 languages · 671 MB", about: "From NVIDIA: light on the CPU, with punctuation and capitals. Text may change while you speak and settles when you pause. More word errors than Nemotron Unified in German and Spanish. Languages: $EUROPE. License: CC BY 4.0." },
     ]
+}
+
+/// Every speech model that can be downloaded.
+pub fn model_ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for m in models() { out.push(m.id.clone()) }
+    out.push("whisper_turbo_cpu")
+    out.push("whisper_turbo_vulkan")
+    out
 }
 
 priv fn model_title(id: str) -> str {
@@ -410,7 +451,8 @@ priv fn recognizers(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
                 icon(mut v, "icon", ICON_CHECK, 16.0, 16.0, f.p.muted, 1.4)
                 v.row("words", ui.Box { h: .Hug }) { mut v =>
                     label(mut v, "name", "Next dictation: ${text_at(entries[i], ["name"], "")}", f.p.text, font(f.small, ui.FACE_SEMIBOLD))
-                    paragraph(mut v, "how", " · $how", f.p.text, font(f.small, ui.FACE_REGULAR))
+                    let now = if !s.live.running { "" } else if s.live.paused() { " · Paused — resume to dictate" } else { " · Ready" }
+                    paragraph(mut v, "how", " · $how$now", f.p.text, font(f.small, ui.FACE_REGULAR))
                 }
             }
         }
@@ -461,14 +503,15 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
     let options: Vec<(str, str)> = []
     let known: Option<str> = .None
     for m in models() {
-        options.push((m.id.clone(), "${m.title} · ${m.facts}"))
+        options.push((m.id.clone(), "${m.title} · ${m.facts}${model_state(s, m.id, model)}"))
         if m.id == model { known = .Some(m.about.clone()) }
     }
-    for whisper in ["whisper_turbo_cpu", "whisper_turbo_vulkan"] { options.push((whisper.clone(), model_title(whisper))) }
+    for whisper in ["whisper_turbo_cpu", "whisper_turbo_vulkan"] { options.push((whisper.clone(), "${model_title(whisper)}${model_state(s, whisper, model)}")) }
     let own = model.contains("/") || model.contains("\\")
     let shows = own || s.is_open("$id.own")
     options.push((OWN, if own { "Your own folder · ${file_name(model)}" } else { "Your own model folder…" }))
-    choice(s, mut v, f, id, "Model for $name", options, if shows { OWN } else { model }, true, std.num.min(w, 431.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
+    let wanted = s.live.switching.get(id) ?? model.clone()
+    choice(s, mut v, f, id, "Model for $name", options, if shows { OWN } else { wanted }, true, std.num.min(w, 431.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
     note(s, mut v, f, id, false)
     if shows {
         v.col("folder", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
@@ -477,9 +520,17 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
         }
     }
     paragraph(mut v, "place", if own { "Your own model folder: $model · audio stays here" } else { "Audio stays here." }, f.p.muted, font(f.small, ui.FACE_REGULAR))
+    if !own { speech_download(s, mut v, f, id, model, wanted, w) }
     if known is .Some(about) && !shows {
         fold(mut v, f, "$id.details", "Details", s.is_open("$id.details"), false, true)
-        if s.is_open("$id.details") { paragraph(mut v, "about", about, f.p.muted, font(f.small, ui.FACE_REGULAR)) }
+        if s.is_open("$id.details") {
+            paragraph(mut v, "about", about, f.p.muted, font(f.small, ui.FACE_REGULAR))
+            let what = "speech $model"
+            if s.live.stand(what) is .Ready { v.row("remove", ui.Box { h: .Hug }) { mut v =>
+                if s.live.removing.contains(what) { button(mut v, f, "removing", "Removing…", .Danger, false, .Done) }
+                else { confirmed(s, mut v, f, "remove $what", "Remove download", "Delete the downloaded ${model_title(model)} from this computer?", "Yes, delete model", "Keep model", .RemoveFiles { what: what.clone() }) }
+            } }
+        }
     }
 }
 

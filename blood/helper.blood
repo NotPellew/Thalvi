@@ -1,0 +1,206 @@
+/// `thalvi window …`: what the settings window leaves to this program, so that it neither blocks nor repeats any of it. The
+/// window starts it unseen and reads a line for each piece of news. It ends once its input closes, so also when the window
+/// is gone.
+///
+/// - `window watch` tells what goes on: `level N` for the microphone, and everything else as one JSON object. Its input takes
+///   wishes for the running program.
+/// - `window fetch KIND NAME` downloads: `percent N`, then `done` or `failed REASON`. Closing the input cancels it.
+/// - `window remove KIND NAME` deletes a speech or chat model: `done` or `failed REASON`. Wake words share files and are small,
+///   so they stay.
+namespace thalvi
+
+/// The news of `window watch`.
+@derive(std.Json)
+priv struct WindowNews {
+    /// Whether Thalvi in Blood runs.
+    running: bool
+    status: LiveStatus
+    last: Option<LastDictation>
+    /// The app that was in front last, and its window's title; empty when none is known.
+    app: str
+    title: str
+    /// What is downloaded, as `KIND NAME`.
+    ready: Vec<str>
+    names: Vec<LiveName>
+}
+
+priv const LOOK_LIVE_MS: u64 = 60
+priv const LOOK_DISK_MS: u64 = 500
+/// How long a file that is in use is tried again.
+priv const REMOVE_MS: u64 = 5_000
+
+priv const WAKE_NAMES: [str; 3] = ["hey_thalvi", "hey_mycroft", "hey_jarvis"]
+priv const SPEECH_NAMES: [str; 5] = ["nemotron_160ms", "unified_160ms", "parakeet_tdt_v3", "whisper_turbo_cpu", "whisper_turbo_vulkan"]
+
+/// The files of a wake word or speech model by its name in the settings.
+priv fn files_named(kind: str, name: str) -> Option<Vec<ModelFile>> {
+    if kind == "wake" && (name == "hey_thalvi" || name == "hey_mycroft" || name == "hey_jarvis") {
+        let settings = WakeSettings.from_settings("{\"wake\": {\"capture\": {\"model\": \"$name\"}}}") ?? return .None
+        return .Some(settings.files())
+    }
+    if kind != "speech" { return .None }
+    let model: SpeechModel = match name {
+        "nemotron_160ms" => .Nemotron
+        "unified_160ms" => .Unified
+        "parakeet_tdt_v3" => .Parakeet
+        "whisper_turbo_cpu" | "whisper_turbo_vulkan" => .WhisperTurbo
+        _ => return .None
+    }
+    .Some(model.files())
+}
+
+priv fn build_named(name: str) -> Option<ChatBuild> { match name { "vulkan" => .Some(.Vulkan), "cpu" => .Some(.Cpu), _ => .None } }
+
+priv fn has(kind: str, name: str, data: str) -> bool needs { std.sys.Fs } {
+    if files_named(kind, name) is .Some(files) { models_ready(files, data) } else { false }
+}
+
+/// Everything that is downloaded, as `KIND NAME`. `chat model` is the model without a llama.cpp.
+priv fn downloaded(chat: LocalChat, data: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in WAKE_NAMES { if has("wake", name, data) { out.push("wake $name") } }
+    for name in SPEECH_NAMES { if has("speech", name, data) { out.push("speech $name") } }
+    if models_ready([chat.vulkan.model.clone()], data) {
+        out.push("chat model")
+        if chat.vulkan.server(data) is .Some(_) { out.push("chat vulkan") }
+        if chat.cpu.server(data) is .Some(_) { out.push("chat cpu") }
+    }
+    out
+}
+
+/// The names that the user corrected in the dictations of the history, the newest first; none while learning is off.
+pub fn corrected_names(history: str, settings: str) -> Vec<LiveName> {
+    let rules = LearnRules.from_settings(settings) ?? LearnRules {}
+    let entries: Vec<Entry> = std.json.decode<Vec<Entry>>(history) ?? []
+    let found: Vec<Suggestion> = []
+    if !rules.on { return [] }
+    for k in 0..entries.len() {
+        let e = entries[entries.len() - 1 - k].clone()
+        let .Some(corrected) = e.corrected else { continue }
+        for s in suggestions(e.text, corrected, rules.known) {
+            if !found.any({ f => f.word == s.word }) { found.push(s.clone()) }
+        }
+    }
+    live_names(found)
+}
+
+/// Hands on the lines of the input until it closes.
+priv fn hear_lines(lines: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut bytes) ?? 0) > 0 {
+        let text = bytes.to_str() ?? ""
+        if !text.ends_with("\n") { continue }
+        bytes.clear()
+        for line in text.lines() { let _ = lines.try_send(line.clone()) }
+    }
+    std.sync.Channel.close(lines)
+}
+
+priv fn wish_named(name: str) -> Option<Wish> {
+    match name { "pause" => .Some(.Pause), "listen" => .Some(.Listen), "forget" => .Some(.Forget), "wake" => .Some(.Wake), _ => .None }
+}
+
+/// The window is gone when nothing can be written, and then the input closes too.
+priv fn say_line(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.sync.Channel<str>) needs { LiveSys, DesktopSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let history = std.path.join(data, "history.json")
+    let told = ""
+    let level: f32 = -1.0
+    let (stamps, disk): ((i64, i64), u64) = ((-1, -1), 0)
+    let ready: Vec<str> = []
+    let names: Vec<LiveName> = []
+    let (front, app, title): (u64, str, str) = (0, "", "")
+    loop {
+        match lines.recv_timeout(LOOK_LIVE_MS * 1_000_000) {
+            .Ok(line) => if wish_named(line) is .Some(wish) { wish.make(data) }
+            .Err(.Closed) => return
+            .Err(.Timeout) => ()
+        }
+        let running = Running.look(data)
+        if disk == 0 || since_ms(disk) >= LOOK_DISK_MS {
+            disk = std.sys.Clock.now()
+            ready = downloaded(chat, data)
+            let now = (modified(history), modified(settings))
+            if now != stamps {
+                stamps = now
+                names = corrected_names(std.sys.Fs.read_text(history) ?? "[]", std.sys.Fs.read_text(settings) ?? "{}")
+            }
+            let window = DesktopSys.window_front()
+            if window != 0 && LiveSys.live_app(window) != 0 {
+                if window != front || app.is_empty() { front = window; app = name_of(window) }
+                title = title_of(window)
+            }
+        }
+        let status = LiveStatus {}
+        let last: Option<LastDictation> = .None
+        if running is .Some(r) {
+            status = r.status.clone()
+            last = r.last.clone()
+            if r.level != level { level = r.level; say_line("level $level") }
+        }
+        let target = if last is .Some(l) { l.target.clone() } else { "" }
+        let news = std.json.encode(WindowNews {
+            running: running is .Some(_), status, last, ready: ready.clone(), names: names.clone()
+            app: if app.is_empty() { target } else { app.clone() }, title: title.clone()
+        })
+        if news != told { told = news; say_line(told) }
+    }
+}
+
+/// Why something was not done, on one line.
+priv fn failed_line(why: str) -> str { "failed ${why.replace("\r", "").replace("\n", " ")}" }
+
+priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str) needs { http.Client, ChatRuntime, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        if kind == "chat" { chat.install(build_named(name)) { percent => say_line("percent $percent") }? }
+        else if files_named(kind, name) is .Some(files) { fetch_models(files, data) { percent => say_line("percent $percent") }? }
+        say_line("done")
+    } catch { e => say_line(failed_line(e.message())) }
+}
+
+priv fn remove_for_window(chat: LocalChat, kind: str, name: str, data: str) needs { LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    // As with Thalvi, llama.cpp stays: it is small beside the model.
+    let files: Vec<ModelFile> = if kind == "chat" { [chat.vulkan.model.clone()] } else { files_named(kind, name) ?? [] }
+    if kind == "chat" { Wish.FreeChat.make(data) }
+    let started = std.sys.Clock.now()
+    for f in files {
+        loop {
+            try { std.sys.Fs.remove(f.path(data))?; break } catch {
+                std.sys.IoError { kind: .NotFound, .. } => break
+                std.sys.IoError { kind: why, .. } => if since_ms(started) >= REMOVE_MS {
+                    say_line(failed_line("${f.name} could not be removed (${why.message()}). Another program may be using it."))
+                    return
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+    say_line("done")
+}
+
+/// Runs one of the commands above. `data` is Thalvi's data folder and `settings` its settings file.
+pub fn help_window(args: [str], data: str, settings: str) -> u8
+    needs { LiveSys, DesktopSys, ChatRuntime, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let known = args.len() == 3 && (files_named(args[1], args[2]) is .Some(_) || (args[1] == "chat" && build_named(args[2]) is .Some(_)))
+    let watches = args.len() == 1 && args[0] == "watch"
+    if !watches && !(known && (args[0] == "fetch" || (args[0] == "remove" && args[1] != "wake"))) { return 2 }
+    let chat = LocalChat.new(data)
+    defer LocalChat.release(move chat)
+    let lines: std.sync.Channel<str> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move lines)
+    scope {
+        if watches {
+            let reader = fork { hear_lines(lines) }
+            watch_for_window(chat, data, settings, lines)
+            std.tasks.Task.join_ok(move reader)
+        } else if args[0] == "fetch" {
+            let work = fork { fetch_for_window(chat, args[1], args[2], data) }
+            hear_lines(lines)
+            std.tasks.Task.cancel(move work)
+        } else {
+            remove_for_window(chat, args[1], args[2], data)
+        }
+    }
+    0
+}

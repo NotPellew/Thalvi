@@ -9,6 +9,10 @@ pub enum Control {
     Text { field: Field, saved: str, hint: str }
     Threshold
     WakeModel
+    ActiveMicrophone
+    Level
+    ChatModel
+    LastDictation
     Key { at: u64 }
     NoKeys
     NewKey
@@ -91,7 +95,7 @@ priv fn summary(id: str) -> str {
         "chat" => "Dictation style and cleanup. Set default and per-app writing prompts."
         "formatting" => "Turn spoken line breaks, punctuation and numbers into typed text."
         "overlay" => "The floating indicator, theme and sound cues."
-        "history" => "Look through saved dictations and manage history and recordings."
+        "history" => "Recover the last dictation and manage history and recordings."
         _ => "Update channel and version."
     }
 }
@@ -192,14 +196,22 @@ priv fn listening(s: App, gnome: bool) -> Vec<Group> {
     let mics: Vec<(str, str)> = [("", "System default")]
     for name in s.microphones { mics.push((name.clone(), name.clone())) }
     if !mic.is_empty() && !s.microphones.contains(mic) { mics.push((mic.clone(), "$mic (not found)")) }
+    let live = s.live
     let now: Vec<Item> = []
+    if !live.helped { now.push(.Banner { text: "$NO_HELPER The microphone's state can't be shown either.", sign: .Warning }) }
+    else if live.known && !live.running { now.push(.Banner { text: "Thalvi isn't running. Start it to see its microphone here and to turn listening on or off.", sign: .Info }) }
+    let problem = text_at(live.news, at("status.problem"), "")
+    if !problem.is_empty() { now.push(.Banner { text: problem, sign: .Wrong }) }
     if !s.microphones_problem.is_empty() { now.push(.Banner { text: s.microphones_problem.clone(), sign: .Wrong }) }
+    now.push(.Row { row: Row { id: "listening", title: "Listening", hints: ["Turns the microphone on or off now."], control: .Switch { on: live.running && (live.wanted ?? !live.paused()) }, enabled: live.running } })
+    now.push(item("microphone.active", "Active microphone", ["The device actually open now."], .ActiveMicrophone))
+    now.push(item("level", "Level", ["Moves while Thalvi is listening or capturing."], .Level))
     now.push(item("microphone", "Microphone", ["Opens now, or after the capture that is running."], .Choice { path: at("microphone"), options: mics, picked: mic }))
     let model = text_at(used, at("wake.capture.model"), "hey_thalvi")
     let wakes = flag_at(used, at("wake.enabled"), true)
     let wake: Vec<Item> = [
         .Row { row: Row { id: "wake.capture.model", title: "Wake model (dictation)", hints: ["Change the words you say to start dictation.", "Or add your own .onnx model file."], control: .WakeModel, stacks: true } },
-        .Row { row: Row { id: "wake.enabled", title: "Start dictation by voice", hints: [], control: .Switch { on: wakes }, state: if wakes { "Wake words and keybinds can start dictation." } else { "Only keybinds can start dictation." } } },
+        .Row { row: Row { id: "wake.enabled", title: "Start dictation by voice", hints: [], control: .Switch { on: wakes }, state: if live.running && live.paused() { "Paused: neither keybinds nor wake words start a capture." } else if wakes { "Wake words and keybinds can start dictation." } else { "Only keybinds can start dictation." } } },
         .Fold { id: "wake.threshold", title: "Wake sensitivity${changed(s, [("threshold", "wake.capture.threshold", default_threshold(model))])}", rows: [
             Row { id: "wake.capture.threshold", title: "Threshold (dictation)", hints: ["Higher is stricter; fewer false wakes."], control: .Threshold },
         ] },
@@ -262,6 +274,7 @@ pub fn key_hint(action: str, mode: str) -> str {
 priv fn recognition(s: App) -> Vec<Group> {
     let entries = items_at(s.store.used, at("stt.entries"))
     let asks = false
+    let learns = flag_at(s.store.used, at("stt.learn_from_corrections"), false)
     for e in entries { if flag_at(e, ["active"], false) && text_at(e, ["kind"], "") == "open_ai" { asks = true } }
     let first: Vec<Item> = [
         wide("server", "Recognizer", "The one that turns your speech into text.", "speech model on this computer your own model folder", .Recognizer),
@@ -272,7 +285,12 @@ priv fn recognition(s: App) -> Vec<Group> {
         Group { title: "Words & corrections", items: [
             wide("stt.phrases", "Word list", if asks { "This recognizer uses this word list." } else { "Names and terms, added one at a time." }, "new word", .Words),
             wide("stt.replacements", "Replacements", "Fix words after recognition.", "heard phrase written replacement", .Replacements),
-            flag_item(s, "stt.learn_from_corrections", false, "Learn from my corrections", ["Keeps your fixes to a paste and suggests names.", "Reads the field you pasted into, for 5 minutes."]),
+            .Row { row: Row {
+                id: "stt.learn_from_corrections", title: "Learn from my corrections", hints: ["Keeps your fixes to a paste and suggests names.", "Reads the field you pasted into, for 5 minutes."]
+                control: .Switch { on: learns }
+                state: if learns && !flag_at(s.store.used, at("history.enabled"), true) { "The history is off, so names are suggested only while Thalvi runs." } else { "" }
+                warning: text_at(s.live.news, at("status.limit"), "")
+            } },
         ] },
     ]
 }
@@ -334,6 +352,7 @@ priv fn providers(s: App) -> Vec<Group> {
     })]
     if local {
         writing.push(pick_item(s, "writing.chat_build", "vulkan", "Local chat runtime", ["A usable GPU, otherwise the CPU."], [("vulkan", "Vulkan GPU, with CPU fallback"), ("cpu", "CPU")]))
+        writing.push(wide("chat", "Local chat model", "Downloads only to this computer.", "download remove chat model", .ChatModel))
     } else {
         writing.push(.Fold {
             id: "writing.endpoint"
@@ -401,6 +420,7 @@ priv fn overlay(s: App) -> Vec<Group> {
 
 priv fn history(s: App) -> Vec<Group> {
     [
+        Group { title: "Latest draft", items: [.Row { row: Row { id: "last", title: "Last dictation", hints: ["Edit and copy your most recent text.", "Editing sends nothing."], control: .LastDictation, wide: true, words: "draft discard reset copy text" } }] },
         Group { title: "History retention", items: [
             flag_item(s, "history.enabled", true, "Keep a history", ["Keeps a saved log of text and delivery outcomes."]),
             .Row { row: number_row("history.limit", "Entries to keep", "The oldest go first past this number, 1 to 1000.", "200", 1.0, 1000.0, "") },

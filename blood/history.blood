@@ -4,6 +4,9 @@ namespace thalvi
 @derive(Eq)
 pub enum Outcome { Accepted, Cancelled, Failed }
 
+/// As the file names it.
+pub fn Outcome.name(o: Outcome) -> str { match o { .Accepted => "accepted", .Cancelled => "cancelled", .Failed => "failed" } }
+
 @derive(std.Json)
 priv struct Entry {
     id: u64
@@ -44,7 +47,7 @@ pub fn History.add(h: History, text: str, target: str, outcome: Outcome) needs {
         timestamp_ms: now
         text: text.clone()
         target: if target.is_empty() { .None } else { .Some(target.clone()) }
-        outcome: match outcome { .Accepted => "accepted", .Cancelled => "cancelled", .Failed => "failed" }
+        outcome: outcome.name()
     })
     if entries.len() > h.limit { entries = entries[entries.len() - h.limit..].to_vec() }
     std.sys.Fs.make_dir_all(h.folder)?
