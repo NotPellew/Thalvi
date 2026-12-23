@@ -31,21 +31,25 @@ int hyprland_connect(const char *socket_name) {
     return -1;
 }
 
-// Leaves Hyprland's whole answer in `reply`; false when it gave none within a second.
-static bool ask(const char *request) {
+bool hyprland_read(const char *request, char *out, size_t room) {
     int fd = hyprland_connect(".socket.sock");
     if (fd < 0) return false;
     const struct timeval second = {.tv_sec = 1};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &second, sizeof second);
     size_t length = 0;
     ssize_t got = send(fd, request, strlen(request), MSG_NOSIGNAL);
-    while (got > 0 && length < sizeof reply - 1) {
-        got = read(fd, reply + length, sizeof reply - 1 - length);
+    while (got > 0 && length < room - 1) {
+        got = read(fd, out + length, room - 1 - length);
         if (got > 0) length += (size_t)got;
     }
     close(fd);
-    reply[length] = 0;
+    out[length] = 0;
     return got == 0 && length > 0;
+}
+
+// Leaves Hyprland's whole answer in `reply`; false when it gave none within a second.
+static bool ask(const char *request) {
+    return hyprland_read(request, reply, sizeof reply);
 }
 
 bool hyprland_command(const char *request) {
