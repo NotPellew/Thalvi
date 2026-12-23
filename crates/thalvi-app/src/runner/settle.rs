@@ -187,6 +187,10 @@ impl<S: Rig> Runner<S> {
         self.after_capture(requests, mode, offer)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one recording's drive, clipboard copy and the notes it leaves are one sequence"
+    )]
     pub(super) async fn audio_hold(&mut self, hold: AudioHold) -> Flow {
         stop_watch(&mut self.watch_cancel);
         let Some(Session {
@@ -299,9 +303,11 @@ impl<S: Rig> Runner<S> {
                 kind: FailureKind::Delivery,
                 ..Failure::of(&error)
             }),
-            Some(AudioHoldOutcome::Released(_))
-            | Some(AudioHoldOutcome::Stopped { clip: Some(_), .. })
-            | Some(AudioHoldOutcome::Cancelled)
+            Some(
+                AudioHoldOutcome::Released(_)
+                | AudioHoldOutcome::Stopped { clip: Some(_), .. }
+                | AudioHoldOutcome::Cancelled,
+            )
             | None => {
                 feeder.cancel();
                 Mode::Idle
