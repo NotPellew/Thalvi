@@ -167,6 +167,18 @@ impl Publisher {
         )
     }
 
+    /// Whether the engine is downloading a model now.
+    pub(super) fn downloading(&self) -> bool {
+        matches!(
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .view
+                .loading,
+            Some(Step::Fetching(_) | Step::Downloading(..))
+        )
+    }
+
     /// Whether the status shows an overlay failure, which recovery may clear.
     pub(super) fn overlay_failed(&self) -> bool {
         matches!(

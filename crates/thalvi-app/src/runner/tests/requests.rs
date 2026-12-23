@@ -181,7 +181,7 @@ async fn a_control_ends_the_capture_before_it_starts_or_cancels_it_during() {
 /// request saved for the next start.
 fn restart_answer(
     paused: bool,
-    (held, fed): (bool, bool),
+    (held, fed, downloading): (bool, bool, bool),
     save_fails: bool,
 ) -> (Stop, bool, Vec<bool>) {
     let saved = Arc::new(Mutex::new(Vec::new()));
@@ -200,7 +200,7 @@ fn restart_answer(
         },
         reply,
     );
-    let flow = answer_restart(restart, paused, held, fed);
+    let flow = answer_restart(restart, paused, held, fed, downloading);
     let saved = saved.lock().unwrap().clone();
     (
         answer.try_recv().unwrap(),
@@ -212,17 +212,18 @@ fn restart_answer(
 #[test]
 fn only_an_idle_engine_stops_for_an_update_after_saving_whether_it_was_paused() {
     let refused = || Stop::Refused("The restart note could not be saved.".to_owned());
-    for (paused, held, fed, save_fails, answer, quits, saved) in [
-        (false, false, false, false, Stop::Stopped, true, vec![false]),
-        (true, false, false, false, Stop::Stopped, true, vec![true]),
-        (false, true, false, false, Stop::Busy, false, vec![]),
-        (true, false, true, false, Stop::Busy, false, vec![]),
-        (false, false, false, true, refused(), false, vec![false]),
+    for (paused, held, fed, downloading, save_fails, answer, quits, saved) in [
+        (false, false, false, false, false, Stop::Stopped, true, vec![false]),
+        (true, false, false, false, false, Stop::Stopped, true, vec![true]),
+        (false, true, false, false, false, Stop::Busy, false, vec![]),
+        (true, false, true, false, false, Stop::Busy, false, vec![]),
+        (false, false, false, true, false, Stop::Busy, false, vec![]),
+        (false, false, false, false, true, refused(), false, vec![false]),
     ] {
         assert_eq!(
-            restart_answer(paused, (held, fed), save_fails),
+            restart_answer(paused, (held, fed, downloading), save_fails),
             (answer, quits, saved),
-            "paused {paused}, held {held}, fed {fed}, save fails {save_fails}"
+            "paused {paused}, held {held}, fed {fed}, downloading {downloading}, save fails {save_fails}"
         );
     }
 }

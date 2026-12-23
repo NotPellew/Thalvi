@@ -449,7 +449,14 @@ impl<S: Rig> Runner<S> {
             }
             Control::RestartIfIdle(restart) => {
                 let held = self.key_state.borrow().is_down();
-                return answer_restart(restart, self.paused, held, *self.feeding.borrow());
+                let downloading = self.publisher.downloading();
+                return answer_restart(
+                    restart,
+                    self.paused,
+                    held,
+                    *self.feeding.borrow(),
+                    downloading,
+                );
             }
             Control::Quit => return Flow::Quit,
         }
@@ -551,12 +558,22 @@ pub(super) fn hold_failure(notice: String) -> Failure {
     }
 }
 
-/// Answers a request to stop for an update. Only an idle engine agrees, with no hold key down and
-/// no clip being fed, and only after `prepare` has saved what the next start needs; a refusal
-/// leaves the engine running.
-pub(super) fn answer_restart(restart: Restart, paused: bool, held: bool, feeding: bool) -> Flow {
+/// Answers a request to stop for an update. Only an idle engine agrees, with no hold key down,
+/// no clip being fed and no model download running, and only after `prepare` has saved what the
+/// next start needs; a refusal leaves the engine running.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each bool is one independent busy condition the table test enumerates"
+)]
+pub(super) fn answer_restart(
+    restart: Restart,
+    paused: bool,
+    held: bool,
+    feeding: bool,
+    downloading: bool,
+) -> Flow {
     let Restart { prepare, reply } = restart;
-    if held || feeding {
+    if held || feeding || downloading {
         let _ = reply.send(Stop::Busy);
         return Flow::Continue;
     }

@@ -869,9 +869,26 @@ impl ModelStore {
         self.dir.join(asset.file_name)
     }
 
-    /// Removes partial download files left by processes that no longer run.
+    /// Removes partial download files left by processes that no longer run; a running process's
+    /// file is left alone. Also cleans the `runtimes` subfolder, where chat runtime archives go.
     pub fn cleanup_stale_parts(&self) {
-        cleanup_stale_parts(&self.dir);
+        for dir in [self.dir.clone(), self.dir.join("runtimes")] {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                let Some(pid) = part_pid(name) else {
+                    continue;
+                };
+                if !crate::host::pid_running(pid) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
 
     /// Returns the path of the file, downloading it first if it is missing or the wrong size.
@@ -1284,53 +1301,12 @@ impl Drop for Partial {
     }
 }
 
-/// Whether a process with `pid` is running now.
-#[cfg(target_os = "linux")]
-fn pid_running(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
-}
-
-#[cfg(target_os = "windows")]
-fn pid_running(pid: u32) -> bool {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    unsafe {
-        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            Ok(handle) => {
-                let _ = CloseHandle(handle);
-                true
-            }
-            Err(_) => false,
-        }
-    }
-}
-
 /// The process ID in a partial download file name (`{name}.{pid}-{counter}.part`), if it is one.
 fn part_pid(name: &str) -> Option<u32> {
     let rest = name.strip_suffix(".part")?;
     let ext = rest.rsplit_once('.')?.1;
     let (pid, _) = ext.split_once('-')?;
     pid.parse().ok()
-}
-
-/// Removes partial download files left by processes that no longer run; a running process's
-/// file is left alone.
-fn cleanup_stale_parts(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Some(pid) = part_pid(name) else {
-            continue;
-        };
-        if !pid_running(pid) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// What is on disk under a pinned name.
@@ -1767,7 +1743,7 @@ mod tests {
     fn stale_partial_files_are_removed_and_a_running_processs_file_stays() {
         let dir = std::env::temp_dir().join(format!("thalvi-stale-parts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::create_dir_all(dir.join("runtimes")).expect("temp dir");
 
         // A partial file from a process that no longer runs.
         let dead = dir.join("model.99999999-0.part");
@@ -1780,13 +1756,27 @@ mod tests {
         std::fs::write(&complete, b"complete").expect("complete model");
         let other = dir.join("notes.txt");
         std::fs::write(&other, b"notes").expect("unrelated file");
+        // A partial chat runtime archive from a dead process in the runtimes subfolder.
+        let dead_runtime = dir.join("runtimes/llama.tar.99999999-1.part");
+        std::fs::write(&dead_runtime, b"partial").expect("dead runtime partial file");
+        // A partial chat runtime archive from this running process.
+        let live_runtime = dir.join(format!("runtimes/llama.tar.{}-1.part", std::process::id()));
+        std::fs::write(&live_runtime, b"partial").expect("live runtime partial file");
 
-        cleanup_stale_parts(&dir);
+        ModelStore::in_dir(&dir).cleanup_stale_parts();
 
         assert!(!dead.exists(), "a dead process's partial file is removed");
         assert!(live.exists(), "a running process's partial file stays");
         assert!(complete.exists(), "a complete model file stays");
         assert!(other.exists(), "an unrelated file stays");
+        assert!(
+            !dead_runtime.exists(),
+            "a dead process's runtime partial file is removed"
+        );
+        assert!(
+            live_runtime.exists(),
+            "a running process's runtime partial file stays"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

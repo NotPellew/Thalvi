@@ -39,7 +39,7 @@
     },
     "crates/thalvi-app/src/runner/run.rs": {
       "items": {
-        "answer_restart": "bf71b2879e59cd4d9a5efbae20487121b4d2776470b9274145cd2c13ccdb7835",
+        "answer_restart": "3a640148ad4b65388a7380813d6f20a7dfbb90adbf6743c0185fde16acb16d56",
         "Runner::refuse_unheard": "1e8185601c9da88ac4d8a7dda5db2b3d78438f51399eec1647c6a030e04be952"
       }
     },
