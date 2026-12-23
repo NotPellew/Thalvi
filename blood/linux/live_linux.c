@@ -65,7 +65,11 @@ int32_t thalvi_live_open(const char *folder, size_t length) {
     for (int i = 0; i < 20 && flock(file, LOCK_EX | LOCK_NB) != 0; i++) nanosleep(&(struct timespec){.tv_nsec = 5000000}, nullptr);
     // Emptied first: what a program that crashed left there is over.
     if (flock(file, LOCK_EX | LOCK_NB) == 0 && ftruncate(file, 0) == 0 && ftruncate(file, sizeof(live_t)) == 0) live = map(file);
-    if (live) return 0;
+    if (live) {
+        // The lock lasts as long as any mapping, and the helper that keeps the clipboard outlives this program.
+        madvise(live, sizeof(live_t), MADV_DONTFORK);
+        return 0;
+    }
     close(file);
     file = -1;
     return 1;
