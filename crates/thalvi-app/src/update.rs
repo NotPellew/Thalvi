@@ -471,11 +471,8 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
             }
             self.pending = None;
         }
-        // A failure already showing stays visible when an automatic check fetches nothing.
-        let shown_failure = match &self.out.borrow().phase {
-            Phase::Failed { message } => Some(message.clone()),
-            _ => None,
-        };
+        // What is showing stays visible when an automatic check fetches nothing.
+        let shown = self.out.borrow().phase.clone();
         self.show(Phase::Checking);
         let started = Instant::now();
         let asked = timeout(CHECK_TIMEOUT, self.source.check(channel))
@@ -502,11 +499,9 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
             Ok(Some((found, true))) => found,
         };
         if !manual && self.failed.as_ref() == Some(&found.version) {
-            // The same version whose install failed: fetch nothing, keep the failure showing.
+            // The same version whose install failed: fetch nothing, keep what was showing.
             self.record("check", "none", took, channel, None);
-            if let Some(message) = shown_failure {
-                self.show(Phase::Failed { message });
-            }
+            self.show(shown);
             return Flow::Continue;
         }
         if self
@@ -680,18 +675,8 @@ pub async fn drive<S, H, C>(
         };
         let flow = match request {
             None => Flow::Continue,
-            Some(Request::CheckNow) => {
-                let flow = driver.cycle(true).await;
-                next_check = Some(Instant::now() + CHECK_EVERY);
-                while let Ok(request) = inbox.requests.try_recv() {
-                    if request != Request::CheckNow {
-                        backlog.push_back(request);
-                    }
-                }
-                flow
-            }
-            Some(Request::AutoCheck) => {
-                let flow = driver.cycle(false).await;
+            Some(request @ (Request::CheckNow | Request::AutoCheck)) => {
+                let flow = driver.cycle(matches!(request, Request::CheckNow)).await;
                 next_check = Some(Instant::now() + CHECK_EVERY);
                 while let Ok(request) = inbox.requests.try_recv() {
                     if request != Request::CheckNow {
@@ -1608,6 +1593,33 @@ mod tests {
         );
         assert_eq!(script.installs, [("0.3.0".to_owned(), b"package".to_vec())]);
         assert_eq!(rig.host.log().relaunches, [None]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skipped_check_restores_what_was_showing_before_it() {
+        // The feed first offers nothing newer, then offers the failed version again. The skip
+        // must restore what was showing, not leave the phase stuck at Checking.
+        let (rig, _) = restart_after_failed_install("No space left on device.");
+        rig.fake.script().answers.extend([
+            Answer::None,
+            Answer::Offer("0.2.0"),
+            Answer::Offer("0.2.0"),
+        ]);
+        rig.usable();
+        Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
+        assert_eq!(
+            rig.phase(),
+            Phase::UpToDate,
+            "the feed offered nothing newer"
+        );
+        Rig::pass(CHECK_EVERY.as_secs()).await;
+        assert_eq!(
+            rig.phase(),
+            Phase::UpToDate,
+            "the skipped check restores what was showing, not stuck at Checking"
+        );
+        Rig::pass(CHECK_EVERY.as_secs()).await;
+        assert_ne!(rig.phase(), Phase::Checking, "still not stuck a day later");
     }
 
     #[tokio::test(start_paused = true)]
