@@ -1,5 +1,6 @@
 //! Carries an accepted capture to the desktop: pastes it into the window bound at wake, runs the task, or keeps the text on the clipboard.
 
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -121,14 +122,19 @@ const RESTORE_AFTER: Duration = Duration::from_millis(500);
 /// desktop's remote-control indicator goes off.
 const RELEASE_AFTER: Duration = Duration::from_secs(15);
 
+/// How long after a paste the next one into the same window counts as its continuation.
+const CONTINUES_FOR: Duration = Duration::from_mins(5);
+
 /// Delivers accepted captures through one desktop host.
-pub struct Delivery<H> {
+pub struct Delivery<H: Host> {
     host: Arc<H>,
     clipboard: Arc<AsyncMutex<()>>,
     /// The clipboard restore waiting on the last paste that reached a window.
     restore: Mutex<Option<JoinHandle<()>>>,
     /// The input-session release waiting on the last paste that made input calls.
     release: Mutex<Option<JoinHandle<()>>>,
+    /// The windows whose last paste the next one may continue, and when that was.
+    continuable: Mutex<Vec<(H::Target, tokio::time::Instant)>>,
 }
 
 impl<H> Delivery<H>
@@ -142,6 +148,7 @@ where
             clipboard: Arc::new(AsyncMutex::new(())),
             restore: Mutex::new(None),
             release: Mutex::new(None),
+            continuable: Mutex::new(Vec::new()),
         }
     }
 
@@ -286,7 +293,7 @@ where
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
         let mut unlinked = None;
-        let result = match (&bound.result, PasteText::new(text)) {
+        let result = match (&bound.result, PasteText::new(&self.spaced(bound, text))) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
                     return self.keep(recorder, text, &TerminalLines).await;
@@ -323,6 +330,7 @@ where
             Ok(delivered) => {
                 if delivered.in_window() {
                     self.restore_later(recorder.metrics());
+                    self.note_paste(bound, text, enter);
                 }
                 if let Delivered::CopiedFromShell(check) | Delivered::InWindowAfterShell(check) =
                     &delivered
@@ -368,6 +376,41 @@ where
                 maybe_partial: matches!(error, HostError::MaybePartial(_)),
                 ..self.keep(recorder, text, &error).await
             },
+        }
+    }
+
+    /// `text`, set off with a space when it continues an earlier paste into the bound window.
+    fn spaced<'a>(&self, bound: &Bound<H::Target>, text: &'a str) -> Cow<'a, str> {
+        let continuable = self
+            .continuable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let continues = bound.result.as_ref().is_ok_and(|target| {
+            continuable
+                .iter()
+                .any(|(window, at)| window == target && at.elapsed() < CONTINUES_FOR)
+        });
+        if continues {
+            continued(text)
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
+    /// Notes a paste that reached the bound window. Nothing continues one that Enter sent or that
+    /// ends in a space or line break, or one on a desktop that cannot tell windows apart.
+    fn note_paste(&self, bound: &Bound<H::Target>, text: &str, enter: bool) {
+        let Ok(target) = &bound.result else { return };
+        let mut continuable = self
+            .continuable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        continuable.retain(|(window, at)| window != target && at.elapsed() < CONTINUES_FOR);
+        if !enter
+            && !text.ends_with(char::is_whitespace)
+            && self.host.writing_target(target).is_ok()
+        {
+            continuable.push((target.clone(), tokio::time::Instant::now()));
         }
     }
 
@@ -546,6 +589,18 @@ where
         call: impl FnOnce(&H) -> Result<T, HostError> + Send + 'static,
     ) -> Result<T, HostError> {
         call_host(Arc::clone(&self.host), &recorder.metrics(), name, call).await
+    }
+}
+
+/// `text` as it follows other text: after a space, unless it starts with one or with punctuation
+/// that belongs to the word before.
+fn continued(text: &str) -> Cow<'_, str> {
+    let joins =
+        |c: char| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | '…');
+    if text.is_empty() || text.starts_with(joins) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!(" {text}"))
     }
 }
 
@@ -966,6 +1021,77 @@ mod tests {
                 seen,
                 calls(&["capture_target", expected]),
                 "{route:?} {text}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dictation_that_continues_one_in_the_same_window_starts_with_a_space() {
+        use CaptureRoute::{Paste, Submit};
+        let recorder = Recorder::disabled();
+        let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+        let spoken = |steps: &'static [(u64, &'static str, CaptureRoute, &'static str)],
+                      host: FakeHost| {
+            let (recorder, config) = (&recorder, &config);
+            async move {
+                let delivery = Delivery::new(host);
+                for &(seconds, window, route, text) in steps {
+                    tokio::time::advance(Duration::from_secs(seconds)).await;
+                    let bound = Bound {
+                        result: Ok(FakeWindow(window)),
+                    };
+                    delivery
+                        .finish(&accepted(route, text), &bound, config, recorder)
+                        .await;
+                }
+                let calls = delivery.host().calls();
+                calls
+                    .iter()
+                    .filter_map(|call| call.strip_prefix("deliver:"))
+                    .map(|call| call.split(":enter=").next().unwrap_or(call).to_owned())
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(
+            spoken(
+                &[
+                    (0, "a", Paste, "One."),
+                    (1, "b", Paste, "One."),
+                    (1, "a", Paste, "Two."),
+                    (1, "a", Paste, ", and three\n"),
+                    (1, "a", Paste, "Four."),
+                    (296, "b", Paste, "Two."),
+                    (300, "b", Paste, "Three."),
+                    (1, "b", Submit, "Four."),
+                    (1, "b", Paste, "Five."),
+                ],
+                FakeHost::default(),
+            )
+            .await,
+            [
+                r#"a:"One.""#,
+                r#"b:"One.""#,
+                r#"a:" Two.""#,
+                r#"a:", and three\n""#,
+                r#"a:"Four.""#,
+                r#"b:" Two.""#,
+                r#"b:"Three.""#,
+                r#"b:" Four.""#,
+                r#"b:"Five.""#,
+            ]
+        );
+        let twice: &[_] = &[(0, "a", Paste, "One."), (1, "a", Paste, "Two.")];
+        for (case, host) in [
+            ("nothing was pasted", FakeHost::default().clipboard_only()),
+            (
+                "the desktop cannot tell windows apart",
+                FakeHost::default().portal(),
+            ),
+        ] {
+            assert_eq!(
+                spoken(twice, host).await,
+                [r#"a:"One.""#, r#"a:"Two.""#],
+                "{case}"
             );
         }
     }
