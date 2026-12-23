@@ -1,20 +1,49 @@
 namespace thalvi
 
 pub extern service DesktopSys {
+    /// The window in front, or 0 when nobody can tell or nothing can be pasted. On GNOME, 1 is whichever has the focus.
     fn window_front() -> u64 = "thalvi_window_front"
+    /// Copies the text and presses the paste keys in `window`. Negative when it could not even be copied. 0: pasted. 1: only
+    /// copied, because `window` is not in front. 2: only copied, as always on this desktop. 3: the desktop is asked whether the
+    /// keys may be pressed, and `window_settled` says how that went. 4: not pasted, and `app_lacks` says why.
     fn window_paste(window: u64, text: [u8]) -> i32 = "thalvi_window_paste"
+    /// What came of a paste or an Enter that returned 3: that again until it is known.
+    fn window_settled() -> i32 = "thalvi_window_settled"
+    /// Whether the user wants a desktop that has to be asked to press the paste keys, which is GNOME.
+    fn window_paste_keys(on: i32) = "thalvi_window_paste_keys"
     /// The same with the file at `path`, which stays on the clipboard.
     fn window_paste_file(window: u64, path: [u8]) -> i32 = "thalvi_window_paste_file"
     /// Puts back what the last paste replaced, unless something newer was copied since. Positive when
     /// that was impossible.
     fn clipboard_restore() -> i32 = "thalvi_clipboard_restore"
-    /// Presses Enter if `window` is still in front; nonzero when it was not pressed.
+    /// Presses Enter if `window` is still in front. Nonzero when it was not pressed, with 3 and 4 as for a paste.
     fn window_enter(window: u64) -> i32 = "thalvi_window_enter"
     /// Writes the name of the app `window` belongs to and returns its length.
     fn window_name(window: u64, mut out: [u8]) -> u64 = "thalvi_window_name"
     fn window_title(window: u64, mut out: [u8]) -> u64 = "thalvi_window_title"
     /// Nonzero when `window` is a terminal, where a pasted line break can run a command.
     fn window_terminal(window: u64) -> i32 = "thalvi_window_terminal"
+    /// Writes in plain words why this desktop lacks something and returns their length, or 0 when it does not lack it.
+    fn app_lacks(what: i32, mut out: [u8]) -> u64 = "thalvi_app_lacks"
+}
+
+/// What a desktop may lack.
+@derive(Copy)
+pub enum Lack {
+    /// All of it: Thalvi does not run there.
+    Support
+    Keys
+    /// The name of the app in front.
+    AppNames
+    /// The keys of the last paste or Enter.
+    Paste
+}
+
+/// Why this desktop lacks that, or `.None` when it does not.
+pub fn Lack.reason(l: Lack) -> Option<str> needs { DesktopSys } {
+    let out: Vec<u8> = Vec.filled(512, 0u8)
+    let length = DesktopSys.app_lacks(match l { .Support => 0, .Keys => 1, .AppNames => 2, .Paste => 3 }, mut out)
+    if length == 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..length])) }
 }
 
 /// The longest wait for the last words after release.
@@ -201,6 +230,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     if settings.recognizer.local() is .Some(l) { speech.warm(l) }
     let channel = UpdateChannel.from_settings(json)
     updates.follow(channel)
+    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
@@ -319,6 +349,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     chat.follow(settings.writer)
                     channel = UpdateChannel.from_settings(text)
                     updates.follow(channel)
+                    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
@@ -361,7 +392,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 continue
             }
             if event.action == .PasteLast {
-                let (landed, note) = deliver(start, last, false, settings, false, false, mut learning) {}
+                let (landed, note) = deliver(start, last, false, settings, false, false, mut learning) { _ => }
                 settings.cues.play(if landed is .Nowhere { .Error } else { .Accepted })
                 overlay.show(if landed is .Nowhere { .Failed(note) } else { .Done(note) }, Transcript {})
                 if !(landed is .Nowhere) { pasted = .Some(std.sys.Clock.now()) }
@@ -378,7 +409,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         let transcript = Transcript {}
         try {
             match take(settings, file, speech, chat, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
-                .Nowhere => ()
+                .Nowhere | .Copied => ()
                 .Pasted | .Unsent => { pasted = .Some(std.sys.Clock.now()); recent.add(window, std.sys.Clock.now()) }
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
             }
@@ -572,6 +603,8 @@ priv enum Landed {
     Sent
     /// Pasted, but Enter could not be pressed.
     Unsent
+    /// On the clipboard, on a desktop where Thalvi only copies.
+    Copied
 }
 
 /// What happens once the words so far have stood through enough quiet.
@@ -625,7 +658,9 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     // The text that a waiting "submit" will send, which the overlay shows meanwhile.
     let ready: Option<Prepared> = .None
     let ready_at = pressed
-    if hands_free { overlay.show(.HandsFree, transcript) }
+    // Nobody can be told to press a key where there are none.
+    let keyless = Lack.Keys.reason() is .Some(_)
+    if hands_free { overlay.show(if keyless { .Listening } else { .HandsFree }, transcript) }
     while true {
         let (released, tapped, ends) = (false, false, false)
         while keys.next() is .Some(event) {
@@ -644,7 +679,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 break
             }
             hands_free = true
-            overlay.show(.HandsFree, transcript)
+            overlay.show(if keyless { .Listening } else { .HandsFree }, transcript)
         }
         first_look = false
         if hands_free {
@@ -686,7 +721,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             }
             if action.is_empty() {
                 ready = .None
-                if announced { overlay.note(.HandsFree, transcript) }
+                if announced { overlay.note(if keyless { .Listening } else { .HandsFree }, transcript) }
                 announced = false
             } else {
                 if !announced { settings.cues.play(.Provisional) }
@@ -888,10 +923,15 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
         note = p.note.clone()
     }
     if !text.is_empty() { last = text.clone() }
-    let (landed, result) = deliver(start, text, enter, settings, true, !write, mut learning) { overlay.tick(transcript) }
-    let worked = landed is .Pasted | .Sent
+    let (landed, result) = deliver(start, text, enter, settings, true, !write, mut learning) { asking =>
+        if asking { overlay.note(.Working("ANSWER YOUR DESKTOP'S QUESTION…"), transcript) }
+        overlay.tick(transcript)
+    }
+    let worked = landed is .Pasted | .Sent | .Copied
     // That it was not cleaned up matters more than that it was pasted.
-    if note.is_empty() || !worked { note = result } else if result.starts_with("Pasted. ") { note = "$result $note" }
+    if note.is_empty() || !worked { note = result }
+        else if landed is .Copied { note = "$result. ${note.replace("pasted", "copied")}" }
+        else if result.starts_with("Pasted. ") { note = "$result $note" }
     settings.cues.play(if worked { .Accepted } else { .Error })
     overlay.show(if worked || note.starts_with("Copied") { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
     std.sys.Stdio.write_out("$note ${since_ms(ended)} ms after the end $timing\n  $text\n")?
@@ -899,27 +939,49 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
     landed
 }
 
-/// Pastes `text` where the dictation started, with Enter after it when wanted, and says what became of it.
-priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links: bool, learns: bool, mut learning: Learning, turn: () -> ()) -> (Landed, str)
+/// Pastes `text` where the dictation started, with Enter after it when wanted, and says what became of it. While that takes long,
+/// `turn` hears again and again whether the desktop asks the user for permission.
+priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links: bool, learns: bool, mut learning: Learning, turn: |bool|) -> (Landed, str)
     needs { DesktopSys, Fields, Pasting, std.sys.Clock } {
     if !enter && text.contains("\n") && DesktopSys.window_terminal(start.window) != 0 {
         let copied = DesktopSys.window_paste(0, text) >= 0
         return (.Nowhere, if copied { "Copied, not pasted: line breaks can run commands in a terminal" } else { "Not pasted: line breaks can run commands in a terminal" })
     }
     let spaced = if start.follows { continued(text) } else { text.clone() }
-    if links && settings.references.links(start.name) {
+    let unlinked = ""
+    if links && settings.references.any() {
         let cut = cut_references(spaced)
-        if !cut.leads.is_empty() { return paste_linking(start.window, cut, enter, turn) }
+        if settings.references.links(start.name) && !cut.leads.is_empty() { return paste_linking(start.window, cut, enter) { turn(false) } }
+        if !cut.leads.is_empty() && Lack.AppNames.reason() is .Some(why) { unlinked = ". $why" }
     }
     if learns && !enter { learning.arm(start.window, start.name) }
-    let result: i32 = if text.is_empty() { 0 } else { DesktopSys.window_paste(start.window, spaced) }
+    let result: i32 = if text.is_empty() { 0 } else { settled(DesktopSys.window_paste(start.window, spaced), turn) }
     if result == 0 && learns && !enter { learning.follow(text, settings.learning.known) }
     if result < 0 { return (.Nowhere, "The clipboard could not be set, so nothing was pasted") }
-    if result > 0 { return (.Nowhere, "Copied, because the window changed") }
+    if result == COPIES_ONLY { return (.Copied, "Copied — press Ctrl+V ${if enter { "then Enter" } else { "to paste" }}$unlinked") }
+    if result > 0 { return (.Nowhere, if Lack.Paste.reason() is .Some(why) { "$why The text is copied." } else { "Copied, because the window changed" }) }
     // Nothing continues a text that ends in a line break.
-    if !enter { return (if text.ends_with("\n") { .Sent } else { .Pasted }, "Pasted") }
+    if !enter { return (if text.ends_with("\n") { .Sent } else { .Pasted }, "Pasted$unlinked") }
     if !text.is_empty() { std.sys.Clock.sleep(std.time.millis(ENTER_AFTER_MS)) }
-    if DesktopSys.window_enter(start.window) == 0 { (.Sent, "Sent") } else { (.Unsent, "Not sent, because the window changed") }
+    if settled(DesktopSys.window_enter(start.window), turn) == 0 { return (.Sent, "Sent$unlinked") }
+    (.Unsent, if Lack.Paste.reason() is .Some(why) { "Not sent. $why" } else { "Not sent, because the window changed" })
+}
+
+/// What `window_paste` returns where a text is only ever copied, and while the user is asked for permission.
+priv const COPIES_ONLY: i32 = 2
+priv const ASKING: i32 = 3
+/// How often it is looked whether the user answered.
+priv const ANSWER_MS: i64 = 10
+
+/// What a paste or an Enter came to, once the user answered the desktop's question.
+priv fn settled(result: i32, turn: |bool|) -> i32 needs { DesktopSys, std.sys.Clock } {
+    let now = result
+    while now == ASKING {
+        turn(true)
+        std.sys.Clock.sleep(std.time.millis(ANSWER_MS))
+        now = DesktopSys.window_settled()
+    }
+    now
 }
 
 /// Ends a hands-free dictation nobody ended. What was said is only copied: nobody expects a paste now.

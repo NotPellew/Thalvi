@@ -2,6 +2,7 @@
 // serves it to whoever pastes, so a helper process owns the clipboard: it outlives this one for as long
 // as what it offers is not replaced, and finishes a restore this one did not live to ask for.
 #include "clipboard_linux.h"
+#include "desktop.h"
 #include "generated/ext-data-control-v1.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -21,9 +22,6 @@ enum { MAX_FORMATS = 128, MAX_BYTES = 32 << 20, CHUNK = 1 << 16 };
 enum { READ_MS = 1000, RESTORE_MS = 500 };
 // How long the helper has to answer, and a program to take what it asked to paste.
 enum { ANSWER_S = 3, WRITE_S = 10 };
-
-typedef enum { TAKE, TAKE_FILE, KEEP, RESTORE } op_t;
-typedef struct { op_t op; size_t length; } command_t;
 
 typedef struct {
     struct { char *mime, *data; size_t size; } clips[MAX_FORMATS];
@@ -272,21 +270,10 @@ static void on_global_remove(void *, struct wl_registry *, uint32_t) {}
 
 static const struct wl_registry_listener REGISTRY = {.global = on_global, .global_remove = on_global_remove};
 
-static bool receive_all(int fd, void *data, size_t length) {
-    for (char *at = data; length > 0;) {
-        ssize_t got = read(fd, at, length);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return false;
-        at += got;
-        length -= (size_t)got;
-    }
-    return true;
-}
-
 // Does what the app asks on standard input; false once the app is gone.
 static bool obey(void) {
     command_t command;
-    if (!receive_all(STDIN_FILENO, &command, sizeof command)) return false;
+    if (!clipboard_receive(STDIN_FILENO, &command, sizeof command)) return false;
     if (command.op == KEEP) {
         pending = false;
         clear(&before);
@@ -295,7 +282,7 @@ static bool obey(void) {
     bool ok;
     if (command.op == TAKE || command.op == TAKE_FILE) {
         char *data = malloc(command.length);
-        if (!data || !receive_all(STDIN_FILENO, data, command.length)) return false;
+        if (!data || !clipboard_receive(STDIN_FILENO, data, command.length)) return false;
         ok = command.op == TAKE ? take(data, command.length) : take_file(data, command.length);
     } else {
         ok = restore();
@@ -305,7 +292,7 @@ static bool obey(void) {
     return true;
 }
 
-[[noreturn]] static void help(void) {
+void hyprland_clipboard_serve(void) {
     display = wl_display_connect(nullptr);
     if (!display) _exit(1);
     wl_registry_add_listener(wl_display_get_registry(display), &REGISTRY, nullptr);
@@ -332,6 +319,19 @@ static bool obey(void) {
     _exit(0);
 }
 
+// --- What every desktop shares.
+
+bool clipboard_receive(int fd, void *data, size_t length) {
+    for (char *at = data; length > 0;) {
+        ssize_t got = read(fd, at, length);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return false;
+        at += got;
+        length -= (size_t)got;
+    }
+    return true;
+}
+
 // --- The app's side.
 
 static int helper = -1;
@@ -354,7 +354,7 @@ static bool start_helper(void) {
         open("/dev/null", O_RDWR);
         dup(STDOUT_FILENO);
         if (chdir("/") != 0) _exit(1);
-        help();
+        desktop()->clipboard_serve();
     }
     close(ends[1]);
     helper = ends[0];
@@ -379,7 +379,7 @@ static bool send_all(const void *data, size_t length) {
 static bool request(op_t op, const char *data, size_t length) {
     const command_t command = {.op = op, .length = length};
     bool ok = op == KEEP;
-    if (send_all(&command, sizeof command) && send_all(data, length) && (ok || receive_all(helper, &ok, sizeof ok))) return ok;
+    if (send_all(&command, sizeof command) && send_all(data, length) && (ok || clipboard_receive(helper, &ok, sizeof ok))) return ok;
     close(helper);
     helper = -1;
     return false;
@@ -399,6 +399,6 @@ void clipboard_keep(void) {
 
 // Puts back what the last paste replaced, unless something newer was copied since. Positive when that
 // was impossible.
-int32_t thalvi_clipboard_restore(void) {
+int32_t hyprland_clipboard_restore(void) {
     return helper >= 0 && !request(RESTORE, nullptr, 0);
 }

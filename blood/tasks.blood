@@ -80,6 +80,7 @@ pub fn Task.run(t: Task) -> (bool, str) needs { AppSys } {
             0 => (true, "Switched to $label")
             1 => (false, "$label is not open")
             2 => (false, "The desktop did not switch to $label")
+            4 => (false, "Switching apps is unavailable on this desktop")
             _ => (false, "The shortcut for $label could not be pressed")
         }
     }

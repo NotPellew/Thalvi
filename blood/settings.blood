@@ -16,6 +16,8 @@ pub struct Settings {
     keys: Vec<KeyBind>
     /// The microphone's name; empty for the default one.
     microphone: str
+    /// Whether Thalvi may ask GNOME to let it press the paste keys.
+    paste_keys: bool
 }
 
 /// `data` is Thalvi's data folder.
@@ -33,6 +35,7 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         clips: ClipRules.from_settings(json)?
         wake: WakeSettings.from_settings(json)?
         microphone: std.json.Cursor.new(json).opt_str("microphone")? ?? ""
+        paste_keys: std.json.Cursor.new(json).bool_or("gnome_paste", false)?
         keys: keys_from_settings(json, std.os.target() is .Windows)?
     }
 }

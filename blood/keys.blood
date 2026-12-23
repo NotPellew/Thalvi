@@ -150,12 +150,12 @@ pub linear struct Keys { priv binds: Vec<KeyBind> }
 priv const SPARE: str = "F8"
 
 /// Takes the keys. The ones that do not work are named on the console.
-pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, std.sys.Stdio } {
+pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, DesktopSys, std.sys.Stdio } {
     let k = Keys { binds: [] }
     let dictates = false
     for b in wanted { k.binds.push(b.clone()) }
     if !k.start() {
-        std.sys.Stdio.eprintln("This desktop gives out no keys, so only the wake word starts a dictation. On Linux, keys need Hyprland.")
+        std.sys.Stdio.eprintln(Lack.Keys.reason() ?? "This desktop gives out no keys, so only the wake word starts a dictation.")
         return k
     }
     for i in 0..k.binds.len() {

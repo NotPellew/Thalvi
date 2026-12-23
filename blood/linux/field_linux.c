@@ -2,6 +2,7 @@
 // thread and a connection of their own. The functions here only leave a question for it or pick up its answer, and never
 // wait. A new question also ends the wait for an app that hangs.
 #include "bus_linux.h"
+#include "desktop.h"
 #include "hyprland.h"
 #include <errno.h>
 #include <pthread.h>
@@ -539,7 +540,7 @@ static int32_t pick_up(lane_t *lane, int32_t too_long, char *out, size_t room, u
 }
 
 // Starts or stops the thread that reads fields.
-void thalvi_field_listen(int32_t on) {
+void hyprland_field_listen(int32_t on) {
     pthread_mutex_lock(&field.lock);
     field.wanted = on != 0;
     ask(&field, &(question_t){.ask = FORGET});
@@ -548,25 +549,25 @@ void thalvi_field_listen(int32_t on) {
 }
 
 // Notes that a paste into `window` follows, and lets go of the field before it.
-void thalvi_field_arm(uint64_t window) {
+void hyprland_field_arm(uint64_t window) {
     pthread_mutex_lock(&field.lock);
     ask(&field, &(question_t){.ask = FORGET, .window = window, .armed = now_ns()});
     pthread_mutex_unlock(&field.lock);
 }
 
 // Asks for the text of a field in the armed window: one whose text changed since then if `find`, else the one found last.
-void thalvi_field_ask(int32_t find) {
+void hyprland_field_ask(int32_t find) {
     pthread_mutex_lock(&field.lock);
     ask(&field, &(question_t){.ask = find ? FIND : READ, .window = field.question.window, .armed = field.question.armed});
     pthread_mutex_unlock(&field.lock);
 }
 
-int32_t thalvi_field_answer(char *out, size_t room, uint64_t *length, int32_t *front) {
+int32_t hyprland_field_answer(char *out, size_t room, uint64_t *length, int32_t *front) {
     return pick_up(&field, FIELD_UNREADABLE, out, room, length, front);
 }
 
 // Asks for the selected item of the list called `name` in the app that has `window`.
-void thalvi_menu_ask(uint64_t window, const char *name, size_t length) {
+void hyprland_menu_ask(uint64_t window, const char *name, size_t length) {
     question_t question = {.ask = MENU, .window = window};
     if (length >= sizeof question.name) length = sizeof question.name - 1;
     memcpy(question.name, name, length);
@@ -576,14 +577,14 @@ void thalvi_menu_ask(uint64_t window, const char *name, size_t length) {
     pthread_mutex_unlock(&menu.lock);
 }
 
-int32_t thalvi_menu_answer(char *out, size_t room, uint64_t *length) {
+int32_t hyprland_menu_answer(char *out, size_t room, uint64_t *length) {
     return pick_up(&menu, MENU_NOTHING, out, room, length, nullptr);
 }
 
 // Presses Tab in `window` if it is still in front. Hyprland sends the key without the modifiers that the user holds.
-int32_t thalvi_menu_pick(uint64_t window) {
+int32_t hyprland_menu_pick(uint64_t window) {
     char request[96];
-    if (window == 0 || thalvi_window_front() != window) return PICK_WINDOW_CHANGED;
+    if (window == 0 || hyprland_window_front() != window) return PICK_WINDOW_CHANGED;
     snprintf(request, sizeof request, "dispatch sendshortcut , Tab, address:0x%llx", (unsigned long long)window);
     return hyprland_command(request) ? PICK_PRESSED : PICK_UNSURE;
 }

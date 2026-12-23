@@ -330,6 +330,19 @@ int32_t thalvi_window_enter(uint64_t window) {
     return reach(window) && press(ENTER, ARRAYSIZE(ENTER)) ? 0 : 1;
 }
 
+// Whatever the last paste or Enter did, it did at once.
+int32_t thalvi_window_settled(void) {
+    return 0;
+}
+
+// Windows asks nobody before a key is pressed.
+void thalvi_window_paste_keys(int32_t) {}
+
+// Windows lacks nothing that Thalvi needs.
+uint64_t thalvi_app_lacks(int32_t, char *, size_t) {
+    return 0;
+}
+
 // Writes the name of the window's program as UTF-8 and returns its length.
 uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
     wchar_t name[MAX_PATH];

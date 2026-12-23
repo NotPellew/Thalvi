@@ -116,6 +116,10 @@ pub fn main() -> u8 {
                 return provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } { help_window(args[1..], data_folder(), settings_path()) }
             }
             if args.len() != 0 && !login && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
+            if Lack.Support.reason() is .Some(why) {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            }
             if args.len() != 2 { try { Login.here(config).restore()? } catch { LoginFailed { reason } => std.sys.Stdio.eprintln(reason) } }
             let clip: Option<audio.WavClip> = if args.len() == 2 { .Some(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?) } else { .None }
             provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live, Installer.Live } {

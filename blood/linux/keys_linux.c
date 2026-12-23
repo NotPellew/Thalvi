@@ -1,5 +1,6 @@
 // The user's keys, as Hyprland binds that announce a press and a release on its event socket. Every call
 // comes from the same thread.
+#include "desktop.h"
 #include "hyprland.h"
 #include "overlay_linux.h"
 #include <errno.h>
@@ -216,9 +217,9 @@ static void take_events(void) {
     }
 }
 
-// Adds a key before `thalvi_key_start`: its place on the keyboard as a scan code, the modifiers it needs,
+// Adds a key before `hyprland_key_start`: its place on the keyboard as a scan code, the modifiers it needs,
 // and whether its release matters. The first key added is row 0.
-void thalvi_key_add(uint32_t modifiers, uint32_t scan, uint32_t hold) {
+void hyprland_key_add(uint32_t modifiers, uint32_t scan, uint32_t hold) {
     if (keys.count == ROWS) return;
     // Nothing works before the start.
     row_t *row = &keys.rows[keys.count++];
@@ -232,7 +233,7 @@ void thalvi_key_add(uint32_t modifiers, uint32_t scan, uint32_t hold) {
 }
 
 // Nonzero when this desktop gives out no keys.
-int32_t thalvi_key_start(void) {
+int32_t hyprland_key_start(void) {
     snprintf(keys.prefix, sizeof keys.prefix, "thalvi-blood-%d-", getpid());
     keys.events = hyprland_connect(".socket2.sock");
     if (keys.events < 0) return 1;
@@ -259,13 +260,13 @@ int32_t thalvi_key_start(void) {
 
 // Why a row does not work: 0 when it does, 1 when another bind has the key, and 2 when Hyprland cannot
 // give it out.
-int32_t thalvi_key_refused(uint32_t row) {
+int32_t hyprland_key_refused(uint32_t row) {
     return row < keys.count ? keys.rows[row].refused : IMPOSSIBLE;
 }
 
 // What happened next: a row's number from 1 on when its key went down, minus that when it came up, and
 // 0 for nothing. The app asks all the time, which is also when the overlay's last picture may still wait.
-int32_t thalvi_key_next(void) {
+int32_t hyprland_key_next(void) {
     overlay_catch_up();
     take_events();
     if (keys.length == 0) return 0;
@@ -275,14 +276,14 @@ int32_t thalvi_key_next(void) {
     return event;
 }
 
-// How many milliseconds ago the last event of `thalvi_key_next` happened; negative because Hyprland does
+// How many milliseconds ago the last event of `hyprland_key_next` happened; negative because Hyprland does
 // not say, and its events wait unread while the app is busy.
-int32_t thalvi_key_age(void) {
+int32_t hyprland_key_age(void) {
     return -1;
 }
 
 // Gives all keys back and forgets them.
-void thalvi_key_stop(void) {
+void hyprland_key_stop(void) {
     if (keys.events >= 0) close(keys.events);
     if (keys.guard >= 0) {
         close(keys.guard);

@@ -33,6 +33,9 @@ pub fn ReferenceApps.from_settings(json: str) -> ReferenceApps fails { std.json.
     out
 }
 
+/// Whether there are any.
+pub fn ReferenceApps.any(r: ReferenceApps) -> bool { !r.names.is_empty() }
+
 pub fn ReferenceApps.links(r: ReferenceApps, app: str) -> bool { r.names.any({ n => std.text.eq_ignore_ascii_case(n, app) }) }
 
 /// A text cut after each pull request it names.
