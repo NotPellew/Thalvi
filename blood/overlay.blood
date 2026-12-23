@@ -191,7 +191,7 @@ pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, 
 /// What the tray shows while nothing goes on.
 pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys } {
     o.rest = mood
-    if !o.stage.is_live() { o.tray.show(mood, o.can_copy) }
+    o.tray.show(o.stage.mood(mood), o.can_copy)
 }
 
 priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
@@ -213,6 +213,8 @@ pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock
     }
     if since_ms(o.changed) < shown { return }
     if o.visible { o.hide() }
+    // A failure is over with its message.
+    o.stage = .Done("")
     o.tray.show(o.rest, o.can_copy)
 }
 

@@ -63,6 +63,9 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
 
+The tray and the desktop's dark or light setting come over D-Bus, through `libsystemd` (sd-bus, `linux/bus_linux.c`). `libdbus` loads that library itself on the usual desktops, so nothing
+weighs less, and GIO would bring in all of GLib.
+
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
 
@@ -87,7 +90,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
-- On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
 
 - In the settings window: everything that needs the running program or a download. That is the listening switch, the microphone's
   name and level, the last dictation, suggested corrections, model and wake word downloads with their state, updates, the
@@ -116,8 +118,8 @@ blood build thalvi_settings.main -o thalvi-settings.exe
 
 ### Linux
 
-Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`) and,
-to dictate, Hyprland. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
+Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`), the systemd
+headers (`libsystemd-dev`) and, to dictate, Hyprland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
 DejaVu Sans, and DejaVu Sans Mono or Liberation Mono. Without them it shows no text; dictation still works.
 
 Build the compiler with the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19), here unpacked in

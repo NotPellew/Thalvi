@@ -79,6 +79,8 @@ static void show_menu(void) {
     DestroyMenu(menu);
     AcquireSRWLockExclusive(&lock);
     if (item > 0) state.clicked |= 1u << item;
+    // Whoever pauses or quits does not want the dictation that goes on either.
+    if ((item == PAUSE || item == QUIT) && state.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
     ReleaseSRWLockExclusive(&lock);
 }
 

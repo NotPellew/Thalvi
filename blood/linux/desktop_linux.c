@@ -205,20 +205,17 @@ int32_t thalvi_app_focus(const char *classes, size_t classes_length, const char 
     return hyprland_command(request) ? 0 : NO_SUCH_KEY;
 }
 
-// Opens a web address in the default browser; nonzero when nothing can open it.
-int32_t thalvi_url_open(const char *url, size_t length) {
-    char address[4096];
+// Starts `program` with one argument, or none for a null one; nonzero when it cannot be started.
+static int32_t start(const char *program, const char *argument) {
     int failure[2], reason = 0;
-    if (length >= sizeof address || pipe2(failure, O_CLOEXEC) != 0) return 1;
-    memcpy(address, url, length);
-    address[length] = 0;
+    if (pipe2(failure, O_CLOEXEC) != 0) return 1;
     pid_t child = fork();
     if (child == 0) {
-        // A second process, so that the browser is nobody's child and is never waited for.
+        // A second process, so that the program is nobody's child and is never waited for.
         if (fork() != 0) _exit(0);
         setsid();
         close_range(STDERR_FILENO + 1, ~0U, CLOSE_RANGE_CLOEXEC);
-        execlp("xdg-open", "xdg-open", address, nullptr);
+        execlp(program, program, argument, nullptr);
         reason = errno;
         write(failure[1], &reason, sizeof reason);
         _exit(127);
@@ -229,4 +226,28 @@ int32_t thalvi_url_open(const char *url, size_t length) {
     while (read(failure[0], &reason, sizeof reason) < 0 && errno == EINTR) {}
     close(failure[0]);
     return child > 0 && reason == 0 ? 0 : 1;
+}
+
+// Starts the settings window, which is next to this program, or in `settings` where both are built.
+int32_t thalvi_app_settings(void) {
+    static const char *const PLACES[] = {"thalvi-settings", "settings/thalvi-settings"};
+    char path[PATH_MAX + 32];
+    ssize_t length = readlink("/proc/self/exe", path, PATH_MAX);
+    if (length <= 0) return 1;
+    path[length] = 0;
+    char *name = strrchr(path, '/') + 1;
+    for (size_t i = 0; i < sizeof PLACES / sizeof *PLACES; i++) {
+        strcpy(name, PLACES[i]);
+        if (access(path, X_OK) == 0) return start(path, nullptr);
+    }
+    return 1;
+}
+
+// Opens a web address in the default browser; nonzero when nothing can open it.
+int32_t thalvi_url_open(const char *url, size_t length) {
+    char address[4096];
+    if (length >= sizeof address) return 1;
+    memcpy(address, url, length);
+    address[length] = 0;
+    return start("xdg-open", address);
 }
