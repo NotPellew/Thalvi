@@ -3,6 +3,8 @@ namespace thalvi
 pub extern service CueSys {
     /// Plays 16-bit mono samples on the default output and returns at once. Nonzero when that failed.
     fn cue_play(samples: [i16], rate: u32) -> i32 = "thalvi_cue_play"
+    /// How many milliseconds the last sound goes on; negative once it is over, and the largest number before it starts.
+    fn cue_left() -> i32 = "thalvi_cue_left"
 }
 
 priv const CUE_RATE: u32 = 48_000

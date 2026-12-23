@@ -39,7 +39,9 @@ priv const ENTER_AFTER_MS: i64 = 250
 /// The quiet after which an ending that waits is announced.
 priv const ANNOUNCE_MS: u64 = 240
 /// How long the speakers may still play the wake sound after its own length.
-priv const CUE_TAIL_MS: u64 = 60
+priv const CUE_TAIL_MS: i64 = 60
+/// The longest the wake sound may take to start. A stuck output must not keep the microphone off.
+priv const CUE_START_MS: i64 = 1_000
 /// How often the settings are looked at while nobody dictates.
 priv const SETTINGS_MS: u64 = 500
 /// How often old recordings are looked for.
@@ -205,7 +207,7 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
                 continue
             }
             if event.action == .Audio {
-                record_clip(settings, start, event.row, file.clips, keys, mut source, mut packet, mut overlay)?
+                record_clip(settings, start, event, file.clips, keys, mut source, mut packet, mut overlay)?
                 framer = Framer.new(source.rate(), SAMPLE_RATE)
                 continue
             }
@@ -239,10 +241,11 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
     }
 }
 
-/// Records the microphone while the key of `row` is down, then pastes the recording as a file.
-priv fn record_clip(settings: Settings, start: Start, row: u64, folder: str, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
+/// Records the microphone while `key` is down, then pastes the recording as a file.
+priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, folder: str, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
     needs { MicSys, DesktopSys, KeySys, OverlaySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { MicError, MicStalled, std.sys.IoError } {
-    let pressed = std.sys.Clock.now()
+    let pressed = key.at
+    let released = pressed
     let limit = settings.endings.max_ms
     settings.cues.play(.Wake)
     // The first picture decides where the overlay goes.
@@ -252,14 +255,20 @@ priv fn record_clip(settings: Settings, start: Start, row: u64, folder: str, key
     let pcm: Vec<i16> = []
     let down = true
     while down && since_ms(pressed) < limit {
-        while keys.next() is .Some(event) { if event.row == row && !event.down { down = false } }
+        while keys.next() is .Some(event) {
+            if event.row == key.row && !event.down {
+                down = false
+                released = event.at
+                break
+            }
+        }
         let got = source.read(mut packet)?
         overlay.hear(packet[0..got])
         overlay.tick(Transcript {})
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
     }
     framer.flush() { frame => for s in frame { pcm.push(s) } }
-    if since_ms(pressed) < TAP_MS {
+    if !down && released - pressed < TAP_MS * 1_000_000 {
         settings.cues.play(.Cancelled)
         overlay.show(.Failed("Hold the key while you speak"), Transcript {})
         return
@@ -401,10 +410,11 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
     let called = start.key is .None
     // Any other key works like a tap: it starts a dictation that goes on by itself.
     let (row, holds) = if start.key is .Some(k) { (k.row, k.mode == .Hold) } else { (0u64, false) }
-    let pressed = std.sys.Clock.now()
+    let pressed = if start.key is .Some(k) { k.at } else { std.sys.Clock.now() }
     settings.cues.play(.Wake)
     // Nobody talks over the sound that answers the wake word, but with the key held they may.
-    let deaf = if called && settings.cues.wake { (Cue.Wake.ms() + CUE_TAIL_MS) * source.rate().to_u64() / 1_000 } else { 0 }
+    let deaf = called && settings.cues.wake
+    let taken: u64 = 0
     // Shown before connecting: the microphone keeps what is said meanwhile.
     overlay.show(.Listening, transcript)
     let session = Session.open(settings.server)?
@@ -415,8 +425,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
     let quiet = Quiet.new(source.rate())
     let pcm: Vec<i16> = []
     let hands_free = !holds
-    // A key that is up by now came up at an unknown time.
-    let tap_ms = if opened < UNSEEN_TAP_MS { UNSEEN_TAP_MS } else { 0 }
+    let first_look = true
     let asked = false
     let announced = false
     let words = ""
@@ -429,13 +438,17 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
     let ready_at = pressed
     if hands_free { overlay.show(.HandsFree, transcript) }
     while true {
-        let (released, ends) = (false, false)
+        let (released, tapped, ends) = (false, false, false)
         while keys.next() is .Some(event) {
-            if !event.down && holds && event.row == row { released = true }
+            if !event.down && holds && event.row == row {
+                released = true
+                // Without its time, a key that came up while the server was connecting could have been down for all of that.
+                tapped = if first_look && !event.exact { opened < UNSEEN_TAP_MS } else { event.at - pressed < TAP_MS * 1_000_000 }
+            }
             if event.down && hands_free && event.action != .PasteLast && event.mode.ends() { ends = true }
         }
         if !hands_free && released {
-            if since_ms(pressed) >= tap_ms {
+            if !tapped {
                 ended = std.sys.Clock.now()
                 complete = finish(mut session, mut framer, mut transcript, mut overlay, ended)?
                 break
@@ -443,7 +456,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
             hands_free = true
             overlay.show(.HandsFree, transcript)
         }
-        tap_ms = TAP_MS
+        first_look = false
         if hands_free {
             give_back(mut pasted)
             if ends {
@@ -503,8 +516,15 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
             }
         }
         let got = source.read(mut packet)?
-        for i in 0..std.num.min(deaf, got) { packet[i] = 0.0 }
-        deaf -= std.num.min(deaf, got)
+        if deaf {
+            // The microphone may hand out what it heard a while ago, so this goes by the place in the audio.
+            let sound = since_ms(pressed).to_i64() + CueSys.cue_left().to_i64()
+            let until = std.num.min(sound, Cue.Wake.ms().to_i64() + CUE_START_MS) + CUE_TAIL_MS
+            let end = std.num.max(until, 0).to_u64() * source.rate().to_u64() / 1_000
+            deaf = taken < end
+            for i in 0..std.num.min(std.num.max(end, taken) - taken, got) { packet[i] = 0.0 }
+            taken += got
+        }
         overlay.hear(packet[0..got])
         if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
         quiet.hear(packet[0..got])
@@ -561,7 +581,7 @@ priv fn prepare(settings: Settings, raw: str, ended: u64, keys: Keys, transcript
 }
 
 /// Whether a key went down that ends things.
-priv fn pressed_again(keys: Keys) -> bool needs { KeySys } {
+priv fn pressed_again(keys: Keys) -> bool needs { KeySys, std.sys.Clock } {
     let again = false
     while keys.next() is .Some(event) { if event.down && event.action != .PasteLast { again = true } }
     again

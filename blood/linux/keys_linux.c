@@ -275,6 +275,12 @@ int32_t thalvi_key_next(void) {
     return event;
 }
 
+// How many milliseconds ago the last event of `thalvi_key_next` happened; negative because Hyprland does
+// not say, and its events wait unread while the app is busy.
+int32_t thalvi_key_age(void) {
+    return -1;
+}
+
 // Gives all keys back and forgets them.
 void thalvi_key_stop(void) {
     if (keys.events >= 0) close(keys.events);

@@ -10,6 +10,8 @@ pub extern service KeySys {
     fn key_refused(row: u32) -> i32 = "thalvi_key_refused"
     /// What happened next: a row's number from 1 on when its key went down, minus that when it came up, 0 for nothing.
     fn key_next() -> i32 = "thalvi_key_next"
+    /// How many milliseconds ago the last event happened; negative when nobody knows.
+    fn key_age() -> i32 = "thalvi_key_age"
     fn key_stop() = "thalvi_key_stop"
 }
 
@@ -188,15 +190,21 @@ pub struct KeyEvent {
     pub down: bool
     pub action: Action
     pub mode: KeyMode
+    /// On the clock.
+    pub at: u64
+    /// Whether `at` is when it happened, and not when the app asked.
+    pub exact: bool
 }
 
 /// The oldest event nobody asked for yet.
-pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys } {
+pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, std.sys.Clock } {
     let event = KeySys.key_next()
     if event == 0 { return .None }
     let row = event.abs().to_u64() - 1
     if row >= k.binds.len() { return .None }
-    .Some(KeyEvent { row, down: event > 0, action: k.binds[row].action, mode: k.binds[row].mode })
+    let age = KeySys.key_age()
+    let at = std.sys.Clock.now() - std.num.max(age, 0).to_u64() * 1_000_000
+    .Some(KeyEvent { row, down: event > 0, action: k.binds[row].action, mode: k.binds[row].mode, at, exact: age >= 0 })
 }
 
 /// How to dictate, for the console.

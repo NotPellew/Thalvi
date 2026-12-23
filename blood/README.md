@@ -27,6 +27,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   key stops either and drops the text (`writing.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
   (`rules.blood`). Text with line breaks is only copied when a terminal is in front, unless it is submitted.
+- **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
+  deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
 - **Sounds:** Thalvi's five, each with its own switch in the settings.
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
 - Changed settings count from the next dictation on, without a restart.
@@ -65,7 +67,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- The key that records audio. It only says so.
 - The chat model on this computer. Writing and cleanup need a server.
 - In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.

@@ -34,7 +34,9 @@ static struct {
     uint32_t count;
     bool has_altgr;
     int32_t events[EVENTS];  // A row's number from 1 on when it went down, and minus that when it came up.
+    ULONGLONG times[EVENTS];
     uint32_t first, length;
+    ULONGLONG last;  // When the event that `thalvi_key_next` gave last happened.
     HANDLE thread, ready;
     DWORD thread_id, error;
 } keys;
@@ -50,7 +52,9 @@ static void report(uint32_t row, bool down) {
         keys.first = (keys.first + 1) % EVENTS;
         keys.length--;
     }
-    keys.events[(keys.first + keys.length++) % EVENTS] = down ? (int32_t)row + 1 : -(int32_t)row - 1;
+    uint32_t at = (keys.first + keys.length++) % EVENTS;
+    keys.events[at] = down ? (int32_t)row + 1 : -(int32_t)row - 1;
+    keys.times[at] = GetTickCount64();
 }
 
 static uint32_t modifier_of(DWORD vk) {
@@ -229,11 +233,17 @@ int32_t thalvi_key_next(void) {
     }
     if (keys.length > 0) {
         event = keys.events[keys.first];
+        keys.last = keys.times[keys.first];
         keys.first = (keys.first + 1) % EVENTS;
         keys.length--;
     }
     ReleaseSRWLockExclusive(&lock);
     return event;
+}
+
+// How many milliseconds ago the last event of `thalvi_key_next` happened; negative when nobody knows.
+int32_t thalvi_key_age(void) {
+    return (int32_t)(GetTickCount64() - keys.last);
 }
 
 // Gives all keys back and forgets them.
