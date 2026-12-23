@@ -68,6 +68,10 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 The tray and the desktop's dark or light setting come over D-Bus, through `libsystemd` (sd-bus, `linux/bus_linux.c`). `libdbus` loads that library itself on the usual desktops, so nothing
 weighs less, and GIO would bring in all of GLib.
 
+Corrections and pull requests read other apps over the accessibility bus, AT-SPI (`linux/field_linux.c`; `win/field_win.c`
+uses UI Automation). GTK apps share their text there by themselves. Chromium and Electron apps do so when
+started with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. Terminals are never read on Linux.
+
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
 

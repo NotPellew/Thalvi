@@ -50,23 +50,22 @@ static int follow_colors(sd_bus *bus) {
         "ss", COLORS, COLOR_SCHEME);
 }
 
-// Waits until the bus or the app wants something; without a bus, until it is time to try again.
-static void wait_for_work(sd_bus *bus) {
-    struct pollfd wanted[] = {{.fd = wake, .events = POLLIN}, {.fd = -1}};
-    int timeout = RETRY_MS;
+void bus_wait(sd_bus *bus, int bell, int idle_ms) {
+    struct pollfd wanted[] = {{.fd = bell, .events = POLLIN}, {.fd = -1}};
+    int timeout = idle_ms;
     uint64_t due;
     if (bus) {
         wanted[1] = (struct pollfd){.fd = sd_bus_get_fd(bus), .events = (short)sd_bus_get_events(bus)};
-        timeout = -1;
         if (sd_bus_get_timeout(bus, &due) >= 0 && due != UINT64_MAX) {
             struct timespec clock;
             clock_gettime(CLOCK_MONOTONIC, &clock);
             uint64_t now = (uint64_t)clock.tv_sec * 1000000 + (uint64_t)clock.tv_nsec / 1000;
-            timeout = due > now ? (int)((due - now) / 1000 + 1) : 0;
+            int left = due > now ? (int)((due - now) / 1000 + 1) : 0;
+            if (timeout < 0 || left < timeout) timeout = left;
         }
     }
     eventfd_t rung;
-    if (poll(wanted, 2, timeout) > 0 && wanted[0].revents) eventfd_read(wake, &rung);
+    if (poll(wanted, 2, timeout) > 0 && wanted[0].revents) eventfd_read(bell, &rung);
 }
 
 static void *run(void *) {
@@ -83,7 +82,8 @@ static void *run(void *) {
         if (err >= 0) err = tray_serve(bus, fresh);
         while (err >= 0 && (err = sd_bus_process(bus, nullptr)) > 0) {}
         if (err < 0) bus = sd_bus_close_unref(bus);
-        wait_for_work(bus);
+        // Without a bus, until it is time to try again.
+        bus_wait(bus, wake, bus ? -1 : RETRY_MS);
     }
     // A panel drops the icon of a program that leaves the bus.
     sd_bus_close_unref(bus);
