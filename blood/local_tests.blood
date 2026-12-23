@@ -118,7 +118,7 @@ test "a session is told in plain words why there is no model" {
             let s = LocalSession.open(speech, settings)
             let t = Transcript {}
             let why = try { while !s.hear(mut t, 1_000)? {}; "" } catch { SpeechError { reason } => reason }
-            assert why.contains("not downloaded")
+            assert why.contains("missing or damaged")
             LocalSession.close(move s)
             std.sync.Channel.close(orders)
             let _ = std.tasks.Task.join(move worker)

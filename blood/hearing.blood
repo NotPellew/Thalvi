@@ -22,8 +22,11 @@ pub fn Recognizer.from_settings(json: str) -> Recognizer fails { std.json.Bad, N
 /// The settings of the model on this computer, when that is chosen.
 pub fn Recognizer.local(r: Recognizer) -> Option<LocalSettings> { if r is .Local(l) { .Some(l.clone()) } else { .None } }
 
-/// What to tell the user when it fails.
-pub fn Recognizer.failure(r: Recognizer) -> str { if r is .Local(_) { "Speech recognition failed." } else { "The speech server failed." } }
+/// What to tell the user when it fails for `reason`. What goes wrong on this computer is theirs to mend, so that is said.
+pub fn Recognizer.failure(r: Recognizer, reason: str) -> str {
+    if !(r is .Local(_)) || reason.is_empty() { return "The speech server failed." }
+    "${std.text.upper(reason[0..1])}${reason[1..]}."
+}
 
 /// An open recognition, to be closed exactly once.
 pub linear struct Hearing {

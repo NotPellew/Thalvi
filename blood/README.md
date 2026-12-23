@@ -28,7 +28,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Speech model on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
   words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. It needs
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
-  about 0.8 GB with a model loaded. An i7-10510U took about a second when idle threads still spun, which they no longer do.
+  about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
+  little else runs.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
