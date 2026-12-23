@@ -7,6 +7,10 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 - **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while F8 is held,
   then pastes the text if the same window is still in front, and otherwise only copies it.
+- **Hands-free:** a tap on F8 starts a dictation that goes on without the key. It ends with another tap, or with an ending
+  phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
+  the sentence before it. Without new words it stops after a minute, and only copies the text. The pause and limits come
+  from the settings too.
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it.
 - **Overlay:** Thalvi's Plain look in its dark colours, with the words as they are heard. Blood draws it, text included
@@ -14,7 +18,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
-  internal value. Nothing calls it yet; dictating without holding a key will need it to hear when you stop.
+  internal value. It hears the quiet after an ending phrase.
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
@@ -32,8 +36,16 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Pasting only when the detector heard three 80 ms frames of speech. Dropped: without it, the speech server already returned
   nothing for silence, hiss, fan noise and typing, so it could only lose quiet speech.
 
+- Taking "scratch that" from finished stretches of speech, as Thalvi does. Dropped: the realtime server finishes none while
+  audio keeps coming, not even after 3 s of silence, so the phrase works on sentences in the text.
+- Asking the server for a final text after "paste that". Dropped: it rewrites the whole text each time and could garble the
+  phrase, and the words had already stood through the quiet.
+
 ## Missing
 
+- Starting by voice: the wake words need a way to run their ONNX models.
+- The endings "submit", "do that" and "write that out", which stay in the text as words.
+- Keeping the text of a dictation when the connection to the speech server breaks.
 - In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.

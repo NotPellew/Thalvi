@@ -1,5 +1,5 @@
 /// Tells speech from noise: a port of WebRTC's voice activity detector for 16 kHz audio in 20 ms
-/// parts and its "aggressive" mode, which is what Thalvi uses. See LICENSE-webrtc.
+/// parts and its "very aggressive" mode, which Thalvi uses while it waits for a dictation to end. See LICENSE-webrtc.
 ///
 /// The original is fixed-point C whose results depend on 16-bit wrapping, so every value here is an
 /// `i32` and `w` marks each place where the C code stores into an `int16_t`.
@@ -27,9 +27,9 @@ priv const MAX_NOISE: [i32; 6] = [9_216, 9_088, 8_960, 8_832, 8_704, 8_576]
 priv const MIN_MEANS: [i32; 2] = [640, 768]
 priv const MIN_STD: i32 = 384
 
-// The aggressive mode's settings for 20 ms parts.
-priv const BAND_THRESHOLD: i32 = 78
-priv const TOTAL_THRESHOLD: i32 = 260
+// The very aggressive mode's settings for 20 ms parts.
+priv const BAND_THRESHOLD: i32 = 94
+priv const TOTAL_THRESHOLD: i32 = 1_050
 priv const SHORT_HANGOVER: i32 = 3
 priv const LONG_HANGOVER: i32 = 5
 priv const LONG_SPEECH: i32 = 6

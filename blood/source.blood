@@ -12,8 +12,9 @@ pub struct MicStalled {}
 /// Where dictation gets its audio.
 pub linear struct Source {
     priv input: Input
-    /// Samples already played from a recording.
+    /// Samples already played from a recording, and when it started.
     priv at: u64 = 0
+    priv started: u64
 }
 
 linear enum Input {
@@ -22,9 +23,13 @@ linear enum Input {
     Recording(audio.WavClip)
 }
 
-pub fn Source.microphone() -> Source needs { MicSys } fails { MicError } { Source { input: .Live(Mic.open()?) } }
+pub fn Source.microphone() -> Source needs { MicSys, std.sys.Clock } fails { MicError } {
+    Source { input: .Live(Mic.open()?), started: std.sys.Clock.now() }
+}
 
-pub fn Source.recording(move clip: audio.WavClip) -> Source { Source { input: .Recording(clip) } }
+pub fn Source.recording(move clip: audio.WavClip) -> Source needs { std.sys.Clock } {
+    Source { input: .Recording(clip), started: std.sys.Clock.now() }
+}
 
 pub fn Source.rate(s: Source) -> u32 {
     match s.input {
@@ -43,7 +48,9 @@ pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, std.
         }
         .Recording(clip) => {
             std.sys.Clock.sleep(std.time.millis(10))
-            let n = clip.sample_rate.to_u64() / 100
+            // By the clock: Windows can sleep half as long again as asked.
+            let due = (std.sys.Clock.now() - s.started) / 1_000_000 * clip.sample_rate.to_u64() / 1_000
+            let n = std.num.min(due - s.at, out.len())
             for i in 0..n {
                 out[i] = if s.at + i < clip.samples.len() { clip.samples[s.at + i] } else { 0.0 }
             }
@@ -55,7 +62,7 @@ pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, std.
 }
 
 pub fn Source.close(move s: Source) needs { MicSys } {
-    let Source { input, at: _ } = move s
+    let Source { input, at: _, started: _ } = move s
     match move input {
         .Live(mic) => Mic.close(move mic)
         .Recording(_) => ()

@@ -41,14 +41,16 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() != 0 && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
-            let server = Server.from_settings(std.sys.Fs.read_text(settings_path())?)?
+            let settings = std.sys.Fs.read_text(settings_path())?
+            let server = Server.from_settings(settings)?
+            let endings = Endings.from_settings(settings)?
             let source = if args.len() == 2 {
                 Source.recording(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)
             } else {
                 Source.microphone()?
             }
             defer Source.close(move source)
-            dictate(server, mut source)?
+            dictate(server, endings, mut source)?
             0
         } catch {
             Usage {} => { std.sys.Stdio.eprintln(USAGE); 2 }

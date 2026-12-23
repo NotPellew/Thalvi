@@ -99,6 +99,8 @@ priv const WORDS_FONTS: [str; 12] = [
 @derive(Eq)
 pub enum Stage {
     Listening
+    /// Listening without the key being held.
+    HandsFree
     /// The key is up and the last words are on their way.
     Finishing
     Done(str)
@@ -436,9 +438,9 @@ pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys } {
 priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
     let .Some(p) = o.paint.take() else { return }
     svg.canvas_clear(mut p.canvas, 0)
-    let caret = o.stage is .Listening && since_ms(o.changed) / CARET_MS % 2 == 0
+    let caret = (o.stage is .Listening || o.stage is .HandsFree) && since_ms(o.changed) / CARET_MS % 2 == 0
     paint_pill(mut p, o.stage, o.label, o.message, o.ripple)
-    let live = o.stage is .Listening || o.stage is .Finishing
+    let live = o.stage is .Listening || o.stage is .HandsFree || o.stage is .Finishing
     if live { paint_card(mut p, o.words, transcript, caret) }
     o.visible = OverlaySys.overlay_show(p.canvas.width.to_u32(), p.canvas.height.to_u32(), p.canvas.pixels) >= 0
     o.paint = .Some(move p)
@@ -447,11 +449,12 @@ priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys,
 priv fn paint_pill(mut p: Paint, stage: Stage, label: Face, message: Face, ripple: Ripple) {
     let (text, color, border) = match stage {
         .Listening => ("LISTENING", MUTED, LINE)
+        .HandsFree => ("LISTENING · TAP F8 TO STOP", MUTED, LINE)
         .Finishing => ("FINISHING…", MUTED, LINE)
         .Done(text) => (text.clone(), DONE, DONE)
         .Failed(text) => (text.clone(), FAILED, FAILED)
     }
-    let live = stage is .Listening || stage is .Finishing
+    let live = stage is .Listening || stage is .HandsFree || stage is .Finishing
     let marks = if live { RIBBON_WIDTH + GAP } else { 0.0 }
     let face = if live { label } else { message }
     let letters = face.letters(text)

@@ -51,7 +51,7 @@ priv fn trace(seconds: u64, seed: u32) -> (u64, u64) {
 }
 
 test "the detector matches WebRTC's own, state and all" {
-    assert trace(20, 1) == (3_696_283_982_158_993_873, 629)
-    assert trace(20, 2) == (109_546_067_064_766_941, 768)
-    assert trace(20, 3) == (9_447_666_894_940_811_675, 746)
+    assert trace(20, 1) == (1_840_502_063_578_160_487, 628)
+    assert trace(20, 2) == (9_698_690_451_971_155_434, 732)
+    assert trace(20, 3) == (11_004_100_002_206_006_164, 684)
 }

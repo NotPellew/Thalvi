@@ -97,6 +97,7 @@ pub fn Session.hear(mut s: Session, mut t: Transcript, wait_ms: u64) -> bool nee
     while s.next_text(wait)? is .Some(text) {
         let event = SpeechEvent.parse(text) ?? .Failed("the speech server sent a message that is not JSON")
         if event is .Failed(reason) { fail SpeechError { reason: reason.clone() } }
+        if event is .Ignored { continue }
         t.apply(event)
         any = true
         wait = 0

@@ -1,0 +1,130 @@
+namespace thalvi
+
+/// What a phrase does when a hands-free dictation ends with it.
+@derive(Copy, Eq, Show)
+pub enum Ending {
+    Paste
+    /// Drops the sentence it follows.
+    Scratch
+    /// Drops everything.
+    Cancel
+}
+
+/// The spoken phrases that end or correct a hands-free dictation, and when it ends without one.
+pub struct Endings {
+    priv phrases: Vec<(str, Ending)>
+    /// The quiet that must follow a phrase: words after it mean it was part of the text.
+    pub pause_ms: u64
+    /// The longest time without new words, and the longest dictation.
+    pub idle_ms: u64
+    pub max_ms: u64
+}
+
+/// The phrases, pause and limits in Thalvi's `desktop.json`, with Thalvi's defaults for what it leaves out.
+pub fn Endings.from_settings(json: str) -> Endings fails { std.json.Bad } {
+    let settings = std.json.Cursor.new(json)
+    let phrases: Vec<(str, Ending)> = []
+    if settings.opt_field("endings")? is .Some(entries) {
+        let actions = entries.decode<Map<str, str>>()?
+        for phrase in actions.keys_view() {
+            let action = actions.get_cloned_str(phrase) ?? ""
+            let ending = if action == "paste" { Ending.Paste } else if action == "scratch" { Ending.Scratch }
+                else if action == "cancel" { Ending.Cancel } else { continue }
+            phrases.push((phrase.clone(), ending))
+        }
+    } else {
+        phrases = [("paste that", Ending.Paste), ("finish dictation", Ending.Paste), ("scratch that", Ending.Scratch), ("never mind", Ending.Cancel)]
+    }
+    let pause = if settings.opt_field("ending_pause")? is .Some(pauses) { pauses.f64_or("paste", 0.7)? } else { 0.7 }
+    let endings = Endings { phrases, pause_ms: (pause * 1_000.0).to_u64(), idle_ms: 60_000, max_ms: 300_000 }
+    if settings.opt_field("capture_limits")? is .Some(limits) {
+        endings.idle_ms = limits.u64_or("idle", 60)? * 1_000
+        endings.max_ms = limits.u64_or("max", 300)? * 1_000
+    }
+    endings
+}
+
+/// What `text` ends with, and the text before that phrase. The longest phrase wins.
+pub fn Endings.find(e: Endings, text: str) -> Option<(Ending, str)> {
+    let said = words(text)
+    let best: u64 = 0
+    let found: Option<(Ending, str)> = .None
+    for (phrase, ending) in e.phrases {
+        let wanted = words(phrase)
+        let n = wanted.len()
+        if n <= best || n > said.len() { continue }
+        let first = said.len() - n
+        let same = true
+        for i in 0..n {
+            let (from, to) = said[first + i]
+            let (a, b) = wanted[i]
+            if !std.text.eq_fold(text[from..to], phrase[a..b]) { same = false }
+        }
+        if !same { continue }
+        let (at, _) = said[first]
+        best = n
+        found = .Some((ending, text[0..at].trim()))
+    }
+    found
+}
+
+/// `text` without the sentences that were scratched. This works on the text and not on finished
+/// stretches of speech, because a server may finish none before the end.
+pub fn Endings.corrected(e: Endings, text: str) -> str {
+    let kept: Vec<str> = []
+    let start: u64 = 0
+    for at in 0..text.len() {
+        let last = at + 1 == text.len()
+        let b = text.byte(at)
+        if !last && !((b == 46 || b == 33 || b == 63) && text.byte(at + 1) == 32) { continue }
+        let sentence = text[start..at + 1].trim()
+        start = at + 1
+        if e.find(sentence) is .Some((ending, before)) && ending is .Scratch {
+            // On its own it means the sentence before.
+            if before.is_empty() { let _ = kept.try_pop() }
+        } else { kept.push(sentence) }
+    }
+    let out = ""
+    for sentence in kept {
+        if !out.is_empty() { out.push(" ") }
+        out.push(sentence)
+    }
+    out
+}
+
+/// Where each word starts and ends, without the punctuation around it.
+priv fn words(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for at in 0..text.len() {
+        if is_separator(text.byte(at)) {
+            if at > start { out.push((start, at)) }
+            start = at + 1
+        }
+    }
+    if text.len() > start { out.push((start, text.len())) }
+    out
+}
+
+priv fn is_separator(b: u8) -> bool {
+    b <= 32 || b == 46 || b == 33 || b == 63 || b == 44 || b == 59 || b == 58
+}
+
+/// How long nobody has spoken.
+pub struct Quiet {
+    priv framer: Framer
+    priv voice: Voice
+    priv parts: u64 = 0
+}
+
+pub fn Quiet.new(rate: u32) -> Quiet { Quiet { framer: Framer.new(rate, SAMPLE_RATE), voice: Voice.new() } }
+
+pub fn Quiet.hear(mut q: Quiet, samples: [f32]) {
+    let pcm: Vec<i16> = []
+    q.framer.push(samples) { frame => for s in frame { pcm.push(s) } }
+    for i in 0..pcm.len() / VOICE_PART {
+        q.parts = if q.voice.hears(pcm[i * VOICE_PART..(i + 1) * VOICE_PART]) { 0 } else { q.parts + 1 }
+    }
+}
+
+pub fn Quiet.ms(q: Quiet) -> u64 { q.parts * 20 }

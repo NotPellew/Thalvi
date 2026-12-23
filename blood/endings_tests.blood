@@ -1,0 +1,55 @@
+namespace thalvi
+
+priv const SETTINGS: str = r#"{"endings": {"never mind": "cancel", "Paste that": "paste", "please paste that": "paste",
+    "scratch that": "scratch", "submit": "submit", "übernimm das": "paste"},
+    "ending_pause": {"paste": 1.5, "task": 2.5}, "capture_limits": {"idle": 20, "max": 90}}"#
+
+priv fn ends(e: Endings, text: str) -> str {
+    match e.find(text) {
+        .Some((ending, before)) => "$ending|$before"
+        .None => "no"
+    }
+}
+
+test "a phrase ends the dictation only as its last words" {
+    let e = Endings.from_settings(SETTINGS)?
+    assert e.pause_ms == 1_500 && e.idle_ms == 20_000 && e.max_ms == 90_000
+    assert ends(e, "Hello there. Paste that.") == "Ending.Paste|Hello there."
+    assert ends(e, "Hello, paste, that!") == "Ending.Paste|Hello,"
+    assert ends(e, "Hello please paste that") == "Ending.Paste|Hello"
+    assert ends(e, "Grüße Übernimm das.") == "Ending.Paste|Grüße"
+    assert ends(e, "never mind") == "Ending.Cancel|"
+    assert ends(e, "One. Two scratch that") == "Ending.Scratch|One. Two"
+    assert ends(e, "paste that into the box") == "no"
+    assert ends(e, "copypaste that") == "no"
+    assert ends(e, "I submit") == "no"
+    assert ends(e, "that") == "no" && ends(e, "") == "no"
+}
+
+test "scratching drops one sentence" {
+    let e = Endings.from_settings(SETTINGS)?
+    assert e.corrected("One. Two is bad. Scratch that. Three.") == "One. Three."
+    assert e.corrected("One. Two is bad, so scratch that. Three") == "One. Three"
+    assert e.corrected("One! Two? Scratch that. Scratch that.") == ""
+    assert e.corrected("Scratch that.") == "" && e.corrected("") == ""
+    assert e.corrected("Scratch that itch. Version 1.5 is out.") == "Scratch that itch. Version 1.5 is out."
+}
+
+test "settings without endings get Thalvi's own" {
+    let e = Endings.from_settings("{}")?
+    assert e.pause_ms == 700 && e.idle_ms == 60_000 && e.max_ms == 300_000
+    assert ends(e, "Done. Finish dictation.") == "Ending.Paste|Done."
+}
+
+test "quiet counts from the last speech" {
+    let q = Quiet.new(16_000)
+    let buzz: Vec<f32> = []
+    for i in 0..16_000i32 { buzz.push(((i * 140) % 16_000 - 8_000).to_f32() / 32_000.0) }
+    let silence: Vec<f32> = Vec.filled(16_000, 0.0)
+    q.hear(silence)
+    let before = q.ms()
+    q.hear(buzz)
+    let during = q.ms()
+    q.hear(silence)
+    assert before >= 900 && during < 100 && q.ms() >= 800 && q.ms() <= 960
+}
