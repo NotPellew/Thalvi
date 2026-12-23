@@ -213,11 +213,30 @@ static int32_t copy(OrtValue *value, ONNXTensorElementDataType type, void *out, 
     return 0;
 }
 
+// Keeps the first of an encoder's `outputs` for thalvi_onnx_encoded, and tells how many channels and frames it has.
+static int32_t keep(Network *n, OrtValue *outputs[MOST_VALUES], uint64_t *channels, uint64_t *frames, char *why, size_t room) {
+    OrtTensorTypeAndShapeInfo *info;
+    int64_t shape[3] = {};
+    size_t rank = 0;
+    if (check(api->GetTensorTypeAndShape(outputs[0], &info), why, room)) return 1;
+    int32_t failed = check(api->GetDimensionsCount(info, &rank), why, room) ||
+                     (rank != 3 ? refuse("its results have another shape", why, room) : check(api->GetDimensions(info, shape, 3), why, room));
+    api->ReleaseTensorTypeAndShapeInfo(info);
+    if (failed) return 1;
+    if (n->encoded) api->ReleaseValue(n->encoded);
+    n->encoded = outputs[0];
+    outputs[0] = nullptr;
+    *channels = (uint64_t)shape[1];
+    *frames = (uint64_t)shape[2];
+    return 0;
+}
+
 // Runs a cache-aware encoder on `window` frames of `features`, stored bin by bin. `channel_shape` and `time_shape` hold
-// three sizes each. The caches are replaced only when all went well. `frames` is how many frames thalvi_onnx_encoded has.
+// three sizes each. The caches are replaced only when all went well. thalvi_onnx_encoded then has `frames`
+// frames of `channels`.
 int32_t thalvi_onnx_encode(uint64_t handle, const float *features, size_t values, uint64_t window, const int64_t *channel_shape, size_t channel_rank,
                            const int64_t *time_shape, size_t time_rank, float *channel, size_t channel_count, float *time, size_t time_count,
-                           int64_t *cached, uint64_t *frames, char *why, size_t room) {
+                           int64_t *cached, uint64_t *channels, uint64_t *frames, char *why, size_t room) {
     Network *n = (Network *)handle;
     if (!window || channel_rank != 3 || time_rank != 3) return refuse("its sizes make no sense", why, room);
     int64_t length = (int64_t)window;
@@ -230,28 +249,32 @@ int32_t thalvi_onnx_encode(uint64_t handle, const float *features, size_t values
     inputs[0].rank = 3;
     inputs[2].rank = inputs[3].rank = 4;
     OrtValue *outputs[MOST_VALUES] = {};
-    int32_t failed = run(n, inputs, 5, outputs, why, room);
-    int64_t shape[3] = {}, now = 0;
-    if (!failed) {
-        OrtTensorTypeAndShapeInfo *info;
-        size_t rank = 0;
-        failed = check(api->GetTensorTypeAndShape(outputs[0], &info), why, room);
-        if (!failed) {
-            failed = check(api->GetDimensionsCount(info, &rank), why, room) ||
-                     (rank != 3 ? refuse("its results have another shape", why, room) : check(api->GetDimensions(info, shape, 3), why, room));
-            api->ReleaseTensorTypeAndShapeInfo(info);
-        }
-    }
-    failed = failed || copy(outputs[4], ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &now, 1, why, room) ||
-             copy(outputs[2], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, channel, channel_count, why, room) ||
-             copy(outputs[3], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, time, time_count, why, room);
-    if (!failed) {
-        if (n->encoded) api->ReleaseValue(n->encoded);
-        n->encoded = outputs[0];
-        outputs[0] = nullptr;
-        *cached = now;
-        *frames = (uint64_t)shape[2];
-    }
+    int64_t now = 0;
+    int32_t failed = run(n, inputs, 5, outputs, why, room) || copy(outputs[4], ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &now, 1, why, room) ||
+                     copy(outputs[2], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, channel, channel_count, why, room) ||
+                     copy(outputs[3], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, time, time_count, why, room) || keep(n, outputs, channels, frames, why, room);
+    if (!failed) *cached = now;
+    release(outputs);
+    return failed;
+}
+
+// Runs an encoder that takes a whole window: `window` frames of `features`, stored bin by bin, of which `valid` are speech, and
+// the language's `prompt` unless that is negative. `count` is how many of the `frames` come from speech.
+int32_t thalvi_onnx_encode_window(uint64_t handle, const float *features, size_t values, uint64_t window, uint64_t valid, int64_t prompt, uint64_t *channels,
+                                  uint64_t *frames, uint64_t *count, char *why, size_t room) {
+    Network *n = (Network *)handle;
+    if (!window) return refuse("its sizes make no sense", why, room);
+    int64_t length = (int64_t)valid, spoken = 0;
+    Input inputs[] = {floats(features, values), {ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &length, sizeof length, {1}, 1},
+                      {ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &prompt, sizeof prompt, {1}, 1}};
+    inputs[0].rank = 3;
+    inputs[0].shape[0] = 1;
+    inputs[0].shape[1] = (int64_t)(values / window);
+    inputs[0].shape[2] = (int64_t)window;
+    OrtValue *outputs[MOST_VALUES] = {};
+    int32_t failed = run(n, inputs, prompt < 0 ? 2 : 3, outputs, why, room) ||
+                     copy(outputs[1], ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &spoken, 1, why, room) || keep(n, outputs, channels, frames, why, room);
+    if (!failed) *count = spoken > 0 ? (uint64_t)spoken : 0;
     release(outputs);
     return failed;
 }

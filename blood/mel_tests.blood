@@ -13,6 +13,13 @@ priv fn noise(len: u64) -> Vec<f32> {
 
 priv struct Expected { frame: u64, head: [f32; 6], sum: f32, last: f32 }
 
+priv fn Expected.fits(e: Expected, out: [f32]) -> bool {
+    let sum: f32 = 0.0
+    for i in 0..MEL_BINS { sum += out[e.frame * MEL_BINS + i] }
+    for i in 0..6u64 { if (out[e.frame * MEL_BINS + i] - e.head[i]).abs() >= 0.002 { return false } }
+    (out[e.frame * MEL_BINS + 127] - e.last).abs() < 0.002 && (sum - e.sum).abs() < 0.2
+}
+
 test "frames match kaldi-native-fbank however the samples arrive" {
     // From its OnlineFbank with sherpa-onnx's options for NeMo, as in Thalvi's own test.
     let expected = [
@@ -33,10 +40,23 @@ test "frames match kaldi-native-fbank however the samples arrive" {
         }
         assert out.len() == 24 * MEL_BINS
         for e in expected {
-            let sum: f32 = 0.0
-            for i in 0..MEL_BINS { sum += out[e.frame * MEL_BINS + i] }
-            for i in 0..6u64 { assert (out[e.frame * MEL_BINS + i] - e.head[i]).abs() < 0.002 }
-            assert (out[e.frame * MEL_BINS + 127] - e.last).abs() < 0.002 && (sum - e.sum).abs() < 0.2
+            assert e.fits(out)
         }
     }
+}
+
+test "features of a whole buffer match NeMo's" {
+    // From its FilterbankFeatures with the unified model's settings, as in Thalvi's own test.
+    let expected = [
+        Expected { frame: 0, head: [0.123, -0.1164, -0.0739, -0.5342, -0.8301, -1.6341], sum: -109.075, last: -2.1645 },
+        Expected { frame: 1, head: [-0.3904, -0.7264, -0.5874, -0.2659, -0.2386, -0.3639], sum: -6.863, last: -0.9049 },
+        Expected { frame: 10, head: [-0.0101, -0.8095, -1.4228, -0.4722, 0.259, 0.5591], sum: -24.866, last: -0.9676 },
+        Expected { frame: 24, head: [1.3464, 1.2346, 0.9802, 0.2305, 0.4131, 0.8246], sum: 30.787, last: 0.2888 },
+    ]
+    let tables = MelTables.new()
+    let out = tables.whole(noise(4_000))
+    assert out.len() == 25 * MEL_BINS
+    for e in expected { assert e.fits(out) }
+    // Digital silence has nothing to amplify.
+    for value in tables.whole(Vec.filled(3_200, 0.0f32)) { assert value == 0.0 }
 }

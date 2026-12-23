@@ -1,0 +1,141 @@
+/// One dictation heard by a model on this computer: cuts what comes out of it into partial and final texts.
+namespace thalvi
+
+/// Silence after speech that ends a stretch of it.
+priv const ENDPOINT_MS: u64 = 600
+/// Blank frames to wait for words that the look-ahead found before the stretch ends anyway.
+priv const HOLD_FRAMES: u64 = 4
+
+@derive(Copy, Eq)
+pub enum StretchEnd {
+    GoesOn
+    /// It is over unless words that were already spoken are still to come out.
+    Unsure
+    Over
+}
+
+/// The words since the last final text. The model hears a word some frames after it is spoken, so a pause alone does not
+/// end a stretch while such words are on their way.
+pub struct Stretch {
+    pub tokens: Vec<u64> = []
+    priv blanks: u64 = 0
+    /// Whether the model was asked for words to come in this silence.
+    priv looked: bool = false
+    priv shown: str = ""
+}
+
+/// Takes the tokens of the next encoded frame, which lasts `frame_ms`.
+pub fn Stretch.take(mut s: Stretch, tokens: [u64], frame_ms: u64) -> StretchEnd {
+    if tokens.is_empty() { s.blanks += 1 } else {
+        for token in tokens { s.tokens.push(token) }
+        // A frame with tokens ends in a blank too.
+        s.blanks = 1
+        s.looked = false
+    }
+    let enough = (ENDPOINT_MS + frame_ms - 1) / frame_ms
+    if s.tokens.is_empty() || s.blanks < enough { return .GoesOn }
+    if s.looked { return if s.blanks >= enough + HOLD_FRAMES { .Over } else { .GoesOn } }
+    s.looked = true
+    .Unsure
+}
+
+/// The text of `tokens`.
+pub fn spell(tokens: [u64], pieces: [str]) -> str {
+    let out = ""
+    for token in tokens { if token < pieces.len() { out.push(pieces[token]) } }
+    out.replace(WORD_START, " ").trim()
+}
+
+/// One dictation.
+pub struct Recognition {
+    priv search: Search
+    /// Only the one that fits the model's encoder is used.
+    priv cached: Cached
+    priv window: Window
+    priv revising: Revising
+    priv stretch: Stretch
+}
+
+pub fn Recognition.new(model: Transducer) -> Recognition {
+    let cached = if model.layout is .Cached(shape) { Cached.new(shape) } else { Cached {} }
+    Recognition { search: Search {}, cached, window: Window {}, revising: Revising.new(), stretch: Stretch {} }
+}
+
+priv fn to_samples(pcm: [i16]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(pcm.len())
+    for s in pcm { out.push(s.to_f32() / 32_768.0) }
+    out
+}
+
+/// Whether words that were already spoken are still to come out.
+priv fn Recognition.has_pending(r: Recognition, model: Transducer) -> bool needs { OnnxSys } fails { SpeechError } {
+    match model.layout {
+        .Window(shape) => r.window.has_pending(r.search, model, shape)?
+        .Cached(shape) => {
+            for tokens in r.cached.look_ahead(r.search, model, shape)? { if !tokens.is_empty() { return true } }
+            false
+        }
+        .Whole => false
+    }
+}
+
+/// Ends the stretch. The predictor keeps its text and the encoder its sound; only the word list starts afresh.
+priv fn Recognition.settle(mut r: Recognition, model: Transducer, mut out: Vec<SpeechEvent>) {
+    if r.stretch.tokens.is_empty() { return }
+    out.push(.Final(spell(r.stretch.tokens, model.pieces)))
+    r.stretch = Stretch {}
+    r.search.place = 0
+    r.window.ended = true
+}
+
+/// Hears more 16 kHz audio, in whole frames of 80 ms, and returns what became of the text.
+pub fn Recognition.hear(mut r: Recognition, model: Transducer, pcm: [i16]) -> Vec<SpeechEvent> needs { OnnxSys } fails { SpeechError } {
+    let frames = match model.layout {
+        .Cached(shape) => r.cached.push(mut r.search, model, shape, to_samples(pcm))?
+        .Window(shape) => r.window.push(mut r.search, model, shape, to_samples(pcm))?
+        .Whole => return r.revising.hear(model, pcm)?
+    }
+    let out: Vec<SpeechEvent> = []
+    for tokens in frames {
+        let over = match r.stretch.take(tokens, model.sizes.subsampling * MEL_HOP / 16) {
+            .GoesOn => false
+            .Over => true
+            .Unsure => !r.has_pending(model)?
+        }
+        if over { r.settle(model, mut out) }
+    }
+    let text = spell(r.stretch.tokens, model.pieces)
+    if text != r.stretch.shown {
+        out.push(.Partial(text.clone()))
+        r.stretch.shown = text
+    }
+    out
+}
+
+/// Hears the last of the audio and returns the last final text, with the words the model had not brought out yet.
+pub fn Recognition.finish(mut r: Recognition, model: Transducer, pcm: [i16]) -> Vec<SpeechEvent> needs { OnnxSys } fails { SpeechError } {
+    let out: Vec<SpeechEvent> = []
+    let last: Vec<Vec<u64>> = []
+    match model.layout {
+        .Whole => {
+            out = r.revising.hear(model, pcm)?
+            for event in r.revising.finish(model)? { out.push(event.clone()) }
+            return out
+        }
+        .Cached(shape) => {
+            if !pcm.is_empty() { out = r.hear(model, pcm)? }
+            last = r.cached.look_ahead(r.search, model, shape)?
+        }
+        .Window(shape) => {
+            // With nothing new, the end leaves no trace, as more audio may follow.
+            let at_once = if pcm.is_empty() { Option.Some(r.window.look_ahead(r.search, model, shape)?) } else { r.window.finish(mut r.search, model, shape, to_samples(pcm))? }
+            if at_once is .Some(frames) { last = frames.clone() } else {
+                out = r.hear(model, pcm)?
+                last = r.window.look_ahead(r.search, model, shape)?
+            }
+        }
+    }
+    for tokens in last { for token in tokens { r.stretch.tokens.push(token) } }
+    r.settle(model, mut out)
+    out
+}

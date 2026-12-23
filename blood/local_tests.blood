@@ -49,9 +49,9 @@ test "the active entry of the settings chooses the model" {
     assert folder.contains("/my/model")
 }
 
-/// What `hear` fails with, if it does.
-priv fn trouble(mut s: LocalSession, mut t: Transcript) -> str needs { std.sys.Clock } {
-    try { let _ = s.hear(mut t, 0)?; "" } catch { SpeechError { reason } => reason }
+/// What sending more audio fails with, if it does.
+priv fn trouble(mut s: LocalSession) -> str needs { std.sys.Clock } {
+    try { s.send([])?; "" } catch { SpeechError { reason } => reason }
 }
 
 priv const NEMOTRON_SETTINGS: LocalSettings = LocalSettings { model: .Nemotron, phrases: [] }
@@ -70,17 +70,17 @@ test "a session hears only its own words and knows when the last ones came" {
         // The model has the session, a whole frame, one filled up with silence, and the end.
         assert speech.orders.len() == 4
         let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(0) })
-        let _ = speech.heard.try_send(Heard { id: 7, news: .Heard([.Final("from before")]) })
-        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard([.Partial("Please")]) })
-        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard([]) })
+        let _ = speech.heard.try_send(Heard { id: 7, news: .Heard { frames: 1, events: [.Final("from before")] } })
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard { frames: 1, events: [.Partial("Please")] } })
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard { frames: 1, events: [] } })
         assert s.hear(mut t, 0)? && !s.is_loading() && !s.is_done() && t.text() == "Please" && t.is_open()
-        let _ = speech.heard.try_send(Heard { id: 1, news: .Ended([.Final("Please send")]) })
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Ended { frames: 0, events: [.Final("Please send")] } })
         assert s.hear(mut t, 0)? && s.is_done() && t.text() == "Please send" && !t.is_open()
         assert !s.hear(mut t, 0)?
     }
 }
 
-test "a session fails once the model is three seconds behind, not while it loads" {
+test "a session fails once the model is three seconds behind, not while it loads or finishes" {
     provide { std.sys.Clock.Test } {
         let speech = LocalSpeech.new()
         defer LocalSpeech.release(move speech)
@@ -90,16 +90,20 @@ test "a session fails once the model is three seconds behind, not while it loads
         let t = Transcript {}
         s.send(Vec.filled(1_280, 1i16))?
         std.sys.Clock.Test.advance(std.time.seconds(20))
-        assert trouble(mut s, mut t) == ""
+        assert trouble(mut s) == ""
         let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(std.sys.Clock.now()) })
         std.sys.Clock.Test.advance(std.time.millis(2_900))
-        assert trouble(mut s, mut t) == ""
-        // Words that were heard before it fell behind are kept.
+        assert trouble(mut s) == ""
+        // The next frame's time counts from when it was sent.
         s.send(Vec.filled(1_280, 1i16))?
-        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard([.Partial("Please")]) })
-        assert trouble(mut s, mut t) == ""
-        std.sys.Clock.Test.advance(std.time.millis(3_100))
-        assert trouble(mut s, mut t).contains("keep up") && t.text() == "Please"
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard { frames: 1, events: [.Partial("Please")] } })
+        std.sys.Clock.Test.advance(std.time.millis(2_900))
+        assert trouble(mut s) == ""
+        std.sys.Clock.Test.advance(std.time.millis(200))
+        assert trouble(mut s).contains("keep up with Nemotron Streaming")
+        // Without more audio, the last words may take their time.
+        s.end()
+        assert s.hear(mut t, 0)? && t.text() == "Please" && !s.is_done()
     }
 }
 

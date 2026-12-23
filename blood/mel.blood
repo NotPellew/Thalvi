@@ -1,6 +1,6 @@
-/// The log-mel features of the streaming speech model, made as the audio comes in. They match kaldi-native-fbank as
-/// sherpa-onnx sets it up for NeMo's transducers: 25 ms Hann windows every 10 ms, centred on their frame and reflected
-/// at the start, 0.97 pre-emphasis, a 512-point power spectrum and 128 Slaney mel bins up to 8 kHz.
+/// The log-mel features of the speech models: 25 ms Hann windows every 10 ms, 0.97 pre-emphasis, a 512-point power spectrum
+/// and 128 Slaney mel bins up to 8 kHz. `Mel` makes them as the audio comes in and matches kaldi-native-fbank as sherpa-onnx
+/// sets it up for NeMo's transducers. `MelTables.whole` makes them of a whole buffer and matches NeMo's own preprocessor.
 namespace thalvi
 
 pub const MEL_BINS: u64 = 128
@@ -11,6 +11,9 @@ priv const MEL_WINDOW: u64 = 400
 priv const FFT: u64 = 512
 priv const SPECTRUM: u64 = 257
 priv const PRE_EMPHASIS: f32 = 0.97
+/// What NeMo adds before the logarithm, and to the deviation each bin is divided by.
+priv const LOG_GUARD: f32 = 0.000000059604645
+priv const DEVIATION_GUARD: f32 = 0.00001
 
 /// A triangle over the spectrum: the first bin it covers and the weights from there on.
 priv struct MelFilter {
@@ -20,7 +23,9 @@ priv struct MelFilter {
 
 /// What every stream computes with.
 pub struct MelTables {
+    /// The Hann window as kaldi has it, and from 0 to 0 as NeMo does.
     priv window: Vec<f32>
+    priv closed: Vec<f32>
     priv filters: Vec<MelFilter>
     priv cosines: Vec<f32>
     priv sines: Vec<f32>
@@ -54,8 +59,11 @@ priv fn mel_filter(bin: u64) -> MelFilter {
 }
 
 pub fn MelTables.new() -> MelTables {
-    let t = MelTables { window: [], filters: [], cosines: [], sines: [] }
-    for i in 0..MEL_WINDOW { t.window.push(0.5 - 0.5 * cos32(std.f32.TAU * i.to_f32() / MEL_WINDOW.to_f32())) }
+    let t = MelTables { window: [], closed: [], filters: [], cosines: [], sines: [] }
+    for i in 0..MEL_WINDOW {
+        t.window.push(0.5 - 0.5 * cos32(std.f32.TAU * i.to_f32() / MEL_WINDOW.to_f32()))
+        t.closed.push(0.5 - 0.5 * cos32(std.f32.TAU * i.to_f32() / (MEL_WINDOW - 1).to_f32()))
+    }
     for bin in 0..MEL_BINS { t.filters.push(mel_filter(bin)) }
     for k in 0..FFT / 2 {
         let angle = 0.0 - std.f32.TAU * k.to_f32() / FFT.to_f32()
@@ -101,6 +109,15 @@ priv fn MelTables.transform(t: MelTables, mut re: [f32], mut im: [f32]) {
     }
 }
 
+priv fn MelFilter.energy(f: MelFilter, re: [f32], im: [f32]) -> f32 {
+    let energy: f32 = 0.0
+    for i in 0..f.weights.len() {
+        let at = f.first + i
+        energy += f.weights[i] * (re[at] * re[at] + im[at] * im[at])
+    }
+    energy
+}
+
 /// Where a stream of samples stands.
 pub struct Mel {
     /// The samples later frames still need. The first is number `offset` of the stream.
@@ -140,12 +157,40 @@ priv fn Mel.frame(m: Mel, tables: MelTables, mut out: Vec<f32>) {
         before = now
     }
     tables.transform(mut re, mut im)
-    for filter in tables.filters {
-        let energy: f32 = 0.0
-        for i in 0..filter.weights.len() {
-            let at = filter.first + i
-            energy += filter.weights[i] * (re[at] * re[at] + im[at] * im[at])
+    for filter in tables.filters { out.push(ln32(std.f32.max(filter.energy(re, im), std.f32.EPSILON))) }
+}
+
+/// The features of all of `speech`, one frame for each hop, every bin normalized over them.
+pub fn MelTables.whole(t: MelTables, speech: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let count = speech.len() / MEL_HOP
+    for number in 0..count {
+        let re: [f32; 512] = [0.0; 512]
+        let im: [f32; 512] = [0.0; 512]
+        for i in 0..MEL_WINDOW {
+            // Silence surrounds the buffer.
+            let from = number * MEL_HOP + i
+            if from < MEL_WINDOW / 2 || from - MEL_WINDOW / 2 >= speech.len() { continue }
+            let at = from - MEL_WINDOW / 2
+            re[i] = (speech[at] - (if at == 0 { 0.0 } else { speech[at - 1] * PRE_EMPHASIS })) * t.closed[i]
         }
-        out.push(ln32(std.f32.max(energy, std.f32.EPSILON)))
+        t.transform(mut re, mut im)
+        for filter in t.filters { out.push(ln32(filter.energy(re, im) + LOG_GUARD)) }
     }
+    for bin in 0..MEL_BINS {
+        if count == 0 { break }
+        // Measured from the first frame, so that a bin that stays the same has no deviation at all.
+        let first = out[bin]
+        let sum: f32 = 0.0
+        for n in 0..count { sum += out[n * MEL_BINS + bin] - first }
+        let mean = first + sum / count.to_f32()
+        let squares: f32 = 0.0
+        for n in 0..count {
+            let off = out[n * MEL_BINS + bin] - mean
+            squares += off * off
+        }
+        let deviation = (if count > 1 { (squares / (count - 1).to_f32()).sqrt() } else { 0.0 }) + DEVIATION_GUARD
+        for n in 0..count { out[n * MEL_BINS + bin] = (out[n * MEL_BINS + bin] - mean) / deviation }
+    }
+    out
 }

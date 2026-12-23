@@ -8,6 +8,8 @@ pub const LOCAL_RATE: u32 = 16_000
 
 /// Samples in the 80 ms frames the model is fed.
 priv const LOCAL_FRAME: u64 = 1_280
+/// The most frames heard at once, 1.28 s.
+priv const MAX_BATCH: u64 = 16
 /// How far behind the microphone the model may fall before the dictation stops.
 priv const KEEP_UP_MS: u64 = 3_000
 
@@ -51,10 +53,10 @@ pub enum Order {
 pub enum News {
     /// The model is loaded and hears from now on, a time of the clock.
     Ready(u64)
-    /// A frame was heard, with what became of the text.
-    Heard(Vec<SpeechEvent>)
+    /// So many frames were heard, with what became of the text.
+    Heard { frames: u64, events: Vec<SpeechEvent> }
     /// The same for the end of the audio.
-    Ended(Vec<SpeechEvent>)
+    Ended { frames: u64, events: Vec<SpeechEvent> }
     Failed(str)
 }
 
@@ -148,8 +150,7 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
 /// model, or needs this one loaded again after it failed.
 priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings, first: Order) -> Option<Order>
     needs { OnnxSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
-    if settings.model != .Nemotron { fail SpeechError { reason: "this speech model does not run in Blood yet, only Nemotron Streaming does" } }
-    let model = Transducer.load(data, runtime, settings.phrases)?
+    let model = Transducer.load(settings.model, data, runtime, settings.phrases)?
     defer Transducer.close(move model)
     let phrases = settings.phrases.clone()
     let session: u64 = 0
@@ -177,9 +178,19 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
             }
             .Drop => recognition = .None
             .Audio(_) | .End => {
+                let pcm: Vec<i16> = if order is .Audio(first_frame) { first_frame.clone() } else { [] }
+                let frames = pcm.len() / LOCAL_FRAME
+                let ends = order is .End
+                // What has piled up is heard at once if that saves time.
+                while model.batches() && !ends && frames < MAX_BATCH {
+                    if d.waiting.front() is .Some(waiting) && !(waiting is .Audio(_) || waiting is .End) { break }
+                    let .Some(more) = d.waiting.pop_front() else { break }
+                    if more is .Audio(samples) { for sample in samples { pcm.push(sample) }; frames += 1 } else { ends = true }
+                }
                 if recognition.take() is .Some(going) {
                     try {
-                        if order is .Audio(pcm) { d.tell(session, .Heard(going.hear(model, pcm)?)) } else { d.tell(session, .Ended(going.finish(model)?)) }
+                        if ends { d.tell(session, .Ended { frames, events: going.finish(model, pcm)? }) }
+                        else { d.tell(session, .Heard { frames, events: going.hear(model, pcm)? }) }
                     } catch { SpeechError { reason } => {
                         d.tell(session, .Failed(reason))
                         // The model may be what broke, so the next session gets it anew.
@@ -206,6 +217,8 @@ pub linear struct LocalSession {
     priv ready: Option<u64>
     /// Ends of the audio whose words are still to come.
     priv ends: u64
+    /// The model's name for the user.
+    priv title: str
     priv events: Vec<SpeechEvent>
     priv failure: Option<str>
 }
@@ -214,33 +227,43 @@ pub linear struct LocalSession {
 pub fn LocalSession.open(speech: LocalSpeech, settings: LocalSettings) -> LocalSession from { speech } {
     let id = speech.sessions.fetch_add(1, .Relaxed) + 1
     let _ = speech.orders.try_send(.Begin { id, settings: settings.clone() })
-    LocalSession { speech, id, rest: [], sent: std.VecDeque.new(), ready: .None, ends: 0, events: [], failure: .None }
+    LocalSession { speech, id, rest: [], sent: std.VecDeque.new(), ready: .None, ends: 0, title: settings.model.title(), events: [], failure: .None }
 }
 
 /// Whether the model is still being loaded.
 pub fn LocalSession.is_loading(s: LocalSession) -> bool { s.ready is .None }
+
+priv fn LocalSession.take(mut s: LocalSession, frames: u64, events: [SpeechEvent]) {
+    for _ in 0..frames { let _ = s.sent.pop_front() }
+    for e in events { s.events.push(e.clone()) }
+}
 
 priv fn LocalSession.note(mut s: LocalSession, heard: Heard) {
     // The session before may have left some.
     if heard.id != s.id { return }
     match heard.news {
         .Ready(at) => s.ready = .Some(at)
-        .Heard(events) => { let _ = s.sent.pop_front(); for e in events { s.events.push(e.clone()) } }
-        .Ended(events) => { s.ends -= 1; for e in events { s.events.push(e.clone()) } }
+        .Heard { frames, events } => s.take(frames, events)
+        .Ended { frames, events } => { s.ends -= 1; s.take(frames, events) }
         .Failed(why) => s.failure = .Some(why.clone())
     }
 }
 
-/// Takes what has arrived, and fails once the model is too far behind or has failed.
-priv fn LocalSession.catch_up(mut s: LocalSession) needs { std.sys.Clock } fails { SpeechError } {
+/// Takes what has arrived, and fails once the model has failed.
+priv fn LocalSession.catch_up(mut s: LocalSession) fails { SpeechError } {
     while s.speech.heard.try_recv() is .Ok(heard) { s.note(heard) }
     if s.failure is .Some(why) { fail SpeechError { reason: why.clone() } }
-    // Audio from while the model loaded counts from when it was ready.
+}
+
+/// Whether the model is too far behind to go on listening.
+priv fn LocalSession.lags(s: LocalSession) -> bool needs { std.sys.Clock } {
     if s.ready is .Some(ready) && s.sent.front() is .Some(oldest) {
+        // Audio from while the model loaded counts from when it was ready.
         let since: u64 = ready
         if oldest > since { since = oldest.to_owned() }
-        if std.sys.Clock.now() > since + KEEP_UP_MS * 1_000_000 { fail SpeechError { reason: "this computer can't keep up with Nemotron Streaming" } }
+        return std.sys.Clock.now() > since + KEEP_UP_MS * 1_000_000
     }
+    false
 }
 
 priv fn LocalSession.frame(mut s: LocalSession, move pcm: Vec<i16>) needs { std.sys.Clock } {
@@ -248,9 +271,11 @@ priv fn LocalSession.frame(mut s: LocalSession, move pcm: Vec<i16>) needs { std.
     let _ = s.speech.orders.try_send(.Audio(move pcm))
 }
 
-/// Sends 16 kHz mono samples, without waiting for the model.
+/// Sends 16 kHz mono samples, without waiting for the model. Fails when it is three seconds behind; once the audio is over,
+/// it may take its time.
 pub fn LocalSession.send(mut s: LocalSession, pcm: [i16]) needs { std.sys.Clock } fails { SpeechError } {
     s.catch_up()?
+    if s.lags() { fail SpeechError { reason: "this computer can't keep up with ${s.title}" } }
     for sample in pcm {
         s.rest.push(sample)
         if s.rest.len() == LOCAL_FRAME { s.frame(std.mem.take(mut s.rest)) }
@@ -272,7 +297,7 @@ pub fn LocalSession.end(mut s: LocalSession) needs { std.sys.Clock } {
 pub fn LocalSession.is_done(s: LocalSession) -> bool { s.ends == 0 && s.events.is_empty() }
 
 /// Applies every event that arrives within `wait_ms` to `t`; returns whether there was one.
-pub fn LocalSession.hear(mut s: LocalSession, mut t: Transcript, wait_ms: u64) -> bool needs { std.sys.Clock } fails { SpeechError } {
+pub fn LocalSession.hear(mut s: LocalSession, mut t: Transcript, wait_ms: u64) -> bool fails { SpeechError } {
     let late: Option<SpeechError> = try { s.catch_up()?; .None } catch { e => .Some(e) }
     if late is .None && s.events.is_empty() && wait_ms > 0 {
         if s.speech.heard.recv_timeout(wait_ms * 1_000_000) is .Ok(heard) { s.note(heard) }

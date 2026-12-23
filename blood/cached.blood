@@ -1,0 +1,64 @@
+/// Feeds Nemotron Streaming, whose encoder hears 160 ms at a time and keeps in caches what it needs of the rest.
+namespace thalvi
+
+/// Silence after a window that lets the tail of its last frame through.
+priv const WINDOW_TAIL: u64 = 400
+
+/// The sizes a cache-aware encoder states about itself.
+@derive(Copy)
+pub struct CacheShape {
+    /// Feature frames per call, and how many of them the next call moves on by.
+    window: u64
+    shift: u64
+    channel: [i64; 3]
+    time: [i64; 3]
+}
+
+pub fn Graph.cache_shape(g: Graph) -> CacheShape needs { OnnxSys } fails { SpeechError } {
+    let s = CacheShape {
+        window: g.number("window_size")?.to_u64()
+        shift: g.number("chunk_shift")?.to_u64()
+        channel: [g.number("cache_last_channel_dim1")?, g.number("cache_last_channel_dim2")?, g.number("cache_last_channel_dim3")?]
+        time: [g.number("cache_last_time_dim1")?, g.number("cache_last_time_dim2")?, g.number("cache_last_time_dim3")?]
+    }
+    if s.shift == 0 || s.shift > s.window { fail SpeechError { reason: "the speech model's window does not fit its steps" } }
+    s
+}
+
+/// What is carried from one window to the next.
+pub struct Cached {
+    mel: Mel = Mel {}
+    /// Feature frames not heard yet, one after the other.
+    features: Vec<f32> = []
+    channel: Vec<f32> = []
+    time: Vec<f32> = []
+    length: i64 = 0
+}
+
+priv fn zeros(shape: [i64; 3]) -> Vec<f32> { Vec.filled((shape[0] * shape[1] * shape[2]).to_u64(), 0.0f32) }
+
+pub fn Cached.new(shape: CacheShape) -> Cached { Cached { channel: zeros(shape.channel), time: zeros(shape.time) } }
+
+/// Takes 16 kHz samples and returns the tokens of every encoded frame they complete.
+pub fn Cached.push(mut c: Cached, mut search: Search, model: Transducer, shape: CacheShape, samples: [f32]) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    c.mel.push(model.tables, samples, mut c.features)
+    let out: Vec<Vec<u64>> = []
+    while c.features.len() >= shape.window * MEL_BINS {
+        let bins = by_bin(c.features, shape.window, shape.window)
+        c.features = c.features.view_of()[shape.shift * MEL_BINS..c.features.len()].to_vec()
+        let channels: u64 = 0
+        let frames: u64 = 0
+        let why: [u8; 512] = [0; 512]
+        if OnnxSys.onnx_encode(model.encoder.handle, bins, shape.window, shape.channel, shape.time, mut c.channel, mut c.time, mut c.length, mut channels,
+            mut frames, mut why) != 0 { fail broke(why) }
+        search.run(model, model.encoder.encoded(channels, frames, frames)?, 0, frames, mut out)?
+    }
+    out
+}
+
+/// The tokens that silence would still bring out, without a trace in `c`.
+pub fn Cached.look_ahead(c: Cached, search: Search, model: Transducer, shape: CacheShape) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let ahead = c.clone()
+    let words = search.clone()
+    ahead.push(mut words, model, shape, Vec.filled(shape.window * MEL_HOP + WINDOW_TAIL, 0.0f32))?
+}
