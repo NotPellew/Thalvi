@@ -658,6 +658,150 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
         .await;
 }
 
+/// A wake model downloaded after the first start failed starts the engine when the same config
+/// is saved again; `apply` must not ignore a config that equals the stored one when no engine runs.
+#[tokio::test(start_paused = true)]
+async fn a_wake_head_downloaded_after_a_failed_first_start_starts_the_engine() {
+    use thalvi_desktop::wake::HeadModel;
+
+    LocalSet::new()
+        .run_until(async {
+            let config = DesktopConfig::from_json_str(
+                r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
+            )
+            .unwrap();
+            let cached = Rc::new(Cell::new(false));
+            let loaded = Rc::new(RefCell::new(Vec::new()));
+            let lab = WakeLab {
+                opens: Rc::new(Cell::new(0)),
+                cached: Rc::clone(&cached),
+                loaded: Rc::clone(&loaded),
+            };
+            let (link, ends, _) = EngineLink::wire(&config, false);
+            let mut status = link.status_updates();
+            let engine = tokio::task::spawn_local(ends.run(
+                config.clone(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at("unused-wake-first-start")),
+                Arc::new(Drafts::default()),
+            ));
+            status_until(&mut status, "the first start did not fail", |shown| {
+                matches!(
+                    shown,
+                    Status::Failed { headline, .. } if *headline == "Wake model can't be loaded"
+                )
+            })
+            .await;
+
+            // The model is downloaded; saving the same config again must start the engine.
+            cached.set(true);
+            link.send(Control::Apply(Box::new(config)));
+            status_until(
+                &mut status,
+                "the engine did not start after the download",
+                |shown| matches!(shown, Status::Listening),
+            )
+            .await;
+
+            let used = loaded.borrow().last().cloned();
+            link.send(Control::Quit);
+            engine.await.unwrap();
+
+            assert_eq!(
+                used,
+                Some(HeadModel::Catalog(CatalogHead::HeyMycroft)),
+                "the downloaded head is in use"
+            );
+        })
+        .await;
+}
+
+/// A live setting saved after the first start failed takes effect, whether the retry it causes
+/// starts the engine or fails again.
+#[tokio::test(start_paused = true)]
+async fn a_live_setting_saved_after_a_failed_first_start_takes_effect() {
+    let failed = |shown: &Status| {
+        matches!(
+            shown,
+            Status::Failed { headline, .. } if *headline == "Wake model can't be loaded"
+        )
+    };
+    LocalSet::new()
+        .run_until(async {
+            for downloaded in [true, false] {
+                let learn_calls = Arc::new(Mutex::new(Vec::new()));
+                let calls = Arc::clone(&learn_calls);
+                let config = DesktopConfig::from_json_str(
+                    r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
+                )
+                .unwrap();
+                let cached = Rc::new(Cell::new(false));
+                let loaded = Rc::new(RefCell::new(Vec::new()));
+                let lab = WakeLab {
+                    opens: Rc::new(Cell::new(0)),
+                    cached: Rc::clone(&cached),
+                    loaded: Rc::clone(&loaded),
+                };
+                let (link, ends, _) = EngineLink::wire_with(
+                    &config,
+                    false,
+                    None,
+                    Arc::new(Learning::default()),
+                    HostSwitches {
+                        learn_fields: Arc::new(move |on| {
+                            calls.lock().unwrap().push(on);
+                            Ok(())
+                        }),
+                        paste_keys: Arc::new(|_| Ok(())),
+                    },
+                );
+                let mut status = link.status_updates();
+                let engine = tokio::task::spawn_local(ends.run(
+                    config.clone(),
+                    false,
+                    lab,
+                    Arc::new(Delivery::new(TestHost::default())),
+                    Arc::new(History::at("unused-wake-live-setting")),
+                    Arc::new(Drafts::default()),
+                ));
+                status_until(&mut status, "the first start did not fail", failed).await;
+                assert_eq!(learn_calls.lock().unwrap().as_slice(), [false]);
+
+                cached.set(downloaded);
+                link.send(Control::Apply(Box::new(DesktopConfig {
+                    stt: thalvi_desktop::config::SttConfig {
+                        learn_from_corrections: true,
+                        ..config.stt.clone()
+                    },
+                    ..config
+                })));
+                yield_until("the engine start was not retried", || {
+                    loaded.borrow().len() >= 2
+                })
+                .await;
+                status_until(&mut status, "the retry did not end", |shown| {
+                    if downloaded {
+                        *shown == Status::Listening
+                    } else {
+                        failed(shown)
+                    }
+                })
+                .await;
+                assert_eq!(
+                    learn_calls.lock().unwrap().as_slice(),
+                    [false, true],
+                    "downloaded={downloaded}: the learning switch was not applied"
+                );
+
+                link.send(Control::Quit);
+                engine.await.unwrap();
+            }
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn startup_shows_the_speech_model_download_before_the_first_capture() {
     LocalSet::new()

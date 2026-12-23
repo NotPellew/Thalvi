@@ -561,3 +561,125 @@ async fn quit_stops_during_a_blocked_engine_rebuild_without_waiting_for_load() {
         })
         .await;
 }
+
+/// A setting saved while the first engine build runs must still open the microphone once the
+/// build finishes; the saved config waits as pending and `apply` opens what `start` left closed.
+#[tokio::test(start_paused = true)]
+async fn a_look_change_saved_while_the_engine_starts_still_opens_the_microphone() {
+    LocalSet::new()
+        .run_until(async {
+            for (label, change) in [
+                (
+                    "look",
+                    DesktopConfig {
+                        look: thalvi_desktop::config::Look::Neon,
+                        ..feed_config()
+                    },
+                ),
+                (
+                    "microphone",
+                    DesktopConfig {
+                        microphone: Some("USB Mic".to_owned()),
+                        ..feed_config()
+                    },
+                ),
+            ] {
+                let script = FedRun::start(false, false);
+                // Sent before the runner's first step, so `open_microphone` at the end of
+                // `start` reads it as pending and returns without opening.
+                script.link.send(Control::Apply(Box::new(change)));
+                pump_until(&format!("{label}: the microphone did not open"), || {
+                    matches!(&*script.status.borrow(), Status::Listening) && script.opens.get() >= 1
+                })
+                .await;
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
+/// A setting saved while a rebuild builds must still open the microphone on the new engine;
+/// the saved config waits as pending and `apply` opens what `rebuild` left closed.
+#[tokio::test(start_paused = true)]
+async fn a_look_change_saved_while_the_engine_rebuilds_still_opens_the_microphone() {
+    LocalSet::new()
+        .run_until(async {
+            for (label, change) in [
+                (
+                    "look",
+                    DesktopConfig {
+                        look: thalvi_desktop::config::Look::Neon,
+                        ..feed_config()
+                    },
+                ),
+                (
+                    "microphone",
+                    DesktopConfig {
+                        microphone: Some("USB Mic".to_owned()),
+                        ..feed_config()
+                    },
+                ),
+            ] {
+                let (load_entered_tx, load_entered) = oneshot::channel();
+                let (load_release, load_release_rx) = oneshot::channel();
+                let lab = SwitchLab {
+                    recognizers: RefCell::new(
+                        (0..3)
+                            .map(|_| thalvi_desktop::recognizer::FakeRecognizer::new().0)
+                            .collect(),
+                    ),
+                    load_gate: RefCell::new(Some((load_entered_tx, load_release_rx))),
+                    open_gate: RefCell::new(None),
+                    replace_gate: RefCell::new(None),
+                    loads: Cell::new(0),
+                };
+                let (link, ends, _) = EngineLink::wire(&feed_config(), false);
+                let mut status = link.status_updates();
+                let running = tokio::task::spawn_local(ends.run(
+                    feed_config(),
+                    false,
+                    lab,
+                    Arc::new(Delivery::new(TestHost::default())),
+                    Arc::new(History::at("unused-apply-during-rebuild-history")),
+                    Arc::new(Drafts::default()),
+                ));
+                wait_status(&mut status, "the runner started", |s| {
+                    *s == Status::Listening
+                })
+                .await;
+
+                // A cues change rebuilds the engine; the load gate holds the rebuild.
+                let rebuilding = DesktopConfig {
+                    cues: thalvi_desktop::cues::Cues {
+                        wake: false,
+                        ..feed_config().cues
+                    },
+                    ..feed_config()
+                };
+                link.begin_rebuild();
+                link.send(Control::Apply(Box::new(rebuilding.clone())));
+                tokio::time::timeout(Duration::from_secs(5), load_entered)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                // Saved while the rebuild builds: queued, then read as pending by the
+                // `open_microphone` at the end of `rebuild`. The change builds on the
+                // rebuilding config so only the named setting differs and `apply` retunes.
+                link.send(Control::Apply(Box::new(DesktopConfig {
+                    look: change.look,
+                    microphone: change.microphone.clone(),
+                    ..rebuilding.clone()
+                })));
+                load_release.send(()).unwrap();
+
+                pump_until(
+                    &format!("{label}: the microphone did not open after the rebuild"),
+                    || link.status() == Status::Listening,
+                )
+                .await;
+                link.send(Control::Quit);
+                running.await.unwrap();
+            }
+        })
+        .await;
+}

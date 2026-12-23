@@ -19,14 +19,17 @@ impl<S: Rig> Runner<S> {
     /// Applies `config` to the running engine where possible. A failed rebuild keeps the old engine.
     pub(super) async fn apply(&mut self, config: DesktopConfig) {
         let seq = self.publisher.start_apply();
-        if config != self.config {
+        // No engine runs (the first start failed): a saved config starts one, even when nothing
+        // changed, so a downloaded model takes effect. `apply_engine` holds back while paused.
+        let start = self.session.is_none();
+        if start || config != self.config {
             // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
             let wanted = config.microphone.clone();
             let rest = DesktopConfig {
                 microphone: self.config.microphone.clone(),
                 ..config
             };
-            if rest != self.config {
+            if start || rest != self.config {
                 if !retunes_only(&self.config, &rest) {
                     self.publisher.set_applying(true);
                 }
@@ -36,6 +39,17 @@ impl<S: Rig> Runner<S> {
                 self.config.microphone = wanted;
                 self.switch_microphone().await;
             }
+        }
+        // A session left without an open microphone (a retune, or a start or rebuild whose
+        // open deferred to a pending config) opens it now, unless paused or stopping.
+        if !self.paused
+            && !self.stopping
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.frames.is_none())
+        {
+            self.open_microphone().await;
         }
         self.publisher.finish_apply(seq);
     }
@@ -52,8 +66,12 @@ impl<S: Rig> Runner<S> {
             self.take_history(&config);
             self.set_learning(config.stt.learn_from_corrections);
             self.set_paste_keys(config.gnome_paste);
-            self.config = config;
-            return;
+            self.config = config.clone();
+            if self.session.is_some() || self.paused || self.stopping {
+                return;
+            }
+            // No engine runs: fall through to rebuild so the saved config starts one. The
+            // settings above are already stored, so a failed rebuild does not lose them.
         }
         let mut presses = if let Some(session) = self.session.as_mut() {
             session.engine.stop_listening()
