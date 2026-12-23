@@ -349,22 +349,28 @@ int32_t thalvi_app_focus(const char *classes, size_t classes_length, const char 
     return command(request) ? 0 : NO_SUCH_KEY;
 }
 
-// Opens a web address in the default browser.
+// Opens a web address in the default browser; nonzero when nothing can open it.
 int32_t thalvi_url_open(const char *url, size_t length) {
     char address[4096];
-    if (length >= sizeof address) return 1;
+    int failure[2], reason = 0;
+    if (length >= sizeof address || pipe2(failure, O_CLOEXEC) != 0) return 1;
     memcpy(address, url, length);
     address[length] = 0;
-    int status = 1;
     pid_t child = fork();
     if (child == 0) {
         // A second process, so that the browser is nobody's child and is never waited for.
         if (fork() != 0) _exit(0);
         setsid();
-        close_range(STDERR_FILENO + 1, ~0U, 0);
+        close_range(STDERR_FILENO + 1, ~0U, CLOSE_RANGE_CLOEXEC);
         execlp("xdg-open", "xdg-open", address, nullptr);
+        reason = errno;
+        write(failure[1], &reason, sizeof reason);
         _exit(127);
     }
-    while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-    return child > 0 && status == 0 ? 0 : 1;
+    close(failure[1]);
+    while (child > 0 && waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+    // A started program closes the pipe without a word.
+    while (read(failure[0], &reason, sizeof reason) < 0 && errno == EINTR) {}
+    close(failure[0]);
+    return child > 0 && reason == 0 ? 0 : 1;
 }
