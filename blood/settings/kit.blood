@@ -1,0 +1,420 @@
+namespace thalvi_settings
+
+/// The colours and room a page is drawn with.
+@derive(Copy)
+pub struct Frame {
+    p: Palette
+    /// The width inside a card.
+    w: f32
+    /// Hints and notes grow with the window.
+    small: f32
+    row_pad: f32
+    /// The window is wide enough for every field to stand beside its label.
+    roomy: bool
+}
+
+pub enum Tone { Soft, Danger, Primary, Confirm }
+pub enum Sign { Info, Warning, Wrong }
+
+pub const LINE: f32 = 30.0
+
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+
+/// Where the field `id` is drawn: in the row `row` of the group `group` of the open page, inside `within`.
+pub fn App.field_place(s: App, group: u64, row: str, within: str, id: str) -> ui.Id {
+    let at = ui.key("window").child("body").child("main ${s.visit + 1}").child("column").child(s.page).child("card $group").child(row).child("lines")
+    for part in within.split(",") { at = at.child(part) }
+    at.child("box $id").child(id)
+}
+
+pub fn paragraph(mut v: ui.View<Msg>, key: str, words: str, ink: ui.Color, f: ui.Font) {
+    let st = v.style(ui.Style { color: .Some(ink), font: f })
+    v.text_box(key, words, .Fill, .Hug, st)
+}
+
+/// Text on one line, only as wide as it is.
+pub fn label(mut v: ui.View<Msg>, key: str, words: str, ink: ui.Color, f: ui.Font) {
+    let st = v.style(ui.Style { color: .Some(ink), font: f })
+    v.text(key, words, st)
+}
+
+pub fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed { pt: h }) }
+
+pub fn button_width(mut v: ui.View<Msg>, words: str) -> f32 { v.measure_text(words, font(14.0, ui.FACE_MEDIUM)) + 27.0 }
+
+pub fn button(mut v: ui.View<Msg>, f: Frame, key: str, words: str, tone: Tone, enabled: bool, move msg: Msg) {
+    let p = f.p
+    let (bg, edge, ink, hover) = match tone {
+        .Soft => (p.soft, p.soft_edge, p.text, p.soft_hover)
+        .Danger => (p.soft, p.soft_edge, p.danger, p.danger_hover)
+        .Primary => (p.accent, p.accent, p.on_accent, p.primary_hover)
+        .Confirm => (p.danger_solid, p.danger_solid, rgb(0xffffff), p.danger_solid_hover)
+    }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 4.0)
+        radius: 6.0
+        border_w: 1.0
+        bg: .Some(bg)
+        hover_bg: if enabled { .Some(hover) } else { .None }
+        border: .Some(edge)
+        color: .Some(ink)
+        font: font(14.0, if tone is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        text_align: .Some(.Center)
+        opacity: if enabled { 1.0 } else { 0.6 }
+    })
+    let w = button_width(mut v, words)
+    if !enabled {
+        v.text_box(key, words, .Fixed { pt: w }, .Fixed { pt: LINE }, st)
+        v.describe(ui.DISABLED, "")
+        return
+    }
+    v.button_box(key, words, .Fixed { pt: w }, .Fixed { pt: LINE }, st, move msg)
+}
+
+/// A button to another page, with an arrow.
+pub fn jump_button(mut v: ui.View<Msg>, f: Frame, words: str, move msg: Msg) {
+    let w = button_width(mut v, words) + 17.0
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: 4.0, right: 29.0, bottom: 4.0 }
+        radius: 6.0, border_w: 1.0, bg: .Some(f.p.soft), hover_bg: .Some(f.p.soft_hover), border: .Some(f.p.soft_edge)
+        color: .Some(f.p.text), font: font(14.0, ui.FACE_MEDIUM)
+    })
+    v.stack("jump ${words}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LINE } }) { mut v =>
+        v.button_box("button", words, .Fill, .Fill, st, move msg)
+        v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 11.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.space()
+            icon(mut v, "arrow", ICON_JUMP, 16.0, 13.0, f.p.text, 1.5)
+        }
+    }
+}
+
+/// A button that shows only an icon; `words` are for screen readers.
+pub fn icon_button(mut v: ui.View<Msg>, f: Frame, key: str, words: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 6.0, border_w: 1.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(f.p.danger_hover), pressed_bg: .Some(f.p.danger_hover)
+        border: .Some(ui.Color.clear()), hover_border: .Some(f.p.danger_edge), color: .Some(ui.Color.clear()), font: font(6.0, 0)
+        skip_text_measure: true
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: LINE } }) { mut v =>
+        v.button_box("button", words, .Fill, .Fill, st, move msg)
+        v.col("mark", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(10.0, 7.0) }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", ICON_REMOVE, 16.0, 16.0, f.p.danger, 1.25)
+        }
+    }
+}
+
+pub fn switch(mut v: ui.View<Msg>, f: Frame, words: str, on: bool, enabled: bool, move msg: Msg) {
+    let p = f.p
+    let (track, knob) = if !enabled { (p.dead_track, p.dead_knob) } else if on { (p.accent, p.on_accent) } else { (p.track, p.knob) }
+    let ring = enabled && !on
+    let id = v.scope_id().child("switch").child("button")
+    let track_st = v.style(ui.Style { radius: 6.0, bg: .Some(track), border_w: if ring { 1.5 } else { 0.0 }, border: if ring { .Some(p.ring) } else { .None }, focus_for: id })
+    let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()), font: font(6.0, 0), skip_text_measure: true })
+    let knob_st = v.style(ui.Style { radius: 3.0, bg: .Some(knob), animate: true })
+    v.stack("switch", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.rect("track", ui.Box { w: .Fill, h: .Fill, style: track_st })
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(2.0) }) { mut v =>
+            v.decorative()
+            if on { v.space() }
+            v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob_st })
+        }
+        if enabled { v.button_box("button", words, .Fill, .Fill, hit, move msg); v.describe_switch(on) }
+    }
+}
+
+/// The toolkit draws the hint of an empty field in the colour of its text.
+pub fn field_ink(p: Palette, text: str) -> ui.Color { if text.is_empty() { p.muted } else { p.text } }
+
+priv fn field_style(f: Frame, mono: bool, wrong: bool, text: str) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 4.0), radius: 6.0, border_w: 1.0
+        bg: .Some(f.p.field), border: .Some(if wrong { f.p.failed } else { f.p.field_edge })
+        color: .Some(field_ink(f.p, text)), font: font(14.0, if mono { ui.FACE_MONO } else { ui.FACE_REGULAR })
+    }
+}
+
+/// What the keys and the focus of a field of its own mean to it.
+priv fn field_keys(e: ui.InputEvent, id: str, move enter: Msg) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, .. } => match key {
+            .Enter => .Send(move enter)
+            .Escape => .Send(.Revert { id: id.clone() })
+            _ => .Pass
+        }
+        .Blur => .Send(.Done)
+        _ => .Pass
+    }
+}
+
+/// A field whose text is saved when it is left or on Enter; Escape puts the saved text back.
+pub fn saved_field(s: App, mut v: ui.View<Msg>, f: Frame, words: str, field: Field, saved: str, hint: str, w: f32) {
+    let value = s.draft(field.id, saved)
+    let st = v.style(field_style(f, field.taking is .Number { .. }, s.refused(field.id), value))
+    v.stack("box ${field.id}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LINE } }) { mut v =>
+        v.field(field.id, empty_words(words, hint), value, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move text => .TypedIn { field: field.clone(), text } }
+        v.on_input { move e => field_keys(e, field.id, .Done) }
+    }
+}
+
+/// A field of a form that is saved as a whole; Enter does `enter`.
+pub fn draft_field(s: App, mut v: ui.View<Msg>, f: Frame, id: str, words: str, hint: str, w: ui.Sizing, move enter: Msg) {
+    let value = s.draft(id, "")
+    let st = v.style(field_style(f, false, false, value))
+    v.stack("box $id", ui.Box { w, h: .Fixed { pt: LINE } }) { mut v =>
+        v.field(id, empty_words(words, hint), value, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move text => .Typed { id: id.clone(), text } }
+        v.on_key(.Enter, ui.Mods {}, move enter)
+    }
+}
+
+/// What an empty field shows, which is also its name for screen readers.
+priv fn empty_words(words: str, hint: str) -> str { if hint.is_empty() { words.clone() } else { hint.clone() } }
+
+/// A field for a key. The key is never drawn.
+pub fn secret_field(mut v: ui.View<Msg>, f: Frame, id: str, words: str, secret: Secret, hint: str, w: ui.Sizing) {
+    let dots = secret.dots()
+    let st = v.style(field_style(f, false, false, secret.value()))
+    v.stack("box $id", ui.Box { w, h: .Fixed { pt: LINE } }) { mut v =>
+        v.text_field(id, empty_words(words, hint), dots, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move change => .Secret { id: id.clone(), change } }
+        v.on_input { move e => field_keys(e, id, .Done) }
+    }
+}
+
+/// A choice that opens a menu below itself. The arrow keys change it while the menu is closed.
+pub fn choice(s: App, mut v: ui.View<Msg>, f: Frame, id: str, words: str, options: Vec<(str, str)>, picked: str, enabled: bool, w: f32, pick: |str| -> Msg) {
+    let open = s.menu == id && enabled
+    let shown = "—"
+    let at: u64 = 0
+    for i in 0..options.len() { if options[i].0 == picked { shown = options[i].1.clone(); at = i } }
+    let base = field_style(f, false, false, shown)
+    base.pad = ui.Insets { left: 10.0, top: 4.0, right: 26.0, bottom: 4.0 }
+    base.opacity = if enabled { 1.0 } else { 0.6 }
+    let st = v.style(base)
+    v.stack("choice $id", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LINE } }) { mut v =>
+        if enabled {
+            v.button_box("button", shown, .Fill, .Fill, st, .Menu { id: id.clone() })
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, words)
+            if !open && at > 0 { v.on_key(.Up, ui.Mods {}, pick(options[at - 1].0)) }
+            if !open && at + 1 < options.len() { v.on_key(.Down, ui.Mods {}, pick(options[at + 1].0)) }
+        } else { v.text_box("button", shown, .Fill, .Fill, st) }
+        v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.space()
+            icon(mut v, "arrow", ICON_DOWN, 10.0, 10.0, rgb(0x888888), 1.5)
+        }
+        if open { menu(mut v, f, options, picked, w, pick) }
+    }
+}
+
+priv fn menu(mut v: ui.View<Msg>, f: Frame, options: Vec<(str, str)>, picked: str, w: f32, pick: |str| -> Msg) {
+    let widest = w
+    for (_, words) in options { widest = std.num.max(widest, v.measure_text(words, font(14.0, ui.FACE_REGULAR)) + 30.0) }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(4.0), radius: 6.0, border_w: 1.0, bg: .Some(f.p.surface), border: .Some(f.p.soft_edge)
+        shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.25, overlay: true, blocks_input: false
+    })
+    v.col("place", ui.Box { w: .Fixed { pt: widest }, h: .Hug, pad: ui.Insets { left: 0.0, top: LINE + 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Menu { id: "" })
+        v.col("menu", ui.Box { h: .Hug, style: st }) { mut v =>
+            for i in 0..options.len() {
+                let chosen = options[i].0 == picked
+                let item = v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, bg: .Some(if chosen { f.p.choice_on } else { ui.Color.clear() }), hover_bg: .Some(f.p.soft_hover), pressed_bg: .Some(f.p.soft_hover)
+                    color: .Some(f.p.text), font: font(14.0, ui.FACE_REGULAR)
+                })
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 } }) { mut v =>
+                    v.button_box("item", options[i].1, .Fill, .Fill, item, pick(options[i].0))
+                    v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+    }
+}
+
+pub fn App.refused(s: App, id: str) -> bool { if s.notes.get_view(id) is .Some(n) { !n.ok } else { false } }
+
+/// "Applied." or the reason a change was refused.
+pub fn note(s: App, mut v: ui.View<Msg>, f: Frame, id: str, right: bool) {
+    let .Some(n) = s.notes.lookup(id) else { return }
+    if !n.ok { banner(mut v, f, "note", n.text, .Wrong); return }
+    let st = v.style(ui.Style { color: .Some(f.p.muted), font: font(f.small, ui.FACE_REGULAR), text_align: .Some(if right { .Right } else { .Left }) })
+    v.text_box("note", n.text, .Fill, .Hug, st)
+}
+
+/// A box with a sign for what went wrong, may go wrong or is worth knowing.
+pub fn banner(mut v: ui.View<Msg>, f: Frame, key: str, words: str, sign: Sign) {
+    let quiet = sign is .Info
+    let ink = match sign { .Info => f.p.text, .Warning => f.p.pending, .Wrong => f.p.failed }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(if quiet { f.p.info } else { f.p.raised }), border_w: if quiet { 0.0 } else { 1.0 }, border: if quiet { .None } else { .Some(f.p.border) }, clip_children: true })
+    let bar = v.style(ui.Style { bg: .Some(if quiet { f.p.border } else { ui.Color.clear() }) })
+    v.row(key, ui.Box { h: .Hug, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 10.0 }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar })
+        v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            icon(mut v, "icon", if quiet { ICON_INFO } else { ICON_WARNING }, 16.0, 15.0, ink, 1.25)
+        }
+        v.col("words", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 7.0 } }) { mut v =>
+            paragraph(mut v, "text", words, ink, font(f.small, ui.FACE_REGULAR))
+        }
+    }
+}
+
+/// A button that is replaced by a question with a yes and a no.
+pub fn confirmed(s: App, mut v: ui.View<Msg>, f: Frame, id: str, words: str, question: str, yes: str, no: str, move act: Act) {
+    if s.asking != id { button(mut v, f, id, words, .Danger, true, .Ask { id: id.clone() }); return }
+    v.col("ask $id", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .End }) { mut v =>
+        label(mut v, "question", question, f.p.text, font(14.0, ui.FACE_REGULAR))
+        v.row("answers", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, f, "yes", yes, .Confirm, true, .Act { act: move act })
+            button(mut v, f, "no", no, .Soft, true, .Ask { id: "" })
+        }
+    }
+}
+
+/// The heading of a fold; what is below it is drawn by the caller while it is open.
+pub fn fold(mut v: ui.View<Msg>, f: Frame, id: str, words: str, open: bool, big: bool, hug: bool) {
+    let h: f32 = if big { 44.0 } else { 28.0 }
+    let face = if big { font(14.0, ui.FACE_SEMIBOLD) } else { font(13.0, ui.FACE_MEDIUM) }
+    let st = v.style(ui.Style { pad: ui.Insets { left: if big || hug { 0.0 } else { 8.0 }, top: if big { 12.0 } else { 3.0 }, right: 26.0, bottom: 0.0 }, radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(f.p.soft_hover), color: .Some(f.p.text), font: face })
+    let w: ui.Sizing = if hug { .Fixed { pt: v.measure_text(words, face) + 32.0 } } else { .Fill }
+    v.stack("fold $id", ui.Box { w, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box("button", words, .Fill, .Fill, st, .Fold { id: id.clone() })
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.space()
+            icon(mut v, "arrow", if open { ICON_UP } else { ICON_DOWN }, 10.0, 10.0, f.p.muted, 1.5)
+        }
+    }
+}
+
+/// Lines of text to edit, as high as the text and at least `rows` lines.
+pub fn area(s: App, mut v: ui.View<Msg>, f: Frame, words: str, field: Field, saved: str, w: f32, rows: u64) {
+    let face = font(14.0, ui.FACE_REGULAR)
+    let value = s.draft(field.id, saved)
+    let widths: Map<str, f32> = Map.new()
+    let i: u64 = 0
+    while i < value.len() {
+        let next = std.text.next_grapheme(value, i)
+        let c = value[i..next].clone()
+        if !widths.contains(c) { widths.insert(c.clone(), if c == "\n" { 0.0 } else { v.measure_text(c, face) }) }
+        i = next
+    }
+    let lines = wrap(value, w - 24.0) { from, to => widths.get(value[from..to].clone()) ?? 0.0 }
+    let line_h: f32 = 20.0
+    let h = std.num.max(rows, lines.len()).to_f32() * line_h + 10.0
+    let st = v.style(field_style(f, false, s.refused(field.id), value))
+    let ink = v.style(ui.Style { color: .Some(f.p.text), font: face })
+    let marked = v.style(ui.Style { bg: .Some(f.p.accent.with_alpha(0.35)) })
+    let bar = v.style(ui.Style { bg: .Some(f.p.text) })
+    let mine: Option<Area> = if s.area is .Some(a) && a.id == field.id && a.text == value { .Some(a.clone()) } else { .None }
+    let (low, high): (u64, u64) = match mine { .Some(a) => a.selected(), .None => (0, 0) }
+    let caret = match mine { .Some(a) => a.caret, .None => value.len() }
+    let caret_line: u64 = 0
+    for n in 0..lines.len() { if caret >= lines[n].0 { caret_line = n } }
+    v.col(field.id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+        for n in 0..lines.len() {
+            let (from, to) = lines[n]
+            v.stack_ix(n, ui.Box { h: .Fixed { pt: line_h } }) { mut v =>
+                let (a, b) = (std.num.max(low, from), std.num.min(high, to))
+                if mine is .Some(_) && a < b {
+                    v.row("marked", ui.Box { h: .Fill }) { mut v =>
+                        v.spacer("to", .Fixed { pt: v.measure_text(value[from..a], face) }, .Fill)
+                        v.rect("mark", ui.Box { w: .Fixed { pt: v.measure_text(value[a..b], face) }, h: .Fill, style: marked })
+                    }
+                }
+                v.text_box("line", value[from..to], .Fill, .Fill, ink)
+                if mine is .Some(m) && m.focused && n == caret_line {
+                    v.row("caret", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                        v.spacer("to", .Fixed { pt: v.measure_text(value[from..caret], face) }, .Fill)
+                        v.rect("bar", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fill, style: bar })
+                    }
+                }
+            }
+        }
+    }
+    v.describe(0u8, words)
+    let layout = AreaLayout { text: value.clone(), lines: move lines, widths: move widths, caret, anchor: match mine { .Some(a) => a.anchor, .None => caret }, line: caret_line, line_h }
+    v.on_input { move e => layout.reply(e, field, value) }
+}
+
+/// Where the text of an area is on screen, to turn keys and presses into places in it.
+priv struct AreaLayout {
+    text: str
+    lines: Vec<(u64, u64)>
+    widths: Map<str, f32>
+    caret: u64
+    anchor: u64
+    line: u64
+    line_h: f32
+}
+
+/// The place nearest to `x` in line `n`.
+priv fn AreaLayout.near(l: AreaLayout, n: u64, x: f32) -> u64 {
+    let (from, to) = l.lines[n]
+    let at = from
+    let left: f32 = 0.0
+    while at < to {
+        let next = std.text.next_grapheme(l.text, at)
+        let w = l.widths.get(l.text[at..next].clone()) ?? 0.0
+        if x < left + w / 2.0 { break }
+        left += w
+        at = next
+    }
+    // The end of a wrapped line is the start of the next one.
+    if at == to && n + 1 < l.lines.len() && l.lines[n + 1].0 == to && to > from { std.text.prev_grapheme(l.text, to) } else { at }
+}
+
+priv fn AreaLayout.x(l: AreaLayout) -> f32 {
+    let at = l.lines[l.line].0
+    let x: f32 = 0.0
+    while at < l.caret { let next = std.text.next_grapheme(l.text, at); x += l.widths.get(l.text[at..next].clone()) ?? 0.0; at = next }
+    x
+}
+
+priv fn AreaLayout.target(l: AreaLayout, unit: ui.CaretUnit, right: bool) -> u64 {
+    match unit {
+        .Line => if right { l.near(l.line, 100_000.0) } else { l.lines[l.line].0 }
+        .Word => word_step(l.text, l.caret, right)
+        .Grapheme => if right { if l.caret < l.text.len() { std.text.next_grapheme(l.text, l.caret) } else { l.caret } } else if l.caret > 0 { std.text.prev_grapheme(l.text, l.caret) } else { 0 }
+    }
+}
+
+priv fn AreaLayout.reply(l: AreaLayout, e: ui.InputEvent, field: Field, start: str) -> ui.Reply<Msg> {
+    let input: AreaInput = match e.kind {
+        .Down { clicks, .. } => {
+            let at = l.place(e)
+            if clicks == 2 { .Select { from: word_step(l.text, if at < l.text.len() { std.text.next_grapheme(l.text, at) } else { at }, false), to: word_step(l.text, at, true) } }
+            else if clicks >= 3 { .Select { from: 0, to: l.text.len() } }
+            else { .Move { to: at, extend: e.mods.shift } }
+        }
+        .Move => .Move { to: l.place(e), extend: true }
+        .Focus => .Focus
+        .Blur => .Blur
+        .Text { text } => .Type { text: text.clone() }
+        .Key { key, .. } => match key {
+            .Escape => return .Send(.Revert { id: field.id.clone() })
+            .Enter => .Type { text: "\n" }
+            .Up => if l.line == 0 { .Move { to: 0, extend: e.mods.shift } } else { .Move { to: l.near(l.line - 1, l.x()), extend: e.mods.shift } }
+            .Down => if l.line + 1 == l.lines.len() { .Move { to: l.text.len(), extend: e.mods.shift } } else { .Move { to: l.near(l.line + 1, l.x()), extend: e.mods.shift } }
+            _ => match ui.edit_key(key, e.mods) {
+                .Move { unit, right, extend } => .Move { to: if !extend && l.caret != l.anchor && unit is .Grapheme { if right { std.num.max(l.caret, l.anchor) } else { std.num.min(l.caret, l.anchor) } } else { l.target(unit, right) }, extend }
+                .Delete { unit, right } => .Delete { to: l.target(unit, right) }
+                .SelectAll => .Select { from: 0, to: l.text.len() }
+                .Copy => .Copy
+                .Cut => .Cut
+                .Paste => .Paste
+                .Undo => .Undo
+                .Redo => .Redo
+                .Pass => return .Pass
+            }
+        }
+        _ => return .Pass
+    }
+    .Send(.Area { field: field.clone(), start: start.clone(), input })
+}
+
+priv fn AreaLayout.place(l: AreaLayout, e: ui.InputEvent) -> u64 {
+    let n = std.num.clamp<f32>((e.y - 5.0) / l.line_h, 0.0, (l.lines.len() - 1).to_f32()).to_u64()
+    l.near(n, e.x - 11.0)
+}

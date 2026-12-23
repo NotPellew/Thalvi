@@ -1,0 +1,331 @@
+namespace thalvi_settings
+
+priv const NAV_WIDTH: f32 = 200.0
+/// A face of its own: the toolkit has no bold fixed-width one.
+pub const FACE_MONO_BOLD: u8 = ui.FACE_USER
+priv const NARROW: f32 = 560.0
+priv const FOLD_INDENT: f32 = 8.0
+
+pub fn draw(s: App, mut v: ui.View<Msg>, gnome: bool) {
+    let p = palette(s.dark)
+    let window = ui.Size { w: v.width(), h: v.height() }
+    let back = v.style(ui.Style { bg: .Some(p.bg) })
+    v.col("window", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
+        if window.w <= NARROW { narrow_nav(s, mut v, p, window.w) }
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let nav = if window.w <= NARROW { 0.0 } else if window.w >= 900.0 { 210.0 } else { NAV_WIDTH }
+            if nav > 0.0 { sidebar(s, mut v, p, nav) }
+            pages(s, mut v, p, window.w - nav, window.w, gnome)
+        }
+    }
+    // A press beside an open menu closes it.
+    if !s.menu.is_empty() { v.on_input { move e => if e.kind is .Down { .. } { .Send(.Menu { id: "" }) } else { .Pass } } }
+}
+
+priv fn search_field(s: App, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0), radius: 6.0, border_w: 1.0, bg: .Some(p.surface), border: .Some(p.field_edge), color: .Some(field_ink(p, s.query)), font: font(14.0, ui.FACE_REGULAR) })
+    v.stack("search box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LINE } }) { mut v =>
+        v.field("search", "Search settings", s.query, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move text => .Search { text } }
+        v.on_key(.Escape, ui.Mods {}, .Search { text: "" })
+    }
+}
+
+priv fn narrow_nav(s: App, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.nav_bg) })
+    let f = Frame { p, w, small: 13.0, row_pad: 10.0, roomy: false }
+    v.row("nav", ui.Box { h: .Hug, gap: 8.0, style: st, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        let half = (w - 28.0) / 2.0
+        search_field(s, mut v, p, half)
+        let options: Vec<(str, str)> = []
+        for id in page_ids() { options.push((id.clone(), page_title(id))) }
+        choice(s, mut v, f, "page", "Settings page", options, s.page, true, half) { id => .Open { page: id.clone() } }
+    }
+}
+
+priv fn sidebar(s: App, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.nav_bg) })
+    let edge = v.style(ui.Style { bg: .Some(p.line_soft) })
+    v.col("nav", ui.Box { w: .Fixed { pt: w - 1.0 }, h: .Fill, gap: 12.0, style: st, pad: ui.Insets.xy(8.0, 14.0) }) { mut v =>
+        v.row("brand row", ui.Box { h: .Hug, gap: 1.5, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+            let letters = "THALVI"
+            for i in 0..letters.len() { v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => label(mut v, "letter", letters[i..i + 1], p.text, font(13.0, ui.FACE_SEMIBOLD)) } }
+        }
+        search_field(s, mut v, p, w - 17.0)
+        v.col("groups", ui.Box { h: .Hug, gap: 14.0 }) { mut v =>
+            for group in NAV.split("|") {
+                let title = group.split(":")[0].clone()
+                v.col(title, ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                    if s.query.trim().is_empty() {
+                        v.row("title", ui.Box { h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                            label(mut v, "label", std.text.upper(title), p.muted, font(12.0, FACE_MONO_BOLD))
+                        }
+                    }
+                    for id in group.split(":")[1].split(" ") { nav_button(mut v, p, id, s.page == id && s.query.trim().is_empty()) }
+                }
+            }
+        }
+    }
+    v.rect("nav edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge })
+}
+
+priv fn nav_button(mut v: ui.View<Msg>, p: Palette, id: str, current: bool) {
+    let ink = if current { p.nav_text } else { p.text }
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 33.0, top: 6.0, right: 4.0, bottom: 6.0 }, radius: 6.0
+        bg: .Some(if current { p.nav_current } else { ui.Color.clear() }), hover_bg: .Some(if current { p.nav_current } else { p.nav_hover })
+        color: .Some(ink), font: font(14.0, ui.FACE_MEDIUM)
+    })
+    let mark = v.style(ui.Style { bg: .Some(p.accent) })
+    v.stack(id, ui.Box { h: .Fixed { pt: LINE } }) { mut v =>
+        v.button_box("button", page_title(id), .Fill, .Fill, st, .Open { page: id.clone() })
+        if current { v.describe(ui.SELECTED, "") }
+        v.row("mark", ui.Box { h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+            v.decorative()
+            if current { v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: mark }) } else { v.spacer("bar", .Fixed { pt: 3.0 }, .Fill) }
+            icon(mut v, "icon", page_icon(id), 24.0, 16.0, ink, 1.65)
+        }
+    }
+}
+
+priv fn pages(s: App, mut v: ui.View<Msg>, p: Palette, w: f32, window: f32, gnome: bool) {
+    let side: f32 = if window <= NARROW { 10.0 } else { 24.0 }
+    let inset: f32 = if window <= NARROW { 12.0 } else { 20.0 }
+    let room = w - 2.0 * side
+    let column = std.num.min(room, 760.0 + 2.0 * (inset + 1.0))
+    let f = Frame { p, w: column - 2.0 * (inset + 1.0), small: if window >= 780.0 { 14.0 } else { 13.0 }, row_pad: if window >= 1000.0 { 12.0 } else { 10.0 }, roomy: window >= 1000.0 }
+    let searching = !s.query.trim().is_empty()
+    let shown: Vec<Page> = if searching { search(s, gnome) } else { [build_page(s, s.page, gnome)] }
+    v.scroll("main ${if searching { 0 } else { s.visit + 1 }}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("column", ui.Box { w: .Fixed { pt: side + (room - column) / 4.0 + column }, h: .Hug, pad: ui.Insets { left: side + (room - column) / 4.0, top: 20.0, right: 0.0, bottom: 20.0 } }) { mut v =>
+            file_notes(s, mut v, f)
+            for page in shown { draw_page(s, mut v, f, page, inset, searching) }
+            if shown.is_empty() { paragraph(mut v, "empty", "No settings match your search.", p.muted, font(14.0, ui.FACE_REGULAR)) }
+        }
+    }
+}
+
+/// What is wrong with the settings file, above everything else.
+priv fn file_notes(s: App, mut v: ui.View<Msg>, f: Frame) {
+    if !s.store.problem.is_empty() { banner(mut v, f, "file problem", s.store.problem, .Wrong); gap(mut v, "after problem", 16.0) }
+    for i in 0..s.store.ignored.len() {
+        let one = s.store.ignored[i].clone()
+        banner(mut v, f, "ignored $i", "Thalvi ignores “${one.key}” in the settings file and uses its default. ${one.reason}", .Wrong)
+        gap(mut v, "after ignored $i", 8.0)
+    }
+}
+
+priv fn draw_page(s: App, mut v: ui.View<Msg>, f: Frame, page: Page, inset: f32, searching: bool) {
+    v.col(page.id, ui.Box { h: .Hug }) { mut v =>
+        v.col("heading", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets.xy(inset + 1.0, 0.0) }) { mut v =>
+            paragraph(mut v, "title", page.title, f.p.text, font(if f.w < 500.0 && !searching { 24.0 } else { 26.0 }, ui.FACE_BOLD))
+            paragraph(mut v, "summary", page.summary, f.p.muted, font(if f.small > 13.0 { 15.0 } else { 13.0 }, ui.FACE_REGULAR))
+        }
+        for i in 0..page.groups.len() {
+            gap(mut v, "before $i", if searching { 12.0 } else { 28.0 })
+            draw_group(s, mut v, f, page.groups[i], i, inset, searching)
+        }
+        if searching { gap(mut v, "end", 24.0) }
+    }
+}
+
+priv fn draw_group(s: App, mut v: ui.View<Msg>, f: Frame, group: Group, n: u64, inset: f32, searching: bool) {
+    let title = group.title.clone()
+    let lead = title.is_empty() && !searching
+    if lead { if group.items[0] is .Row { row } { title = row.title.clone() } }
+    if !title.is_empty() {
+        v.row("title $n", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: inset + 1.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+            label(mut v, "text", std.text.upper(title), f.p.text, font(12.0, FACE_MONO_BOLD))
+        }
+    }
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, bg: .Some(f.p.surface), border: .Some(f.p.border), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: if f.p.dark { 0.24 } else { 0.07 } })
+    v.col("card $n", ui.Box { h: .Hug, style: st, pad: ui.Insets { left: inset + 1.0, top: 3.0, right: inset + 1.0, bottom: 5.0 } }) { mut v =>
+        for i in 0..group.items.len() {
+            let last = i + 1 == group.items.len()
+            match group.items[i] {
+                .Row { row } => {
+                    draw_row(s, mut v, f, row, !(lead && i == 0))
+                    if !last && !(group.items[i + 1] is .Note { .. }) { line(mut v, f, "line $i") }
+                }
+                .Fold { id, title, rows } => {
+                    let open = searching || s.is_open(id)
+                    fold(mut v, f, id, title, open, true, false)
+                    if open { v.col("inside $id", ui.Box { h: .Hug, pad: ui.Insets { left: FOLD_INDENT, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        let inner = Frame { p: f.p, w: f.w - FOLD_INDENT, small: f.small, row_pad: f.row_pad, roomy: f.roomy }
+                        for k in 0..rows.len() { if k > 0 { line(mut v, f, "line $k") }; draw_row(s, mut v, inner, rows[k], true) }
+                    } }
+                    if !last { line(mut v, f, "line $i") }
+                }
+                .Banner { text, sign } => { gap(mut v, "above $i", 6.0); banner(mut v, f, "banner $i", text, sign); gap(mut v, "below $i", 4.0) }
+                .Jump { title, page, fold, why } => draw_jump(mut v, f, title, page, fold, why, last)
+                .Note { id } => v.col("group note", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v => note(s, mut v, f, id, true) }
+            }
+        }
+    }
+}
+
+pub fn line(mut v: ui.View<Msg>, f: Frame, key: str) {
+    let st = v.style(ui.Style { bg: .Some(f.p.row_line) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// A button to another page at the right, in a tinted box with the reason where there is one.
+priv fn draw_jump(mut v: ui.View<Msg>, f: Frame, title: str, page: str, fold: str, why: str, last: bool) {
+    let go: Msg = .Jump { page: page.clone(), fold: fold.clone() }
+    if why.is_empty() {
+        v.row("jump $title", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: if last { 4.0 } else { 0.0 } } }) { mut v =>
+            v.space()
+            jump_button(mut v, f, title, move go)
+        }
+        return
+    }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(f.p.info) })
+    v.col("jump $title", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: f.row_pad, right: 0.0, bottom: 2.0 } }) { mut v =>
+        v.row("box", ui.Box { h: .Hug, align: .Center, style: st, gap: 8.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 4.0, bottom: 4.0 } }) { mut v =>
+            banner(mut v, f, "why", why, .Info)
+            jump_button(mut v, f, title, move go)
+        }
+    }
+}
+
+priv fn draw_row(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, titled: bool) {
+    let words = font(14.0, ui.FACE_SEMIBOLD)
+    let hint = font(f.small, ui.FACE_REGULAR)
+    let what_w = f.w
+    let wide = row.wide || (row.stacks && !f.roomy)
+    let picker: f32 = if row.control is .Choice { options, .. } { choice_width(mut v, row.id, options, f.w) } else { 0.0 }
+    if !wide {
+        let widest = v.measure_text(row.title, words)
+        for h in row.hints { widest = std.num.max(widest, v.measure_text(h, hint)) }
+        for more in [row.state.clone(), row.warning.clone()] { if !more.is_empty() { widest = std.num.max(widest, v.measure_text(more, hint) + 40.0) } }
+        what_w = if picker > 0.0 { std.num.min(widest + 2.0, f.w - picker - 16.0) } else { std.num.min(widest + 2.0, f.w * 0.55) }
+    }
+    let above = titled || row.hints.len() > 0 || !row.warning.is_empty()
+    v.stack(row.id, ui.Box { h: .Hug, pad: ui.Insets.xy(0.0, f.row_pad) }) { mut v =>
+        if wide {
+            v.col("lines", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                if above { row_words(mut v, f, row, titled, what_w) }
+                draw_control(s, mut v, f, row, if picker > 0.0 { picker } else { f.w }, false)
+            }
+        } else {
+            v.row("sides", ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                if above { row_words(mut v, f, row, titled, what_w) }
+                v.col("control", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v => draw_control(s, mut v, f, row, if picker > 0.0 { picker } else { f.w - what_w - 16.0 }, true) }
+            }
+        }
+    }
+}
+
+priv fn row_words(mut v: ui.View<Msg>, f: Frame, row: Row, titled: bool, w: f32) {
+    let hint = font(f.small, ui.FACE_REGULAR)
+    v.col("what", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 1.0 }) { mut v =>
+        if titled && !row.title.is_empty() { paragraph(mut v, "title", row.title, f.p.text, font(14.0, ui.FACE_SEMIBOLD)) }
+        for i in 0..row.hints.len() { paragraph(mut v, "hint $i", row.hints[i], f.p.muted, hint) }
+        if !row.state.is_empty() { gap(mut v, "above state", 3.0); paragraph(mut v, "state", row.state, f.p.muted, hint) }
+        if !row.warning.is_empty() { gap(mut v, "above warning", 6.0); banner(mut v, f, "warning", row.warning, .Warning) }
+    }
+}
+
+/// Most choices share one width; these two are as wide as their longest option.
+priv fn choice_width(mut v: ui.View<Msg>, id: str, options: Vec<(str, str)>, room: f32) -> f32 {
+    let most = std.num.min(room * 0.6, 336.0)
+    if id != "microphone" && id != "update_channel" { return most }
+    let w: f32 = 0.0
+    for (_, words) in options { w = std.num.max(w, v.measure_text(words, font(14.0, ui.FACE_REGULAR)) + 40.0) }
+    std.num.min(std.num.max(w, 122.0), most)
+}
+
+/// The control of a row, with `w` points for it.
+priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, right: bool) {
+    let id = row.id
+    let used = s.store.used
+    match row.control {
+        .Switch { on } => { switch(mut v, f, row.title, on, row.enabled, .Flip { id: id.clone(), on: !on }); note(s, mut v, f, id, true) }
+        .Choice { path, options, picked } => {
+            if id == "look" { looks(mut v, f, options, picked) }
+            else { choice(s, mut v, f, id, row.title, options, picked, true, w) { value => .Choose { id: id.clone(), path: path.clone(), value: value.clone() } } }
+            note(s, mut v, f, if id == "server" { "server.$picked" } else { id }, right)
+        }
+        .Number { otherwise, min, max, unit } => {
+            let field = field_at(id, .Number { min, max, unit: unit.clone() })
+            v.row("number", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                saved_field(s, mut v, f, row.title, field, number_at(used, at(id), otherwise), "", 91.0)
+                if !unit.is_empty() { label(mut v, "unit", unit, f.p.muted, font(12.0, ui.FACE_MONO)) }
+            }
+            note(s, mut v, f, id, true)
+        }
+        .Text { field, saved, hint } => { saved_field(s, mut v, f, row.title, field, saved, hint, std.num.min(w, 336.0)); note(s, mut v, f, id, right) }
+        .Threshold => threshold(s, mut v, f)
+        .WakeModel => wake_model(s, mut v, f, w)
+        .Key { at: i } => key_row(s, mut v, f, i, w)
+        .NoKeys => {}
+        .NewKey => {
+            record_button(s, mut v, f, "keys.new", "+ Add keybind")
+            button(mut v, f, "restore", "Restore defaults", .Danger, true, .Act { act: .RestoreKeys })
+            note(s, mut v, f, "keys.new", true)
+        }
+        .ControlKey => {
+            if s.recording != id { label(mut v, "name", key_label(text_at(used, at(id), default_control_key())), f.p.text, font(13.0, ui.FACE_MONO)) }
+            record_button(s, mut v, f, id, "Change…")
+            note(s, mut v, f, id, true)
+        }
+        .Skipped => skipped(s, mut v, f, w)
+        .Endings => endings(s, mut v, f, w)
+        .Apps => apps(s, mut v, f, w)
+        .Scripts => scripts(s, mut v, f, w)
+        .Words => words(s, mut v, f, w)
+        .Replacements => replacements(s, mut v, f, w)
+        .Recognizer => recognizers(s, mut v, f, w)
+        .Servers => servers(s, mut v, f, w)
+        .WritingKey => {
+            let saved = !text_at(used, at(id), "").is_empty()
+            secret_field(mut v, f, id, row.title, s.writing_key, if saved { "A key is saved" } else { "" }, .Fixed { pt: std.num.min(w, 336.0) })
+            if saved { button(mut v, f, "clear", "Clear saved writing key", .Danger, true, .Act { act: .ClearWritingKey }) }
+            note(s, mut v, f, id, right)
+        }
+        .Prompt => {
+            area(s, mut v, f, row.title, field_at(id, .Writing), s.saved_prompt(), w, 8)
+            note(s, mut v, f, id, true)
+            v.row("restore row", ui.Box { h: .Hug }) { mut v =>
+                button(mut v, f, "restore", "Restore default prompt", .Danger, s.draft(id, s.saved_prompt()).trim() != DEFAULT_PROMPT, .Act { act: .RestorePrompt })
+            }
+        }
+        .Openings => openings(s, mut v, f, w)
+        .Styles => styles(s, mut v, f, w)
+        .History => saved_dictations(s, mut v, f, w)
+        .ClearHistory => confirmed(s, mut v, f, id, "Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", .ClearHistory)
+        .Recordings => { button(mut v, f, "open", "Open folder", .Soft, true, .Act { act: .OpenRecordings }); note(s, mut v, f, id, true) }
+        .Version => label(mut v, "version", VERSION, f.p.text, font(14.0, ui.FACE_MEDIUM))
+    }
+}
+
+/// The version of Thalvi these settings are for.
+priv const VERSION: str = "0.1.5"
+
+priv fn looks(mut v: ui.View<Msg>, f: Frame, options: Vec<(str, str)>, picked: str) {
+    v.row("looks", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+        let each = std.num.min(104.0, (f.w - 30.0) / 4.0)
+        for (id, title) in options {
+            let on = id == picked
+            let (fill, edge, bar) = match id {
+                "gunmetal" => (rgb(0x323232), rgb(0x4a4a4a), rgb(0x6bf8ff))
+                "holo" => (rgb(0x0c1b22), rgb(0x5d92b4), rgb(0x6bf8ff))
+                "neon" => (if f.p.dark { rgb(0x04122e) } else { rgb(0xf7fbff) }, if f.p.dark { rgb(0x12315e) } else { rgb(0xb9cbdd) }, if f.p.dark { rgb(0x2bff88) } else { rgb(0x007343) })
+                _ => (f.p.surface, f.p.border, f.p.accent)
+            }
+            let st = v.style(ui.Style {
+                pad: ui.Insets { left: 6.0, top: 45.0, right: 6.0, bottom: 5.0 }, radius: 6.0, border_w: 1.0, border: .Some(if on { f.p.accent } else { f.p.border })
+                bg: .Some(ui.Color.clear()), color: .Some(if on { f.p.accent } else { f.p.muted }), font: font(12.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center)
+            })
+            let mini = v.style(ui.Style { radius: if id == "neon" { 17.0 } else { 6.0 }, border_w: 1.0, bg: .Some(fill), border: .Some(edge) })
+            let ink = v.style(ui.Style { bg: .Some(bar) })
+            v.stack(id, ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: 69.0 } }) { mut v =>
+                v.button_box("button", title, .Fill, .Fill, st, .Choose { id: "look", path: ["look"], value: id.clone() })
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.col("place", ui.Box { h: .Hug, pad: ui.Insets.all(7.0) }) { mut v =>
+                    v.decorative()
+                    v.col("mini", ui.Box { h: .Fixed { pt: 34.0 }, style: mini, pad: ui.Insets.xy(each * 0.16, 15.0) }) { mut v => v.rect("bar", ui.Box { h: .Fixed { pt: 2.0 }, style: ink }) }
+                }
+            }
+        }
+    }
+}

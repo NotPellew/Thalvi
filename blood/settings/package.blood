@@ -2,5 +2,24 @@
 Package {
     name: "thalvi_settings"
     src: "."
+    entry: "thalvi_settings.main"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    // The packages of the commit the compiler was built from; see ../README.md.
+    deps: [
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "e586e2d8076a789720155edb95ad0f23c80dc050", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "e586e2d8076a789720155edb95ad0f23c80dc050", path: "pkg/ui/app" }, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["thalvi_settings_*"]
+        linux: Link {
+            c_sources: ["linux/system_linux.c"]
+            c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
+            libs: ["asound"]
+        }
+        windows: Link {
+            c_sources: ["win/system_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["advapi32", "ole32", "shell32", "user32"]
+        }
+    }
 }

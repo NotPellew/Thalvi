@@ -1,0 +1,426 @@
+namespace thalvi_settings
+
+/// What a row offers to change its setting.
+pub enum Control {
+    /// Turns the setting at the row's name on or off.
+    Switch { on: bool }
+    Choice { path: Vec<str>, options: Vec<(str, str)>, picked: str }
+    Number { otherwise: str, min: f64, max: f64, unit: str }
+    Text { field: Field, saved: str, hint: str }
+    Threshold
+    WakeModel
+    Key { at: u64 }
+    NoKeys
+    NewKey
+    ControlKey
+    Skipped
+    Endings
+    Apps
+    Scripts
+    Words
+    Replacements
+    Recognizer
+    Servers
+    WritingKey
+    Prompt
+    Openings
+    Styles
+    History
+    ClearHistory
+    Recordings
+    Version
+}
+
+pub struct Row {
+    id: str
+    title: str
+    hints: Vec<str>
+    control: Control
+    /// The control takes the whole width, below the title.
+    wide: bool = false
+    /// The same, but only while the window is not wide.
+    stacks: bool = false
+    enabled: bool = true
+    /// A line on what the setting does now.
+    state: str = ""
+    /// A box below the hints.
+    warning: str = ""
+    /// More words the search finds the row by.
+    words: str = ""
+}
+
+pub enum Item {
+    Row { row: Row }
+    Fold { id: str, title: str, rows: Vec<Row> }
+    Banner { text: str, sign: Sign }
+    Jump { title: str, page: str, fold: str, why: str }
+    /// The note of a group, such as after a server was saved.
+    Note { id: str }
+}
+
+pub struct Group {
+    /// Empty when the group is named by its first row.
+    title: str
+    items: Vec<Item>
+}
+
+pub struct Page { id: str, title: str, summary: str, groups: Vec<Group> }
+
+pub const NAV: str = "Dictation:listening recognition commands providers chat formatting|Desktop:overlay history app"
+
+pub fn page_title(id: str) -> str {
+    match id {
+        "listening" => "Listening & keys"
+        "recognition" => "Speech & spelling"
+        "commands" => "Paste & actions"
+        "providers" => "Providers"
+        "chat" => "Writing & formatting"
+        "formatting" => "Spoken formatting"
+        "overlay" => "Overlay & sounds"
+        "history" => "History & privacy"
+        _ => "App updates"
+    }
+}
+
+priv fn summary(id: str) -> str {
+    match id {
+        "listening" => "Microphone, wake words, keyboard shortcuts, desktop control and capture limits."
+        "recognition" => "Choose a speech recognizer and manage words and corrections."
+        "commands" => "Ending phrases, paste and send delays, and voice commands."
+        "providers" => "Set up speech-to-text servers and the model that rewrites your dictation."
+        "chat" => "Dictation style and cleanup. Set default and per-app writing prompts."
+        "formatting" => "Turn spoken line breaks, punctuation and numbers into typed text."
+        "overlay" => "The floating indicator, theme and sound cues."
+        "history" => "Look through saved dictations and manage history and recordings."
+        _ => "Update channel and version."
+    }
+}
+
+pub fn page_ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for group in NAV.split("|") { for id in group.split(":")[1].split(" ") { out.push(id.clone()) } }
+    out
+}
+
+pub fn build_page(s: App, id: str, gnome: bool) -> Page {
+    let groups = match id {
+        "listening" => listening(s, gnome)
+        "recognition" => recognition(s)
+        "commands" => commands(s, gnome)
+        "providers" => providers(s)
+        "chat" => chat(s)
+        "formatting" => formatting(s)
+        "overlay" => overlay(s)
+        "history" => history(s)
+        _ => app_page(s)
+    }
+    Page { id: id.clone(), title: page_title(id), summary: summary(id), groups }
+}
+
+/// `page` with only what matches the search; none when nothing does.
+pub fn found(page: Page, query: str) -> Option<Page> {
+    let groups: Vec<Group> = []
+    for group in page.groups {
+        let items: Vec<Item> = []
+        for item in group.items {
+            match item {
+                .Row { row } => if row.matches(query) { items.push(item.clone()) }
+                .Fold { id, title, rows } => {
+                    let kept: Vec<Row> = []
+                    for row in rows { if row.matches(query) { kept.push(row.clone()) } }
+                    if kept.len() > 0 { items.push(.Fold { id: id.clone(), title: title.clone(), rows: kept }) }
+                }
+                _ => {}
+            }
+        }
+        if items.len() > 0 { groups.push(Group { title: "", items }) }
+    }
+    if groups.is_empty() { return .None }
+    .Some(Page { id: page.id.clone(), title: page.title.clone(), summary: page.summary.clone(), groups })
+}
+
+/// Every page to show for the search: those with a matching row, or else those that match themselves.
+pub fn search(s: App, gnome: bool) -> Vec<Page> {
+    let query = std.text.lower(s.query.trim())
+    let out: Vec<Page> = []
+    for id in page_ids() { if found(build_page(s, id, gnome), query) is .Some(page) { out.push(page) } }
+    if out.is_empty() {
+        for id in page_ids() {
+            if std.text.lower("${page_title(id)}\n${summary(id)}").contains(query) { out.push(build_page(s, id, gnome)) }
+        }
+    }
+    out
+}
+
+pub fn Row.matches(r: Row, query: str) -> bool {
+    std.text.lower("${r.title}\n${std.text.join(r.hints, "\n")}\n${r.state}\n${r.warning}\n${r.words}").contains(query)
+}
+
+priv fn item(id: str, title: str, hints: Vec<str>, move control: Control) -> Item { .Row { row: Row { id: id.clone(), title: title.clone(), hints: hints.clone(), control: move control } } }
+
+priv fn wide(id: str, title: str, hint: str, words: str, move control: Control) -> Item {
+    .Row { row: Row { id: id.clone(), title: title.clone(), hints: [hint.clone()], control: move control, wide: true, words: words.clone() } }
+}
+
+priv fn flag_item(s: App, id: str, otherwise: bool, title: str, hints: Vec<str>) -> Item {
+    item(id, title, hints, .Switch { on: flag_at(s.store.used, at(id), otherwise) })
+}
+
+priv fn pick_item(s: App, id: str, otherwise: str, title: str, hints: Vec<str>, options: Vec<(str, str)>) -> Item {
+    item(id, title, hints, .Choice { path: at(id), options: options.clone(), picked: text_at(s.store.used, at(id), otherwise) })
+}
+
+/// The values that differ from their defaults, for the title of a fold.
+priv fn changed(s: App, parts: Vec<(str, str, str)>) -> str {
+    let out: Vec<str> = []
+    for (name, id, otherwise) in parts {
+        let now = shown_number(number_at(s.store.used, at(id), otherwise))
+        if now != shown_number(otherwise) { out.push("$name $now") }
+    }
+    if out.is_empty() { "" } else { " · ${std.text.join(out, ", ")}" }
+}
+
+priv fn number_row(id: str, title: str, hint: str, otherwise: str, min: f64, max: f64, unit: str) -> Row {
+    Row { id: id.clone(), title: title.clone(), hints: [hint.clone()], control: .Number { otherwise: otherwise.clone(), min, max, unit: unit.clone() } }
+}
+
+pub const NO_KEYS_ON_GNOME: str = "GNOME Wayland does not tell Thalvi when a key is let go, so holding a key to dictate or write is unavailable. The wake word still works."
+
+priv fn listening(s: App, gnome: bool) -> Vec<Group> {
+    let used = s.store.used
+    let mic = text_at(used, ["microphone"], "")
+    let mics: Vec<(str, str)> = [("", "System default")]
+    for name in s.microphones { mics.push((name.clone(), name.clone())) }
+    if !mic.is_empty() && !s.microphones.contains(mic) { mics.push((mic.clone(), "$mic (not found)")) }
+    let now: Vec<Item> = []
+    if !s.microphones_problem.is_empty() { now.push(.Banner { text: s.microphones_problem.clone(), sign: .Wrong }) }
+    now.push(item("microphone", "Microphone", ["Opens now, or after the capture that is running."], .Choice { path: at("microphone"), options: mics, picked: mic }))
+    let model = text_at(used, at("wake.capture.model"), "hey_thalvi")
+    let wakes = flag_at(used, at("wake.enabled"), true)
+    let wake: Vec<Item> = [
+        .Row { row: Row { id: "wake.capture.model", title: "Wake model (dictation)", hints: ["Change the words you say to start dictation.", "Or add your own .onnx model file."], control: .WakeModel, stacks: true } },
+        .Row { row: Row { id: "wake.enabled", title: "Start dictation by voice", hints: [], control: .Switch { on: wakes }, state: if wakes { "Wake words and keybinds can start dictation." } else { "Only keybinds can start dictation." } } },
+        .Fold { id: "wake.threshold", title: "Wake sensitivity${changed(s, [("threshold", "wake.capture.threshold", default_threshold(model))])}", rows: [
+            Row { id: "wake.capture.threshold", title: "Threshold (dictation)", hints: ["Higher is stricter; fewer false wakes."], control: .Threshold },
+        ] },
+    ]
+    let keys: Vec<Item> = []
+    if gnome { keys.push(.Banner { text: NO_KEYS_ON_GNOME, sign: .Info }) } else {
+        let binds = shown_keys(used)
+        for i in 0..binds.len() {
+            keys.push(item("keys.$i", "Key ${i + 1}", [key_hint(text_at(binds[i], ["action"], "dictate"), text_at(binds[i], ["mode"], "hold"))], .Key { at: i }))
+        }
+        if binds.is_empty() { keys.push(item("keys", "Keys", ["No keys yet. Add one to get started."], .NoKeys)) }
+        keys.push(item("keys.new", "Add a keybind", ["Edit a key to dictate, write or record audio."], .NewKey))
+    }
+    let control: Vec<Item> = if gnome {
+        [flag_item(s, "desktop_control", false, "Desktop control", ["There’s no global Control key on this desktop.", "Use thalvi-desktop control-toggle to start and end a request.", "Choose Cancel on the overlay to stop it."])]
+    } else {
+        [
+            flag_item(s, "desktop_control", false, "Desktop control", ["Press the Control key, say what to play.", "Press it again to send the request.", "The words are never pasted or copied.", "Off: the key does nothing."]),
+            item("control_key", "Control key", ["One key: press to start, again to end.", "While a request runs, a press stops it."], .ControlKey),
+        ]
+    }
+    let groups: Vec<Group> = [
+        Group { title: "Right now", items: now }, Group { title: "Wake phrase & activation", items: wake },
+        Group { title: "Keys", items: keys }, Group { title: "Desktop control", items: control },
+    ]
+    if !gnome {
+        groups.push(Group { title: "Recorded audio", items: [
+            .Row { row: Row {
+                id: "audio.paste", title: "Paste recordings", hints: ["Pastes the WAV into the app you were in.", "Terminals and listed apps get a copy only."]
+                control: .Switch { on: flag_at(used, at("audio.paste"), true) }
+                warning: "Some apps, T3 among them, upload a pasted file right away, before you press Send, sometimes to another computer. Apps and clipboard history may keep copies."
+            } },
+            wide("audio.skip", "Don't paste in", "These apps get the recording as a copy only.", "", .Skipped),
+        ] })
+    }
+    groups.push(Group { title: "Capture limits", items: [
+        .Fold { id: "capture_limits", title: "Details${changed(s, [("silence", "capture_limits.idle", "60"), ("stop after", "capture_limits.max", "300")])}", rows: [
+            number_row("capture_limits.idle", "Stop after silence", "No words for this long ends it, 10 to 600 s.", "60", 10.0, 600.0, "s"),
+            number_row("capture_limits.max", "Stop after", "This long stops any capture, 60 to 3600 s.", "300", 60.0, 3600.0, "s"),
+        ] },
+    ] })
+    groups
+}
+
+pub fn key_hint(action: str, mode: str) -> str {
+    match (action, mode) {
+        ("audio", _) => "Hold to record. Let go to paste the WAV."
+        ("paste_last", _) => "Press to paste the last dictation where you are typing."
+        ("write", "hold") => "Hold to speak. Release to write and paste."
+        ("write", "toggle") => "Press to speak, again to write and paste."
+        ("write", "start") => "Press to start a writing instruction."
+        ("write", _) => "Press to write and paste."
+        (_, "hold") => "Hold it, speak, let go to paste."
+        (_, "toggle") => "Press to start, press again to stop and paste."
+        (_, "start") => "Press to start dictating."
+        _ => "Press to stop and paste."
+    }
+}
+
+priv fn recognition(s: App) -> Vec<Group> {
+    let entries = items_at(s.store.used, at("stt.entries"))
+    let asks = false
+    for e in entries { if flag_at(e, ["active"], false) && text_at(e, ["kind"], "") == "open_ai" { asks = true } }
+    let first: Vec<Item> = [
+        wide("server", "Recognizer", "The one that turns your speech into text.", "speech model on this computer your own model folder", .Recognizer),
+        .Jump { title: "Add a recognizer", page: "providers", fold: "", why: "" },
+    ]
+    [
+        Group { title: "", items: first },
+        Group { title: "Words & corrections", items: [
+            wide("stt.phrases", "Word list", if asks { "This recognizer uses this word list." } else { "Names and terms, added one at a time." }, "new word", .Words),
+            wide("stt.replacements", "Replacements", "Fix words after recognition.", "heard phrase written replacement", .Replacements),
+            flag_item(s, "stt.learn_from_corrections", false, "Learn from my corrections", ["Keeps your fixes to a paste and suggests names.", "Reads the field you pasted into, for 5 minutes."]),
+        ] },
+    ]
+}
+
+priv fn commands(s: App, gnome: bool) -> Vec<Group> {
+    let ending = Row { id: "endings", title: "Ending phrases", hints: ["Say one to finish. Every action needs one."], control: .Endings, wide: true, words: "new ending phrase" }
+    for e in items_at(s.store.used, at("stt.entries")) {
+        if flag_at(e, ["active"], false) && text_at(e, ["model"], "") == "parakeet_tdt_v3" && text_at(e, ["kind"], "") == "on_device" {
+            ending.warning = "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”."
+        }
+    }
+    let quiet = changed(s, [("paste", "ending_pause.paste", "0.7"), ("paste and Enter", "ending_pause.submit", "2.5"), ("task", "ending_pause.task", "2.5")])
+    let groups: Vec<Group> = [
+        Group { title: "", items: [.Row { row: move ending }] },
+        Group { title: "Quiet before acting", items: [.Fold { id: "ending_pause", title: "Delays before paste, send or task$quiet", rows: [
+            number_row("ending_pause.paste", "Quiet before paste", "Pause before paste, not send, 0 to 5 s.", "0.7", 0.0, 5.0, "s"),
+            number_row("ending_pause.submit", "Quiet before paste and Enter", "Pause to cancel before paste and send, 0 to 5 s.", "2.5", 0.0, 5.0, "s"),
+            number_row("ending_pause.task", "Quiet before running a task", "Time to keep talking or cancel, 0 to 5 s.", "2.5", 0.0, 5.0, "s"),
+        ] }] },
+    ]
+    if gnome {
+        groups.push(Group { title: "Paste delivery", items: [flag_item(s, "gnome_paste", false, "Paste into the focused window (at your own risk)", [
+            "GNOME doesn't tell Thalvi which window is focused.",
+            "Text goes to whatever has focus when the pause ends, and multi-line text can run in a terminal.",
+            "Off: dictation stays on the clipboard.",
+        ])] })
+    }
+    groups.push(Group { title: "", items: [wide("apps", "Apps", "Windows a script can focus.", "window classes executables keys pressed after focusing", .Apps)] })
+    groups.push(Group { title: "", items: [
+        wide("scripts", "Scripts", "Say “do that” after a phrase to run it.", "phrase action destination label", .Scripts),
+        .Jump { title: "Opening phrase setup", page: "chat", fold: "", why: "" },
+    ] })
+    groups
+}
+
+priv fn providers(s: App) -> Vec<Group> {
+    let used = s.store.used
+    let options: Vec<(str, str)> = []
+    let active = ""
+    for e in items_at(used, at("stt.entries")) {
+        if text_at(e, ["kind"], "") == "on_device" { continue }
+        options.push((text_at(e, ["id"], ""), text_at(e, ["name"], "")))
+        if flag_at(e, ["active"], false) { active = text_at(e, ["id"], "") }
+    }
+    let speech: Vec<Item> = []
+    if options.len() > 0 {
+        if active.is_empty() { let _ = options.insert(0, ("", "No speech server selected")) ?? () }
+        speech.push(item("server", "Active speech server", ["Use a saved server for the next dictation."], .Choice { path: [], options, picked: active }))
+    }
+    speech.push(.Row { row: Row { id: "servers", title: "", hints: [], control: .Servers, wide: true, words: "add a speech server add a recognizer speech servers" } })
+    speech.push(.Note { id: "servers" })
+    let local = flag_at(used, at("writing.local"), false)
+    let url = text_at(used, at("writing.url"), "")
+    let model = text_at(used, at("writing.model"), "")
+    let where_ = if url.is_empty() || model.is_empty() { "$url$model" } else { "$url · $model" }
+    let key = !text_at(used, at("writing.api_key"), "").is_empty()
+    let writing: Vec<Item> = [item("writing.source", "Local or server", ["Run writing on this computer", "or a hosted service."], .Choice {
+        path: [], options: [("manual", "On a server"), ("local", "On this computer")], picked: if local { "local" } else { "manual" }
+    })]
+    if local {
+        writing.push(pick_item(s, "writing.chat_build", "vulkan", "Local chat runtime", ["A usable GPU, otherwise the CPU."], [("vulkan", "Vulkan GPU, with CPU fallback"), ("cpu", "CPU")]))
+    } else {
+        writing.push(.Fold {
+            id: "writing.endpoint"
+            title: "Server address, model & key${if where_.is_empty() { "" } else { " · $where_" }}${if key { " · key set" } else { "" }}"
+            rows: [
+                Row { id: "writing.url", title: "Writing endpoint address", hints: ["Send writing requests to this server address."], control: .Text { field: field_at("writing.url", .Writing), saved: url, hint: "http://127.0.0.1:8000/v1" }, stacks: true },
+                Row { id: "writing.model", title: "Model on this server", hints: ["Choose which writing model the server uses."], control: .Text { field: field_at("writing.model", .Writing), saved: model, hint: "" }, stacks: true },
+                Row { id: "writing.api_key", title: "Writing API key", hints: ["The API key the writing server requires.", "Blank keeps the saved key."], control: .WritingKey, stacks: true },
+            ]
+        })
+    }
+    [Group { title: "Speech servers", items: speech }, Group { title: "Writing model", items: writing }]
+}
+
+priv fn chat(s: App) -> Vec<Group> {
+    let used = s.store.used
+    let ready = has_endpoint(used)
+    let rules: Vec<Item> = [
+        .Fold { id: "writing.prompt.fold", title: "Edit writing prompt", rows: [
+            Row { id: "writing.prompt", title: "Writing prompt", hints: ["Standing rules the rewriter follows each time."], control: .Prompt, wide: true },
+        ] },
+        wide("writing.openings", "Opening phrase prompts", "Say “email me” to use its own writing rules.", "new opening phrase", .Openings),
+        wide("writing.apps", "App styles", "A prompt for the app you write into.", "title contains", .Styles),
+    ]
+    [
+        Group { title: "Style & formatting", items: [
+            .Jump { title: "Writing model setup", page: "providers", fold: "writing.endpoint", why: if ready { "" } else { "Set up a writing model under Providers first." } },
+            pick_item(s, "writing.style", "as_said", "Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], [("as_said", "As said"), ("polished", "Polished"), ("casual", "Casual"), ("notes", "Notes")]),
+            .Row { row: Row { id: "writing.clean_dictation", title: "Clean up dictation", hints: ["Tidies each dictation; cutting “um” is one fix."], control: .Switch { on: ready && flag_at(used, at("writing.clean_dictation"), false) }, enabled: ready } },
+            .Jump { title: "Spoken formatting setup", page: "formatting", fold: "", why: "" },
+        ] },
+        Group { title: "Writing rules", items: rules },
+    ]
+}
+
+priv fn formatting(s: App) -> Vec<Group> {
+    [Group { title: "Typed text", items: [
+        flag_item(s, "writing.spoken_formatting", false, "Spoken formatting", ["Line breaks, say “new line” or “new paragraph”."]),
+        flag_item(s, "writing.spoken_symbols", false, "Spoken punctuation & symbols", ["Types symbols for “comma”, “period”, “at sign”."]),
+        flag_item(s, "writing.numbers_as_digits", true, "Write numbers as digits", ["“Fifteen” comes out as digits, “15”."]),
+    ] }]
+}
+
+priv fn overlay(s: App) -> Vec<Group> {
+    [
+        Group { title: "Overlay", items: [
+            flag_item(s, "overlay.show", true, "Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."]),
+            flag_item(s, "overlay.draft", true, "Show the draft", ["The text so far, under the pill."]),
+        ] },
+        Group { title: "Appearance", items: [
+            .Row { row: Row { id: "look", title: "Look", hints: ["How the overlay and Thalvi’s own settings look."], control: .Choice {
+                path: at("look"), options: [("plain", "Plain"), ("gunmetal", "Gunmetal"), ("holo", "Holo"), ("neon", "Neon")], picked: text_at(s.store.used, at("look"), "plain")
+            }, wide: true } },
+            pick_item(s, "color_scheme", "system", "Theme", ["System, light or dark for Plain and Neon."], [("system", "System"), ("light", "Light"), ("dark", "Dark")]),
+        ] },
+        Group { title: "Sounds", items: [
+            flag_item(s, "cues.wake", true, "Wake sound", ["Thalvi heard the wake phrase and is listening."]),
+            flag_item(s, "cues.provisional", true, "Ending heard sound", ["An ending phrase was heard; the countdown began."]),
+            flag_item(s, "cues.cancelled", true, "Cancelled sound", ["The capture was cancelled."]),
+            flag_item(s, "cues.accepted", true, "Accepted sound", ["Plays after Thalvi delivers a dictation."]),
+            flag_item(s, "cues.error", true, "Error sound", ["Something failed."]),
+        ] },
+    ]
+}
+
+priv fn history(s: App) -> Vec<Group> {
+    [
+        Group { title: "History retention", items: [
+            flag_item(s, "history.enabled", true, "Keep a history", ["Keeps a saved log of text and delivery outcomes."]),
+            .Row { row: number_row("history.limit", "Entries to keep", "The oldest go first past this number, 1 to 1000.", "200", 1.0, 1000.0, "") },
+        ] },
+        Group { title: "Saved dictations", items: [
+            wide("history.entries", "Recent dictations", "Newest first. Deleting takes effect at once.", "", .History),
+            item("history.clear", "Clear history", ["Deletes every saved entry and a damaged file."], .ClearHistory),
+        ] },
+        Group { title: "Diagnostic recordings", items: [
+            flag_item(s, "recordings.metrics", false, "Metrics recording", ["Stats on when and how you dictate; kept locally."]),
+            flag_item(s, "recordings.text", false, "Text recording", ["One diagnostic transcript file per dictation."]),
+            flag_item(s, "recordings.audio", false, "Audio recording", ["What the microphone heard during a capture."]),
+        ] },
+        Group { title: "", items: [item("recordings.folder", "Recordings folder", ["Open the folder with saved audio and text.", "Everything is stored on this computer."], .Recordings)] },
+    ]
+}
+
+priv fn app_page(s: App) -> Vec<Group> {
+    [
+        Group { title: "Updates", items: [pick_item(s, "update_channel", "stable", "Update channel", ["Stable or Development."], [("stable", "Stable"), ("development", "Development")])] },
+        Group { title: "About", items: [item("version", "Version", [], .Version)] },
+    ]
+}

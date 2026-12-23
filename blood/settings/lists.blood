@@ -1,0 +1,633 @@
+namespace thalvi_settings
+
+/// Pairs of a setting's name in the file and on the page.
+priv fn actions() -> Vec<(str, str)> { [("paste", "Paste"), ("write", "Write & paste"), ("submit", "Paste + Enter"), ("task", "Run task"), ("scratch", "Scratch draft"), ("cancel", "Cancel")] }
+priv fn script_actions() -> Vec<(str, str)> { [("open_url", "Open web address"), ("focus_app", "Focus app")] }
+priv fn key_actions() -> Vec<(str, str)> { [("dictate", "Dictate"), ("write", "Write"), ("audio", "Record audio"), ("paste_last", "Paste last dictation")] }
+priv fn key_modes() -> Vec<(str, str)> { [("hold", "Hold"), ("toggle", "Toggle"), ("start", "Start"), ("stop", "Stop")] }
+
+priv fn named(options: Vec<(str, str)>, value: str) -> str {
+    for (id, title) in options { if id == value { return title.clone() } }
+    value.clone()
+}
+
+priv fn mono(size: f32) -> ui.Font { font(size, ui.FACE_MONO) }
+
+/// A named place for a control inside a list.
+priv fn mini(mut v: ui.View<Msg>, f: Frame, key: str, title: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 2.0 }) { mut v =>
+        label(mut v, "name", title, f.p.muted, font(13.0, ui.FACE_REGULAR))
+        body(mut v)
+    }
+}
+
+priv fn endings(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let phrases = keys_at(s.store.used, ["endings"])
+    phrases.sort_by({ a, b => if a.len() != b.len() { b.len().cmp(a.len()) } else { a.cmp(b) } })
+    let picker: f32 = if w < 440.0 { 150.0 } else { 198.0 }
+    v.col("list", ui.Box { h: .Hug }) { mut v =>
+        for i in 0..phrases.len() {
+            let phrase = phrases[i].clone()
+            let path = at_in("endings", phrase)
+            let id = "endings.$phrase"
+            v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+                paragraph(mut v, "phrase", "“$phrase”", f.p.text, font(13.0, ui.FACE_SEMIBOLD))
+                choice(s, mut v, f, id, "Action for “$phrase”", actions(), text_at(s.store.used, path, ""), true, picker) { value => .Choose { id: id.clone(), path: path.clone(), value: value.clone() } }
+                v.spacer("before remove", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 })
+                icon_button(mut v, f, "remove", "Remove “$phrase”", .Act { act: .RemoveEnding { phrase: phrase.clone() } })
+            }
+            note(s, mut v, f, id, true)
+            line(mut v, f, "line $i")
+        }
+    }
+    v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        draft_field(s, mut v, f, "new.ending", "New ending phrase", "New phrase", .Fill, .Act { act: .AddEnding })
+        choice(s, mut v, f, "new.ending.action", "New ending action", actions(), s.draft("new.ending.action", "paste"), true, picker) { value => .Keep { id: "new.ending.action", value: value.clone() } }
+        button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddEnding })
+    }
+    note(s, mut v, f, "endings", false)
+}
+
+priv fn words(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let list = texts_at(s.store.used, at("stt.phrases"))
+    let face = mono(13.0)
+    // Chips in rows as wide as the card.
+    let rows: Vec<Vec<u64>> = []
+    let x: f32 = 0.0
+    for i in 0..list.len() {
+        let chip = v.measure_text(list[i], face) + 40.0
+        if rows.is_empty() || x + chip > w { rows.push([]); x = 0.0 }
+        let row = rows.pop() ?? []
+        row.push(i)
+        rows.push(row)
+        x += chip + 8.0
+    }
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(f.p.border) })
+    let hit = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(f.p.danger_hover), color: .Some(f.p.danger), font: font(14.0, ui.FACE_REGULAR), text_align: .Some(.Center) })
+    if rows.len() > 0 {
+        v.col("chips", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            for n in 0..rows.len() {
+                v.row_ix(n, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    for i in rows[n] {
+                        v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, style: st, pad: ui.Insets { left: 9.0, top: 1.0, right: 2.0, bottom: 1.0 } }) { mut v =>
+                            label(mut v, "word", list[i], f.p.text, face)
+                            v.button_box("Remove ${list[i]}", "×", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, hit, .Act { act: .RemoveWord { at: i } })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        draft_field(s, mut v, f, "new.word", "New word", "Add a name or term", .Fill, .Act { act: .AddWord })
+        button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddWord })
+    }
+    note(s, mut v, f, "stt.phrases", false)
+}
+
+priv fn arrow(mut v: ui.View<Msg>, f: Frame) { label(mut v, "arrow", "→", f.p.text, font(14.0, ui.FACE_REGULAR)) }
+
+priv fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let rules = items_at(s.store.used, at("stt.replacements"))
+    if rules.len() > 0 {
+        v.col("list", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            for i in 0..rules.len() {
+                let heard = text_at(rules[i], ["heard"], "")
+                v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    paragraph(mut v, "heard", heard, f.p.text, mono(13.0))
+                    arrow(mut v, f)
+                    paragraph(mut v, "written", text_at(rules[i], ["written"], ""), f.p.text, mono(13.0))
+                    icon_button(mut v, f, "remove", "Remove replacement for $heard", .Act { act: .RemoveReplacement { at: i } })
+                }
+            }
+        }
+    }
+    v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        draft_field(s, mut v, f, "new.heard", "Heard phrase", "Heard", .Fill, .Act { act: .AddReplacement })
+        arrow(mut v, f)
+        draft_field(s, mut v, f, "new.written", "Written replacement", "Written", .Fill, .Act { act: .AddReplacement })
+        button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddReplacement })
+    }
+    note(s, mut v, f, "stt.replacements", false)
+}
+
+priv fn skipped(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let list = texts_at(s.store.used, at("audio.skip"))
+    for i in 0..list.len() {
+        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            paragraph(mut v, "name", list[i], f.p.text, mono(13.0))
+            button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveSkipped { at: i } })
+        }
+    }
+    v.row("offer", ui.Box { h: .Hug }) { mut v => button(mut v, f, "show", "Add by name", .Soft, true, .Fold { id: "audio.skip.new" }) }
+    if s.is_open("audio.skip.new") {
+        v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            mini(mut v, f, "app", "App", w - 66.0) { mut v => draft_field(s, mut v, f, "new.skipped", "App that gets no paste", "Slack.exe or firefox", .Fill, .Act { act: .AddSkipped }) }
+            button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddSkipped })
+        }
+    }
+    note(s, mut v, f, "audio.skip", false)
+}
+
+/// The name of an entry, set into the top line of its frame.
+priv fn legend(mut v: ui.View<Msg>, f: Frame, words: str) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), bg: .Some(f.p.surface) })
+    v.row("legend", ui.Box { h: .Hug, pad: ui.Insets { left: 11.0, top: 0.0, right: 11.0, bottom: 0.0 } }) { mut v => v.row("name", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => label(mut v, "words", words, f.p.text, font(12.0, ui.FACE_SEMIBOLD)) } }
+}
+
+/// The frame of an entry with several fields.
+priv fn card(mut v: ui.View<Msg>, f: Frame) -> ui.Box {
+    let style = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(f.p.line_soft) })
+    ui.Box { h: .Hug, gap: 6.0, style, pad: ui.Insets.xy(11.0, 9.0) }
+}
+
+priv fn apps(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let names = keys_at(s.store.used, ["apps"])
+    for name in s.new_apps { names.push(name.clone()) }
+    for name in names {
+        let app = lookup(s.store.used, at_in("apps", name)) ?? .Null
+        let where_ = texts_at(app, ["classes"])
+        where_.append_cloned(texts_at(app, ["executables"]))
+        let id = "app.$name"
+        v.stack(id, ui.Box { h: .Hug }) { mut v =>
+        v.col("body", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("card", card(mut v, f)) { mut v =>
+            gap(mut v, "under name", 4.0)
+            fold(mut v, f, id, "Details · $name${if where_.is_empty() { "" } else { " · ${std.text.join(where_, ", ")}" }}", s.is_open(id), false, false)
+            if s.is_open(id) {
+                for (key, title) in [("classes", "Window classes"), ("executables", "Executables"), ("input_keys", "Keys pressed after focusing")] {
+                    let path = at_in("apps", name)
+                    path.push(key.clone())
+                    let field = Field { id: "apps.$name.$key", path, taking: .Names }
+                    mini(mut v, f, key, title, w - 22.0) { mut v =>
+                        saved_field(s, mut v, f, "$title of $name", field, std.text.join(texts_at(app, [key.clone()]), ", "), "", w - 22.0)
+                        note(s, mut v, f, "apps.$name.$key", false)
+                    }
+                }
+            }
+            v.row("end", ui.Box { h: .Hug }) { mut v => v.space(); button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveApp { name: name.clone() } }) }
+        }
+        }
+        legend(mut v, f, name)
+        }
+    }
+    v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        draft_field(s, mut v, f, "new.app", "New app name", "App name", .Fill, .Act { act: .AddApp })
+        button(mut v, f, "add", "Add app", .Soft, true, .Act { act: .AddApp })
+    }
+    note(s, mut v, f, "apps", false)
+}
+
+priv fn scripts(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let list = items_at(s.store.used, ["scripts"])
+    let inner = w - 22.0
+    for i in 0..list.len() {
+        let (n, script) = (i + 1, list[i].clone())
+        let base = "scripts.$i"
+        v.col(base, card(mut v, f)) { mut v =>
+            script_field(s, mut v, f, "$base.phrase", "Phrase", "Phrase of script $n", text_at(script, ["phrase"], ""), inner, false)
+            mini(mut v, f, "action", "Action", inner) { mut v =>
+                choice(s, mut v, f, "$base.action", "Action of script $n", script_actions(), text_at(script, ["action"], ""), true, inner) { value => .Choose { id: "$base.action", path: at("$base.action"), value: value.clone() } }
+                note(s, mut v, f, "$base.action", false)
+            }
+            script_field(s, mut v, f, "$base.destination", "Destination", "Destination of script $n", text_at(script, ["destination"], ""), inner, false)
+            let title = text_at(script, ["label"], "")
+            fold(mut v, f, base, if title.is_empty() { "Details" } else { "Details · $title" }, s.is_open(base), false, false)
+            if s.is_open(base) { script_field(s, mut v, f, "$base.label", "Label", "Label of script $n", title, inner, true) }
+            v.row("end", ui.Box { h: .Hug }) { mut v => v.space(); button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveScript { at: i } }) }
+        }
+    }
+    let one_line = w >= 430.0
+    v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        draft_field(s, mut v, f, "new.script.phrase", "New script phrase", "Phrase", .Fill, .Act { act: .AddScript })
+        choice(s, mut v, f, "new.script.action", "New script action", script_actions(), s.draft("new.script.action", "open_url"), true, 154.0) { value => .Keep { id: "new.script.action", value: value.clone() } }
+        if one_line { draft_field(s, mut v, f, "new.script.destination", "New script destination", "Destination", .Fill, .Act { act: .AddScript }) }
+    }
+    v.row("add more", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        if !one_line { draft_field(s, mut v, f, "new.script.destination", "New script destination", "Destination", .Fill, .Act { act: .AddScript }) }
+        button(mut v, f, "add", "Add script", .Soft, true, .Act { act: .AddScript })
+    }
+    note(s, mut v, f, "scripts", false)
+}
+
+priv fn script_field(s: App, mut v: ui.View<Msg>, f: Frame, id: str, title: str, words: str, saved: str, w: f32, optional: bool) {
+    mini(mut v, f, id, title, w) { mut v =>
+        saved_field(s, mut v, f, words, field_at(id, if optional { .Optional } else { .Text }), saved, "", w)
+        note(s, mut v, f, id, false)
+    }
+}
+
+priv fn openings(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let list = items_at(s.store.used, at("writing.openings"))
+    for i in 0..list.len() {
+        let phrase = text_at(list[i], ["phrase"], "")
+        let id = "writing.openings.$i.prompt"
+        v.col_ix(i, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("head", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                paragraph(mut v, "phrase", "“$phrase”", f.p.text, mono(13.0))
+                button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveOpening { at: i } })
+            }
+            area(s, mut v, f, "Prompt for “$phrase”", field_at(id, .Text), text_at(list[i], ["prompt"], ""), w, 5)
+            note(s, mut v, f, id, false)
+        }
+    }
+    v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        draft_field(s, mut v, f, "new.opening", "New opening phrase", "Write me an email", .Fill, .Act { act: .AddOpening })
+        button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddOpening })
+    }
+    note(s, mut v, f, "writing.openings", false)
+}
+
+priv fn styles(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let list = items_at(s.store.used, at("writing.apps"))
+    let half = (w - 8.0 - 85.0) / 2.0
+    for i in 0..list.len() {
+        let app = text_at(list[i], ["app"], "")
+        let base = "writing.apps.$i"
+        v.col_ix(i, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("head", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+                mini(mut v, f, "app", "App", half) { mut v => saved_field(s, mut v, f, "App for “$app”", field_at("$base.app", .Trimmed), app, "", half) }
+                mini(mut v, f, "title", "Title contains (optional)", half) { mut v => saved_field(s, mut v, f, "Title contains for “$app”", field_at("$base.title", .Optional), text_at(list[i], ["title"], ""), "—", half) }
+                button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveStyle { at: i } })
+            }
+            note(s, mut v, f, "$base.app", false)
+            v.col("title note", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, "$base.title", false) }
+            mini(mut v, f, "prompt", "Prompt", w) { mut v =>
+                area(s, mut v, f, "Prompt for app “$app”", field_at("$base.prompt", .Text), text_at(list[i], ["prompt"], ""), w, 4)
+                note(s, mut v, f, "$base.prompt", false)
+            }
+        }
+    }
+    v.row("offer", ui.Box { h: .Hug }) { mut v => button(mut v, f, "show", "Add by name", .Soft, true, .Fold { id: "writing.apps.new" }) }
+    if s.is_open("writing.apps.new") {
+        let each = (w - 74.0) / 2.0
+        v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            mini(mut v, f, "app", "App", each) { mut v => draft_field(s, mut v, f, "new.style.app", "New app", "Slack.exe or firefox", .Fill, .Act { act: .AddStyle }) }
+            mini(mut v, f, "title", "Title contains (optional)", each) { mut v => draft_field(s, mut v, f, "new.style.title", "New title contains (optional)", "Any window title", .Fill, .Act { act: .AddStyle }) }
+            button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddStyle })
+        }
+    }
+    note(s, mut v, f, "writing.apps", false)
+}
+
+/// A button that waits for a key, which its row then uses.
+priv fn record_button(s: App, mut v: ui.View<Msg>, f: Frame, id: str, words: str) {
+    let waiting = s.recording == id
+    if waiting { label(mut v, "prompt", "Press the new key. Escape cancels.", f.p.muted, font(f.small, ui.FACE_REGULAR)) }
+    button(mut v, f, "record", words, .Soft, true, .Record { id: id.clone() })
+    if waiting {
+        v.on_input { move e => match e.kind {
+            .Key { key, .. } => .Send(.Pressed { key: typed_key(key, e.mods) })
+            .Blur => .Send(.Done)
+            _ => .Pass
+        } }
+    }
+}
+
+priv fn key_row(s: App, mut v: ui.View<Msg>, f: Frame, i: u64, w: f32) {
+    let id = "keys.$i"
+    let bind = lookup(s.store.used, at(id)) ?? .Null
+    let action = text_at(bind, ["action"], "dictate")
+    let mode = text_at(bind, ["mode"], "hold")
+    let fixed = action == "audio" || action == "paste_last"
+    let how = if fixed { "·" } else { "· ${named(key_modes(), mode)} ·" }
+    let key_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.0), radius: 6.0, border_w: 1.0, bg: .Some(f.p.field), border: .Some(f.p.field_edge) })
+    v.row("summary", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        v.row("bind", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.row("key", ui.Box { w: .Hug, h: .Hug, style: key_st }) { mut v => label(mut v, "name", key_label(text_at(bind, ["key"], "")), f.p.text, font(13.0, ui.FACE_SEMIBOLD)) }
+            label(mut v, "meaning", "$how ${named(key_actions(), action)}", f.p.muted, font(13.0, ui.FACE_REGULAR))
+        }
+        button(mut v, f, "edit", "Edit", .Soft, true, .Fold { id: id.clone() })
+    }
+    if s.is_open(id) {
+        v.col("editor", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            v.row("what", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                let half = std.num.min((w - 8.0) / 2.0, 150.0)
+                choice(s, mut v, f, "$id.action", "Action", key_actions(), action, true, half) { value => .Choose { id: "$id.action", path: at("$id.action"), value: value.clone() } }
+                choice(s, mut v, f, "$id.mode", "Mode", key_modes(), mode, !fixed, half) { value => .Choose { id: "$id.mode", path: at("$id.mode"), value: value.clone() } }
+            }
+            v.row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                record_button(s, mut v, f, id, "Change…")
+                button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveKey { at: i } })
+            }
+        }
+    }
+    for part in [id.clone(), "$id.action", "$id.mode"] { if s.notes.contains(part) { v.col("notes $part", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, part, true) } } }
+}
+
+priv const RANGE_LOW: f32 = 0.05
+
+priv fn threshold(s: App, mut v: ui.View<Msg>, f: Frame) {
+    let id = "wake.capture.threshold"
+    let model = text_at(s.store.used, at("wake.capture.model"), "hey_thalvi")
+    let value = s.draft(id, number_at(s.store.used, at(id), default_threshold(model)))
+    let n = (std.num.parse_f64(value) ?? 0.5).to_f32()
+    let field = field_at(id, .Number { min: 0.05, max: 1.0, unit: "" })
+    let share = ui.clamp01((n - RANGE_LOW) / (1.0 - RANGE_LOW))
+    let hit = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()) })
+    let rail = v.style(ui.Style { radius: 2.0, bg: .Some(f.p.track) })
+    let full = v.style(ui.Style { radius: 2.0, bg: .Some(f.p.accent) })
+    let knob = v.style(ui.Style { radius: 8.0, bg: .Some(f.p.accent) })
+    v.row("slider", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.stack(id, ui.Box { w: .Fixed { pt: 150.0 }, h: .Fixed { pt: 20.0 }, style: hit }) { mut v =>
+            v.col("rail", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => v.rect("line", ui.Box { h: .Fill, style: rail }) }
+            v.col("full", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => v.rect("line", ui.Box { w: .Fixed { pt: 8.0 + share * 134.0 }, h: .Fill, style: full }) }
+            v.row("knob", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.spacer("to", .Fixed { pt: share * 134.0 }, .Fill)
+                v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+            }
+        }
+        v.on_input { move e =>
+            let to: f32 = match e.kind {
+                .Down { .. } | .Move => RANGE_LOW + (e.x - 8.0) / 134.0 * (1.0 - RANGE_LOW)
+                .Key { key: .Left, .. } | .Key { key: .Down, .. } => n - 0.05
+                .Key { key: .Right, .. } | .Key { key: .Up, .. } => n + 0.05
+                .Up { .. } | .Blur | .Cancel => return .Send(.Done)
+                _ => return .Pass
+            }
+            let steps = std.f64.round(ui.clamp01(to).to_f64() * 20.0).to_i64()
+            .Send(.TypedIn { field: field.clone(), text: hundredths(std.num.max(steps, 1) * 5) })
+        }
+        v.describe(0u8, "Threshold (dictation) $value")
+        label(mut v, "value", hundredths(std.f64.round(n.to_f64() * 100.0).to_i64()), f.p.muted, mono(12.0))
+    }
+    note(s, mut v, f, id, true)
+}
+
+priv fn hundredths(n: i64) -> str { if n % 100 < 10 { "${n / 100}.0${n % 100}" } else { "${n / 100}.${n % 100}" } }
+
+priv fn wake_model(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let id = "wake.capture.model"
+    let model = text_at(s.store.used, at(id), "hey_thalvi")
+    let own = !listed("hey_thalvi hey_mycroft hey_jarvis", model)
+    let shows = own || s.is_open("$id.own")
+    let options: Vec<(str, str)> = [("hey_thalvi", "Hey Thalvi"), ("hey_mycroft", "Hey Mycroft"), ("hey_jarvis", "Hey Jarvis"), (OWN, "Custom model…")]
+    choice(s, mut v, f, id, "Wake model (dictation)", options, if shows { OWN } else { model }, true, std.num.min(w, 240.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
+    if shows {
+        mini(mut v, f, "file", "Path of the .onnx file", w) { mut v =>
+            saved_field(s, mut v, f, "Path of the .onnx file", Field { id: "$id.path", path: at(id), taking: .WakeFile }, if own { model } else { "" }, "/path/to/model.onnx", w)
+            note(s, mut v, f, "$id.path", false)
+        }
+    }
+    v.col("model note", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, id, false) }
+}
+
+/// A recognizer that runs on this computer.
+pub struct Model { id: str, title: str, facts: str, about: str }
+
+priv const EUROPE: str = "Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian"
+
+priv fn models() -> Vec<Model> {
+    [
+        Model { id: "nemotron_160ms", title: "Nemotron Streaming", facts: "English · 662 MB", about: "From NVIDIA: the lightest on the CPU, and text appears soonest. Mostly without punctuation. The default. Languages: English. License: NVIDIA Open Model License." },
+        Model { id: "unified_160ms", title: "Nemotron Unified", facts: "25 languages · 647 MB", about: "From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU on Linux, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi. Languages: $EUROPE. License: OpenMDW-1.1." },
+        Model { id: "parakeet_tdt_v3", title: "Parakeet TDT v3", facts: "25 languages · 671 MB", about: "From NVIDIA: light on the CPU, with punctuation and capitals. Text may change while you speak and settles when you pause. More word errors than Nemotron Unified in German and Spanish. Languages: $EUROPE. License: CC BY 4.0." },
+    ]
+}
+
+priv fn model_title(id: str) -> str {
+    for m in models() { if m.id == id { return m.title.clone() } }
+    match id {
+        "whisper_turbo_cpu" => "Whisper Turbo · CPU (experimental)"
+        "whisper_turbo_vulkan" => "Whisper Turbo · Vulkan GPU (experimental)"
+        _ => file_name(id)
+    }
+}
+
+priv fn arrives(kind: str) -> str { if kind == "open_ai" { "text arrives after you stop" } else { "text arrives as you speak" } }
+
+priv fn recognizers(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let entries = items_at(s.store.used, at("stt.entries"))
+    let shown: Vec<u64> = []
+    for local in [true, false] { for i in 0..entries.len() { if (text_at(entries[i], ["kind"], "") == "on_device") == local { shown.push(i) } } }
+    for i in shown {
+        if !flag_at(entries[i], ["active"], false) { continue }
+        let kind = text_at(entries[i], ["kind"], "")
+        let how = if kind == "on_device" { model_title(text_at(entries[i], ["model"], "nemotron_160ms")) } else { arrives(kind) }
+        let st = v.style(ui.Style { radius: 6.0, bg: .Some(f.p.info) })
+        v.col("next", ui.Box { h: .Hug, style: st, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            v.row("line", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                icon(mut v, "icon", ICON_CHECK, 16.0, 16.0, f.p.muted, 1.4)
+                v.row("words", ui.Box { h: .Hug }) { mut v =>
+                    label(mut v, "name", "Next dictation: ${text_at(entries[i], ["name"], "")}", f.p.text, font(f.small, ui.FACE_SEMIBOLD))
+                    paragraph(mut v, "how", " · $how", f.p.text, font(f.small, ui.FACE_REGULAR))
+                }
+            }
+        }
+    }
+    v.col("choices", ui.Box { h: .Hug }) { mut v =>
+        for k in 0..shown.len() { recognizer(s, mut v, f, shown[k], entries[shown[k]], w, k + 1 == shown.len()) }
+    }
+    let local = false
+    for e in entries { if text_at(e, ["kind"], "") == "on_device" { local = true } }
+    if s.server is .Some(form) && form.kind == "on_device" { server_form(s, mut v, f, form, w) }
+    else if !local {
+        v.row("offer", ui.Box { h: .Hug }) { mut v => button(mut v, f, "device", "Add an on-device model", .Soft, true, .Act { act: .EditServer { at: .None, kind: "on_device" } }) }
+    }
+}
+
+priv fn recognizer(s: App, mut v: ui.View<Msg>, f: Frame, i: u64, entry: std.json.Value, w: f32, last: bool) {
+    let on = flag_at(entry, ["active"], false)
+    let server = text_at(entry, ["id"], "")
+    let name = text_at(entry, ["name"], "")
+    let kind = text_at(entry, ["kind"], "")
+    let bar = v.style(ui.Style { bg: .Some(if on { f.p.accent } else { ui.Color.clear() }) })
+    let ring = v.style(ui.Style { radius: 8.0, border_w: 1.5, border: .Some(if on { f.p.accent } else { f.p.muted }) })
+    let dot = v.style(ui.Style { radius: 4.0, bg: .Some(f.p.accent) })
+    let hit = v.style(ui.Style { pad: ui.Insets { left: 26.0, top: 0.0, right: 0.0, bottom: 0.0 }, bg: .Some(ui.Color.clear()), color: .Some(f.p.text), font: font(14.0, ui.FACE_SEMIBOLD) })
+    v.stack_ix(i, ui.Box { h: .Hug }) { mut v =>
+    v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar })
+    v.col("choice", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.xy(10.0, f.row_pad) }) { mut v =>
+        v.stack("name", ui.Box { h: .Fixed { pt: 24.0 } }) { mut v =>
+            v.button_box("use", name, .Fill, .Fill, hit, .Choose { id: "server", path: [], value: server.clone() })
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.col("ring", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: ring, pad: ui.Insets.all(4.0) }) { mut v => if on { v.rect("dot", ui.Box { w: .Fill, h: .Fill, style: dot }) } }
+            }
+        }
+        v.col("under", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if kind == "on_device" { on_device(s, mut v, f, "stt.entries.$i.model", name, text_at(entry, ["model"], "nemotron_160ms"), w - 44.0) }
+            else { paragraph(mut v, "timing", arrives(kind), f.p.muted, font(f.small, ui.FACE_REGULAR)) }
+            v.col("used", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, "server.$server", false) }
+        }
+    }
+    }
+    if !last { line(mut v, f, "line $i") }
+}
+
+/// Which model a recognizer on this computer runs.
+priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, model: str, w: f32) {
+    let options: Vec<(str, str)> = []
+    let known: Option<str> = .None
+    for m in models() {
+        options.push((m.id.clone(), "${m.title} · ${m.facts}"))
+        if m.id == model { known = .Some(m.about.clone()) }
+    }
+    for whisper in ["whisper_turbo_cpu", "whisper_turbo_vulkan"] { options.push((whisper.clone(), model_title(whisper))) }
+    let own = model.contains("/") || model.contains("\\")
+    let shows = own || s.is_open("$id.own")
+    options.push((OWN, if own { "Your own folder · ${file_name(model)}" } else { "Your own model folder…" }))
+    choice(s, mut v, f, id, "Model for $name", options, if shows { OWN } else { model }, true, std.num.min(w, 431.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
+    note(s, mut v, f, id, false)
+    if shows {
+        v.col("folder", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            saved_field(s, mut v, f, "Your own model folder", Field { id: "$id.path", path: at(id), taking: .ModelFolder }, if own { model } else { "" }, "/path/to/model-folder", w)
+            note(s, mut v, f, "$id.path", false)
+        }
+    }
+    paragraph(mut v, "place", if own { "Your own model folder: $model · audio stays here" } else { "Audio stays here." }, f.p.muted, font(f.small, ui.FACE_REGULAR))
+    if known is .Some(about) && !shows {
+        fold(mut v, f, "$id.details", "Details", s.is_open("$id.details"), false, true)
+        if s.is_open("$id.details") { paragraph(mut v, "about", about, f.p.muted, font(f.small, ui.FACE_REGULAR)) }
+    }
+}
+
+/// The part of a web address that names the server.
+priv fn host_of(address: str) -> str {
+    let parts = address.split("://")
+    parts[parts.len() - 1].split("/")[0].clone()
+}
+
+priv fn servers(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let entries = items_at(s.store.used, at("stt.entries"))
+    for i in 0..entries.len() {
+        let e = entries[i].clone()
+        let kind = text_at(e, ["kind"], "")
+        if kind == "on_device" { continue }
+        let parts: Vec<str> = [host_of(text_at(e, ["address"], "")), text_at(e, ["model"], "")]
+        if kind == "open_ai" { parts.push("after you stop") }
+        if !text_at(e, ["api_key"], "").is_empty() { parts.push("key saved") }
+        v.row_ix(i, ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.col("server", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                paragraph(mut v, "name", text_at(e, ["name"], ""), f.p.text, font(14.0, ui.FACE_SEMIBOLD))
+                paragraph(mut v, "where", std.text.join(parts, " · "), f.p.muted, font(f.small, ui.FACE_REGULAR))
+            }
+            button(mut v, f, "edit", "Edit", .Soft, true, .Act { act: .EditServer { at: .Some(i), kind: kind.clone() } })
+        }
+        if s.server is .Some(form) && form.at is .Some(edited_at) && edited_at == i { server_form(s, mut v, f, form, w) }
+        line(mut v, f, "line $i")
+    }
+    if s.server is .Some(form) && form.at is .None && form.kind != "on_device" { server_form(s, mut v, f, form, w) }
+    v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        button(mut v, f, "new", "Add a speech server", .Primary, true, .Act { act: .EditServer { at: .None, kind: "realtime" } })
+        jump_button(mut v, f, "Choose a recognizer", .Open { page: "recognition" })
+    }
+}
+
+priv fn server_about(kind: str) -> str {
+    match kind {
+        "realtime" => "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription."
+        "open_ai" => "Sends each capture once you stop to an OpenAI-compatible endpoint."
+        _ => "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row."
+    }
+}
+
+priv fn server_field(s: App, mut v: ui.View<Msg>, f: Frame, id: str, title: str, about: str, hint: str, w: f32) {
+    form_part(mut v, f, id, title, about, w) { mut v => draft_field(s, mut v, f, id, title, hint, .Fill, .Act { act: .SaveServer }) }
+}
+
+priv fn form_part(mut v: ui.View<Msg>, f: Frame, id: str, title: str, about: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col("part $id", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 4.0 }) { mut v =>
+        paragraph(mut v, "title", title, f.p.text, font(13.0, ui.FACE_SEMIBOLD))
+        paragraph(mut v, "about", about, f.p.muted, font(f.small, ui.FACE_REGULAR))
+        body(mut v)
+    }
+}
+
+priv fn server_form(s: App, mut v: ui.View<Msg>, f: Frame, form: ServerForm, w: f32) {
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(f.p.line_soft) })
+    let saved = match form.at { .Some(i) => lookup(s.store.used, at("stt.entries.$i")) ?? .Null, .None => std.json.Value.Null }
+    let name = text_at(saved, ["name"], "")
+    let inner = w - 22.0
+    let two = (inner - 12.0) / 2.0
+    let three = (inner - 24.0) / 3.0
+    let title = if form.at is .Some(_) { "Editing “$name”" } else if form.kind == "on_device" { "Add an on-device model" } else { "Add a speech server" }
+    v.col("form", ui.Box { h: .Hug, gap: 8.0, style: st, pad: ui.Insets { left: 11.0, top: 12.0, right: 11.0, bottom: 11.0 } }) { mut v =>
+        paragraph(mut v, "heading", title, f.p.text, font(13.0, ui.FACE_SEMIBOLD))
+        paragraph(mut v, "about", server_about(form.kind), f.p.text, font(13.0, ui.FACE_REGULAR))
+        if form.at is .None && form.kind != "on_device" {
+            form_part(mut v, f, "server.kind", "Kind", "Where your speech is turned into text.", inner) { mut v =>
+                choice(s, mut v, f, "server.kind", "Kind", [("realtime", "Streaming server"), ("open_ai", "After-you-stop server")], form.kind, true, inner) { value => .Keep { id: "server.kind", value: value.clone() } }
+            }
+        }
+        server_field(s, mut v, f, "server.name", "Name", "How it is listed here and when something fails.", "", inner)
+        if form.kind != "on_device" {
+            let realtime = form.kind == "realtime"
+            v.row("where", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                if realtime { server_field(s, mut v, f, "server.address", "Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012.", "ws://127.0.0.1:8012", two) }
+                else { server_field(s, mut v, f, "server.address", "Address", "Where each capture is sent for transcription.", "http://127.0.0.1:9000/v1", two) }
+                server_key(mut v, f, form, saved, if realtime { "Only if the server needs one. Saved, never shown." } else { "Saved in the config. Never shown again." }, two)
+            }
+            v.row("model", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                if realtime { server_field(s, mut v, f, "server.model", "Model", "The model the server should use. Thalvi's own recognizer accepts any name.", "", two) } else {
+                    server_field(s, mut v, f, "server.model", "Model", "The model named in each request.", "", three)
+                    form_part(mut v, f, "server.request", "Request", "Transcriptions, or Chat with audio.", three) { mut v =>
+                        choice(s, mut v, f, "server.request", "Request", [("transcriptions", "Transcriptions"), ("chat", "Chat with audio")], s.draft("server.request", "transcriptions"), true, three) { value => .Keep { id: "server.request", value: value.clone() } }
+                    }
+                    server_field(s, mut v, f, "server.language", "Language", "A two-letter code such as de. Empty detects it.", "Detect automatically", three)
+                }
+            }
+        }
+        if s.notes.contains("server.form") { note(s, mut v, f, "server.form", false) }
+        v.row("actions", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let used = flag_at(saved, ["active"], false)
+            let keyed = !text_at(saved, ["api_key"], "").is_empty()
+            if form.at is .Some(_) {
+                if used { button(mut v, f, "remove", "Remove", .Danger, false, .Done) }
+                else if keyed { confirmed(s, mut v, f, "server.remove", "Remove", "Remove $name and its saved key?", "Yes, remove", "Keep", .RemoveServer) }
+                else { button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveServer }) }
+            }
+            if used { paragraph(mut v, "why", "Choose another recognizer under Speech & spelling first.", f.p.muted, font(13.0, ui.FACE_REGULAR)) } else { v.space() }
+            button(mut v, f, "cancel", "Cancel", .Soft, true, .Act { act: .CloseServer })
+            button(mut v, f, "save", "Save", .Primary, true, .Act { act: .SaveServer })
+        }
+    }
+}
+
+priv fn server_key(mut v: ui.View<Msg>, f: Frame, form: ServerForm, saved: std.json.Value, about: str, w: f32) {
+    let has = !text_at(saved, ["api_key"], "").is_empty()
+    form_part(mut v, f, "server.api_key", "API key", about, w) { mut v =>
+        secret_field(mut v, f, "server.api_key", "API key", form.key, if has && !form.clear { "Saved — leave blank to keep it" } else { "" }, .Fill)
+        if has && form.clear { paragraph(mut v, "cleared", "The saved key is cleared when you save.", f.p.muted, font(13.0, ui.FACE_REGULAR)) }
+        else if has { button(mut v, f, "clear", "Clear saved key", .Danger, true, .Act { act: .ClearServerKey }) }
+    }
+}
+
+priv fn saved_dictations(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    if !s.history_problem.is_empty() { banner(mut v, f, "problem", s.history_problem, .Wrong); return }
+    if s.history.is_empty() { paragraph(mut v, "none", "Nothing has been kept yet.", f.p.muted, font(f.small, ui.FACE_REGULAR)); return }
+    let small = font(f.small, ui.FACE_REGULAR)
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(f.p.line_soft) })
+    v.scroll("entries", ui.Box { h: .Hug, max_h: 336.0, gap: 6.0 }) { mut v =>
+        for i in 0..std.num.min(s.history.len(), s.history_shown) {
+            let e = s.history[i].clone()
+            let id = "history.entry.${e.id}"
+            v.col_ix(i, ui.Box { w: .Fixed { pt: w - 10.0 }, h: .Hug, gap: 4.0, style: st, pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
+                let asks = s.asking == id
+                v.row("sides", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                    v.col("words", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                        v.row("head", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                            label(mut v, "when", e.when, f.p.muted, mono(13.0))
+                            if !e.target.is_empty() { label(mut v, "target", e.target, f.p.muted, mono(13.0)) }
+                            label(mut v, "outcome", e.outcome, if e.outcome == "Failed" { f.p.failed } else { f.p.muted }, mono(13.0))
+                        }
+                        paragraph(mut v, "text", e.text, f.p.text, font(14.0, ui.FACE_REGULAR))
+                        if !e.heard.is_empty() { paragraph(mut v, "heard", "Heard: ${e.heard}", f.p.muted, small) }
+                    }
+                    if !asks { entry_actions(s, mut v, f, e, id) }
+                }
+                if asks { v.row("question", ui.Box { h: .Hug }) { mut v => v.space(); entry_actions(s, mut v, f, e, id) } }
+                note(s, mut v, f, id, false)
+            }
+        }
+        if s.history.len() > s.history_shown { button(mut v, f, "more", "Show older entries", .Soft, true, .Act { act: .MoreHistory }) }
+    }
+}
+
+priv fn entry_actions(s: App, mut v: ui.View<Msg>, f: Frame, e: Entry, id: str) {
+    v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        button(mut v, f, "copy", "Copy", .Soft, true, .Copy { id: id.clone(), text: e.text.clone() })
+        confirmed(s, mut v, f, id, "Delete", "Delete this entry? This cannot be undone.", "Yes, delete", "Keep", .DeleteEntry { id: e.id.clone() })
+    }
+}

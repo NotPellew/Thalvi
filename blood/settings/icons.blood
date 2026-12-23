@@ -1,0 +1,116 @@
+namespace thalvi_settings
+
+pub const ICON_SEARCH: str = "M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 0 1 0-13M15.5 15.5 21 21"
+pub const ICON_DOWN: str = "M1 3L5 7L9 3"
+pub const ICON_UP: str = "M1 7L5 3L9 7"
+pub const ICON_REMOVE: str = "M2.5 4.5h11m-9.5 0 .6 9h6.8l.6-9m-6-.1V2.5h4v1.9M7 7v4m2-4v4"
+pub const ICON_JUMP: str = "M3 8h10m-4-4 4 4-4 4"
+pub const ICON_INFO: str = "M8 1.5a6.5 6.5 0 1 1 0 13a6.5 6.5 0 0 1 0-13M8 7.5v3.5m0-6h.01"
+pub const ICON_CHECK: str = "M8 1.5a6.5 6.5 0 1 1 0 13a6.5 6.5 0 0 1 0-13m-2.8 6.7 1.9 1.9 3.8-4"
+pub const ICON_WARNING: str = "M8 2 15 14H1Zm0 4.5v3m0 2h.01"
+
+pub fn page_icon(page: str) -> str {
+    match page {
+        "listening" => "M9 10V5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5 10a7 7 0 0 0 14 0m-7 7v4m-3 0h6"
+        "recognition" => "M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"
+        "commands" => "m4 6 5 5-5 5m8 1h8"
+        "providers" => "M4 3h16v7H4Zm0 11h16v7H4Zm3-7.5h.01M7 17.5h.01"
+        "chat" => "m4 16-1 5 5-1L20 8l-4-4L4 16Zm10-10 4 4"
+        "formatting" => "M4 5h16M4 9h11m-2 4-3 3 3 3m-3-3h10v-4"
+        "overlay" => "M3 5h18v14H3Zm5 7h8"
+        "history" => "M4 9a8 8 0 1 1 0 6M4 4v5h5m3-2v5l3 2"
+        _ => "M4 4h16v16H4Zm0 5h16M7 6.5h.01"
+    }
+}
+
+/// Reads the numbers of an SVG path one after another.
+priv struct Pen { d: str, at: u64 = 0 }
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn Pen.skip(mut p: Pen) { while p.at < p.d.len() && (p.d.byte(p.at) == 32 || p.d.byte(p.at) == 44) { p.at += 1 } }
+
+/// Whether another number follows, rather than a command or the end.
+priv fn Pen.more(mut p: Pen) -> bool {
+    p.skip()
+    p.at < p.d.len() && (is_digit(p.d.byte(p.at)) || p.d.byte(p.at) == 45 || p.d.byte(p.at) == 46)
+}
+
+priv fn Pen.number(mut p: Pen) -> f32 {
+    p.skip()
+    let from = p.at
+    let dot = false
+    while p.at < p.d.len() {
+        let b = p.d.byte(p.at)
+        if !(is_digit(b) || (b == 45 && p.at == from) || (b == 46 && !dot)) { break }
+        if b == 46 { dot = true }
+        p.at += 1
+    }
+    let digits = p.d[from..p.at].clone()
+    (std.num.parse_f64(if digits.starts_with(".") { "0$digits" } else { digits.replace("-.", "-0.") }) ?? 0.0).to_f32()
+}
+
+/// Draws the strokes of an SVG path made of lines and circle arcs, `scale` points per unit.
+pub fn draw_path(mut c: ui.canvas.Ctx, d: str, scale: f32, st: ui.canvas.StrokeStyle) {
+    let p = Pen { d: d.clone() }
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    let (start_x, start_y): (f32, f32) = (0.0, 0.0)
+    let op: u8 = 0
+    while p.at < d.len() {
+        if !p.more() {
+            if p.at >= d.len() { return }
+            op = d.byte(p.at)
+            p.at += 1
+            if op == 90 || op == 122 { c.line(point(x, y, scale), point(start_x, start_y, scale), st); x = start_x; y = start_y }
+            continue
+        }
+        let from = point(x, y, scale)
+        let relative = op >= 97
+        let (base_x, base_y): (f32, f32) = if relative { (x, y) } else { (0.0, 0.0) }
+        match if relative { op - 32 } else { op } {
+            77 => {
+                x = base_x + p.number(); y = base_y + p.number()
+                start_x = x; start_y = y
+                op = if relative { 108 } else { 76 }
+            }
+            72 => { x = base_x + p.number(); c.line(from, point(x, y, scale), st) }
+            86 => { y = base_y + p.number(); c.line(from, point(x, y, scale), st) }
+            65 => {
+                let r = p.number()
+                let _ = p.number()
+                let _ = p.number()
+                let large = p.number() > 0.5
+                let sweep = p.number() > 0.5
+                let (to_x, to_y) = (base_x + p.number(), base_y + p.number())
+                draw_arc(mut c, x, y, to_x, to_y, r, large, sweep, scale, st)
+                x = to_x; y = to_y
+            }
+            _ => { x = base_x + p.number(); y = base_y + p.number(); c.line(from, point(x, y, scale), st) }
+        }
+    }
+}
+
+priv fn point(x: f32, y: f32, scale: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * scale, y: y * scale } }
+
+priv fn draw_arc(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, large: bool, sweep: bool, scale: f32, st: ui.canvas.StrokeStyle) {
+    let tau: f64 = 6.283185307179586
+    let (dx, dy) = ((x1 - x0).to_f64() / 2.0, (y1 - y0).to_f64() / 2.0)
+    let half = dx * dx + dy * dy
+    let radius = std.num.max<f64>(r.to_f64(), std.f64.sqrt(half))
+    let k = std.f64.sqrt((radius * radius - half) / half) * (if large == sweep { -1.0 } else { 1.0 })
+    let (cx, cy) = (x0.to_f64() + dx - k * dy, y0.to_f64() + dy + k * dx)
+    let a0 = std.f64.atan2(y0.to_f64() - cy, x0.to_f64() - cx)
+    let a1 = std.f64.atan2(y1.to_f64() - cy, x1.to_f64() - cx)
+    if sweep && a1 <= a0 { a1 += tau }
+    if !sweep && a1 >= a0 { a1 -= tau }
+    c.arc(point(cx.to_f32(), cy.to_f32(), scale), radius.to_f32() * scale, std.num.min<f64>(a0, a1).to_f32(), std.num.max<f64>(a0, a1).to_f32(), st)
+}
+
+/// An icon drawn in a box of `size` points from a path in a square of `units`.
+pub fn icon(mut v: ui.View<Msg>, key: str, d: str, units: f32, size: f32, ink: ui.Color, width: f32) {
+    let scale = size / units
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        draw_path(mut c, d, scale, ui.canvas.StrokeStyle { width: width * scale, ink })
+    }
+    v.decorative()
+}
