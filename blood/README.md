@@ -82,8 +82,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - In the settings window: everything that needs the running program or a download. That is the listening switch, the microphone's
   name and level, the last dictation, suggested corrections, model and wake word downloads with their state, updates, the
   start at login and app menu switches, and "Add the app you're in now". Files are typed as paths, not picked.
-- In the settings window on Linux: nothing has been built or run there yet. Changing a key there reads the window's own keys,
-  which follow the keyboard layout and lack AltGr.
+- In the settings window on Linux: changing a key reads the window's own keys, which follow the keyboard layout and lack AltGr.
 
 ## Set up
 
@@ -131,8 +130,22 @@ blood check && blood test
 blood build thalvi.main -o thalvi
 ```
 
-The settings window builds the same way in `settings/`, as `thalvi_settings.main` into `thalvi-settings`, but this is untried on
-Linux. It also needs what Blood's `ui` package links there, such as Wayland, X11, Vulkan, FreeType and HarfBuzz.
+The settings window (`settings/`) cannot be built from its own folder on Linux: `blood` refuses inline assembly in packages it
+fetches, and the Linux part of Blood's `ui` package has some. As a member of Blood's own workspace it builds. It also needs the
+development packages of FreeType, HarfBuzz, Fontconfig, xkbcommon and XCB, a Vulkan driver, and `wgpu-native` v29 from
+[its releases](https://github.com/gfx-rs/wgpu-native/releases), here unpacked in `$WGPU`. From this folder, with Blood's source of
+the commit above in `$BLOOD`:
+
+```sh
+cp -r settings $BLOOD/pkg/thalvi_settings && cp -r $WGPU/include/webgpu $BLOOD/pkg/ui/linux/
+cd $BLOOD/pkg/thalvi_settings && rm package.lock
+sed -E -i 's/, source: \.Git \{[^}]*\}//; s/, allow_callbacks: \[[^]]*\]//' package.blood
+LIBRARY_PATH=$WGPU/lib blood build thalvi_settings.main -o thalvi-settings
+LD_LIBRARY_PATH=$WGPU/lib ./thalvi-settings
+```
+
+`blood check .` and `blood test .` keep to this package. The tests cannot find `wgpu-native` outside `/usr/local/lib`, so run them
+before copying `webgpu`.
 
 `linux/git-like-windows` is there because Blood's package hashes cover executable bits, which Windows does not have: the
 `http` package holds one executable script, so each system refuses the other's `package.lock`. Write the lock on Windows, or
