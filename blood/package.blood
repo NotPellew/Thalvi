@@ -15,7 +15,7 @@ Package {
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        symbols: ["thalvi_mic_*", "thalvi_key_*", "thalvi_window_*"]
+        symbols: ["thalvi_mic_*", "thalvi_key_*", "thalvi_window_*", "thalvi_clipboard_*"]
         linux: Link {
             c_sources: ["linux/mic_linux.c", "linux/desktop_linux.c"]
             c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
@@ -24,7 +24,7 @@ Package {
         windows: Link {
             c_sources: ["win/mic_win.c", "win/desktop_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
-            libs: ["ole32", "user32"]
+            libs: ["gdi32", "ole32", "user32"]
         }
     }
 }

@@ -7,6 +7,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 - **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while F8 is held,
   then pastes the text if the same window is still in front, and otherwise only copies it.
+- Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
+  pasted stays on it.
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
@@ -26,7 +28,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- Putting back what was on the clipboard before a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
 - Holding text back from terminals. Line breaks and control characters become spaces.
