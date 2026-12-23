@@ -38,6 +38,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - Changed settings count from the next dictation on, without a restart.
 - A dictation into a window that got one in the last five minutes starts with a space. No app is asked what stands
   before the cursor, so after Enter or a click elsewhere the space is one too many.
+- **Your corrections:** with Thalvi's switch on, the text field of a paste is read for up to five minutes. What the user made of
+  the pasted text goes beside the dictation in the history; nothing around it is kept or logged (`learn.blood`, `field.blood`).
+  A window that hangs delays nothing.
+- **Pull requests:** in an app set up with `references: t3-pull-request`, each "PR #12" is picked from the app's menu
+  (`references.blood`).
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it.
 - **Overlay:** Thalvi's four looks, Plain and Neon also in light colours, with the words as they are heard. Blood draws them, text
@@ -77,6 +82,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
+- Suggesting the names that the user corrected: they are found, but no window shows them yet.
 - The chat model on this computer. Writing and cleanup need a server.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
