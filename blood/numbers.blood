@@ -1,0 +1,297 @@
+namespace thalvi
+
+/// One word of a text in lower case, and its place.
+struct NumberWord { lower: str, start: u64, end: u64 }
+
+priv const ENGLISH_UNITS: [str; 10] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+priv const ENGLISH_TEENS: [str; 10] = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const ENGLISH_TENS: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+priv const ENGLISH_ORDINALS: [str; 31] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh",
+    "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth", "fortieth",
+    "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth", "hundredth", "thousandth", "millionth", "billionth"]
+
+/// The text with its number words as digits. What is kept and the words of `listed` stay as they are.
+pub fn digits_written(marked: Marked, tongue: Tongue, listed: Set<str>) -> str {
+    if tongue == Tongue.Other { return marked.text.clone() }
+    let out = ""
+    let copied: u64 = 0
+    for (from, to) in marked.kept {
+        write_numbers(mut out, marked.text[copied..from], tongue, listed)
+        out.push(marked.text[from..to])
+        copied = to
+    }
+    write_numbers(mut out, marked.text[copied..marked.text.len()], tongue, listed)
+    out
+}
+
+priv fn write_numbers(mut out: str, text: str, tongue: Tongue, listed: Set<str>) {
+    let words = number_words(text, tongue)
+    let copied: u64 = 0
+    let at: u64 = 0
+    while at < words.len() {
+        if number_at(text, words, at, tongue, listed) is .Some((used, digits)) {
+            out.push(text[copied..words[at].start])
+            out.push(digits)
+            at += used
+            copied = words[at - 1].end
+        } else { at += 1 }
+    }
+    out.push(text[copied..text.len()])
+}
+
+priv fn is_letter(c: u32) -> bool { std.text.is_alphabetic(std.text.Char(c)) }
+
+priv fn is_digit(c: u32) -> bool { c >= 0x30 && c <= 0x39 }
+
+/// Every run of letters in `text`, and in German every run of digits too, so a clock time or version may mix
+/// digits and words. A hyphen between two letters stays in the word, so "twenty-two" is one compound and
+/// "twenty-second" never has its first half rewritten; a point, comma or colon between two digits stays in the
+/// number, so "2.5" is never read as two numbers.
+priv fn number_words(text: str, tongue: Tongue) -> Vec<NumberWord> {
+    let out: Vec<NumberWord> = []
+    let start: Option<u64> = .None
+    let digits = false
+    for (at, c) in text.char_indices() {
+        let end = at + std.text.scalar_len(text.byte(at))
+        if start is .Some(from) {
+            let next: u32 = if end < text.len() { text.decode_char(end).c } else { 0 }
+            let goes_on = if digits { is_digit(c) || ((c == 0x2e || c == 0x2c || c == 0x3a) && is_digit(next)) }
+                else { is_letter(c) || (c == 0x2d && is_letter(next)) }
+            if goes_on { continue }
+            out.push(NumberWord { lower: lower_case(text[from..at]), start: from, end: at })
+        }
+        digits = tongue == Tongue.German && is_digit(c)
+        start = if digits || is_letter(c) { .Some(at) } else { .None }
+    }
+    if start is .Some(from) { out.push(NumberWord { lower: lower_case(text[from..text.len()]), start: from, end: text.len() }) }
+    out
+}
+
+/// The number that starts with the word `at`: how many words it takes, and its digits.
+priv fn number_at(text: str, words: [NumberWord], at: u64, tongue: Tongue, listed: Set<str>) -> Option<(u64, str)> {
+    if !stands_alone(text, words[at]) || listed.contains(words[at].lower) || !starts_number(tongue, words[at].lower) { return .None }
+    let phrase: Vec<str> = [words[at].lower.clone()]
+    for i in at + 1..words.len() {
+        let next = words[i].lower
+        if !is_spaced(text, words, i - 1, i) || listed.contains(next) || !continues_number(tongue, next) { break }
+        // Digits glued to a letter or hyphen ("5G", "10-12") are an identifier, not a number.
+        if !is_letter(next.decode_char(0).c) && !stands_alone(text, words[i]) { break }
+        phrase.push(next.clone())
+    }
+    let .Some((used, digits)) = (if tongue == Tongue.German { german_number(phrase) } else { english_number(phrase) }) else { return .None }
+    let last = at + used - 1
+    let stays = if tongue == Tongue.German { german_stays(text, words, at, last, listed) } else { english_stays(text, words, at, last) }
+    if stays || !stands_alone(text, words[last]) { .None } else { .Some((used, digits)) }
+}
+
+/// Whether no letter, digit or hyphen touches the word, so that "Cybrex2" is not half rewritten.
+priv fn stands_alone(text: str, word: NumberWord) -> bool {
+    let before = word.start > 0 && is_glue(text.decode_char(text.char_start_before(word.start)).c)
+    !before && !(word.end < text.len() && is_glue(text.decode_char(word.end).c))
+}
+
+priv fn is_glue(c: std.text.Char) -> bool { c == 0x2d || std.text.is_alphanumeric(c) }
+
+/// Whether only white space stands between two words.
+pub fn is_spaced(text: str, words: [NumberWord], first: u64, second: u64) -> bool { is_blank(text[words[first].end..words[second].start]) }
+
+priv fn starts_number(tongue: Tongue, word: str) -> bool {
+    if tongue == Tongue.German { return german_value(word).is_some() || german_hyphen_digits(word).is_some() || german_digits(word).is_some() }
+    if word.contains("-") {
+        let at = word.find("-") ?? 0
+        return english_ten(word[0..at]).is_some() && english_unit(word[at + 1..word.len()]).is_some()
+    }
+    word == "a" || english_below_100([word.clone()]).is_some()
+}
+
+priv fn continues_number(tongue: Tongue, word: str) -> bool {
+    if tongue == Tongue.German { return german_continues(word) || german_digits(word).is_some() || german_hyphen_digits(word).is_some() }
+    word == "oh" || word == "percent" || is_english_number_word(word) || starts_number(tongue, word)
+}
+
+/// The word `i` of a phrase, or nothing after its end.
+pub fn phrase_word(words: [str], i: u64) -> str { if i < words.len() { words[i].clone() } else { "" } }
+
+priv fn index_in(names: [str], word: str) -> Option<u64> {
+    for i in 0..names.len() { if names[i] == word { return .Some(i) } }
+    .None
+}
+
+priv fn english_unit(word: str) -> Option<u64> { index_in(ENGLISH_UNITS, word) }
+
+priv fn english_ten(word: str) -> Option<u64> { if index_in(ENGLISH_TENS, word) is .Some(i) { .Some(i * 10 + 20) } else { .None } }
+
+priv fn english_scale(word: str) -> Option<u64> {
+    match word {
+        "thousand" => .Some(1_000)
+        "million" => .Some(1_000_000)
+        "billion" => .Some(1_000_000_000)
+        _ => .None
+    }
+}
+
+priv fn is_english_number_word(word: str) -> bool {
+    word == "hundred" || word == "and" || word == "a" || word == "point" || english_scale(word).is_some()
+        || english_unit(word).is_some() || index_in(ENGLISH_TEENS, word).is_some() || english_ten(word).is_some()
+}
+
+/// The value at the start of `words`, and how many of them it takes.
+priv fn english_below_100(words: [str]) -> Option<(u64, u64)> {
+    let first = phrase_word(words, 0)
+    if first.contains("-") {
+        let at = first.find("-") ?? 0
+        let .Some(ten) = english_ten(first[0..at]) else { return .None }
+        let .Some(unit) = english_unit(first[at + 1..first.len()]) else { return .None }
+        return if unit > 0 { .Some((ten + unit, 1)) } else { .None }
+    }
+    if index_in(ENGLISH_TEENS, first) is .Some(i) { return .Some((i + 10, 1)) }
+    if english_ten(first) is .Some(ten) {
+        if english_unit(phrase_word(words, 1)) is .Some(unit) && unit > 0 { return .Some((ten + unit, 2)) }
+        return .Some((ten, 1))
+    }
+    if english_unit(first) is .Some(unit) { .Some((unit, 1)) } else { .None }
+}
+
+priv fn english_below_1000(words: [str]) -> Option<(u64, u64)> {
+    let hundreds = if phrase_word(words, 0) == "a" { Option.Some(1u64) } else { english_unit(phrase_word(words, 0)) }
+    let .Some(times) = hundreds else { return english_below_100(words) }
+    if phrase_word(words, 1) != "hundred" { return english_below_100(words) }
+    let at: u64 = if phrase_word(words, 2) == "and" { 3 } else { 2 }
+    if at == words.len() { return .Some((times * 100, at)) }
+    let .Some((rest, used)) = english_below_100(words[at..words.len()]) else { return .None }
+    .Some((times * 100 + rest, at + used))
+}
+
+/// The value of `words` if all of them are one number.
+priv fn english_value(words: [str]) -> Option<u64> {
+    let total: u64 = 0
+    let at: u64 = 0
+    let last_scale = std.u64.MAX
+    while at < words.len() {
+        let .Some((value, used)) = english_below_1000(words[at..words.len()]) else { return .None }
+        at += used
+        if at == words.len() { return .Some(total + value) }
+        let .Some(scale) = english_scale(words[at]) else { return .None }
+        if scale >= last_scale { return .None }
+        total += value * scale
+        last_scale = scale
+        at += 1
+    }
+    if at > 0 { .Some(total) } else { .None }
+}
+
+/// The longest number phrase the grammar reads. A longer run of single digits is still one number;
+/// reading only this many words keeps a long digit run linear.
+priv const GRAMMAR_WORDS: u64 = 16
+
+/// The longest number at the start of `words`, and how many of them it takes.
+priv fn english_prefix(words: [str]) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    for end in 1..=std.num.min(words.len(), GRAMMAR_WORDS) {
+        if english_value(words[0..end]) is .Some(value) { best = .Some((value, end)) }
+    }
+    best
+}
+
+/// The minutes of a clock time: a teen or a ten, perhaps with a unit, or "oh" and a unit.
+priv fn english_minute(words: [str]) -> Option<(u64, u64)> {
+    if phrase_word(words, 0) == "oh" {
+        return if english_unit(phrase_word(words, 1)) is .Some(unit) { .Some((unit, 2)) } else { .None }
+    }
+    english_two_digits(words, 59)
+}
+
+/// A number from 10 to `max`.
+priv fn english_two_digits(words: [str], max: u64) -> Option<(u64, u64)> {
+    let .Some((value, used)) = english_below_100(words) else { return .None }
+    if value >= 10 && value <= max { .Some((value, used)) } else { .None }
+}
+
+/// How many of `words` make a number, and its digits.
+priv fn english_number(words: [str]) -> Option<(u64, str)> {
+    let rest = words[1..words.len()]
+    // One word alone, so that "twenty two" is no hour.
+    let first: u64 = if english_below_100(words[0..1]) is .Some((value, _)) { value } else { 0 }
+    if first >= 1 && first <= 12 && english_minute(rest) is .Some((minute, used)) {
+        return .Some((1 + used, if minute < 10 { "$first:0$minute" } else { "$first:$minute" }))
+    }
+    let .Some((value, used)) = english_prefix(words) else { return .None }
+    let after = phrase_word(words, used)
+    if after == "percent" { return .Some((used + 1, "${grouped(value, ",")}%")) }
+    if after == "point" {
+        let fraction = digit_run(words[used + 1..words.len()], { word => english_unit(word) })
+        return if fraction.is_empty() { .None } else { .Some((used + 1 + fraction.len(), "${grouped(value, ",")}.$fraction")) }
+    }
+    if first >= 10 && first <= 20 && english_two_digits(rest, 99) is .Some((second, taken)) && !is_english_number_word(phrase_word(rest, taken)) {
+        return .Some((1 + taken, "${first * 100 + second}"))
+    }
+    let digits = digit_run(words, { word => english_unit(word) })
+    if digits.len() >= 2 { return .Some((digits.len(), digits)) }
+    .Some((used, grouped(value, ",")))
+}
+
+/// The digits of the single digits said at the start of `words`.
+pub fn digit_run(words: [str], value_of: |str| -> Option<u64>) -> str {
+    let digits = ""
+    for word in words {
+        let .Some(value) = value_of(word) else { break }
+        if value > 9 { break }
+        digits.push_u64(value)
+    }
+    digits
+}
+
+/// `value` with a separator between thousands once it has five digits.
+pub fn grouped(value: u64, separator: str) -> str {
+    let digits = "$value"
+    if value < 10_000 { return digits }
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(separator) }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// Whether the number from `at` to `last` stays words: a lone "one" outside a "to" range, "the other two",
+/// "half past three" and the start of an ordinal.
+priv fn english_stays(text: str, words: [NumberWord], at: u64, last: u64) -> bool {
+    // "twenty second" is an ordinal, so its first word stays; "twenty seconds" is a unit.
+    if last + 1 < words.len() && index_in(ENGLISH_ORDINALS, words[last + 1].lower).is_some() && is_spaced(text, words, last, last + 1) { return true }
+    let previous = if at > 0 { words[at - 1].lower.clone() } else { "" }
+    if previous == "other" || previous == "no" { return true }
+    if (previous == "past" || previous == "to") && at > 1 && (words[at - 2].lower == "half" || words[at - 2].lower == "quarter") { return true }
+    if words[at].lower != "one" || at != last { return false }
+    let next = if at + 1 < words.len() { words[at + 1].lower.clone() } else { "" }
+    next != "am" && next != "pm" && !(next == "to" && ranges_to_number(text, words, at)) && !(previous == "to" && ranges_from_number(text, words, at))
+}
+
+/// Whether the "to" after the word `at` leads to a number.
+priv fn ranges_to_number(text: str, words: [NumberWord], at: u64) -> bool {
+    if !is_spaced(text, words, at, at + 1) { return false }
+    let from = skip_forward(text, words[at + 1].end, text.len(), "")
+    let end = skip_forward(text, from, text.len(), "0123456789")
+    if end > from {
+        // Digits are a number only with no letter glued to them but "am" or "pm", so "2FA" is a word and "2pm" a number.
+        for suffix in ["am", "pm"] { if end + 2 <= text.len() && std.text.eq_ignore_ascii_case(ascii_pair(text, end), suffix) { end += 2; break } }
+        if end == text.len() || !is_letter(text.decode_char(end).c) { return true }
+    }
+    if at + 2 >= words.len() || !is_spaced(text, words, at + 1, at + 2) { return false }
+    let following: Vec<str> = []
+    for i in at + 2..std.num.min(at + 4, words.len()) { following.push(words[i].lower.clone()) }
+    english_prefix(following).is_some()
+}
+
+/// The two ASCII characters at `at`, or nothing.
+priv fn ascii_pair(text: str, at: u64) -> str { if text.byte(at) < 128 && text.byte(at + 1) < 128 { text[at..at + 2] } else { "" } }
+
+/// Whether a number stands before the "to" before the word `at`.
+priv fn ranges_from_number(text: str, words: [NumberWord], at: u64) -> bool {
+    if !is_spaced(text, words, at - 1, at) { return false }
+    let end = skip_backward(text, 0, words[at - 1].start, "")
+    let from = skip_backward(text, 0, end, "0123456789")
+    if from < end && (from == 0 || !is_letter(text.decode_char(text.char_start_before(from)).c)) { return true }
+    if at < 2 || !is_spaced(text, words, at - 2, at - 1) { return false }
+    let word = words[at - 2].lower
+    word == "hundred" || english_scale(word).is_some() || (word != "a" && starts_number(.English, word))
+}

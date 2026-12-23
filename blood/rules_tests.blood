@@ -1,0 +1,70 @@
+namespace thalvi
+
+priv const NAMES: str = r#"[{"heard": "get hub", "written": "GitHub"}, {"heard": "GitHub", "written": "Never"}, {"heard": "Neon", "written": "Gemini 4 Neon in Antigravity"}, {"heard": "Terra", "written": "GPT-6.1 Terra in Codex"}, {"heard": "alias", "written": "two"}, {"heard": "gap", "written": " "}]"#
+
+/// What was said, the replacements, whether numbers become digits, the language, and what is written.
+priv const REPLACED: [(str, str, bool, str, str); 19] = [
+    ("push to (GET HUB), then githubish.", NAMES, true, "", "push to (GitHub), then githubish."),
+    ("ask Neon to review it", NAMES, true, "", "ask Gemini 4 Neon in Antigravity to review it"),
+    ("hand it to terra.", NAMES, true, "", "hand it to GPT-6.1 Terra in Codex."),
+    ("two, then alias, then two.", NAMES, true, "", "2, then two, then 2."), ("two gap three", NAMES, true, "", "2   3"),
+    ("two, then alias.", NAMES, false, "", "two, then two."), ("two and get hub", NAMES, true, "es", "two and GitHub"),
+    ("zwei und get hub", NAMES, true, "de", "2 und GitHub"),
+    ("two and alias", r#"[{"heard": "alias", "written": "München"}]"#, true, "", "2 and München"),
+    ("two and München", r#"[{"heard": "münchen", "written": "Munich"}]"#, true, "", "two and Munich"),
+    ("ÄPFEL, Äpfelbaum und Äpfel\u{301}.", r#"[{"heard": "äpfel", "written": "Apples"}]"#, true, "", "Apples, Äpfelbaum und Äpfel\u{301}."),
+    ("team’s team", r#"[{"heard": "team", "written": "group"}]"#, true, "", "team’s group"),
+    ("Σ, ς, σ, \u{212a}.", r#"[{"heard": "σ", "written": "Sigma"}, {"heard": "k", "written": "Kelvin"}]"#, true, "", "Sigma, Sigma, Sigma, Kelvin."),
+    ("red blue green", r#"[{"heard": "red blue", "written": "Short"}, {"heard": "blue green", "written": "Long"}]"#, true, "", "red Long"),
+    ("aa bb cc dd ee", r#"[{"heard": "cc dd ee", "written": "Right"}, {"heard": "aa bb", "written": "Short"}, {"heard": "bb cc dd", "written": "Left"}]"#, true, "", "aa Left ee"),
+    ("a b c d", r#"[{"heard": "a b", "written": "Short"}, {"heard": "a b c", "written": "Long"}]"#, true, "", "Long d"),
+    ("go go go, go go", r#"[{"heard": "go go", "written": "Go"}]"#, true, "", "Go go, Go"),
+    ("alias tail", r#"[{"heard": "alias", "written": "new"}, {"heard": "new tail", "written": "Never"}]"#, true, "", "new tail"),
+    ("get hub and GitHub", NAMES, true, "", "GitHub and Never")
+]
+
+test "replacements match whole words once, and numbers around them become digits" {
+    let wrong: Vec<str> = []
+    for (said, replacements, numbers, language, expected) in REPLACED {
+        let rules = Rules.from_settings("{\"stt\": {\"replacements\": $replacements}, \"writing\": {\"numbers_as_digits\": $numbers}}")?
+        if !language.is_empty() { rules.language = .Some(language.clone()) }
+        let written = rules.format(said)
+        if written != expected { wrong.push("$said => $written") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "settings choose the rules, and leave out what is off by default" {
+    let said = "um get hub new line two hashtag"
+    let own = Rules.from_settings("{}")?
+    assert own.format(said) == "um get hub new line 2 hashtag" && own.shape(said) == said
+    let nothing = Rules.from_settings(r#"{"stt": null, "writing": null}"#)?
+    assert nothing.format(said) == "um get hub new line 2 hashtag"
+    let all = Rules.from_settings(r#"{"stt": {"replacements": [{"heard": "Get Hub", "written": "GitHub"}], "phrases": [" Two "],
+        "entries": [{"kind": "open_ai", "language": "en"}, {"kind": "open_ai", "active": true, "language": " DE "}]},
+        "writing": {"style": "polished", "numbers_as_digits": true, "spoken_formatting": true, "spoken_symbols": true}}"#)?
+    assert all.language == Option.Some("de")
+    assert all.format("get hub new line two hashtag drei") == "GitHub\ntwo #3"
+    all.language = .Some("en")
+    assert all.shape("um, i'm gonna go") == "I'm going to go."
+    let realtime = Rules.from_settings(r#"{"stt": {"entries": [{"kind": "realtime", "active": true}]}}"#)?
+    assert realtime.language.is_none()
+}
+
+test "settings that Thalvi refuses are refused" {
+    let long = "ä".repeat(61)
+    let many: Vec<str> = []
+    for i in 0..101u64 { many.push("{\"heard\": \"term $i\", \"written\": \"term\"}") }
+    let words = "[\"x\"${", \"x\"".repeat(100)}]"
+    let wrong: Vec<str> = []
+    for settings in ["\"stt\": {\"replacements\": [${std.text.join(many, ",")}]}", "\"stt\": {\"phrases\": $words}",
+        r#""stt": {"replacements": [{"heard": "", "written": "x"}]}"#, "\"stt\": {\"replacements\": [{\"heard\": \"$long\", \"written\": \"x\"}]}",
+        r#""stt": {"replacements": [{"heard": "?!", "written": "x"}]}"#, r#""stt": {"replacements": [{"heard": "x", "written": ""}]}"#,
+        "\"stt\": {\"replacements\": [{\"heard\": \"x\", \"written\": \"$long\"}]}",
+        r#""stt": {"replacements": [{"heard": "ÄΣ", "written": "one"}, {"heard": "äς", "written": "two"}]}"#,
+        r#""stt": {"phrases": ["  "]}"#, "\"stt\": {\"phrases\": [\"$long\"]}", r#""writing": {"style": "loud"}"#] {
+        let refused = try { let _ = Rules.from_settings("{$settings}")?; false } catch { std.json.Bad { .. } => true }
+        if !refused { wrong.push(settings.clone()) }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}

@@ -1,0 +1,318 @@
+namespace thalvi
+
+/// How dictated text is shaped before it is pasted.
+@derive(Copy, Eq)
+pub enum Style { AsSaid, Polished, Casual, Notes }
+
+priv fn is_filler(word: str, tongue: Tongue) -> bool {
+    match (tongue, word) {
+        (.English, "um" | "umm" | "uh" | "uhh" | "uhm" | "erm" | "hmm") => true
+        (.German, "äh" | "ähm" | "öh" | "hm") => true
+        _ => false
+    }
+}
+
+priv const EXPANSIONS: [(str, str); 5] = [("gonna", "going to"), ("wanna", "want to"), ("gotta", "got to"), ("kinda", "kind of"), ("lemme", "let me")]
+
+/// Said in notes: what starts a new line, and what that line starts with.
+priv const NOTE_BREAKS: [(str, str); 5] = [("new line", ""), ("neue zeile", ""), ("bullet point", "- "), ("bullet", "- "), ("stichpunkt", "- ")]
+
+priv const ENGLISH_CONNECTIVES: [str; 6] = ["and then", "okay so", "so", "yeah", "well", "and"]
+priv const GERMAN_CONNECTIVES: [str; 5] = ["und dann", "na ja", "also", "ja", "und"]
+
+/// `text` in `style`, with the rules of `tongue`.
+pub fn styled(text: str, style: Style, tongue: Tongue) -> str {
+    if style == Style.AsSaid { return text.clone() }
+    let quotes = Quotes {}
+    let lines: Vec<str> = []
+    for line in text.split("\n") {
+        let shaped = without_fillers(single_spaced(line), tongue)
+        if style == Style.Notes && tongue != Tongue.Other {
+            for part in note_breaks(shaped, mut quotes).split("\n") { lines.push(note_items(part, tongue)) }
+            continue
+        }
+        if tongue != Tongue.Other && style != Style.Notes { shaped = sentence_case(shaped, style == Style.Polished, tongue, mut quotes) }
+        if style == Style.Polished {
+            if !shaped.is_empty() && !ends_in_mark(shaped) { shaped.push(".") }
+        } else if style == Style.Notes || (!text.contains("\n") && sentence_ends(shaped, true).len() < 2) { shaped = without_period(shaped) }
+        lines.push(move shaped)
+    }
+    let out = std.text.join(lines, "\n")
+    if has_alphanumeric(out) { out } else { text.clone() }
+}
+
+/// `line` with one space where it had several or tabs.
+priv fn single_spaced(line: str) -> str {
+    let out = ""
+    for c in trimmed(line).chars() {
+        let space = c == 0x20 || c == 9
+        if !space { out.push_char(std.text.Char(c)) } else if !out.ends_with(" ") { out.push(" ") }
+    }
+    out
+}
+
+/// A word or a whole link, by its place in the line.
+@derive(Copy)
+struct Piece { start: u64, end: u64, link: bool }
+
+/// The parts of `line` between white space.
+priv fn chunks(line: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for (at, c) in line.char_indices() {
+        if !std.text.is_whitespace(std.text.Char(c)) { continue }
+        if at > start { out.push((start, at)) }
+        start = at + std.text.scalar_len(line.byte(at))
+    }
+    if start < line.len() { out.push((start, line.len())) }
+    out
+}
+
+priv fn is_link(chunk: str) -> bool {
+    if chunk.contains("://") || chunk.contains("@") { return true }
+    let start = skip_forward(chunk, 0, chunk.len(), "\"“„«([<")
+    start + 4 <= chunk.len() && chunk.is_char_boundary(start + 4) && chunk[start..start + 4].eq_ignore_ascii_case("www.")
+}
+
+priv fn pieces(line: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for (from, to) in chunks(line) {
+        if is_link(line[from..to]) {
+            out.push(Piece { start: from, end: to, link: true })
+            continue
+        }
+        for (a, b) in word_spans(line[from..to]) { out.push(Piece { start: from + a, end: from + b, link: false }) }
+    }
+    out
+}
+
+priv fn without_fillers(line: str, tongue: Tongue) -> str {
+    let out = ""
+    let cursor: u64 = 0
+    for word in pieces(line) {
+        if word.link || !is_filler(lower_case(line[word.start..word.end]), tongue) { continue }
+        let before = line[cursor..word.start]
+        let next = skip_forward(line, word.end, line.len(), "")
+        if line.matches_at(next, ",") {
+            out.push(before)
+            cursor = next + 1
+            continue
+        }
+        cursor = word.end
+        // The comma before a filler goes with it, unless it is part of a link.
+        let end = skip_backward(before, 0, before.len(), "")
+        let parts = chunks(before)
+        let after_link = if parts.len() > 0 {
+            let (from, to) = parts[parts.len() - 1]
+            is_link(before[from..to])
+        } else { false }
+        out.push(if !after_link && before[0..end].ends_with(",") { before[0..end - 1] } else { before })
+    }
+    if cursor == 0 { return line.clone() }
+    out.push(line[cursor..line.len()])
+    single_spaced(out)
+}
+
+/// The quotes that are open, by the character that closes each.
+struct Quotes { closing: Vec<u32> = [] }
+
+priv fn Quotes.read(mut q: Quotes, text: str) {
+    for c in text.chars() {
+        let open = q.closing.len()
+        if open > 0 && q.closing[open - 1] == c {
+            q.closing.truncate(open - 1)
+            continue
+        }
+        match c {
+            0x22 => q.closing.push(0x22)
+            0x201c => q.closing.push(0x201d)
+            0x201e => q.closing.push(0x201c)
+            0xab => q.closing.push(0xbb)
+            _ => ()
+        }
+    }
+}
+
+priv fn Quotes.inside(q: Quotes) -> bool { q.closing.len() > 0 }
+
+/// `text` without the quotes that close at its end.
+priv fn before_quotes(text: str) -> str { text[0..skip_backward(text, 0, text.len(), "\"”“»")] }
+
+priv fn ends_in_mark(line: str) -> bool {
+    let end = before_quotes(line)
+    end.ends_with(".") || end.ends_with("!") || end.ends_with("?") || end.ends_with("…") || end.ends_with(":") || end.ends_with(";")
+}
+
+/// Where the sentences of `line` end. An ellipsis can count as an end too.
+priv fn sentence_ends(line: str, ellipsis: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (from, to) in chunks(line) {
+        if is_link(line[from..to]) { continue }
+        let end = before_quotes(line[from..to])
+        if end.ends_with(".") || end.ends_with("!") || end.ends_with("?") || (ellipsis && end.ends_with("…")) { out.push(to) }
+    }
+    out
+}
+
+/// `line` without its last period, unless that belongs to an ellipsis or a link.
+priv fn without_period(line: str) -> str {
+    if !line.ends_with(".") || line.ends_with("..") || line.ends_with("….") { return line.clone() }
+    let parts = chunks(line)
+    let (from, to) = parts[parts.len() - 1]
+    if is_link(line[from..to]) { return line.clone() }
+    line[0..skip_backward(line, 0, line.len() - 1, "")].clone()
+}
+
+/// Whether a letter after the first is a capital, as in `iPhone` and `API`.
+priv fn has_inner_capital(word: str) -> bool {
+    let letters: u64 = 0
+    for c in word.chars() {
+        if !std.text.is_alphabetic(std.text.Char(c)) { continue }
+        if letters > 0 && is_upper_case(std.text.Char(c)) { return true }
+        letters += 1
+    }
+    false
+}
+
+priv fn has_letter(word: str) -> bool {
+    for c in word.chars() { if std.text.is_alphabetic(std.text.Char(c)) { return true } }
+    false
+}
+
+/// Starts sentences in upper case or, if not `upper`, in lower case.
+priv fn sentence_case(line: str, upper: bool, tongue: Tongue, mut quotes: Quotes) -> str {
+    let ends = sentence_ends(line, false)
+    let passed: u64 = 0
+    let out = ""
+    let cursor: u64 = 0
+    let starts = true
+    for piece in pieces(line) {
+        let gap = line[cursor..piece.start]
+        out.push(gap)
+        quotes.read(gap)
+        while passed < ends.len() && ends[passed] <= piece.start {
+            passed += 1
+            starts = true
+        }
+        let word = line[piece.start..piece.end]
+        cursor = piece.end
+        if piece.link {
+            out.push(word)
+            quotes.read(word)
+            starts = false
+            continue
+        }
+        if tongue == Tongue.English && !quotes.inside() && english_word(word, upper, starts) is .Some(shaped) { out.push(shaped) }
+        else if starts && (upper || !has_inner_capital(word)) { out.push(with_first_case(word, upper)) }
+        else { out.push(word) }
+        if has_letter(word) { starts = false }
+    }
+    let rest = line[cursor..line.len()]
+    out.push(rest)
+    quotes.read(rest)
+    out
+}
+
+/// "I" and the short forms English writes in full, or nothing for any other word.
+priv fn english_word(word: str, upper: bool, starts: bool) -> Option<str> {
+    let lower = word.ascii_lower_str()
+    match lower {
+        "i" | "i'm" | "i've" | "i'll" | "i'd" | "i’m" | "i’ve" | "i’ll" | "i’d" => return .Some(with_first_case(lower, upper))
+        _ => ()
+    }
+    if !upper { return .None }
+    for (spoken, written) in EXPANSIONS { if spoken == lower { return .Some(with_first_case(written, starts || starts_upper(word))) } }
+    .None
+}
+
+/// Where `phrase` ends if the words from `first` on say it with only white space between them.
+priv fn phrase_end(line: str, words: [Piece], first: u64, phrase: str) -> Option<u64> {
+    let parts = phrase.split(" ")
+    if first + parts.len() > words.len() { return .None }
+    let end = words[first].start
+    for i in 0..parts.len() {
+        let word = words[first + i]
+        if word.link || !line[word.start..word.end].eq_ignore_ascii_case(parts[i]) || !is_blank(line[end..word.start]) { return .None }
+        end = word.end
+    }
+    .Some(end)
+}
+
+/// The place after white space and a comma at `at`.
+priv fn after_comma(line: str, at: u64) -> u64 {
+    let next = skip_forward(line, at, line.len(), "")
+    skip_forward(line, if line.matches_at(next, ",") { next + 1 } else { next }, line.len(), "")
+}
+
+/// `line` split where a new line or bullet is said, outside quotes.
+priv fn note_breaks(line: str, mut quotes: Quotes) -> str {
+    let words = pieces(line)
+    let out = ""
+    let cursor: u64 = 0
+    let read: u64 = 0
+    for i in 0..words.len() {
+        let word = words[i]
+        if word.start < cursor { continue }
+        quotes.read(line[read..word.end])
+        read = word.end
+        if quotes.inside() { continue }
+        for (said, prefix) in NOTE_BREAKS {
+            let .Some(end) = phrase_end(line, words, i, said) else { continue }
+            out.push(line[cursor..skip_backward(line, cursor, word.start, "")])
+            if !out.is_empty() { out.push("\n") }
+            out.push(prefix)
+            cursor = after_comma(line, end)
+            break
+        }
+    }
+    quotes.read(line[read..line.len()])
+    out.push(line[cursor..line.len()])
+    out[0..skip_backward(out, 0, out.len(), "")].clone()
+}
+
+/// The sentences of `line`, as a list if there are several or it is one already.
+priv fn note_items(line: str, tongue: Tongue) -> str {
+    let last_word: u64 = 0
+    for (at, c) in line.char_indices() { if std.text.is_alphanumeric(std.text.Char(c)) { last_word = at } }
+    let ends: Vec<u64> = []
+    for end in sentence_ends(line, true) { if end <= last_word { ends.push(end) } }
+    let list = ends.len() > 0 || line.starts_with("- ")
+    ends.push(line.len())
+    let start: u64 = 0
+    let out = ""
+    for end in ends {
+        let item = trimmed(line[start..end])
+        start = end
+        if item.starts_with("- ") { item = item[2..item.len()].clone() }
+        item = without_period(without_connectives(item, tongue))
+        if !out.is_empty() { out.push("\n") }
+        if list && !item.is_empty() { out.push("- ") }
+        let words = pieces(item)
+        if words.len() > 0 && !words[0].link && !has_inner_capital(item[words[0].start..words[0].end]) {
+            out.push(item[0..words[0].start])
+            out.push(with_first_case(item[words[0].start..item.len()], true))
+        } else { out.push(item) }
+    }
+    out
+}
+
+/// `line` without the "and then", "so" or "also" it starts with.
+priv fn without_connectives(line: str, tongue: Tongue) -> str {
+    let phrases: [str] = if tongue == Tongue.German { GERMAN_CONNECTIVES } else { ENGLISH_CONNECTIVES }
+    let words = pieces(line)
+    let at: u64 = 0
+    for i in 0..words.len() {
+        if words[i].start < at { continue }
+        if words[i].start > at { break }
+        let next = at
+        for phrase in phrases {
+            let .Some(end) = phrase_end(line, words, i, phrase) else { continue }
+            if end < line.len() && !line.matches_at(end, ",") && !std.text.is_whitespace(line.decode_char(end).c) { continue }
+            next = after_comma(line, end)
+            break
+        }
+        if next == at { break }
+        at = next
+    }
+    line[at..line.len()].clone()
+}

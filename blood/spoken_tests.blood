@@ -1,0 +1,47 @@
+namespace thalvi
+
+/// What was said, and what is written.
+priv const SPOKEN: [(str, str); 44] = [
+    ("first new line second", "first\nsecond"), ("Hello. LINE BREAK. Next", "Hello.\nNext"), ("Hi, Neue Zeile, next", "Hi\nnext"),
+    ("hi ZEILENUMBRUCH next", "hi\nnext"), ("one new paragraph two", "one\n\ntwo"), ("eins NEUER ABSATZ zwei", "eins\n\nzwei"),
+    ("say open quote hello close quote today", "say \"hello\" today"), ("Anführungszeichen AUF Danke ANFÜHRUNGSZEICHEN zu", "\"Danke\""),
+    ("say quote hello world unquote", "say \"hello world\""), ("sag Zitat guten Tag ZITAT ENDE bitte", "sag \"guten Tag\" bitte"),
+    ("Zitat Ende hier", "Zitat Ende hier"), ("open quote word unquote", "\"word unquote"), ("quote word close quote", "quote word\""),
+    ("quote unquote, Zitat Zitat Ende", "quote unquote, Zitat Zitat Ende"), ("quote, unquote", "quote, unquote"),
+    ("my quote, quotes, and quoted words", "my quote, quotes, and quoted words"), ("say unquote then Zitat", "say unquote then Zitat"),
+    ("thanks, COMMA, see you", "thanks, see you"), ("thanks comma , see you", "thanks, see you"), ("start new line . Next", "start\nNext"),
+    ("danke KOMMA weiter", "danke, weiter"), ("note colon next", "note: next"), ("notiz Doppelpunkt weiter", "notiz: weiter"),
+    ("left semicolon right", "left; right"), ("links SEMIKOLON rechts", "links; rechts"), ("see hashtag topic", "see #topic"),
+    ("HASH SIGN topic", "#topic"), ("look at PR hashtag 1114 please", "look at PR #1114 please"),
+    ("pull request hash sign 7.", "pull request #7."), ("write at sign Sam", "write @Sam"), ("schreib AT-ZEICHEN Sam", "schreib @Sam"),
+    ("file underscore name", "file_name"), ("datei UNTERSTRICH name", "datei_name"), ("left hyphen right", "left-right"),
+    ("links Bindestrich rechts", "links-rechts"), ("left slash right", "left/right"), ("web slash .well-known", "web/.well-known"),
+    ("links SCHRÄGSTRICH rechts", "links/rechts"), ("first  comma. New line.  second comma third", "first,\nsecond, third"),
+    ("new paragraph open quote text close quote comma done", "\n\n\"text\", done"), ("a underscore slash b", "a_/b"),
+    ("no commas newline colonel hashtags or unterstriche", "no commas newline colonel hashtags or unterstriche"),
+    ("no comma’s or newline2", "no comma’s or newline2"), ("plain   text.\nNext?", "plain   text.\nNext?")
+]
+
+priv fn spans(marked: Marked) -> str {
+    let out = ""
+    for (from, to) in marked.kept { out.push(" $from-$to") }
+    "${marked.text}|$out"
+}
+
+test "spoken commands need the whole phrase and space themselves" {
+    let wrong: Vec<str> = []
+    for (said, expected) in SPOKEN {
+        let written = spoken_marks(Marked { text: said.clone() }, true, true).text.clone()
+        if written != expected { wrong.push("$said => $written") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "layout and symbols are separate, and replacements stay as written" {
+    let said = Marked { text: "first new line protected comma next", kept: [(15, 24)] }
+    assert spans(spoken_marks(said.clone(), false, false)) == "first new line protected comma next| 15-24"
+    assert spans(spoken_marks(said.clone(), true, false)) == "first\nprotected comma next| 5-6 6-15"
+    assert spans(spoken_marks(said.clone(), false, true)) == "first new line protected, next| 15-24 24-25"
+    let quoted = Marked { text: "quote comma  unquote", kept: [(6, 13)] }
+    assert spans(spoken_marks(quoted.clone(), true, true)) == "\"comma  \"| 0-1 1-8 8-9"
+}
