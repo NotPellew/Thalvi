@@ -1053,49 +1053,53 @@ fn the_marker_is_read_once_and_a_broken_one_counts_as_none() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_failed_install_is_remembered_across_restarts_until_superseded() {
+#[tokio::test(start_paused = true)]
+async fn a_failed_install_is_remembered_by_every_start_until_another_version_runs() {
     let dir = std::env::temp_dir().join(format!("thalvi-update-failed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(FailedInstall::FILE);
-    let failed = FailedInstall {
-        version: v("0.2.0"),
-        message: "The update to 0.2.0 did not finish.".to_owned(),
+    let (marker, failed) = (dir.join(Marker::FILE), dir.join(FailedInstall::FILE));
+    let store = Store::new(Some(dir.join("desktop.json"))).unwrap();
+    let start = |running| Start::read(&store, &v(running)).snapshot;
+    let error = "No space left on device.";
+    let failure = Phase::Failed {
+        message: not_applied("0.3.0", "0.1.0", Some(error)),
     };
 
-    failed.write(&path).unwrap();
-    assert_eq!(
-        FailedInstall::read(&path, &v("0.1.0")),
-        Some(failed.clone()),
-        "the failure survives a restart"
-    );
-    assert_eq!(
-        FailedInstall::read(&path, &v("0.1.0")),
-        Some(failed.clone()),
-        "it survives another restart, not just one"
-    );
-    assert_eq!(
-        FailedInstall::read(&path, &v("0.2.0")),
-        None,
-        "the failed version running clears it"
-    );
-    assert!(!path.exists(), "the file is removed");
+    // A lower version (a change of channel or a withdrawn release), the failed one and a newer one.
+    for installed in ["0.2.0", "0.3.0", "0.4.0"] {
+        let mut downloads = Vec::new();
+        for _ in 0..3 {
+            let rig = Rig::start_with("0.1.0", start("0.1.0"), UpdateChannel::Stable);
+            rig.fake.script().answers.push_back(Answer::Offer("0.3.0"));
+            rig.fake.script().install_error = Some(error);
+            rig.host.log().stops.push_back(Stop::Stopped);
+            rig.usable();
+            Rig::pass(120).await;
+            downloads.push(rig.fake.script().downloads);
+            // What the app leaves behind when it restarts after a failed install.
+            if rig.host.log().relaunches == [Some(error.to_owned())] {
+                Marker::new(&v("0.1.0"), &v("0.3.0"), false)
+                    .write(&marker)
+                    .unwrap();
+                Marker::failed(&marker, error);
+            } else {
+                assert_eq!(rig.phase(), failure, "the failure stays visible");
+            }
+        }
+        assert_eq!(downloads, [1, 0, 0], "only the first start downloads it");
 
-    failed.write(&path).unwrap();
-    assert_eq!(
-        FailedInstall::read(&path, &v("0.3.0")),
-        None,
-        "a newer version clears it"
-    );
-    assert!(!path.exists());
+        Marker::new(&v("0.1.0"), &v(installed), false)
+            .write(&marker)
+            .unwrap();
+        let updated = start(installed);
+        assert_eq!(updated.phase, Phase::Idle, "{installed}");
+        assert_eq!(updated.notice, Some(format!("Updated to {installed}.")));
+        assert_eq!(start(installed), Snapshot::start(None), "{installed}");
+        assert!(!failed.exists(), "{installed}: the failure is forgotten");
+    }
 
-    std::fs::write(&path, "{ not json").unwrap();
-    assert_eq!(
-        FailedInstall::read(&path, &v("0.1.0")),
-        None,
-        "a broken file counts as none"
-    );
+    std::fs::write(&failed, "{ not json").unwrap();
+    assert_eq!(start("0.1.0"), Snapshot::start(None), "a broken file");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

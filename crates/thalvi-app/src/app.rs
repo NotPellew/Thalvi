@@ -47,7 +47,7 @@ use crate::settings::{StartedSettings, Store};
 use crate::startup::{self, APP_NAME, LOGIN_ARG, Registration};
 use crate::status::{Failure, FailureKind, LastError, Status};
 use crate::tray::{self, CopyItem, Tray};
-use crate::update::{self, Arrival, Inbox, Marker, Restarter, Snapshot, Stop, TrayClick, Updates};
+use crate::update::{self, Arrival, Inbox, Marker, Restarter, Start, Stop, TrayClick, Updates};
 use crate::updater::PluginSource;
 
 const SETTINGS: &str = "settings";
@@ -356,15 +356,8 @@ impl AppState {
             ignored,
             unknown: unknown_settings,
         } = store.start()?;
-        let marker = Marker::take(&store.sibling(Marker::FILE));
-        let arrival = marker.as_ref().map(|marker| marker.arrival(running));
-        let mut snapshot = Snapshot::start(arrival.as_ref().map(|(arrival, _)| arrival.clone()));
-        update::persist_failed(
-            &mut snapshot,
-            &store.sibling(update::FailedInstall::FILE),
-            running,
-        );
-        let (updates, inbox) = update::channel(snapshot);
+        let start = Start::read(&store, running);
+        let (updates, inbox) = update::channel(start.snapshot);
         let history = Arc::new(history::Store::per_user());
         let drafts = Arc::new(Drafts::default());
         let delivery = Arc::new(Delivery::new(
@@ -384,7 +377,7 @@ impl AppState {
             stores,
             Arc::clone(&speech_devices),
             // An update restarts the app as it was: a paused microphone stays closed.
-            marker.as_ref().is_some_and(|marker| marker.paused),
+            start.paused,
             whisper_helpers,
             crate::runner::HostSwitches {
                 learn_fields: {
@@ -447,7 +440,7 @@ impl AppState {
             first_start,
             ignored: ignored.map(|ignored| (ignored.title().to_owned(), ignored.notice())),
             inbox,
-            arrival,
+            arrival: start.arrival,
         })
     }
 

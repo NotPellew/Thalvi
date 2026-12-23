@@ -15,7 +15,7 @@ use thalvi_desktop::metrics::{Event, Recorder};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::settings::write_atomically;
+use crate::settings::{Store, write_atomically};
 
 #[cfg(not(feature = "update-fixture"))]
 const STABLE_FEED: &str =
@@ -198,65 +198,69 @@ pub enum Phase {
 
 /// A version whose install failed, with the message shown for it. Automatic checks skip the
 /// version and keep the message visible; a manual check retries it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FailedInstall {
-    pub version: Version,
-    pub message: String,
-}
-
-/// The on-disk form of [`FailedInstall`], kept across restarts until the running version
-/// supersedes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct FailedMarker {
+pub struct FailedInstall {
     version: String,
+    /// The version that ran on instead. Once another one runs, the failure is over.
+    still: String,
     message: String,
 }
 
 impl FailedInstall {
     /// The file name of the remembered failure, beside the config.
-    pub const FILE: &str = "update-failed.json";
+    const FILE: &str = "update-failed.json";
 
-    /// Writes the failure beside the config, replacing one that is there.
-    pub fn write(&self, path: &Path) -> Result<(), String> {
-        let marker = FailedMarker {
-            version: self.version.to_string(),
-            message: self.message.clone(),
-        };
-        let json = serde_json::to_string(&marker).map_err(|error| error.to_string())?;
+    fn write(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string(self).map_err(|error| error.to_string())?;
         write_atomically(path, &json)
             .map_err(|error| format!("{} could not be written: {error}", path.display()))
     }
 
-    /// Reads the remembered failure. Returns `None` and removes the file when the running
-    /// version already supersedes the failed one, or when the file is missing or broken.
-    #[must_use]
-    pub fn read(path: &Path, running: &Version) -> Option<Self> {
+    /// Reads the remembered failure, or removes it when a version other than the one it left
+    /// running runs now.
+    fn read(path: &Path, running: &Version) -> Option<Self> {
         let text = std::fs::read_to_string(path).ok()?;
-        let marker: FailedMarker = serde_json::from_str(&text).ok()?;
-        let version = Version::parse(&marker.version).ok()?;
-        if running >= &version {
+        let failed: Self = serde_json::from_str(&text).ok()?;
+        if failed.still != running.to_string() {
             let _ = std::fs::remove_file(path);
             return None;
         }
-        Some(Self {
-            version,
-            message: marker.message,
-        })
+        Some(failed)
     }
 }
 
-/// Keeps a failed install remembered across restarts: writes the snapshot's failure to `path`,
-/// then reads it back, overriding the snapshot's phase and failure when the running version has
-/// not superseded it.
-pub fn persist_failed(snapshot: &mut Snapshot, path: &Path, running: &Version) {
-    if let Some(failed) = &snapshot.failed {
-        let _ = failed.write(path);
-    }
-    if let Some(failed) = FailedInstall::read(path, running) {
-        snapshot.phase = Phase::Failed {
-            message: failed.message.clone(),
-        };
-        snapshot.failed = Some(failed);
+/// What a start learns from the files earlier versions left beside the config.
+pub struct Start {
+    pub snapshot: Snapshot,
+    /// What the last update came to, and how long the restart took.
+    pub arrival: Option<(Arrival, Duration)>,
+    /// Listening was paused before the restart, and stays so.
+    pub paused: bool,
+}
+
+impl Start {
+    /// Takes the marker, and keeps a failed install for the starts after this one.
+    #[must_use]
+    pub fn read(store: &Store, running: &Version) -> Self {
+        let marker = Marker::take(&store.sibling(Marker::FILE));
+        let failed = store.sibling(FailedInstall::FILE);
+        let arrival = marker.as_ref().map(|marker| marker.arrival(running));
+        let mut snapshot = Snapshot::start(arrival.as_ref().map(|(arrival, _)| arrival.clone()));
+        if let Some(install) = &snapshot.failed {
+            if let Err(error) = install.write(&failed) {
+                println!("{error}");
+            }
+        } else if let Some(install) = FailedInstall::read(&failed, running) {
+            snapshot.phase = Phase::Failed {
+                message: install.message.clone(),
+            };
+            snapshot.failed = Some(install);
+        }
+        Self {
+            snapshot,
+            arrival,
+            paused: marker.is_some_and(|marker| marker.paused),
+        }
     }
 }
 
@@ -269,10 +273,9 @@ pub struct Snapshot {
     pub notes: Option<String>,
     /// What happened at this start, such as "Updated to 0.2.0".
     pub notice: Option<String>,
-    /// A version whose install failed. Automatic checks skip it and keep its message visible; a
-    /// manual check retries it. Only the driver reads this; the UI never sees it.
+    /// Only the driver reads this; the UI never sees it.
     #[serde(skip)]
-    pub failed: Option<FailedInstall>,
+    failed: Option<FailedInstall>,
 }
 
 impl Snapshot {
@@ -289,11 +292,12 @@ impl Snapshot {
                 error,
             }) => {
                 let message = not_applied(&wanted, &still, error.as_deref());
-                let failed = Version::parse(&wanted).ok().map(|version| FailedInstall {
-                    version,
+                let failed = FailedInstall {
+                    version: wanted,
+                    still,
                     message: message.clone(),
-                });
-                (Phase::Failed { message }, None, failed)
+                };
+                (Phase::Failed { message }, None, Some(failed))
             }
         };
         Self {
@@ -515,15 +519,9 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
 
     /// Asks the feed for an update and downloads it; then offers it to the engine. A manual check
     /// retries a version whose install failed; an automatic one keeps the install failure visible.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one check's feed, download and failed-install skip are one sequence"
-    )]
     async fn cycle(&mut self, manual: bool) -> Flow {
         self.skipped = false;
-        // The remembered install failure, if any. Automatic checks keep its message visible
-        // instead of their own result; a manual check shows what it finds.
-        let failed = self.out.borrow().failed.clone();
+        let failed = self.out.borrow().failed.clone().filter(|_| !manual);
         let channel = (self.config)().update_channel;
         if let Some(message) = self.source.unsupported() {
             self.pending = None;
@@ -555,37 +553,28 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
         }) {
             Err(error) => {
                 self.record("check", error.cause.name(), took, channel, None);
-                if !manual && let Some(failed) = &failed {
-                    self.show(Phase::Failed {
-                        message: failed.message.clone(),
-                    });
-                } else {
-                    self.fail(error);
+                match failed {
+                    Some(FailedInstall { message, .. }) => self.show(Phase::Failed { message }),
+                    None => self.fail(error),
                 }
                 return Flow::Continue;
             }
             Ok(None | Some((_, false))) => {
                 self.record("check", "none", took, channel, None);
-                if !manual && let Some(failed) = &failed {
-                    self.show(Phase::Failed {
-                        message: failed.message.clone(),
-                    });
-                } else {
-                    self.show(Phase::UpToDate);
-                }
+                self.show(failed.map_or(Phase::UpToDate, |failed| Phase::Failed {
+                    message: failed.message,
+                }));
                 return Flow::Continue;
             }
             Ok(Some((found, true))) => found,
         };
-        if !manual && failed.as_ref().map(|failed| &failed.version) == Some(&found.version) {
-            // The same version whose install failed: fetch nothing, keep the failure showing.
+        let version = found.version.to_string();
+        if let Some(failed) = failed.filter(|failed| failed.version == version) {
             self.skipped = true;
             self.record("check", "none", took, channel, None);
-            if let Some(failed) = &failed {
-                self.show(Phase::Failed {
-                    message: failed.message.clone(),
-                });
-            }
+            self.show(Phase::Failed {
+                message: failed.message,
+            });
             return Flow::Continue;
         }
         self.record("check", "ok", took, channel, Some(&found.version));
@@ -594,6 +583,20 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
             .as_deref()
             .and_then(|notes| WebUrl::parse(notes).ok())
             .map(|url| url.as_str().to_owned());
+        let Some(bytes) = self.download(&found, channel).await else {
+            return Flow::Continue;
+        };
+        self.show(Phase::Ready { version });
+        self.pending = Some(Pending {
+            found,
+            bytes,
+            channel,
+        });
+        self.install_if_idle().await
+    }
+
+    /// Downloads `found` and shows how far it is, or why it failed.
+    async fn download(&self, found: &Found<S::Package>, channel: UpdateChannel) -> Option<Vec<u8>> {
         let version = found.version.to_string();
         self.show(Phase::Downloading {
             version: version.clone(),
@@ -617,7 +620,7 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
                 true
             });
         };
-        let downloaded = timeout(DOWNLOAD_TIMEOUT, self.source.download(&found, &progress))
+        let downloaded = timeout(DOWNLOAD_TIMEOUT, self.source.download(found, &progress))
             .await
             .unwrap_or_else(|_| Err(UpdateError::timeout("Downloading the update")));
         let took = Some(started.elapsed());
@@ -631,17 +634,11 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
                     Some(&found.version),
                 );
                 self.fail(error);
-                Flow::Continue
+                None
             }
             Ok(bytes) => {
                 self.record("download", "ok", took, channel, Some(&found.version));
-                self.show(Phase::Ready { version });
-                self.pending = Some(Pending {
-                    found,
-                    bytes,
-                    channel,
-                });
-                self.install_if_idle().await
+                Some(bytes)
             }
         }
     }
