@@ -129,9 +129,9 @@ test "a new look shows while a dictation goes on" {
 test "the countdown's bar follows the seconds it names" {
     // (says, ms since it started, the pause, percent left)
     let cases: Vec<(str, u64, u64, u64)> = [
-        ("SUBMIT IN 3 s", 0, 2_500, 100),
-        ("SUBMIT TO APP 7 IN 3 s", 250, 2_500, 90),
-        ("SUBMIT IN 2 s", 300, 2_500, 80),
+        ("SUBMIT IN 2 s", 0, 2_500, 100),
+        ("SUBMIT TO APP 7 IN 2 s", 250, 2_500, 90),
+        ("SUBMIT IN 1 s", 300, 2_500, 80),
         ("TASK IN 1 s", 2_400, 2_500, 4),
         ("TASK IN 1 s", 9_000, 2_500, 0),
         ("TASK IN 1 s", 0, 0, 0),
