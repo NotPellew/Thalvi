@@ -22,7 +22,7 @@ test "a phrase ends the dictation only as its last words" {
     assert ends(e, "One. Two scratch that") == "Ending.Scratch|One. Two"
     assert ends(e, "paste that into the box") == "no"
     assert ends(e, "copypaste that") == "no"
-    assert ends(e, "I submit") == "no"
+    assert ends(e, "I submit") == "Ending.Submit|I" && ends(e, "Submit.") == "Ending.Submit|"
     assert ends(e, "that") == "no" && ends(e, "") == "no"
 }
 

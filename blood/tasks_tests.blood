@@ -1,0 +1,46 @@
+namespace thalvi
+
+priv const SCRIPTS: str = r#"{
+    "apps": {"editor": {"classes": ["Code"], "executables": ["Code.exe"], "input_keys": ["ctrl", "l"]}},
+    "scripts": [
+        {"phrase": "Open  the project page", "action": "open_url", "destination": "https://github.com/NotPellew/Thalvi", "label": "the project page"},
+        {"phrase": "switch to editor", "action": "focus_app", "destination": "editor"}
+    ]}"#
+
+/// The address and label `text` opens, joined by a space.
+priv fn opens(tasks: Tasks, text: str) -> str {
+    if tasks.decide(text) is .Some(task) && task is .OpenUrl { url, label } { "$url $label" } else { "no" }
+}
+
+test "a configured phrase matches whatever its case, spacing and punctuation" {
+    let tasks = Tasks.from_settings(SCRIPTS)?
+    for spoken in ["open the project page", "  Open the PROJECT   page. ", "open the project page?!", ", open the project page"] {
+        assert opens(tasks, spoken) == "https://github.com/NotPellew/Thalvi the project page"
+    }
+    assert tasks.decide("Switch to Editor.") == .Some(Task.FocusApp {
+        app: App { classes: "Code\n", programs: "Code.exe\n", keys: "ctrl\nl\n" }
+        label: "switch to editor"
+    })
+}
+
+test "open with a web address, written or said" {
+    let tasks = Tasks.from_settings("{}")?
+    for (spoken, wanted) in [
+        ("open google.com", "https://google.com google.com")
+        ("OPEN https://Example.com/Case?q=Value", "https://Example.com/Case?q=Value https://Example.com/Case?q=Value")
+        ("open http://127.0.0.1:8080/x", "http://127.0.0.1:8080/x http://127.0.0.1:8080/x")
+        ("open sub-domain.example.co.uk/a%20b", "https://sub-domain.example.co.uk/a%20b sub-domain.example.co.uk/a%20b")
+        ("open example.com/a?", "https://example.com/a example.com/a")
+        ("Open Google dot com.", "https://google.com google.com")
+        ("open stack overflow DOT com", "https://stackoverflow.com stackoverflow.com")
+        ("open Google Dot co dot uk", "https://google.co.uk google.co.uk")
+    ] { assert opens(tasks, spoken) == wanted }
+    for spoken in [
+        "open javascript:alert(1)", "open https://user@example.com", "open https://user:pw@example.com", "open example.com extra"
+        "open example.com;$(bad)", "open https://example.com:bad", "open https://example.com:0", "open https://example.com/%zz"
+        "open https://example.com/%4", "open https://example.com\\evil", "open https://ex%41mple.com", "open https://exämple.com"
+        "open ftp://example.com", "open localhost", "open 2130706433", "open .", "open -example.com", "open exa..mple.com"
+        "open [::1]", "open", "opengoogle.com", "opens example.com", "open example dot com extra", "open dot com"
+        "open Google dot", "open dot", "open Google slash maps", "open my site"
+    ] { assert opens(tasks, spoken) == "no" }
+}

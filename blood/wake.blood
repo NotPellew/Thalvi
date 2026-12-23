@@ -261,6 +261,7 @@ priv fn run(steps: [Step], move features: Vec<f32>) -> f32 {
 }
 
 /// The files of the wake word Thalvi's settings name, and how sure the model must be.
+@derive(Eq)
 pub struct WakeSettings {
     /// Full path, or a file name in Thalvi's folder of models.
     pub head: str
@@ -296,6 +297,16 @@ pub struct Wake {
     priv features: Vec<f32> = []
     priv peaks: [i32; 16] = [0; 16]
     priv frames: u64 = 0
+}
+
+/// Loads the wake word from the models Thalvi has downloaded into its folder `data`.
+pub fn Wake.load(settings: WakeSettings, data: str) -> Wake needs { std.sys.Fs } fails { BadModel, std.sys.IoError } {
+    let models = std.path.join(data, "models")
+    let bare = !settings.head.contains("/") && !settings.head.contains("\\")
+    let head = if bare { std.path.join(models, settings.head) } else { settings.head.clone() }
+    let spectrogram = std.sys.Fs.read(std.path.join(models, "melspectrogram.onnx"))?
+    let embedding = std.sys.Fs.read(std.path.join(models, "embedding_model.onnx"))?
+    Wake.new(spectrogram, embedding, std.sys.Fs.read(head)?, settings.threshold)?
 }
 
 pub fn Wake.new(spectrogram: [u8], embedding: [u8], head: [u8], threshold: f32) -> Wake fails { BadModel } {

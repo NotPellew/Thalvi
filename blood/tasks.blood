@@ -1,0 +1,145 @@
+/// What "do that" can do: the phrases in Thalvi's settings, and "open" with a web address.
+namespace thalvi
+
+pub extern service AppSys {
+    /// Brings an app to the front and presses its shortcut. All lists are lines: window classes for
+    /// Linux, program names for Windows, and the shortcut's keys. Returns 0, or why it failed.
+    fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32 = "thalvi_app_focus"
+    fn url_open(url: [u8]) -> i32 = "thalvi_url_open"
+}
+
+@derive(Eq, Show)
+pub enum Task {
+    OpenUrl { url: str, label: str }
+    FocusApp { app: App, label: str }
+}
+
+/// How to find an app's window. Every line ends with a line break.
+@derive(Eq, Show)
+pub struct App {
+    classes: str
+    programs: str
+    keys: str
+}
+
+priv struct Script {
+    phrase: str
+    task: Task
+}
+
+pub struct Tasks { priv scripts: Vec<Script> }
+
+priv fn lines_of(json: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let out = ""
+    if json.opt_field(key)? is .Some(names) {
+        while names.next_elem()? is .Some(name) {
+            out.push(name.as_str()?.trim())
+            out.push("\n")
+        }
+    }
+    out
+}
+
+pub fn Tasks.from_settings(json: str) -> Tasks fails { std.json.Bad } {
+    let settings = std.json.Cursor.new(json)
+    let scripts: Vec<Script> = []
+    let .Some(entries) = settings.opt_field("scripts")? else { return Tasks { scripts } }
+    while entries.next_elem()? is .Some(entry) {
+        let phrase = plain(entry.field("phrase")?.as_str()?)
+        let destination = entry.field("destination")?.as_str()?.trim()
+        let label = entry.opt_str("label")? ?? phrase.clone()
+        let action = entry.field("action")?.as_str()?
+        let task = if action == "open_url" && is_web(destination) { Task.OpenUrl { url: destination, label } }
+            else if action == "focus_app" {
+                let .Some(apps) = settings.opt_field("apps")? else { continue }
+                let .Some(app) = apps.opt_field(destination)? else { continue }
+                Task.FocusApp {
+                    app: App { classes: lines_of(app, "classes")?, programs: lines_of(app, "executables")?, keys: lines_of(app, "input_keys")? }
+                    label
+                }
+            } else { continue }
+        scripts.push(Script { phrase, task })
+    }
+    Tasks { scripts }
+}
+
+/// What `text` asks for as a whole, if anything.
+pub fn Tasks.decide(t: Tasks, text: str) -> Option<Task> {
+    let said = plain(text)
+    for script in t.scripts { if script.phrase == said { return .Some(script.task.clone()) } }
+    spoken_url(text)
+}
+
+/// Does it. The answer is what to tell the user, and whether it worked.
+pub fn Task.run(t: Task) -> (bool, str) needs { AppSys } {
+    match t {
+        .OpenUrl { url, label } => if AppSys.url_open(url) == 0 { (true, "Opened $label") } else { (false, "$label could not be opened") }
+        .FocusApp { app, label } => match AppSys.app_focus(app.classes, app.programs, app.keys) {
+            0 => (true, "Switched to $label")
+            1 => (false, "$label is not open")
+            2 => (false, "The desktop did not switch to $label")
+            _ => (false, "The shortcut for $label could not be pressed")
+        }
+    }
+}
+
+/// Lowercase with single spaces, without punctuation around it.
+priv fn plain(text: str) -> str { std.text.join(std.text.split_whitespace(std.text.lower(std.text.trim_matches(text, " .,!?\t\r\n"))), " ") }
+
+priv fn is_web(url: str) -> bool {
+    let rest = if url.starts_with("https://") { url[8..] } else if url.starts_with("http://") { url[7..] } else { return false }
+    for i in 0..url.len() { if url.byte(i) <= 32 || url.byte(i) == 127 || url.byte(i) == 92 { return false } }
+    let host = authority(rest)
+    !host.is_empty() && !host.contains("@")
+}
+
+priv fn authority(rest: str) -> str {
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 { return rest[0..i] }
+    }
+    rest.clone()
+}
+
+/// "open example.com", with each dot written or said as "dot".
+priv fn spoken_url(text: str) -> Option<Task> {
+    let words = std.text.split_whitespace(std.text.trim_matches(text, " .,!?\t\r\n"))
+    if words.len() < 2 || !std.text.eq_ignore_ascii_case(words[0], "open") { return .None }
+    let last_dot: u64 = 0
+    for i in 1..words.len() { if std.text.eq_ignore_ascii_case(words[i], "dot") { last_dot = i } }
+    let address = ""
+    if last_dot == 0 {
+        if words.len() != 2 { return .None }
+        address = words[1].clone()
+    } else {
+        // Words after the address mean that this was a sentence.
+        if last_dot + 2 != words.len() { return .None }
+        for i in 1..words.len() { address.push(if std.text.eq_ignore_ascii_case(words[i], "dot") { "." } else { words[i] }) }
+        address = std.text.ascii_lower_str(address)
+    }
+    let url = if address.contains("://") { address.clone() } else { "https://$address" }
+    if !is_web(url) || !has_plain_host(url) { return .None }
+    .Some(.OpenUrl { url, label: address })
+}
+
+/// Whether the host is dotted names of ASCII letters, digits and hyphens, and every `%` starts an escape.
+priv fn has_plain_host(url: str) -> bool {
+    for i in 0..url.len() {
+        if url.byte(i) != 37 { continue }
+        if i + 2 >= url.len() || !std.text.is_ascii_hexdigit(url.byte(i + 1)) || !std.text.is_ascii_hexdigit(url.byte(i + 2)) { return false }
+    }
+    let rest = if url.starts_with("https://") { url[8..] } else { url[7..] }
+    let place = std.text.split(authority(rest).clone(), ":")
+    if place.len() > 2 { return false }
+    if place.len() == 2 {
+        let port = std.num.parse_u64(place[1]) ?? 0
+        if port == 0 || port > 65_535 { return false }
+    }
+    let names = std.text.split(place[0], ".")
+    if names.len() < 2 { return false }
+    for name in names {
+        if name.is_empty() || !std.text.is_ascii_alnum(name.byte(0)) || !std.text.is_ascii_alnum(name.byte(name.len() - 1)) { return false }
+        for i in 0..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != 45 { return false } }
+    }
+    true
+}

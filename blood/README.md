@@ -15,6 +15,12 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
   the sentence before it. Without new words it stops after a minute, and only copies the text. The pause and limits come
   from the settings too.
+- **Submit and tasks:** "submit" pastes and presses Enter, and "do that" runs one of the tasks in Thalvi's settings or opens a
+  spoken web address. Both wait for 2.5 s of quiet and count down in the overlay. A whole dictation that names a task needs no
+  ending. Words before "do that" that name no task are pasted, "do that" included.
+- **Sounds:** Thalvi's five, each with its own switch in the settings.
+- **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
+- Changed settings count from the next dictation on, without a restart.
 - A dictation into a window that got one in the last five minutes starts with a space. No app is asked what stands
   before the cursor, so after Enter or a click elsewhere the space is one too many.
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
@@ -28,8 +34,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
-clipboard and paste (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), and the overlay's window
-(`win/overlay_win.c`, `linux/overlay_linux.c`).
+clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
+(`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
@@ -50,10 +56,8 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- Sounds: only the overlay shows that the wake word was heard.
 - Downloading the wake word models. Without them only F8 works.
-- The endings "submit", "do that" and "write that out", which stay in the text as words.
-- Keeping the text of a dictation when the connection to the speech server breaks.
+- The ending "write that out", which stays in the text as words.
 - In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.

@@ -1,0 +1,13 @@
+namespace thalvi
+
+test "sounds are quiet, as long as their notes, and end in silence" {
+    for cue in [Cue.Wake, .Provisional, .Cancelled, .Accepted, .Error] {
+        let samples = cue.samples(48_000)
+        let loudest = 0
+        for s in samples { loudest = std.num.max(loudest, s.to_i32().abs()) }
+        assert samples.len() / 48 >= cue.ms() - 1 && samples.len() / 48 <= cue.ms()
+        assert loudest > 4_500 && loudest <= 4_916
+        assert samples[0] == 0 && samples[samples.len() - 1].to_i32().abs() < 50
+    }
+    assert Cue.Wake.ms() == 230
+}

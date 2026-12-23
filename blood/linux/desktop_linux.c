@@ -1,4 +1,4 @@
-// The dictation key and pasting, for Hyprland. Every key call comes from the thread that registered the key.
+// The dictation key, pasting and switching apps, for Hyprland. Every key call comes from the thread that registered the key.
 #include "clipboard_linux.h"
 #include "hyprland.h"
 #include "overlay_linux.h"
@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 enum { PASTED = 0, COPIED = 1 };
+enum { NOT_OPEN = 1, NOT_FOCUSED = 2, NO_SUCH_KEY = 3 };
 enum { VK_F1 = 0x70, VK_F10 = 0x79, KEYCODE_F1 = 67 };
 
 static struct {
@@ -261,4 +262,104 @@ int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
     if (command(request)) return PASTED;
     clipboard_keep();
     return COPIED;
+}
+
+// Presses Enter in `window` if it is still in front.
+int32_t thalvi_window_enter(uint64_t window) {
+    char request[96];
+    if (window == 0 || thalvi_window_front() != window) return 1;
+    snprintf(request, sizeof request, "dispatch sendshortcut , Return, address:0x%llx", (unsigned long long)window);
+    return command(request) ? 0 : 1;
+}
+
+// The value of `field` in the window description that starts at `from`, up to the line's end.
+static const char *window_field(const char *from, const char *field, size_t *length) {
+    const char *next = strstr(from, "\n\n");
+    const char *at = strstr(from, field);
+    if (!at || (next && at > next)) return nullptr;
+    at += strlen(field);
+    *length = strcspn(at, "\n");
+    return at;
+}
+
+// Writes the class of `window` and returns its length; 0 when it is not in front any more.
+uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
+    size_t length;
+    if (window == 0 || thalvi_window_front() != window) return 0;
+    const char *class = window_field(reply, "\n\tclass: ", &length);
+    if (!class) return 0;
+    if (length > room) length = room;
+    memcpy(out, class, length);
+    return length;
+}
+
+static bool in_lines(const char *lines, size_t total, const char *wanted, size_t length) {
+    for (size_t at = 0; at < total;) {
+        const char *end = memchr(lines + at, '\n', total - at);
+        size_t line = end ? (size_t)(end - lines) - at : total - at;
+        if (line == length && strncasecmp(lines + at, wanted, length) == 0) return true;
+        at += line + 1;
+    }
+    return false;
+}
+
+// Brings the most recently used window with one of these classes to the front, then presses the app's
+// shortcut. All lists are lines.
+int32_t thalvi_app_focus(const char *classes, size_t classes_length, const char *, size_t, const char *keys, size_t keys_length) {
+    char modifiers[64] = "", key_name[32] = "", request[256];
+    for (size_t at = 0; at < keys_length;) {
+        const char *end = memchr(keys + at, '\n', keys_length - at);
+        size_t length = end ? (size_t)(end - keys) - at : keys_length - at;
+        bool last = at + length + 1 >= keys_length;
+        if (length >= sizeof key_name || strlen(modifiers) + length + 2 > sizeof modifiers) return NO_SUCH_KEY;
+        if (last) {
+            snprintf(key_name, sizeof key_name, "%.*s", (int)length, keys + at);
+        } else {
+            strncat(modifiers, strncasecmp(keys + at, "logo", length) == 0 ? "SUPER" : keys + at, strncasecmp(keys + at, "logo", length) == 0 ? 5 : length);
+            strcat(modifiers, " ");
+        }
+        at += length + 1;
+    }
+    if (!ask("clients")) return NOT_OPEN;
+    unsigned long long found = 0;
+    long best = -1;
+    for (const char *window = reply; window && strncmp(window, "Window ", 7) == 0;) {
+        size_t length, digits;
+        unsigned long long address = strtoull(window + 7, nullptr, 16);
+        const char *class = window_field(window, "\n\tclass: ", &length);
+        const char *order = window_field(window, "\n\tfocusHistoryID: ", &digits);
+        long age = order ? strtol(order, nullptr, 10) : -1;
+        if (class && age >= 0 && (best < 0 || age < best) && in_lines(classes, classes_length, class, length)) {
+            found = address;
+            best = age;
+        }
+        window = strstr(window, "\n\n");
+        while (window && *window == '\n') window++;
+    }
+    if (!found) return NOT_OPEN;
+    snprintf(request, sizeof request, "dispatch focuswindow address:0x%llx", found);
+    if (!command(request) || thalvi_window_front() != found) return NOT_FOCUSED;
+    if (!*key_name) return 0;
+    snprintf(request, sizeof request, "dispatch sendshortcut %s, %s, address:0x%llx", modifiers, key_name, found);
+    return command(request) ? 0 : NO_SUCH_KEY;
+}
+
+// Opens a web address in the default browser.
+int32_t thalvi_url_open(const char *url, size_t length) {
+    char address[4096];
+    if (length >= sizeof address) return 1;
+    memcpy(address, url, length);
+    address[length] = 0;
+    int status = 1;
+    pid_t child = fork();
+    if (child == 0) {
+        // A second process, so that the browser is nobody's child and is never waited for.
+        if (fork() != 0) _exit(0);
+        setsid();
+        close_range(STDERR_FILENO + 1, ~0U, 0);
+        execlp("xdg-open", "xdg-open", address, nullptr);
+        _exit(127);
+    }
+    while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    return child > 0 && status == 0 ? 0 : 1;
 }

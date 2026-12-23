@@ -11,3 +11,29 @@ test "each window remembers its last paste for five minutes" {
     r.add(1, 7 * minute)
     assert r.has(1, 11 * minute) && !r.has(2, 11 * minute)
 }
+
+test "after sending a window's text off, the next one there starts afresh" {
+    let r = Recent {}
+    r.add(1, 5)
+    r.add(2, 5)
+    r.forget(1)
+    assert !r.has(1, 6) && r.has(2, 6)
+}
+
+priv fn waits(s: Settings, text: str) -> str {
+    match s.due(text) {
+        .Nothing => "no"
+        .Phrase(ending) => "$ending ${s.endings.pause(ending)}"
+        .Whole(_) => "whole"
+    }
+}
+
+test "what a hands-free dictation waits for" {
+    let s = Settings.parse(r#"{"stt": {"entries": [{"kind": "realtime", "active": true, "address": "ws://a", "model": "m"}]}}"#, "")?
+    assert waits(s, "Hello. Paste that.") == "Ending.Paste 700"
+    assert waits(s, "Hello. Submit.") == "Ending.Submit 2500" && waits(s, "Submit") == "Ending.Submit 2500"
+    assert waits(s, "Open example.com, do that.") == "Ending.Task 2500"
+    assert waits(s, "Open example.com.") == "whole"
+    assert waits(s, "Bad one. Scratch that. Open example.com.") == "whole"
+    assert waits(s, "Hello. Scratch that.") == "no" && waits(s, "Hello") == "no" && waits(s, "") == "no"
+}

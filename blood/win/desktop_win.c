@@ -1,10 +1,14 @@
-// The dictation key and pasting. Every key call comes from the thread that registered the key.
+// The dictation key, pasting and switching apps. Every key call comes from the thread that registered the key.
 #include <windows.h>
+#include <shellapi.h>
+#include <dwmapi.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { KEY_ID = 1 };
 enum { PASTED = 0, COPIED = 1 };
+enum { NOT_OPEN = 1, NOT_FOCUSED = 2, NO_SUCH_KEY = 3 };
 
 static int32_t last_error(void) {
     DWORD code = GetLastError();
@@ -32,8 +36,95 @@ uint32_t thalvi_key_held(uint32_t vk) {
     return (GetAsyncKeyState((int)vk) & 0x8000) != 0;
 }
 
+// The file name of the program `window` belongs to, such as "Code.exe"; empty when Windows does not tell.
+static void program_of(HWND window, wchar_t *name, DWORD room) {
+    wchar_t path[1024];
+    DWORD pid = 0, length = ARRAYSIZE(path);
+    name[0] = 0;
+    GetWindowThreadProcessId(window, &pid);
+    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!process) return;
+    if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+        const wchar_t *slash = wcsrchr(path, L'\\');
+        lstrcpynW(name, slash ? slash + 1 : path, (int)room);
+    }
+    CloseHandle(process);
+}
+
+typedef struct {
+    const wchar_t *names;  // Lines, each ended by a line break; without them any app but Explorer counts.
+    HWND found;
+} search_t;
+
+static BOOL CALLBACK match_window(HWND window, LPARAM at) {
+    search_t *search = (search_t *)at;
+    wchar_t name[MAX_PATH];
+    BOOL cloaked = FALSE;
+    if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) || (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+    DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    if (cloaked) return TRUE;
+    program_of(window, name, ARRAYSIZE(name));
+    if (!search->names && *name && lstrcmpiW(name, L"explorer.exe") != 0) {
+        search->found = window;
+        return FALSE;
+    }
+    for (const wchar_t *line = search->names; line && *name && *line;) {
+        const wchar_t *end = wcschr(line, L'\n');
+        if (!end) break;
+        if (CompareStringOrdinal(line, (int)(end - line), name, -1, TRUE) == CSTR_EQUAL) {
+            search->found = window;
+            return FALSE;
+        }
+        line = end + 1;
+    }
+    return TRUE;
+}
+
+// The app window with one of these programs that was used last, or null.
+static HWND find_window(const wchar_t *names) {
+    search_t search = {.names = names};
+    EnumWindows(match_window, (LPARAM)&search);
+    return search.found;
+}
+
+// Whether `window` is the desktop or a part of the taskbar.
+static bool is_shell(HWND window) {
+    static const wchar_t *const SHELL[] = {
+        L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"TopLevelWindowForOverflowXamlIsland"};
+    wchar_t class[64], name[MAX_PATH];
+    if (!GetClassNameW(window, class, ARRAYSIZE(class))) return false;
+    for (size_t i = 0; i < ARRAYSIZE(SHELL); i++) {
+        if (lstrcmpW(class, SHELL[i]) != 0) continue;
+        program_of(window, name, ARRAYSIZE(name));
+        return lstrcmpiW(name, L"explorer.exe") == 0;
+    }
+    return false;
+}
+
+// Brings `window` to the front; false when it is not there within 200 ms.
+static bool focus(HWND window) {
+    // Windows lets only the program that made the last input switch windows. This input does nothing else.
+    INPUT nothing = {.type = INPUT_MOUSE};
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    SendInput(1, &nothing, sizeof nothing);
+    SetForegroundWindow(window);
+    for (int tries = 0; GetForegroundWindow() != window; tries++) {
+        if (tries == 20) return false;
+        Sleep(10);
+    }
+    return true;
+}
+
+// The window in front, or the app used last while the desktop or the taskbar is in front. 0 without one.
 uint64_t thalvi_window_front(void) {
-    return (uint64_t)(uintptr_t)GetForegroundWindow();
+    HWND front = GetForegroundWindow();
+    return (uint64_t)(uintptr_t)(front && is_shell(front) ? find_window(nullptr) : front);
+}
+
+// Whether `window` can be typed into now. A click on the desktop or the taskbar does not count as a change.
+static bool reach(uint64_t window) {
+    HWND wanted = (HWND)(uintptr_t)window, front = GetForegroundWindow();
+    return wanted && (front == wanted || (front && is_shell(front) && IsWindow(wanted) && focus(wanted)));
 }
 
 static bool put(UINT format, const void *data, size_t size) {
@@ -190,25 +281,84 @@ static int32_t copy(const char *text, size_t length) {
     return result;
 }
 
+// Presses `keys` together, in order, and lets them go again. A partly sent chord leaves no key down.
+static bool press(const WORD *keys, UINT count) {
+    INPUT inputs[16] = {};
+    if (count == 0 || 2 * count > ARRAYSIZE(inputs)) return false;
+    for (UINT i = 0; i < count; i++) {
+        inputs[i] = (INPUT){.type = INPUT_KEYBOARD, .ki = {.wVk = keys[i]}};
+        inputs[2 * count - 1 - i] = (INPUT){.type = INPUT_KEYBOARD, .ki = {.wVk = keys[i], .dwFlags = KEYEVENTF_KEYUP}};
+    }
+    UINT sent = SendInput(2 * count, inputs, sizeof inputs[0]);
+    if (sent == 2 * count) return true;
+    if (sent > 0) SendInput(count, &inputs[count], sizeof inputs[0]);
+    return false;
+}
+
 // Copies UTF-8 `text`, then presses Ctrl+V if `window` is still in front. Text that was not pasted stays on
 // the clipboard for good.
 int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
+    static const WORD PASTE[] = {VK_CONTROL, 'V'};
     int32_t copied = copy(text, length);
     if (FAILED(copied)) return copied;
-    if (window == 0 || thalvi_window_front() != window) {
-        forget();
-        return COPIED;
-    }
-    INPUT keys[4] = {
-        {.type = INPUT_KEYBOARD, .ki = {.wVk = VK_CONTROL}},
-        {.type = INPUT_KEYBOARD, .ki = {.wVk = 'V'}},
-        {.type = INPUT_KEYBOARD, .ki = {.wVk = 'V', .dwFlags = KEYEVENTF_KEYUP}},
-        {.type = INPUT_KEYBOARD, .ki = {.wVk = VK_CONTROL, .dwFlags = KEYEVENTF_KEYUP}},
-    };
-    UINT sent = SendInput(ARRAYSIZE(keys), keys, sizeof keys[0]);
-    if (sent == ARRAYSIZE(keys)) return PASTED;
-    // A partly sent chord must not leave Ctrl down.
-    if (sent > 0) SendInput(1, &keys[3], sizeof keys[0]);
+    if (reach(window) && press(PASTE, ARRAYSIZE(PASTE))) return PASTED;
     forget();
     return COPIED;
+}
+
+// Presses Enter if `window` is still in front.
+int32_t thalvi_window_enter(uint64_t window) {
+    static const WORD ENTER[] = {VK_RETURN};
+    return reach(window) && press(ENTER, ARRAYSIZE(ENTER)) ? 0 : 1;
+}
+
+// Writes the name of the window's program as UTF-8 and returns its length.
+uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
+    wchar_t name[MAX_PATH];
+    program_of((HWND)(uintptr_t)window, name, ARRAYSIZE(name));
+    int length = WideCharToMultiByte(CP_UTF8, 0, name, lstrlenW(name), out, (int)room, nullptr, nullptr);
+    return length > 0 ? (uint64_t)length : 0;
+}
+
+// The virtual key called `name`, or 0.
+static WORD key_named(const char *name, size_t length) {
+    static const struct { const char *name; WORD key; } KEYS[] = {
+        {"ctrl", VK_CONTROL}, {"shift", VK_SHIFT}, {"alt", VK_MENU}, {"logo", VK_LWIN}, {"return", VK_RETURN},
+        {"enter", VK_RETURN}, {"tab", VK_TAB}, {"escape", VK_ESCAPE}, {"space", VK_SPACE}, {"backspace", VK_BACK}};
+    if (length == 1 && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'))) return (WORD)(name[0] & ~0x20);
+    if (length == 1 && name[0] >= '0' && name[0] <= '9') return (WORD)name[0];
+    for (size_t i = 0; i < ARRAYSIZE(KEYS); i++) {
+        if (strlen(KEYS[i].name) == length && _strnicmp(KEYS[i].name, name, length) == 0) return KEYS[i].key;
+    }
+    int number = (length == 2 || length == 3) && (name[0] | 0x20) == 'f' ? atoi(name + 1) : 0;
+    return number >= 1 && number <= 24 ? (WORD)(VK_F1 + number - 1) : 0;
+}
+
+// Brings the app with one of these programs to the front, then presses its shortcut. All lists are lines.
+int32_t thalvi_app_focus(const char *, size_t, const char *programs, size_t programs_length, const char *keys, size_t keys_length) {
+    wchar_t names[4096];
+    WORD chord[8];
+    UINT count = 0;
+    for (size_t at = 0; at < keys_length;) {
+        const char *end = memchr(keys + at, '\n', keys_length - at);
+        size_t length = end ? (size_t)(end - keys) - at : keys_length - at;
+        if (count == ARRAYSIZE(chord) || !(chord[count++] = key_named(keys + at, length))) return NO_SUCH_KEY;
+        at += length + 1;
+    }
+    int units = MultiByteToWideChar(CP_UTF8, 0, programs, (int)programs_length, names, ARRAYSIZE(names) - 1);
+    names[units] = 0;
+    HWND window = *names ? find_window(names) : nullptr;
+    if (!window) return NOT_OPEN;
+    if (!focus(window)) return NOT_FOCUSED;
+    return count == 0 || press(chord, count) ? 0 : NOT_FOCUSED;
+}
+
+// Opens a web address in the default browser.
+int32_t thalvi_url_open(const char *url, size_t length) {
+    wchar_t wide[4096];
+    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, (int)length, wide, ARRAYSIZE(wide) - 1);
+    if (units == 0) return 1;
+    wide[units] = 0;
+    // Success is a value above 32.
+    return (INT_PTR)ShellExecuteW(nullptr, L"open", wide, nullptr, nullptr, SW_SHOWNORMAL) > 32 ? 0 : 1;
 }

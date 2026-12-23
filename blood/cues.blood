@@ -1,0 +1,87 @@
+namespace thalvi
+
+pub extern service CueSys {
+    /// Plays 16-bit mono samples on the default output and returns at once. Nonzero when that failed.
+    fn cue_play(samples: [i16], rate: u32) -> i32 = "thalvi_cue_play"
+}
+
+priv const CUE_RATE: u32 = 48_000
+/// The loudest a sound gets, of 1.
+priv const CUE_PEAK: f64 = 0.15
+
+/// Thalvi's five sounds.
+@derive(Copy, Eq, Show)
+pub enum Cue {
+    Wake
+    /// An ending that waits for quiet, such as "submit".
+    Provisional
+    Cancelled
+    Accepted
+    Error
+}
+
+/// Which sounds are switched on.
+@derive(Copy)
+pub struct Cues {
+    wake: bool = true
+    provisional: bool = true
+    cancelled: bool = true
+    accepted: bool = true
+    error: bool = true
+}
+
+pub fn Cues.from_settings(json: str) -> Cues fails { std.json.Bad } {
+    let .Some(cues) = std.json.Cursor.new(json).opt_field("cues")? else { return Cues {} }
+    Cues {
+        wake: cues.bool_or("wake", true)?
+        provisional: cues.bool_or("provisional", true)?
+        cancelled: cues.bool_or("cancelled", true)?
+        accepted: cues.bool_or("accepted", true)?
+        error: cues.bool_or("error", true)?
+    }
+}
+
+/// Plays `cue` if it is switched on. A missing output is no reason to stop a dictation.
+pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys } {
+    let on = match cue {
+        .Wake => c.wake
+        .Provisional => c.provisional
+        .Cancelled => c.cancelled
+        .Accepted => c.accepted
+        .Error => c.error
+    }
+    if on { let _ = CueSys.cue_play(cue.samples(CUE_RATE), CUE_RATE) }
+}
+
+/// Each note's frequency in Hz and length in seconds.
+priv fn Cue.notes(c: Cue) -> Vec<(f64, f64)> {
+    match c {
+        .Wake => [(523.25, 0.09), (783.99, 0.14)]
+        .Provisional => [(659.25, 0.07), (880.0, 0.07)]
+        .Cancelled => [(783.99, 0.09), (523.25, 0.14)]
+        .Accepted => [(523.25, 0.08), (659.25, 0.08), (783.99, 0.16)]
+        .Error => [(261.63, 0.14), (369.99, 0.2)]
+    }
+}
+
+pub fn Cue.ms(c: Cue) -> u64 {
+    let seconds = 0.0
+    for (_, length) in c.notes() { seconds += length }
+    (seconds * 1_000.0).round().to_u64()
+}
+
+/// Sine notes, each swelling and fading.
+pub fn Cue.samples(c: Cue, rate: u32) -> Vec<i16> {
+    let pi: f64 = 3.141592653589793
+    let out: Vec<i16> = []
+    for (frequency, length) in c.notes() {
+        for n in 0..(rate.to_f64() * length).to_u64() {
+            let t = n.to_f64() / rate.to_f64()
+            let turn: f64 = 2.0 * pi * frequency * t
+            let swell: f64 = pi * t / length
+            let sample = CUE_PEAK * turn.sin() * swell.sin()
+            out.push((sample * 32_767.0).to_i16())
+        }
+    }
+    out
+}

@@ -32,16 +32,11 @@ priv fn settings_path() -> str needs { std.sys.Env } {
     std.path.join(std.sys.Env.var("APPDATA") ?? config, "thalvi/desktop.json")
 }
 
-/// Loads the wake word from the models Thalvi has downloaded.
-priv fn load_wake(settings: WakeSettings) -> Wake needs { std.sys.Env, std.sys.Fs } fails { BadModel, std.sys.IoError } {
+/// Where Thalvi keeps its models and history.
+priv fn data_folder() -> str needs { std.sys.Env } {
     let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
     let data = if xdg.starts_with("/") { xdg } else { std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share") }
-    let models = std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? data, "thalvi/models")
-    let spectrogram = std.sys.Fs.read(std.path.join(models, "melspectrogram.onnx"))?
-    let embedding = std.sys.Fs.read(std.path.join(models, "embedding_model.onnx"))?
-    let bare = !settings.head.contains("/") && !settings.head.contains("\\")
-    let head = if bare { std.path.join(models, settings.head) } else { settings.head.clone() }
-    Wake.new(spectrogram, embedding, std.sys.Fs.read(head)?, settings.threshold)?
+    std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? data, "thalvi")
 }
 
 /// Prints every score for a recording.
@@ -59,7 +54,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, MicSys, DesktopSys, OverlaySys } {
+    provide { std.sys.Host, http.DnsLookup, MicSys, DesktopSys, OverlaySys, CueSys, AppSys } {
         try {
             let args = std.os.args()
             if args.len() == 3 && args[0] == "record" {
@@ -69,31 +64,17 @@ pub fn main() -> u8 {
             }
             if args.len() == 2 && args[0] == "wake" {
                 let settings = WakeSettings.from_settings(std.sys.Fs.read_text(settings_path())?)?
-                print_scores(mut load_wake(settings)?, audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)?
+                print_scores(mut Wake.load(settings, data_folder())?, audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)?
                 return 0
             }
             if args.len() != 0 && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
-            let settings = std.sys.Fs.read_text(settings_path())?
-            let server = Server.from_settings(settings)?
-            let endings = Endings.from_settings(settings)?
-            let settings_wake = WakeSettings.from_settings(settings)?
-            let wake: Option<Wake> = try { .Some(load_wake(settings_wake)?) } catch {
-                _ => {
-                    std.sys.Stdio.eprintln("The wake word is off: its models are missing or unusable. Thalvi downloads them.")
-                    .None
-                }
-            }
-            if wake is .Some(_) {
-                std.sys.Stdio.eprintln("Listening for the wake word.")
-                if settings_wake.used { std.sys.Stdio.eprintln("Thalvi's own wake word is on too: while Thalvi runs, both start at once.") }
-            }
             let source = if args.len() == 2 {
                 Source.recording(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)
             } else {
                 Source.microphone()?
             }
             defer Source.close(move source)
-            dictate(server, endings, move wake, mut source)?
+            dictate(SettingsFile { path: settings_path(), data: data_folder() }, mut source)?
             0
         } catch {
             Usage {} => { std.sys.Stdio.eprintln(USAGE); 2 }
