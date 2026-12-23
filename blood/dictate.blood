@@ -398,7 +398,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 let (landed, note) = deliver(start, last, false, settings, false, false, mut learning) { _ => }
                 settings.cues.play(if landed is .Nowhere { .Error } else { .Accepted })
                 overlay.show(if landed is .Nowhere { .Failed(note) } else { .Done(note) }, Transcript {})
-                if !(landed is .Nowhere) { pasted = .Some(std.sys.Clock.now()) }
+                if !(landed is .Nowhere | .Copied) { pasted = .Some(std.sys.Clock.now()) }
                 if landed is .Pasted { recent.add(window, std.sys.Clock.now()) }
                 continue
             }
