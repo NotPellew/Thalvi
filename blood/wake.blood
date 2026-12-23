@@ -186,55 +186,127 @@ priv fn Layer.pool(mut p: Layer, move row: Vec<f32>) -> Option<Vec<f32>> {
 priv enum Step {
     /// The bias plus the values times the weights, which are by input and output.
     Linear(u64, Vec<f32>, Vec<f32>)
+    Values(Vec<f32>)
     Relu(u64)
     Sigmoid(u64)
-    Add(u64, u64)
+    Root(u64)
+    /// The mean of all values.
+    Mean(u64)
+    /// Value by value, or every value with a single one.
+    Pair(Pairing, u64, u64)
+    /// The second list when the first holds 1, and otherwise the third.
+    Pick(u64, u64, u64)
 }
 
-priv fn lookup(names: [(str, u64)], name: str) -> u64 fails { BadModel } {
-    for (known, at) in names { if known == name { return at } }
-    fail BadModel {}
+@derive(Copy)
+priv enum Pairing { Add, Sub, Mul, Div, Square, AtLeast }
+
+priv fn Pairing.of(kind: str) -> Option<Pairing> {
+    match kind {
+        "Add" => .Some(.Add)
+        "Sub" => .Some(.Sub)
+        "Mul" => .Some(.Mul)
+        "Div" => .Some(.Div)
+        "Pow" => .Some(.Square)
+        "GreaterOrEqual" => .Some(.AtLeast)
+        _ => .None
+    }
+}
+
+priv fn Pairing.apply(p: Pairing, a: f32, b: f32) -> f32 {
+    match p {
+        .Add => a + b
+        .Sub => a - b
+        .Mul => a * b
+        .Div => a / b
+        .Square => a * a
+        .AtLeast => if a >= b { 1.0 } else { 0.0 }
+    }
+}
+
+/// A network under construction: its steps, the length of each list, and what each name stands for.
+priv struct Plan {
+    steps: Vec<Step> = []
+    sizes: Vec<u64>
+    names: Vec<(str, u64)> = []
+}
+
+priv fn Plan.push(mut p: Plan, name: str, move step: Step, size: u64) {
+    p.steps.push(move step)
+    p.names.push((name.clone(), p.sizes.len()))
+    p.sizes.push(size)
+}
+
+/// The list called `name`, which may be one of the model's weights.
+priv fn Plan.lookup(mut p: Plan, model: Model, name: str) -> u64 fails { BadModel } {
+    for (known, at) in p.names { if known == name { return at } }
+    let w = model.find(name)?
+    p.push(name, .Values(w.values.clone()), w.values.len())
+    p.sizes.len() - 1
+}
+
+priv fn Plan.add(mut p: Plan, model: Model, nodes: [Node]) fails { BadModel } {
+    for n in nodes {
+        if n.kind == "Constant" {
+            // Those that are no 32-bit floats are shapes, which nothing below asks for.
+            if !n.values.is_empty() { p.push(n.output, .Values(n.values.clone()), n.values.len()) }
+            continue
+        }
+        if n.inputs.is_empty() { fail BadModel {} }
+        if p.sizes.len() == 1 && p.names.is_empty() { p.names.push((n.inputs[0].clone(), 0)) }
+        let from = p.lookup(model, n.inputs[0])?
+        let size = p.sizes[from]
+        if Pairing.of(n.kind) is .Some(pairing) {
+            if n.inputs.len() < 2 { fail BadModel {} }
+            let other = p.lookup(model, n.inputs[1])?
+            if p.sizes[other] != size && p.sizes[other] != 1 { fail BadModel {} }
+            if n.kind == "Pow" {
+                // Only squares, whose exponent is a constant.
+                let squares = other > 0 && (if p.steps[other - 1] is .Values(v) { v.len() == 1 && v[0] == 2.0 } else { false })
+                if !squares { fail BadModel {} }
+            }
+            p.push(n.output, .Pair(pairing, from, other), size)
+            continue
+        }
+        match n.kind {
+            "Flatten" | "Squeeze" | "Unsqueeze" | "Identity" | "Cast" => p.names.push((n.output.clone(), from))
+            "Relu" => p.push(n.output, .Relu(from), size)
+            "Sigmoid" => p.push(n.output, .Sigmoid(from), size)
+            "Sqrt" => p.push(n.output, .Root(from), size)
+            "ReduceMean" => p.push(n.output, .Mean(from), 1)
+            "Gemm" | "MatMul" => {
+                if n.inputs.len() < 2 { fail BadModel {} }
+                let w = model.find(n.inputs[1])?
+                // `Gemm` stores its weights by output here, `MatMul` by input.
+                let across = if n.kind == "Gemm" { 1u64 } else { 0u64 }
+                if w.dims.len() != 2 || w.dims[across] != size || w.dims[1 - across] == 0 { fail BadModel {} }
+                let outputs = w.dims[1 - across]
+                let table = if across == 1 { by_input(w.values, outputs) } else { w.values.clone() }
+                let bias: Vec<f32> = Vec.filled(outputs, 0.0f32)
+                if n.inputs.len() > 2 { bias = model.find(n.inputs[2])?.values.clone() }
+                if bias.len() != outputs { fail BadModel {} }
+                p.push(n.output, .Linear(from, table, bias), outputs)
+            }
+            // Both sides are worked out every time, which costs less than telling their steps apart.
+            "If" => {
+                if size != 1 || n.when_true.is_empty() || n.when_false.is_empty() { fail BadModel {} }
+                p.add(model, n.when_true)?
+                let yes = p.lookup(model, n.when_true[n.when_true.len() - 1].output)?
+                p.add(model, n.when_false)?
+                let no = p.lookup(model, n.when_false[n.when_false.len() - 1].output)?
+                if p.sizes[yes] != p.sizes[no] { fail BadModel {} }
+                p.push(n.output, .Pick(from, yes, no), p.sizes[yes])
+            }
+            _ => fail BadModel {}
+        }
+    }
 }
 
 priv fn steps(model: Model) -> Vec<Step> fails { BadModel } {
-    let out: Vec<Step> = []
-    // The length of each list, and what each name stands for.
-    let sizes: Vec<u64> = [EMBEDDING * CONTEXT]
-    let names: Vec<(str, u64)> = []
-    for n in model.nodes {
-        if n.kind == "Constant" { continue }
-        if n.inputs.is_empty() { fail BadModel {} }
-        if names.is_empty() { names.push((n.inputs[0].clone(), 0)) }
-        let from = lookup(names, n.inputs[0])?
-        let size = sizes[from]
-        if n.kind == "Flatten" || n.kind == "Squeeze" || n.kind == "Unsqueeze" {
-            names.push((n.output.clone(), from))
-            continue
-        }
-        if n.kind == "Relu" { out.push(.Relu(from)) } else if n.kind == "Sigmoid" { out.push(.Sigmoid(from)) }
-        else if n.inputs.len() < 2 { fail BadModel {} }
-        else if n.kind == "Add" {
-            let other = lookup(names, n.inputs[1])?
-            if sizes[other] != size { fail BadModel {} }
-            out.push(.Add(from, other))
-        } else if n.kind == "Gemm" || n.kind == "MatMul" {
-            let w = model.find(n.inputs[1])?
-            // `Gemm` stores its weights by output here, `MatMul` by input.
-            let across = if n.kind == "Gemm" { 1u64 } else { 0u64 }
-            if w.dims.len() != 2 || w.dims[across] != size || w.dims[1 - across] == 0 { fail BadModel {} }
-            let outputs = w.dims[1 - across]
-            let table = if across == 1 { by_input(w.values, outputs) } else { w.values.clone() }
-            let bias: Vec<f32> = Vec.filled(outputs, 0.0f32)
-            if n.inputs.len() > 2 { bias = model.find(n.inputs[2])?.values.clone() }
-            if bias.len() != outputs { fail BadModel {} }
-            out.push(.Linear(from, table, bias))
-            size = outputs
-        } else { fail BadModel {} }
-        names.push((n.output.clone(), sizes.len()))
-        sizes.push(size)
-    }
-    if sizes[sizes.len() - 1] != 1 { fail BadModel {} }
-    out
+    let plan = Plan { sizes: [EMBEDDING * CONTEXT] }
+    plan.add(model, model.nodes)?
+    if plan.sizes.len() == 1 || plan.sizes[plan.sizes.len() - 1] != 1 { fail BadModel {} }
+    plan.steps
 }
 
 priv fn run(steps: [Step], move features: Vec<f32>) -> f32 {
@@ -247,13 +319,22 @@ priv fn run(steps: [Step], move features: Vec<f32>) -> f32 {
                 for i in 0..lists[from].len() { add_scaled(mut sum, weights[i * n..(i + 1) * n], lists[from][i]) }
                 sum
             }
+            .Values(values) => values.clone()
             .Relu(from) => lists[from].map(|x| std.num.max(x, 0.0))
             .Sigmoid(from) => lists[from].map(|x| (1.0 / (1.0 + std.f64.exp(0.0 - x.to_f64()))).to_f32())
-            .Add(a, b) => {
-                let sum = lists[a].clone()
-                add_scaled(mut sum, lists[b], 1.0)
-                sum
+            .Root(from) => lists[from].map(|x| std.f64.sqrt(x.to_f64()).to_f32())
+            .Mean(from) => {
+                let sum: f64 = 0.0
+                for x in lists[from] { sum += x.to_f64() }
+                [(sum / lists[from].len().to_f64()).to_f32()]
             }
+            .Pair(pairing, a, b) => {
+                let out: Vec<f32> = Vec.with_capacity(lists[a].len())
+                let single = lists[b].len() == 1
+                for i in 0..lists[a].len() { out.push(pairing.apply(lists[a][i], lists[b][if single { 0 } else { i }])) }
+                out
+            }
+            .Pick(from, yes, no) => lists[if lists[from][0] != 0.0 { yes } else { no }].clone()
         }
         lists.push(move next)
     }

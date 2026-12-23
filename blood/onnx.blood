@@ -6,7 +6,7 @@ namespace thalvi
 @derive(Copy, Show)
 pub struct BadModel {}
 
-/// One operation. `at` and `ints` hold the attributes the wake models use.
+/// One operation, with the attributes the wake models use.
 pub struct Node {
     pub kind: str
     pub inputs: Vec<str>
@@ -14,6 +14,11 @@ pub struct Node {
     pub alpha: f32 = 0.0
     pub strides: Vec<u64> = []
     pub kernel: Vec<u64> = []
+    /// What a `Constant` holds.
+    pub values: Vec<f32> = []
+    /// What an `If` runs when its input is true, and when it is not.
+    pub when_true: Vec<Node> = []
+    pub when_false: Vec<Node> = []
 }
 
 pub struct Weights {
@@ -84,7 +89,7 @@ pub fn Model.parse(file: [u8]) -> Model fails { BadModel } {
         if part.number != 7 { continue }
         let inner = part.from
         while next_field(file, mut inner, part.to)? is .Some(item) {
-            if item.number == 1 { model.nodes.push(node(file, item)?) }
+            if item.number == 1 { model.nodes.push(node(file, item, false)?) }
             if item.number == 5 {
                 if weights(file, item)? is .Some(w) { model.weights.push(w) }
             }
@@ -94,7 +99,7 @@ pub fn Model.parse(file: [u8]) -> Model fails { BadModel } {
     model
 }
 
-priv fn node(file: [u8], part: Field) -> Node fails { BadModel } {
+priv fn node(file: [u8], part: Field, nested: bool) -> Node fails { BadModel } {
     let n = Node { kind: "", inputs: [], output: "" }
     let at = part.from
     while next_field(file, mut at, part.to)? is .Some(item) {
@@ -105,17 +110,30 @@ priv fn node(file: [u8], part: Field) -> Node fails { BadModel } {
             let name = ""
             let ints: Vec<u64> = []
             let number: f32 = 0.0
+            let values: Vec<f32> = []
+            let nodes: Vec<Node> = []
             let inner = item.from
             while next_field(file, mut inner, item.to)? is .Some(a) {
                 if a.number == 1 { name = text(file, a)? }
                 if a.number == 2 && a.to - a.from == 4 { number = float_at(file, a.from) }
+                if a.number == 5 { if weights(file, a)? is .Some(w) { values = w.values.clone() } }
+                if a.number == 6 {
+                    let deeper = a.from
+                    while next_field(file, mut deeper, a.to)? is .Some(child) {
+                        // An `If` within an `If` is no wake model, and refusing it bounds the recursion.
+                        if child.number == 1 { nodes.push(node(file, child, true)?) }
+                    }
+                }
                 if a.number == 8 && a.to == a.from { ints.push(a.value) }
                 if a.number == 8 && a.to > a.from {
                     let packed = a.from
                     while packed < a.to { ints.push(varint(file, mut packed, a.to)?) }
                 }
             }
+            if nested && !nodes.is_empty() { fail BadModel {} }
             if name == "alpha" { n.alpha = number }
+            if name == "value" { n.values = move values }
+            if name == "then_branch" { n.when_true = move nodes } else if name == "else_branch" { n.when_false = move nodes }
             if name == "strides" { n.strides = move ints } else if name == "kernel_shape" { n.kernel = move ints }
         }
     }
