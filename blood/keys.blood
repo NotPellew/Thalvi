@@ -166,8 +166,8 @@ pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, std.sys.Stdio } {
     if spare.take() is .Some(f8) {
         KeySys.key_stop()
         k.binds.push(f8)
-        let _ = k.start()
-        std.sys.Stdio.eprintln("$SPARE dictates instead.")
+        let spared = k.start() && KeySys.key_refused((k.binds.len() - 1).to_u32()) == 0
+        std.sys.Stdio.eprintln(if spared { "$SPARE dictates instead." } else { "$SPARE is taken too, so only the wake word starts a dictation." })
     }
     k
 }
@@ -200,9 +200,10 @@ pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys } {
 }
 
 /// How to dictate, for the console.
-pub fn Keys.hint(k: Keys) -> str {
-    for b in k.binds {
-        if b.action != .Dictate { continue }
+pub fn Keys.hint(k: Keys) -> str needs { KeySys } {
+    for i in 0..k.binds.len() {
+        let b = k.binds[i]
+        if b.action != .Dictate || KeySys.key_refused(i.to_u32()) != 0 { continue }
         if b.mode == .Hold { return "Hold ${b.name} and speak, or tap it and speak." }
         if b.mode != .Stop { return "Press ${b.name} and speak." }
     }

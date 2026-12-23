@@ -415,8 +415,9 @@ pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys } fails { std
 
 /// Shows a new stage at once.
 pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
-    if stage is .Listening {
-        o.ripple = Ripple {}
+    if stage is .Listening { o.ripple = Ripple {} }
+    // A key's answer can be the first thing shown, on another monitor than the last dictation.
+    if stage is .Listening || !o.visible {
         let percent = if o.used { OverlaySys.overlay_place() } else { 0 }
         let fits = o.paint is .Some(p) && p.scale == percent.to_f64() / 100.0
         if percent == 0 { o.paint = .None } else if !fits {

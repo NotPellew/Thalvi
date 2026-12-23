@@ -43,7 +43,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), the keys
-(`win/keys_win.c`, `linux/desktop_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
+(`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
