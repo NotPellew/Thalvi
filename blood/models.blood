@@ -1,0 +1,297 @@
+/// The model files Thalvi uses, and their download into its folder of models. Thalvi reads and writes the same
+/// files at the same paths, so what one app has downloaded the other finds.
+///
+/// Downloading needs `http.Client`, which `http.Client.Live` provides together with `std.tasks.PoolTasks`.
+namespace thalvi
+
+@derive(Copy, Eq)
+pub enum ModelKind { Wake, Speech }
+
+/// A file pinned by size and SHA-256.
+pub struct ModelFile {
+    pub kind: ModelKind
+    /// Path in the folder of models.
+    pub name: str
+    pub url: str
+    pub size: u64
+    /// In lowercase hexadecimal.
+    pub sha256: str
+}
+
+/// The models that recognize speech on this computer.
+@derive(Eq)
+pub enum SpeechModel {
+    /// `nemotron_160ms` in the settings.
+    Nemotron,
+    /// `unified_160ms` in the settings, on the CPU.
+    Unified,
+    /// The same on a GPU.
+    UnifiedGpu,
+    /// `parakeet_tdt_v3` in the settings.
+    Parakeet,
+    /// Both Whisper Turbo entries, with the voice detector they need.
+    WhisperTurbo,
+}
+
+@derive(Eq)
+pub enum ModelFailure {
+    Connect { host: str },
+    Timeout,
+    Refused { status: u16 },
+    Certificate,
+    Broken,
+    /// The task that was downloading got cancelled.
+    Cancelled,
+    /// What arrived is not the pinned file.
+    Damaged { received: u64, expected: u64 },
+    DiskFull,
+    Denied,
+    Unsaved { why: str },
+}
+
+/// Why a file could not be provided.
+pub struct ModelError {
+    pub kind: ModelKind
+    pub file: str
+    pub folder: str
+    /// A stored file of the wrong size was removed first.
+    pub removed: bool
+    pub failure: ModelFailure
+}
+
+priv const OPEN_WAKE_WORD: str = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
+priv const UNIFIED: str = "https://github.com/NotPellew/Thalvi/releases/download/speech-models-v1/"
+priv const UNIFIED_GPU: str = "https://github.com/NotPellew/Thalvi/releases/download/speech-models-v2/"
+priv const NEMOTRON: str = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25/resolve/237e551abd7a411ef92d3595454d9f6ab5fe7d6c/"
+priv const PARAKEET: str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/"
+
+/// The most a download may take besides moving its bytes, and the slowest connection it is given time for.
+priv const BASE_MS: u64 = 120_000
+priv const SLOWEST_BYTES_PER_MS: u64 = 500
+priv const CONNECT_MS_PER_HOST: u64 = 10_000
+priv const REDIRECTS: u64 = 10
+priv const CHUNK: u64 = 65_536
+
+/// The file `prefix` + `name`, which the server calls `base` + `name`.
+priv fn pinned(kind: ModelKind, prefix: str, base: str, name: str, size: u64, sha256: str) -> ModelFile {
+    ModelFile { kind, name: "$prefix$name", url: "$base$name", size, sha256: sha256.clone() }
+}
+
+/// The files the wake word needs. A head of the user's own is not among them.
+pub fn WakeSettings.files(s: WakeSettings) -> Vec<ModelFile> {
+    let out: Vec<ModelFile> = [
+        pinned(.Wake, "", OPEN_WAKE_WORD, "melspectrogram.onnx", 1_087_958, "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"),
+        pinned(.Wake, "", OPEN_WAKE_WORD, "embedding_model.onnx", 1_326_578, "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"),
+    ]
+    let heads = [
+        pinned(.Wake, "", "https://github.com/NotPellew/Thalvi/releases/download/wake-models-v2/", "hey_thalvi_v0.0.14.onnx", 395_406, "2462290e29875bc9458c866387ddf7a6f75168849aae9f45cfc587d2f07ad29e"),
+        pinned(.Wake, "", OPEN_WAKE_WORD, "hey_mycroft_v0.1.onnx", 857_691, "c2a311e8fa1338de89c31b3b46dc4dffd4af2f9a8d6ddead48893c2d301b1f18"),
+        pinned(.Wake, "", OPEN_WAKE_WORD, "hey_jarvis_v0.1.onnx", 1_271_370, "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb"),
+    ]
+    for head in heads { if head.name == s.head { out.push(head.clone()) } }
+    out
+}
+
+pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
+    match m {
+        .Nemotron => [
+            pinned(.Speech, "nemotron_160ms.", NEMOTRON, "encoder.int8.onnx", 652_916_849, "71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209"),
+            pinned(.Speech, "nemotron_160ms.", NEMOTRON, "decoder.int8.onnx", 7_257_753, "0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98"),
+            pinned(.Speech, "nemotron_160ms.", NEMOTRON, "joiner.int8.onnx", 1_735_862, "a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23"),
+            pinned(.Speech, "nemotron_160ms.", NEMOTRON, "tokens.txt", 8_952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"),
+        ]
+        .Unified => [
+            pinned(.Speech, "unified_160ms.", UNIFIED, "encoder.int8.onnx", 633_538_635, "d7a9da717484351960be90cb26190aadb7de9b4fbfc8cf614eed2dc6381002e6"),
+            pinned(.Speech, "unified_160ms.", UNIFIED, "decoder.int8.onnx", 9_223_194, "18753da5ca260c9252106d9bb9574ff7d14273d7b064daf74ab90fd6db785b32"),
+            pinned(.Speech, "unified_160ms.", UNIFIED, "joiner.int8.onnx", 3_713_592, "bd9c00dc2d16fab355b4bfc49e0462138771e883dddf9b3bb515684c8fafacfc"),
+            unified_tokens(),
+        ]
+        // The encoder names its data file in its own bytes, so these keep their names in a folder of their own.
+        .UnifiedGpu => [
+            pinned(.Speech, "unified_160ms.gpu/", UNIFIED_GPU, "encoder.fp16.onnx", 8_431_807, "9a1cb2d08269264c7c6de0f2597c154c0607f7a30d94b97cc63020f721eee135"),
+            pinned(.Speech, "unified_160ms.gpu/", UNIFIED_GPU, "encoder.fp16.onnx.data", 1_227_462_144, "4961c570bf80837a1de4289e1673bb465c754961c57ec87b414f349f3fd5a492"),
+            pinned(.Speech, "unified_160ms.gpu/", UNIFIED_GPU, "decoder.fp32.onnx", 36_745_424, "ad0af5918cae8d29b5fce9c9105bb932d5530f527c5c5b314532df8b21b23fdd"),
+            pinned(.Speech, "unified_160ms.gpu/", UNIFIED_GPU, "joiner.fp32.onnx", 14_768_803, "955c2b24e16edcf9489c03141fa22c020626c1e1d566150da4113767c903917b"),
+            unified_tokens(),
+        ]
+        .Parakeet => [
+            pinned(.Speech, "parakeet_tdt_v3.", PARAKEET, "encoder.int8.onnx", 652_282_294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+            pinned(.Speech, "parakeet_tdt_v3.", PARAKEET, "decoder.int8.onnx", 11_845_274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+            pinned(.Speech, "parakeet_tdt_v3.", PARAKEET, "joiner.int8.onnx", 6_355_277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+            pinned(.Speech, "parakeet_tdt_v3.", PARAKEET, "tokens.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+        ]
+        .WhisperTurbo => [
+            pinned(.Speech, "", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/", "ggml-large-v3-turbo-q5_0.bin", 574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
+            pinned(.Speech, "", "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/", "ggml-silero-v6.2.0.bin", 885_098, "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"),
+        ]
+    }
+}
+
+priv fn unified_tokens() -> ModelFile {
+    pinned(.Speech, "unified_160ms.", UNIFIED, "tokens.txt", 42_928, "94139a0b2134fd40664ca72260026fa8a073336bb2f062239c8ecde2c8031763")
+}
+
+/// Where the file is or would be. `data` is Thalvi's data folder.
+pub fn ModelFile.path(f: ModelFile, data: str) -> str { std.path.join(models_folder(data), f.name) }
+
+priv fn models_folder(data: str) -> str { std.path.join(data, "models") }
+
+@derive(Copy, Eq)
+priv enum Stored { Missing, Intact, Damaged }
+
+/// A file is intact when it has the pinned size. Its hash was checked as it was downloaded; hashing on every load is slow.
+priv fn ModelFile.stored(f: ModelFile, data: str) -> Stored needs { std.sys.Fs } {
+    try { if std.sys.Fs.stat(f.path(data))?.len == f.size { .Intact } else { .Damaged } } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Missing
+        std.sys.IoError { .. } => .Damaged
+    }
+}
+
+/// Whether every file is there and complete.
+pub fn models_ready(files: [ModelFile], data: str) -> bool needs { std.sys.Fs } {
+    for f in files { if f.stored(data) != .Intact { return false } }
+    true
+}
+
+/// Downloads what `models_ready` misses, one file after the other, and replaces files of the wrong size. A file gets
+/// its name only when it is whole and its hash is right. `progress` is told each new percent of all files together.
+///
+/// It blocks until all is there; cancelling the task it runs in ends it. A download that failed starts over, and
+/// files that were finished before it stay.
+pub fn fetch_models(files: [ModelFile], data: str, progress: |u64|) needs { http.Client, std.sys.Fs } fails { ModelError } {
+    let total: u64 = 0
+    for f in files { total += f.size }
+    let done: u64 = 0
+    let shown: Option<u64> = .None
+    for f in files {
+        if f.stored(data) != .Intact {
+            f.fetch(data) { bytes =>
+                let percent = (done + bytes) * 100 / total
+                if shown != .Some(percent) {
+                    shown = .Some(percent)
+                    progress(percent)
+                }
+            }?
+        }
+        done += f.size
+    }
+}
+
+priv fn ModelFile.fetch(f: ModelFile, data: str, received: |u64|) needs { http.Client, std.sys.Fs } fails { ModelError } {
+    let removed = f.stored(data) == .Damaged
+    if removed { try { std.sys.Fs.remove(f.path(data))? } catch { e => fail f.error(data, false, unsaved(e)) } }
+    try { f.download(data, received)? } catch {
+        // A damaged transfer is usually a one-off on the server's side, so it gets one fresh try.
+        ModelFailure.Damaged { .. } => try { f.download(data, received)? } catch { e => fail f.error(data, removed, e) }
+        e => fail f.error(data, removed, e)
+    }
+}
+
+priv fn ModelFile.error(f: ModelFile, data: str, removed: bool, move failure: ModelFailure) -> ModelError {
+    ModelError { kind: f.kind, file: f.name.clone(), folder: models_folder(data), removed, failure }
+}
+
+priv fn ModelFile.download(f: ModelFile, data: str, received: |u64|) needs { http.Client, std.sys.Fs } fails { ModelFailure } {
+    let path = f.path(data)
+    let folder = std.path.parent(path) ?? models_folder(data)
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail unsaved(e) }
+    let part = f.receive(path, received)?
+    // Another download of this file may have finished first, and Windows does not replace a file that is open.
+    if f.stored(data) == .Intact { std.sys.AtomicFile.abort(move part); return }
+    try { std.sys.AtomicFile.commit_with(move part, .None)? } catch {
+        e => if f.stored(data) != .Intact { fail unsaved(e) }
+    }
+}
+
+/// The whole and checked file under a temporary name next to `path`, which is removed on any failure.
+priv fn ModelFile.receive(f: ModelFile, path: str, received: |u64|) -> std.sys.AtomicFile needs { http.Client, std.sys.Fs } fails { ModelFailure } {
+    let body = f.request()?
+    defer http.Client.close_body_quiet(move body)
+    let part = try { std.sys.AtomicFile.create(path, 0o666)? } catch { e => fail unsaved(e) }
+    errdefer std.sys.AtomicFile.abort(move part)
+    let hash = std.crypto.Sha256.new()
+    let total: u64 = 0
+    loop {
+        let chunk = try { http.Client.read_body(mut body, CHUNK)? } catch { e => fail broke_off(e) }
+        total += chunk.data.len()
+        if total > f.size { fail .Damaged { received: total, expected: f.size } }
+        if !chunk.data.is_empty() {
+            hash.update(chunk.data)
+            received(total)
+            try { part.write_all(chunk.data)? } catch { e => fail unsaved(e) }
+        }
+        if chunk.done { break }
+    }
+    if hex(hash.finish()) != f.sha256 { fail .Damaged { received: total, expected: f.size } }
+    part
+}
+
+/// Asks for the file and follows redirects. `http.Client.Redirects` would too, but it hides which server could not be reached.
+priv fn ModelFile.request(f: ModelFile) -> http.BodyHandle needs { http.Client } fails { ModelFailure } {
+    let timeout = http.ClientTimeout { connect_ms: CONNECT_MS_PER_HOST, headers_ms: 0, total_ms: BASE_MS + f.size / SLOWEST_BYTES_PER_MS, idle_ms: 0 }
+    let next = http.ClientRequest.get(f.url).with_timeout(timeout)
+    for _ in 0..REDIRECTS + 1 {
+        let at = try { http.parse_url(next.url)? } catch { _ => fail .Broken }
+        let answer = try { http.Client.open(next)? } catch { e => fail not_opened(e, at.host) }
+        let (status, headers, body) = http.OpenedResponse.into_parts(move answer)
+        if status >= 200 && status < 300 { return body }
+        http.Client.close_body_quiet(move body)
+        let .Some(location) = headers.get("Location") else { fail .Refused { status } }
+        let planned = try { http.redirect_next_request(status, at.scheme, at.host, at.port, location, move next)? } catch { _ => fail .Broken }
+        let .Some(following) = planned else { fail .Refused { status } }
+        next = following
+    }
+    fail .Broken
+}
+
+priv fn not_opened(err: http.ClientError, host: str) -> ModelFailure {
+    let http.ClientError.Request { kind, .. } = err else { return .Broken }
+    match kind {
+        .Connect { .. } | .Dns { .. } => .Connect { host: host.clone() }
+        .Tls { kind: problem, .. } => match problem {
+            .BadCert | .UnknownCa | .HostnameMismatch | .Expired => .Certificate
+            _ => .Connect { host: host.clone() }
+        }
+        _ => broke_off(err)
+    }
+}
+
+priv fn broke_off(err: http.ClientError) -> ModelFailure {
+    match err {
+        .Request { kind: .Timeout { .. }, .. } => .Timeout
+        .Request { kind: .Cancelled, .. } => .Cancelled
+        _ => .Broken
+    }
+}
+
+priv fn unsaved(err: std.sys.IoError) -> ModelFailure {
+    match err.kind {
+        .Denied => .Denied
+        .Other { code } if code == std.os.ENOSPC => .DiskFull
+        kind => .Unsaved { why: kind.message() }
+    }
+}
+
+priv fn hex(digest: [u8]) -> str {
+    let out = ""
+    std.enc.push_hex_in(mut out, digest, digest.len(), .Lower)
+    out
+}
+
+/// For the user.
+pub fn ModelError.message(e: ModelError) -> str {
+    let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}" }
+    let text = match e.failure {
+        .Connect { host } => "Could not download the $file: could not connect to $host. Check the internet connection and try again."
+        .Timeout => "Could not download the $file: the download timed out. Check the internet connection and try again."
+        .Refused { status } => "Could not download the $file: the server refused it (HTTP $status). Try again, and report it if it keeps happening."
+        .Certificate => "Could not download the $file: the server's certificate was not trusted. Check this computer's date and time, or ask your IT team about the company certificate, then try again."
+        .Broken => "Could not download the $file: the download broke off. Try again, and report it if it keeps happening."
+        .Cancelled => "The download of the $file was cancelled."
+        .Damaged { received, expected } => "The downloaded $file did not match its expected checksum ($received bytes arrived of $expected), so it was thrown away. Try again, and report it if it keeps happening."
+        .DiskFull => "Could not save the $file in ${e.folder}: the disk is full. Free some space and try again."
+        .Denied => "Could not save the $file in ${e.folder}: Thalvi may not write there, or another program has the file open."
+        .Unsaved { why } => "Could not save the $file in ${e.folder}: $why."
+    }
+    if e.removed { "The stored $file was damaged, so it was removed. $text" } else { text }
+}

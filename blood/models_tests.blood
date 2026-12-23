@@ -1,0 +1,82 @@
+namespace thalvi
+
+priv const BODY: str = "a wake model"
+
+/// The file `m.onnx`, which holds BODY.
+priv fn sample() -> ModelFile {
+    ModelFile { kind: .Wake, name: "m.onnx", url: "https://models.example/m.onnx", size: BODY.len(), sha256: hex(std.crypto.sha256(BODY)) }
+}
+
+priv fn served(body: str) -> http.StubReply { .Ok { status: 200, body: std.bytes.of_str(body) } }
+
+/// What fetching the sample fails with, if it does.
+priv fn failure() -> Option<ModelError> needs { http.Client, std.sys.Fs } {
+    try { fetch_models([sample()], "/data") { _ => () }?; .None } catch { e => .Some(e) }
+}
+
+priv struct Failing { reply: http.StubReply, says: str }
+
+test "a download that fails says why and leaves no file" {
+    let cases: Vec<Failing> = [
+        Failing { reply: .Ok { status: 404, body: std.bytes.of_str(BODY) }, says: "HTTP 404" },
+        Failing { reply: .Err { kind: .Dns { host: "models.example", detail: "" } }, says: "could not connect to models.example" },
+        Failing { reply: .Err { kind: .Tls { kind: .Expired, detail: "" } }, says: "certificate was not trusted" },
+        Failing { reply: .Err { kind: .Timeout { phase: .Header } }, says: "timed out" },
+        Failing { reply: .BodyErr { prefix: std.bytes.of_str("a wake"), kind: .BodyRead { detail: "reset" } }, says: "broke off" },
+        Failing { reply: served("a wake"), says: "(6 bytes arrived of 12)" },
+        Failing { reply: served("a wake modeX"), says: "(12 bytes arrived of 12)" },
+        Failing { reply: served("a wake model and more"), says: "expected checksum" },
+    ]
+    for c in cases {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(c.reply.clone())) } {
+            let .Some(e) = failure() else { assert false; return }
+            assert e.message().contains(c.says)
+            // Unfinished files have other names, so the whole folder counts.
+            assert std.sys.Fs.list("/data/models")?.is_empty()
+        }
+    }
+}
+
+test "a download follows redirects, reports its progress and is not repeated" {
+    let away = http.ClientHeaders.new()
+    away.set("Location", "https://cdn.example/file")?
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.any(.Exact { path: "/m.onnx" }, .Ok { status: 302, headers: away }))
+        .with_route(http.StubRoute.any(.Url { url: "https://cdn.example/file" }, served(BODY)))
+        .with_chunk_size(3)
+    provide { std.sys.MemFs, http.Client.Stub(config) } {
+        assert !models_ready([sample()], "/data")
+        let told: Vec<u64> = []
+        fetch_models([sample()], "/data") { percent => told.push(percent) }?
+        assert told == [25, 50, 75, 100]
+        assert models_ready([sample()], "/data") && std.sys.Fs.read_text("/data/models/m.onnx")? == BODY
+        assert failure() is .None && http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "one damaged transfer is tried again" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(served("a wake modeX"))) } {
+        fetch_models([sample()], "/data") { _ => http.ClientStubCtrl.set_default_reply(.Some(served(BODY))) }?
+        assert std.sys.Fs.read_text("/data/models/m.onnx")? == BODY
+    }
+}
+
+test "a stored file of the wrong size is replaced, or removed when that fails" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(served(BODY))) } {
+        std.sys.Fs.make_dir_all("/data/models")?
+        std.sys.Fs.write("/data/models/m.onnx", std.bytes.of_str("half"))?
+        assert !models_ready([sample()], "/data")
+        assert failure() is .None && std.sys.Fs.read_text("/data/models/m.onnx")? == BODY
+        std.sys.Fs.write("/data/models/m.onnx", std.bytes.of_str("half"))?
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 503 }))
+        let .Some(e) = failure() else { assert false; return }
+        assert e.message().starts_with("The stored wake model m.onnx was damaged, so it was removed.")
+        assert !std.sys.Fs.exists("/data/models/m.onnx")?
+    }
+}
+
+test "the wake word needs its head downloaded unless it is the user's own" {
+    let named = WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "hey_jarvis"}}}"#)?.files()
+    assert named.len() == 3 && named[2].path("/data") == "/data/models/hey_jarvis_v0.1.onnx"
+    assert WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "/home/me/my.onnx"}}}"#)?.files().len() == 2
+}
