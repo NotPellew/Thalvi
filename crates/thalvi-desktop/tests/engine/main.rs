@@ -18,8 +18,8 @@ use thalvi_desktop::engine::fakes::{
     CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl,
 };
 use thalvi_desktop::engine::{
-    CaptureError, CaptureOutcome, Engine, EngineHandle, EngineState, Feedback, FrameSource, Parts,
-    SubmitPreview, WakeTrigger,
+    AudioHoldOutcome, CaptureError, CaptureOutcome, Engine, EngineHandle, EngineState, Feedback,
+    FrameSource, Parts, SubmitPreview, WakeTrigger,
 };
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::hold::{Action, HoldInput, KeyBind, KeyMode, KeyName};

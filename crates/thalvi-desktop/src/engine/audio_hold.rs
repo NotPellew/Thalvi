@@ -45,6 +45,7 @@ impl AudioHold {
 }
 
 /// Mono PCM from a finished audio hold.
+#[derive(Debug)]
 pub struct AudioClip(Vec<i16>);
 
 impl AudioClip {
@@ -52,6 +53,20 @@ impl AudioClip {
     pub fn samples(&self) -> &[i16] {
         &self.0
     }
+}
+
+/// What a finished audio hold hands back.
+#[derive(Debug)]
+pub enum AudioHoldOutcome {
+    /// The key was released; the clip holds the hold's audio.
+    Released(AudioClip),
+    /// The user cancelled; the audio is discarded.
+    Cancelled,
+    /// The hold stopped before release; `clip` holds what was recorded, if any.
+    Stopped {
+        clip: Option<AudioClip>,
+        error: CaptureError,
+    },
 }
 
 impl<R, W, C> Engine<R, W, C>
@@ -62,15 +77,12 @@ where
     C: CuePlayer + 'static,
 {
     /// Records only frames published during this hold. Cancellation discards them.
-    ///
-    /// # Errors
-    /// The microphone failed or the hold was too short or too long.
     pub async fn record_audio(
         &mut self,
         frames: &mut impl FrameSource,
         hold: AudioHold,
         show_preview: bool,
-    ) -> Result<Option<AudioClip>, CaptureError> {
+    ) -> AudioHoldOutcome {
         self.cancel.borrow_and_update();
         let started = Instant::now();
         let preview = if show_preview {
@@ -91,9 +103,9 @@ where
         self.level.send_replace(0.0);
         self.set_state(&EngineState::Listening);
         let outcome = match &result {
-            Ok(Some(_)) => "released",
-            Ok(None) => "cancelled",
-            Err(error) => error.kind(),
+            AudioHoldOutcome::Released(_) => "released",
+            AudioHoldOutcome::Cancelled => "cancelled",
+            AudioHoldOutcome::Stopped { error, .. } => error.kind(),
         };
         self.recorder.metric(
             Event::HoldEnd,
@@ -126,33 +138,40 @@ where
         hold: &AudioHold,
         started: Instant,
         mut preview: Option<AudioPreview>,
-    ) -> Result<Option<AudioClip>, CaptureError> {
+    ) -> AudioHoldOutcome {
         let mut pcm = Vec::new();
         for queued in self.wake_clip.iter().filter(|q| hold.includes(q)) {
             self.append_audio(&mut pcm, &mut preview, queued);
         }
         let limit = self.limits.max();
         let mut last_frame = started;
-        loop {
+        let stopped = loop {
             tokio::select! {
                 biased;
-                _ = self.cancel.changed() => return Ok(None),
-                () = tokio::time::sleep_until(started + limit) => return Err(CaptureError::TooLong(limit)),
-                () = tokio::time::sleep_until(last_frame + MIC_TIMEOUT) => return Err(CaptureError::MicStopped),
+                _ = self.cancel.changed() => return AudioHoldOutcome::Cancelled,
+                () = tokio::time::sleep_until(started + limit) => {
+                    break Some(CaptureError::TooLong(limit));
+                }
+                () = tokio::time::sleep_until(last_frame + MIC_TIMEOUT) => {
+                    break Some(CaptureError::MicStopped);
+                }
                 changed = self.key.changed() => {
                     if changed.is_err() {
-                        return Ok(None);
+                        return AudioHoldOutcome::Cancelled;
                     }
                     let count = self.key_presses();
                     if count > 0 {
                         self.refuse_key(Refusal::Capturing, count, None);
                     }
                     if self.key.is_over(hold.number) {
-                        break;
+                        break None;
                     }
                 }
                 next = frames.next() => {
-                    let queued = next?;
+                    let queued = match next {
+                        Ok(queued) => queued,
+                        Err(error) => break Some(CaptureError::Audio(error)),
+                    };
                     last_frame = Instant::now();
                     if hold.includes(&queued) {
                         self.level.send_replace(loudness(&queued.frame));
@@ -171,18 +190,27 @@ where
                     self.set_state(&EngineState::RecordingAudio { preview: words });
                 }
             }
-        }
+        };
         let mut tail = Vec::new();
-        take_queued_before(frames, &hold.release, &mut tail)?;
-        if let Some(error) = frames.failure() {
-            return Err(error.into());
-        }
+        let stopped = stopped.or_else(|| {
+            take_queued_before(frames, &hold.release, &mut tail)
+                .err()
+                .or_else(|| frames.failure())
+                .map(CaptureError::Audio)
+        });
         for queued in tail.iter().filter(|q| hold.includes(q)) {
             pcm.extend_from_slice(&queued.frame);
         }
-        if started.elapsed() < MIN_HOLD || pcm.is_empty() {
-            return Err(CaptureError::HoldTooShort);
+        if let Some(error) = stopped {
+            let clip = (!pcm.is_empty()).then_some(AudioClip(pcm));
+            return AudioHoldOutcome::Stopped { clip, error };
         }
-        Ok(Some(AudioClip(pcm)))
+        if started.elapsed() < MIN_HOLD || pcm.is_empty() {
+            return AudioHoldOutcome::Stopped {
+                clip: None,
+                error: CaptureError::HoldTooShort,
+            };
+        }
+        AudioHoldOutcome::Released(AudioClip(pcm))
     }
 }

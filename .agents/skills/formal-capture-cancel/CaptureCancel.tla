@@ -71,13 +71,15 @@ BeginAudio == /\ phase = "pre" /\ queue = <<>> /\ ~preEnds
                              stopRequested, cancelPending, cueDone, cueAccepted,
                              closeDone, writing, cleaning, submit, result, delivered, starting>>
 
-\* Microphone frames, local preview events and the read-only T3 focus lookup stutter. Release or failure returns directly to drive's final drain.
-AudioReturns(ok) == /\ phase = "recording" /\ phase' = "finish"
-                    /\ result' = IF cancelPending THEN "cancelled"
-                                 ELSE IF ok THEN "accepted" ELSE "failed"
-                    /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
-                                   stopRequested, cancelPending, cueDone, cueAccepted,
-                                   closeDone, writing, cleaning, submit, delivered, starting>>
+\* Microphone frames, local preview events and the read-only T3 focus lookup stutter. Release,
+\* cancellation, or failure returns directly to drive's final drain. A failure may carry "kept":
+\* the clip recorded so far is copied to the clipboard, which the code gates on ~ended exactly
+\* as it gates an accepted result.
+AudioReturns(r) == /\ phase = "recording" /\ phase' = "finish"
+                   /\ result' = IF cancelPending THEN "cancelled" ELSE r
+                   /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
+                                  stopRequested, cancelPending, cueDone, cueAccepted,
+                                  closeDone, writing, cleaning, submit, delivered, starting>>
 
 FaultPhases == {"fault_connect", "fault_frames", "fault_input_end", "fault_final"}
 
@@ -239,14 +241,14 @@ WritingReturns == /\ phase = "writing" /\ phase' = "finish"
 \* Last empty try_recv is the admission fence; later sends belong to the next flow. Settling
 \* delivers an outcome only if no ending control was consumed anywhere in drive.
 FinishEmpty == /\ phase = "finish" /\ queue = <<>> /\ phase' = "done"
-               /\ delivered' = (result = "accepted"
+               /\ delivered' = (result \in {"accepted", "kept"}
                                 /\ (DropCompletionGuard \/ ~ended))
                /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,
                               stopRequested, cancelPending, cueDone, cueAccepted,
                               closeDone, writing, cleaning, submit, result, starting>>
 
 Next == (\E c \in Commands : Send(c)) \/ DrainOne \/ PreEmpty \/ BeginAudio \/ Receive
-        \/ (\E ok \in BOOLEAN : AudioReturns(ok))
+        \/ (\E r \in {"accepted", "kept", "failed"} : AudioReturns(r))
         \/ Loaded \/ LoadFailed \/ Prepare \/ CleanupReturns \/ ShowSubmit \/ Accept \/ ActiveCancelled
         \/ FaultConnected \/ FaultAudioSent \/ FaultInputEnded \/ FaultReturns \/ CueReturns \/ CloseReturns
         \/ WritingReturns \/ FinishEmpty
@@ -257,7 +259,7 @@ TypeOK == /\ phase \in ({"pre", "recording", "active", "cleaning", "ending", "pr
           /\ queue \in Seq(Commands) /\ Len(queue) <= MaxControls /\ sent \in 0..MaxControls
           /\ \A b \in {off, quit, preEnds, ended, intentOff, stopRequested, cancelPending, cueDone,
                        cueAccepted, closeDone, writing, cleaning, submit, delivered, starting} : b \in BOOLEAN
-          /\ result \in {"none", "failed", "cancelled", "accepted"}
+          /\ result \in {"none", "failed", "cancelled", "accepted", "kept"}
 NoDeliveryAfterStop == delivered => ~stopRequested
 \* Nothing is accepted while the model is still loading.
 AcceptedOnlyAfterLoad == phase \in {"cleaning", "ending", "preview", "confirm", "writing"} => ~starting

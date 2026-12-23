@@ -47,9 +47,9 @@ stateDiagram-v2
   s10 --> settling: load fails
   s10 --> listening: model ready
   s10 --> s7: the microphone failed
-  s11 --> s14: release, cancel or error
+  s11 --> s14: release, cancel, or error (± kept clip)
   s12 --> s11: reads a control
-  s12 --> settling: release, cancel or error
+  s12 --> settling: release, cancel, or error (± kept clip)
   s13 --> s4: queued audio reached the recognizer
   s13 --> settling: recovery finishes
   s13 --> s14: recovery finishes

@@ -53,7 +53,7 @@ Matching hashes establish synchronization only, not correctness of the model.
 | `crates/thalvi-app/src/runner.rs`: `Control`; `crates/thalvi-app/src/runner/requests.rs`: `Requests::take`, `Requests::read_queued` | `Send`, `DrainOne`, `NextOff`, `Ends`; one channel send or one receive plus runner-local state update. Every receive and drain accumulates ending decisions with OR into `Requests::ended`. `Apply` has no cancellation effect. |
 | Same file: `drive` | `PreEmpty`, `Receive`, `FinishEmpty`; pre-start drain, cancellation callback while capture is Pending, and completion drain. Biased polling starts the capture before a later control branch can run. `ended` is never reset inside the call, so a control consumed by `Receive` still counts at `FinishEmpty`. |
 | `crates/thalvi-app/src/runner/settle.rs`: `Runner::capture`, `Settling::settle` | `FinishEmpty` admits an Accepted result only if `ended` is clear. This is delivery admission at the last empty receive, not an atomic physical host effect. An ended capture skips `Delivery::finish` and is kept as cancelled. |
-| `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording. Local preview events and the concurrent window lookup neither read controls nor change the result, so they leave the model state unchanged. `Receive` can interrupt it. `AudioReturns` sends release, cancellation or failure to the final drain. Only an accepted result with no ending control at `FinishEmpty` can copy a WAV or request a paste. |
+| `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording. Local preview events and the concurrent window lookup neither read controls nor change the result, so they leave the model state unchanged. `Receive` can interrupt it. `AudioReturns` sends release, cancellation, or failure to the final drain; a failure may carry a kept clip (`"kept"`). `FinishEmpty` admits an accepted result or a failed result with a kept clip only if `ended` is clear; a failed result without a clip delivers nothing. Only an accepted result can also request a paste. |
 | `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`; `engine/start.rs`: `Engine::capture`; `engine/drive.rs`: `Engine::drive`, `Engine::on_event`, `Engine::on_quiet`; `engine/frames.rs`: `Engine::on_frame` | `cancelPending` represents the watch version change. Capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work and pauses for routes other than Submit. The upload final leaves the pending review inside the cancel-first capture loop. |
 | `engine/conclude.rs`: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release and never admit delivery. |
 | `engine/start.rs`: `Engine::start`, `download_started`; `recognizer.rs`: `Recognizer::loading`; `local.rs`: `LocalRecognizer::connect`, `loading` | `starting`, `Loaded`, `LoadFailed`; the wait for an on-device model is unbounded and polls cancellation first. `Accept` is enabled only after `Loaded`. A download or load failure is `LoadFailed`, a failed capture that delivers nothing. Frames read during that wait, including after a hold is released, are not a delivery or cancellation step. |
@@ -87,7 +87,7 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 88,650 distinct states (305,666 generated) with no
+A faithful run here explores 89,592 distinct states (308,422 generated) with no
 error; a warm full check takes about 2 s, and the self-test about 5 s. The model includes
 submit cleanup, preview, confirmation and the separate audio hold. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.
@@ -223,9 +223,9 @@ stateDiagram-v2
   s10 --> settling: load fails
   s10 --> listening: model ready
   s10 --> s7: the microphone failed
-  s11 --> s14: release, cancel or error
+  s11 --> s14: release, cancel, or error (± kept clip)
   s12 --> s11: reads a control
-  s12 --> settling: release, cancel or error
+  s12 --> settling: release, cancel, or error (± kept clip)
   s13 --> s4: queued audio reached the recognizer
   s13 --> settling: recovery finishes
   s13 --> s14: recovery finishes

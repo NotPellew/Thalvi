@@ -1069,3 +1069,62 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
         })
         .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_recording_that_loses_its_microphone_is_copied_but_not_pasted_unless_cancelled() {
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("waiting for the microphone", || script.wake.resets() > 0).await;
+            let key = script.link.hold_input();
+            for (cancel, busy) in [(true, false), (false, true), (false, false)] {
+                let audio = press_audio(&mut script, true).await;
+                script.send_frame(&[1234; FRAME_SAMPLES]);
+                tokio::time::advance(Duration::from_millis(400)).await;
+                let (send, _rejected) = oneshot::channel();
+                if busy {
+                    *script.audio_fault.lock().unwrap() = Some(AudioFault::Busy(send));
+                }
+                let opens = script.opens.get();
+                script.fail_microphone(AudioError::DeviceLost);
+                if cancel {
+                    script.link.send(Control::Cancel);
+                } else {
+                    let (headline, notice, kind) = if busy {
+                        ("Could not copy audio", "The clipboard is busy.", FailureKind::Other)
+                    } else {
+                        (
+                            "Microphone disconnected",
+                            "The microphone was disconnected. Capture stopped without delivery. The recording is on the clipboard.",
+                            FailureKind::Delivery,
+                        )
+                    };
+                    status_until(&mut script.status, "lost microphone notice", |status| {
+                        matches!(status, Status::Failed { headline: h, notice: n, kind: k, .. }
+                            if h == headline && n == notice && *k == kind)
+                    })
+                    .await;
+                }
+                pump_until("the lost microphone was not reopened", || {
+                    script.opens.get() > opens && script.audio.borrow().active.is_some()
+                })
+                .await;
+                key.key(0, &audio, false);
+                script.checkpoint().await;
+                if cancel || busy {
+                    assert_eq!(script.pasted(), Vec::<String>::new());
+                }
+            }
+            let kept = script.pasted().pop().unwrap();
+            assert_single_frame_wav(std::path::Path::new(&kept), 1234);
+            assert_eq!(
+                *script.host_calls.lock().unwrap(),
+                ["audio_target", "audio_target", "copy_audio", "audio_target", "copy_audio"]
+            );
+            script.stop().await;
+        })
+        .await;
+}
