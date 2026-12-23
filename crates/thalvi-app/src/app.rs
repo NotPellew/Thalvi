@@ -358,9 +358,13 @@ impl AppState {
         } = store.start()?;
         let marker = Marker::take(&store.sibling(Marker::FILE));
         let arrival = marker.as_ref().map(|marker| marker.arrival(running));
-        let (updates, inbox) = update::channel(Snapshot::start(
-            arrival.as_ref().map(|(arrival, _)| arrival.clone()),
-        ));
+        let mut snapshot = Snapshot::start(arrival.as_ref().map(|(arrival, _)| arrival.clone()));
+        update::persist_failed(
+            &mut snapshot,
+            &store.sibling(update::FailedInstall::FILE),
+            running,
+        );
+        let (updates, inbox) = update::channel(snapshot);
         let history = Arc::new(history::Store::per_user());
         let drafts = Arc::new(Drafts::default());
         let delivery = Arc::new(Delivery::new(
