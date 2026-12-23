@@ -1,0 +1,51 @@
+/// What `thalvi` does besides dictating, recording and measuring: the commands of an installed copy, and starting without a
+/// terminal.
+namespace thalvi
+
+/// Also the packages' version: the scripts in `package/` read it from here.
+pub const VERSION: str = "0.1.0"
+
+pub extern service StartSys {
+    /// Nonzero when a terminal or another program gets what this one prints. Without one, printing goes nowhere from now on.
+    fn start_output() -> i32 = "thalvi_start_output"
+    /// Shows a message on the desktop, unless `start_output` found someone who reads what is printed.
+    fn start_alert(text: [u8]) = "thalvi_start_alert"
+    /// Has the other processes of this installation quit; nonzero when one is still there after ten seconds.
+    fn start_quit() -> i32 = "thalvi_start_quit"
+}
+
+/// Does what `args` ask for and returns the exit status, or `.None` when they ask for something else.
+/// `config` is the folder of Thalvi's settings.
+pub fn run_command(args: [str], config: str) -> Option<u8> needs { StartSys, LoginEntry, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "version" {
+        std.sys.Stdio.write_out("$VERSION\n")?
+        return .Some(0)
+    }
+    if args.len() == 1 && args[0] == "quit" {
+        if StartSys.start_quit() == 0 { return .Some(0) }
+        std.sys.Stdio.eprintln("Thalvi in Blood is still running.")
+        return .Some(1)
+    }
+    if args.is_empty() || args.len() > 2 || args[0] != "login" { return .None }
+    let change: Option<bool> = .None
+    if args.len() == 2 {
+        if args[1] != "on" && args[1] != "off" { return .None }
+        change = .Some(args[1] == "on")
+    }
+    std.sys.Stdio.write_out("${std.json.encode(Login.here(config).report(change))}\n")?
+    .Some(0)
+}
+
+/// Says why the app ends, on the desktop when there is no terminal.
+pub fn give_up(why: str) -> u8 needs { StartSys, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    StartSys.start_alert(why)
+    1
+}
+
+/// Another Blood has the lock. Whoever starts it once more from the menu wants to see something; the login does not.
+pub fn already_running(login: bool, heard: bool) -> u8 needs { StartSys, AppSys, std.sys.Stdio } {
+    if login { return 0 }
+    if !heard && AppSys.app_settings() == 0 { return 0 }
+    give_up("Thalvi in Blood is running already")
+}

@@ -1,0 +1,45 @@
+namespace thalvi
+
+test "another program sees what the running one shows, and its wishes arrive once" {
+    let (before, shown, wished, again, after) = provide { std.sys.Host, LiveSys } {
+        let folder = "thalvi test ${std.sys.Process.pid()} ${std.sys.Clock.now()}"
+        let before = Running.look(folder) is .Some(_)
+        assert LiveSys.live_open(folder) == 0
+        let live = Live {}
+        live.show(LiveStatus { open: true, microphone: "Desk “mic”", names: [LiveName { word: "Yana", heard: "jana" }] })
+        LastDictation { text: "ask Yana", heard: "ask jana", target: "notes" }.tell()
+        LiveSys.live_level(0.5)
+        let shown = Running.look(folder)
+        // The later of two opposite wishes counts.
+        for w in [Wish.Pause, Wish.Forget, Wish.Listen] { w.make(folder) }
+        let wished = wishes()
+        let again = wishes()
+        LiveSys.live_close()
+        (before, shown, wished, again, Running.look(folder) is .Some(_))
+    }
+    assert !before && !after
+    let .Some(r) = shown else { assert false; return }
+    assert r.status == LiveStatus { open: true, microphone: "Desk “mic”", names: [LiveName { word: "Yana", heard: "jana" }] }
+    assert r.last == .Some(LastDictation { text: "ask Yana", heard: "ask jana", target: "notes" })
+    assert r.level == 0.5
+    assert wished == [Wish.Listen, Wish.Forget] && again.is_empty()
+}
+
+test "the names of the history are those that were corrected and are not known yet" {
+    let history = r#"[{"id": 1, "timestamp_ms": 1, "outcome": "accepted", "text": "ask jana", "corrected": "ask Yana"},
+        {"id": 2, "timestamp_ms": 2, "outcome": "accepted", "text": "on quinn", "corrected": "on Qwen"},
+        {"id": 3, "timestamp_ms": 3, "outcome": "accepted", "text": "tell yanna", "corrected": "tell Yana"},
+        {"id": 4, "timestamp_ms": 4, "outcome": "failed", "text": "nothing"}]"#
+    let on = "\"learn_from_corrections\": true"
+    // The history, what the settings say about speech, and the names, the newest first.
+    let cases: Vec<(str, str, str)> = [
+        (history.clone(), on.clone(), "Yana<yanna, Qwen<quinn"),
+        (history.clone(), "$on, \"phrases\": [\"Qwen\"]", "Yana<yanna"),
+        (history, "\"learn_from_corrections\": false", ""),
+        ("[{", on.clone(), ""),
+    ]
+    for (entries, speech, expected) in cases {
+        let names = corrected_names(entries, "{\"stt\": {$speech}}").map { n => "${n.word}<${n.heard}" }
+        std.test.assert_eq(speech, std.text.join(names, ", "), expected)
+    }
+}

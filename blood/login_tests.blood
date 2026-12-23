@@ -1,0 +1,129 @@
+namespace thalvi
+
+/// A system whose login entry the test controls.
+priv struct FakeEntry {
+    entry: bool = false
+    turned_off: bool = false
+    unavailable: bool = false
+    /// What a change answers.
+    refuses: i32 = 0
+    /// Reports the entry as it was, whatever is changed.
+    ignores: bool = false
+    unreadable: bool = false
+    changes: Vec<str> = []
+}
+
+priv shareable service FakeLogin {
+    fn put(to: FakeEntry)
+    fn entry() -> FakeEntry
+}
+
+priv fn one_entry() -> std.sync.Shared<std.sync.Mutex<FakeEntry>> { std.sync.Shared.new_mutex<FakeEntry>(FakeEntry {}) }
+
+priv layer FakeLogin.Script: LoginEntry, FakeLogin {
+    let state: std.sync.Shared<std.sync.Mutex<FakeEntry>> = one_entry()
+    fn enabled() -> i32 { std.sync.Shared.with_mutex(state) { mut s => if s.unreadable { -5 } else if s.entry && !s.turned_off { 1 } else { 0 } } }
+    fn turned_off() -> i32 { std.sync.Shared.with_mutex(state) { mut s => if s.turned_off { 1 } else { 0 } } }
+    fn enable(program: str) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.changes.push("on $program")
+            if s.refuses == 0 && !s.ignores { s.entry = true; s.turned_off = false }
+            s.refuses
+        }
+    }
+    fn disable() -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.changes.push("off")
+            if s.refuses == 0 && !s.ignores { s.entry = false }
+            s.refuses
+        }
+    }
+    fn unavailable() -> i32 { std.sync.Shared.with_mutex(state) { mut s => if s.unavailable { 1 } else { 0 } } }
+    fn put(to: FakeEntry) { std.sync.Shared.with_mutex(state) { mut s => s = to.clone() } }
+    fn entry() -> FakeEntry { std.sync.Shared.with_mutex(state) { mut s => s.clone() } }
+}
+
+priv fn installed_copy() -> Login { Login { program: .Some("/apps/thalvi.exe"), choices: "/config/blood.json" } }
+
+priv fn choose(on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/config")?
+    std.sys.Fs.write("/config/blood.json", std.bytes.of_str("{\"start_at_login\":$on}"))?
+}
+
+priv fn refused_with(l: Login, on: bool) -> str needs { LoginEntry, std.sys.Fs } { try { l.set(on)?; "" } catch { LoginFailed { reason } => reason } }
+
+test "the login entry is off at first, and each change is noted" {
+    provide { std.sys.MemFs, FakeLogin.Script } {
+        assert installed_copy().state()? == .Off { problem: "" } && !installed_copy().wanted()
+        installed_copy().set(true)?
+        assert installed_copy().state()? == .On && installed_copy().wanted()
+        installed_copy().set(false)?
+        assert installed_copy().state()? == .Off { problem: "" } && !installed_copy().wanted()
+    }
+}
+
+test "a login change the system does not take is told and not noted" {
+    let cases: Vec<(FakeEntry, bool, str)> = [
+        (FakeEntry { refuses: -5 }, true, "could not be set to start at login: the system refused (error 5)"),
+        (FakeEntry { refuses: -5, entry: true }, false, "could not be stopped from starting at login"),
+        (FakeEntry { ignores: true }, true, "but the system reports it as off"),
+        (FakeEntry { ignores: true, entry: true }, false, "but the system still reports it as on"),
+        (FakeEntry { unreadable: true }, true, "could not check its startup entry"),
+    ]
+    for (fake, on, says) in cases {
+        provide { std.sys.MemFs, FakeLogin.Script } {
+            choose(!on)?
+            FakeLogin.put(fake)
+            assert refused_with(installed_copy(), on).contains(says)
+            assert installed_copy().wanted() == !on
+        }
+    }
+}
+
+test "a start puts a wanted login entry back but leaves one the user turned off in the system" {
+    provide { std.sys.MemFs, FakeLogin.Script } {
+        installed_copy().restore()?
+        assert FakeLogin.entry().changes.is_empty()
+        choose(true)?
+        installed_copy().restore()?
+        // Written anew even when it is there: the program may have moved.
+        installed_copy().restore()?
+        assert FakeLogin.entry().changes == ["on /apps/thalvi.exe", "on /apps/thalvi.exe"]
+        FakeLogin.put(FakeEntry { entry: true, turned_off: true })
+        let told = try { installed_copy().restore()?; "" } catch { LoginFailed { reason } => reason }
+        assert told == TURNED_OFF && FakeLogin.entry().changes.is_empty()
+        assert installed_copy().state()? == .Off { problem: TURNED_OFF }
+        // Only the switch itself overrides the system's list.
+        installed_copy().set(true)?
+        assert installed_copy().state()? == .On
+    }
+}
+
+test "a copy that was not installed, or a session that runs no login entries, offers no switch and changes nothing" {
+    provide { std.sys.MemFs, FakeLogin.Script } {
+        choose(true)?
+        let built = Login { program: .None, choices: "/config/blood.json" }
+        built.restore()?
+        assert built.state()? == .Unavailable { reason: NOT_INSTALLED, line: "" } && refused_with(built, false) == NOT_INSTALLED
+        FakeLogin.put(FakeEntry { unavailable: true })
+        installed_copy().restore()?
+        assert installed_copy().state()? == .Unavailable { reason: NO_AUTOSTART, line: "exec-once = /apps/thalvi.exe --login" }
+        assert refused_with(installed_copy(), true).ends_with("--login") && FakeLogin.entry().changes.is_empty()
+    }
+}
+
+test "the settings window hears the state and why a change failed" {
+    provide { std.sys.MemFs, FakeLogin.Script } {
+        assert std.json.encode(installed_copy().report(.Some(true))) == r#"{"state":"on","problem":"","line":""}"#
+        FakeLogin.put(FakeEntry { entry: true, refuses: -5 })
+        let failed = installed_copy().report(.Some(false))
+        assert failed.state == "on" && failed.problem.contains("error 5")
+    }
+}
+
+test "the line for hyprland.conf quotes what the shell or the file would misread" {
+    assert exec_once("/home/me/thalvi") == "exec-once = /home/me/thalvi --login"
+    assert exec_once("/home/me/My Apps/thalvi") == "exec-once = '/home/me/My Apps/thalvi' --login"
+    assert exec_once(r"/home/me/it's $HOME;x/thalvi") == r"exec-once = '/home/me/it'\''s $HOME;x/thalvi' --login"
+    assert exec_once("/home/me/#1/thalvi") == "exec-once = '/home/me/##1/thalvi' --login"
+}

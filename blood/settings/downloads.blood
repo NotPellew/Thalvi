@@ -1,0 +1,126 @@
+namespace thalvi_settings
+
+/// A short text in a frame; `on` says that all is well.
+pub fn badge(mut v: ui.View<Msg>, f: Frame, key: str, words: str, on: bool) {
+    let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(if on { f.p.accent } else { f.p.field_edge }), pad: ui.Insets.xy(7.0, 3.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => label(mut v, "words", words, if on { f.p.accent } else { f.p.muted }, font(12.0, ui.FACE_MONO)) }
+}
+
+/// A note that shares its place with others, and takes none without words.
+pub fn note_beside(s: App, mut v: ui.View<Msg>, f: Frame, id: str) {
+    if s.notes.contains(id) { v.col("note $id", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, id, false) } }
+}
+
+/// A bar that is full at 1.
+pub fn meter(mut v: ui.View<Msg>, f: Frame, key: str, share: f32) {
+    let rail = v.style(ui.Style { radius: 3.0, bg: .Some(if f.p.dark { f.p.track } else { f.p.line_soft }), clip_children: true })
+    let full = v.style(ui.Style { radius: 3.0, bg: .Some(f.p.accent) })
+    v.row(key, ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 6.0 }, style: rail }) { mut v => v.rect("full", ui.Box { w: .Fixed { pt: 160.0 * ui.clamp01(share) }, h: .Fill, style: full }) }
+}
+
+/// How a wake word stands, beside its name.
+pub fn stand_words(s: App, what: str) -> str {
+    match s.live.stand(what) { .Unknown => "", .Missing => "Not downloaded", .Ready => "Ready", .Fetching { percent } => "Downloading… $percent%" }
+}
+
+/// How a speech model stands, after its name in the list.
+pub fn model_state(s: App, id: str, saved: str) -> str {
+    match s.live.stand("speech $id") { .Fetching { percent } => " · downloading $percent%", .Ready => if id == saved { "" } else { " · downloaded" }, _ => "" }
+}
+
+/// A download that goes on, with what it is and a way to end it.
+priv fn progress(mut v: ui.View<Msg>, f: Frame, percent: u64, words: str, move cancel: Act) {
+    v.col("progress", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("line", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            meter(mut v, f, "meter", percent.to_f32() / 100.0)
+            button(mut v, f, "cancel", "Cancel", .Soft, true, .Act { act: move cancel })
+        }
+        paragraph(mut v, "words", words, f.p.muted, font(f.small, ui.FACE_REGULAR))
+    }
+}
+
+/// The download of the model that a recognizer on this computer has, or waits for.
+pub fn speech_download(s: App, mut v: ui.View<Msg>, f: Frame, path: str, saved: str, wanted: str, w: f32) {
+    let what = "speech $wanted"
+    match s.live.stand(what) {
+        .Fetching { percent } => if wanted == saved { progress(mut v, f, percent, "${model_title(saved)}: downloading $percent%.", .CancelFetch { what: what.clone() }) }
+            else { progress(mut v, f, percent, "Getting ${model_title(wanted)} ready: downloading $percent%. ${model_title(saved)} stays in use until then.", .KeepModel { path: path.clone() }) }
+        .Missing => v.row("get", ui.Box { h: .Hug }) { mut v => button(mut v, f, "get", "Download ${model_title(wanted)} (${model_size(wanted)})", .Soft, true, .Act { act: .Fetch { what: what.clone() } }) }
+        _ => {}
+    }
+    // A refused download of another model than the one in use belongs here too.
+    for id in model_ids() { note_beside(s, mut v, f, "speech $id") }
+}
+
+priv fn model_size(id: str) -> str {
+    match id { "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
+}
+
+/// The chat model on this computer and its llama.cpp.
+pub fn chat_model(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let build = text_at(s.store.used, at("writing.chat_build"), "vulkan")
+    let what = "chat $build"
+    let quiet = font(f.small, ui.FACE_REGULAR)
+    paragraph(mut v, "about", "Qwen3 4B · Q4_K_M · 2.5 GB · Apache-2.0 · English, German, Spanish. Runs on ${if build == "cpu" { "CPU" } else { "Vulkan" }}.", f.p.muted, quiet)
+    let stand = s.live.stand(what)
+    let fetching = s.live.downloads.contains("chat vulkan") || s.live.downloads.contains("chat cpu")
+    let removing = s.live.removing.contains(what)
+    v.row("actions", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        button(mut v, f, "get", if stand is .Ready { "Installed" } else { "Download chat model" }, .Soft, !fetching && !removing && stand is .Missing, .Act { act: .Fetch { what: what.clone() } })
+        if removing { button(mut v, f, "removing", "Removing…", .Danger, false, .Done) }
+        else if s.live.stand("chat model") is .Ready && !fetching {
+            confirmed(s, mut v, f, "remove chat", "Remove chat model", "Delete the downloaded chat model from this computer?", "Yes, delete model", "Keep model", .RemoveFiles { what: what.clone() })
+        }
+    }
+    if stand is .Fetching { percent } { progress(mut v, f, percent, "Downloading and checking checksums… $percent%", .CancelFetch { what: what.clone() }) }
+    if !s.live.helped { paragraph(mut v, "helpless", NO_HELPER, f.p.muted, quiet) }
+    note(s, mut v, f, what, false)
+}
+
+/// Names the user corrected, to add to the word list or not.
+pub fn suggested(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let names = s.suggested()
+    if names.len() > 0 {
+        let widest: f32 = 0.0
+        for (word, _) in names { widest = std.num.max(widest, v.measure_text(word, font(12.0, ui.FACE_MONO)) + 16.0) }
+        v.col("suggested", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            label(mut v, "title", "Suggested", f.p.muted, font(11.0, ui.FACE_REGULAR))
+            for (word, heard) in names {
+                v.col(word, ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                    v.row("name", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.row("word", ui.Box { w: .Fixed { pt: std.num.min(widest, w - 170.0) }, h: .Hug }) { mut v => badge(mut v, f, "badge", word, false) }
+                        button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddName { word: word.clone() } })
+                        v.describe(0u8, "Add $word")
+                        button(mut v, f, "dismiss", "Dismiss", .Soft, true, .Act { act: .DismissName { word: word.clone() } })
+                        v.describe(0u8, "Dismiss $word")
+                    }
+                    paragraph(mut v, "heard", "(you corrected “$heard”)", f.p.muted, font(f.small, ui.FACE_REGULAR))
+                }
+            }
+        }
+    }
+    note_beside(s, mut v, f, "suggested")
+}
+
+/// The last dictation, to edit and copy. Editing sends and copies nothing.
+pub fn last_dictation(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let quiet = font(f.small, ui.FACE_REGULAR)
+    let .Some(d) = s.live.draft else {
+        let words = if !s.live.helped { "$NO_HELPER The last dictation can't be shown either." }
+            else if s.live.known && !s.live.running { "Thalvi isn't running, and it keeps the last dictation only while it runs. Saved ones are below." }
+            else { "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it." }
+        paragraph(mut v, "empty", words, f.p.muted, quiet)
+        return
+    }
+    let now = s.draft(DRAFT_TEXT, d.text)
+    if s.live.newer is .Some(_) { banner(mut v, f, "newer", "A newer dictation is waiting. Discard this one to see it.", .Warning) }
+    paragraph(mut v, "outcome", d.about(), f.p.muted, quiet)
+    area(s, mut v, f, "Last dictation text", field_at(DRAFT_TEXT, .Draft), d.text, w, 4)
+    if !d.heard.is_empty() { paragraph(mut v, "heard", "Heard: ${d.heard}", f.p.muted, quiet) }
+    v.row("actions", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        button(mut v, f, "copy", "Copy text", .Soft, !blank(now), .Copy { id: DRAFT_TEXT, text: now.clone() })
+        button(mut v, f, "reset", "Reset to original", .Soft, now != d.text, .Act { act: .ResetDraft })
+        confirmed(s, mut v, f, "last.discard", "Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", .DiscardDraft)
+    }
+    note(s, mut v, f, DRAFT_TEXT, false)
+}

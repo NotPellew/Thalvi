@@ -1,0 +1,49 @@
+namespace thalvi_settings
+
+/// The switch for starting Thalvi in Blood at login.
+@derive(Eq, Show)
+pub struct LoginSwitch {
+    on: bool = false
+    /// Without one, `problem` says why there is no switch, and `line` is what to add to `hyprland.conf` instead, if anything.
+    offered: bool = false
+    /// Why it is off although the user wants it on, or why the last change failed; empty when all is well.
+    problem: str = ""
+    line: str = ""
+}
+
+/// Reads the switch, or changes it first. The system's own entry is the truth, so what this returns is what to show, also after a
+/// change. It runs `thalvi login`, which takes about a tenth of a second: call it when the page opens and on a click, not
+/// for every picture.
+pub fn login_switch(change: Option<bool>) -> LoginSwitch needs { std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = ["login"]
+    if change is .Some(on) { args.push(if on { "on" } else { "off" }) }
+    let command = std.sys.command(dictating_program() ?? return unread("thalvi is not beside this program"))
+    command.args = args
+    command.timeout_ns = 15_000_000_000
+    let output = try {
+        std.sys.IoChild.close(std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: false })?)?
+    } catch { std.sys.IoError { kind, .. } => return unread(kind.message()) }
+    read_switch(output.stdout)
+}
+
+/// What `thalvi login` printed.
+pub fn read_switch(answer: str) -> LoginSwitch {
+    try {
+        let json = std.json.Cursor.new(answer)
+        let state = json.field("state")?.as_str()?
+        LoginSwitch { on: state == "on", offered: state != "unavailable", problem: json.field("problem")?.as_str()?, line: json.field("line")?.as_str()? }
+    } catch { _ => unread("it gave no answer") }
+}
+
+priv fn unread(why: str) -> LoginSwitch { LoginSwitch { problem: "Thalvi in Blood could not check its startup entry: $why." } }
+
+/// `thalvi`, which is next to this program, or one folder up where both are built.
+priv fn dictating_program() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let folder = std.path.parent((std.sys.Process.self_path() ?? "").replace("\\", "/")) ?? return .None
+    let name = if std.os.target() is .Windows { "thalvi.exe" } else { "thalvi" }
+    for place in [folder.clone(), std.path.parent(folder) ?? folder.clone()] {
+        let path = std.path.join(place, name)
+        if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    }
+    .None
+}

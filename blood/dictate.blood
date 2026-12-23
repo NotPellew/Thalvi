@@ -46,10 +46,10 @@ pub fn Lack.reason(l: Lack) -> Option<str> needs { DesktopSys } {
     if length == 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..length])) }
 }
 
-/// Samples of silence sent at release, 800 ms: a streaming server writes a word only after hearing past it.
-priv const RELEASE_SILENCE: u64 = 19_200
 /// The longest wait for the last words after release.
 priv const FINISH_MS: u64 = 5_000
+/// The same for a model on this computer, which may still be loading.
+priv const LOCAL_FINISH_MS: u64 = 20_000
 /// How long the server must stay quiet before a dictation counts as complete.
 priv const QUIET_AFTER_FINAL_MS: u64 = 150
 priv const QUIET_WITHOUT_FINAL_MS: u64 = 700
@@ -73,6 +73,8 @@ priv const CUE_TAIL_MS: i64 = 60
 priv const CUE_START_MS: i64 = 1_000
 /// How often the settings are looked at while nobody dictates.
 priv const SETTINGS_MS: u64 = 500
+/// How often the settings window's wishes are looked for, and the status is told to it.
+priv const LIVE_MS: u64 = 100
 /// How often old recordings are looked for.
 priv const SWEEP_MS: u64 = 10_000
 /// How often a microphone that does not open is tried again.
@@ -169,7 +171,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// Dictates into the window in front whenever one of the user's keys is held or was pressed, or the wake word is heard, until
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, ChatRuntime, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
@@ -177,7 +179,27 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
     defer std.sync.Channel.release(move news)
     let chat = LocalChat.new(file.data)
     defer LocalChat.release(move chat)
+    let speech = LocalSpeech.new()
+    defer LocalSpeech.release(move speech)
+    let updates = Updates.new(std.path.parent(file.path) ?? "", file.data)
+    defer Updates.release(move updates)
+    let arrival = updates.arrive(VERSION)
+    if !arrival.news.is_empty() { std.sys.Stdio.eprintln(arrival.news) }
+    // Only an installed copy can be replaced.
+    let feed: Option<UpdateFeed> = if installed_program() is .Some(_) { update_feed() } else { .None }
     scope {
+        let orders = speech.orders
+        let heard = speech.heard
+        let recognizing = fork { recognize(orders, heard, file.data, speech_runtime(file.data)) }
+        defer {
+            speech.stop()
+            std.tasks.Task.join_ok(move recognizing)
+        }
+        let updater = fork { updates.run(feed, VERSION, arrival.skip) }
+        defer {
+            updates.close()
+            std.tasks.Task.cancel(move updater)
+        }
         let keeper = fork { chat.run() }
         defer {
             chat.close()
@@ -190,12 +212,12 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
         }
         // Two at once would both paste.
         std.sys.Fs.make_dir_all(file.data)?
-        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, chat, wanted, news)? }?
+        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, speech, chat, updates, arrival.paused, wanted, news)? }?
     }
 }
 
-priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -206,6 +228,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
     let settings = Settings.parse(json, file.data)?
     chat.follow(settings.writer)
     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
+    if settings.recognizer.local() is .Some(l) { speech.warm(l) }
+    let channel = UpdateChannel.from_settings(json)
+    updates.follow(channel)
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
@@ -226,14 +251,40 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
     std.sys.Stdio.write_out("${keys.hint()} Ctrl+C quits.\n")?
     let framer = Framer.new(source.rate(), SAMPLE_RATE)
     defer TraySys.tray_close()
-    let paused = false
+    let _ = LiveSys.live_open(file.data)
+    defer LiveSys.live_close()
+    let live = Live {}
+    let looked: u64 = 0
+    let paused = was_paused
     // Whether the user knows that the microphone does not open, and when it was tried.
     let told = false
     let tried: Option<u64> = .None
     while true {
         if TrayItem.Quit.clicked() { return }
-        if TrayItem.Pause.clicked() {
-            paused = !paused
+        let pause = if TrayItem.Pause.clicked() { !paused } else { paused }
+        if since_ms(looked) >= LIVE_MS {
+            looked = std.sys.Clock.now()
+            for wish in wishes() {
+                match wish {
+                    .Pause => pause = true
+                    .Listen => pause = false
+                    .Forget => forget_last()
+                    .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
+                    // The server ends; the next text that needs it starts another.
+                    .FreeChat => { chat.follow(.None); chat.follow(settings.writer) }
+                }
+            }
+            live.show(LiveStatus {
+                paused: pause
+                open: source.is_microphone()
+                microphone: source.name()
+                problem: if told { "The microphone could not be opened. Trying again until it works." } else { "" }
+                names: live_names(learning.suggestions)
+                limit: learning.limit.clone() ?? ""
+            })
+        }
+        if pause != paused {
+            paused = pause
             told = false
             tried = .None
             // Only closing it turns the system's microphone sign off.
@@ -268,6 +319,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
             tried = .None
             continue
         }
+        LiveSys.live_level(loudness(packet[0..got]))
         overlay.expire()
         give_back(mut pasted)
         learned(settings, learning.tick(), mut last)
@@ -292,9 +344,12 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
                         tried = .None
                     }
                     learned(settings, learning.switch(next.learning.on), mut last)
+                    if next.recognizer.local() is .Some(l) { if settings.recognizer.local() != .Some(l.clone()) { speech.warm(l) } }
                     settings = move next
                     chat.follow(settings.writer)
                     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
+                    channel = UpdateChannel.from_settings(text)
+                    updates.follow(channel)
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
@@ -314,7 +369,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
             let .Some(event) = keys.next() else { break }
             if event.down { pressed = .Some(event) }
         }
-        if pressed is .None && !called { continue }
+        if pressed is .None && !called {
+            if pasted is .None && updates.install(channel, VERSION, paused) { return }
+            continue
+        }
         learned(settings, learning.stop(), mut last)
         let window = DesktopSys.window_front()
         let start = Start { window, name: name_of(window), title: title_of(window), key: .None, follows: recent.has(window, std.sys.Clock.now()) }
@@ -350,13 +408,13 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
         }
         let transcript = Transcript {}
         try {
-            match take(settings, file, chat, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
+            match take(settings, file, speech, chat, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
                 .Nowhere | .Copied => ()
                 .Pasted | .Unsent => { pasted = .Some(std.sys.Clock.now()); recent.add(window, std.sys.Clock.now()) }
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
             }
         } catch {
-            SpeechError { reason } => rescue(settings, start, "The speech server failed.", reason, transcript, mut overlay)
+            SpeechError { reason } => rescue(settings, start, settings.recognizer.failure(), reason, transcript, mut overlay)
             MicError { code } => rescue(settings, start, "The microphone failed.", "error $code", transcript, mut overlay)
             MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", transcript, mut overlay)
             _ => ?
@@ -372,7 +430,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat,
 
 /// Ends a dictation that broke off, and copies the words it had.
 priv fn rescue(settings: Settings, start: Start, what: str, why: str, transcript: Transcript, mut overlay: Overlay)
-    needs { DesktopSys, OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    needs { DesktopSys, OverlaySys, TraySys, CueSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     settings.cues.play(.Error)
     let text = settings.endings.corrected(transcript.text())
     let copied = !text.is_empty() && DesktopSys.window_paste(0, text) >= 0
@@ -384,7 +442,7 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, transcript
 
 /// Records the microphone while `key` is down, then pastes the recording as a file.
 priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: SettingsFile, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
-    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let pressed = key.at
     let released = pressed
     let limit = settings.endings.max_ms
@@ -411,6 +469,7 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: Setti
         }
         let got = try { source.read(mut packet)? } catch { _ => { lost = true; 0u64 } }
         overlay.hear(packet[0..got])
+        LiveSys.live_level(loudness(packet[0..got]))
         look.follow(mut overlay)
         overlay.tick(Transcript {})
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
@@ -465,7 +524,8 @@ priv fn title_of(window: u64) -> str needs { DesktopSys } {
 }
 
 /// Notes a dictation in the history. Failing to do so must not cost the user the dictation.
-priv fn keep(history: History, text: str, target: str, outcome: Outcome) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+priv fn keep(history: History, text: str, target: str, outcome: Outcome) needs { LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    LastDictation { text: text.clone(), target: target.clone(), outcome: outcome.name() }.tell()
     try { history.add(text, target, outcome)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
@@ -503,11 +563,12 @@ pub fn Recent.forget(mut r: Recent, window: u64) {
 }
 
 /// Notes what a watch came to.
-priv fn learned(settings: Settings, watched: Option<Watched>, mut last: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+priv fn learned(settings: Settings, watched: Option<Watched>, mut last: str) needs { LiveSys, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let .Some(w) = watched else { return }
     std.sys.Stdio.eprintln(w.summary())
     let .Some(text) = w.corrected else { return }
     if last == w.said { last = text.clone() }
+    LastDictation { text: text.clone(), heard: w.said.clone() }.tell()
     try { settings.history.correct(w.said, text)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
@@ -562,9 +623,9 @@ pub fn Settings.due(s: Settings, text: str) -> Due {
 
 /// One dictation: streams audio while the key is down, or after a tap, another key or the wake word until it is ended, then does
 /// what its ending says.
-priv fn take(settings: Settings, file: SettingsFile, chat: LocalChat, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
+priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: LocalChat, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
     mut overlay: Overlay, mut pasted: Option<u64>) -> Landed
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
     let endings = settings.endings
     let called = start.key is .None
@@ -578,11 +639,11 @@ priv fn take(settings: Settings, file: SettingsFile, chat: LocalChat, start: Sta
     // Shown before connecting: the microphone keeps what is said meanwhile.
     overlay.show(.Listening, transcript)
     let look = file.watch_look()
-    let session = Session.open(settings.server)?
-    defer Session.close(move session)
+    let session = Hearing.open(settings.recognizer, speech)?
+    defer Hearing.close(move session)
     let opened = since_ms(pressed)
     std.sys.Stdio.write_out("Listening...\n")?
-    let framer = Framer.new(source.rate(), SPEECH_RATE)
+    let framer = Framer.new(source.rate(), session.rate())
     let quiet = Quiet.new(source.rate())
     let pcm: Vec<i16> = []
     let hands_free = !holds
@@ -656,7 +717,7 @@ priv fn take(settings: Settings, file: SettingsFile, chat: LocalChat, start: Sta
             // The server often hears a phrase right only once it finishes the stretch of speech.
             if due is .Nothing && still >= endings.pause_ms && !asked && transcript.is_open() && endings.nearly(transcript.text()) {
                 asked = true
-                session.send(Vec.filled(RELEASE_SILENCE, 0i16))?
+                session.end()?
             }
             if action.is_empty() {
                 ready = .None
@@ -690,6 +751,7 @@ priv fn take(settings: Settings, file: SettingsFile, chat: LocalChat, start: Sta
             taken += got
         }
         overlay.hear(packet[0..got])
+        LiveSys.live_level(loudness(packet[0..got]))
         look.follow(mut overlay)
         if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
         quiet.hear(packet[0..got])
@@ -763,7 +825,7 @@ priv fn pressed_again(keys: Keys) -> bool needs { KeySys, TraySys, std.sys.Clock
 
 /// Ends a dictation the user does not want.
 priv fn dropped(settings: Settings, start: Start, text: str, transcript: Transcript, mut overlay: Overlay) -> Landed
-    needs { OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { OverlaySys, TraySys, CueSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     settings.cues.play(.Cancelled)
     overlay.show(.Done("Dropped"), transcript)
     std.sys.Stdio.write_out("Dropped.\n")?
@@ -803,7 +865,7 @@ priv fn compose(settings: Settings, chat: LocalChat, start: Start, words: str, k
 /// Pastes, sends, runs or drops the text of a dictation that has ended.
 priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hands_free: bool, move ready: Option<Prepared>, ended: u64, keys: Keys,
     mut learning: Learning, mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
-    needs { DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let text = transcript.text()
     let enter = false
     // A key keeps the action it started with unless the words name another.
@@ -933,18 +995,24 @@ priv fn stop_forgotten(limit: str, endings: Endings, transcript: Transcript, mut
 }
 
 /// Waits for the text of everything said before `released`; false when the server never finished it.
-priv fn finish(mut session: Session, mut framer: Framer, mut transcript: Transcript, mut overlay: Overlay, released: u64) -> bool
+priv fn finish(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut overlay: Overlay, released: u64) -> bool
     needs { Network, OverlaySys, TraySys } fails { SpeechError } {
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
-    for _ in 0..RELEASE_SILENCE { pcm.push(0) }
     session.send(pcm)?
+    session.end()?
     overlay.show(.Finishing, transcript)
     let finals = transcript.finals
     let last = released
-    while since_ms(released) < FINISH_MS {
+    // The model says when it is done, but it may still be loading or behind.
+    let limit = if session.is_done() is .Some(_) { LOCAL_FINISH_MS } else { FINISH_MS }
+    while since_ms(released) < limit {
         if session.hear(mut transcript, 20)? { last = std.sys.Clock.now() }
         overlay.tick(transcript)
+        if session.is_done() is .Some(done) {
+            if done { return true }
+            continue
+        }
         let quiet = if transcript.finals > finals { QUIET_AFTER_FINAL_MS } else { QUIET_WITHOUT_FINAL_MS }
         if !transcript.is_open() && since_ms(last) >= quiet { return true }
     }

@@ -1,0 +1,67 @@
+namespace thalvi
+
+priv const C: u64 = 0
+priv const Y: u64 = 1
+priv const B: u64 = 2
+priv const REX: u64 = 3
+priv const X: u64 = 4
+priv const TWO: u64 = 5
+priv const A: u64 = 6
+priv const D: u64 = 7
+priv const BLANK: u64 = 8
+
+priv fn listing(phrases: [str]) -> PhraseTree {
+    PhraseTree.new(phrases, ["\u{2581}C", "y", "b", "rex", "x", "2", "\u{2581}a", "d"])
+}
+
+/// Scores that are low but for the given tokens.
+priv fn scored(at: [(u64, f32)]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(BLANK + 1, -30.0f32)
+    for (token, score) in at { out[token] = score }
+    out
+}
+
+/// Where the text stands after `tokens`, each of them the model's clear choice.
+priv fn place_after(tree: PhraseTree, tokens: [u64]) -> u64 {
+    let place: u64 = 0
+    for token in tokens { let _ = tree.pick(mut place, scored([(token, -0.5f32)])) }
+    place
+}
+
+priv struct Choice { name: str, phrases: Vec<str>, said: Vec<u64>, scores: Vec<(u64, f32)>, picks: Option<u64> }
+
+test "listed words win when they are close, and only then" {
+    let cases: Vec<Choice> = [
+        Choice { name: "close behind", phrases: ["Cybrex2"], said: [], scores: [(A, -0.5f32), (C, -1.3f32)], picks: .Some(C) },
+        Choice { name: "too far behind", phrases: ["Cybrex2"], said: [], scores: [(A, -0.5f32), (C, -3.5f32)], picks: .Some(A) },
+        Choice { name: "not listed", phrases: [], said: [], scores: [(A, -0.5f32), (C, -1.3f32)], picks: .Some(A) },
+        Choice { name: "later pieces earn more", phrases: ["Cybrex2"], said: [C, Y], scores: [(A, -0.5f32), (B, -6.0f32)], picks: .Some(B) },
+        Choice { name: "giving a match up pays back what it earned", phrases: ["Cybrex2", "a"], said: [C, Y], scores: [(A, -0.5f32), (B, -10.5f32)], picks: .Some(B) },
+        Choice { name: "a match far behind is given up", phrases: ["Cybrex2", "a"], said: [C, Y], scores: [(A, -0.5f32), (B, -17.5f32)], picks: .Some(A) },
+        Choice { name: "the blank is the model's to choose", phrases: ["Cybrex2"], said: [C], scores: [(BLANK, -0.5f32), (Y, -1.2f32)], picks: .None },
+        Choice { name: "a token level with the blank comes out", phrases: [], said: [], scores: [(D, -0.5f32), (BLANK, -0.5f32)], picks: .Some(D) },
+        Choice { name: "what goes on no listed phrase earns nothing", phrases: ["Cybrex2"], said: [C, Y], scores: [(REX, -0.5f32), (X, -1.0f32)], picks: .Some(REX) },
+        Choice { name: "a failed match goes on in a phrase it overlaps", phrases: ["Cd Cy", "Cb"], said: [C, D, C], scores: [(X, -0.5f32), (B, -2.0f32)], picks: .Some(B) },
+        Choice { name: "a phrase no pieces spell is left out", phrases: ["Cq", "Cy"], said: [C], scores: [(X, -0.5f32), (Y, -2.0f32)], picks: .Some(Y) },
+    ]
+    for c in cases {
+        let tree = listing(c.phrases)
+        let place = place_after(tree, c.said)
+        let picked = tree.pick(mut place, scored(c.scores))
+        if picked != c.picks { std.test.fail_msg(c.name) }
+    }
+}
+
+test "the blank leaves a match where it stands" {
+    let tree = listing(["Cybrex2"])
+    let place = place_after(tree, [C, Y])
+    let before = place
+    let picked = tree.pick(mut place, scored([(BLANK, -0.1f32)]))
+    assert picked is .None && place == before && place != 0
+}
+
+test "the word list comes from the settings" {
+    let listed = word_list(r#"{"stt": {"phrases": ["Cybrex2", "Thalvi"]}}"#)?
+    assert listed.len() == 2 && listed[1] == "Thalvi"
+    assert word_list("{}")?.is_empty() && word_list(r#"{"stt": {}}"#)?.is_empty()
+}

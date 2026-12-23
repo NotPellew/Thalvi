@@ -1,0 +1,8 @@
+namespace thalvi_settings
+
+test "the login switch shows what thalvi login prints" {
+    assert read_switch("{\"state\":\"on\",\"problem\":\"\",\"line\":\"\"}\n") == LoginSwitch { on: true, offered: true }
+    assert read_switch(r#"{"state":"off","problem":"Turned off.","line":""}"#) == LoginSwitch { offered: true, problem: "Turned off." }
+    assert read_switch(r#"{"state":"unavailable","problem":"No.","line":"exec-once = x"}"#) == LoginSwitch { problem: "No.", line: "exec-once = x" }
+    for broken in ["", "Usage", "{}"] { assert !read_switch(broken).offered && !read_switch(broken).problem.is_empty() }
+}

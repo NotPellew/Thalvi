@@ -8,6 +8,30 @@ layer PlainDesktop: Desktop {
     fn keys_start() -> bool { false }
     fn keys_next() -> Option<str> { .None }
     fn keys_stop() {}
+    fn pick_start(title: str, ending: str) -> bool { true }
+    fn picked() -> Picking { .File { path: "/c/mine.onnx" } }
+}
+
+/// What a test's helper is told, and what it has to say.
+pub struct Told { said: Vec<str> = [], news: Vec<(str, str)> = [] }
+
+pub service FakeHelper {
+    /// The next news.
+    fn tell(job: str, line: str)
+    /// What the window asked for since the last call.
+    fn said() -> Vec<str>
+}
+
+priv fn told() -> std.sync.Shared<std.sync.Mutex<Told>> { std.sync.Shared.new_mutex<Told>(Told {}) }
+
+pub layer FakeHelper.Script: Helper, FakeHelper {
+    let state: std.sync.Shared<std.sync.Mutex<Told>> = told()
+    fn start(job: str, args: Vec<str>) -> bool { std.sync.Shared.with_mutex(state) { mut t => t.said.push(std.text.join(args, " ")) }; true }
+    fn send(job: str, line: str) { std.sync.Shared.with_mutex(state) { mut t => t.said.push("$job: $line") } }
+    fn end(job: str) { std.sync.Shared.with_mutex(state) { mut t => t.said.push("end $job") } }
+    fn news() -> Vec<(str, str)> { std.sync.Shared.with_mutex(state) { mut t => let out = t.news.clone(); t.news = []; out } }
+    fn tell(job: str, line: str) { std.sync.Shared.with_mutex(state) { mut t => t.news.push((job.clone(), line.clone())) } }
+    fn said() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut t => let out = t.said.clone(); t.said = []; out } }
 }
 
 /// The window without a screen.
@@ -15,12 +39,12 @@ priv struct Rig { s: App, w: ui.Scene<Msg>, shell: ui.FakeShell }
 
 priv fn paint(s: App, mut v: ui.View<Msg>) { draw(s, mut v, false) }
 
-priv fn on(mut s: App, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Fs, Desktop } {
+priv fn on(mut s: App, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
     s.update(move msg, mut c)
     c
 }
 
-priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop } fails { std.sys.IoError } {
+priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/c")?
     std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(file))?
     let r = Rig { s: App.open("/c/desktop.json", "/c"), w: ui.Scene.open<Msg>(1024, 780.0, 2000.0), shell: ui.FakeShell {} }
@@ -31,15 +55,15 @@ priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs,
 
 priv fn Rig.step(mut r: Rig) { let _ = r.w.step_with(r.s, mut r.shell, ui.OutlineText {}, paint) }
 
-priv fn Rig.input(mut r: Rig, input: ui.Input) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+priv fn Rig.input(mut r: Rig, input: ui.Input) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
     r.w.input_with(mut r.s, input, paint, on)
     r.step()
 }
 
-priv fn Rig.write(mut r: Rig, text: str) needs { std.sys.Clock, std.sys.Fs, Desktop } { r.input(.Commit { text: text.clone() }) }
-priv fn Rig.press(mut r: Rig, key: ui.KeyIn) needs { std.sys.Clock, std.sys.Fs, Desktop } { r.input(.Key { key }) }
+priv fn Rig.write(mut r: Rig, text: str) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } { r.input(.Commit { text: text.clone() }) }
+priv fn Rig.press(mut r: Rig, key: ui.KeyIn) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } { r.input(.Key { key }) }
 /// Presses the middle of a node, as a mouse would.
-priv fn Rig.click(mut r: Rig, id: ui.Id) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+priv fn Rig.click(mut r: Rig, id: ui.Id) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
     let at = r.w.rect_of(id) ?? ui.Rect { x: -9.0, y: -9.0, w: 0.0, h: 0.0 }
     let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
     r.input(.Move { x, y })
@@ -59,7 +83,7 @@ priv fn file() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malforme
 }
 
 test "a switch saves its setting and shows it" {
-    let (before, after, spoken) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+    let (before, after, spoken) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         let r = Rig.open(r#"{"mine": 1}"#, "overlay")?
         let id = r.at(0, "overlay.show/sides/control/switch/button")
         let before = r.w.a11y.speak(id)
@@ -75,7 +99,7 @@ priv const SERVERS: str = r#"{"stt": {"entries": [
     {"kind": "realtime", "id": "a", "name": "Den", "active": false, "address": "ws://10.0.0.2:8012", "model": "m", "api_key": "k-1"}]}}"#
 
 test "words are added with Enter, one after another, and removed" {
-    let (added, twice, removed) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+    let (added, twice, removed) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         let r = Rig.open("{}", "recognition")?
         r.click(r.at(1, "stt.phrases/lines/add/box new.word/new.word"))
         for word in ["Zug", "Büro"] { r.write(word); r.press(.Enter) }
@@ -92,14 +116,14 @@ test "words are added with Enter, one after another, and removed" {
 }
 
 test "a number is saved when its field is left, and a refused one stays to be put right" {
-    let (refused, reason, saved) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+    let (refused, reason, saved) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         let r = Rig.open(r#"{"history":{"limit":20}}"#, "history")?
-        let id = r.at(0, "history.limit/sides/control/number/box history.limit/history.limit")
+        let id = r.at(1, "history.limit/sides/control/number/box history.limit/history.limit")
         r.click(id)
         r.press(.End)
         r.write("00")
         r.press(.Enter)
-        let (refused, reason) = (file()?, r.w.a11y.speak(r.at(0, "history.limit/sides/control/note/words/text")))
+        let (refused, reason) = (file()?, r.w.a11y.speak(r.at(1, "history.limit/sides/control/note/words/text")))
         r.press(.Backspace)
         r.click(ui.key("window").child("body").child("nav").child("groups").child("Desktop").child("app").child("button"))
         (refused, reason, file()?)
@@ -109,7 +133,7 @@ test "a number is saved when its field is left, and a refused one stays to be pu
 }
 
 test "a server's key is saved but never shown, and stays when the field is left blank" {
-    let (typed, first, second) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+    let (typed, first, second) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         let r = Rig.open(SERVERS, "providers")?
         r.click(r.at(0, "servers/lines/#1/edit"))
         // The form opens with its name field ready to type in.
@@ -137,7 +161,7 @@ test "a key is recorded from the window where the system gives none" {
         (.F { n: 9 }, ui.Mods {}, "F9"), (.Char { ch: 107 }, ui.Mods { cmd: true, shift: true }, "Ctrl+Shift+KeyK"), (.Escape, ui.Mods {}, "F8"),
     ]
     for (key, mods, name) in cases {
-        let saved = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+        let saved = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
             let r = Rig.open(r#"{"control_key":"F8"}"#, "listening")?
             r.click(r.at(3, "control_key/sides/control/record"))
             r.input(.Key { key, mods })
@@ -148,21 +172,21 @@ test "a key is recorded from the window where the system gives none" {
 }
 
 test "the history lists the newest first and loses only the entry that is deleted" {
-    let (texts, kept, damaged, cleared) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+    let (texts, kept, damaged, cleared) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         std.sys.Fs.make_dir_all("/c")?
         std.sys.Fs.write("/c/history.json", std.bytes.of_str(r#"[{"id": 1, "timestamp_ms": 0, "outcome": "accepted", "text": "old", "mine": true}, {"id": 2, "timestamp_ms": 1, "outcome": "failed", "text": "neu", "corrected": "new"}]"#))?
         let r = Rig.open("{}", "history")?
         let texts: Vec<str> = []
         for e in r.s.history { texts.push("${e.outcome}: ${e.text}, ${e.heard}") }
         let entry = "history.entries/lines/entries/#0"
-        r.click(r.at(1, "$entry/sides/actions/history.entry.2"))
-        r.click(r.at(1, "$entry/question/actions/ask history.entry.2/answers/yes"))
+        r.click(r.at(2, "$entry/sides/actions/history.entry.2"))
+        r.click(r.at(2, "$entry/question/actions/ask history.entry.2/answers/yes"))
         let kept = std.sys.Fs.read_text("/c/history.json")?
         std.sys.Fs.write("/c/history.json", std.bytes.of_str("[{"))?
         r.click(ui.key("window").child("body").child("nav").child("groups").child("Desktop").child("history").child("button"))
         let damaged = r.s.history_problem.clone()
-        r.click(r.at(1, "history.clear/sides/control/history.clear"))
-        r.click(r.at(1, "history.clear/sides/control/ask history.clear/answers/yes"))
+        r.click(r.at(2, "history.clear/sides/control/history.clear"))
+        r.click(r.at(2, "history.clear/sides/control/ask history.clear/answers/yes"))
         (texts, kept, damaged, !std.sys.Fs.exists("/c/history.json")? && r.s.history_problem.is_empty())
     }
     assert texts == ["Failed: new, neu", "Delivered: old, "]
@@ -171,10 +195,128 @@ test "the history lists the newest first and loses only the entry that is delete
 }
 
 test "a damaged settings file is named in the window and never written" {
-    let (told, after) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop } {
+    let (told, after) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         let r = Rig.open("{\"look\": ", "overlay")?
         r.click(r.at(0, "overlay.show/sides/control/switch/button"))
         (r.w.a11y.speak(ui.key("window").child("body").child("main 1").child("column").child("file problem").child("words").child("text")), std.sys.Fs.read_text("/c/desktop.json")?)
     }
     assert told.contains("is damaged") && after == "{\"look\": "
+}
+
+/// Lets the helper say `line` and the window hear it.
+priv fn Rig.told(mut r: Rig, job: str, line: str) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper, FakeHelper } {
+    FakeHelper.tell(job, line)
+    r.s.hear()
+    r.w.pending = .Rebuild { cause: .Msg }
+    r.step()
+}
+
+test "a suggested name is added to the word list or dismissed for good" {
+    let (names, saved, later) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let r = Rig.open(r#"{"stt": {"phrases": ["Zug"]}}"#, "recognition")?
+        let line = r#"{"running": true, "names": [{"word": "Yana", "heard": "jana"}, {"word": "zug", "heard": "zuck"}, {"word": "Qwen", "heard": "quinn"}], "status": {"names": [{"word": "yana", "heard": "jana"}]}}"#
+        r.told("watch", line)
+        let names = std.text.join(r.s.suggested().map { n => n.0.clone() }, " ")
+        r.click(r.at(1, "stt.phrases/lines/suggested/Yana/name/add"))
+        r.click(r.at(1, "stt.phrases/lines/suggested/Qwen/name/dismiss"))
+        let saved = file()?
+        // Another window, which hears the same names.
+        let next = Rig.open(saved, "recognition")?
+        next.told("watch", line)
+        (names, saved, next.s.suggested().len())
+    }
+    assert names == "Yana Qwen"
+    assert saved == r#"{"stt":{"phrases":["Zug","Yana"]}}"#
+    assert later == 0
+}
+
+test "a download shows its percent and then how it ended" {
+    // What the helper says, whether the user cancelled before that, and what the window shows.
+    let cases: Vec<(str, bool, str, str)> = [
+        ("percent 41", false, "Downloading… 41%", ""),
+        ("done", false, "Ready", ""),
+        ("failed no connection", false, "Not downloaded", "no connection"),
+        ("", false, "Not downloaded", "The download broke off."),
+        ("", true, "Not downloaded", ""),
+    ]
+    for (line, cancels, stands, says) in cases {
+        let (stand, note) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+            let r = Rig.open("{}", "listening")?
+            r.told("watch", r#"{"running": true, "ready": []}"#)
+            r.s.fetch("wake hey_jarvis")
+            if cancels { r.s.cancel_fetch("wake hey_jarvis") }
+            r.told("wake hey_jarvis", line)
+            (stand_words(r.s, "wake hey_jarvis"), if r.s.notes.lookup("wake hey_jarvis") is .Some(n) { n.text.clone() } else { "" })
+        }
+        std.test.assert_eq("$line, $cancels", stand, stands)
+        assert note.starts_with(says) && note.is_empty() == says.is_empty()
+    }
+}
+
+test "another speech model is saved only once it is downloaded" {
+    let path = "stt.entries.0.model"
+    // What the download comes to, and the model in the settings then.
+    let cases: Vec<(str, str)> = [("percent 99", "nemotron_160ms"), ("failed disk full", "nemotron_160ms"), ("done", "unified_160ms")]
+    for (line, model) in cases {
+        let (before, after) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+            let r = Rig.open(SERVERS, "recognition")?
+            r.told("watch", r#"{"running": true, "ready": ["speech nemotron_160ms", "speech parakeet_tdt_v3"]}"#)
+            r.s.switch_model(path, "unified_160ms")
+            r.told("speech unified_160ms", line)
+            let before = text_at(r.s.store.used, at(path), "")
+            // One that is there already is used at once.
+            r.s.switch_model(path, "parakeet_tdt_v3")
+            (before, text_at(r.s.store.used, at(path), ""))
+        }
+        std.test.assert_eq(line, before, model)
+        assert after == "parakeet_tdt_v3"
+    }
+}
+
+test "the last dictation follows the running program, but not over the user's edits" {
+    let one = r#"{"running": true, "last": {"text": "first", "heard": "", "target": "notes", "outcome": "accepted"}}"#
+    let two = r#"{"running": true, "last": {"text": "second", "heard": "", "target": "", "outcome": "cancelled"}}"#
+    let fixed = r#"{"running": true, "last": {"text": "First", "heard": "first", "target": "", "outcome": "accepted"}}"#
+    // What is told after the first dictation, whether it was edited, what is shown, and what is shown after Discard.
+    let cases: Vec<(str, bool, str, str)> = [
+        (two.clone(), false, "second", ""), (two, true, "first", "second"), (fixed, false, "First", ""), (one.clone(), true, "first", ""),
+    ]
+    for (line, edits, shown, left) in cases {
+        let (now, then, forgets) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+            let r = Rig.open("{}", "history")?
+            r.told("watch", one)
+            if edits { r.click(r.at(0, "last/lines/last.text")); r.write("!") }
+            r.told("watch", line)
+            let now = if r.s.live.draft is .Some(d) { d.text.clone() } else { "" }
+            let _ = FakeHelper.said()
+            r.click(r.at(0, "last/lines/actions/last.discard"))
+            r.click(r.at(0, "last/lines/actions/ask last.discard/answers/yes"))
+            (now, if r.s.live.draft is .Some(d) { d.text.clone() } else { "" }, FakeHelper.said().contains("watch: forget"))
+        }
+        std.test.assert_eq("$line, $edits", now, shown)
+        std.test.assert_eq("$line, $edits, discarded", then, left)
+        // A newer one that the user has not seen yet must stay in the program too.
+        assert forgets == left.is_empty()
+    }
+}
+
+test "the listening switch asks the running program and does nothing without one" {
+    let cases: Vec<(str, str, bool)> = [
+        (r#"{"running": true}"#, "watch: pause", true),
+        (r#"{"running": true, "status": {"paused": true}}"#, "watch: listen", false),
+        (r#"{"running": false}"#, "", false),
+    ]
+    for (state, asked, on) in cases {
+        let (said, says) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+            let r = Rig.open("{}", "listening")?
+            r.told("watch", state)
+            let _ = FakeHelper.said()
+            let id = r.at(0, "listening/sides/control/switch/button")
+            let says = r.w.a11y.speak(id)
+            r.click(id)
+            (FakeHelper.said(), says)
+        }
+        std.test.assert_eq("$state: $says", std.text.join(said, "; "), asked)
+        assert says.contains("checked") == on
+    }
 }

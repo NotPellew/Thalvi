@@ -1,0 +1,92 @@
+/// One dictation's speech recognition, by a server or by a model on this computer.
+namespace thalvi
+
+/// 800 ms of silence: a streaming server writes a word only after hearing past it.
+priv const SERVER_SILENCE: u64 = 19_200
+
+pub enum Recognizer {
+    Server(Server)
+    Local(LocalSettings)
+}
+
+/// The active recognizer in Thalvi's settings.
+pub fn Recognizer.from_settings(json: str) -> Recognizer fails { std.json.Bad, NoServer } {
+    let local: Option<LocalSettings> = try { LocalSettings.from_settings(json)? } catch {
+        // A model that does not run in Blood.
+        SpeechError { .. } => fail NoServer {}
+        _ => ?
+    }
+    if local is .Some(l) { .Local(l.clone()) } else { .Server(Server.from_settings(json)?) }
+}
+
+/// The settings of the model on this computer, when that is chosen.
+pub fn Recognizer.local(r: Recognizer) -> Option<LocalSettings> { if r is .Local(l) { .Some(l.clone()) } else { .None } }
+
+/// What to tell the user when it fails.
+pub fn Recognizer.failure(r: Recognizer) -> str { if r is .Local(_) { "Speech recognition failed." } else { "The speech server failed." } }
+
+/// An open recognition, to be closed exactly once.
+pub linear struct Hearing {
+    /// The server's session, when a server recognizes. A call that changes it takes it out and puts it back, because a
+    /// linear value inside an `Option` cannot be lent for changes.
+    priv remote: Option<Session>
+    /// Otherwise the model's; it lies idle beside a server.
+    priv here: LocalSession
+    priv local: bool
+}
+
+/// Connects to the server and waits until it accepts, or begins with the model, which may still be loading.
+pub fn Hearing.open(r: Recognizer, speech: LocalSpeech) -> Hearing from { speech } needs { Network } fails { SpeechError } {
+    match r {
+        .Server(server) => {
+            let session = Session.open(server)?
+            Hearing { remote: .Some(move session), here: LocalSession.idle(speech), local: false }
+        }
+        .Local(settings) => Hearing { remote: .None, here: LocalSession.open(speech, settings), local: true }
+    }
+}
+
+/// The rate `send` takes audio at.
+pub fn Hearing.rate(h: Hearing) -> u32 { if h.local { LOCAL_RATE } else { SPEECH_RATE } }
+
+priv fn Hearing.back(mut h: Hearing, move session: Session) needs { Network } {
+    if std.mem.replace(mut h.remote, .Some(move session)) is .Some(old) { Session.close(move old) }
+}
+
+/// Sends mono samples.
+pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { SpeechError } {
+    if h.remote.take() is .Some(session) {
+        let bad: Option<SpeechError> = try { session.send(pcm)?; .None } catch { e => .Some(e) }
+        h.back(move session)
+        if bad is .Some(e) { fail SpeechError { reason: e.reason.clone() } }
+    } else {
+        h.here.send(pcm)?
+    }
+}
+
+/// Applies every event that arrives within `wait_ms` to `t`; returns whether there was one.
+pub fn Hearing.hear(mut h: Hearing, mut t: Transcript, wait_ms: u64) -> bool needs { Network } fails { SpeechError } {
+    if h.remote.take() is .Some(session) {
+        let any = false
+        let bad: Option<SpeechError> = try { any = session.hear(mut t, wait_ms)?; .None } catch { e => .Some(e) }
+        h.back(move session)
+        if bad is .Some(e) { fail SpeechError { reason: e.reason.clone() } }
+        any
+    } else {
+        h.here.hear(mut t, wait_ms)?
+    }
+}
+
+/// Asks for the last words, because the speaker paused or is done.
+pub fn Hearing.end(mut h: Hearing) needs { Network } fails { SpeechError } {
+    if h.local { h.here.end() } else { h.send(Vec.filled(SERVER_SILENCE, 0i16))? }
+}
+
+/// Whether every word before `end` is there. A server does not say, so for it this is `.None`.
+pub fn Hearing.is_done(h: Hearing) -> Option<bool> { if h.local { .Some(h.here.is_done()) } else { .None } }
+
+pub fn Hearing.close(move h: Hearing) needs { Network } {
+    let Hearing { remote, here, local: _ } = move h
+    LocalSession.close(move here)
+    if move remote is .Some(session) { Session.close(move session) }
+}

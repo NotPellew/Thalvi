@@ -25,6 +25,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   its prompt for the app or the first words. If that fails, the words are copied. The cleanup of dictations, when it is on, gives
   up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
   key stops either and drops the text (`writing.blood`).
+- **Speech model on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
+  words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. It needs
+  a fast processor: an i7-10510U takes about a second for each second of speech, and with other work running the dictation stops.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
@@ -59,11 +62,25 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   the settings that were edited, keeps what it does not know, refuses what Thalvi would refuse (`check.blood` repeats the rules of
   `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
   copies and deletes saved dictations.
+- **Installer:** a per-user one for Windows, and an archive with an install script for Linux, beside a released Thalvi. See
+  [Packages](#packages).
+- **Start at login:** `thalvi login on` in an installed copy, off by default. The choice is Blood's own (`blood.json` beside the
+  settings), because Thalvi's `start_at_login` would start both programs. The system's entry is the truth: one that the user turned
+  off in Windows stays off, and a lost one comes back at the next start (`login.blood`). The settings window has it under App.
+- **Without a terminal** `thalvi` opens no console. If it cannot start, it says why in a box, and a second start opens the settings
+  window (`start.blood`).
+- **What the window shows of `thalvi`:** the listening switch, the open microphone and its level, the last dictation, names the
+  user corrected, the app in front, and the downloads of wake words, speech models and the chat model. For each job the window
+  starts `thalvi window …` (`helper.blood`), which prints its news as lines and cleans up when the window closes or crashes.
+  The running program writes its state into a piece of memory of the same account (`live.blood`) and never waits for a reader.
+  Dismissed names are in `blood-dismissed.json` beside the history, and go with it.
 
 It runs on Windows 11 and on Linux with Hyprland or, with less, GNOME on Wayland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), the keys
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
-(`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
+(`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
+(`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
+`linux/start_linux.c`), and the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`).
 
 `linux/host_linux.c` chooses the desktop when `thalvi` starts and passes every call to its functions, all listed in
 `linux/desktop.h`: `hyprland_*` in the files above, `gnome_*` in `linux/*_gnome.c`. As in Thalvi itself, GNOME gives an app no
@@ -98,18 +115,20 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- Suggesting the names that the user corrected: they are found, but no window shows them yet.
-- A button that installs the chat model; until then `thalvi chat install` does it.
+- Updates: the code is there and switched off. See [Packages](#packages).
+- Whisper Turbo, and the graphics card for speech models.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.
 
-- In the settings window: everything that needs the running program or a download. That is the listening switch, the microphone's
-  name and level, the last dictation, suggested corrections, model and wake word downloads with their state, updates, the
-  start at login and app menu switches, and "Add the app you're in now". Files are typed as paths, not picked.
+- In the settings window: updates, and the start at login and app menu switches.
+- On Linux the live part of the settings window has never run: `linux/live_linux.c`, the microphone's name and the file dialog,
+  which needs `zenity` or `kdialog`.
 - In the settings window on Linux: changing a key reads the window's own keys, which follow the keyboard layout and lack AltGr.
 
 ## Set up
+
+`thalvi-settings` finds `thalvi` beside itself or one folder up. Without it, the window edits settings and nothing else.
 
 Both systems use the compiler of Blood commit `e586e2d8`, which calls itself 0.0.19 but is newer than the v0.0.19 release.
 `package.blood` pins Blood's packages to the same commit, because the release cannot compile them (`std.url.View` had
@@ -189,13 +208,60 @@ done
 wayland-scanner --strict private-code $protocols/stable/xdg-shell/xdg-shell.xml linux/generated/xdg-shell.c
 ```
 
+## Packages
+
+Both take their version from `VERSION` in `start.blood` and end up in `package/out/`. They install as "Thalvi in Blood" with a
+folder, menu entry, login entry and uninstaller of their own. Uninstalling leaves the settings, models and history, which are
+Thalvi's too, and removes what is Blood's alone. Installing over a running copy has it quit first (`thalvi quit`); only processes
+from the same folder are asked, so a released Thalvi or another build goes on.
+
+### Windows
+
+Needs what building needs, PowerShell 7 and [NSIS 3](https://nsis.sourceforge.io/Download); its zip file is enough.
+
+```sh
+pwsh -File package/windows.ps1 -MakeNsis C:/path/to/makensis.exe
+```
+
+`/S` installs and uninstalls without a window. The programs go to `%LOCALAPPDATA%\Programs\Thalvi in Blood`, with Microsoft's
+`vcruntime140.dll`, which Windows lacks.
+
+Blood links console programs only and takes no resources, so the script adds icon, version and manifest afterwards. The manifest's
+`consoleAllocationPolicy` keeps the console window away and still lets `thalvi record` print in a terminal. That needs Windows 11
+24H2; before it, a console window opens, and the installer says so. A program built without the script opens one as well.
+
+### Linux
+
+**Untested:** written on Windows. `package/linux.sh` says what it needs.
+
+```sh
+WGPU=~/wgpu-native BLOOD_SOURCE=~/blood package/linux.sh
+tar -xzf package/out/Thalvi-in-Blood_*_linux-x86_64.tar.gz && thalvi-blood/install
+```
+
+It installs to `~/.local/opt/thalvi-blood`, with a link `~/.local/bin/thalvi-blood`. Thalvi ships an AppImage; this is an archive
+because `blood-clipboard` runs on after `thalvi` has ended, when an AppImage's files may be gone, and because the login
+entry then keeps its path. The package needs the glibc of the system it was built on, or a newer one.
+
+### Updates
+
+`updates.blood` follows Thalvi's rules: the channel in the settings, a minisign signature that also names the version, never an
+older version, and installing only between dictations. `update_feed` returns `.None`, so nothing is asked. To switch it on:
+
+- A key pair of Blood's own (`tauri signer generate`), the public key in `update_feed`, and the private one where only an approved
+  release job reaches it. Never Thalvi's key: either program could then be passed off as the other.
+- For each channel a `latest.json` at a fixed HTTPS address, as `.github/scripts/updater-feed` writes it, with `windows-x86_64` (the
+  installer) and `linux-x86_64` (the archive), each signed with `tauri signer sign --app-version VERSION`.
+- Someone to vouch for Blood's Ed25519, BLAKE2b and TLS, which Blood calls unaudited and not for production.
+- A place in the tray or settings that shows an update; so far only the console does.
+
 ## Reports to Blood
 
 | Problem | Upstream |
 | --- | --- |
 | `blood lint` lists findings inside fetched packages | [#390](https://github.com/anomalyco/blood/issues/390), fix in [#141](https://github.com/anomalyco/blood/pull/141) |
 | No Windows download | [#187](https://github.com/anomalyco/blood/issues/187) |
-| A desktop app always opens a console | [#353](https://github.com/anomalyco/blood/issues/353) |
+| A desktop app always opens a console; the packages get around it | [#353](https://github.com/anomalyco/blood/issues/353) |
 | No tray icon | [#169](https://github.com/anomalyco/blood/issues/169) |
 | No transparent windows on Linux | [#160](https://github.com/anomalyco/blood/issues/160) |
 | An array length cannot be a named `const` | part of [#234](https://github.com/anomalyco/blood/issues/234) |

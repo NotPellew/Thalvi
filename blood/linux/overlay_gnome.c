@@ -164,7 +164,7 @@ uint32_t gnome_overlay_place(void) {
         disconnect();
         return 0;
     }
-    area_t monitor;
+    area_t monitor = {};
     if (!primary_monitor(&monitor)) return 0;
     uint32_t percent = scale_percent(), width = (WIDTH * percent + 50) / 100, height = (HEIGHT * percent + 50) / 100;
     if (!way.picture || width != way.width || height != way.height) {

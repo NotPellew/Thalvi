@@ -8,6 +8,8 @@ pub extern service MicSys {
     /// The microphone called `name`, or the default one for an empty name.
     fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 = "thalvi_mic_open"
     fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 = "thalvi_mic_read"
+    /// Writes the name of the open device and returns its length: 0 when only the system knows it.
+    fn mic_name(handle: u64, mut out: [u8]) -> u64 = "thalvi_mic_name"
     fn close(handle: u64) = "thalvi_mic_close"
 }
 
@@ -31,6 +33,13 @@ pub fn Mic.read(mic: Mic, mut out: [f32], timeout_ms: u32) -> u64 needs { MicSys
     let code = MicSys.read(mic.handle, mut out, timeout_ms, mut got)
     if code < 0 { fail MicError { code } }
     got
+}
+
+/// The name of the open device; empty when only the system knows it.
+pub fn Mic.name(mic: Mic) -> str needs { MicSys } {
+    let name: Vec<u8> = Vec.filled(256, 0u8)
+    let length = MicSys.mic_name(mic.handle, mut name)
+    std.text.from_utf8(name[0..length].to_vec()) ?? ""
 }
 
 pub fn Mic.close(move mic: Mic) needs { MicSys } {

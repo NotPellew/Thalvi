@@ -37,7 +37,7 @@ priv fn ChatBuild.files(b: ChatBuild) -> ChatFiles {
 priv fn is_server(name: str) -> bool { name == "llama-server" || name == "llama-server.exe" }
 
 /// The unpacked `llama-server`, when the runtime is installed.
-priv fn ChatFiles.server(f: ChatFiles, data: str) -> Option<str> needs { std.sys.Fs } { find_server(std.path.join(models_folder(data), f.folder), 3) }
+pub fn ChatFiles.server(f: ChatFiles, data: str) -> Option<str> needs { std.sys.Fs } { find_server(std.path.join(models_folder(data), f.folder), 3) }
 
 priv fn find_server(dir: str, depth: u64) -> Option<str> needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) ?? []
@@ -111,6 +111,11 @@ priv fn unpack(tar: str, archive: str, folder: str) needs { std.sys.Fs, std.sys.
 /// The longest `tar` may take, and the longest llama.cpp may look for graphics cards.
 priv const TAR_S: u64 = 120
 priv const DEVICES_S: u64 = 20
+
+/// The system's own `tar`.
+priv fn system_tar() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { std.path.join(std.sys.Env.var("SystemRoot") ?? "C:/Windows", "System32/tar.exe") } else { "tar" }
+}
 
 priv fn run_tar(tar: str, args: [str]) -> str needs { std.sys.Process } fails { NotUnpacked } {
     let output = try { run_unseen(tar, args, TAR_S)? } catch { std.sys.IoError { kind, .. } => fail NotUnpacked { why: "tar could not run: ${kind.message()}" } }
@@ -262,8 +267,7 @@ priv fn chat_with(data: str, vulkan: ChatFiles, cpu: ChatFiles) -> LocalChat nee
     for (name, value) in std.sys.Env.vars() {
         if !name.is_empty() && !name.contains("=") && std.text.ascii_lower_str(name) != "llama_api_key" { env.push("$name=$value") }
     }
-    let tar = if std.os.target() is .Windows { std.path.join(std.sys.Env.var("SystemRoot") ?? "C:/Windows", "System32/tar.exe") } else { "tar" }
-    LocalChat { board: std.sync.Mutex.new(Board {}), bell: std.sync.Channel.new(1), data: data.clone(), env, tar, vulkan: vulkan.clone(), cpu: cpu.clone() }
+    LocalChat { board: std.sync.Mutex.new(Board {}), bell: std.sync.Channel.new(1), data: data.clone(), env, tar: system_tar(), vulkan: vulkan.clone(), cpu: cpu.clone() }
 }
 
 /// Ends `run`, which stops the server.

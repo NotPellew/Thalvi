@@ -15,6 +15,8 @@ pub enum Taking {
     Writing
     WakeFile
     ModelFolder
+    /// Kept in the window only.
+    Draft
 }
 
 /// A text field that changes the settings file. `id` names its draft, its note and its place on the page.
@@ -129,6 +131,7 @@ pub fn field_edits(field: Field, text: str) -> Vec<Edit> fails { Refused } {
     let path = field.path.clone()
     match field.taking {
         .Text | .Writing => [set_to(path, text_value(text))]
+        .Draft => []
         .Trimmed | .WakeFile | .ModelFolder => [set_to(path, text_value(text.trim()))]
         .Optional => [if blank(text) { removal(path) } else { set_to(path, text_value(text.trim())) }]
         .Names => [set_to(path, texts_value(names_list(text)))]

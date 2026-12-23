@@ -1,0 +1,49 @@
+/// ONNX Runtime, which runs the speech models: Microsoft's own release, unpacked beside the models.
+namespace thalvi
+
+priv const ONNX_RELEASES: str = "https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/"
+
+/// The folder that `recognize` loads the library from.
+pub fn speech_runtime(data: str) -> str { std.path.join(models_folder(data), "onnxruntime-1.31.0") }
+
+/// The archive to download, and where the library is in it.
+priv fn runtime_archive() -> (ModelFile, str) {
+    if std.os.target() is .Windows {
+        (pinned(.SpeechRuntime, "", ONNX_RELEASES, "onnxruntime-win-x64-1.31.0.zip", 82_887_349, "3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195"),
+            "onnxruntime-win-x64-1.31.0/lib/onnxruntime.dll")
+    } else {
+        (pinned(.SpeechRuntime, "", ONNX_RELEASES, "onnxruntime-linux-x64-1.31.0.tgz", 11_408_003, "cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57"),
+            "onnxruntime-linux-x64-1.31.0/lib/libonnxruntime.so.1.31.0")
+    }
+}
+
+/// Whether the library is there. Its hash is checked each time it is loaded.
+priv fn has_runtime(data: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(speech_runtime(data), runtime_file().name)) ?? false }
+
+/// Downloads what the speech model `model` misses: ONNX Runtime, unpacked with the system's `tar`, and the model's files.
+/// `progress` is told each new percent, of each of the two anew. It blocks until all is there.
+pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
+    if !has_runtime(data) {
+        let (archive, library) = runtime_archive()
+        fetch_models([archive.clone()], data, progress)?
+        let failed: Option<str> = try { take_out(tar, archive.path(data), library, speech_runtime(data))?; .None } catch { NotUnpacked { why } => .Some(why) }
+        std.sys.Fs.remove(archive.path(data)) ?? ()
+        if failed is .Some(why) { fail archive.error(data, false, .NotUnpacked { why: why.clone() }) }
+    }
+    fetch_models(model.files(), data, progress)?
+}
+
+/// Unpacks one file of `archive` into `folder`, which appears whole or not at all.
+priv fn take_out(tar: str, archive: str, member: str, folder: str) needs { std.sys.Fs, std.sys.Process } fails { NotUnpacked } {
+    let part = "$folder.${std.sys.Process.pid()}.part"
+    try {
+        std.sys.Fs.remove_tree(part)?
+        std.sys.Fs.make_dir_all(part)?
+        let _ = run_tar(tar, ["-xf", archive.clone(), "-C", part.clone(), "--strip-components=2", member.clone()])?
+        std.sys.Fs.remove_tree(folder)?
+        std.sys.Fs.rename(part, folder)?
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Fs.remove_tree(part) ?? (); fail NotUnpacked { why: kind.message() } }
+        NotUnpacked { why } => { std.sys.Fs.remove_tree(part) ?? (); fail NotUnpacked { why } }
+    }
+}
