@@ -40,7 +40,7 @@ use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
 use crate::overlay::{FailureSink, Overlay};
-use crate::runner::{AudioStatus, Control, EngineLink, Restart};
+use crate::runner::{AudioStatus, Control, EngineLink};
 use serde_json::Value;
 
 use crate::settings::{StartedSettings, Store};
@@ -157,7 +157,7 @@ pub(crate) struct ActiveDownloads {
 }
 
 impl ActiveDownloads {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (quitting, _) = watch::channel(false);
         Self {
             quitting,
@@ -288,7 +288,7 @@ pub struct AppState {
     saves: SyncedConfig,
     pub overlay: Overlay,
     pub speech_downloads: SpeechDownloads,
-    pub(crate) downloads: ActiveDownloads,
+    pub(crate) downloads: Arc<ActiveDownloads>,
     /// The on-device model a Settings choice is fetching before it is saved.
     pub(crate) model_switch: ModelSwitch,
     pub chat_install: tokio::sync::Mutex<()>,
@@ -416,7 +416,7 @@ impl AppState {
             overlay: Overlay::default(),
             speech_downloads: SpeechDownloads::default(),
             model_switch: ModelSwitch::default(),
-            downloads: ActiveDownloads::new(),
+            downloads: Arc::new(ActiveDownloads::new()),
             chat_install: tokio::sync::Mutex::new(()),
             speech_devices,
             history,
@@ -913,11 +913,9 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
 /// Reads the config and starts the engine, the tray and the windows.
 fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(AudioFile::cleanup);
-    tauri::async_runtime::spawn_blocking(|| {
-        if let Ok(store) = ModelStore::per_user() {
-            store.cleanup_stale_parts();
-        }
-    });
+    if let Ok(store) = ModelStore::per_user() {
+        tauri::async_runtime::spawn_blocking(move || store.cleanup_stale_parts());
+    }
     // The helpers are packaged beside the app; without them, choosing Whisper says so.
     let whisper_helpers = app
         .path()
@@ -1031,27 +1029,19 @@ struct AppRestarter(AppHandle);
 impl Restarter for AppRestarter {
     async fn stop_if_idle(&self, from: &Version, to: &Version) -> Stop {
         let state = self.0.state::<AppState>();
-        // A model download cannot resume; the update waits for it to finish.
-        if state.downloads.has_active() {
-            return Stop::Busy;
-        }
         let marker = state.saves.store.sibling(Marker::FILE);
         let (from, to) = (from.clone(), to.clone());
-        let (reply, answer) = tokio::sync::oneshot::channel();
         let app = self.0.clone();
-        state.link.send(Control::RestartIfIdle(Restart::new(
-            move |paused| {
+        let stop = state
+            .link
+            .stop_if_idle(Arc::clone(&state.downloads), move |paused| {
                 Marker::new(&from, &to, paused).write(&marker)?;
                 app.state::<AppState>()
                     .restarting
                     .store(true, Ordering::SeqCst);
                 Ok(())
-            },
-            reply,
-        )));
-        let stop = answer
-            .await
-            .unwrap_or_else(|_| Stop::Refused("Thalvi's engine is not running.".to_owned()));
+            })
+            .await;
         if stop == Stop::Stopped {
             let app = self.0.clone();
             let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -2195,39 +2185,6 @@ mod tests {
             downloads.run("wake", async { 2 }).await,
             Ok(2),
             "a cancelled name starts again"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_running_download_marks_the_app_busy_for_an_update_until_it_ends() {
-        let downloads = Arc::new(ActiveDownloads::new());
-        assert!(!downloads.has_active(), "no download running yet");
-        let (entered_tx, entered) = tokio::sync::oneshot::channel();
-        let (release_tx, release) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn({
-            let downloads = Arc::clone(&downloads);
-            async move {
-                downloads
-                    .run("chat", async move {
-                        let _ = entered_tx.send(());
-                        let _ = release.await;
-                    })
-                    .await
-            }
-        });
-        tokio::time::timeout(Duration::from_secs(2), entered)
-            .await
-            .expect("download entered")
-            .expect("entered sender");
-        assert!(
-            downloads.has_active(),
-            "a running download marks the app busy"
-        );
-        let _ = release_tx.send(());
-        let _ = task.await.expect("download finished");
-        assert!(
-            !downloads.has_active(),
-            "the app is idle once the download ends"
         );
     }
 }

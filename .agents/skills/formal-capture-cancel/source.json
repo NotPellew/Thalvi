@@ -3,8 +3,8 @@
     "crates/thalvi-app/src/runner.rs": {
       "items": {
         "Control": "75386a74fcdec314d11d0300d06928c77e2288def03b08fa8d55592cf03f4f82",
-        "Restart": "301787f87f67a908566d6fdf81b888a9bc02af9fad970572941318c0d3f18643",
-        "Restart::new": "70bee6e5ca959c582132e4618a5dfe0cd788515b74c1983e49bc20bc5ae154c8",
+        "Restart": "dcea61b7628e07306d195cbc23bb05d52e64f83e395f389fbf0a6778be9603c4",
+        "Restart::new": "ee52f7df2440a6e55831de595afd05db097020e1c6b873303a65bb90d7ee14bb",
         "Restart::fmt": "ab5bf8f0b4d6d743770a96fbab47de069a85c8acb85a7270dc6d549df93b8b16",
         "pressed": "b2644624c84d7185f88a6d74b100f4e6be136c1c13eab2fdd1c2b7d81078f950",
         "stop_watch": "a6e607d6f5bc1e26c81291ce78dddf73c466ea440064b6dfc845f5f64f8ff064",
@@ -39,7 +39,7 @@
     },
     "crates/thalvi-app/src/runner/run.rs": {
       "items": {
-        "answer_restart": "3a640148ad4b65388a7380813d6f20a7dfbb90adbf6743c0185fde16acb16d56",
+        "answer_restart": "153a65d24aa1b1ddccd3d5581a50dd65b4716641e21536d4a84112c116ebed76",
         "Runner::refuse_unheard": "1e8185601c9da88ac4d8a7dda5db2b3d78438f51399eec1647c6a030e04be952"
       }
     },

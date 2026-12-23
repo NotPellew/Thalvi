@@ -2,7 +2,7 @@
 # `.rs` files for a folder over the folder cap. A listed file or folder may shrink but not grow.
 # A raised limit is named under Guard changes in the PR.
 "crates/thalvi-app/src/agent.rs" = 3349
-"crates/thalvi-app/src/app.rs" = 2240
+"crates/thalvi-app/src/app.rs" = 2190
 "crates/thalvi-app/src/commands.rs" = 1291
 "crates/thalvi-app/src/overlay.rs" = 1467
 "crates/thalvi-app/src/overlay/module.rs" = 1376
@@ -22,10 +22,10 @@
 "crates/thalvi-desktop/src/host/gnome.rs" = 1392
 "crates/thalvi-desktop/src/host/hyprland.rs" = 1947
 "crates/thalvi-desktop/src/host/hyprland/hold_binds.rs" = 1877
-"crates/thalvi-desktop/src/host/windows.rs" = 2290
+"crates/thalvi-desktop/src/host/windows.rs" = 2283
 "crates/thalvi-desktop/src/host/windows/field.rs" = 1216
 "crates/thalvi-desktop/src/metrics.rs" = 1375
-"crates/thalvi-desktop/src/models.rs" = 1790
+"crates/thalvi-desktop/src/models.rs" = 1783
 "crates/thalvi-desktop/src/transducer.rs" = 2972
 "crates/thalvi-desktop/src/whisper.rs" = 3707
 "crates/thalvi-desktop/src/writing.rs" = 1095

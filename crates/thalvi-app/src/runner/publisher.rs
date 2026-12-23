@@ -167,7 +167,7 @@ impl Publisher {
         )
     }
 
-    /// Whether the engine is downloading a model now.
+    /// Whether the engine is downloading its speech model now.
     pub(super) fn downloading(&self) -> bool {
         matches!(
             self.state

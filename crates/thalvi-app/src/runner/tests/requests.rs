@@ -17,7 +17,7 @@ use tokio::task::LocalSet;
 
 use super::*;
 use crate::runner::requests::{Requests, drive};
-use crate::runner::run::{Flow, Next, answer_restart, next};
+use crate::runner::run::{Busy, Flow, Next, answer_restart, next};
 use crate::runner::settle::while_delivering;
 use crate::status::{Mode, Status};
 use crate::update::Stop;
@@ -179,11 +179,7 @@ async fn a_control_ends_the_capture_before_it_starts_or_cancels_it_during() {
 
 /// What an engine answers to a request to stop for an update, whether it quits, and what the
 /// request saved for the next start.
-fn restart_answer(
-    paused: bool,
-    (held, fed, downloading): (bool, bool, bool),
-    save_fails: bool,
-) -> (Stop, bool, Vec<bool>) {
+fn restart_answer(paused: bool, busy: Busy, save_fails: bool) -> (Stop, bool, Vec<bool>) {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let (reply, mut answer) = oneshot::channel();
     let restart = Restart::new(
@@ -192,7 +188,9 @@ fn restart_answer(
             move |paused| {
                 saved.lock().unwrap().push(paused);
                 if save_fails {
-                    Err("The restart note could not be saved.".to_owned())
+                    Err(Stop::Refused(
+                        "The restart note could not be saved.".to_owned(),
+                    ))
                 } else {
                     Ok(())
                 }
@@ -200,7 +198,7 @@ fn restart_answer(
         },
         reply,
     );
-    let flow = answer_restart(restart, paused, held, fed, downloading);
+    let flow = answer_restart(restart, paused, busy);
     let saved = saved.lock().unwrap().clone();
     (
         answer.try_recv().unwrap(),
@@ -212,45 +210,28 @@ fn restart_answer(
 #[test]
 fn only_an_idle_engine_stops_for_an_update_after_saving_whether_it_was_paused() {
     let refused = || Stop::Refused("The restart note could not be saved.".to_owned());
-    for (paused, held, fed, downloading, save_fails, answer, quits, saved) in [
-        (
-            false,
-            false,
-            false,
-            false,
-            false,
-            Stop::Stopped,
-            true,
-            vec![false],
-        ),
-        (
-            true,
-            false,
-            false,
-            false,
-            false,
-            Stop::Stopped,
-            true,
-            vec![true],
-        ),
-        (false, true, false, false, false, Stop::Busy, false, vec![]),
-        (true, false, true, false, false, Stop::Busy, false, vec![]),
-        (false, false, false, true, false, Stop::Busy, false, vec![]),
-        (
-            false,
-            false,
-            false,
-            false,
-            true,
-            refused(),
-            false,
-            vec![false],
-        ),
+    let idle = Busy::default();
+    let held = Busy { held: true, ..idle };
+    let fed = Busy {
+        feeding: true,
+        ..idle
+    };
+    let downloading = Busy {
+        downloading: true,
+        ..idle
+    };
+    for (paused, busy, save_fails, answer, quits, saved) in [
+        (false, idle, false, Stop::Stopped, true, vec![false]),
+        (true, idle, false, Stop::Stopped, true, vec![true]),
+        (false, held, false, Stop::Busy, false, vec![]),
+        (true, fed, false, Stop::Busy, false, vec![]),
+        (false, downloading, false, Stop::Busy, false, vec![]),
+        (false, idle, true, refused(), false, vec![false]),
     ] {
         assert_eq!(
-            restart_answer(paused, (held, fed, downloading), save_fails),
+            restart_answer(paused, busy, save_fails),
             (answer, quits, saved),
-            "paused {paused}, held {held}, fed {fed}, downloading {downloading}, save fails {save_fails}"
+            "paused {paused}, {busy:?}, save fails {save_fails}"
         );
     }
 }
