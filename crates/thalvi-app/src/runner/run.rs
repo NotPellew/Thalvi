@@ -555,17 +555,6 @@ pub(super) fn hold_failure(notice: String) -> Failure {
     }
 }
 
-/// What keeps the engine from stopping for an update between captures.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Busy {
-    /// A hold key is down.
-    pub(super) held: bool,
-    /// A clip is being fed.
-    pub(super) feeding: bool,
-    /// The engine is downloading its speech model.
-    pub(super) downloading: bool,
-}
-
 /// Answers a request to stop for an update. Only an idle engine agrees, and only after `prepare`
 /// has saved what the next start needs; a refusal leaves the engine running.
 pub(super) fn answer_restart(restart: Restart, paused: bool, busy: Busy) -> Flow {
@@ -584,6 +573,17 @@ pub(super) fn answer_restart(restart: Restart, paused: bool, busy: Busy) -> Flow
             Flow::Continue
         }
     }
+}
+
+/// What keeps the engine from stopping for an update between captures.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Busy {
+    /// A hold key is down.
+    pub(super) held: bool,
+    /// A clip is being fed.
+    pub(super) feeding: bool,
+    /// The engine is downloading its speech model.
+    pub(super) downloading: bool,
 }
 
 /// How long to wait before reopening a microphone that `failures` attempts could not open.
