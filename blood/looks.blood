@@ -1,0 +1,139 @@
+/// The overlay's four looks and their colours, which are those of Thalvi's `theme.rs`.
+namespace thalvi
+
+@derive(Copy, Eq, Show)
+pub enum Look { Plain, Neon, Holo, Gunmetal }
+
+/// The colours for the looks that have both, Plain and Neon.
+@derive(Copy, Eq, Show)
+pub enum Scheme { System, Light, Dark }
+
+@derive(Copy, Eq, Show)
+pub struct Skin {
+    look: Look = .Plain
+    scheme: Scheme = .System
+}
+
+/// The look in Thalvi's settings. A name that is none of theirs counts as the default.
+pub fn Skin.from_settings(json: str) -> Skin fails { std.json.Bad } {
+    let settings = std.json.Cursor.new(json)
+    let look = settings.opt_str("look")? ?? ""
+    let scheme = settings.opt_str("color_scheme")? ?? ""
+    Skin {
+        look: if look == "neon" { .Neon } else if look == "holo" { .Holo } else if look == "gunmetal" { .Gunmetal } else { .Plain }
+        scheme: if scheme == "light" { .Light } else if scheme == "dark" { .Dark } else { .System }
+    }
+}
+
+/// Whether the look is a panel that hangs from the top of the screen, and not a pill with a card.
+pub fn Skin.is_module(s: Skin) -> bool { s.look is .Holo | .Gunmetal }
+
+/// What a stage means, which decides its colour.
+@derive(Copy, Eq)
+pub enum Tone { Live, Recording, Working, Pending, Done, Failed }
+
+/// `0xRRGGBB`.
+pub fn rgb(hex: u32) -> svg.Rgba8 {
+    svg.Rgba8 { r: ((hex >> 16) & 255).to_u8(), g: ((hex >> 8) & 255).to_u8(), b: (hex & 255).to_u8(), a: 255 }
+}
+
+/// The ribbon's colours: its start, its body, its light and its end.
+@derive(Copy)
+pub struct Ribbon {
+    base: svg.Rgba8
+    body: svg.Rgba8
+    tip: svg.Rgba8
+    accent: svg.Rgba8
+}
+
+priv fn ribbon(base: u32, body: u32, tip: u32, accent: u32) -> Ribbon {
+    Ribbon { base: rgb(base), body: rgb(body), tip: rgb(tip), accent: rgb(accent) }
+}
+
+pub fn jade_dark() -> Ribbon { ribbon(0x147B8E, 0x00D6B3, 0x9FFFE0, 0x29E396) }
+
+/// The colours of Plain and Neon.
+@derive(Copy)
+pub struct PillColors {
+    pill: svg.Rgba8
+    pill_opacity: f64
+    card: svg.Rgba8
+    card_opacity: f64
+    line: svg.Rgba8
+    text: svg.Rgba8
+    muted: svg.Rgba8
+    accent: svg.Rgba8
+    /// The dot while Thalvi works.
+    dot: svg.Rgba8
+    pending: svg.Rgba8
+    done: svg.Rgba8
+    failed: svg.Rgba8
+    dictation: Ribbon
+    recording: Ribbon
+    /// Shadows, and a halo around the dot.
+    effects: bool
+}
+
+/// What light Plain and Neon have in common, and what dark ones do.
+priv fn ribbons(dark: bool) -> (Ribbon, Ribbon) {
+    if dark { return (ribbon(0x2E47E2, 0x447BFF, 0x9CCCFF, 0x77B7FF), jade_dark()) }
+    (ribbon(0x2123A5, 0x324FDE, 0x447CDE, 0x275CC5), ribbon(0x00566B, 0x0B9E70, 0x046854, 0x00877C))
+}
+
+pub fn PillColors.of(look: Look, dark: bool) -> PillColors {
+    let (dictation, recording) = ribbons(dark)
+    if look is .Neon {
+        if dark {
+            return PillColors {
+                pill: rgb(0x020617), pill_opacity: 0.92, card: rgb(0x04122E), card_opacity: 0.95, line: rgb(0x12315E)
+                text: rgb(0xEAFFF3), muted: rgb(0x9CC7B4), accent: rgb(0x2BFF88), dot: rgb(0x3B82F6)
+                pending: rgb(0xFFC24B), done: rgb(0x2BFF88), failed: rgb(0xFF6B5E), dictation, recording, effects: true
+            }
+        }
+        return PillColors {
+            pill: rgb(0xF7FBFF), pill_opacity: 0.94, card: rgb(0xFFFFFF), card_opacity: 0.96, line: rgb(0xB9CBDD)
+            text: rgb(0x07182E), muted: rgb(0x3D5A73), accent: rgb(0x007343), dot: rgb(0x0B3D91)
+            pending: rgb(0x8A5A00), done: rgb(0x007A43), failed: rgb(0xB42318), dictation, recording, effects: true
+        }
+    }
+    if dark {
+        return PillColors {
+            pill: rgb(0x141516), pill_opacity: 1.0, card: rgb(0x27292B), card_opacity: 1.0, line: rgb(0x565C62)
+            text: rgb(0xF2F4F6), muted: rgb(0xBEC3C8), accent: rgb(0x6ABAFF), dot: rgb(0xA1CCF6)
+            pending: rgb(0xF2BC57), done: rgb(0x83C797), failed: rgb(0xF09C91), dictation, recording, effects: false
+        }
+    }
+    PillColors {
+        pill: rgb(0xFFFFFF), pill_opacity: 1.0, card: rgb(0xFFFFFF), card_opacity: 1.0, line: rgb(0xA4ABB2)
+        text: rgb(0x17191B), muted: rgb(0x484D52), accent: rgb(0x1364AB), dot: rgb(0x3A6EA5)
+        pending: rgb(0x875400), done: rgb(0x276841), failed: rgb(0xA3352B), dictation, recording, effects: false
+    }
+}
+
+/// The colour of a stage's words, and of its border when it has one of its own.
+pub fn PillColors.tone(c: PillColors, tone: Tone) -> (svg.Rgba8, svg.Rgba8) {
+    match tone {
+        .Live | .Recording | .Working => (c.muted, c.line)
+        .Pending => (c.pending, c.pending)
+        .Done => (c.done, c.done)
+        .Failed => (c.failed, c.failed)
+    }
+}
+
+// Holo and Gunmetal share the colours of what moves on them.
+priv const MODULE_LIT: u32 = 0x6BF8FF
+priv const MODULE_TEXT: u32 = 0xDFE9EF
+priv const MODULE_MUTED: u32 = 0x8EA7B5
+
+priv fn module_tone(tone: Tone) -> svg.Rgba8 {
+    match tone {
+        .Live | .Recording | .Working => rgb(MODULE_LIT)
+        .Pending => rgb(0xFFC24B)
+        .Done => rgb(0x2BFF88)
+        .Failed => rgb(0xFF6B5E)
+    }
+}
+
+// The exact text that is about to be sent looks the same in every look, so that it can always be read.
+priv const SENDING: u32 = 0x101823
+priv const SENDING_TEXT: u32 = 0xFFFFFF

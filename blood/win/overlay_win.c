@@ -79,6 +79,13 @@ int32_t thalvi_overlay_show(uint32_t width, uint32_t height, const uint8_t *rgba
     return overlay.visible ? 0 : -1;
 }
 
+int32_t thalvi_overlay_dark(void) {
+    DWORD light = 1, size = sizeof light;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                 RRF_RT_REG_DWORD, nullptr, &light, &size);
+    return light == 0;
+}
+
 void thalvi_overlay_hide(void) {
     if (overlay.window) ShowWindow(overlay.window, SW_HIDE);
     overlay.visible = false;

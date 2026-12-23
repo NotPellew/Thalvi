@@ -25,7 +25,7 @@ Package {
         windows: Link {
             c_sources: ["win/mic_win.c", "win/cue_win.c", "win/keys_win.c", "win/tray_win.c", "win/desktop_win.c", "win/overlay_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
-            libs: ["dwmapi", "gdi32", "ole32", "shcore", "shell32", "user32", "winmm"]
+            libs: ["advapi32", "dwmapi", "gdi32", "ole32", "shcore", "shell32", "user32", "winmm"]
         }
     }
 }

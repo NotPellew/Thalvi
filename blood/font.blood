@@ -1,10 +1,13 @@
 namespace thalvi
 
-/// A TrueType font, enough of it to draw Latin text: outlines and widths, without kerning or shaping.
+/// A TrueType font, or the first one of a collection, enough of it to draw text that needs no shaping:
+/// outlines and widths, without kerning.
 ///
 /// Reads past the end of the file give 0, so a damaged font draws nothing instead of stopping the app.
 pub struct Font {
     priv data: Vec<u8>
+    /// Where the font's list of tables starts.
+    priv start: u64
     priv characters: u64
     /// Whether the character map is in format 12, which covers all of Unicode, and not in format 4.
     priv wide: bool
@@ -25,12 +28,15 @@ pub struct BadFont {}
 
 /// Glyphs made of other glyphs may nest this deep.
 priv const MAX_NESTING: u64 = 4
+/// "ttcf", which a file with several fonts starts with.
+priv const COLLECTION: u64 = 0x7474_6366
 
 pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
     let f = Font {
-        data, characters: 0, wide: false, glyf: 0, loca: 0, long_loca: false
+        data, start: 0, characters: 0, wide: false, glyf: 0, loca: 0, long_loca: false
         hmtx: 0, widths: 0, units: 0.0, ascent: 0.0, descent: 0.0
     }
+    if f.long(0) == COLLECTION { f.start = f.long(12) }
     f.glyf = f.table("glyf")?
     f.loca = f.table("loca")?
     f.hmtx = f.table("hmtx")?
@@ -66,8 +72,8 @@ priv fn Font.signed(f: Font, at: u64) -> f64 {
 }
 
 priv fn Font.table(f: Font, name: str) -> u64 fails { BadFont } {
-    for i in 0..f.word(4) {
-        let at = 12 + i * 16
+    for i in 0..f.word(f.start + 4) {
+        let at = f.start + 12 + i * 16
         let same = true
         for j in 0..4u64 { if f.byte(at + j) != name.byte(j).to_u64() { same = false } }
         if same { return f.long(at + 8) }
@@ -75,33 +81,40 @@ priv fn Font.table(f: Font, name: str) -> u64 fails { BadFont } {
     fail BadFont {}
 }
 
+/// The first of `count` ascending numbers, `step` bytes apart from `at`, that is at least `c`.
+priv fn Font.search(f: Font, at: u64, count: u64, step: u64, c: u64) -> u64 {
+    let (low, high) = (0u64, count)
+    while low < high {
+        let mid = (low + high) / 2
+        let end = if f.wide { f.long(at + mid * step) } else { f.word(at + mid * step) }
+        if end < c { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
 /// The glyph for a character; 0 is the font's box for a missing one.
 pub fn Font.glyph(f: Font, character: u32) -> u64 {
     let c = character.to_u64()
     let at = f.characters
     if f.wide {
-        for i in 0..f.long(at + 12) {
-            let group = at + 16 + i * 12
-            if c <= f.long(group + 4) {
-                let first = f.long(group)
-                return if c >= first { f.long(group + 8) + c - first } else { 0 }
-            }
-        }
-        return 0
+        let groups = f.long(at + 12)
+        let i = f.search(at + 20, groups, 12, c)
+        if i == groups { return 0 }
+        let group = at + 16 + i * 12
+        let first = f.long(group)
+        return if c >= first { f.long(group + 8) + c - first } else { 0 }
     }
     let size = f.word(at + 6)
-    for i in 0..size / 2 {
-        if c > f.word(at + 14 + i * 2) { continue }
-        let start = at + 16 + size + i * 2
-        let first = f.word(start)
-        if c < first { return 0 }
-        let delta = f.word(start + size)
-        let offset = f.word(start + size * 2)
-        if offset == 0 { return (c + delta) & 0xFFFF }
-        let glyph = f.word(start + size * 2 + offset + (c - first) * 2)
-        return if glyph == 0 { 0 } else { (glyph + delta) & 0xFFFF }
-    }
-    0
+    let i = f.search(at + 14, size / 2, 2, c)
+    if i == size / 2 { return 0 }
+    let start = at + 16 + size + i * 2
+    let first = f.word(start)
+    if c < first { return 0 }
+    let delta = f.word(start + size)
+    let offset = f.word(start + size * 2)
+    if offset == 0 { return (c + delta) & 0xFFFF }
+    let glyph = f.word(start + size * 2 + offset + (c - first) * 2)
+    if glyph == 0 { 0 } else { (glyph + delta) & 0xFFFF }
 }
 
 /// How far a glyph moves the pen at `size`.
