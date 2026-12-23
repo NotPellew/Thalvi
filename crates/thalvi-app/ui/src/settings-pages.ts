@@ -2479,14 +2479,16 @@ function speech(context: PageContext): SpeechRows {
   const openingProblem = note();
   const openingPhrase = controls.draftText("", () => undefined, { label: "New opening phrase", placeholder: "Write me an email" });
 
-  function setOpenings(change: (openings: WritingOpening[]) => WritingOpening[]): Promise<void> {
+  function setOpenings(change: (openings: WritingOpening[]) => WritingOpening[], rebuild = true): Promise<void> {
     say(openingProblem, "");
     return apply((next) => {
       if (next.writing === null) throw new Error("Set the writing endpoint first: the address and the model.");
       const openings = change(next.writing.openings ?? []);
       if (openings.length > 0) next.writing.openings = openings;
       else delete next.writing.openings;
-    }).then(renderOpenings, (error: unknown) => {
+    }).then(() => {
+      if (rebuild) renderOpenings();
+    }, (error: unknown) => {
       say(openingProblem, errorText(error));
     });
   }
@@ -2497,7 +2499,7 @@ function speech(context: PageContext): SpeechRows {
     openingsList.replaceChildren(
       ...openings.map((opening) => {
         const prompt = controls.text(opening.prompt, (value) =>
-          setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other))),
+          setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other)), false),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
           void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
@@ -2541,14 +2543,16 @@ function speech(context: PageContext): SpeechRows {
   const appStyleProblem = note();
   const appStylesField = el("div", { class: "stack wide" }, appStylesList, appStyleProblem);
 
-  function setAppStyles(change: (apps: WritingAppStyle[]) => WritingAppStyle[]): Promise<void> {
+  function setAppStyles(change: (apps: WritingAppStyle[]) => WritingAppStyle[], rebuild = true): Promise<void> {
     say(appStyleProblem, "");
     return apply((next) => {
       if (next.writing === null) throw new Error("Set the writing endpoint first: the address and the model.");
       const apps = change(next.writing.apps ?? []);
       if (apps.length > 0) next.writing.apps = apps;
       else delete next.writing.apps;
-    }).then(renderAppStyles);
+    }).then(() => {
+      if (rebuild) renderAppStyles();
+    });
   }
 
   function renderAppStyles(): void {
@@ -2560,7 +2564,7 @@ function speech(context: PageContext): SpeechRows {
         return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
       const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
-        setAppStyles((known) => known.map((other, at) => at === index ? change(other) : other)).catch((error: unknown) => {
+        setAppStyles((known) => known.map((other, at) => at === index ? change(other) : other), false).catch((error: unknown) => {
           say(appStyleProblem, errorText(error));
           throw error;
         });

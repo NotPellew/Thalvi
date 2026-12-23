@@ -368,6 +368,8 @@ describe("applying a change", () => {
     ["a number, when it loses focus", "commands", () => { typeIn(control("Quiet before paste", "input"), "1.5"); }, () => { leave(control("Quiet before paste", "input")); }, { ending_pause: { paste: 1.5 } }, (s) => s.ending_pause.paste, 1.5],
     ["a slider, when it is let go", "listening", () => { typeIn(control("Threshold (dictation)", "input"), "0.8"); }, () => { leave(control("Threshold (dictation)", "input")); }, { wake: { capture: { threshold: 0.8 } } }, (s) => s.wake.capture.threshold, 0.8],
     ["a typed field, when it loses focus", "commands", () => { typeIn(script1Label(), "new label"); }, () => { leave(script1Label()); }, { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s) => s.scripts[0]?.label, "new label"],
+    ["a text field, when the window hides with it focused", "commands", () => { const input = script1Label(); typeIn(input, "new label"); input.focus(); }, () => { script1Label().blur(); }, { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s) => s.scripts[0]?.label, "new label"],
+    ["a number field, when the window hides with it focused", "commands", () => { const input = control("Quiet before paste", "input"); typeIn(input, "1.5"); input.focus(); }, () => { control("Quiet before paste", "input").blur(); }, { ending_pause: { paste: 1.5 } }, (s) => s.ending_pause.paste, 1.5],
     ["a switch, as it is flipped", "overlay", nothing, () => { flip(control("Show the draft", "input")); }, { overlay: { draft: false } }, (s) => s.overlay.draft, false],
     ["a choice, as it is made", "app", nothing, () => { choose(control("Update channel", "select"), "development"); }, { update_channel: "development" }, (s) => s.update_channel, "development"],
     ["a microphone choice, as it is made", "listening", nothing, () => { choose(control("Microphone", "select"), "USB Microphone"); }, { microphone: "USB Microphone" }, (s) => s.microphone, "USB Microphone"],
@@ -3238,6 +3240,24 @@ describe("writing", () => {
       expect(notice()).toBe("writing.openings has a blank prompt for “write me an email”.");
       expect(promptOf("write me an email").value).toBe("  ");
     });
+
+    it("keeps the prompt field in the page when a blur saves an edit", async () => {
+      const stub = await open({ ...SETTINGS, writing: { ...saved, openings: [{ phrase: "write me an email", prompt: "Email." }] } });
+      goTo("chat");
+      const prompt = promptOf("write me an email");
+      typeIn(prompt, "Greeting, body, sign-off.");
+      prompt.focus();
+      prompt.blur();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(promptOf("write me an email")).toBe(prompt);
+      expect(document.activeElement).not.toBe(prompt);
+      prompt.focus();
+      typeIn(prompt, "Greeting, body, sign-off. Done.");
+      prompt.blur();
+      await settle();
+      expect(sent(stub).writing?.openings).toEqual([{ phrase: "write me an email", prompt: "Greeting, body, sign-off. Done." }]);
+    });
   });
 
   describe("app styles", () => {
@@ -3292,6 +3312,23 @@ describe("writing", () => {
       type(field(`${label}${label === "Prompt for app" ? "" : " for"} “firefox”`), value);
       await settle();
       expect(sent(stub).writing?.apps).toEqual([{ ...style, ...changed }, apps[1]]);
+    });
+
+    it("keeps the prompt field in the page when a blur saves an edit", async () => {
+      const stub = await open({ ...SETTINGS, writing: { ...saved, apps: [style] } });
+      goTo("chat");
+      const prompt = field("Prompt for app “firefox”") as HTMLTextAreaElement;
+      typeIn(prompt, "One-line commit message.");
+      prompt.focus();
+      prompt.blur();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(field("Prompt for app “firefox”")).toBe(prompt);
+      prompt.focus();
+      typeIn(prompt, "One-line commit message. Done.");
+      prompt.blur();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual([{ ...style, prompt: "One-line commit message. Done." }]);
     });
 
     it("removes only the chosen style and drops apps from settings when the last is gone", async () => {
