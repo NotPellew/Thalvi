@@ -26,6 +26,12 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
   internal value. It hears the quiet after an ending phrase.
 
+- **Settings window:** `settings/` is a program of its own, so that `thalvi` does not link Blood's GPU toolkit. It has the pages,
+  words and order of Thalvi's settings in the Plain look, dark and light, and edits the same `desktop.json`. It changes only
+  the settings that were edited, keeps what it does not know, refuses what Thalvi would refuse (`check.blood` repeats the rules of
+  `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
+  copies and deletes saved dictations.
+
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
 clipboard and paste (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), and the overlay's window
@@ -60,6 +66,12 @@ to an `extern service` changes both C files, and a change that was tried on only
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
 - Holding text back from terminals. Line breaks and control characters become spaces.
 
+- In the settings window: everything that needs the running program or a download. That is the listening switch, the microphone's
+  name and level, the last dictation, suggested corrections, model and wake word downloads with their state, updates, the
+  start at login and app menu switches, and "Add the app you're in now". Files are typed as paths, not picked.
+- In the settings window on Linux: nothing has been built or run there yet. Changing a key there reads the window's own keys,
+  which follow the keyboard layout and lack AltGr.
+
 ## Set up
 
 Both systems use the compiler of Blood commit `e586e2d8`, which calls itself 0.0.19 but is newer than the v0.0.19 release.
@@ -76,6 +88,8 @@ Blood has no Windows release yet. Its CI builds one: artifact `blood-windows-x86
 ```sh
 blood check && blood test
 blood build thalvi.main -o thalvi.exe
+cd settings && blood check && blood test
+blood build thalvi_settings.main -o thalvi-settings.exe
 ```
 
 ### Linux
@@ -103,6 +117,9 @@ BLOOD_GIT=$PWD/linux/git-like-windows blood pkg fetch    # once, and after packa
 blood check && blood test
 blood build thalvi.main -o thalvi
 ```
+
+The settings window builds the same way in `settings/`, as `thalvi_settings.main` into `thalvi-settings`, but this is untried on
+Linux. It also needs what Blood's `ui` package links there, such as Wayland, X11, Vulkan, FreeType and HarfBuzz.
 
 `linux/git-like-windows` is there because Blood's package hashes cover executable bits, which Windows does not have: the
 `http` package holds one executable script, so each system refuses the other's `package.lock`. Write the lock on Windows, or
