@@ -1,0 +1,96 @@
+namespace thalvi
+
+/// The rate the realtime protocol takes audio at.
+pub const SPEECH_RATE: u32 = 24_000
+
+/// A realtime speech server from Thalvi's settings.
+pub struct Server {
+    address: str
+    model: str
+    api_key: str
+}
+
+/// Thalvi's settings name no active realtime server.
+@derive(Copy)
+pub struct NoServer {}
+
+/// The active realtime server in Thalvi's `desktop.json`.
+pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer } {
+    let entries = std.json.Cursor.new(json).field("stt")?.field("entries")?
+    while entries.next_elem()? is .Some(entry) {
+        if entry.bool_or("active", false)? && entry.str_or("kind", "")? == "realtime" {
+            return Server {
+                address: entry.field("address")?.as_str()?
+                model: entry.field("model")?.as_str()?
+                api_key: entry.str_or("api_key", "")?
+            }
+        }
+    }
+    fail NoServer {}
+}
+
+/// What the server says while it listens.
+@derive(Eq, Show)
+pub enum SpeechEvent {
+    Started
+    /// Everything heard in this stretch so far; replaces the previous partial.
+    Partial(str)
+    /// A finished stretch of speech.
+    Final(str)
+    Failed(str)
+    Ignored
+}
+
+pub fn SpeechEvent.parse(message: str) -> SpeechEvent fails { std.json.Bad } {
+    let event = std.json.Cursor.new(message)
+    let kind = event.str_or("type", "")?
+    if kind == "speechStart" { return .Started }
+    if kind == "transcript" { return .Partial(event.str_or("transcript", "")?) }
+    if kind == "speechComplete" { return .Final(event.str_or("transcript", "")?) }
+    if kind == "error" { return .Failed(event.str_or("message", "speech recognition failed")?) }
+    .Ignored
+}
+
+/// The text of one dictation, built from the server's events.
+pub struct Transcript {
+    priv done: str = ""
+    priv partial: str = ""
+    priv open: bool = false
+    /// Finished stretches so far.
+    pub finals: u64 = 0
+}
+
+pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
+    match event {
+        .Started => t.open = true
+        .Partial(text) => { t.open = true; t.partial = text.clone() }
+        .Final(text) => {
+            t.done = joined(t.done, text)
+            t.partial = ""
+            t.open = false
+            t.finals += 1
+        }
+        .Failed(_) => ()
+        .Ignored => ()
+    }
+}
+
+/// Whether speech was heard that has no final text yet.
+pub fn Transcript.is_open(t: Transcript) -> bool { t.open }
+
+/// Everything heard, on one line: a line break pasted into a terminal would run a command.
+pub fn Transcript.text(t: Transcript) -> str {
+    let out = ""
+    for c in joined(t.done, t.partial).chars() {
+        if c < 32 || (c >= 127 && c < 160) { out.push(" ") } else { out.push_scalar(c) }
+    }
+    out.trim()
+}
+
+priv fn joined(a: str, b: str) -> str {
+    let left = a.trim()
+    let right = b.trim()
+    if left.is_empty() { return right }
+    if right.is_empty() { return left }
+    "$left $right"
+}

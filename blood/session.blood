@@ -1,0 +1,117 @@
+namespace thalvi
+
+/// The speech server could not be used; `reason` is for the user.
+pub struct SpeechError { reason: str }
+
+@derive(std.Json)
+priv struct Authorization { accessToken: str }
+
+@derive(std.Json)
+priv struct SessionRequest {
+    authorization: Authorization
+    audioEncoding: str
+    model: str
+    mode: str
+}
+
+pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+
+/// One try at connecting. Windows resends a lost first packet only after a second, so trying again is
+/// faster, and every try plus the handshake fits in the microphone's two-second buffer.
+priv const CONNECT_MS: u64 = 500
+priv const CONNECT_TRIES: u64 = 3
+priv const HANDSHAKE_MS: u64 = 500
+priv const SEND_MS: u64 = 2_000
+
+/// An open realtime speech session.
+pub linear struct Session { priv conn: http.WsConn }
+
+priv fn after(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * 1_000_000 }
+
+priv fn broken(err: http.WsConnError) -> SpeechError { SpeechError { reason: "the speech server connection failed: ${err}" } }
+
+priv fn connect(address: str, tries: u64) -> http.WsConn needs { Network } fails { SpeechError } {
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_MS }
+    try { http.WsConn.connect(address, [], .None, config)? } catch {
+        err => if tries > 1 && is_timeout(err) { connect(address, tries - 1)? } else { fail broken(err) }
+    }
+}
+
+priv fn is_timeout(err: http.WsConnError) -> bool { err is http.WsConnError.Transport(http.FetchError.Timeout {}) }
+
+/// Connects and waits until the server accepts the session.
+pub fn Session.open(server: Server) -> Session needs { Network } fails { SpeechError } {
+    let conn = connect(server.address, CONNECT_TRIES)?
+    let s = Session { conn }
+    errdefer Session.abort(move s)
+    let request = SessionRequest {
+        authorization: Authorization { accessToken: "Bearer ${server.api_key}" }
+        audioEncoding: "PCM_24KHZ"
+        model: server.model.clone()
+        mode: "ENDPOINTING"
+    }
+    try { s.conn.send_text(std.json.encode(request), after(HANDSHAKE_MS))? } catch { err => fail broken(err) }
+    let .Some(answer) = s.next_text(HANDSHAKE_MS)? else { fail SpeechError { reason: "the speech server did not answer in time" } }
+    let accepted = try {
+        let cursor = std.json.Cursor.new(answer)
+        if cursor.opt_str("sessionId")? is .None {
+            fail SpeechError { reason: cursor.str_or("message", "the speech server refused the session")? }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+        SpeechError { reason } => fail SpeechError { reason }
+    }
+    if !accepted { fail SpeechError { reason: "the speech server sent an answer Thalvi does not understand" } }
+    s
+}
+
+/// The next text message, or `.None` when none comes within `wait_ms`.
+priv fn Session.next_text(mut s: Session, wait_ms: u64) -> Option<str> needs { Network } fails { SpeechError } {
+    let deadline = after(wait_ms)
+    loop {
+        let event = try { s.conn.next_event(deadline)? } catch {
+            http.WsConnError.Transport(http.FetchError.Timeout {}) => return .None
+            err => fail broken(err)
+        }
+        match move event {
+            .Some(.Message(.Text(text))) => return .Some(text)
+            .Some(.Closed(_)) => fail SpeechError { reason: "the speech server closed the connection" }
+            .None => fail SpeechError { reason: "the speech server closed the connection" }
+            .Some(_) => ()
+        }
+    }
+}
+
+/// Sends 24 kHz mono samples.
+pub fn Session.send(mut s: Session, pcm: [i16]) needs { Network } fails { SpeechError } {
+    let bytes = std.bytes.Bytes.with_capacity(pcm.len() * 2)
+    for sample in pcm { bytes.push_u16_le(sample.to_u16()) }
+    try { s.conn.send_binary(bytes, after(SEND_MS))? } catch { err => fail broken(err) }
+}
+
+/// Applies every event that arrives within `wait_ms` to `t`; returns whether there was one.
+pub fn Session.hear(mut s: Session, mut t: Transcript, wait_ms: u64) -> bool needs { Network } fails { SpeechError } {
+    let any = false
+    let wait = wait_ms
+    while s.next_text(wait)? is .Some(text) {
+        let event = SpeechEvent.parse(text) ?? .Failed("the speech server sent a message that is not JSON")
+        if event is .Failed(reason) { fail SpeechError { reason: reason.clone() } }
+        t.apply(event)
+        any = true
+        wait = 0
+    }
+    any
+}
+
+pub fn Session.close(move s: Session) needs { Network } {
+    let Session { conn } = move s
+    // Closing is best effort: the text has already arrived or failed.
+    try { conn.send_text(r#"{"type":"endStream"}"#, after(200))? } catch { _ => () }
+    conn.close(http.WsClose.normal(), 200)
+}
+
+pub fn Session.abort(move s: Session) needs { Network } {
+    let Session { conn } = move s
+    conn.abort()
+}

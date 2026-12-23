@@ -1,0 +1,37 @@
+namespace thalvi
+
+priv fn heard(messages: [str]) -> Transcript fails { std.json.Bad } {
+    let t = Transcript {}
+    for m in messages { t.apply(SpeechEvent.parse(m)?) }
+    t
+}
+
+test "the active realtime server comes from the settings" {
+    let json = r#"{"wake": {}, "stt": {"entries": [
+        {"kind": "on_device", "active": false, "model": "nemotron"},
+        {"kind": "realtime", "active": false, "address": "ws://old:1", "model": "a"},
+        {"kind": "realtime", "active": true, "address": "ws://host:8013", "model": "qwen", "name": "Home"}]}}"#
+    let server = Server.from_settings(json)?
+    assert server.address == "ws://host:8013" && server.model == "qwen" && server.api_key == ""
+}
+
+test "an active on-device model is not a server" {
+    let json = r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "nemotron"}]}}"#
+    let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer {} => true, std.json.Bad { .. } => false }
+    assert refused
+}
+
+test "stretches of speech join into one line" {
+    let t = heard([
+        r#"{"type":"speechStart","turnId":"turn-0"}"#,
+        r#"{"type":"transcript","transcript":"Hel"}"#,
+        r#"{"type":"speechComplete","transcript":"Hello there."}"#,
+        r#"{"type":"audioProgress"}"#,
+        r#"{"type":"transcript","transcript":" How\nare"}"#,
+    ])?
+    assert t.text() == "Hello there. How are"
+    assert t.is_open() && t.finals == 1
+    t.apply(SpeechEvent.parse(r#"{"type":"speechComplete","transcript":"How are you, Zoë?"}"#)?)
+    assert t.text() == "Hello there. How are you, Zoë?"
+    assert !t.is_open() && t.finals == 2
+}

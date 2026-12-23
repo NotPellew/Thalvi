@@ -1,0 +1,63 @@
+namespace thalvi
+
+/// Samples in the largest packet read at once: the microphone's two-second buffer at 96 kHz.
+pub const MAX_PACKET: u64 = 192_000
+
+priv const PACKET_TIMEOUT_MS: u32 = 500
+
+/// The microphone is open but has stopped delivering audio.
+@derive(Copy)
+pub struct MicStalled {}
+
+/// Where dictation gets its audio.
+pub linear struct Source {
+    priv input: Input
+    /// Samples already played from a recording.
+    priv at: u64 = 0
+}
+
+linear enum Input {
+    Live(Mic)
+    /// Played at its own speed, then silence.
+    Recording(audio.WavClip)
+}
+
+pub fn Source.microphone() -> Source needs { MicSys } fails { MicError } { Source { input: .Live(Mic.open()?) } }
+
+pub fn Source.recording(move clip: audio.WavClip) -> Source { Source { input: .Recording(clip) } }
+
+pub fn Source.rate(s: Source) -> u32 {
+    match s.input {
+        .Live(mic) => mic.rate
+        .Recording(clip) => clip.sample_rate
+    }
+}
+
+/// Waits for the next packet, copies it into `out` and returns its length.
+pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, std.sys.Clock } fails { MicError, MicStalled } {
+    let got = match s.input {
+        .Live(mic) => {
+            let n = mic.read(mut out, PACKET_TIMEOUT_MS)?
+            if n == 0 { fail MicStalled {} }
+            n
+        }
+        .Recording(clip) => {
+            std.sys.Clock.sleep(std.time.millis(10))
+            let n = clip.sample_rate.to_u64() / 100
+            for i in 0..n {
+                out[i] = if s.at + i < clip.samples.len() { clip.samples[s.at + i] } else { 0.0 }
+            }
+            n
+        }
+    }
+    s.at += got
+    got
+}
+
+pub fn Source.close(move s: Source) needs { MicSys } {
+    let Source { input, at: _ } = move s
+    match move input {
+        .Live(mic) => Mic.close(move mic)
+        .Recording(_) => ()
+    }
+}

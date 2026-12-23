@@ -15,8 +15,9 @@ static const GUID ID_IDEVICE_ENUMERATOR = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x
 static const GUID ID_IAUDIO_CLIENT = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
 static const GUID ID_IAUDIO_CAPTURE = {0xC8ADBD64, 0xE71E, 0x48A0, {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}};
 
-// One second, in WASAPI's 100 ns units.
-#define BUFFER_TIME 10000000
+// Two seconds, the most shared mode allows, in 100 ns units: audio waits here while a speech
+// session opens.
+#define BUFFER_TIME 20000000
 
 typedef struct {
     IAudioClient *client;

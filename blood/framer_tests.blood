@@ -1,8 +1,10 @@
 namespace thalvi
 
+priv const FRAME_SAMPLES: u64 = 1_280
+
 /// Every whole frame `input` completes at `in_rate`, fed `chunk` samples at a time.
 priv fn frames(in_rate: u32, input: [f32], chunk: u64) -> Vec<i16> {
-    let framer = Framer.new(in_rate)
+    let framer = Framer.new(in_rate, SAMPLE_RATE)
     let out: Vec<i16> = []
     let at: u64 = 0
     while at < input.len() {
@@ -57,4 +59,22 @@ test "loud input clips instead of wrapping" {
     assert frames(SAMPLE_RATE, constant(1.5, FRAME_SAMPLES), 480)[0] == 32_767
     assert frames(SAMPLE_RATE, constant(-1.5, FRAME_SAMPLES), 480)[0] == -32_768
     assert frames(SAMPLE_RATE, constant(nan, FRAME_SAMPLES), 480)[0] == 0
+}
+
+test "flush pads the partial frame with silence and starts over" {
+    let framer = Framer.new(SAMPLE_RATE, SAMPLE_RATE)
+    let out: Vec<i16> = []
+    framer.push(constant(0.5, 10)) { frame => for s in frame { out.push(s) } }
+    assert out.len() == 0
+    framer.flush() { frame => for s in frame { out.push(s) } }
+    framer.flush() { frame => for s in frame { out.push(s) } }
+    assert out.len() == FRAME_SAMPLES
+    assert out[9] == 16_384 && out[10] == 0 && out[1_279] == 0
+}
+
+test "speech frames are 80 ms at 24 kHz" {
+    let framer = Framer.new(48_000, SPEECH_RATE)
+    let lens: Vec<u64> = []
+    framer.push(constant(0.5, 7_680)) { frame => lens.push(frame.len()) }
+    assert lens == [1_920, 1_920]
 }

@@ -1,0 +1,96 @@
+namespace thalvi
+
+pub extern service DesktopSys {
+    fn key_register(vk: u32) -> i32 = "thalvi_key_register"
+    fn key_unregister() = "thalvi_key_unregister"
+    fn key_pressed() -> u32 = "thalvi_key_pressed"
+    fn key_held(vk: u32) -> u32 = "thalvi_key_held"
+    fn window_front() -> u64 = "thalvi_window_front"
+    fn window_paste(window: u64, text: [u8]) -> i32 = "thalvi_window_paste"
+}
+
+/// F8: Thalvi itself uses F9 and F10.
+priv const HOLD_KEY: u32 = 0x77
+
+/// Another program already uses the dictation key.
+@derive(Copy)
+pub struct KeyTaken {}
+
+/// Silence sent at release: a streaming server writes a word only after hearing past it.
+priv const RELEASE_SILENCE_MS: u64 = 800
+/// The longest wait for the last words after release.
+priv const FINISH_MS: u64 = 5_000
+/// How long the server must stay quiet before a dictation counts as complete.
+priv const QUIET_AFTER_FINAL_MS: u64 = 150
+priv const QUIET_WITHOUT_FINAL_MS: u64 = 700
+
+priv fn since_ms(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+/// Dictates into the window in front whenever F8 is held, until the microphone fails.
+pub fn dictate(server: Server, mut source: Source) needs { MicSys, DesktopSys, Network, std.sys.Stdio }
+    fails { MicError, MicStalled, KeyTaken, std.sys.IoError } {
+    if DesktopSys.key_register(HOLD_KEY) < 0 { fail KeyTaken {} }
+    defer DesktopSys.key_unregister()
+    let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
+    std.sys.Stdio.write_out("Hold F8 and speak. Ctrl+C quits.\n")?
+    while true {
+        source.read(mut packet)?
+        if DesktopSys.key_pressed() == 0 || DesktopSys.key_held(HOLD_KEY) == 0 { continue }
+        let window = DesktopSys.window_front()
+        try { hold(server, mut source, mut packet, window)? } catch {
+            SpeechError { reason } => std.sys.Stdio.eprintln("Nothing was pasted: $reason.")
+            _ => ?
+        }
+    }
+}
+
+/// One dictation: streams audio while the key is down, then pastes the text into `window`.
+priv fn hold(server: Server, mut source: Source, mut packet: Vec<f32>, window: u64)
+    needs { MicSys, DesktopSys, Network, std.sys.Stdio }
+    fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
+    let pressed = std.sys.Clock.now()
+    let session = Session.open(server)?
+    defer Session.close(move session)
+    let opened = since_ms(pressed)
+    std.sys.Stdio.write_out("Listening...\n")?
+    let framer = Framer.new(source.rate(), SPEECH_RATE)
+    let transcript = Transcript {}
+    let pcm: Vec<i16> = []
+    while DesktopSys.key_held(HOLD_KEY) != 0 {
+        let got = source.read(mut packet)?
+        framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
+        if pcm.len() == 0 { continue }
+        session.send(pcm)?
+        pcm.clear()
+        session.hear(mut transcript, 0)?
+    }
+    let released = std.sys.Clock.now()
+    framer.flush() { frame => for s in frame { pcm.push(s) } }
+    for _ in 0..SPEECH_RATE.to_u64() * RELEASE_SILENCE_MS / 1_000 { pcm.push(0) }
+    session.send(pcm)?
+    let complete = finish(mut session, mut transcript, released)?
+    let text = transcript.text()
+    if text.is_empty() {
+        std.sys.Stdio.write_out("No speech was heard.\n")?
+        return
+    }
+    let pasted = DesktopSys.window_paste(window, text)
+    let note = if pasted < 0 { "The clipboard is in use, so nothing was pasted" }
+        else if pasted == 0 { "Pasted" }
+        else { "Copied, because the window changed" }
+    let ending = if complete { "" } else { " The end may be missing." }
+    std.sys.Stdio.write_out("$note ${since_ms(released)} ms after release (connected in $opened ms).$ending\n  $text\n")?
+}
+
+/// Waits for the text of everything said before `released`; false when the server never finished it.
+priv fn finish(mut session: Session, mut transcript: Transcript, released: u64) -> bool
+    needs { Network } fails { SpeechError } {
+    let finals = transcript.finals
+    let last = released
+    while since_ms(released) < FINISH_MS {
+        if session.hear(mut transcript, 20)? { last = std.sys.Clock.now() }
+        let quiet = if transcript.finals > finals { QUIET_AFTER_FINAL_MS } else { QUIET_WITHOUT_FINAL_MS }
+        if !transcript.is_open() && since_ms(last) >= quiet { return true }
+    }
+    false
+}

@@ -3,14 +3,23 @@ Package {
     name: "thalvi"
     src: "."
     entry: "thalvi.main"
-    caps: [.Env, .Fs, .Stdio]
-    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    // The packages of the commit the Windows compiler was built from; see README.md.
+    deps: [
+        Dep { name: "audio", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "e586e2d8076a789720155edb95ad0f23c80dc050", path: "pkg/audio" }, caps: [.Fs] }
+        Dep { name: "http", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "e586e2d8076a789720155edb95ad0f23c80dc050", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
     ffi: Ffi {
-        symbols: ["thalvi_mic_*"]
+        symbols: ["thalvi_mic_*", "thalvi_key_*", "thalvi_window_*"]
         windows: Link {
-            c_sources: ["win/mic_win.c"]
+            c_sources: ["win/mic_win.c", "win/desktop_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
-            libs: ["ole32"]
+            libs: ["ole32", "user32"]
         }
     }
 }
