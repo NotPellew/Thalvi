@@ -8,8 +8,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while F8 is held,
   then pastes the text if the same window is still in front, and otherwise only copies it.
 - **Wake word:** "Hey Thalvi" starts a hands-free dictation. `wake.blood` runs openWakeWord's three models in pure Blood
-  (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. It uses the models Thalvi has downloaded and
-  the wake word and threshold from its settings, but listens even when Thalvi's own wake word is off. If both are on, both start.
+  (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. "Hey Mycroft" and "Hey Jarvis" work too. It
+  shares Thalvi's models and downloads missing ones in the background (`models.blood`). It takes the wake word and threshold from its settings, but listens even when Thalvi's own wake word is off. If both are on, both start.
   `thalvi wake FILE.wav` prints the scores for a recording.
 - **Hands-free:** a tap on F8 starts a dictation that goes on without the key. It ends with another tap, or with an ending
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
@@ -58,7 +58,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- Downloading the wake word models. Without them only F8 works.
 - The ending "write that out", which stays in the text as words.
 - In the overlay: light colours, the other looks, and scripts that need shaping or more than one font.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
