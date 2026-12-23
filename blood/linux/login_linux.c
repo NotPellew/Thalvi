@@ -49,10 +49,10 @@ int32_t thalvi_login_enable(const char *program, size_t length) {
     FILE *file = fopen(next, "w");
     if (!file) return -errno;
     fputs("[Desktop Entry]\nType=Application\nName=Thalvi in Blood\nIcon=thalvi-blood\nTerminal=false\nExec=\"", file);
-    // Quoted as the format asks: a backslash twice over, because the file escapes it once more.
+    // What `Exec` reads specially gets a backslash, and the file wants each backslash doubled.
     for (size_t i = 0; i < length; i++) {
         if (program[i] == '\\') fputs("\\\\\\", file);
-        else if (strchr("\"`$", program[i])) fputc('\\', file);
+        else if (strchr("\"`$", program[i])) fputs("\\\\", file);
         else if (program[i] == '%') fputc('%', file);
         fputc(program[i], file);
     }

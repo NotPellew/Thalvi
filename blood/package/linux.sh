@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Builds the Linux package, `package/out/Thalvi-in-Blood_VERSION_linux-x86_64.tar.gz`. See "Packages" in the README.
-# UNTESTED: written on Windows, where only `linux/install` and `linux/uninstall` ran, with stand-ins for the programs.
 #
 # Needs what both programs need to build (README), `patchelf`, and
 #   BLOOD_SOURCE  Blood's source at the pinned commit, where the settings window is built as a member of its workspace
@@ -37,7 +36,7 @@ else
 fi
 
 # Every desktop has these, and they belong to its kernel, graphics driver, sound server or session, so a copy could do harm.
-host='^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|gcc_s|stdc\+\+|asound|systemd|cap|gcrypt|gpg-error|lz4|lzma|zstd|z|wayland-client|ffi|vulkan|freetype|harfbuzz|graphite2|glib-2\.0|pcre2-8|fontconfig|expat|png16|bz2|brotlidec|brotlicommon|xkbcommon|xkbcommon-x11|xcb.*|Xau|Xdmcp|X11.*|bsd|md))\.so.*$'
+host='^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|atomic|gcc_s|stdc\+\+|asound|systemd|cap|gcrypt|gpg-error|lz4|lzma|zstd|z|wayland-client|ffi|vulkan|freetype|harfbuzz|graphite2|glib-2\.0|pcre2-8|fontconfig|expat|png16|bz2|brotlidec|brotlicommon|xkbcommon|xkbcommon-x11|xcb.*|Xau|Xdmcp|X11.*|bsd|md))\.so.*$'
 missing=0
 while read -r soname _ path _; do
     [[ $soname =~ $host || $soname == linux-vdso* || $soname == /* ]] && continue
@@ -54,8 +53,10 @@ cp "$blood/../crates/thalvi-app/icons/icon.png" "$stage/thalvi-blood.png"
 cp "$blood/../LICENSE" "$stage/licenses/thalvi.txt"
 cp "$blood/LICENSE-webrtc" "$stage/licenses/webrtc.txt"
 for license in "$WGPU"/LICENSE*; do [[ -f $license ]] && cp "$license" "$stage/licenses/wgpu-native-$(basename "$license").txt"; done
+compgen -G "$stage/licenses/wgpu-native-*" >/dev/null || echo "warning: $WGPU has no LICENSE files, which wgpu-native's release leaves out: add them from its repository before publishing" >&2
 if [[ -n ${BLOOD_SOURCE:-} ]]; then cp "$BLOOD_SOURCE/LICENSE" "$stage/licenses/blood.txt"; fi
 
 package=$out/Thalvi-in-Blood_${version}_linux-x86_64.tar.gz
-tar -C "$out/linux" --owner=0 --group=0 -czf "$package" thalvi-blood
+# Modes that do not depend on the umask here.
+tar -C "$out/linux" --owner=0 --group=0 --mode=u=rwX,go=rX -czf "$package" thalvi-blood
 echo "$package: $(stat -c %s "$package") bytes"

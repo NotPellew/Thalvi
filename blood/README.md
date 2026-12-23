@@ -234,7 +234,9 @@ Blood links console programs only and takes no resources, so the script adds ico
 
 ### Linux
 
-**Untested:** written on Windows. `package/linux.sh` says what it needs.
+Needs what building both programs needs, and [`patchelf`](https://github.com/NixOS/patchelf/releases). `wgpu-native`'s release has
+no licence files; add them from its repository to `$WGPU` before publishing. As with Thalvi, a plain Hyprland session runs no login
+entries, so there `thalvi login` answers with an `exec-once` line for `hyprland.conf`.
 
 ```sh
 WGPU=~/wgpu-native BLOOD_SOURCE=~/blood package/linux.sh

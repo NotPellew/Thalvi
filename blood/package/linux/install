@@ -37,8 +37,8 @@ rm -rf "$to.old"
 
 cp "$to/$name.png" "$icons/$name.png"
 if [ -L "$link" ] || [ ! -e "$link" ]; then ln -sfn "$to/thalvi" "$link"; fi
-# What the format reads specially is escaped: a backslash twice over, because the file escapes it once more.
-program=$(printf '%s' "$to/thalvi" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\&/g' -e 's/%/%%/g')
+# What `Exec` reads specially gets a backslash, and the file wants each backslash doubled.
+program=$(printf '%s' "$to/thalvi" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
 cat >"$data/applications/$name.desktop" <<EOF
 [Desktop Entry]
 Type=Application
