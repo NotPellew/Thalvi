@@ -376,6 +376,8 @@ struct Driver<S: Source, H, C> {
     notes: Option<String>,
     /// A version whose install failed; automatic checks skip it, a manual check retries it.
     failed: Option<Version>,
+    /// The last cycle skipped the failed version instead of fetching it.
+    skipped: bool,
 }
 
 /// Whether the loop goes on.
@@ -455,6 +457,7 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
         reason = "one check's feed, download and failed-install skip are one sequence"
     )]
     async fn cycle(&mut self, manual: bool) -> Flow {
+        self.skipped = false;
         let channel = (self.config)().update_channel;
         if let Some(message) = self.source.unsupported() {
             self.pending = None;
@@ -500,17 +503,10 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
         };
         if !manual && self.failed.as_ref() == Some(&found.version) {
             // The same version whose install failed: fetch nothing, keep what was showing.
+            self.skipped = true;
             self.record("check", "none", took, channel, None);
             self.show(shown);
             return Flow::Continue;
-        }
-        if self
-            .failed
-            .as_ref()
-            .is_some_and(|failed| found.version > *failed)
-        {
-            // A newer version supersedes the one that failed.
-            self.failed = None;
         }
         self.record("check", "ok", took, channel, Some(&found.version));
         self.notes = found
@@ -645,6 +641,7 @@ pub async fn drive<S, H, C>(
         pending: None,
         notes: None,
         failed,
+        skipped: false,
     };
     tokio::pin!(usable);
     let mut waiting = true;
@@ -679,8 +676,14 @@ pub async fn drive<S, H, C>(
                 let flow = driver.cycle(matches!(request, Request::CheckNow)).await;
                 next_check = Some(Instant::now() + CHECK_EVERY);
                 while let Ok(request) = inbox.requests.try_recv() {
-                    if request != Request::CheckNow {
-                        backlog.push_back(request);
+                    match request {
+                        // A Retry that joined an automatic check which skipped the failed
+                        // version did not retry it: run a manual check.
+                        Request::CheckNow if driver.skipped => {
+                            backlog.push_back(Request::CheckNow);
+                        }
+                        Request::CheckNow => {}
+                        request => backlog.push_back(request),
                     }
                 }
                 flow
@@ -1620,6 +1623,61 @@ mod tests {
         );
         Rig::pass(CHECK_EVERY.as_secs()).await;
         assert_ne!(rig.phase(), Phase::Checking, "still not stuck a day later");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_during_an_automatic_check_that_skipped_still_retries() {
+        // The user clicks Retry while the first automatic check is still asking the feed.
+        // That check skips the failed version; the Retry must still run as a manual check.
+        let (rig, _) = restart_after_failed_install("No space left on device.");
+        rig.fake
+            .script()
+            .answers
+            .extend([Answer::Offer("0.2.0"), Answer::Offer("0.2.0")]);
+        rig.host.log().stops.push_back(Stop::Stopped);
+        rig.usable();
+        rig.until(|phase| *phase == Phase::Checking).await;
+        rig.updates.check_now();
+        Rig::pass(60).await;
+        let script = rig.fake.script();
+        assert_eq!(
+            script.downloads, 1,
+            "a Retry that arrives during an automatic check still retries the failed version"
+        );
+        assert_eq!(
+            script.installs,
+            [("0.2.0".to_owned(), b"package".to_vec())],
+            "and installs it"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_rollback_to_the_failed_version_stays_skipped() {
+        // A newer version is offered but its download fails; the feed then rolls back to the
+        // version whose install failed. That version must still be skipped.
+        let (rig, _) = restart_after_failed_install("No space left on device.");
+        rig.fake
+            .script()
+            .answers
+            .extend([Answer::Offer("0.3.0"), Answer::Offer("0.2.0")]);
+        rig.fake
+            .script()
+            .fetches
+            .extend([Fetch::Fail(Cause::Network, "The download failed.")]);
+        rig.usable();
+        Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
+        assert_eq!(
+            rig.fake.script().downloads,
+            1,
+            "the newer version was fetched (and the fetch failed)"
+        );
+        Rig::pass(CHECK_EVERY.as_secs()).await;
+        let script = rig.fake.script();
+        assert_eq!(
+            script.downloads, 1,
+            "a version whose install failed is not downloaded again even after a newer version was offered"
+        );
+        assert!(script.installs.is_empty(), "and it is not installed");
     }
 
     #[tokio::test(start_paused = true)]
