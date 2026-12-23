@@ -1,8 +1,8 @@
 // Pasting and switching apps, for Hyprland.
 #include "clipboard_linux.h"
+#include "desktop.h"
 #include "hyprland.h"
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,7 +11,6 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 enum { PASTED = 0, COPIED = 1 };
@@ -61,12 +60,12 @@ const char *hyprland_ask(const char *request) {
 }
 
 // Hyprland's address of the window in front, or 0.
-uint64_t thalvi_window_front(void) {
+uint64_t hyprland_window_front(void) {
     unsigned long long window = 0;
     return ask("activewindow") && sscanf(reply, "Window %llx", &window) == 1 ? window : 0;
 }
 
-// Whether the window `thalvi_window_front` just found is a terminal: those paste with Ctrl+Shift+V.
+// Whether the window `hyprland_window_front` just found is a terminal: those paste with Ctrl+Shift+V.
 static bool front_is_terminal(void) {
     static const char *const TERMINALS[] = {"kitty", "foot", "footclient", "alacritty", "org.wezfurlong.wezterm",
         "com.mitchellh.ghostty", "org.gnome.console", "org.gnome.terminal", "gnome-terminal-server",
@@ -83,7 +82,7 @@ static bool front_is_terminal(void) {
 
 // Presses the paste keys in `window` if it is still in front.
 static bool press_paste(uint64_t window) {
-    if (window == 0 || thalvi_window_front() != window) return false;
+    if (window == 0 || hyprland_window_front() != window) return false;
     char request[128];
     // Hyprland sends this to the window itself, so a switch right now cannot misdirect it.
     snprintf(request, sizeof request, "dispatch sendshortcut %s, V, address:0x%llx",
@@ -93,7 +92,7 @@ static bool press_paste(uint64_t window) {
 
 // Copies UTF-8 `text`, then pastes it if `window` is still in front. Text that was not pasted stays on
 // the clipboard for good.
-int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
+int32_t hyprland_window_paste(uint64_t window, const char *text, size_t length) {
     if (!clipboard_take(text, length)) return -EIO;
     if (press_paste(window)) return PASTED;
     clipboard_keep();
@@ -101,7 +100,7 @@ int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
 }
 
 // The same with the file at `path`, which stays on the clipboard either way.
-int32_t thalvi_window_paste_file(uint64_t window, const char *path, size_t length) {
+int32_t hyprland_window_paste_file(uint64_t window, const char *path, size_t length) {
     static const char PLAIN[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/";
     char uri[3 * PATH_MAX + 16] = "file://";
     size_t used = strlen(uri);
@@ -116,12 +115,20 @@ int32_t thalvi_window_paste_file(uint64_t window, const char *path, size_t lengt
 }
 
 // Presses Enter in `window` if it is still in front.
-int32_t thalvi_window_enter(uint64_t window) {
+int32_t hyprland_window_enter(uint64_t window) {
     char request[96];
-    if (window == 0 || thalvi_window_front() != window) return 1;
+    if (window == 0 || hyprland_window_front() != window) return 1;
     snprintf(request, sizeof request, "dispatch sendshortcut , Return, address:0x%llx", (unsigned long long)window);
     return hyprland_command(request) ? 0 : 1;
 }
+
+// Whatever the last paste or Enter did, it did at once.
+int32_t hyprland_window_settled(void) {
+    return PASTED;
+}
+
+// Hyprland asks nobody before a key is pressed.
+void hyprland_window_paste_keys(int32_t) {}
 
 // The value of `field` in the window description that starts at `from`, up to the line's end.
 static const char *window_field(const char *from, const char *field, size_t *length) {
@@ -136,7 +143,7 @@ static const char *window_field(const char *from, const char *field, size_t *len
 // Writes a field of `window` and returns its length; 0 when it is not in front any more.
 static uint64_t copy_field(uint64_t window, const char *field, char *out, size_t room) {
     size_t length;
-    if (window == 0 || thalvi_window_front() != window) return 0;
+    if (window == 0 || hyprland_window_front() != window) return 0;
     const char *value = window_field(reply, field, &length);
     if (!value) return 0;
     if (length > room) length = room;
@@ -145,17 +152,17 @@ static uint64_t copy_field(uint64_t window, const char *field, char *out, size_t
 }
 
 // The class of `window`.
-uint64_t thalvi_window_name(uint64_t window, char *out, size_t room) {
+uint64_t hyprland_window_name(uint64_t window, char *out, size_t room) {
     return copy_field(window, "\n\tclass: ", out, room);
 }
 
-uint64_t thalvi_window_title(uint64_t window, char *out, size_t room) {
+uint64_t hyprland_window_title(uint64_t window, char *out, size_t room) {
     return copy_field(window, "\n\ttitle: ", out, room);
 }
 
 // Whether `window` is a terminal; 0 when it is not in front any more.
-int32_t thalvi_window_terminal(uint64_t window) {
-    return window != 0 && thalvi_window_front() == window && front_is_terminal();
+int32_t hyprland_window_terminal(uint64_t window) {
+    return window != 0 && hyprland_window_front() == window && front_is_terminal();
 }
 
 static bool in_lines(const char *lines, size_t total, const char *wanted, size_t length) {
@@ -170,7 +177,7 @@ static bool in_lines(const char *lines, size_t total, const char *wanted, size_t
 
 // Brings the most recently used window with one of these classes to the front, then presses the app's
 // shortcut. All lists are lines.
-int32_t thalvi_app_focus(const char *classes, size_t classes_length, const char *, size_t, const char *keys, size_t keys_length) {
+int32_t hyprland_app_focus(const char *classes, size_t classes_length, const char *, size_t, const char *keys, size_t keys_length) {
     char modifiers[64] = "", key_name[32] = "", request[256];
     for (size_t at = 0; at < keys_length;) {
         const char *end = memchr(keys + at, '\n', keys_length - at);
@@ -203,55 +210,8 @@ int32_t thalvi_app_focus(const char *classes, size_t classes_length, const char 
     }
     if (!found) return NOT_OPEN;
     snprintf(request, sizeof request, "dispatch focuswindow address:0x%llx", found);
-    if (!hyprland_command(request) || thalvi_window_front() != found) return NOT_FOCUSED;
+    if (!hyprland_command(request) || hyprland_window_front() != found) return NOT_FOCUSED;
     if (!*key_name) return 0;
     snprintf(request, sizeof request, "dispatch sendshortcut %s, %s, address:0x%llx", modifiers, key_name, found);
     return hyprland_command(request) ? 0 : NO_SUCH_KEY;
-}
-
-// Starts `program` with one argument, or none for a null one; nonzero when it cannot be started.
-static int32_t start(const char *program, const char *argument) {
-    int failure[2], reason = 0;
-    if (pipe2(failure, O_CLOEXEC) != 0) return 1;
-    pid_t child = fork();
-    if (child == 0) {
-        // A second process, so that the program is nobody's child and is never waited for.
-        if (fork() != 0) _exit(0);
-        setsid();
-        close_range(STDERR_FILENO + 1, ~0U, CLOSE_RANGE_CLOEXEC);
-        execlp(program, program, argument, nullptr);
-        reason = errno;
-        write(failure[1], &reason, sizeof reason);
-        _exit(127);
-    }
-    close(failure[1]);
-    while (child > 0 && waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
-    // A started program closes the pipe without a word.
-    while (read(failure[0], &reason, sizeof reason) < 0 && errno == EINTR) {}
-    close(failure[0]);
-    return child > 0 && reason == 0 ? 0 : 1;
-}
-
-// Starts the settings window, which is next to this program, or in `settings` where both are built.
-int32_t thalvi_app_settings(void) {
-    static const char *const PLACES[] = {"thalvi-settings", "settings/thalvi-settings"};
-    char path[PATH_MAX + 32];
-    ssize_t length = readlink("/proc/self/exe", path, PATH_MAX);
-    if (length <= 0) return 1;
-    path[length] = 0;
-    char *name = strrchr(path, '/') + 1;
-    for (size_t i = 0; i < sizeof PLACES / sizeof *PLACES; i++) {
-        strcpy(name, PLACES[i]);
-        if (access(path, X_OK) == 0) return start(path, nullptr);
-    }
-    return 1;
-}
-
-// Opens a web address in the default browser; nonzero when nothing can open it.
-int32_t thalvi_url_open(const char *url, size_t length) {
-    char address[4096];
-    if (length >= sizeof address) return 1;
-    memcpy(address, url, length);
-    address[length] = 0;
-    return start("xdg-open", address);
 }

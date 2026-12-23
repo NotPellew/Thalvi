@@ -57,7 +57,7 @@ test "each pull request is picked from the menu, and the user hears which were n
                 gap = std.num.max(gap, now - last)
                 last = now
             }
-            let place = match where { .Nowhere => "nowhere", .Pasted => "pasted", .Sent => "sent", .Unsent => "unsent" }
+            let place = match where { .Nowhere => "nowhere", .Pasted => "pasted", .Sent => "sent", .Unsent => "unsent", .Copied => "copied" }
             std.test.assert_eq(text, "$place: $said", "$landed: $note")
             std.test.assert_eq(text, FakeApps.calls(), calls)
             assert std.sys.Clock.now() <= most * 1_000_000 && gap <= 20_000_000

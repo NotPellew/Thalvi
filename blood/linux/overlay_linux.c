@@ -4,6 +4,7 @@
 #include "overlay_linux.h"
 #include "generated/viewporter.h"
 #include "generated/wlr-layer-shell-unstable-v1.h"
+#include "desktop.h"
 #include "hyprland.h"
 #include <poll.h>
 #include <stdint.h>
@@ -285,10 +286,8 @@ static uint32_t focused_monitor(char name[32]) {
     return 0;
 }
 
-void thalvi_overlay_hide(void);
-
 // Picks the focused monitor and returns its scale in percent, or 0 when there can be no overlay.
-uint32_t thalvi_overlay_place(void) {
+uint32_t hyprland_overlay_place(void) {
     char name[32];
     uint32_t percent = focused_monitor(name);
     if (percent == 0) return 0;
@@ -301,7 +300,7 @@ uint32_t thalvi_overlay_place(void) {
     for (screen_t *s = way.screens; s < way.screens + MAX_SCREENS; s++) {
         if (s->id != 0 && strcmp(s->name, name) == 0) next = s;
     }
-    if (next != screen) thalvi_overlay_hide();
+    if (next != screen) hyprland_overlay_hide();
     screen = next;
     if (!screen) return 0;
     if (!screen->surface) {
@@ -313,9 +312,9 @@ uint32_t thalvi_overlay_place(void) {
     return resize((WIDTH * scale + 60) / 120, (HEIGHT * scale + 60) / 120) ? percent : 0;
 }
 
-// Shows premultiplied RGBA pixels at the top of the monitor `thalvi_overlay_place` picked, one to a pixel
+// Shows premultiplied RGBA pixels at the top of the monitor `hyprland_overlay_place` picked, one to a pixel
 // of the monitor. Negative on failure.
-int32_t thalvi_overlay_show(uint32_t w, uint32_t h, const uint8_t *rgba, size_t length) {
+int32_t hyprland_overlay_show(uint32_t w, uint32_t h, const uint8_t *rgba, size_t length) {
     if (!screen || !screen->surface || length != (size_t)w * h * 4) return -1;
     // A rounded scale makes the picture a little larger or smaller than its place; its edges are empty.
     memset(latest, 0, (size_t)width * height * 4);
@@ -348,7 +347,7 @@ void overlay_catch_up(void) {
 }
 
 // Surfaces stay, with an empty picture: Hyprland moves the keyboard focus when one goes.
-void thalvi_overlay_hide(void) {
+void hyprland_overlay_hide(void) {
     waiting = false;
     if (!way.display) return;
     if (screen && screen->mapped) attach(screen, way.empty, 1, 1);

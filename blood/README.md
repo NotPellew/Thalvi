@@ -60,10 +60,17 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
   copies and deletes saved dictations.
 
-It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
+It runs on Windows 11 and on Linux with Hyprland or, with less, GNOME on Wayland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), the keys
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), and sound output (`win/cue_win.c`, `linux/cue_linux.c`).
+
+`linux/host_linux.c` chooses the desktop when `thalvi` starts and passes every call to its functions, all listed in
+`linux/desktop.h`: `hyprland_*` in the files above, `gnome_*` in `linux/*_gnome.c`. As in Thalvi itself, GNOME gives an app no
+keys and no name of the window in front. So the wake word starts a dictation, the text is copied, and corrections, pull requests,
+app styles and switching apps do not work. With `"gnome_paste": true` in the settings, GNOME asks once whether Thalvi may
+press keys, and the text is then pasted into whatever has the focus. Overlay and clipboard go through XWayland, because a
+Wayland window would take the focus. Any other desktop gets a message, and `thalvi` ends.
 
 The tray and the desktop's dark or light setting come over D-Bus, through `libsystemd` (sd-bus, `linux/bus_linux.c`). `libdbus` loads that library itself on the usual desktops, so nothing
 weighs less, and GIO would bring in all of GLib.
@@ -95,7 +102,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - A button that installs the chat model; until then `thalvi chat install` does it.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
-- On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
+- On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.
 
 - In the settings window: everything that needs the running program or a download. That is the listening switch, the microphone's
   name and level, the last dictation, suggested corrections, model and wake word downloads with their state, updates, the
@@ -124,8 +131,8 @@ blood build thalvi_settings.main -o thalvi-settings.exe
 
 ### Linux
 
-Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`), the systemd
-headers (`libsystemd-dev`) and, to dictate, Hyprland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
+Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`), the headers
+of XCB (`libxcb1-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
 DejaVu Sans, and DejaVu Sans Mono or Liberation Mono. Without them it shows no text; dictation still works.
 
 Build the compiler with the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19), here unpacked in

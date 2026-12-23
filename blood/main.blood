@@ -90,6 +90,10 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() != 0 && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
+            if Lack.Support.reason() is .Some(why) {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            }
             let clip: Option<audio.WavClip> = if args.len() == 2 { .Some(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?) } else { .None }
             provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } {
                 dictate(SettingsFile { path: settings_path(), data: data_folder(), clips: clips_folder() }, clip)?
