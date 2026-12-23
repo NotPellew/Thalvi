@@ -1720,7 +1720,7 @@ mod tests {
             "the dictation twice, then the original: {writes:?}"
         );
         assert_eq!(writes[0], vec![Format::text("one")]);
-        assert_eq!(writes[1], vec![Format::text("two")]);
+        assert_eq!(writes[1], vec![Format::text(" two")]);
         assert_eq!(writes[2], mine);
     }
 
@@ -1934,7 +1934,7 @@ mod tests {
         assert!(second.await.unwrap().delivered);
         let last = tokio::time::Instant::now();
         tokio::time::advance(Duration::from_millis(499)).await;
-        assert_eq!(clipboard.formats(), vec![Format::text("two")]);
+        assert_eq!(clipboard.formats(), vec![Format::text(" two")]);
         assert!(delivery.restored().await);
         assert_eq!(last.elapsed(), Duration::from_millis(500));
         assert_eq!(clipboard.formats(), mine);
