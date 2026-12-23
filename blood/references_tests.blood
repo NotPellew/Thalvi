@@ -1,0 +1,74 @@
+namespace thalvi
+
+test "only the number of a pull request ends a piece" {
+    let cases: Vec<(str, Vec<(str, u32)>, str)> = [
+        ("look at PR #1114 please", [("look at PR #1114", 1114)], " please"),
+        ("pull request #7.", [("pull request #7", 7)], "."),
+        ("Pr #3 and PULL REQUEST #4", [("Pr #3", 3), (" and PULL REQUEST #4", 4)], ""),
+        ("PR #1114", [("PR #1114", 1114)], ""),
+        ("see #12 and issue #5", [], "see #12 and issue #5"),
+        ("SPR #12 and PR#12 and PR  #12", [], "SPR #12 and PR#12 and PR  #12"),
+        ("PR #12abc, PR #12-3, PR #0, PR #", [], "PR #12abc, PR #12-3, PR #0, PR #"),
+        ("PR #99999999999", [], "PR #99999999999"),
+        ("über PR #5", [("über PR #5", 5)], ""),
+    ]
+    for (text, leads, rest) in cases {
+        let cut = cut_references(text)
+        std.test.assert_eq(text, cut, Cut { leads: leads.clone(), rest: rest.clone() })
+        assert cut.whole() == text
+    }
+}
+
+test "each pull request is picked from the menu, and the user hears which were not" {
+    let one = Shown { fields: [], offered: [3] }
+    let blind = Shown { fields: [], menu: .Unreadable }
+    // The apps, Enter, the text, where it landed, the note, what was done, and the longest it may take in ms.
+    let cases: Vec<(Shown, bool, str, str, str, Vec<str>, u64)> = [
+        (Shown { fields: [], offered: [1114] }, false, "look at PR #1114 please", "pasted", "Pasted",
+            ["paste \"look at PR #1114\"", "menu 7 Pull requests", "tab", "paste \"please\""], 300),
+        (Shown { fields: [] }, false, "look at PR #1114 please", "pasted", "Pasted. PR #1114 wasn't linked: the app offered no matching pull request.",
+            ["paste \"look at PR #1114\"", "menu 7 Pull requests", "paste \" please\""], 3_100),
+        (Shown { fields: [], menu: .Selected("Open #1115 About #1114") }, false, "PR #1114", "pasted", "Pasted. PR #1114 wasn't linked: the app offered no matching pull request.",
+            ["paste \"PR #1114\"", "menu 7 Pull requests"], 3_100),
+        (Shown { fields: [], menu: .Waiting }, false, "PR #1114", "pasted", "Pasted. PR #1114 wasn't linked: the app offered no matching pull request.",
+            ["paste \"PR #1114\"", "menu 7 Pull requests"], 3_100),
+        (Shown { fields: [], offered: [3, 4] }, true, "PR #3 and pull request #4", "sent", "Sent",
+            ["paste \"PR #3\"", "menu 7 Pull requests", "tab", "paste \"and pull request #4\"", "tab", "enter"], 600),
+        (one, true, "PR #3 and pull request #4", "pasted",
+            "Pasted. PR #4 wasn't linked: the app offered no matching pull request. Thalvi didn't press Enter, so you can check it first.",
+            ["paste \"PR #3\"", "menu 7 Pull requests", "tab", "paste \"and pull request #4\""], 3_400),
+        (Shown { fields: [], offered: [1114] }, false, "PR #1114", "pasted", "Pasted", ["paste \"PR #1114\"", "menu 7 Pull requests", "tab"], 100),
+        (blind, false, "PR #1 and PR #2 done", "pasted", "Pasted. Thalvi can't read this app's pull request menu, so the number stays as text.",
+            ["paste \"PR #1\"", "menu 7 Pull requests", "paste \" and PR #2 done\""], 300),
+        (Shown { fields: [], offered: [1], pick: .WindowChanged }, false, "PR #1 done", "nowhere",
+            "Copied, because the window changed. Part of the text was already pasted.", ["paste \"PR #1\"", "menu 7 Pull requests", "tab", "copy \"PR #1 done\""], 100),
+        (Shown { fields: [], offered: [1], pastes: 1 }, true, "PR #1 done", "nowhere",
+            "Copied, because the window changed. Part of the text was already pasted.",
+            ["paste \"PR #1\"", "menu 7 Pull requests", "tab", "paste \"done\"", "copy \"PR #1 done\""], 300),
+        (Shown { fields: [], pastes: 0 }, false, "PR #1 done", "nowhere", "Copied, because the window changed", ["paste \"PR #1\"", "copy \"PR #1 done\""], 100),
+    ]
+    for (shown, enter, text, landed, note, calls, most) in cases {
+        let script = shown.clone()
+        provide { FakeApps.Script(script), std.sys.Clock.Test } {
+            // The longest the caller waited for its turn.
+            let (last, gap) = (0u64, 0u64)
+            let (where, said) = paste_linking(7, cut_references(text), enter) {
+                let now = std.sys.Clock.now()
+                gap = std.num.max(gap, now - last)
+                last = now
+            }
+            let place = match where { .Nowhere => "nowhere", .Pasted => "pasted", .Sent => "sent", .Unsent => "unsent" }
+            std.test.assert_eq(text, "$place: $said", "$landed: $note")
+            std.test.assert_eq(text, FakeApps.calls(), calls)
+            assert std.sys.Clock.now() <= most * 1_000_000 && gap <= 20_000_000
+        }
+    }
+}
+
+test "only an app the settings name links pull requests" {
+    let apps = ReferenceApps.from_settings(r#"{"apps": {
+        "t3": {"classes": ["t3code"], "executables": ["T3 Code.exe"], "references": "t3-pull-request"},
+        "other": {"executables": ["Code.exe"]}, "none": {"executables": ["x.exe"], "references": null}}}"#)?
+    for (app, links) in [("t3 code.EXE", true), ("T3Code", true), ("Code.exe", false), ("x.exe", false), ("", false)] { std.test.assert_eq(app, apps.links(app), links) }
+    assert !ReferenceApps.from_settings("{}")?.links("T3 Code.exe")
+}
