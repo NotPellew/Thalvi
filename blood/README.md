@@ -25,6 +25,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   its prompt for the app or the first words. If that fails, the words are copied. The cleanup of dictations, when it is on, gives
   up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
   key stops either and drops the text (`writing.blood`).
+- **Speech model on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
+  words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. It needs
+  a fast processor: an i7-10510U takes about a second for each second of speech, and with other work running the dictation stops.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
@@ -93,6 +96,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 - Suggesting the names that the user corrected: they are found, but no window shows them yet.
 - A button that installs the chat model; until then `thalvi chat install` does it.
+- Whisper Turbo, and the graphics card for speech models.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.

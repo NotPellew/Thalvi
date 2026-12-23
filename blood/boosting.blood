@@ -1,0 +1,161 @@
+/// Favours the user's word list while a speech model picks its tokens: NeMo's phrase tree, fused into the greedy search.
+namespace thalvi
+
+/// The most tokens one encoded frame may emit.
+pub const MAX_TOKENS_PER_FRAME: u64 = 10
+/// What a phrase's first token earns, and how much of it every later one does.
+priv const CONTEXT_SCORE: f32 = 1.0
+priv const DEPTH_SCALING: f32 = 2.0
+/// Weight of the tree against the model. At NeMo's 1.0, no "Cybrex2" came out.
+priv const ALPHA: f32 = 2.0
+/// The most entries a word list may hold and the longest one, in characters, as in Thalvi's settings.
+priv const MAX_PHRASES: u64 = 100
+priv const MAX_PHRASE_CHARS: u64 = 40
+
+/// Starts a word in the model's pieces.
+pub const WORD_START: str = "\u{2581}"
+
+@derive(Copy)
+priv struct Arc { token: u64, to: u64 }
+
+priv struct Prefix {
+    next: Vec<Arc> = []
+    /// What the token into this node earns, and what the path to it did.
+    arc: f32 = 0.0
+    score: f32 = 0.0
+    /// The node of the longest proper suffix that is also in the tree.
+    fail: u64 = 0
+    /// Takes back, when the match is given up, what the path earned beyond its suffix.
+    backoff: f32 = 0.0
+    ends: bool = false
+}
+
+/// The listed phrases as paths of tokens. A place in it is the longest listed prefix the text ends with; 0 is none.
+pub struct PhraseTree { priv nodes: Vec<Prefix> }
+
+/// The word list in Thalvi's settings.
+pub fn word_list(json: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return out }
+    let .Some(phrases) = stt.opt_field("phrases")? else { return out }
+    while phrases.next_elem()? is .Some(phrase) { out.push(phrase.as_str()?) }
+    out
+}
+
+/// Cuts `text` into the longest pieces that match; `.None` when some character has none.
+priv fn tokenize(text: str, ids: Map<str, u64>, longest: u64) -> Option<Vec<u64>> {
+    let tokens: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min(text.len(), at + longest)
+        let found = false
+        while end > at && !found {
+            if text.is_char_boundary(end) {
+                if ids.lookup(text[at..end]) is .Some(token) {
+                    tokens.push(token)
+                    found = true
+                    break
+                }
+            }
+            end -= 1
+        }
+        if !found { return .None }
+        at = end
+    }
+    .Some(tokens)
+}
+
+priv fn PhraseTree.child(t: PhraseTree, at: u64, token: u64) -> Option<u64> {
+    for arc in t.nodes[at].next { if arc.token == token { return .Some(arc.to) } }
+    .None
+}
+
+/// The tree of `phrases` in terms of `pieces`, whose place is their token. A phrase that no pieces spell cannot be heard as
+/// listed and is left out.
+pub fn PhraseTree.new(phrases: [str], pieces: [str]) -> PhraseTree {
+    let ids: Map<str, u64> = Map.new()
+    let longest: u64 = 0
+    for i in 0..pieces.len() {
+        if !pieces[i].is_empty() && !ids.contains(pieces[i]) { ids.insert(pieces[i].clone(), i) }
+        longest = std.num.max(longest, pieces[i].len())
+    }
+    let t = PhraseTree { nodes: [Prefix {}] }
+    for p in 0..std.num.min(phrases.len(), MAX_PHRASES) {
+        let length: u64 = 0
+        for _ in phrases[p].trim().chars() { length += 1 }
+        if length > MAX_PHRASE_CHARS { continue }
+        let spelled = ""
+        for word in phrases[p].split(" ") { if !word.trim().is_empty() { spelled.push("$WORD_START${word.trim()}") } }
+        let .Some(tokens) = tokenize(spelled, ids, longest) else { continue }
+        if tokens.is_empty() { continue }
+        let at: u64 = 0
+        for depth in 0..tokens.len() {
+            if t.child(at, tokens[depth]) is .Some(child) { at = child; continue }
+            let arc = ALPHA * (if depth == 0 { CONTEXT_SCORE } else { CONTEXT_SCORE * DEPTH_SCALING + (depth + 1).to_f32().ln() })
+            let child = t.nodes.len()
+            t.nodes.push(Prefix { arc, score: t.nodes[at].score + arc })
+            t.nodes[at].next.push(Arc { token: tokens[depth], to: child })
+            at = child
+        }
+        t.nodes[at].ends = true
+    }
+    t.link()
+    t
+}
+
+/// Fills in the suffixes breadth first, and what giving up a match costs. A finished phrase takes nothing back.
+priv fn PhraseTree.link(mut t: PhraseTree) {
+    let queue: Vec<u64> = [0]
+    let next: u64 = 0
+    while next < queue.len() {
+        let at = queue[next]
+        next += 1
+        for i in 0..t.nodes[at].next.len() {
+            let arc = t.nodes[at].next[i]
+            let fail: u64 = 0
+            let up = at
+            while up != 0 && fail == 0 {
+                up = t.nodes[up].fail
+                fail = t.child(up, arc.token) ?? 0
+            }
+            t.nodes[arc.to].fail = fail
+            if !t.nodes[arc.to].ends { t.nodes[arc.to].backoff = t.nodes[fail].score - t.nodes[arc.to].score }
+            queue.push(arc.to)
+        }
+    }
+}
+
+/// The token that follows, or `.None` for the blank, whose score is the last. The model alone decides between the two,
+/// and the tree only reorders the tokens. `place` is where the text so far stands in the tree.
+pub fn PhraseTree.pick(t: PhraseTree, mut place: u64, scores: [f32]) -> Option<u64> requires scores.len() > 0 {
+    let blank = scores.len() - 1
+    let plain: u64 = 0
+    for i in 1..scores.len() { if scores[i] > scores[plain] { plain = i } }
+    if plain == blank { return .None }
+    // Giving up a match costs what it earned, and the shorter one left over may still go on.
+    let listed: Vec<(u64, f32, u64)> = []
+    let back: f32 = 0.0
+    let at = place
+    loop {
+        for arc in t.nodes[at].next {
+            let known = false
+            for (token, _, _) in listed { if token == arc.token { known = true } }
+            if !known { listed.push((arc.token, back + t.nodes[arc.to].arc, arc.to)) }
+        }
+        if at == 0 { break }
+        back += t.nodes[at].backoff
+        at = t.nodes[at].fail
+    }
+    let best = plain
+    let score = scores[plain] + back
+    let next: u64 = 0
+    for (token, bonus, to) in listed {
+        if scores[token] + bonus > score {
+            best = token
+            score = scores[token] + bonus
+            next = to
+        }
+    }
+    place = next
+    .Some(best)
+}

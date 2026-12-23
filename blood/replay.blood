@@ -1,0 +1,234 @@
+/// Feeds Parakeet, whose encoder hears a whole stretch of speech at once. For text while the user speaks, the end of the
+/// stretch is heard again and again: all but its newest frames are committed, and those are replaced each time.
+namespace thalvi
+
+/// Samples in one encoded frame, 80 ms.
+priv const REPLAY_FRAME: u64 = 1_280
+/// Feature frames of silence heard after the audio, so that the encoder brings out the newest words instead of taking the
+/// cut for speech that goes on.
+priv const PAD: u64 = 80
+/// Frames heard again before the committed text, for a word's onset.
+priv const LEFT: u64 = 8
+/// Frames a window holds before all but the newest `REVISE` are committed; those still gain from the audio after them.
+priv const COMMIT: u64 = 24
+priv const REVISE: u64 = 16
+/// Frames of words a preview may lose against the last one before the stretch is heard whole.
+priv const LOST: u64 = 8
+/// Frames committed without a token that mean the search lost the speech.
+priv const QUIET_FRAMES: u64 = 24
+/// Frames a stretch may hold and still be heard whole at its end.
+priv const WHOLE: u64 = 120
+/// Where the part of a longer one that is heard again at its end may start, in frames before the newest.
+priv const TAIL: u64 = 100
+priv const REWIND: u64 = 24
+
+/// What is known of the stretch so far.
+pub struct Replay {
+    /// The committed frames, and the search after them.
+    priv prefix: Vec<Vec<u64>> = []
+    priv anchor: Search = Search {}
+    /// Frames committed since the last one with a token.
+    priv quiet: u64 = 0
+    /// What the last snapshot showed.
+    priv shown: Vec<Vec<u64>> = []
+}
+
+priv fn frames_in(audio: [f32]) -> u64 { (audio.len() + REPLAY_FRAME - 1) / REPLAY_FRAME }
+
+/// Hears `audio` with silence after it. `count` covers only the audio's own frames.
+priv fn Transducer.hear_padded(t: Transducer, audio: [f32]) -> Encoded needs { OnnxSys } fails { SpeechError } {
+    // Quiet speech would fall below what NeMo adds before the logarithm.
+    let loud: Vec<f32> = Vec.with_capacity(audio.len())
+    for s in audio { loud.push(s * 16.0) }
+    let features = t.tables.whole(loud)
+    for _ in 0..PAD * MEL_BINS { features.push(0.0) }
+    let heard = t.encoder.encode_window(features, features.len() / MEL_BINS, -1)?
+    heard.count = std.num.min(heard.count, frames_in(audio))
+    heard
+}
+
+priv fn has_tokens(frames: Vec<Vec<u64>>) -> bool {
+    for tokens in frames { if !tokens.is_empty() { return true } }
+    false
+}
+
+/// The frames up to the last one with a token.
+priv fn reach(frames: Vec<Vec<u64>>) -> u64 {
+    let end = frames.len()
+    while end > 0 && frames[end - 1].is_empty() { end -= 1 }
+    end
+}
+
+/// Commits the frames that now have audio enough after them, and returns all with the tentative ones.
+priv fn Replay.commit(mut r: Replay, model: Transducer, audio: [f32]) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let start = r.prefix.len()
+    let offset = start - std.num.min(start, LEFT)
+    let heard = model.hear_padded(audio[offset * REPLAY_FRAME..audio.len()])?
+    let from = start - offset
+    let search = r.anchor.clone()
+    let all = r.prefix.clone()
+    let cut = if heard.count >= from + COMMIT { heard.count - REVISE } else { from }
+    if cut > from {
+        search.run(model, heard, from, cut, mut all)?
+        let spoke = false
+        for i in start..all.len() { if !all[i].is_empty() { spoke = true } }
+        r.quiet = if spoke { 0 } else { r.quiet + cut - from }
+        // A stretch without any word yet stays open, for one that needs more audio to come out.
+        if has_tokens(all) {
+            r.anchor = search.clone()
+            r.prefix = all.clone()
+        }
+    }
+    if heard.count > cut { search.run(model, heard, cut, heard.count, mut all)? }
+    all
+}
+
+/// Hears the whole stretch afresh.
+priv fn whole_stretch(model: Transducer, audio: [f32], mut search: Search) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let heard = model.hear_padded(audio)?
+    let frames: Vec<Vec<u64>> = []
+    search.run(model, heard, 0, heard.count, mut frames)?
+    frames
+}
+
+/// Takes `frames`, all of the stretch, for the committed ones.
+priv fn Replay.adopt(mut r: Replay, frames: Vec<Vec<u64>>, search: Search) {
+    r.quiet = 0
+    r.prefix = frames.clone()
+    r.anchor = search.clone()
+}
+
+/// The tokens of the stretch `audio` so far. `speech` tells whether some was heard since the last snapshot.
+pub fn Replay.snapshot(mut r: Replay, model: Transducer, audio: [f32], speech: bool) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let search = Search {}
+    let all: Vec<Vec<u64>> = []
+    if speech && r.quiet >= QUIET_FRAMES {
+        all = whole_stretch(model, audio, mut search)?
+        r.adopt(all, search)
+    } else {
+        all = r.commit(model, audio)?
+        if reach(all) + LOST <= reach(r.shown) {
+            // At some lengths the encoder hears no words at all, so this only counts when it hears more.
+            let afresh = whole_stretch(model, audio, mut search)?
+            if reach(afresh) > reach(all) {
+                r.adopt(afresh, search)
+                all = move afresh
+            }
+        }
+    }
+    r.shown = all.clone()
+    all
+}
+
+/// The final tokens of the stretch `audio`.
+pub fn Replay.finish(mut r: Replay, model: Transducer, audio: [f32]) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let search = Search {}
+    if frames_in(audio) > WHOLE {
+        if tail_start(r.shown, frames_in(audio), model.pieces) is .Some(start) {
+            let offset = start - std.num.min(start, LEFT)
+            let frames = whole_stretch(model, audio[offset * REPLAY_FRAME..audio.len()], mut search)?
+            if has_tokens(frames) { return join_tail(r.shown, frames, start, offset, model.pieces) }
+            search = Search {}
+        }
+    }
+    let frames = whole_stretch(model, audio, mut search)?
+    // The stretch may yet go on.
+    r.adopt(frames, search)
+    frames
+}
+
+priv fn begins_word(token: u64, pieces: [str]) -> bool { token < pieces.len() && pieces[token].starts_with(WORD_START) }
+
+/// The last frame at least `REWIND` and at most `TAIL` before `end` that begins with a word.
+priv fn tail_start(shown: Vec<Vec<u64>>, end: u64, pieces: [str]) -> Option<u64> {
+    let first = end - std.num.min(end, TAIL)
+    let at = end - std.num.min(end, REWIND) + 1
+    while at > first {
+        at -= 1
+        if at < shown.len() && !shown[at].is_empty() && begins_word(shown[at][0], pieces) { return .Some(at) }
+    }
+    .None
+}
+
+/// A word and its first token: number `token` of `frame`.
+priv struct PlacedWord {
+    frame: u64
+    token: u64
+    text: str
+}
+
+/// The words of the frames from `from` on, which count from there.
+priv fn words_in(frames: Vec<Vec<u64>>, from: u64, pieces: [str]) -> Vec<PlacedWord> {
+    let out: Vec<PlacedWord> = []
+    for f in from..frames.len() {
+        for t in 0..frames[f].len() {
+            let id = frames[f][t]
+            if id >= pieces.len() { continue }
+            if begins_word(id, pieces) { out.push(PlacedWord { frame: f - from, token: t, text: "" }) }
+            if !out.is_empty() {
+                let last = out.len() - 1
+                out[last].text.push(pieces[id])
+            }
+        }
+    }
+    out
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The word up to the frame `cut` that both hear, as its place in each. The words after it tell repeated ones apart.
+priv fn overlap(shown: Vec<PlacedWord>, heard: Vec<PlacedWord>, cut: u64) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    let most: u64 = 0
+    let nearest: u64 = 0
+    let left = shown.len()
+    while left > 0 {
+        left -= 1
+        if shown[left].frame > cut { continue }
+        for right in 0..heard.len() {
+            if heard[right].frame > shown[left].frame + LEFT { break }
+            let same: u64 = 0
+            while left + same < shown.len() && right + same < heard.len() && shown[left + same].text == heard[right + same].text
+                && apart(shown[left + same].frame, heard[right + same].frame) <= LEFT { same += 1 }
+            let distance = apart(shown[left].frame, heard[right].frame)
+            if same > most || (same > 0 && same == most && distance < nearest) {
+                best = .Some((left, right))
+                most = same
+                nearest = distance
+            }
+        }
+    }
+    best
+}
+
+/// `shown` up to the word at the frame `start`, and from there what was heard again from the frame `offset` on.
+priv fn join_tail(shown: Vec<Vec<u64>>, heard: Vec<Vec<u64>>, start: u64, offset: u64, pieces: [str]) -> Vec<Vec<u64>> {
+    let live = words_in(shown, offset, pieces)
+    let tail = words_in(heard, 0, pieces)
+    let cut = start - offset
+    // Where the shown text stops, as a frame and a token in it, and where the tail goes on.
+    let (left, left_token, right, right_token) = (cut, 0u64, heard.len(), 0u64)
+    if overlap(live, tail, cut) is .Some((a, b)) {
+        left = live[a].frame
+        left_token = live[a].token
+        right = tail[b].frame
+        right_token = tail[b].token
+    } else {
+        for word in tail { if word.frame >= cut { right = word.frame; right_token = word.token; break } }
+    }
+    let keep = offset + left
+    let join = offset + right
+    let before = std.num.min(keep, join)
+    let out: Vec<Vec<u64>> = []
+    for f in 0..before { out.push(shown[f].clone()) }
+    while out.len() < join { out.push([]) }
+    if right == heard.len() { return out }
+    // When the tail has the shared word earlier, the shown tokens it displaces go into its frame.
+    let joined: Vec<u64> = []
+    for f in before..keep { for token in shown[f] { joined.push(token) } }
+    for t in 0..left_token { joined.push(shown[keep][t]) }
+    for t in right_token..heard[right].len() { joined.push(heard[right][t]) }
+    out.push(move joined)
+    for f in right + 1..heard.len() { out.push(heard[f].clone()) }
+    out
+}

@@ -55,3 +55,22 @@ test "the detector matches WebRTC's own, state and all" {
     assert trace(20, 2) == (9_698_690_451_971_155_434, 732)
     assert trace(20, 3) == (11_004_100_002_206_006_164, 684)
 }
+
+test "the eager mode takes quiet hiss for speech for longer" {
+    let (strict, eager) = (Voice.new(), Voice.eager())
+    let state: u32 = 1
+    // Whether each 80 ms frame has a part with speech.
+    let heard: Vec<(bool, bool)> = []
+    for _ in 0..2u64 {
+        let (by_strict, by_eager) = (false, false)
+        for _ in 0..4u64 {
+            let part: [i16; 320] = [0; 320]
+            for i in 0..320u64 { part[i] = (draw(mut state) % 101 - 50).to_i16() }
+            if strict.hears(part) { by_strict = true }
+            if eager.hears(part) { by_eager = true }
+        }
+        heard.push((by_strict, by_eager))
+    }
+    // As WebRTC's own code has it.
+    assert heard[0] == (true, true) && heard[1] == (false, true)
+}

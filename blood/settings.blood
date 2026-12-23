@@ -2,7 +2,7 @@ namespace thalvi
 
 /// What Thalvi's settings say about dictating. Both apps read the same file.
 pub struct Settings {
-    server: Server
+    recognizer: Recognizer
     endings: Endings
     tasks: Tasks
     rules: Rules
@@ -21,7 +21,7 @@ pub struct Settings {
 /// `data` is Thalvi's data folder.
 pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, NoServer, WritingRefused } {
     Settings {
-        server: Server.from_settings(json)?
+        recognizer: Recognizer.from_settings(json)?
         endings: Endings.from_settings(json)?
         tasks: Tasks.from_settings(json)?
         rules: Rules.from_settings(json)?

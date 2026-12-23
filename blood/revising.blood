@@ -1,0 +1,137 @@
+/// Text from an encoder that hears whole stretches of speech: it is revised while the user speaks, and final once they pause.
+/// The voice detector finds the pauses, and keeps what the model makes of noise from becoming words.
+namespace thalvi
+
+/// Samples from one preview to the next.
+priv const UPDATE: u64 = 2_560
+/// Quiet that ends a stretch.
+priv const PAUSE: u64 = 10_240
+/// Encoded frames without a token that the pause must show too.
+priv const PAUSE_FRAMES: u64 = 8
+/// Quiet audio kept when a stretch turned out to have no words: noise must not make it grow, and a quiet word that the
+/// detector missed still has its start.
+priv const WORDLESS_TAIL: u64 = 20_480
+/// Frames of speech in a row that a stretch needs for words. Hum passes the detector for one or two.
+priv const VOICED_FRAMES: u64 = 3
+
+pub struct Revising {
+    priv replay: Replay
+    priv audio: Vec<f32>
+    /// Samples since the last preview, since the last speech, and of digital silence.
+    priv waiting: u64
+    priv quiet: u64
+    priv zeros: u64
+    priv shown: str
+    /// Speech was heard since the last preview, for so many frames in a row, and once for long enough.
+    priv spoke: bool
+    priv speaking: u64
+    priv voiced: bool
+    priv voice: Voice
+}
+
+pub fn Revising.new() -> Revising {
+    Revising { replay: Replay {}, audio: [], waiting: 0, quiet: 0, zeros: 0, shown: "", spoke: false, speaking: 0, voiced: false, voice: Voice.eager() }
+}
+
+/// What a snapshot of the stretch or its end is made with.
+@derive(Copy, Eq)
+pub enum Decode {
+    Nothing
+    Preview { spoke: bool }
+    /// The pause is long enough, unless words follow it. After digital silence, which no microphone sends, it is for certain.
+    Pause { certain: bool }
+}
+
+/// Takes the next 80 ms and says what to decode now. `preview` allows a preview, so that frames which piled up share one.
+pub fn Revising.take(mut r: Revising, pcm: [i16], preview: bool) -> Decode {
+    let speech = false
+    for i in 0..pcm.len() / VOICE_PART { if r.voice.hears(pcm[i * VOICE_PART..(i + 1) * VOICE_PART]) { speech = true } }
+    r.note(to_samples(pcm), speech, preview)
+}
+
+/// The same with the detector's answer.
+pub fn Revising.note(mut r: Revising, samples: [f32], speech: bool, preview: bool) -> Decode {
+    if speech {
+        r.quiet = 0
+        r.spoke = true
+        r.speaking += 1
+        if r.speaking >= VOICED_FRAMES { r.voiced = true }
+    } else {
+        r.speaking = 0
+        r.quiet += samples.len()
+    }
+    let silent = is_silent(samples)
+    if r.audio.is_empty() && silent { return .Nothing }
+    r.zeros = if silent { r.zeros + samples.len() } else { 0 }
+    let certain = r.zeros >= PAUSE
+    for s in samples { r.audio.push(s) }
+    r.waiting += samples.len()
+    let pause = certain || r.quiet >= PAUSE
+    // The end of the speech is decoded where it falls.
+    let just_quiet = certain || (pause && r.quiet - samples.len() < PAUSE)
+    if !just_quiet && (r.waiting < UPDATE || !preview) { return .Nothing }
+    r.waiting = 0
+    let spoke = r.spoke
+    r.spoke = false
+    if pause { .Pause { certain } } else { .Preview { spoke } }
+}
+
+/// The text of a decoded stretch.
+priv fn Revising.words(r: Revising, frames: Vec<Vec<u64>>, pieces: [str]) -> str {
+    if !r.voiced { return "" }
+    let tokens: Vec<u64> = []
+    for frame in frames { for token in frame { tokens.push(token) } }
+    spell(tokens, pieces)
+}
+
+/// Forgets the stretch.
+priv fn Revising.start_afresh(mut r: Revising) {
+    r.audio.clear()
+    r.zeros = 0
+    r.voiced = false
+    r.replay = Replay {}
+}
+
+/// What becomes of the text now that `due` gave `frames`.
+pub fn Revising.settle(mut r: Revising, due: Decode, frames: Vec<Vec<u64>>, pieces: [str]) -> Option<SpeechEvent> {
+    let text = r.words(frames, pieces)
+    if due is .Pause { certain } {
+        if !text.is_empty() && (certain || frames.len() - reach(frames) >= PAUSE_FRAMES) {
+            r.start_afresh()
+            r.shown = ""
+            return .Some(.Final(text))
+        }
+        if certain { r.start_afresh() } else if text.is_empty() && r.audio.len() > WORDLESS_TAIL {
+            r.audio = r.audio.view_of()[r.audio.len() - WORDLESS_TAIL..r.audio.len()].to_vec()
+            r.replay = Replay {}
+        }
+    }
+    if text == r.shown { return .None }
+    r.shown = text.clone()
+    .Some(.Partial(text))
+}
+
+/// Takes 16 kHz audio in frames of 80 ms.
+pub fn Revising.hear(mut r: Revising, model: Transducer, pcm: [i16]) -> Vec<SpeechEvent> needs { OnnxSys } fails { SpeechError } {
+    let out: Vec<SpeechEvent> = []
+    let count = pcm.len() / REPLAY_FRAME
+    for i in 0..count {
+        let due = r.take(pcm[i * REPLAY_FRAME..(i + 1) * REPLAY_FRAME], i + 1 == count)
+        let frames: Vec<Vec<u64>> = match due {
+            .Nothing => continue
+            .Preview { spoke } => r.replay.snapshot(model, r.audio, spoke)?
+            .Pause { .. } => r.replay.finish(model, r.audio)?
+        }
+        if r.settle(due, frames, model.pieces) is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The audio is over: returns the last final text, if there is one.
+pub fn Revising.finish(mut r: Revising, model: Transducer) -> Vec<SpeechEvent> needs { OnnxSys } fails { SpeechError } {
+    if r.audio.is_empty() { return [] }
+    let text = r.words(r.replay.finish(model, r.audio)?, model.pieces)
+    r.start_afresh()
+    r.shown = ""
+    if text.is_empty() { [] } else { [.Final(text)] }
+}

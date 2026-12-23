@@ -1,0 +1,143 @@
+/// Feeds Nemotron Unified, whose encoder hears the last few seconds again at every step. Only the frames that now have
+/// their look-ahead are decoded.
+namespace thalvi
+
+/// Silence that brings out the last words: 400 ms, the encoder's look-ahead.
+priv const LOOK_AHEAD: u64 = 6_400
+/// The most steps heard in one pass while catching up.
+priv const MAX_STEPS: u64 = 8
+
+pub struct WindowShape {
+    /// Feature frames per call.
+    window: u64
+    /// Samples the window moves on by at each step.
+    step: u64
+    /// Encoded frames per call, the first one decoded at each step, and how many are.
+    frames: u64
+    begin: u64
+    decoded: u64
+    /// Steps of digital silence after which the window holds nothing said before.
+    flush_steps: u64
+    /// The language prompt with which the model finds out the language itself.
+    prompt: i64
+    /// What the encoder makes of digital silence, which fills the frames before the first audio.
+    silence: Vec<f32>
+}
+
+/// Reads the encoder's sizes and runs it once on digital silence.
+pub fn Graph.window_shape(g: Graph, sizes: Sizes) -> WindowShape needs { OnnxSys } fails { SpeechError } {
+    let sub = sizes.subsampling
+    let window = g.number("window_size")?.to_u64()
+    let shift = g.number("chunk_shift")?.to_u64()
+    let right = g.number("right_context")?.to_u64()
+    let prompt = g.number("prompt_auto")?
+    if shift == 0 || shift % sub != 0 || right % sub != 0 || window < shift + right { fail SpeechError { reason: "the speech model's window does not fit its steps" } }
+    let quiet = g.encode_window(Vec.filled(window * MEL_BINS, 0.0f32), window, prompt)?
+    let decoded = shift / sub
+    let behind = decoded + right / sub + 1
+    if quiet.stride < behind { fail SpeechError { reason: "the speech model's window does not fit its steps" } }
+    WindowShape { window, step: shift * MEL_HOP, frames: quiet.stride, begin: quiet.stride - behind, decoded, flush_steps: (window - shift - right) / shift, prompt, silence: quiet.values }
+}
+
+/// What is carried from one step to the next.
+pub struct Window {
+    /// The last window of audio.
+    audio: Vec<f32> = []
+    /// Samples that do not make a step yet.
+    waiting: Vec<f32> = []
+    /// Steps in a row whose samples were all exactly zero.
+    silent_steps: u64 = 0
+    /// A stretch of speech ended since the predictor was last fresh.
+    ended: bool = false
+    /// The window encoded last, and its first frame that was not decoded.
+    encoded: Option<Encoded> = .None
+    undecoded: u64 = 0
+}
+
+/// Takes in `chunk`, hears the window and decodes its encoded frames `from..to`.
+priv fn Window.step(mut w: Window, mut search: Search, model: Transducer, shape: WindowShape, chunk: [f32], from: u64, to: u64) -> Vec<Vec<u64>>
+    needs { OnnxSys } fails { SpeechError } {
+    for s in chunk { w.audio.push(s) }
+    let room = shape.window * MEL_HOP
+    if w.audio.len() > room { w.audio = w.audio.view_of()[w.audio.len() - room..w.audio.len()].to_vec() }
+    let encoded = Encoded { values: shape.silence.clone(), stride: shape.frames, count: 0 }
+    let sub = model.sizes.subsampling
+    let out: Vec<Vec<u64>> = []
+    // Until the audio reaches the decoded frames, all of them are silence.
+    if (w.audio.len() / MEL_HOP + sub - 1) / sub <= shape.frames - to {
+        search.run(model, encoded, from, to, mut out)?
+        w.encoded = .None
+        return out
+    }
+    let heard = model.encoder.encode_window(model.tables.whole(w.audio), shape.window, shape.prompt)?
+    let count = std.num.min(heard.count, shape.frames)
+    // The audio sits at the end, after the silence before it.
+    for c in 0..encoded.values.len() / shape.frames {
+        for i in 0..count { encoded.values[(c + 1) * shape.frames - count + i] = heard.values[c * heard.stride + i] }
+    }
+    search.run(model, encoded, from, to, mut out)?
+    w.encoded = if to < shape.frames { .Some(move encoded) } else { .None }
+    w.undecoded = to
+    out
+}
+
+priv fn is_silent(samples: [f32]) -> bool {
+    for s in samples { if s != 0.0 { return false } }
+    true
+}
+
+/// Takes 16 kHz samples and returns the tokens of every encoded frame they complete.
+pub fn Window.push(mut w: Window, mut search: Search, model: Transducer, shape: WindowShape, samples: [f32]) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    for s in samples { w.waiting.push(s) }
+    let out: Vec<Vec<u64>> = []
+    let to = shape.begin + shape.decoded
+    while w.waiting.len() >= shape.step {
+        let steps = std.num.min(w.waiting.len() / shape.step, std.num.clamp(shape.begin / shape.decoded, 1, MAX_STEPS))
+        let chunk = w.waiting.view_of()[0..steps * shape.step].to_vec()
+        w.waiting = w.waiting.view_of()[chunk.len()..w.waiting.len()].to_vec()
+        for tokens in w.step(mut search, model, shape, chunk, to - std.num.min(to, steps * shape.decoded), to)? { out.push(tokens.clone()) }
+        let silent: u64 = 0
+        while silent < steps && is_silent(chunk.view_of()[(steps - silent - 1) * shape.step..(steps - silent) * shape.step]) { silent += 1 }
+        w.silent_steps = if silent == steps { w.silent_steps + steps } else { silent }
+        // By now everything said before has left the window, and a predictor that still remembers it loses the first words
+        // of what comes next.
+        if w.ended && w.silent_steps >= shape.flush_steps {
+            search.predictor = .None
+            w.silent_steps = 0
+            w.ended = false
+        }
+    }
+    out
+}
+
+/// Hears `samples` and the silence that brings out the last words in one pass. `.None`, with nothing done, when they are
+/// too many for one.
+pub fn Window.finish(mut w: Window, mut search: Search, model: Transducer, shape: WindowShape, samples: [f32]) -> Option<Vec<Vec<u64>>>
+    needs { OnnxSys } fails { SpeechError } {
+    if w.audio.is_empty() && w.waiting.is_empty() && samples.is_empty() { return .Some([]) }
+    let sub = model.sizes.subsampling
+    let shifted = ((w.waiting.len() + samples.len() + LOOK_AHEAD) / MEL_HOP + sub - 1) / sub
+    let to = shape.begin + shape.decoded
+    if shifted > to { return .None }
+    let tail = std.mem.take(mut w.waiting)
+    for s in samples { tail.push(s) }
+    for _ in 0..LOOK_AHEAD { tail.push(0.0) }
+    .Some(w.step(mut search, model, shape, tail, to - shifted, shape.frames)?)
+}
+
+/// The tokens that silence would still bring out, without a trace in `w`.
+pub fn Window.look_ahead(w: Window, search: Search, model: Transducer, shape: WindowShape) -> Vec<Vec<u64>> needs { OnnxSys } fails { SpeechError } {
+    let ahead = w.clone()
+    let words = search.clone()
+    // Less than a step waits, so this always fits one pass.
+    ahead.finish(mut words, model, shape, [])? ?? []
+}
+
+/// Whether the audio of the last step holds words that were not decoded yet.
+pub fn Window.has_pending(w: Window, search: Search, model: Transducer, shape: WindowShape) -> bool needs { OnnxSys } fails { SpeechError } {
+    let words = search.clone()
+    let out: Vec<Vec<u64>> = []
+    if w.encoded is .Some(encoded) { words.run(model, encoded, w.undecoded, shape.frames, mut out)? } else { out = w.look_ahead(search, model, shape)? }
+    for tokens in out { if !tokens.is_empty() { return true } }
+    false
+}

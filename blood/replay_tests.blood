@@ -1,0 +1,95 @@
+namespace thalvi
+
+priv const SPLICE_PIECES: [str; 12] = ["\u{2581}the", "\u{2581}region", "\u{2581}moves", "\u{2581}for", "\u{2581}every", "\u{2581}ev", "ery", "\u{2581}other", "\u{2581}side", "\u{2581}of", "\u{2581}hill", "\u{2581}hills"]
+
+priv const END: u64 = 160
+priv const OFFSET: u64 = 128
+
+/// The frames from `offset` to the end, with pieces at some of them.
+priv fn script(at: [(u64, str)], offset: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for _ in offset..END { out.push([]) }
+    for (frame, piece) in at {
+        for i in 0..SPLICE_PIECES.len() {
+            if SPLICE_PIECES[i] == "$WORD_START$piece" || SPLICE_PIECES[i] == piece { out[frame - offset].push(i) }
+        }
+    }
+    out
+}
+
+priv struct Join { name: str, shown: Vec<(u64, str)>, tail: Vec<(u64, str)>, text: str }
+
+test "a long final keeps whole words where its tail joins the shown text" {
+    let cases: Vec<Join> = [
+        Join { name: "cut word", shown: [(131u64, "the"), (136u64, "region")], tail: [(132u64, "the"), (135u64, "region"), (139u64, "moves")], text: "the region moves" },
+        Join { name: "merged word", shown: [(131u64, "for"), (133u64, "every"), (136u64, "region")], tail: [(132u64, "for"), (135u64, "ev"), (136u64, "ery"), (139u64, "region")], text: "for every region" },
+        Join { name: "exact overlap", shown: [(132u64, "the"), (136u64, "region")], tail: [(137u64, "the"), (139u64, "region")], text: "the region" },
+        Join { name: "same word in other pieces", shown: [(130u64, "for"), (133u64, "every"), (136u64, "region")], tail: [(137u64, "ev"), (138u64, "ery"), (139u64, "region")], text: "for every region" },
+        Join { name: "shifted phrase", shown: [(130u64, "other"), (133u64, "side"), (135u64, "of"), (136u64, "the")], tail: [(137u64, "side"), (139u64, "of"), (140u64, "the"), (141u64, "hill")], text: "other side of the hill" },
+        Join { name: "words only before the cut", shown: [(126u64, "the"), (136u64, "region")], tail: [(133u64, "moves")], text: "the" },
+        Join { name: "repeated word after the cut", shown: [(132u64, "the"), (136u64, "region"), (137u64, "of"), (139u64, "the"), (142u64, "hills")],
+            tail: [(135u64, "region"), (137u64, "of"), (139u64, "the"), (142u64, "hills")], text: "the region of the hills" },
+        Join { name: "the word at the cut heard as another", shown: [(130u64, "the"), (136u64, "region")], tail: [(140u64, "moves")], text: "the moves" },
+    ]
+    for c in cases {
+        let shown = script(c.shown, 0)
+        let .Some(start) = tail_start(shown, END, SPLICE_PIECES) else { std.test.fail_msg(c.name); return }
+        assert start - LEFT == OFFSET
+        let frames = join_tail(shown, script(c.tail, OFFSET), start, OFFSET, SPLICE_PIECES)
+        let tokens: Vec<u64> = []
+        for frame in frames { for token in frame { tokens.push(token) } }
+        if spell(tokens, SPLICE_PIECES) != c.text || frames.len() != END { std.test.fail_msg(c.name) }
+    }
+}
+
+test "a final's tail starts with a word, one to eight seconds before its end" {
+    assert tail_start(script([(50u64, "the"), (140u64, "region")], 0), END, SPLICE_PIECES) is .None
+    assert tail_start(script([(60u64, "the"), (100u64, "ery")], 0), END, SPLICE_PIECES) == .Some(60)
+}
+
+/// Feeds frames of speech (S), noise (q) and digital silence (.), eight for each letter, to `r`. Each preview or end takes the
+/// next of `decoded`, the place of the word it hears in a stretch of `r.audio`, or -1 for none.
+priv fn listen_to(mut r: Revising, marks: str, words: [i64]) -> Vec<SpeechEvent> {
+    let out: Vec<SpeechEvent> = []
+    let n: u64 = 0
+    for i in 0..marks.len() * 8 {
+        let mark = marks.byte(i / 8)
+        let samples: Vec<f32> = Vec.filled(1_280, if mark == 46 { 0.0f32 } else { 0.01f32 })
+        // Every eighth frame may be previewed.
+        let due = r.note(samples, mark == 83, i % 8 == 7)
+        if due is .Nothing { continue }
+        let frames: Vec<Vec<u64>> = []
+        for _ in 0..r.audio.len() / 1_280 { frames.push([]) }
+        if words[n] >= 0 { frames[words[n].to_u64()].push(0) }
+        n += 1
+        if r.settle(due, frames, ["\u{2581}one"]) is .Some(event) { out.push(event.clone()) }
+    }
+    assert n == words.len()
+    out
+}
+
+test "text is final after a pause, and only what was said becomes text" {
+    let partial = SpeechEvent.Partial("one")
+    let final_text = SpeechEvent.Final("one")
+    let r = Revising.new()
+    let paused = listen_to(mut r, "Sqq", [0i64, 0, -1])
+    if paused.len() != 2 || paused[0] != partial || paused[1] != final_text { std.test.fail_msg("a pause ends the stretch") }
+    // The word in the last frames may go on, so the pause does not cut it.
+    r = Revising.new()
+    let pending = listen_to(mut r, "Sq", [0i64, 12])
+    if pending.len() != 1 || pending[0] != partial { std.test.fail_msg("a word that is still going on") }
+    r = Revising.new()
+    let ended = listen_to(mut r, "S.", [0i64, 12])
+    if ended.len() != 2 || ended[1] != final_text { std.test.fail_msg("digital silence ends the stretch at once") }
+    r = Revising.new()
+    if !listen_to(mut r, "q.", [0i64, 0]).is_empty() { std.test.fail_msg("words made of noise") }
+}
+
+test "noise without words does not pile up" {
+    let r = Revising.new()
+    for _ in 0..200u64 {
+        let due = r.note(Vec.filled(1_280, 0.01f32), false, true)
+        let _ = r.settle(due, [], [])
+    }
+    assert r.audio.len() <= WORDLESS_TAIL + 2 * UPDATE
+}

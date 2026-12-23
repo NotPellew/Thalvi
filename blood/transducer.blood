@@ -1,0 +1,170 @@
+/// NeMo's transducers on this computer: an encoder that hears the audio, a predictor that knows the words so far, and a
+/// joiner that scores the next token from both. `cached.blood`, `window.blood` and
+/// `replay.blood` feed the three kinds of encoder.
+namespace thalvi
+
+/// What the model's files state about it.
+@derive(Copy)
+pub struct Sizes {
+    /// Feature frames per encoded frame.
+    subsampling: u64
+    layers: u64
+    hidden: u64
+    /// The blank's token, which is the last.
+    blank: u64
+}
+
+/// How the encoder takes the audio.
+pub enum Layout {
+    /// It keeps what it needs in caches.
+    Cached(CacheShape)
+    /// It hears a whole window again at every step.
+    Window(WindowShape)
+    /// It hears whole stretches of speech.
+    Whole
+}
+
+/// A loaded model.
+pub linear struct Transducer {
+    priv encoder: Graph
+    priv decoder: Graph
+    priv joiner: Graph
+    priv sizes: Sizes
+    priv layout: Layout
+    priv pieces: Vec<str>
+    priv tree: PhraseTree
+    priv tables: MelTables
+}
+
+/// As many threads as Thalvi gives the encoder on a processor with `logical` hardware threads: all but two.
+priv fn encoder_threads(logical: u64) -> u32 { std.num.min(std.num.clamp(std.num.max(logical, 2) - 2, 4, 16), std.num.max(logical, 1)).to_u32() }
+
+/// The pieces in a `tokens.txt`, whose lines read "piece number".
+priv fn read_pieces(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) != 32 { end -= 1 }
+        out.push("${line[0..if end == 0 { line.len() } else { end - 1 }]}")
+    }
+    out
+}
+
+/// The model's name for the user.
+pub fn SpeechModel.title(m: SpeechModel) -> str {
+    match m {
+        .Nemotron => "Nemotron Streaming"
+        .Unified | .UnifiedGpu => "Nemotron Unified"
+        .Parakeet => "Parakeet TDT v3"
+        .WhisperTurbo => "Whisper Turbo"
+    }
+}
+
+/// Loads a model from Thalvi's data folder and ONNX Runtime from the folder `runtime`. Takes seconds and most of a gigabyte
+/// of memory.
+pub fn Transducer.load(model: SpeechModel, data: str, runtime: str, phrases: [str]) -> Transducer
+    needs { OnnxSys, std.sys.Fs, std.tasks.Tasks } fails { SpeechError } {
+    if model != .Nemotron && model != .Unified && model != .Parakeet { fail SpeechError { reason: "the speech model ${model.title()} does not run in Blood" } }
+    let files = model.files()
+    if !models_ready(files, data) { fail SpeechError { reason: "the speech model ${model.title()} is not downloaded, or damaged" } }
+    start_runtime(runtime)?
+    let text = try { std.sys.Fs.read_text(files[3].path(data))? } catch { _ => fail SpeechError { reason: "the speech model's tokens cannot be read" } }
+    let encoder = Graph.open(files[0].path(data), encoder_threads(std.tasks.Tasks.width()))?
+    errdefer Graph.close(move encoder)
+    let decoder = Graph.open(files[1].path(data), 1)?
+    errdefer Graph.close(move decoder)
+    let joiner = Graph.open(files[2].path(data), 1)?
+    errdefer Graph.close(move joiner)
+    let sizes = Sizes {
+        subsampling: encoder.number("subsampling_factor")?.to_u64()
+        layers: encoder.number("pred_rnn_layers")?.to_u64()
+        hidden: encoder.number("pred_hidden")?.to_u64()
+        blank: encoder.number("vocab_size")?.to_u64()
+    }
+    let pieces = read_pieces(text)
+    if encoder.number("feat_dim")?.to_u64() != MEL_BINS || decoder.inputs != 4 || joiner.inputs != 2 || pieces.len() != sizes.blank + 1
+        || sizes.subsampling == 0 || sizes.layers == 0 {
+        fail SpeechError { reason: "the speech model's files do not belong together" }
+    }
+    let layout = if encoder.inputs == 5 { Layout.Cached(encoder.cache_shape()?) } else if encoder.inputs == 3 { Layout.Window(encoder.window_shape(sizes)?) }
+        else if encoder.inputs == 2 && sizes.subsampling == 8 { Layout.Whole }
+        else { fail SpeechError { reason: "the speech model is no NeMo transducer" } }
+    let tree = PhraseTree.new(phrases, pieces.view_of()[0..sizes.blank])
+    Transducer { encoder, decoder, joiner, sizes, layout, pieces, tree, tables: MelTables.new() }
+}
+
+pub fn Transducer.close(move t: Transducer) needs { OnnxSys } {
+    let Transducer { encoder, decoder, joiner, .. } = move t
+    Graph.close(move encoder)
+    Graph.close(move decoder)
+    Graph.close(move joiner)
+}
+
+/// Favours other words from the next recognition on.
+pub fn Transducer.favour(mut t: Transducer, phrases: [str]) { t.tree = PhraseTree.new(phrases, t.pieces.view_of()[0..t.sizes.blank]) }
+
+/// Whether audio that has piled up is heard in one pass, which costs no more than its last frame.
+pub fn Transducer.batches(t: Transducer) -> bool { !(t.layout is .Cached(_)) }
+
+/// After the tokens' scores, Parakeet's joiner says how many frames, from none to four, the token takes.
+priv const DURATIONS: u64 = 5
+
+/// The predictor's output for the last token, and its state.
+pub struct Predictor {
+    output: Vec<f32>
+    first: Vec<f32>
+    second: Vec<f32>
+}
+
+priv fn Predictor.advance(mut p: Predictor, model: Transducer, token: u64) needs { OnnxSys } fails { SpeechError } {
+    let why: [u8; 512] = [0; 512]
+    if OnnxSys.onnx_predict(model.decoder.handle, token.to_i32(), model.sizes.layers, mut p.output, mut p.first, mut p.second, mut why) != 0 { fail broke(why) }
+}
+
+/// The greedy search from one encoded frame to the next.
+pub struct Search {
+    /// `.None` until the first frame.
+    predictor: Option<Predictor> = .None
+    /// Where the text so far stands in the word list.
+    place: u64 = 0
+    /// Frames at the start of the next run that the last token still takes up.
+    skip: u64 = 0
+}
+
+/// The place of the largest number, the first of equal ones.
+priv fn largest(xs: [f32]) -> u64 {
+    let best: u64 = 0
+    for i in 1..xs.len() { if xs[i] > xs[best] { best = i } }
+    best
+}
+
+/// Adds the tokens of each of the frames `from..to` to `out`; none is a blank.
+pub fn Search.run(mut s: Search, model: Transducer, encoded: Encoded, from: u64, to: u64, mut out: Vec<Vec<u64>>) needs { OnnxSys } fails { SpeechError } {
+    let sizes = model.sizes
+    let predictor = if s.predictor.take() is .Some(p) { p.clone() } else {
+        let state = sizes.layers * sizes.hidden
+        let fresh = Predictor { output: Vec.filled(sizes.hidden, 0.0f32), first: Vec.filled(state, 0.0f32), second: Vec.filled(state, 0.0f32) }
+        fresh.advance(model, sizes.blank)?
+        fresh
+    }
+    let column: Vec<f32> = Vec.filled(encoded.values.len() / std.num.max(encoded.stride, 1), 0.0f32)
+    let count = sizes.blank + 1
+    let scores: Vec<f32> = Vec.filled(count + (if model.layout is .Whole { DURATIONS } else { 0 }), 0.0f32)
+    let next = from + s.skip
+    let why: [u8; 512] = [0; 512]
+    for frame in from..to {
+        for i in 0..column.len() { column[i] = encoded.values[i * encoded.stride + frame] }
+        let tokens: Vec<u64> = []
+        for _ in 0..MAX_TOKENS_PER_FRAME {
+            if frame < next { break }
+            if OnnxSys.onnx_join(model.joiner.handle, column, predictor.output, mut scores, mut why) != 0 { fail broke(why) }
+            if scores.len() > count { next = frame + largest(scores.view_of()[count..scores.len()]) }
+            let .Some(token) = model.tree.pick(mut s.place, scores.view_of()[0..count]) else { break }
+            tokens.push(token)
+            predictor.advance(model, token)?
+        }
+        out.push(move tokens)
+    }
+    s.predictor = .Some(move predictor)
+    s.skip = std.num.max(next, to) - to
+}

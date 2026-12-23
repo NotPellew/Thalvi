@@ -1,5 +1,5 @@
 /// Tells speech from noise: a port of WebRTC's voice activity detector for 16 kHz audio in 20 ms
-/// parts and its "very aggressive" mode, which Thalvi uses while it waits for a dictation to end. See LICENSE-webrtc.
+/// parts and its two strictest modes. See LICENSE-webrtc.
 ///
 /// The original is fixed-point C whose results depend on 16-bit wrapping, so every value here is an
 /// `i32` and `w` marks each place where the C code stores into an `int16_t`.
@@ -27,15 +27,16 @@ priv const MAX_NOISE: [i32; 6] = [9_216, 9_088, 8_960, 8_832, 8_704, 8_576]
 priv const MIN_MEANS: [i32; 2] = [640, 768]
 priv const MIN_STD: i32 = 384
 
-// The very aggressive mode's settings for 20 ms parts.
-priv const BAND_THRESHOLD: i32 = 94
-priv const TOTAL_THRESHOLD: i32 = 1_050
+// Both modes' settings for 20 ms parts.
 priv const SHORT_HANGOVER: i32 = 3
 priv const LONG_HANGOVER: i32 = 5
 priv const LONG_SPEECH: i32 = 6
 
 /// The detector. It adapts to the room, so it must hear every part in order.
 pub struct Voice {
+    /// How likely one band, and all together, must hold speech.
+    priv band_threshold: i32
+    priv total_threshold: i32
     priv down: [i32; 2]
     priv upper: [i32; 5]
     priv lower: [i32; 5]
@@ -53,8 +54,16 @@ pub struct Voice {
     priv speaking: i32 = 0
 }
 
-pub fn Voice.new() -> Voice {
+/// The "very aggressive" mode, which Thalvi uses while it waits for a dictation to end.
+pub fn Voice.new() -> Voice { voice(94, 1_050) }
+
+/// The "aggressive" mode, with which Thalvi looks for speech: it takes more for speech.
+pub fn Voice.eager() -> Voice { voice(78, 260) }
+
+priv fn voice(band_threshold: i32, total_threshold: i32) -> Voice {
     Voice {
+        band_threshold
+        total_threshold
         down: [0; 2]
         upper: [0; 5]
         lower: [0; 5]
@@ -278,7 +287,7 @@ priv fn Voice.decide(mut v: Voice, features: [i32], energy: i32) -> bool {
             let speech_shift = if speech_both == 0 { 31 } else { spare_bits(speech_both) }
             let ratio = noise_shift - speech_shift
             total += ratio * BAND_WEIGHTS[band]
-            if ratio * 4 > BAND_THRESHOLD { speech = true }
+            if ratio * 4 > v.band_threshold { speech = true }
 
             let (a, b) = shares(noise_first, noise_both) ?? (16_384, 0)
             noise_shares[band] = a
@@ -287,7 +296,7 @@ priv fn Voice.decide(mut v: Voice, features: [i32], energy: i32) -> bool {
             speech_shares[band] = c
             speech_shares[other] = d
         }
-        if total >= TOTAL_THRESHOLD { speech = true }
+        if total >= v.total_threshold { speech = true }
 
         // The limit on a speech mean comes from the band before it, as in the original.
         let max_speech: i32 = 12_800

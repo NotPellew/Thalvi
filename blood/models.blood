@@ -5,7 +5,7 @@
 namespace thalvi
 
 @derive(Copy, Eq)
-pub enum ModelKind { Wake, Speech, ChatModel, ChatRuntime }
+pub enum ModelKind { Wake, Speech, SpeechRuntime, ChatModel, ChatRuntime }
 
 /// A file pinned by size and SHA-256.
 pub struct ModelFile {
@@ -282,7 +282,7 @@ priv fn hex(digest: [u8]) -> str {
 
 /// For the user.
 pub fn ModelError.message(e: ModelError) -> str {
-    let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}", .ChatModel => "chat model ${e.file}", .ChatRuntime => "chat runtime ${e.file}" }
+    let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}", .SpeechRuntime => "speech runtime ${e.file}", .ChatModel => "chat model ${e.file}", .ChatRuntime => "chat runtime ${e.file}" }
     let text = match e.failure {
         .Connect { host } => "Could not download the $file: could not connect to $host. Check the internet connection and try again."
         .Timeout => "Could not download the $file: the download timed out. Check the internet connection and try again."
