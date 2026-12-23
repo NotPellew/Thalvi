@@ -5,6 +5,8 @@ pub extern service AppSys {
     /// Brings an app to the front and presses its shortcut. All lists are lines: window classes for
     /// Linux, program names for Windows, and the shortcut's keys. Returns 0, or why it failed.
     fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32 = "thalvi_app_focus"
+    /// Opens the settings window; nonzero when it is not there.
+    fn app_settings() -> i32 = "thalvi_app_settings"
     fn url_open(url: [u8]) -> i32 = "thalvi_url_open"
 }
 

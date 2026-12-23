@@ -12,6 +12,8 @@ pub struct Settings {
     clips: ClipRules
     wake: WakeSettings
     keys: Vec<KeyBind>
+    /// The microphone's name; empty for the default one.
+    microphone: str
 }
 
 /// `data` is Thalvi's data folder.
@@ -26,6 +28,7 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         history: History.from_settings(json, data)?
         clips: ClipRules.from_settings(json)?
         wake: WakeSettings.from_settings(json)?
+        microphone: std.json.Cursor.new(json).opt_str("microphone")? ?? ""
         keys: keys_from_settings(json, std.os.target() is .Windows)?
     }
 }

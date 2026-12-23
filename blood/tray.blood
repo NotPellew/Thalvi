@@ -1,0 +1,115 @@
+/// The tray icon: what Thalvi is doing as a shape, and a menu.
+namespace thalvi
+
+pub extern service TraySys {
+    /// Shows 32 x 32 RGBA pixels with a title; nonzero when there is no tray. Flags: 1 paused, 2 a dictation can be
+    /// cancelled, 4 there is a last one to copy.
+    fn tray_show(pixels: [u8], title: [u8], flags: u32) -> i32 = "thalvi_tray_show"
+    /// Nonzero when the item was chosen since the last call.
+    fn tray_clicked(item: u32) -> u32 = "thalvi_tray_clicked"
+    fn tray_close() = "thalvi_tray_close"
+}
+
+/// The menu's items, by the numbers the C code uses.
+@derive(Copy, Eq)
+pub enum TrayItem { Pause, Cancel, Copy, Settings, Quit }
+
+pub fn TrayItem.clicked(i: TrayItem) -> bool needs { TraySys } {
+    TraySys.tray_clicked(match i { .Pause => 1, .Cancel => 2, .Copy => 3, .Settings => 4, .Quit => 5 }) != 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mood {
+    Paused
+    Listening
+    /// Listening with the wake word off: only the keys start a dictation.
+    Keyboard
+    Capturing
+    Pending
+    Working
+    Error
+}
+
+pub fn Mood.title(m: Mood) -> str {
+    match m {
+        .Paused => "Thalvi in Blood: paused"
+        .Listening => "Thalvi in Blood: listening"
+        .Keyboard => "Thalvi in Blood: listening (keys only)"
+        .Capturing => "Thalvi in Blood: capturing"
+        .Pending => "Thalvi in Blood: about to act"
+        .Working => "Thalvi in Blood: working"
+        .Error => "Thalvi in Blood: something went wrong"
+    }
+}
+
+priv const SIDE: u64 = 32
+/// Samples for each axis of a pixel, for smooth edges.
+priv const TRAY_SAMPLES: u64 = 4
+
+priv fn from_to(value: f64, low: f64, high: f64) -> bool { value >= low && value <= high }
+
+priv fn distance(x: f64, y: f64, cx: f64, cy: f64) -> f64 { std.f64.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) }
+
+/// Whether the shape of a mood covers a point; the shapes are Thalvi's.
+priv fn Mood.covers(m: Mood, x: f64, y: f64) -> bool {
+    match m {
+        .Paused => from_to(y, 7.0, 25.0) && (from_to(x, 9.0, 14.0) || from_to(x, 18.0, 23.0))
+        .Listening => from_to(distance(x, y, 16.0, 16.0), 8.0, 12.0)
+        .Keyboard => {
+            let frame = from_to(x, 4.0, 28.0) && from_to(y, 9.0, 23.0)
+            let inside = from_to(x, 6.0, 26.0) && from_to(y, 11.0, 21.0)
+            (frame && !inside) || (from_to(x, 10.0, 22.0) && from_to(y, 16.0, 18.0))
+        }
+        .Capturing => distance(x, y, 16.0, 16.0) <= 11.0
+        .Pending => from_to(x, 7.0, 25.0) && from_to(y, 7.0, 25.0)
+        .Working => distance(x, y, 6.5, 16.0) <= 3.4 || distance(x, y, 16.0, 16.0) <= 3.4 || distance(x, y, 25.5, 16.0) <= 3.4
+        .Error => {
+            let aside = if x < 16.0 { 16.0 - x } else { x - 16.0 }
+            let mark = (from_to(x, 15.0, 17.0) && from_to(y, 12.0, 20.0)) || distance(x, y, 16.0, 23.2) <= 1.5
+            from_to(y, 4.0, 27.0) && aside <= (y - 4.0) * 0.55 && !mark
+        }
+    }
+}
+
+priv fn Mood.color(m: Mood) -> (u8, u8, u8) {
+    match m {
+        .Paused => (160, 160, 172)
+        .Listening => (34, 197, 94)
+        .Keyboard => (20, 184, 166)
+        .Capturing => (239, 68, 68)
+        .Pending => (245, 158, 11)
+        .Working => (59, 130, 246)
+        .Error => (249, 115, 22)
+    }
+}
+
+/// 32 x 32 RGBA pixels.
+pub fn Mood.pixels(m: Mood) -> Vec<u8> {
+    let (red, green, blue) = m.color()
+    let out: Vec<u8> = Vec.with_capacity(SIDE * SIDE * 4)
+    for y in 0..SIDE { for x in 0..SIDE {
+        let covered: u64 = 0
+        for sy in 0..TRAY_SAMPLES { for sx in 0..TRAY_SAMPLES {
+            let px = x.to_f64() + (sx.to_f64() + 0.5) / TRAY_SAMPLES.to_f64()
+            let py = y.to_f64() + (sy.to_f64() + 0.5) / TRAY_SAMPLES.to_f64()
+            if m.covers(px, py) { covered += 1 }
+        } }
+        out.push(red)
+        out.push(green)
+        out.push(blue)
+        out.push((covered * 255 / (TRAY_SAMPLES * TRAY_SAMPLES)).to_u8())
+    } }
+    out
+}
+
+/// What the icon shows now.
+pub struct Tray { priv shown: Option<(Mood, bool)> = .None }
+
+/// Shows a mood; `can_copy` when there is a last dictation.
+pub fn Tray.show(mut t: Tray, mood: Mood, can_copy: bool) needs { TraySys } {
+    if t.shown == .Some((mood, can_copy)) { return }
+    t.shown = .Some((mood, can_copy))
+    let live = mood == .Capturing || mood == .Pending || mood == .Working
+    let flags: u32 = if mood == .Paused { 1 } else if live { 2 } else { 0 }
+    let _ = TraySys.tray_show(mood.pixels(), mood.title(), flags | (if can_copy { 4 } else { 0 }))
+}

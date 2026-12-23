@@ -31,6 +31,10 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
 - **Sounds:** Thalvi's five, each with its own switch in the settings.
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
+- **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
+  Pausing closes the microphone (`tray.blood`).
+- **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
+  is back. Only one Blood runs at a time.
 - Changed settings count from the next dictation on, without a restart.
 - A dictation into a window that got one in the last five minutes starts with a space. No app is asked what stands
   before the cursor, so after Enter or a click elsewhere the space is one too many.

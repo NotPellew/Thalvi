@@ -23,6 +23,8 @@ pub enum Action {
     Audio
     /// Pastes the last dictation again.
     PasteLast
+    /// From the tray's menu; no key does it.
+    Cancel
 }
 
 @derive(Copy, Eq, Show)
@@ -197,7 +199,10 @@ pub struct KeyEvent {
 }
 
 /// The oldest event nobody asked for yet.
-pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, std.sys.Clock } {
+pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, std.sys.Clock } {
+    if TrayItem.Cancel.clicked() {
+        return .Some(KeyEvent { row: k.binds.len(), down: true, action: .Cancel, mode: .Stop, at: std.sys.Clock.now(), exact: true })
+    }
     let event = KeySys.key_next()
     if event == 0 { return .None }
     let row = event.abs().to_u64() - 1

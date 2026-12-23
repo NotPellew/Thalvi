@@ -387,6 +387,21 @@ int32_t thalvi_app_focus(const char *, size_t, const char *programs, size_t prog
 }
 
 // Opens a web address in the default browser.
+// Starts the settings window, which is next to this program, or in `settings` where both are built.
+int32_t thalvi_app_settings(void) {
+    static const wchar_t *const PLACES[] = {L"thalvi-settings.exe", L"settings\\thalvi-settings.exe"};
+    wchar_t path[1024];
+    DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    wchar_t *name = length > 0 && length < ARRAYSIZE(path) ? wcsrchr(path, L'\\') : nullptr;
+    if (!name) return 1;
+    for (size_t i = 0; i < ARRAYSIZE(PLACES); i++) {
+        if (name + 1 + lstrlenW(PLACES[i]) >= path + ARRAYSIZE(path)) return 1;
+        lstrcpyW(name + 1, PLACES[i]);
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return (INT_PTR)ShellExecuteW(nullptr, L"open", path, nullptr, nullptr, SW_SHOWNORMAL) > 32 ? 0 : 1;
+    }
+    return 1;
+}
+
 int32_t thalvi_url_open(const char *url, size_t length) {
     wchar_t wide[4096];
     int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, (int)length, wide, ARRAYSIZE(wide) - 1);

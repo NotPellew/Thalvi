@@ -383,6 +383,11 @@ pub struct Overlay {
     priv paint: Option<Paint>
     priv stage: Stage
     priv visible: bool
+    priv tray: Tray
+    /// What the tray shows while nothing goes on.
+    priv rest: Mood
+    /// Whether there is a last dictation to copy.
+    pub can_copy: bool
     priv drawn: u64
     priv changed: u64
     priv used: bool
@@ -396,8 +401,11 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         words: Face.load(WORDS_FONTS, 13.0, 18.85, 0.0)
         ripple: Ripple {}
         paint: .None
-        stage: .Listening
+        stage: .Done("")
         visible: false
+        tray: Tray {}
+        rest: .Listening
+        can_copy: false
         drawn: 0
         changed: 0
         used: true
@@ -406,7 +414,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
 }
 
 /// Takes over the switches in Thalvi's settings: the overlay itself, and the words in it.
-pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys } fails { std.json.Bad } {
+pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys, TraySys } fails { std.json.Bad } {
     let .Some(overlay) = std.json.Cursor.new(json).opt_field("overlay")? else { return }
     o.used = overlay.bool_or("show", true)?
     o.words_shown = overlay.bool_or("draft", true)?
@@ -414,7 +422,7 @@ pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys } fails { std
 }
 
 /// Shows a new stage at once.
-pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
     if stage is .Listening { o.ripple = Ripple {} }
     // A key's answer can be the first thing shown, on another monitor than the last dictation.
     if stage is .Listening || !o.visible {
@@ -425,13 +433,14 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
         }
     }
     o.stage = move stage
+    o.tray.show(o.stage.mood(o.rest), o.can_copy)
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
     o.draw(transcript)
 }
 
 /// Changes what the pill says while the dictation goes on.
-pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
     if o.stage != stage { o.show(move stage, transcript) }
 }
 
@@ -439,7 +448,7 @@ pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) n
 pub fn Overlay.hear(mut o: Overlay, samples: [f32]) { o.ripple.hear(samples) }
 
 /// Draws the next frame when it is due.
-pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
     let waited = since_ms(o.drawn)
     if !o.visible || waited < FRAME_MS { return }
     o.ripple.step(waited.to_f64())
@@ -447,22 +456,40 @@ pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, 
     o.draw(transcript)
 }
 
+/// What the tray shows while nothing goes on.
+pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys } {
+    o.rest = mood
+    if !o.stage.is_live() { o.tray.show(mood, o.can_copy) }
+}
+
+priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
+    match s {
+        .Listening | .HandsFree | .Recording => .Capturing
+        .Finishing | .Working(_) => .Working
+        .Pending(_) => .Pending
+        .Done(_) => rest
+        .Failed(_) => if rest == .Paused { rest } else { .Error }
+    }
+}
+
 /// Hides a result that was shown long enough.
-pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, std.sys.Clock } {
+pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock } {
     let shown = match o.stage {
         .Done(_) => DONE_MS
         .Failed(_) => FAILED_MS
         _ => return
     }
-    if o.visible && since_ms(o.changed) >= shown { o.hide() }
+    if since_ms(o.changed) < shown { return }
+    if o.visible { o.hide() }
+    o.tray.show(o.rest, o.can_copy)
 }
 
-pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys } {
+pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {
     OverlaySys.overlay_hide()
     o.visible = false
 }
 
-priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, std.sys.Clock } {
+priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
     let .Some(p) = o.paint.take() else { return }
     svg.canvas_clear(mut p.canvas, 0)
     let caret = (o.stage is .Listening || o.stage is .HandsFree) && since_ms(o.changed) / CARET_MS % 2 == 0

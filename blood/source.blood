@@ -21,11 +21,20 @@ linear enum Input {
     Live(Mic)
     /// Played at its own speed, then silence.
     Recording(audio.WavClip)
+    /// Hears nothing.
+    Closed
 }
 
-pub fn Source.microphone() -> Source needs { MicSys, std.sys.Clock } fails { MicError } {
-    Source { input: .Live(Mic.open()?), started: std.sys.Clock.now() }
+/// The microphone called `name`, or the default one for an empty name.
+pub fn Source.microphone(name: str) -> Source needs { MicSys, std.sys.Clock } fails { MicError } {
+    Source { input: .Live(Mic.open(name)?), started: std.sys.Clock.now() }
 }
+
+pub fn Source.closed() -> Source needs { std.sys.Clock } { Source { input: .Closed, started: std.sys.Clock.now() } }
+
+pub fn Source.is_closed(s: Source) -> bool { s.input is .Closed }
+
+pub fn Source.is_microphone(s: Source) -> bool { s.input is .Live(_) }
 
 pub fn Source.recording(move clip: audio.WavClip) -> Source needs { std.sys.Clock } {
     Source { input: .Recording(clip), started: std.sys.Clock.now() }
@@ -35,6 +44,7 @@ pub fn Source.rate(s: Source) -> u32 {
     match s.input {
         .Live(mic) => mic.rate
         .Recording(clip) => clip.sample_rate
+        .Closed => SAMPLE_RATE
     }
 }
 
@@ -56,6 +66,7 @@ pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, std.
             }
             n
         }
+        .Closed => { std.sys.Clock.sleep(std.time.millis(20)); 0 }
     }
     s.at += got
     got
@@ -66,5 +77,6 @@ pub fn Source.close(move s: Source) needs { MicSys } {
     match move input {
         .Live(mic) => Mic.close(move mic)
         .Recording(_) => ()
+        .Closed => ()
     }
 }

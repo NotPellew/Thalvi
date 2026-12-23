@@ -5,7 +5,8 @@ namespace thalvi
 pub struct MicError { code: i32 }
 
 pub extern service MicSys {
-    fn open(mut handle: u64, mut rate: u32) -> i32 = "thalvi_mic_open"
+    /// The microphone called `name`, or the default one for an empty name.
+    fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 = "thalvi_mic_open"
     fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 = "thalvi_mic_read"
     fn close(handle: u64) = "thalvi_mic_close"
 }
@@ -16,10 +17,10 @@ pub linear struct Mic {
     pub rate: u32
 }
 
-pub fn Mic.open() -> Mic needs { MicSys } fails { MicError } {
+pub fn Mic.open(name: str) -> Mic needs { MicSys } fails { MicError } {
     let handle: u64 = 0
     let rate: u32 = 0
-    let code = MicSys.open(mut handle, mut rate)
+    let code = MicSys.open(name, mut handle, mut rate)
     if code < 0 { fail MicError { code } }
     Mic { handle, rate }
 }
