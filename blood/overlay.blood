@@ -471,7 +471,7 @@ priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys,
 priv fn paint_pill(mut p: Paint, stage: Stage, label: Face, message: Face, ripple: Ripple) {
     let (text, color, border) = match stage {
         .Listening => ("LISTENING", MUTED, LINE)
-        .HandsFree => ("LISTENING · TAP F8 TO STOP", MUTED, LINE)
+        .HandsFree => ("LISTENING · PRESS YOUR KEY TO STOP", MUTED, LINE)
         .Finishing => ("FINISHING…", MUTED, LINE)
         .Pending(text) => (text.clone(), ACCENT, ACCENT)
         .Done(text) => (text.clone(), DONE, DONE)
