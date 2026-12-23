@@ -26,7 +26,7 @@ use thalvi_desktop::host::{
 };
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Recorder};
-use thalvi_desktop::models::{CatalogHead, SpeechDownloads};
+use thalvi_desktop::models::{CatalogHead, ModelStore, SpeechDownloads};
 use thalvi_desktop::speech_device::SpeechDevices;
 use thalvi_desktop::wake::HeadModel;
 use tokio::sync::watch;
@@ -203,6 +203,11 @@ impl ActiveDownloads {
             _ = cancelled.wait_for(|&stop| stop) => Err(Stopped::Cancelled),
             result = download => Ok(result),
         }
+    }
+
+    /// Whether any command download is running now.
+    pub(crate) fn has_active(&self) -> bool {
+        *self.active.lock().unwrap_or_else(PoisonError::into_inner) > 0
     }
 
     /// Asks every running download called `name` to stop now.
@@ -908,6 +913,11 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
 /// Reads the config and starts the engine, the tray and the windows.
 fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(AudioFile::cleanup);
+    tauri::async_runtime::spawn_blocking(|| {
+        if let Ok(store) = ModelStore::per_user() {
+            store.cleanup_stale_parts();
+        }
+    });
     // The helpers are packaged beside the app; without them, choosing Whisper says so.
     let whisper_helpers = app
         .path()
@@ -1021,6 +1031,10 @@ struct AppRestarter(AppHandle);
 impl Restarter for AppRestarter {
     async fn stop_if_idle(&self, from: &Version, to: &Version) -> Stop {
         let state = self.0.state::<AppState>();
+        // A model download cannot resume; the update waits for it to finish.
+        if state.downloads.has_active() {
+            return Stop::Busy;
+        }
         let marker = state.saves.store.sibling(Marker::FILE);
         let (from, to) = (from.clone(), to.clone());
         let (reply, answer) = tokio::sync::oneshot::channel();
@@ -2181,6 +2195,39 @@ mod tests {
             downloads.run("wake", async { 2 }).await,
             Ok(2),
             "a cancelled name starts again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_running_download_marks_the_app_busy_for_an_update_until_it_ends() {
+        let downloads = Arc::new(ActiveDownloads::new());
+        assert!(!downloads.has_active(), "no download running yet");
+        let (entered_tx, entered) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn({
+            let downloads = Arc::clone(&downloads);
+            async move {
+                downloads
+                    .run("chat", async move {
+                        let _ = entered_tx.send(());
+                        let _ = release.await;
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .expect("download entered")
+            .expect("entered sender");
+        assert!(
+            downloads.has_active(),
+            "a running download marks the app busy"
+        );
+        let _ = release_tx.send(());
+        let _ = task.await.expect("download finished");
+        assert!(
+            !downloads.has_active(),
+            "the app is idle once the download ends"
         );
     }
 }
