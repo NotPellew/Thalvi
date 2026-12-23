@@ -123,6 +123,7 @@ Section "Uninstall"
   RMDir "$0\thalvi"
   ReadEnvStr $0 LOCALAPPDATA
   Delete "$0\thalvi\blood.lock"
+  Delete "$0\thalvi\blood-dismissed.json"
   RMDir /r "$0\thalvi\blood-update"
   RMDir "$0\thalvi"
 SectionEnd

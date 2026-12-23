@@ -123,9 +123,9 @@ to an `extern service` changes both C files, and a change that was tried on only
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.
 
-- In the settings window: updates, and the start at login and app menu switches.
-- On Linux the live part of the settings window has never run: `linux/live_linux.c`, the microphone's name and the file dialog,
-  which needs `zenity` or `kdialog`.
+- In the settings window: updates, and the app menu switch.
+- In the settings window on Linux: a file dialog without `zenity` or `kdialog`, and on GNOME the app in front, which GNOME does
+  not tell.
 - In the settings window on Linux: changing a key reads the window's own keys, which follow the keyboard layout and lack AltGr.
 
 ## Set up

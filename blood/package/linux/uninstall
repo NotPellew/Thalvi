@@ -18,6 +18,7 @@ main() {
     if [ "$(readlink "$link" || true)" = "$to/thalvi" ]; then rm -f "$link"; fi
     rm -f "$data/applications/$name.desktop" "$data/icons/hicolor/128x128/apps/$name.png" "$config/autostart/$name.desktop"
     rm -f "$config/thalvi/blood.json" "$config/thalvi/blood-update.json" "$data/thalvi/blood.lock"
+    rm -f "$data/thalvi/blood-dismissed.json" "$data/thalvi/blood-portal-token"
     rm -rf "$data/thalvi/blood-update" "$to"
     # Only when nothing is left in them.
     rmdir "$config/thalvi" "$data/thalvi" 2>/dev/null || true
