@@ -1,0 +1,13 @@
+namespace thalvi
+
+test "each window remembers its last paste for five minutes" {
+    let minute: u64 = 60_000_000_000
+    let r = Recent {}
+    assert !r.has(1, minute)
+    r.add(1, minute)
+    r.add(2, 3 * minute)
+    assert r.has(1, 5 * minute) && r.has(2, 5 * minute) && !r.has(3, 5 * minute)
+    assert !r.has(1, 6 * minute) && r.has(2, 6 * minute)
+    r.add(1, 7 * minute)
+    assert r.has(1, 11 * minute) && !r.has(2, 11 * minute)
+}

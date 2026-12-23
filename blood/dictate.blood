@@ -56,8 +56,7 @@ pub fn dictate(server: Server, endings: Endings, move wake: Option<Wake>, mut so
     defer DesktopSys.clipboard_restore()
     let overlay = Overlay.new()
     let pasted: Option<u64> = .None
-    // The window of the last paste, and when that was.
-    let last: Option<(u64, u64)> = .None
+    let recent = Recent {}
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
     std.sys.Stdio.write_out("Hold F8 and speak, or tap it and speak. Ctrl+C quits.\n")?
     let detector = move wake
@@ -69,11 +68,11 @@ pub fn dictate(server: Server, endings: Endings, move wake: Option<Wake>, mut so
         let called = heard_wake(mut detector, mut framer, packet[0..got])
         if DesktopSys.key_pressed() == 0 && !called { continue }
         let window = DesktopSys.window_front()
-        let follows = last is .Some((before, at)) && before == window && since_ms(at) < CONTINUES_MS
+        let follows = recent.has(window, std.sys.Clock.now())
         try {
             if take(server, endings, mut source, mut packet, mut overlay, mut pasted, window, called, follows)? {
                 pasted = .Some(std.sys.Clock.now())
-                last = .Some((window, std.sys.Clock.now()))
+                recent.add(window, std.sys.Clock.now())
             }
         } catch {
             SpeechError { reason } => {
@@ -102,6 +101,21 @@ priv fn heard_wake(mut detector: Option<Wake>, mut framer: Framer, samples: [f32
     heard
 }
 
+/// The windows pasted into lately, and when.
+pub struct Recent { priv pastes: Vec<(u64, u64)> = [] }
+
+pub fn Recent.has(r: Recent, window: u64, now: u64) -> bool {
+    for (known, at) in r.pastes { if known == window && now - at < CONTINUES_MS * 1_000_000 { return true } }
+    false
+}
+
+/// Notes a paste, and forgets the windows whose time is up.
+pub fn Recent.add(mut r: Recent, window: u64, now: u64) {
+    let kept: Vec<(u64, u64)> = [(window, now)]
+    for (known, at) in r.pastes { if known != window && now - at < CONTINUES_MS * 1_000_000 { kept.push((known, at)) } }
+    r.pastes = move kept
+}
+
 /// Puts the clipboard back once the window had time to read the last paste.
 priv fn give_back(mut pasted: Option<u64>) needs { DesktopSys, std.sys.Clock, std.sys.Stdio } {
     let .Some(at) = pasted else { return }
@@ -113,7 +127,7 @@ priv fn give_back(mut pasted: Option<u64>) needs { DesktopSys, std.sys.Clock, st
 }
 
 /// One dictation: streams audio while the key is down, or after a tap or the wake word until it is ended, then pastes
-/// the text into `window`, set off with a space if it `follows` the last one there. Returns whether it was pasted.
+/// the text into `window`, set off with a space if it `follows` another there. Returns whether it was pasted.
 priv fn take(server: Server, endings: Endings, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay,
     mut pasted: Option<u64>, window: u64, called: bool, follows: bool) -> bool
     needs { MicSys, DesktopSys, OverlaySys, Network, std.sys.Stdio }
