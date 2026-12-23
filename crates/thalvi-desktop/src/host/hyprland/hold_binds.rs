@@ -393,7 +393,52 @@ impl<R: CommandRunner> Shared<R> {
                 "Thalvi could not restore its previous keys: {error}."
             )));
         }
-        self.unbind(&free);
+        self.unbind_own(&free, &owned);
+    }
+
+    /// Unbinds `keys`, keeping any bind on them that is not one of `owned`. A key that holds no
+    /// owned bind is left alone, and a key that holds both is unbound and its other binds are put
+    /// back, since `unbind` removes every bind on the key.
+    fn unbind_own(&self, keys: &[String], owned: &[&Bind]) {
+        if keys.is_empty() {
+            return;
+        }
+        let rows = self
+            .run
+            .run("hyprctl", &["-j", "binds"], None)
+            .ok()
+            .and_then(|list| serde_json::from_str::<Vec<Row>>(&list).ok());
+        let Some(rows) = rows else {
+            self.unbind(keys);
+            return;
+        };
+        let mut commands = Vec::new();
+        for key in keys {
+            let on_key: Vec<_> = rows.iter().filter(|row| row.on(key)).collect();
+            if !on_key.iter().any(|row| owned.iter().any(|bind| bind.is(row))) {
+                continue;
+            }
+            commands.push(format!("keyword unbind , {key}"));
+            for row in on_key
+                .iter()
+                .filter(|row| !owned.iter().any(|bind| bind.is(row)))
+            {
+                let bind = if row.release { "bindrti" } else { "bind" };
+                commands.push(format!(
+                    "keyword {bind} , {key}, {}, {}",
+                    row.dispatcher, row.arg
+                ));
+            }
+        }
+        if commands.is_empty() {
+            return;
+        }
+        let batch = commands.join("; ");
+        if let Err(error) = self.run.run("hyprctl", &["--batch", &batch], None) {
+            (self.tell)(HoldReport::Problem(format!(
+                "Thalvi could not remove its hold key binds from Hyprland: {error} They stay until Hyprland reloads its config."
+            )));
+        }
     }
 
     /// Puts the binds back after Hyprland dropped them, unless something else took a key meanwhile.
@@ -935,6 +980,50 @@ mod tests {
         assert_eq!(
             hypr.commands().last().map(String::as_str),
             Some("hyprctl --batch keyword unbind , F9; keyword unbind , F10")
+        );
+    }
+
+    #[test]
+    fn quitting_keeps_a_user_bind_that_shares_a_key_with_thalvi() {
+        let hypr = Compositor::new(Vec::new());
+        let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
+        let watch = watch.unwrap();
+        // The user adds their own bind on F9; Hyprland holds both it and Thalvi's.
+        hypr.binds
+            .lock()
+            .unwrap()
+            .push(row("F9", false, "exec", "obs"));
+        drop(watch);
+        assert_eq!(
+            hypr.bound(),
+            [("F9".to_owned(), false, "obs".to_owned())],
+            "the user's bind on F9 survives; Thalvi's are gone"
+        );
+    }
+
+    #[test]
+    fn changing_the_key_keeps_a_user_bind_on_the_old_key() {
+        let installed = Installed::default();
+        let hypr = Compositor::new(Vec::new());
+        let (old, _) = bind_keys(&hypr, &installed, EXE, &defaults());
+        let old = old.unwrap();
+        // The user adds their own bind on F9, the old dictate key.
+        hypr.binds
+            .lock()
+            .unwrap()
+            .push(row("F9", false, "exec", "obs"));
+        // The dictate key moves to F8; the old watch is dropped.
+        let (new, _) = bind_keys(&hypr, &installed, EXE, &[hold("F8"), write("F10")]);
+        let _new = new.unwrap();
+        drop(old);
+        let bound = hypr.bound();
+        assert!(
+            bound.contains(&("F9".to_owned(), false, "obs".to_owned())),
+            "the user's bind on the old key survives: {bound:?}"
+        );
+        assert!(
+            !bound.iter().any(|(key, _, arg)| key == "F9" && arg.contains(EXE)),
+            "Thalvi's old binds on F9 are gone: {bound:?}"
         );
     }
 
