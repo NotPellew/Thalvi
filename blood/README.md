@@ -31,6 +31,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
+- On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 - On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
 - Holding text back from terminals. Line breaks and control characters become spaces.
