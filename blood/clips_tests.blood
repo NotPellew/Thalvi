@@ -1,0 +1,15 @@
+namespace thalvi
+
+test "only recordings are ever removed" {
+    assert is_clip(clip_name(0)) && is_clip(clip_name(0x1234_5678_9abc_def0)) && clip_name(255) == "Thalvi-00000000000000ff.wav"
+    for name in ["Thalvi-meeting.wav", "Thalvi-0123456789abcdef.txt", "Thalvi-0123456789ABCDEF.wav", "other.wav", "Thalvi-0123456789abcdeé.wav"] {
+        assert !is_clip(name)
+    }
+}
+
+test "a recording is pasted into every app but the skipped ones" {
+    let all = ClipRules.from_settings("{}")?
+    let some = ClipRules.from_settings(r#"{"audio": {"skip": [" Slack.exe "]}}"#)?
+    let none = ClipRules.from_settings(r#"{"audio": {"paste": false}}"#)?
+    assert all.allows("Slack.exe") && !some.allows("slack.exe") && some.allows("Code.exe") && !none.allows("Code.exe")
+}

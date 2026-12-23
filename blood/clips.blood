@@ -1,0 +1,63 @@
+/// Recordings on the clipboard: files that live just long enough to be pasted.
+namespace thalvi
+
+/// Where recordings may be pasted, from Thalvi's settings.
+pub struct ClipRules {
+    paste: bool = true
+    /// Programs, or window classes on Linux, whose windows get none.
+    skip: Vec<str> = []
+}
+
+pub fn ClipRules.from_settings(json: str) -> ClipRules fails { std.json.Bad } {
+    let .Some(audio) = std.json.Cursor.new(json).opt_field("audio")? else { return ClipRules {} }
+    let rules = ClipRules { paste: audio.bool_or("paste", true)? }
+    if audio.opt_field("skip")? is .Some(apps) { rules.skip = apps.decode<Vec<str>>()? }
+    rules
+}
+
+pub fn ClipRules.allows(r: ClipRules, app: str) -> bool {
+    for skipped in r.skip { if std.text.eq_fold(skipped.trim(), app) { return false } }
+    r.paste
+}
+
+/// How long the app has to read a pasted file.
+priv const CLIP_LIFE_NS: i64 = 300_000_000_000
+
+/// Writes a recording into `folder` and returns its path. Thalvi names its own alike, and either app removes both.
+pub fn save_clip(folder: str, pcm: [i16]) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, audio.Error } {
+    std.sys.Fs.make_dir_all(folder)?
+    let path = std.path.join(folder, clip_name(std.sys.Clock.wall().ns.to_u64()))
+    std.os.save_atomic(path, audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)?)?
+    path
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+pub fn clip_name(id: u64) -> str {
+    let out = "Thalvi-"
+    for i in 0..16u64 {
+        let digit = (id >> (60 - 4 * i)) & 15
+        out.push(HEX[digit..digit + 1])
+    }
+    "$out.wav"
+}
+
+/// Whether `name` is one `clip_name` gives.
+pub fn is_clip(name: str) -> bool {
+    if name.len() != 27 || !name.starts_with("Thalvi-") || !name.ends_with(".wav") { return false }
+    for i in 7..23u64 { if !HEX.contains(name[i..i + 1]) { return false } }
+    true
+}
+
+/// Removes the recordings whose time is up. One that an app still holds open goes the next time.
+pub fn sweep_clips(folder: str) needs { std.sys.Fs, std.sys.Clock } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(folder)? } catch { _ => [] }
+    for entry in entries {
+        if !is_clip(entry.name) { continue }
+        let path = std.path.join(folder, entry.name)
+        try {
+            if std.sys.Clock.wall().ns - std.sys.Fs.stat(path)?.modified.ns >= CLIP_LIFE_NS { std.sys.Fs.remove(path)? }
+        } catch { _ => () }
+    }
+}

@@ -3,6 +3,8 @@ namespace thalvi
 pub extern service DesktopSys {
     fn window_front() -> u64 = "thalvi_window_front"
     fn window_paste(window: u64, text: [u8]) -> i32 = "thalvi_window_paste"
+    /// The same with the file at `path`, which stays on the clipboard.
+    fn window_paste_file(window: u64, path: [u8]) -> i32 = "thalvi_window_paste_file"
     /// Puts back what the last paste replaced, unless something newer was copied since. Positive when
     /// that was impossible.
     fn clipboard_restore() -> i32 = "thalvi_clipboard_restore"
@@ -40,6 +42,8 @@ priv const ANNOUNCE_MS: u64 = 240
 priv const CUE_TAIL_MS: u64 = 60
 /// How often the settings are looked at while nobody dictates.
 priv const SETTINGS_MS: u64 = 500
+/// How often old recordings are looked for.
+priv const SWEEP_MS: u64 = 10_000
 
 priv fn since_ms(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
 
@@ -48,6 +52,8 @@ pub struct SettingsFile {
     path: str
     /// Thalvi's data folder.
     data: str
+    /// Where recordings wait to be pasted.
+    clips: str
 }
 
 priv fn SettingsFile.stamp(f: SettingsFile) -> i64 needs { std.sys.Fs } {
@@ -129,6 +135,8 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
     overlay.apply(json)?
     let detector = load_wake(settings.wake, file.data, wanted)
     let checked = std.sys.Clock.now()
+    let swept = checked
+    sweep_clips(file.clips)
     let pasted: Option<u64> = .None
     let recent = Recent {}
     // The last text pasted or sent, for the key that pastes it again.
@@ -164,6 +172,10 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
             .Ok(.Missing(why)) => overlay.show(.Failed("$why The key still works."), Transcript {})
             .Err(_) => ()
         }
+        if since_ms(swept) >= SWEEP_MS {
+            swept = std.sys.Clock.now()
+            sweep_clips(file.clips)
+        }
         let called = heard_wake(mut detector, mut framer, packet[0..got])
         let pressed: Option<KeyEvent> = .None
         while pressed is .None {
@@ -178,7 +190,7 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
                 .Dictate => if event.mode == .Stop { "Nothing to stop" } else { "" }
                 .PasteLast => if last.is_empty() { "No dictation to paste yet" } else { "" }
                 .Write => if event.mode == .Stop { "Nothing to stop" } else if settings.writer is .None { "No writing model is set up" } else { "" }
-                .Audio => "Audio recording is not in Blood yet"
+                .Audio => ""
             }
             if !refusal.is_empty() {
                 overlay.show(.Failed(refusal), Transcript {})
@@ -190,6 +202,11 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
                 overlay.show(if landed is .Nowhere { .Failed(note) } else { .Done(note) }, Transcript {})
                 if !(landed is .Nowhere) { pasted = .Some(std.sys.Clock.now()) }
                 if landed is .Pasted { recent.add(window, std.sys.Clock.now()) }
+                continue
+            }
+            if event.action == .Audio {
+                record_clip(settings, start, event.row, file.clips, keys, mut source, mut packet, mut overlay)?
+                framer = Framer.new(source.rate(), SAMPLE_RATE)
                 continue
             }
             start.key = .Some(event)
@@ -220,6 +237,45 @@ priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<
             detector = .Some(move w)
         }
     }
+}
+
+/// Records the microphone while the key of `row` is down, then pastes the recording as a file.
+priv fn record_clip(settings: Settings, start: Start, row: u64, folder: str, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
+    needs { MicSys, DesktopSys, KeySys, OverlaySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { MicError, MicStalled, std.sys.IoError } {
+    let pressed = std.sys.Clock.now()
+    let limit = settings.endings.max_ms
+    settings.cues.play(.Wake)
+    // The first picture decides where the overlay goes.
+    overlay.show(.Listening, Transcript {})
+    overlay.show(.Recording, Transcript {})
+    let framer = Framer.new(source.rate(), SAMPLE_RATE)
+    let pcm: Vec<i16> = []
+    let down = true
+    while down && since_ms(pressed) < limit {
+        while keys.next() is .Some(event) { if event.row == row && !event.down { down = false } }
+        let got = source.read(mut packet)?
+        overlay.hear(packet[0..got])
+        overlay.tick(Transcript {})
+        framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
+    }
+    framer.flush() { frame => for s in frame { pcm.push(s) } }
+    if since_ms(pressed) < TAP_MS {
+        settings.cues.play(.Cancelled)
+        overlay.show(.Failed("Hold the key while you speak"), Transcript {})
+        return
+    }
+    // A key still held would join the paste, and nobody expects one now.
+    let wanted = !down && settings.clips.allows(start.name) && DesktopSys.window_terminal(start.window) == 0
+    let result: i32 = try { DesktopSys.window_paste_file(if wanted { start.window } else { 0 }, save_clip(folder, pcm)?) } catch { _ => -1 }
+    let note = if result < 0 { "Could not copy audio" }
+        else if down { "Stopped after ${limit / 1_000} seconds. The recording is on the clipboard." }
+        else if result == 0 { "Paste requested · Check the app" }
+        else if wanted { "Not pasted · Ctrl+V to attach within 5 min" }
+        else { "Audio copied · Ctrl+V to attach within 5 min" }
+    let worked = result >= 0 && !down
+    settings.cues.play(if worked { .Accepted } else { .Error })
+    overlay.show(if worked { .Done(note.clone()) } else { .Failed(note.clone()) }, Transcript {})
+    std.sys.Stdio.write_out("$note\n")?
 }
 
 /// The wake word, when its models can be used. Missing ones are asked for.

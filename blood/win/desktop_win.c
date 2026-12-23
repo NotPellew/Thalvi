@@ -1,6 +1,7 @@
 // Pasting and switching apps.
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <dwmapi.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -235,12 +236,28 @@ int32_t thalvi_clipboard_restore(void) {
     return !ok;
 }
 
-// Puts `text` on the clipboard, kept out of the clipboard history and cloud sync, and remembers what it replaces.
-static int32_t copy(const char *text, size_t length) {
+// Puts `data` on the clipboard, kept out of the clipboard history and cloud sync, and remembers what it replaces.
+static int32_t offer(UINT format, const void *data, size_t size) {
     static const wchar_t *const MARKS[] = {
         L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard"};
-    static wchar_t wide[65536];
     const DWORD no = 0;
+    if (!open_clipboard()) return last_error();
+    // The dictation before this one may still be there, waiting for what it replaced.
+    if (!before.pending || GetClipboardSequenceNumber() != before.written) remember();
+    bool ok = EmptyClipboard();
+    for (size_t i = 0; ok && i < ARRAYSIZE(MARKS); i++) ok = put(RegisterClipboardFormatW(MARKS[i]), &no, sizeof no);
+    ok = ok && put(format, data, size);
+    int32_t result = ok ? S_OK : last_error();
+    if (!ok) put_back();
+    CloseClipboard();
+    // Closing raises the number once more.
+    before.written = GetClipboardSequenceNumber();
+    before.pending = ok;
+    return result;
+}
+
+static int32_t copy(const char *text, size_t length) {
+    static wchar_t wide[65536];
     int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, wide, ARRAYSIZE(wide) - 1);
     if (units == 0) return last_error();
     // Some programs show a lone line feed as no break at all.
@@ -253,19 +270,7 @@ static int32_t copy(const char *text, size_t length) {
     }
     units += breaks;
     wide[units] = 0;
-    if (!open_clipboard()) return last_error();
-    // The dictation before this one may still be there, waiting for what it replaced.
-    if (!before.pending || GetClipboardSequenceNumber() != before.written) remember();
-    bool ok = EmptyClipboard();
-    for (size_t i = 0; ok && i < ARRAYSIZE(MARKS); i++) ok = put(RegisterClipboardFormatW(MARKS[i]), &no, sizeof no);
-    ok = ok && put(CF_UNICODETEXT, wide, ((size_t)units + 1) * sizeof(wchar_t));
-    int32_t result = ok ? S_OK : last_error();
-    if (!ok) put_back();
-    CloseClipboard();
-    // Closing raises the number once more.
-    before.written = GetClipboardSequenceNumber();
-    before.pending = ok;
-    return result;
+    return offer(CF_UNICODETEXT, wide, ((size_t)units + 1) * sizeof(wchar_t));
 }
 
 // Waits until the user holds no modifier, which would join the keys sent; false when they hold one on.
@@ -303,6 +308,20 @@ int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
     if (reach(window) && press(PASTE, ARRAYSIZE(PASTE))) return PASTED;
     forget();
     return COPIED;
+}
+
+// Copies the file at `path`, then presses Ctrl+V if `window` is still in front. It stays on the clipboard.
+int32_t thalvi_window_paste_file(uint64_t window, const char *path, size_t length) {
+    static const WORD PASTE[] = {VK_CONTROL, 'V'};
+    struct { DROPFILES head; wchar_t names[1024]; } drop = {.head = {.pFiles = sizeof(DROPFILES), .fWide = TRUE}};
+    // The list of names ends with a second zero.
+    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)length, drop.names, ARRAYSIZE(drop.names) - 2);
+    if (units == 0) return last_error();
+    for (int i = 0; i < units; i++) if (drop.names[i] == L'/') drop.names[i] = L'\\';
+    int32_t copied = offer(CF_HDROP, &drop, sizeof drop.head + ((size_t)units + 2) * sizeof(wchar_t));
+    if (FAILED(copied)) return copied;
+    forget();
+    return reach(window) && press(PASTE, ARRAYSIZE(PASTE)) ? PASTED : COPIED;
 }
 
 // Presses Enter if `window` is still in front.

@@ -32,6 +32,13 @@ priv fn settings_path() -> str needs { std.sys.Env } {
     std.path.join(std.sys.Env.var("APPDATA") ?? config, "thalvi/desktop.json")
 }
 
+/// Where recordings wait to be pasted, as with Thalvi: a folder that empties itself where there is one.
+priv fn clips_folder() -> str needs { std.sys.Env } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let cache = if runtime.starts_with("/") { runtime } else { std.path.join(std.sys.Env.var("HOME") ?? "", ".cache") }
+    std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? cache, "thalvi/clipboard")
+}
+
 /// Where Thalvi keeps its models and history.
 priv fn data_folder() -> str needs { std.sys.Env } {
     let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
@@ -75,7 +82,7 @@ pub fn main() -> u8 {
             }
             defer Source.close(move source)
             provide { std.tasks.PoolTasks, http.Client.Live } {
-                dictate(SettingsFile { path: settings_path(), data: data_folder() }, mut source)?
+                dictate(SettingsFile { path: settings_path(), data: data_folder(), clips: clips_folder() }, mut source)?
             }
             0
         } catch {

@@ -103,6 +103,8 @@ pub enum Stage {
     HandsFree
     /// The key is up and the last words are on their way.
     Finishing
+    /// Recording audio, not words.
+    Recording
     /// The chat model is at it.
     Working(str)
     /// An action that waits for quiet, with what it is and when it comes.
@@ -465,7 +467,7 @@ priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys,
     let caret = (o.stage is .Listening || o.stage is .HandsFree) && since_ms(o.changed) / CARET_MS % 2 == 0
     paint_pill(mut p, o.stage, o.label, o.message, o.ripple)
     // What an action will send is shown even when the words are switched off.
-    if o.stage.is_live() && (o.words_shown || o.stage is .Pending(_)) { paint_card(mut p, o.words, transcript, caret) }
+    if o.stage.is_live() && !(o.stage is .Recording) && (o.words_shown || o.stage is .Pending(_)) { paint_card(mut p, o.words, transcript, caret) }
     o.visible = OverlaySys.overlay_show(p.canvas.width.to_u32(), p.canvas.height.to_u32(), p.canvas.pixels) >= 0
     o.paint = .Some(move p)
 }
@@ -474,6 +476,7 @@ priv fn paint_pill(mut p: Paint, stage: Stage, label: Face, message: Face, rippl
     let (text, color, border) = match stage {
         .Listening => ("LISTENING", MUTED, LINE)
         .HandsFree => ("LISTENING · PRESS YOUR KEY TO STOP", MUTED, LINE)
+        .Recording => ("RECORDING AUDIO", ACCENT, LINE)
         .Finishing => ("FINISHING…", MUTED, LINE)
         .Working(text) => (text.clone(), MUTED, LINE)
         .Pending(text) => (text.clone(), ACCENT, ACCENT)
