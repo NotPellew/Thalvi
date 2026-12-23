@@ -1934,7 +1934,7 @@ mod tests {
         assert!(second.await.unwrap().delivered);
         let last = tokio::time::Instant::now();
         tokio::time::advance(Duration::from_millis(499)).await;
-        assert_eq!(clipboard.formats(), vec![Format::text("two")]);
+        assert_eq!(clipboard.formats(), vec![Format::text(" two")]);
         assert!(delivery.restored().await);
         assert_eq!(last.elapsed(), Duration::from_millis(500));
         assert_eq!(clipboard.formats(), mine);

@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
 use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, Host, HostError, PasteText, Restored, WindowApp};
+use crate::host::{Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
@@ -19,8 +19,10 @@ use crate::tasks::{self, Task};
 
 mod clipboard;
 mod references;
+mod spacing;
 pub use clipboard::{AudioConfig, AudioFile};
 use references::Links;
+use spacing::Continuable;
 
 #[cfg(test)]
 pub(crate) mod fakes;
@@ -114,21 +116,19 @@ impl Finished {
     }
 }
 
-/// How long after the last key of a paste the clipboard gets back what it held.
-const RESTORE_AFTER: Duration = Duration::from_millis(500);
-
 /// How long after the last paste through an input session the session is closed, so the
 /// desktop's remote-control indicator goes off.
 const RELEASE_AFTER: Duration = Duration::from_secs(15);
 
 /// Delivers accepted captures through one desktop host.
-pub struct Delivery<H> {
+pub struct Delivery<H: Host> {
     host: Arc<H>,
     clipboard: Arc<AsyncMutex<()>>,
     /// The clipboard restore waiting on the last paste that reached a window.
     restore: Mutex<Option<JoinHandle<()>>>,
     /// The input-session release waiting on the last paste that made input calls.
     release: Mutex<Option<JoinHandle<()>>>,
+    continuable: Continuable<H::Target>,
 }
 
 impl<H> Delivery<H>
@@ -142,6 +142,7 @@ where
             clipboard: Arc::new(AsyncMutex::new(())),
             restore: Mutex::new(None),
             release: Mutex::new(None),
+            continuable: Continuable::default(),
         }
     }
 
@@ -286,7 +287,7 @@ where
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
         let mut unlinked = None;
-        let result = match (&bound.result, PasteText::new(text)) {
+        let result = match (&bound.result, PasteText::new(&self.spaced(bound, text))) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
                     return self.keep(recorder, text, &TerminalLines).await;
@@ -323,6 +324,7 @@ where
             Ok(delivered) => {
                 if delivered.in_window() {
                     self.restore_later(recorder.metrics());
+                    self.note_paste(bound, text, enter);
                 }
                 if let Delivered::CopiedFromShell(check) | Delivered::InWindowAfterShell(check) =
                     &delivered
@@ -443,34 +445,6 @@ where
         }
     }
 
-    /// Asks the host to put the clipboard back [`RESTORE_AFTER`] from now, instead of after an
-    /// earlier paste.
-    fn restore_later(&self, metrics: Metrics) {
-        let host = Arc::clone(&self.host);
-        let clipboard = Arc::clone(&self.clipboard);
-        let due = tokio::time::Instant::now() + RESTORE_AFTER;
-        let restore = tokio::spawn(async move {
-            tokio::time::sleep_until(due).await;
-            // A new paste can abort this task while it waits here, before host work starts.
-            let _clipboard = clipboard.lock().await;
-            match call_host(host, &metrics, "restore_clipboard", H::restore_clipboard).await {
-                Ok(restored) => record_restore(&metrics, restored),
-                Err(HostError::Unsupported(_)) => {}
-                Err(error) => {
-                    tracing::warn!("The clipboard was not put back after a paste: {error}");
-                }
-            }
-        });
-        let earlier = self
-            .restore
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(restore);
-        if let Some(earlier) = earlier {
-            earlier.abort();
-        }
-    }
-
     async fn run_task(&self, recorder: &Recorder, config: &DesktopConfig, text: &str) -> Finished {
         let task = match tasks::decide(text, &config.scripts) {
             Ok(task) => task,
@@ -579,28 +553,9 @@ async fn call_host<H: Host + 'static, T: Send + 'static>(
     result
 }
 
-/// Records what a clipboard restore did, as counts and the snapshot's latency, never contents.
-fn record_restore(metrics: &Metrics, restored: Restored) {
-    let (outcome, snapshot, fields) = match restored {
-        Restored::Back {
-            formats,
-            bytes,
-            skipped_formats,
-            snapshot,
-        } => (
-            "restored",
-            Some(snapshot),
-            json!({"formats": formats, "bytes": bytes, "skipped_formats": skipped_formats}),
-        ),
-        Restored::Newer => ("newer", None, json!({})),
-        Restored::Kept { why, snapshot } => ("kept", Some(snapshot), json!({"why": why})),
-        Restored::Nothing => ("nothing", None, json!({})),
-    };
-    metrics.metric(Event::ClipboardRestore, outcome, snapshot, fields);
-}
-
 #[cfg(test)]
 mod tests {
+    use super::clipboard::RESTORE_AFTER;
     use super::fakes::{FakeFieldSource, FakeHost, FakeProbe, FakeWindow};
     use super::*;
     use crate::audio::AudioError;

@@ -2,17 +2,22 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::{Delivery, call_host};
 use crate::engine::AudioClip;
-use crate::host::{AudioDelivery, Host, HostError};
-use crate::metrics::{Metrics, Recorder, wav};
+use crate::host::{AudioDelivery, Host, HostError, Restored};
+use crate::metrics::{Event, Metrics, Recorder, wav};
 use crate::private;
 
 const LIFETIME: Duration = Duration::from_secs(300);
+
+/// How long after the last key of a paste the clipboard gets back what it held.
+pub(super) const RESTORE_AFTER: Duration = Duration::from_millis(500);
 
 /// Where a recording is pasted: the window bound at key-down, unless paste is off, its app is
 /// skipped or it is a terminal. Every app by default.
@@ -152,6 +157,34 @@ impl Drop for AudioFile {
 }
 
 impl<H: Host + 'static> Delivery<H> {
+    /// Asks the host to put the clipboard back [`RESTORE_AFTER`] from now, instead of after an
+    /// earlier paste.
+    pub(super) fn restore_later(&self, metrics: Metrics) {
+        let host = Arc::clone(&self.host);
+        let clipboard = Arc::clone(&self.clipboard);
+        let due = tokio::time::Instant::now() + RESTORE_AFTER;
+        let restore = tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            // A new paste can abort this task while it waits here, before host work starts.
+            let _clipboard = clipboard.lock().await;
+            match call_host(host, &metrics, "restore_clipboard", H::restore_clipboard).await {
+                Ok(restored) => record_restore(&metrics, restored),
+                Err(HostError::Unsupported(_)) => {}
+                Err(error) => {
+                    tracing::warn!("The clipboard was not put back after a paste: {error}");
+                }
+            }
+        });
+        let earlier = self
+            .restore
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(restore);
+        if let Some(earlier) = earlier {
+            earlier.abort();
+        }
+    }
+
     /// Puts `text` on the clipboard.
     ///
     /// # Errors
@@ -170,7 +203,7 @@ impl<H: Host + 'static> Delivery<H> {
         }
         let config = config.clone();
         call_host(
-            std::sync::Arc::clone(&self.host),
+            Arc::clone(&self.host),
             &metrics,
             "audio_target",
             move |host| {
@@ -214,6 +247,26 @@ impl<H: Host + 'static> Delivery<H> {
         })
         .await
     }
+}
+
+/// Records what a clipboard restore did, as counts and the snapshot's latency, never contents.
+fn record_restore(metrics: &Metrics, restored: Restored) {
+    let (outcome, snapshot, fields) = match restored {
+        Restored::Back {
+            formats,
+            bytes,
+            skipped_formats,
+            snapshot,
+        } => (
+            "restored",
+            Some(snapshot),
+            json!({"formats": formats, "bytes": bytes, "skipped_formats": skipped_formats}),
+        ),
+        Restored::Newer => ("newer", None, json!({})),
+        Restored::Kept { why, snapshot } => ("kept", Some(snapshot), json!({"why": why})),
+        Restored::Nothing => ("nothing", None, json!({})),
+    };
+    metrics.metric(Event::ClipboardRestore, outcome, snapshot, fields);
 }
 
 #[test]
