@@ -14,7 +14,7 @@ priv enum After {
 
 /// A chat server on this computer, driven by the turns of the call it answers. Time passes only when its script says
 /// so, or while it stays silent.
-priv linear struct FakeChat {
+pub linear struct FakeChat {
     listener: std.os.Fd
     /// The one connection, while it is open.
     client: Vec<std.os.Fd>
@@ -28,14 +28,14 @@ priv linear struct FakeChat {
     seen: Vec<str> = []
 }
 
-priv fn FakeChat.new(script: Vec<(u64, str)>, after: After) -> FakeChat needs { std.sys.Net } fails { std.sys.IoError } {
+pub fn FakeChat.new(script: Vec<(u64, str)>, after: After) -> FakeChat needs { std.sys.Net } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     FakeChat { listener, client: Vec.new_linear<std.os.Fd>(), request: std.bytes.Bytes.new(), script: script.clone(), after }
 }
 
-priv fn FakeChat.close(move f: FakeChat) needs { std.sys.Net } {
+pub fn FakeChat.close(move f: FakeChat) needs { std.sys.Net } {
     let FakeChat { listener, client, .. } = move f
     std.sys.Net.close_quiet(move listener)
     Vec.drain_with(move client) { move fd => std.sys.Net.close_quiet(move fd) }
@@ -62,7 +62,7 @@ priv fn FakeChat.hang_up(mut f: FakeChat) needs { std.sys.Net } fails { std.NotF
 }
 
 /// One turn of the server; false when the test has taken far too long.
-priv fn FakeChat.turn(mut f: FakeChat, progress: Progress) -> bool needs { std.sys.Net, std.sys.Clock.TestControl } {
+pub fn FakeChat.turn(mut f: FakeChat, progress: Progress) -> bool needs { std.sys.Net, std.sys.Clock.TestControl } {
     let shown = match progress { .Waiting => "waiting", .Thinking => "thinking", .Writing(text) => text.clone() }
     if f.seen.is_empty() || f.seen[f.seen.len() - 1] != shown { f.seen.push(shown) }
     f.turns += 1
@@ -289,7 +289,7 @@ test "without a server there is no writer, and a saved one is not used in place 
         defer FakeChat.close(move server)
         let w = writer(std.sys.Net.local_port(server.listener)?, ", \"local\": true, \"clean_dictation\": true")?
         let result: Result<Option<str>, WritingError> = try { .Ok(w.write("hello", .None) { p => server.turn(p) }?) } catch { e => .Err(e) }
-        std.test.assert_eq("write", result, .Err(.OnComputer))
+        std.test.assert_eq("write", result, .Err(.NotInstalled))
         assert w.clean("hello", 0) { p => server.turn(p) } is .AsSaid { .. }
         assert server.turns == 0
     }

@@ -5,7 +5,7 @@
 namespace thalvi
 
 @derive(Copy, Eq)
-pub enum ModelKind { Wake, Speech }
+pub enum ModelKind { Wake, Speech, ChatModel, ChatRuntime }
 
 /// A file pinned by size and SHA-256.
 pub struct ModelFile {
@@ -47,6 +47,8 @@ pub enum ModelFailure {
     DiskFull,
     Denied,
     Unsaved { why: str },
+    /// The downloaded archive could not be unpacked.
+    NotUnpacked { why: str },
 }
 
 /// Why a file could not be provided.
@@ -187,7 +189,7 @@ priv fn ModelFile.fetch(f: ModelFile, data: str, received: |u64|) needs { http.C
     }
 }
 
-priv fn ModelFile.error(f: ModelFile, data: str, removed: bool, move failure: ModelFailure) -> ModelError {
+pub fn ModelFile.error(f: ModelFile, data: str, removed: bool, move failure: ModelFailure) -> ModelError {
     ModelError { kind: f.kind, file: f.name.clone(), folder: models_folder(data), removed, failure }
 }
 
@@ -280,7 +282,7 @@ priv fn hex(digest: [u8]) -> str {
 
 /// For the user.
 pub fn ModelError.message(e: ModelError) -> str {
-    let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}" }
+    let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}", .ChatModel => "chat model ${e.file}", .ChatRuntime => "chat runtime ${e.file}" }
     let text = match e.failure {
         .Connect { host } => "Could not download the $file: could not connect to $host. Check the internet connection and try again."
         .Timeout => "Could not download the $file: the download timed out. Check the internet connection and try again."
@@ -292,6 +294,7 @@ pub fn ModelError.message(e: ModelError) -> str {
         .DiskFull => "Could not save the $file in ${e.folder}: the disk is full. Free some space and try again."
         .Denied => "Could not save the $file in ${e.folder}: Thalvi may not write there, or another program has the file open."
         .Unsaved { why } => "Could not save the $file in ${e.folder}: $why."
+        .NotUnpacked { why } => "The downloaded $file could not be unpacked: $why"
     }
     if e.removed { "The stored $file was damaged, so it was removed. $text" } else { text }
 }
