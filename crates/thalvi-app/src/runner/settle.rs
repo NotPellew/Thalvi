@@ -186,10 +186,6 @@ impl<S: Rig> Runner<S> {
         self.after_capture(requests, mode, offer)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one recording's drive, clipboard copy and the notes it leaves are one sequence"
-    )]
     pub(super) async fn audio_hold(&mut self, hold: AudioHold) -> Flow {
         stop_watch(&mut self.watch_cancel);
         let Some(Session {
@@ -236,18 +232,12 @@ impl<S: Rig> Runner<S> {
             &mut requests,
         )
         .await;
-        let silent = matches!(
-            &outcome,
-            Some(AudioHoldOutcome::Stopped {
-                error: CaptureError::MicStopped,
-                ..
-            })
-        );
         let (clip, stopped) = match outcome {
             Some(AudioHoldOutcome::Released(clip)) => (Some(clip), None),
             Some(AudioHoldOutcome::Stopped { clip, error }) => (clip, Some(error)),
             Some(AudioHoldOutcome::Cancelled) | None => (None, None),
         };
+        let silent = matches!(stopped, Some(CaptureError::MicStopped));
         let mode = match (clip, stopped) {
             (Some(clip), stopped) if !requests.ended => {
                 let target = target.filter(|_| stopped.is_none());
@@ -260,32 +250,7 @@ impl<S: Rig> Runner<S> {
                     Ok((file, delivery)) => {
                         while self.audio_copies.try_join_next().is_some() {}
                         self.audio_copies.spawn(file.expire());
-                        if let Some(error) = stopped {
-                            Mode::Failed(Failure {
-                                notice: format!("{error} The recording is on the clipboard."),
-                                kind: FailureKind::Delivery,
-                                ..Failure::of(&error)
-                            })
-                        } else {
-                            Mode::Done {
-                                route: CaptureRoute::Paste,
-                                notice: match delivery {
-                                    AudioDelivery::Copied if pasting => {
-                                        "Not pasted · Ctrl+V to attach within 5 min"
-                                    }
-                                    AudioDelivery::Copied => {
-                                        "Audio copied · Ctrl+V to attach within 5 min"
-                                    }
-                                    AudioDelivery::PasteRequested => {
-                                        "Paste requested · Check the app"
-                                    }
-                                    AudioDelivery::CheckDraft => {
-                                        "Check the app before pasting again"
-                                    }
-                                }
-                                .to_owned(),
-                            }
-                        }
+                        copied_recording(delivery, pasting, stopped)
                     }
                     Err(error) => Mode::Failed(Failure {
                         headline: "Could not copy audio".to_owned(),
@@ -571,6 +536,27 @@ pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
 
 /// What the notice says when the model in use cannot keep up and no lighter one is offered.
 const SERVER_RECOGNIZER_HINT: &str = "Pick a server recognizer in Settings → Speech & spelling.";
+
+/// What the overlay says once a recording is on the clipboard; `stopped` is why it ended early.
+fn copied_recording(delivery: AudioDelivery, pasting: bool, stopped: Option<CaptureError>) -> Mode {
+    if let Some(error) = stopped {
+        return Mode::Failed(Failure {
+            notice: format!("{error} The recording is on the clipboard."),
+            kind: FailureKind::Delivery,
+            ..Failure::of(&error)
+        });
+    }
+    Mode::Done {
+        route: CaptureRoute::Paste,
+        notice: match delivery {
+            AudioDelivery::Copied if pasting => "Not pasted · Ctrl+V to attach within 5 min",
+            AudioDelivery::Copied => "Audio copied · Ctrl+V to attach within 5 min",
+            AudioDelivery::PasteRequested => "Paste requested · Check the app",
+            AudioDelivery::CheckDraft => "Check the app before pasting again",
+        }
+        .to_owned(),
+    }
+}
 
 /// The lighter catalog model the active on-device entry could switch to.
 fn lighter_model(config: &DesktopConfig) -> Option<LighterModel> {

@@ -28,7 +28,7 @@
         "Settling::start_watch": "c8f4474c259e8448a8ed6df4f75626a96900640463a806706cb3611bf29a7522",
         "Settling::keep": "52cc18f3771651cddd9b94419b359c604f342679eaff2b0ce9bb8574e6be14b0",
         "while_delivering": "44c9ca88ffdc531549d0ad1a1458db28ed734fbd0019ea608a8fd7f469e5ec4e",
-        "Runner::audio_hold": "6eebb29d5620788455deab1dcc73a230ee8455addf1473fd08400f4b0ff8c38e"
+        "Runner::audio_hold": "ed8d1978186151bcbe875a5c5a6144a80c48aba28be6e46beba048913cd61247"
       }
     },
     "crates/thalvi-app/src/runner/apply.rs": {
