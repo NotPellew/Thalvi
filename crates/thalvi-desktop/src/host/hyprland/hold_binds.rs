@@ -400,9 +400,10 @@ impl<R: CommandRunner> Shared<R> {
         self.unbind_own(&free, &owned);
     }
 
-    /// Unbinds `keys`, keeping any bind on them that is not one of `owned`. A key that holds no
-    /// owned bind is left alone, and a key that holds both is unbound and its other binds are put
-    /// back, since `unbind` removes every bind on the key.
+    /// Unbinds `keys` that hold only `owned` binds. A key that also holds a bind of the user's is
+    /// left alone, since `unbind` removes every bind on the key and a put-back cannot reproduce
+    /// flags, submaps or args faithfully; Thalvi's own binds there stay until the next config
+    /// reload.
     fn unbind_own(&self, keys: &[String], owned: &[&Bind]) {
         if keys.is_empty() {
             return;
@@ -422,21 +423,10 @@ impl<R: CommandRunner> Shared<R> {
                 .iter()
                 .filter(|row| row.on(key))
                 .partition(|row| owned.iter().any(|bind| bind.is(row)));
-            if own.is_empty() {
+            if own.is_empty() || !others.is_empty() {
                 continue;
             }
             commands.push(format!("keyword unbind , {key}"));
-            for row in others {
-                // A `;` would split the batch mid-arg; such a bind is dropped rather than corrupted.
-                if row.arg.contains(';') {
-                    continue;
-                }
-                let bind = if row.release { "bindr" } else { "bind" };
-                commands.push(format!(
-                    "keyword {bind} , {key}, {}, {}",
-                    row.dispatcher, row.arg
-                ));
-            }
         }
         self.run_batch(&commands);
     }
@@ -670,7 +660,7 @@ mod tests {
     /// How long a test waits for something that must happen.
     const WAIT: Duration = Duration::from_secs(30);
 
-    /// The binds of a Hyprland that obeys `keyword bind`, `bindr`, `bindrti` and `unbind` through
+    /// The binds of a Hyprland that obeys `keyword bind`, `bindrti` and `unbind` through
     /// `hyprctl --batch` and lists them as `hyprctl -j binds` does.
     struct Compositor {
         binds: Mutex<Vec<serde_json::Value>>,
@@ -732,12 +722,7 @@ mod tests {
                             _ => {
                                 let (dispatcher, arg) =
                                     (fields.next().unwrap(), fields.next().unwrap());
-                                binds.push(row(
-                                    key,
-                                    name == "bindrti" || name == "bindr",
-                                    dispatcher,
-                                    arg,
-                                ));
+                                binds.push(row(key, name == "bindrti", dispatcher, arg));
                             }
                         }
                         replies.push_str("ok\n");
@@ -989,35 +974,49 @@ mod tests {
     }
 
     #[test]
-    fn quitting_keeps_a_user_bind_that_shares_a_key_with_thalvi() {
-        let hypr = Compositor::new(Vec::new());
-        let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
-        let watch = watch.unwrap();
-        // The user adds their own bind on F9; Hyprland holds both it and Thalvi's.
-        hypr.binds
-            .lock()
-            .unwrap()
-            .push(row("F9", false, "exec", "obs"));
-        drop(watch);
-        assert_eq!(
-            hypr.bound(),
-            [("F9".to_owned(), false, "obs".to_owned())],
-            "the user's bind on F9 survives; Thalvi's are gone"
-        );
+    fn a_key_shared_with_a_user_bind_is_left_alone_on_quit() {
+        for (name, user_row) in [
+            ("plain bind", row("F9", false, "exec", "obs")),
+            ("release bind", row("F9", true, "exec", "obs")),
+            (
+                "arg with a semicolon",
+                row("F9", false, "exec", "sh -c 'a; b'"),
+            ),
+            ("lowercase key name", row("f9", false, "exec", "obs")),
+        ] {
+            let hypr = Compositor::new(Vec::new());
+            let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
+            let watch = watch.unwrap();
+            hypr.binds.lock().unwrap().push(user_row.clone());
+            drop(watch);
+            let bound = hypr.bound();
+            // F9 is shared, so it is not unbound: the user's row and Thalvi's own stay.
+            // F10 holds only Thalvi's binds, so it is unbound.
+            assert!(
+                bound.iter().any(|(key, release, arg)| {
+                    *key == user_row["key"].as_str().unwrap()
+                        && *release == user_row["release"].as_bool().unwrap()
+                        && *arg == user_row["arg"].as_str().unwrap()
+                }),
+                "{name}: the user's bind survives: {bound:?}"
+            );
+            assert!(
+                !bound.iter().any(|(key, _, _)| key == "F10"),
+                "{name}: F10 held only Thalvi's binds and is unbound: {bound:?}"
+            );
+        }
     }
 
     #[test]
-    fn changing_the_key_keeps_a_user_bind_on_the_old_key() {
+    fn changing_the_key_leaves_a_shared_old_key_alone() {
         let installed = Installed::default();
         let hypr = Compositor::new(Vec::new());
         let (old, _) = bind_keys(&hypr, &installed, EXE, &defaults());
         let old = old.unwrap();
-        // The user adds their own bind on F9, the old dictate key.
         hypr.binds
             .lock()
             .unwrap()
             .push(row("F9", false, "exec", "obs"));
-        // The dictate key moves to F8; the old watch is dropped.
         let (new, _) = bind_keys(&hypr, &installed, EXE, &[hold("F8"), write("F10")]);
         let _new = new.unwrap();
         drop(old);
@@ -1025,57 +1024,6 @@ mod tests {
         assert!(
             bound.contains(&("F9".to_owned(), false, "obs".to_owned())),
             "the user's bind on the old key survives: {bound:?}"
-        );
-        assert!(
-            !bound
-                .iter()
-                .any(|(key, _, arg)| key == "F9" && arg.contains(EXE)),
-            "Thalvi's old binds on F9 are gone: {bound:?}"
-        );
-    }
-
-    #[test]
-    fn a_user_release_bind_is_readded_as_bindr_not_bindrti() {
-        let hypr = Compositor::new(Vec::new());
-        let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
-        let watch = watch.unwrap();
-        hypr.binds
-            .lock()
-            .unwrap()
-            .push(row("F9", true, "exec", "obs"));
-        drop(watch);
-        assert_eq!(
-            hypr.bound(),
-            [("F9".to_owned(), true, "obs".to_owned())],
-            "the user's release bind survives as a release bind"
-        );
-        let last = hypr.commands().last().unwrap().clone();
-        assert!(
-            last.contains("keyword bindr , F9"),
-            "re-add uses bindr, not bindrti: {last}"
-        );
-        assert!(
-            !last.contains("bindrti , F9, exec, obs"),
-            "bindrti would add transparent and ignore-mods: {last}"
-        );
-    }
-
-    #[test]
-    fn a_user_bind_with_a_semicolon_in_its_arg_is_not_readded() {
-        let hypr = Compositor::new(Vec::new());
-        let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &defaults());
-        let watch = watch.unwrap();
-        hypr.binds
-            .lock()
-            .unwrap()
-            .push(row("F9", false, "exec", "sh -c 'a; b'"));
-        drop(watch);
-        // The bind is dropped rather than corrupted by the batch split on ';'.
-        assert_eq!(hypr.bound(), [], "the ';' arg bind is not re-added");
-        let last = hypr.commands().last().unwrap().clone();
-        assert!(
-            !last.contains("sh -c"),
-            "the ';' arg is kept out of the batch: {last}"
         );
     }
 
