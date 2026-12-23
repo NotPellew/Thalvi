@@ -1,12 +1,13 @@
 // The dictation key and pasting, for Hyprland. Every key call comes from the thread that registered the key.
+#include "clipboard_linux.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -15,8 +16,6 @@
 
 enum { PASTED = 0, COPIED = 1 };
 enum { VK_F1 = 0x70, VK_F10 = 0x79, KEYCODE_F1 = 67 };
-
-extern char **environ;
 
 static struct {
     char name[4];      // As Hyprland names the key.
@@ -117,6 +116,8 @@ static bool start_guard(void) {
     key.guard_pid = fork();
     if (key.guard_pid == 0) {
         setsid();
+        // So that `pkill thalvi` leaves it alive to clean up.
+        prctl(PR_SET_NAME, "blood-key-guard");
         signal(SIGHUP, SIG_IGN);
         signal(SIGINT, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
@@ -237,49 +238,19 @@ static bool front_is_terminal(void) {
     return false;
 }
 
-// Hands `text` to wl-copy, which stays behind to serve it after this process ends.
-static bool copy(const char *text, size_t length) {
-    int ends[2];
-    if (pipe2(ends, O_CLOEXEC) != 0) return false;
-    posix_spawn_file_actions_t files;
-    posix_spawnattr_t attributes;
-    posix_spawn_file_actions_init(&files);
-    posix_spawn_file_actions_adddup2(&files, ends[0], STDIN_FILENO);
-    posix_spawn_file_actions_addopen(&files, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&files, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawnattr_init(&attributes);
-    // Its own session, so Ctrl+C in this terminal does not take the clipboard along.
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
-    char *const command[] = {"wl-copy", "--type", "text/plain;charset=utf-8", nullptr};
-    pid_t child;
-    bool ok = posix_spawnp(&child, command[0], &files, &attributes, command, environ) == 0;
-    posix_spawnattr_destroy(&attributes);
-    posix_spawn_file_actions_destroy(&files);
-    close(ends[0]);
-    if (ok) {
-        void (*before)(int) = signal(SIGPIPE, SIG_IGN);
-        while (length > 0) {
-            ssize_t wrote = write(ends[1], text, length);
-            if (wrote < 0 && errno == EINTR) continue;
-            if (wrote <= 0) break;
-            text += wrote;
-            length -= (size_t)wrote;
-        }
-        signal(SIGPIPE, before);
-    }
-    close(ends[1]);
-    int status = 0;
-    while (ok && waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-    return ok && length == 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-// Copies UTF-8 `text`, then pastes it if `window` is still in front.
+// Copies UTF-8 `text`, then pastes it if `window` is still in front. Text that was not pasted stays on
+// the clipboard for good.
 int32_t thalvi_window_paste(uint64_t window, const char *text, size_t length) {
-    if (!copy(text, length)) return -EIO;
-    if (window == 0 || thalvi_window_front() != window) return COPIED;
+    if (!clipboard_take(text, length)) return -EIO;
+    if (window == 0 || thalvi_window_front() != window) {
+        clipboard_keep();
+        return COPIED;
+    }
     char request[128];
     // Hyprland sends this to the window itself, so a switch right now cannot misdirect it.
     snprintf(request, sizeof request, "dispatch sendshortcut %s, V, address:0x%llx",
         front_is_terminal() ? "CTRL SHIFT" : "CTRL", (unsigned long long)window);
-    return command(request) ? PASTED : COPIED;
+    if (command(request)) return PASTED;
+    clipboard_keep();
+    return COPIED;
 }
