@@ -70,9 +70,69 @@ priv fn SettingsFile.stamp(f: SettingsFile) -> i64 needs { std.sys.Fs } {
     try { std.sys.Fs.stat(f.path)?.modified.ns } catch { _ => 0 }
 }
 
+/// How long after a failed download the next try starts: the network may not be up yet after a login.
+priv const RETRY_S: i64 = 60
+
+/// What became of the wake word models that were missing.
+priv enum Supply {
+    Arrived
+    Missing(str)
+}
+
+/// Downloads the models of every wake word in `wanted`, so that dictating goes on meanwhile.
+priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, data: str)
+    needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    while true {
+        let next: Option<WakeSettings> = try { .Some(wanted.recv()?) } catch { _ => .None }
+        let .Some(settings) = next.take() else { return }
+        let told = false
+        while true {
+            // Changed settings make the download before them pointless.
+            match wanted.try_recv() {
+                .Ok(newer) => { settings = newer.clone(); told = false }
+                .Err(.Closed) => return
+                .Err(.Empty) => ()
+            }
+            let files = settings.files()
+            if models_ready(files, data) { break }
+            std.sys.Stdio.eprintln("Downloading the wake word models.")
+            let shown: u64 = 0
+            try {
+                fetch_models(files, data) { percent => if percent >= shown + 10 { shown = percent; std.sys.Stdio.eprintln("  $percent %") } }?
+                let _ = news.try_send(.Arrived)
+                break
+            } catch { e => {
+                std.sys.Stdio.eprintln(e.message())
+                if !told { let _ = news.try_send(.Missing(e.message())) }
+                told = true
+                // Anything but the network would fail the same way again.
+                if !(e.failure is .Connect { .. } || e.failure is .Timeout || e.failure is .Broken) { break }
+                std.sys.Clock.sleep(std.time.seconds(RETRY_S))
+            } }
+        }
+    }
+}
+
 /// Dictates into the window in front whenever F8 is held or was tapped, or `wake` hears its word, until
 /// the microphone fails. Changed settings count from the next dictation on.
 pub fn dictate(file: SettingsFile, mut source: Source)
+    needs { MicSys, DesktopSys, OverlaySys, CueSys, AppSys, Network, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio }
+    fails { MicError, MicStalled, KeyTaken, NoHoldKey, NoServer, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move wanted)
+    let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move news)
+    scope {
+        let supplier = fork { supply(wanted, news, file.data) }
+        defer {
+            std.sync.Channel.close(wanted)
+            std.tasks.Task.cancel(move supplier)
+        }
+        listen(file, mut source, wanted, news)?
+    }
+}
+
+priv fn listen(file: SettingsFile, mut source: Source, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
     needs { MicSys, DesktopSys, OverlaySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio }
     fails { MicError, MicStalled, KeyTaken, NoHoldKey, NoServer, std.json.Bad, std.sys.IoError, std.Malformed } {
     let registered = DesktopSys.key_register(HOLD_KEY)
@@ -85,7 +145,7 @@ pub fn dictate(file: SettingsFile, mut source: Source)
     let settings = Settings.parse(json, file.data)?
     let overlay = Overlay.new()
     overlay.apply(json)?
-    let detector = load_wake(settings.wake, file.data)
+    let detector = load_wake(settings.wake, file.data, wanted)
     let checked = std.sys.Clock.now()
     let pasted: Option<u64> = .None
     let recent = Recent {}
@@ -105,11 +165,16 @@ pub fn dictate(file: SettingsFile, mut source: Source)
                     let text = std.sys.Fs.read_text(file.path)?
                     let next = Settings.parse(text, file.data)?
                     overlay.apply(text)?
-                    if next.wake != settings.wake { detector = load_wake(next.wake, file.data) }
+                    if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     settings = move next
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
+        }
+        match news.try_recv() {
+            .Ok(.Arrived) => detector = load_wake(settings.wake, file.data, wanted)
+            .Ok(.Missing(why)) => overlay.show(.Failed("$why The key still works."), Transcript {})
+            .Err(_) => ()
         }
         let called = heard_wake(mut detector, mut framer, packet[0..got])
         if DesktopSys.key_pressed() == 0 && !called { continue }
@@ -143,11 +208,15 @@ pub fn dictate(file: SettingsFile, mut source: Source)
     }
 }
 
-/// The wake word, when its models are there and can be used.
-priv fn load_wake(settings: WakeSettings, data: str) -> Option<Wake> needs { std.sys.Fs, std.sys.Stdio } {
+/// The wake word, when its models can be used. Missing ones are asked for.
+priv fn load_wake(settings: WakeSettings, data: str, wanted: std.sync.Channel<WakeSettings>) -> Option<Wake> needs { std.sys.Fs, std.sys.Stdio } {
+    if !models_ready(settings.files(), data) {
+        let _ = wanted.try_send(settings.clone())
+        return .None
+    }
     let wake: Option<Wake> = try { .Some(Wake.load(settings, data)?) } catch { _ => .None }
     if wake is .None {
-        std.sys.Stdio.eprintln("The wake word is off: its models are missing or unusable. Thalvi downloads them.")
+        std.sys.Stdio.eprintln("The wake word is off: ${settings.head} is missing or cannot be used.")
         return .None
     }
     std.sys.Stdio.eprintln("Listening for the wake word.")

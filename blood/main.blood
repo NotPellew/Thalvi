@@ -74,7 +74,9 @@ pub fn main() -> u8 {
                 Source.microphone()?
             }
             defer Source.close(move source)
-            dictate(SettingsFile { path: settings_path(), data: data_folder() }, mut source)?
+            provide { std.tasks.PoolTasks, http.Client.Live } {
+                dictate(SettingsFile { path: settings_path(), data: data_folder() }, mut source)?
+            }
             0
         } catch {
             Usage {} => { std.sys.Stdio.eprintln(USAGE); 2 }
