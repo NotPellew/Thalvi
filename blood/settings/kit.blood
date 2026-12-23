@@ -40,7 +40,7 @@ pub fn label(mut v: ui.View<Msg>, key: str, words: str, ink: ui.Color, f: ui.Fon
 
 pub fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed { pt: h }) }
 
-pub fn button_width(mut v: ui.View<Msg>, words: str) -> f32 { v.measure_text(words, font(14.0, ui.FACE_MEDIUM)) + 27.0 }
+priv fn button_width(mut v: ui.View<Msg>, words: str, face: ui.Font) -> f32 { v.measure_text(words, face) + 27.0 }
 
 pub fn button(mut v: ui.View<Msg>, f: Frame, key: str, words: str, tone: Tone, enabled: bool, move msg: Msg) {
     let p = f.p
@@ -50,6 +50,7 @@ pub fn button(mut v: ui.View<Msg>, f: Frame, key: str, words: str, tone: Tone, e
         .Primary => (p.accent, p.accent, p.on_accent, p.primary_hover)
         .Confirm => (p.danger_solid, p.danger_solid, rgb(0xffffff), p.danger_solid_hover)
     }
+    let face = font(14.0, if tone is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
     let st = v.style(ui.Style {
         pad: ui.Insets.xy(12.0, 4.0)
         radius: 6.0
@@ -58,11 +59,11 @@ pub fn button(mut v: ui.View<Msg>, f: Frame, key: str, words: str, tone: Tone, e
         hover_bg: if enabled { .Some(hover) } else { .None }
         border: .Some(edge)
         color: .Some(ink)
-        font: font(14.0, if tone is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        font: face
         text_align: .Some(.Center)
         opacity: if enabled { 1.0 } else { 0.6 }
     })
-    let w = button_width(mut v, words)
+    let w = button_width(mut v, words, face)
     if !enabled {
         v.text_box(key, words, .Fixed { pt: w }, .Fixed { pt: LINE }, st)
         v.describe(ui.DISABLED, "")
@@ -73,7 +74,7 @@ pub fn button(mut v: ui.View<Msg>, f: Frame, key: str, words: str, tone: Tone, e
 
 /// A button to another page, with an arrow.
 pub fn jump_button(mut v: ui.View<Msg>, f: Frame, words: str, move msg: Msg) {
-    let w = button_width(mut v, words) + 17.0
+    let w = button_width(mut v, words, font(14.0, ui.FACE_MEDIUM)) + 17.0
     let st = v.style(ui.Style {
         pad: ui.Insets { left: 12.0, top: 4.0, right: 29.0, bottom: 4.0 }
         radius: 6.0, border_w: 1.0, bg: .Some(f.p.soft), hover_bg: .Some(f.p.soft_hover), border: .Some(f.p.soft_edge)
