@@ -1,0 +1,10 @@
+#!/bin/sh
+# Git for `blood pkg fetch` on Linux. Blood hashes a package's executable bits, which Windows does not
+# have, so it refuses a package.lock from Windows unless the files checked out here have none either.
+/usr/bin/git "$@" || exit
+tree= previous=
+for arg; do
+    [ "$previous" != --work-tree ] || tree=$arg
+    if [ "$arg" = checkout-index ]; then exec find "$tree" -type f -exec chmod a-x {} +; fi
+    previous=$arg
+done
