@@ -32,7 +32,7 @@ ACTIONS = {
     'DrainOne': 'reads a queued control',
     'PreEmpty': 'no controls left',
     'BeginAudio': 'start recording',
-    'AudioReturns': 'release, cancel or error',
+    'AudioReturns': 'release, cancel, or error (± kept clip)',
     'Receive': 'reads a control',
     'Loaded': 'model ready',
     'LoadFailed': 'load fails',
