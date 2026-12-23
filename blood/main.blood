@@ -54,7 +54,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, MicSys, DesktopSys, OverlaySys, CueSys, AppSys } {
+    provide { std.sys.Host, std.os.Libc, http.DnsLookup, MicSys, DesktopSys, OverlaySys, CueSys, AppSys } {
         try {
             let args = std.os.args()
             if args.len() == 3 && args[0] == "record" {
