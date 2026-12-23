@@ -23,3 +23,5 @@ void *thalvi_onnx_symbol(const char *file, const char *name) {
     free(path);
     return library ? (void *)GetProcAddress(library, name) : nullptr;
 }
+
+void thalvi_onnx_trim(void) {}

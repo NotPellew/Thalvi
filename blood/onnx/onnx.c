@@ -82,6 +82,7 @@ void thalvi_onnx_close(uint64_t handle) {
         free(n->output_names[i]);
     }
     free(n);
+    thalvi_onnx_trim();
 }
 
 static int32_t name_values(Network *n, char *why, size_t room) {
@@ -111,6 +112,9 @@ int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint
     OrtSessionOptions *options = nullptr;
     int32_t failed = !n || !file ? refuse("its path cannot be used", why, room) : check(api->CreateSessionOptions(&options), why, room);
     failed = failed || check(api->SetIntraOpNumThreads(options, (int)threads), why, room) || check(api->SetInterOpNumThreads(options, 1), why, room);
+    // Microsoft's build keeps idle threads spinning between two steps, unlike the one in Thalvi. That uses several times the
+    // processor time, and takes longer when other programs are running.
+    failed = failed || check(api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0"), why, room);
     if (!failed) {
         lock();
         loading = options;
@@ -124,6 +128,8 @@ int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint
     failed = failed || name_values(n, why, room);
     if (options) api->ReleaseSessionOptions(options);
     free(file);
+    // Reading a network takes as much memory again as the network.
+    thalvi_onnx_trim();
     if (failed) {
         if (n) thalvi_onnx_close((uint64_t)n);
         return 1;

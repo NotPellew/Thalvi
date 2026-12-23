@@ -227,10 +227,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let json = std.sys.Fs.read_text(file.path)?
     let settings = Settings.parse(json, file.data)?
     chat.follow(settings.writer)
+    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     if settings.recognizer.local() is .Some(l) { speech.warm(l) }
     let channel = UpdateChannel.from_settings(json)
     updates.follow(channel)
-    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
@@ -344,12 +344,15 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         tried = .None
                     }
                     learned(settings, learning.switch(next.learning.on), mut last)
-                    if next.recognizer.local() is .Some(l) { if settings.recognizer.local() != .Some(l.clone()) { speech.warm(l) } }
+                    let local = next.recognizer.local()
+                    if local != settings.recognizer.local() {
+                        if local is .Some(l) { speech.warm(l) } else { speech.unload() }
+                    }
                     settings = move next
                     chat.follow(settings.writer)
+                    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
                     channel = UpdateChannel.from_settings(text)
                     updates.follow(channel)
-                    DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
@@ -414,7 +417,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
             }
         } catch {
-            SpeechError { reason } => rescue(settings, start, settings.recognizer.failure(), reason, transcript, mut overlay)
+            SpeechError { reason } => rescue(settings, start, settings.recognizer.failure(reason), reason, transcript, mut overlay)
             MicError { code } => rescue(settings, start, "The microphone failed.", "error $code", transcript, mut overlay)
             MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", transcript, mut overlay)
             _ => ?
@@ -436,7 +439,9 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, transcript
     let copied = !text.is_empty() && DesktopSys.window_paste(0, text) >= 0
     let note = if copied { "$what The words so far are copied." } else { "$what Nothing was pasted." }
     overlay.show(.Failed(note.clone()), transcript)
-    std.sys.Stdio.eprintln("$note Reason: $why.")
+    // The model on this computer says it in `what` already.
+    let known = std.text.lower(what).contains(std.text.lower(why))
+    std.sys.Stdio.eprintln(if known { note.clone() } else { "$note Reason: $why." })
     keep(settings.history, text, start.name, .Failed)
 }
 

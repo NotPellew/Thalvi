@@ -49,7 +49,7 @@ priv fn reason_in(why: [u8]) -> str {
 priv fn start_runtime(folder: str) needs { OnnxSys, std.sys.Fs } fails { SpeechError } {
     let file = runtime_file()
     let path = std.path.join(folder, file.name)
-    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail SpeechError { reason: "ONNX Runtime, which runs the speech model, is missing: $path. Run “thalvi speech install”" } }
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail SpeechError { reason: "ONNX Runtime, which runs the speech model, is missing. Download the speech model again in the settings" } }
     let hash = std.crypto.Sha256.new()
     hash.update(bytes)
     let digest = ""

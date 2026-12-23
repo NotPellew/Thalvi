@@ -66,7 +66,7 @@ pub fn Transducer.load(model: SpeechModel, data: str, runtime: str, phrases: [st
     needs { OnnxSys, std.sys.Fs, std.tasks.Tasks } fails { SpeechError } {
     if model != .Nemotron && model != .Unified && model != .Parakeet { fail SpeechError { reason: "the speech model ${model.title()} does not run in Blood" } }
     let files = model.files()
-    if !models_ready(files, data) { fail SpeechError { reason: "the speech model ${model.title()} is not downloaded, or damaged" } }
+    if !models_ready(files, data) { fail SpeechError { reason: "the speech model ${model.title()} is missing or damaged. Download it in the settings" } }
     start_runtime(runtime)?
     let text = try { std.sys.Fs.read_text(files[3].path(data))? } catch { _ => fail SpeechError { reason: "the speech model's tokens cannot be read" } }
     let encoder = Graph.open(files[0].path(data), encoder_threads(std.tasks.Tasks.width()))?
