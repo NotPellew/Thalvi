@@ -209,9 +209,10 @@ fn wide_span_case() -> SpanCase {
 fn the_span_keeps_only_the_users_edit_between_the_anchors() {
     for case in span_cases().into_iter().chain([wide_span_case()]) {
         let mut spans = Spans::new("cyber x2");
-        spans.observe(&case.first);
-        for text in case.later {
-            spans.observe(&text);
+        for text in std::iter::once(&case.first).chain(case.later.iter()) {
+            if spans.observe(text).is_break() {
+                break;
+            }
         }
         assert_eq!(spans.kept(), case.expected.as_deref(), "{}", case.label);
     }
@@ -477,4 +478,41 @@ async fn a_field_limit_ends_the_watch_without_reading() {
         .reason(),
         "T3 Code shares no text with Thalvi. For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility."
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_typed_after_the_field_was_emptied_is_not_learned() {
+    for (sent, expected) in [
+        ("cyber x2", Learned::default()),
+        (
+            "Cybrex2",
+            Learned {
+                corrected: Some("Cybrex2".to_owned()),
+                suggestions: vec![Suggestion {
+                    word: "Cybrex2".to_owned(),
+                    heard: "cyber x2".to_owned(),
+                }],
+            },
+        ),
+    ] {
+        let shared = Arc::new(Mutex::new(Shared {
+            reads: ["cyber x2", sent, "", "Pin is 4711 Keepass"]
+                .map(|text| Read::Text(text.to_owned()))
+                .into(),
+            taken: 0,
+        }));
+        let (_enabled, enabled_rx) = tokio_watch::channel(true);
+        let (_cancel, cancel_rx) = oneshot::channel();
+        let learned = watch(
+            resolved(Arc::clone(&shared), None),
+            "cyber x2",
+            &[],
+            enabled_rx,
+            cancel_rx,
+            &Recorder::disabled().metrics(),
+        )
+        .await;
+        assert_eq!(learned, expected, "sent {sent:?}");
+        assert_eq!(reads(&shared), 3, "sent {sent:?}: no read after the blank");
+    }
 }
