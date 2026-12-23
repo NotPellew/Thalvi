@@ -10,27 +10,66 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
 
-Windows only. C covers what Blood has no package for: the microphone (`win/mic_win.c`), and the key, clipboard and paste
-(`win/desktop_win.c`).
+It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
+package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
+clipboard and paste (`win/desktop_win.c`, `linux/desktop_linux.c`).
+
+**Every change must keep working on Linux and Windows.** Both build from the same `package.blood` and `package.lock`. A change
+to an `extern service` changes both C files, and a change that was tried on only one system says so in its commit.
 
 ## Missing
 
 - A speech check: from a quiet room the server can make up words, and they are pasted.
 - Putting back what was on the clipboard before a paste.
+- On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
+- On Linux: a time limit on opening the microphone. PipeWire's ALSA plugin waits forever when no session manager connects it.
 - Holding text back from terminals. Line breaks and control characters become spaces.
 
-## Set up on Windows
+## Set up
+
+Both systems use the compiler of Blood commit `e586e2d8`, which calls itself 0.0.19 but is newer than the v0.0.19 release.
+`package.blood` pins Blood's packages to the same commit, because the release cannot compile them (`std.url.View` had
+another name). Move the compiler and the pins together, on both systems.
+
+### Windows
 
 Blood has no Windows release yet. Its CI builds one: artifact `blood-windows-x86_64-cold-bootstrap` of
 [run 51186235186](https://github.com/anomalyco/blood/actions/runs/51186235186) (0.0.19), installed with its
-`tools/install/install.ps1 -ArchivePath … -ChecksumsPath … -NoPathUpdate`. That build comes from commit `e586e2d8`, not the
-v0.0.19 tag, so `package.blood` pins Blood's packages to the same commit; move both together. It also needs LLVM 21 (`clang`,
-`lld-link`) on `PATH` and the Visual Studio C++ build tools.
+`tools/install/install.ps1 -ArchivePath … -ChecksumsPath … -NoPathUpdate`. It also needs LLVM 21 (`clang`, `lld-link`) on
+`PATH` and the Visual Studio C++ build tools.
 
 ```sh
 blood check && blood test
 blood build thalvi.main -o thalvi.exe
 ```
+
+### Linux
+
+Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`) and, to dictate, Hyprland and `wl-copy` (`wl-clipboard`).
+
+Build the compiler with the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19), here unpacked in
+`~/.local/opt/blood-0.0.19`. It takes about 5 minutes of 4 cores and 3 GB of memory for the compiler, then the standard library:
+
+```sh
+git clone https://github.com/anomalyco/blood.git && cd blood
+git checkout e586e2d8076a789720155edb95ad0f23c80dc050
+sh tools/stage-bootstrap-ws.sh /var/tmp/blood-ws . && cd /var/tmp/blood-ws
+mkdir -p ~/.local/opt/blood-e586e2d8
+BLOOD_JOBS=4 BLOOD_STD_STORE=0 ~/.local/opt/blood-0.0.19/blood build blood.drive.main -o ~/.local/opt/blood-e586e2d8/blood
+BLOOD_JOBS=4 BLOOD_STD_STORE=0 ~/.local/opt/blood-e586e2d8/blood build --std-store ~/.local/opt/blood-e586e2d8/std-store
+```
+
+Then, in this folder with that `blood` on `PATH`:
+
+```sh
+BLOOD_GIT=$PWD/linux/git-like-windows blood pkg fetch    # once, and after package.lock changes
+blood check && blood test
+blood build thalvi.main -o thalvi
+```
+
+`linux/git-like-windows` is there because Blood's package hashes cover executable bits, which Windows does not have: the
+`http` package holds one executable script, so each system refuses the other's `package.lock`. Write the lock on Windows, or
+on Linux with the same `BLOOD_GIT`.
 
 ## Reports to Blood
 
@@ -43,3 +82,4 @@ blood build thalvi.main -o thalvi.exe
 | No transparent windows on Linux | [#160](https://github.com/anomalyco/blood/issues/160) |
 | An array length cannot be a named `const` | part of [#234](https://github.com/anomalyco/blood/issues/234) |
 | No microphone capture | not reported yet |
+| A `package.lock` from Windows is refused on Linux when a package holds an executable file | not reported yet |
