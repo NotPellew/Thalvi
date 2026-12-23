@@ -415,7 +415,10 @@ impl<R: CommandRunner> Shared<R> {
         let mut commands = Vec::new();
         for key in keys {
             let on_key: Vec<_> = rows.iter().filter(|row| row.on(key)).collect();
-            if !on_key.iter().any(|row| owned.iter().any(|bind| bind.is(row))) {
+            if !on_key
+                .iter()
+                .any(|row| owned.iter().any(|bind| bind.is(row)))
+            {
                 continue;
             }
             commands.push(format!("keyword unbind , {key}"));
@@ -1022,7 +1025,9 @@ mod tests {
             "the user's bind on the old key survives: {bound:?}"
         );
         assert!(
-            !bound.iter().any(|(key, _, arg)| key == "F9" && arg.contains(EXE)),
+            !bound
+                .iter()
+                .any(|(key, _, arg)| key == "F9" && arg.contains(EXE)),
             "Thalvi's old binds on F9 are gone: {bound:?}"
         );
     }
