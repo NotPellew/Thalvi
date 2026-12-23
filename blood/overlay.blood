@@ -223,7 +223,7 @@ pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {
     o.visible = false
 }
 
-/// How much of the countdown is left, 0 to 1. The stage names only the seconds, rounded up, and starts a moment into
+/// How much of the countdown is left, 0 to 1. The stage names only whole seconds, rounded down but at least one, and starts a moment into
 /// the pause, so between two seconds this goes by the pause in the settings.
 priv fn Overlay.left(o: Overlay) -> f64 needs { std.sys.Clock } {
     let .Pending(text) = o.stage else { return 1.0 }
@@ -237,9 +237,8 @@ priv fn share_left(text: str, passed: u64, pause: u64) -> f64 {
     if pause == 0 { return 0.0 }
     let seconds: u64 = 0
     for part in text.split(" ") { seconds = try { std.num.parse_u64(part)? } catch { _ => seconds } }
-    let most = seconds * 1_000
     let left = std.num.max(pause, passed) - passed
-    let known = std.num.clamp(left, std.num.max(most, 1_000) - 1_000, most)
+    let known = std.num.clamp(left, if seconds <= 1 { 0 } else { seconds * 1_000 }, seconds * 1_000 + 999)
     unit(known.to_f64() / pause.to_f64())
 }
 

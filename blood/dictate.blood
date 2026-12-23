@@ -61,7 +61,34 @@ pub struct SettingsFile {
 }
 
 priv fn SettingsFile.stamp(f: SettingsFile) -> i64 needs { std.sys.Fs } {
-    try { std.sys.Fs.stat(f.path)?.modified.ns } catch { _ => 0 }
+    modified(f.path)
+}
+
+priv fn modified(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns } catch { _ => 0 }
+}
+
+/// Shows a changed look or changed system colours while a dictation goes on. Its other settings stay as they were.
+priv struct LookWatch {
+    path: str
+    /// When the file was changed last, and when that was looked up.
+    stamp: i64
+    checked: u64
+}
+
+priv fn SettingsFile.watch_look(f: SettingsFile) -> LookWatch needs { std.sys.Fs, std.sys.Clock } {
+    LookWatch { path: f.path.clone(), stamp: f.stamp(), checked: std.sys.Clock.now() }
+}
+
+priv fn LookWatch.follow(mut w: LookWatch, mut overlay: Overlay) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
+    if since_ms(w.checked) < SETTINGS_MS { return }
+    w.checked = std.sys.Clock.now()
+    overlay.follow_system()
+    let now = modified(w.path)
+    if now == w.stamp { return }
+    w.stamp = now
+    // A half-written file is read again once it is complete, because that changes its time.
+    try { overlay.apply(std.sys.Fs.read_text(w.path)?)? } catch { _ => () }
 }
 
 /// How long after a failed download the next try starts: the network may not be up yet after a login.
@@ -275,7 +302,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
                 continue
             }
             if event.action == .Audio {
-                record_clip(settings, start, event, file.clips, keys, mut source, mut packet, mut overlay)?
+                record_clip(settings, start, event, file, keys, mut source, mut packet, mut overlay)?
                 framer = Framer.new(source.rate(), SAMPLE_RATE)
                 continue
             }
@@ -283,7 +310,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
         }
         let transcript = Transcript {}
         try {
-            match take(settings, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
+            match take(settings, file, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
                 .Nowhere => ()
                 .Pasted | .Unsent => { pasted = .Some(std.sys.Clock.now()); recent.add(window, std.sys.Clock.now()) }
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
@@ -316,7 +343,7 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, transcript
 }
 
 /// Records the microphone while `key` is down, then pastes the recording as a file.
-priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, folder: str, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
+priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: SettingsFile, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
     needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let pressed = key.at
     let released = pressed
@@ -328,6 +355,7 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, folder: str
     let framer = Framer.new(source.rate(), SAMPLE_RATE)
     let pcm: Vec<i16> = []
     let (down, lost) = (true, false)
+    let look = file.watch_look()
     while down && !lost && since_ms(pressed) < limit {
         while keys.next() is .Some(event) {
             if event.action == .Cancel {
@@ -343,6 +371,7 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, folder: str
         }
         let got = try { source.read(mut packet)? } catch { _ => { lost = true; 0u64 } }
         overlay.hear(packet[0..got])
+        look.follow(mut overlay)
         overlay.tick(Transcript {})
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
     }
@@ -354,7 +383,7 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, folder: str
     }
     // A key still held would join the paste, and nobody expects one now.
     let wanted = !down && settings.clips.allows(start.name) && DesktopSys.window_terminal(start.window) == 0
-    let result: i32 = try { DesktopSys.window_paste_file(if wanted { start.window } else { 0 }, save_clip(folder, pcm)?) } catch { _ => -1 }
+    let result: i32 = try { DesktopSys.window_paste_file(if wanted { start.window } else { 0 }, save_clip(file.clips, pcm)?) } catch { _ => -1 }
     let note = if result < 0 { "Could not copy audio" }
         else if lost { "The microphone failed. The recording so far is on the clipboard." }
         else if down { "Stopped after ${limit / 1_000} seconds. The recording is on the clipboard." }
@@ -491,7 +520,7 @@ pub fn Settings.due(s: Settings, text: str) -> Due {
 
 /// One dictation: streams audio while the key is down, or after a tap, another key or the wake word until it is ended, then does
 /// what its ending says.
-priv fn take(settings: Settings, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
+priv fn take(settings: Settings, file: SettingsFile, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
     mut overlay: Overlay, mut pasted: Option<u64>) -> Landed
     needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
@@ -506,6 +535,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut learning: Learnin
     let taken: u64 = 0
     // Shown before connecting: the microphone keeps what is said meanwhile.
     overlay.show(.Listening, transcript)
+    let look = file.watch_look()
     let session = Session.open(settings.server)?
     defer Session.close(move session)
     let opened = since_ms(pressed)
@@ -592,7 +622,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut learning: Learnin
                 if !announced { settings.cues.play(.Provisional) }
                 announced = true
                 let to = if action == "SUBMIT" && !start.name.is_empty() { " TO ${std.text.upper(start.name)}" } else { "" }
-                let stage = Stage.Pending("$action$to IN ${(wait - still + 999) / 1_000} s")
+                let stage = Stage.Pending("$action$to IN ${std.num.max((wait - still) / 1_000, 1)} s")
                 if ready is .Some(p) { overlay.note(move stage, Transcript.of(p.text)) } else { overlay.note(move stage, transcript) }
             }
             let limit = if since_ms(last_words) >= endings.idle_ms { "${endings.idle_ms / 1_000} seconds without words" }
@@ -616,6 +646,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut learning: Learnin
             taken += got
         }
         overlay.hear(packet[0..got])
+        look.follow(mut overlay)
         if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
         quiet.hear(packet[0..got])
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
