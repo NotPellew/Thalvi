@@ -464,7 +464,7 @@ impl GatedWatch {
                 history: Arc::clone(&history),
                 drafts: Arc::clone(&drafts),
                 feeding: ends.feeding,
-                paused: false,
+                paused: true,
                 last_writing_window: ends.last_writing_window,
                 learning: Arc::clone(&learning),
                 watch_enabled: ends.watch_enabled,

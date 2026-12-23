@@ -19,19 +19,17 @@ impl<S: Rig> Runner<S> {
     /// Applies `config` to the running engine where possible. A failed rebuild keeps the old engine.
     pub(super) async fn apply(&mut self, config: DesktopConfig) {
         let seq = self.publisher.start_apply();
-        if self.started && self.session.is_none() && !self.paused && !self.stopping {
-            // No engine runs (the first start failed): build one with the saved config, even
-            // when nothing changed, so a downloaded model takes effect. `rebuild` applies the
-            // live settings (learning, paste keys, history, view) that `start` skips.
-            self.rebuild(config).await;
-        } else if config != self.config {
+        // No engine runs (the first start failed): a saved config starts one, even when nothing
+        // changed, so a downloaded model takes effect.
+        let start = self.session.is_none() && !self.paused && !self.stopping;
+        if start || config != self.config {
             // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
             let wanted = config.microphone.clone();
             let rest = DesktopConfig {
                 microphone: self.config.microphone.clone(),
                 ..config
             };
-            if rest != self.config {
+            if start || rest != self.config {
                 if !retunes_only(&self.config, &rest) {
                     self.publisher.set_applying(true);
                 }
@@ -68,8 +66,12 @@ impl<S: Rig> Runner<S> {
             self.take_history(&config);
             self.set_learning(config.stt.learn_from_corrections);
             self.set_paste_keys(config.gnome_paste);
-            self.config = config;
-            return;
+            self.config = config.clone();
+            if self.session.is_some() || self.paused || self.stopping {
+                return;
+            }
+            // No engine runs: fall through to rebuild so the saved config starts one. The
+            // settings above are already stored, so a failed rebuild does not lose them.
         }
         let mut presses = if let Some(session) = self.session.as_mut() {
             session.engine.stop_listening()
