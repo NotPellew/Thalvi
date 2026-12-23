@@ -25,6 +25,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   its prompt for the app or the first words. If that fails, the words are copied. The cleanup of dictations, when it is on, gives
   up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
   key stops either and drops the text (`writing.blood`).
+- **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
+  starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
   (`rules.blood`). Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
@@ -86,7 +88,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 ## Missing
 
 - Suggesting the names that the user corrected: they are found, but no window shows them yet.
-- The chat model on this computer. Writing and cleanup need a server.
+- A button that installs the chat model; until then `thalvi chat install` does it.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.

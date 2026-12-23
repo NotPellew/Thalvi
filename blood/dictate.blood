@@ -140,13 +140,20 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// Dictates into the window in front whenever one of the user's keys is held or was pressed, or the wake word is heard, until
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, ChatRuntime, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
     let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move news)
+    let chat = LocalChat.new(file.data)
+    defer LocalChat.release(move chat)
     scope {
+        let keeper = fork { chat.run() }
+        defer {
+            chat.close()
+            std.tasks.Task.join_ok(move keeper)
+        }
         let supplier = fork { supply(wanted, news, file.data) }
         defer {
             std.sync.Channel.close(wanted)
@@ -154,11 +161,11 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
         }
         // Two at once would both paste.
         std.sys.Fs.make_dir_all(file.data)?
-        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, wanted, news)? }?
+        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, chat, wanted, news)? }?
     }
 }
 
-priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
+priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, chat: LocalChat, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
     needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
@@ -168,6 +175,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
     let stamp = file.stamp()
     let json = std.sys.Fs.read_text(file.path)?
     let settings = Settings.parse(json, file.data)?
+    chat.follow(settings.writer)
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
@@ -255,6 +263,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
                     }
                     learned(settings, learning.switch(next.learning.on), mut last)
                     settings = move next
+                    chat.follow(settings.writer)
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
@@ -310,7 +319,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
         }
         let transcript = Transcript {}
         try {
-            match take(settings, file, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
+            match take(settings, file, chat, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
                 .Nowhere => ()
                 .Pasted | .Unsent => { pasted = .Some(std.sys.Clock.now()); recent.add(window, std.sys.Clock.now()) }
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
@@ -520,7 +529,7 @@ pub fn Settings.due(s: Settings, text: str) -> Due {
 
 /// One dictation: streams audio while the key is down, or after a tap, another key or the wake word until it is ended, then does
 /// what its ending says.
-priv fn take(settings: Settings, file: SettingsFile, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
+priv fn take(settings: Settings, file: SettingsFile, chat: LocalChat, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
     mut overlay: Overlay, mut pasted: Option<u64>) -> Landed
     needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
@@ -597,7 +606,7 @@ priv fn take(settings: Settings, file: SettingsFile, start: Start, keys: Keys, m
                 let raw = sendable(endings, transcript.text())
                 if ready is .None || (ready is .Some(p) && p.raw != raw) {
                     let cleans = settings.cleans(raw)
-                    ready = prepare(settings, raw, std.sys.Clock.now(), keys, transcript, mut overlay)
+                    ready = prepare(settings, chat, raw, std.sys.Clock.now(), keys, transcript, mut overlay)
                     if ready is .None { return dropped(settings, start, raw, transcript, mut overlay)? }
                     // The wait lets the user read the text, so it starts once they can.
                     ready_at = if cleans { std.sys.Clock.now() } else { pressed }
@@ -661,7 +670,7 @@ priv fn take(settings: Settings, file: SettingsFile, start: Start, keys: Keys, m
         }
     }
     let timing = "(connected in $opened ms).${if complete { "" } else { " The end may be missing." }}"
-    settle(settings, start, due, hands_free, move ready, ended, keys, mut learning, mut last, transcript, mut overlay, timing)?
+    settle(settings, chat, start, due, hands_free, move ready, ended, keys, mut learning, mut last, transcript, mut overlay, timing)?
 }
 
 /// A text ready to be pasted.
@@ -682,13 +691,15 @@ priv fn Settings.cleans(s: Settings, text: str) -> bool { if s.writer is .Some(w
 
 /// Applies the text rules, and the chat model's cleanup when the settings ask for it. `.None` when the user pressed a key
 /// meanwhile, which drops the text.
-priv fn prepare(settings: Settings, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
+priv fn prepare(settings: Settings, chat: LocalChat, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
     needs { Network, KeySys, OverlaySys, TraySys } {
     let text = settings.rules.format(raw)
     let note = ""
     if settings.cleans(text) && settings.writer is .Some(writer) {
+        let ready = writer.ready(chat, text, .Some(ended)) { again => starting(again, keys, transcript, mut overlay) }
+        let .Some(there) = ready else { return .None }
         overlay.show(.Working("CLEANING UP…"), transcript)
-        let cleaned = writer.clean(text, ended) { _ =>
+        let cleaned = there.clean(text, ended) { _ =>
             overlay.tick(transcript)
             !pressed_again(keys)
         }
@@ -699,6 +710,13 @@ priv fn prepare(settings: Settings, raw: str, ended: u64, keys: Keys, transcript
         }
     }
     .Some(Prepared { raw: raw.clone(), text: settings.rules.shape(text), note })
+}
+
+/// One turn while the model on this computer loads; false when the user pressed a key.
+priv fn starting(again: bool, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> bool needs { KeySys, OverlaySys, TraySys, std.sys.Clock } {
+    overlay.note(.Working(if again { "RESTARTING MODEL…" } else { "STARTING MODEL…" }), transcript)
+    overlay.tick(transcript)
+    !pressed_again(keys)
 }
 
 /// Whether a key went down that ends things.
@@ -727,13 +745,15 @@ priv enum Composed {
 }
 
 /// Has the chat model put `words` into proper text.
-priv fn compose(settings: Settings, start: Start, words: str, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Composed
+priv fn compose(settings: Settings, chat: LocalChat, start: Start, words: str, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Composed
     needs { Network, KeySys, OverlaySys, TraySys } {
     let .Some(writer) = settings.writer else { return .Failed(WritingError.NotSetUp.message()) }
+    let ready = writer.ready(chat, words, .None) { again => starting(again, keys, transcript, mut overlay) }
+    let .Some(there) = ready else { return .Cancelled }
     overlay.show(.Working("WRITING…"), transcript)
     let window = WindowApp { app: start.name.clone(), title: start.title.clone() }
     try {
-        let written = writer.write(words, .Some(window)) { progress =>
+        let written = there.write(words, .Some(window)) { progress =>
             match progress {
                 .Waiting => overlay.tick(transcript)
                 .Thinking => { overlay.note(.Working("THINKING…"), transcript); overlay.tick(transcript) }
@@ -746,7 +766,7 @@ priv fn compose(settings: Settings, start: Start, words: str, keys: Keys, transc
 }
 
 /// Pastes, sends, runs or drops the text of a dictation that has ended.
-priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, move ready: Option<Prepared>, ended: u64, keys: Keys,
+priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hands_free: bool, move ready: Option<Prepared>, ended: u64, keys: Keys,
     mut learning: Learning, mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
     needs { DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let text = transcript.text()
@@ -786,7 +806,7 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, mov
     let note = ""
     if write {
         let words = settings.rules.format(text)
-        match compose(settings, start, words, keys, transcript, mut overlay) {
+        match compose(settings, chat, start, words, keys, transcript, mut overlay) {
             .Text(written) => text = written.clone()
             .Cancelled => return dropped(settings, start, words, transcript, mut overlay)?
             .Failed(reason) => {
@@ -800,7 +820,7 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, mov
         }
     } else {
         let waiting = ready.take()
-        if !(enter && waiting is .Some(p) && p.raw == text) { waiting = prepare(settings, text, ended, keys, transcript, mut overlay) }
+        if !(enter && waiting is .Some(p) && p.raw == text) { waiting = prepare(settings, chat, text, ended, keys, transcript, mut overlay) }
         let .Some(p) = waiting else { return dropped(settings, start, text, transcript, mut overlay)? }
         text = p.text.clone()
         note = p.note.clone()

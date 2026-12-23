@@ -19,6 +19,7 @@ const USAGE: str = """
     thalvi                          dictate with the keys and the realtime server in Thalvi's settings
     thalvi --from FILE.wav          the same, hearing a recording instead of the microphone
     thalvi record SECONDS FILE.wav  record the microphone
+    thalvi chat install             download the chat model that writes and cleans up on this computer, 2.5 GB
     thalvi wake FILE.wav            print how sure the wake word model is, for every 80 ms
     """
 
@@ -74,9 +75,23 @@ pub fn main() -> u8 {
                 print_scores(mut Wake.load(settings, data_folder())?, audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)?
                 return 0
             }
+            if args.len() == 2 && args[0] == "chat" && args[1] == "install" {
+                let writer = Writer.from_settings(std.sys.Fs.read_text(settings_path()) ?? "{}")?
+                let build: Option<ChatBuild> = if writer is .Some(w) { w.here ?? .None } else { .None }
+                provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } {
+                    let chat = LocalChat.new(data_folder())
+                    defer LocalChat.release(move chat)
+                    try { chat.install(build) { percent => std.sys.Stdio.eprintln("  $percent %") }? } catch { failed => {
+                        std.sys.Stdio.eprintln(failed.message())
+                        return 1
+                    } }
+                }
+                std.sys.Stdio.eprintln("The chat model is installed.")
+                return 0
+            }
             if args.len() != 0 && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
             let clip: Option<audio.WavClip> = if args.len() == 2 { .Some(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?) } else { .None }
-            provide { std.tasks.PoolTasks, http.Client.Live } {
+            provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } {
                 dictate(SettingsFile { path: settings_path(), data: data_folder(), clips: clips_folder() }, clip)?
             }
             0
