@@ -94,6 +94,13 @@ pub fn Transcript.settled(t: Transcript) -> u64 {
     n
 }
 
+/// `text` as it goes right after other text: with a space, unless it starts with punctuation that
+/// belongs to the word before.
+pub fn continued(text: str) -> str {
+    for mark in [".", ",", ";", ":", "!", "?", ")", "…"] { if text.starts_with(mark) { return text.clone() } }
+    " $text"
+}
+
 priv fn joined(a: str, b: str) -> str {
     let left = a.trim()
     let right = b.trim()

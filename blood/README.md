@@ -15,6 +15,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
   the sentence before it. Without new words it stops after a minute, and only copies the text. The pause and limits come
   from the settings too.
+- A dictation into the window of the last paste, up to five minutes later, starts with a space. No app is asked what stands
+  before the cursor, so after Enter or a click elsewhere the space is one too many.
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it.
 - **Overlay:** Thalvi's Plain look in its dark colours, with the words as they are heard. Blood draws it, text included

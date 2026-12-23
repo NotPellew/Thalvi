@@ -39,6 +39,9 @@ priv const UNSEEN_TAP_MS: u64 = 500
 /// How long the window has to read a paste before the clipboard gets back what it held.
 priv const RESTORE_MS: u64 = 500
 
+/// How long after a paste the next dictation into the same window counts as its continuation.
+priv const CONTINUES_MS: u64 = 300_000
+
 priv fn since_ms(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
 
 /// Dictates into the window in front whenever F8 is held or was tapped, or `wake` hears its word, until
@@ -53,6 +56,8 @@ pub fn dictate(server: Server, endings: Endings, move wake: Option<Wake>, mut so
     defer DesktopSys.clipboard_restore()
     let overlay = Overlay.new()
     let pasted: Option<u64> = .None
+    // The window of the last paste, and when that was.
+    let last: Option<(u64, u64)> = .None
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
     std.sys.Stdio.write_out("Hold F8 and speak, or tap it and speak. Ctrl+C quits.\n")?
     let detector = move wake
@@ -64,8 +69,12 @@ pub fn dictate(server: Server, endings: Endings, move wake: Option<Wake>, mut so
         let called = heard_wake(mut detector, mut framer, packet[0..got])
         if DesktopSys.key_pressed() == 0 && !called { continue }
         let window = DesktopSys.window_front()
+        let follows = last is .Some((before, at)) && before == window && since_ms(at) < CONTINUES_MS
         try {
-            if take(server, endings, mut source, mut packet, mut overlay, mut pasted, window, called)? { pasted = .Some(std.sys.Clock.now()) }
+            if take(server, endings, mut source, mut packet, mut overlay, mut pasted, window, called, follows)? {
+                pasted = .Some(std.sys.Clock.now())
+                last = .Some((window, std.sys.Clock.now()))
+            }
         } catch {
             SpeechError { reason } => {
                 overlay.show(.Failed("The speech server failed. Nothing was pasted."), Transcript {})
@@ -104,9 +113,9 @@ priv fn give_back(mut pasted: Option<u64>) needs { DesktopSys, std.sys.Clock, st
 }
 
 /// One dictation: streams audio while the key is down, or after a tap or the wake word until it is ended, then pastes
-/// the text into `window`. Returns whether it was pasted.
+/// the text into `window`, set off with a space if it `follows` the last one there. Returns whether it was pasted.
 priv fn take(server: Server, endings: Endings, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay,
-    mut pasted: Option<u64>, window: u64, called: bool) -> bool
+    mut pasted: Option<u64>, window: u64, called: bool, follows: bool) -> bool
     needs { MicSys, DesktopSys, OverlaySys, Network, std.sys.Stdio }
     fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
     let pressed = std.sys.Clock.now()
@@ -199,7 +208,7 @@ priv fn take(server: Server, endings: Endings, mut source: Source, mut packet: V
         std.sys.Stdio.write_out("No speech was heard.\n")?
         return false
     }
-    let result = DesktopSys.window_paste(window, text)
+    let result = DesktopSys.window_paste(window, if follows { continued(text) } else { text.clone() })
     let note = if result < 0 { "The clipboard could not be set, so nothing was pasted" }
         else if result == 0 { "Pasted" }
         else { "Copied, because the window changed" }

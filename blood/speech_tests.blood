@@ -35,3 +35,8 @@ test "stretches of speech join into one line" {
     assert t.text() == "Hello there. How are you, Zoë?"
     assert !t.is_open() && t.finals == 2
 }
+
+test "a dictation after another starts with a space, but punctuation does not" {
+    assert continued("And then?") == " And then?" && continued("(Really.)") == " (Really.)"
+    assert continued(", and then") == ", and then" && continued("… or not") == "… or not"
+}
