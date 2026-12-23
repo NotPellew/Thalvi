@@ -53,6 +53,48 @@ priv const RIBBON: [svg.Rgba8; 4] = [
     svg.Rgba8 { r: 119, g: 183, b: 255, a: 255 }
 ]
 
+// Windows, then Debian and Ubuntu, Arch, Fedora and openSUSE.
+priv const LABEL_FONTS: [str; 6] = [
+    "C:/Windows/Fonts/consolab.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/truetype/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
+]
+priv const MESSAGE_FONTS: [str; 16] = [
+    "C:/Windows/Fonts/seguisb.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
+    "/usr/share/fonts/noto/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf"
+    "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/google-noto/NotoSans-Bold.ttf"
+    "/usr/share/fonts/truetype/NotoSans-SemiBold.ttf"
+    "/usr/share/fonts/truetype/NotoSans-Bold.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf"
+    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/truetype/DejaVuSans-Bold.ttf"
+]
+priv const WORDS_FONTS: [str; 12] = [
+    "C:/Windows/Fonts/segoeui.ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/google-noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/truetype/NotoSans-Regular.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans.ttf"
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"
+    "/usr/share/fonts/truetype/DejaVuSans.ttf"
+]
+
 /// What the pill says.
 @derive(Eq)
 pub enum Stage {
@@ -336,9 +378,9 @@ pub struct Overlay {
 
 pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
     Overlay {
-        label: Face.load(["C:/Windows/Fonts/consolab.ttf"], 11.0, 14.0, 1.32)
-        message: Face.load(["C:/Windows/Fonts/seguisb.ttf"], 13.0, 17.0, 0.0)
-        words: Face.load(["C:/Windows/Fonts/segoeui.ttf"], 13.0, 18.85, 0.0)
+        label: Face.load(LABEL_FONTS, 11.0, 14.0, 1.32)
+        message: Face.load(MESSAGE_FONTS, 13.0, 17.0, 0.0)
+        words: Face.load(WORDS_FONTS, 13.0, 18.85, 0.0)
         ripple: Ripple {}
         paint: .None
         stage: .Listening

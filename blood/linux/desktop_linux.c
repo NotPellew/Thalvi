@@ -1,5 +1,7 @@
 // The dictation key and pasting, for Hyprland. Every key call comes from the thread that registered the key.
 #include "clipboard_linux.h"
+#include "hyprland.h"
+#include "overlay_linux.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -60,6 +62,10 @@ static bool ask(const char *request) {
 
 static bool command(const char *request) {
     return ask(request) && strcmp(reply, "ok") == 0;
+}
+
+const char *hyprland_ask(const char *request) {
+    return ask(request) ? reply : nullptr;
 }
 
 typedef enum { FREE, OURS, TAKEN, UNKNOWN } owner_t;
@@ -204,8 +210,10 @@ static void take_events(void) {
     }
 }
 
-// Whether the key was pressed since the last call.
+// Whether the key was pressed since the last call. The app asks all the time while no key is held, which
+// is also when the overlay's last picture may still wait.
 uint32_t thalvi_key_pressed(void) {
+    overlay_catch_up();
     take_events();
     bool pressed = key.pressed;
     key.pressed = false;

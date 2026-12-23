@@ -18,7 +18,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), and the key,
-clipboard and paste (`win/desktop_win.c`, with the overlay's window in `win/overlay_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`).
+clipboard and paste (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), and the overlay's window
+(`win/overlay_win.c`, `linux/overlay_linux.c`).
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
@@ -60,7 +61,8 @@ blood build thalvi.main -o thalvi.exe
 ### Linux
 
 Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`) and,
-to dictate, Hyprland.
+to dictate, Hyprland. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
+DejaVu Sans, and DejaVu Sans Mono or Liberation Mono. Without them it shows no text; dictation still works.
 
 Build the compiler with the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19), here unpacked in
 `~/.local/opt/blood-0.0.19`. It takes about 5 minutes of 4 cores and 3 GB of memory for the compiler, then the standard library:
@@ -86,13 +88,17 @@ blood build thalvi.main -o thalvi
 `http` package holds one executable script, so each system refuses the other's `package.lock`. Write the lock on Windows, or
 on Linux with the same `BLOOD_GIT`.
 
-`linux/generated/` is written by `wayland-scanner` from the `ext-data-control-v1` protocol and never edited. To regenerate it
-(`libwayland-bin`, `wayland-protocols`):
+`linux/generated/` is written by `wayland-scanner` and never edited. To regenerate it (`libwayland-bin`, `wayland-protocols`;
+`linux/protocols/` holds the one protocol that package lacks):
 
 ```sh
-xml=$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-data-control/ext-data-control-v1.xml
-wayland-scanner --strict client-header "$xml" linux/generated/ext-data-control-v1.h
-wayland-scanner --strict private-code "$xml" linux/generated/ext-data-control-v1.c
+protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
+for xml in $protocols/staging/ext-data-control/ext-data-control-v1.xml $protocols/stable/viewporter/viewporter.xml \
+    linux/protocols/wlr-layer-shell-unstable-v1.xml; do
+    out=linux/generated/$(basename $xml .xml)
+    wayland-scanner --strict client-header $xml $out.h && wayland-scanner --strict private-code $xml $out.c
+done
+wayland-scanner --strict private-code $protocols/stable/xdg-shell/xdg-shell.xml linux/generated/xdg-shell.c
 ```
 
 ## Reports to Blood

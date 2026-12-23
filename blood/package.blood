@@ -18,7 +18,7 @@ Package {
     ffi: Ffi {
         symbols: ["thalvi_mic_*", "thalvi_key_*", "thalvi_window_*", "thalvi_clipboard_*", "thalvi_overlay_*"]
         linux: Link {
-            c_sources: ["linux/mic_linux.c", "linux/desktop_linux.c", "linux/clipboard_linux.c", "linux/generated/ext-data-control-v1.c"]
+            c_sources: ["linux/mic_linux.c", "linux/desktop_linux.c", "linux/clipboard_linux.c", "linux/overlay_linux.c", "linux/generated/ext-data-control-v1.c", "linux/generated/viewporter.c", "linux/generated/wlr-layer-shell-unstable-v1.c", "linux/generated/xdg-shell.c"]
             c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
             libs: ["asound", "wayland-client"]
         }
