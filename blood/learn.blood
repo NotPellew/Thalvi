@@ -1,0 +1,461 @@
+/// Learns from what the user corrects in a text after it was pasted. Only the text between the anchors around the paste is
+/// ever kept, and nothing of the field is logged.
+namespace thalvi
+
+/// How often the field is read.
+priv const READ_MS: u64 = 250
+/// How long a field is watched.
+priv const WATCH_MS: u64 = 300_000
+/// How long the paste may take to show up in the field.
+priv const FIND_MS: u64 = 1_000
+/// How often it is looked for meanwhile.
+priv const LOOK_MS: u64 = 50
+/// A read that takes longer than this ends the watch.
+priv const REPLY_MS: u64 = 1_250
+/// How many bytes on each side of the paste are remembered to find its place again.
+priv const ANCHOR: u64 = 200
+/// The most names suggested for one paste, and in all.
+priv const NEW_NAMES: u64 = 5
+priv const ALL_NAMES: u64 = 10
+
+/// The switch in Thalvi's settings, and the words speech recognition is told to expect.
+@derive(Eq)
+pub struct LearnRules {
+    on: bool = false
+    known: Vec<str> = []
+}
+
+pub fn LearnRules.from_settings(json: str) -> LearnRules fails { std.json.Bad } {
+    let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return LearnRules {} }
+    let rules = LearnRules { on: stt.bool_or("learn_from_corrections", false)? }
+    if stt.opt_field("phrases")? is .Some(words) { for word in words.decode<Vec<str>>()? { rules.known.push(trimmed(word)) } }
+    rules
+}
+
+/// Where `needle` is in `text` if it is there exactly once.
+priv fn once(text: str, needle: str) -> Option<u64> {
+    let .Some(at) = std.text.find_sub_in(text, 0, text.len(), needle) else { return .None }
+    if std.text.find_sub_in(text, at + needle.len(), text.len(), needle) is .Some(_) { .None } else { .Some(at) }
+}
+
+/// The text around the paste when it was first seen. An empty side is the field's start or end.
+priv struct Anchors {
+    before: str
+    after: str
+}
+
+/// `.None` while `pasted` is not in `text`.
+priv fn anchors_of(pasted: str, text: str) -> Option<Anchors> {
+    let .Some(at) = std.text.find_sub_in(text, 0, text.len(), pasted) else { return .None }
+    let end = at + pasted.len()
+    let from = text.floor_char_boundary(if at > ANCHOR { at - ANCHOR } else { 0 })
+    let to = std.num.min(end + ANCHOR, text.len())
+    while !text.is_char_boundary(to) { to += 1 }
+    .Some(Anchors { before: text[from..at].clone(), after: text[end..to].clone() })
+}
+
+/// What is between the anchors when each is there exactly once.
+priv fn between(a: Anchors, text: str) -> Option<str> {
+    let (from, to) = (0u64, text.len())
+    if !a.before.is_empty() {
+        let .Some(at) = once(text, a.before) else { return .None }
+        from = at + a.before.len()
+    }
+    if !a.after.is_empty() {
+        let .Some(at) = once(text, a.after) else { return .None }
+        to = at
+    }
+    if from > to { .None } else { .Some(text[from..to].clone()) }
+}
+
+/// What became of a paste, from one read of its field to the next.
+pub struct Spans {
+    pasted: str
+    priv anchors: Option<Anchors> = .None
+    priv latest: Option<str> = .None
+}
+
+/// Takes in what the field holds now; false once it was emptied, which means that the text was sent or given up. What is
+/// typed after that has nothing to do with the paste.
+pub fn Spans.observe(mut s: Spans, text: str) -> bool {
+    if s.anchors is .None { s.anchors = anchors_of(s.pasted, text) }
+    let .Some(anchors) = s.anchors else { return true }
+    if is_blank(text) { return false }
+    if between(anchors, text) is .Some(span) && !is_blank(span) { s.latest = .Some(span.clone()) }
+    true
+}
+
+/// The user's version, when it differs from the paste. Text added on an open side of it is no correction.
+pub fn Spans.kept(s: Spans) -> Option<str> {
+    let .Some(latest) = s.latest else { return .None }
+    let .Some(anchors) = s.anchors else { return .None }
+    let (whole, pasted) = (trimmed(latest), trimmed(s.pasted))
+    let added = (anchors.before.is_empty() && whole.ends_with(pasted)) || (anchors.after.is_empty() && whole.starts_with(pasted))
+    if latest == s.pasted || added { .None } else { .Some(latest.clone()) }
+}
+
+/// A name the user corrected, and the words that stood there.
+@derive(Eq, Show)
+pub struct Suggestion {
+    word: str
+    heard: str
+}
+
+priv fn in_word(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) || c == '\'' }
+
+/// `word` without the punctuation around it.
+priv fn bare(word: str) -> str {
+    let (from, to) = (0u64, word.len())
+    while from < to {
+        let d = word.decode_char(from)
+        if in_word(d.c) { break }
+        from += d.len
+    }
+    while to > from {
+        let before = word.char_start_before(to)
+        if in_word(word.decode_char(before).c) { break }
+        to = before
+    }
+    word[from..to].clone()
+}
+
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let from = skip_forward(text, at, text.len(), "")
+        at = from
+        while at < text.len() {
+            let d = text.decode_char(at)
+            if std.text.is_whitespace(d.c) { break }
+            at += d.len
+        }
+        if at > from { out.push(text[from..at].clone()) }
+    }
+    out
+}
+
+/// A number for each word that is the same for words that differ only in the punctuation around them.
+priv fn numbered(words: Vec<str>, mut known: Map<str, u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for word in words {
+        let key = bare(word)
+        let next = known.len().to_u32()
+        let number = known.lookup(key) ?? next
+        if number == next { known.insert(key, next) }
+        out.push(number)
+    }
+    out
+}
+
+/// A run of changed words: where the old and the new ones are.
+@derive(Copy)
+priv struct Rewording {
+    heard: u64
+    heard_end: u64
+    wrote: u64
+    wrote_end: u64
+}
+
+/// The runs that turn `heard` into `wrote`. Where two ways are equally short, it takes the one Thalvi takes.
+priv fn edits_of(heard: Vec<u32>, wrote: Vec<u32>) -> Vec<Rewording> {
+    let (n, m) = (heard.len(), wrote.len())
+    let row = m + 1
+    // The most words that stay the same from each pair of places on.
+    let same: Vec<u16> = Vec.filled((n + 1) * row, 0u16)
+    for a in 0..n {
+        let i = n - 1 - a
+        for b in 0..m {
+            let j = m - 1 - b
+            same[i * row + j] = if heard[i] == wrote[j] { same[(i + 1) * row + j + 1] + 1 } else { std.num.max(same[(i + 1) * row + j], same[i * row + j + 1]) }
+        }
+    }
+    let back: Vec<Rewording> = []
+    let (i, j) = (n, m)
+    let (end_i, end_j) = (n, m)
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && heard[i - 1] == wrote[j - 1] {
+            if end_i > i || end_j > j { back.push(Rewording { heard: i, heard_end: end_i, wrote: j, wrote_end: end_j }) }
+            i -= 1
+            j -= 1
+            end_i = i
+            end_j = j
+            continue
+        }
+        let drops = j == 0
+        if i > 0 && j > 0 {
+            let (above, left) = (same[(i - 1) * row + j], same[i * row + j - 1])
+            let later = false
+            for k in 0..j { if wrote[k] == heard[i - 1] { later = true } }
+            drops = above > left || (above == left && !later)
+        }
+        if drops { i -= 1 } else { j -= 1 }
+    }
+    if end_i > 0 || end_j > 0 { back.push(Rewording { heard: 0, heard_end: end_i, wrote: 0, wrote_end: end_j }) }
+    let out: Vec<Rewording> = []
+    for k in 0..back.len() { out.push(back[back.len() - 1 - k]) }
+    out
+}
+
+/// Whether `word` looks like a name: letters with digits, all capitals, or a capital that does not start a sentence.
+priv fn name_like(word: str, previous: Option<str>) -> bool {
+    let core = bare(word)
+    let (letters, digits, capitals, count) = (0u64, 0u64, 0u64, 0u64)
+    for c in core.chars() {
+        let char = std.text.Char(c)
+        count += 1
+        if std.text.is_alphabetic(char) { letters += 1 }
+        if c >= '0' && c <= '9' { digits += 1 }
+        if is_upper_case(char) { capitals += 1 }
+    }
+    if letters > 0 && digits > 0 { return true }
+    if letters < 2 { return false }
+    if capitals == count { return true }
+    if capitals != 1 || !starts_upper(core) { return false }
+    let .Some(before) = previous else { return false }
+    !(before.ends_with(".") || before.ends_with("!") || before.ends_with("?"))
+}
+
+/// The names the user corrected in `pasted`, without those in `known`. None when the text was rewritten.
+pub fn suggestions(pasted: str, cleaned: str, known: Vec<str>) -> Vec<Suggestion> {
+    let (heard, wrote) = (words_of(pasted), words_of(cleaned))
+    let numbers: Map<str, u32> = Map.new()
+    let before = numbered(heard, mut numbers)
+    let edits = edits_of(before, numbered(wrote, mut numbers))
+    let found: Vec<Suggestion> = []
+    let (inserted, changed) = (0u64, 0u64)
+    for e in edits {
+        let (old, new) = (e.heard_end - e.heard, e.wrote_end - e.wrote)
+        if new > old { inserted += new - old }
+        changed += new + old
+    }
+    if inserted > 3 && changed * 10 > 6 * std.num.max(heard.len(), 1) { return found }
+    for e in edits {
+        // Added words replace none, so there is nothing the user corrected.
+        if e.heard == e.heard_end { continue }
+        for at in e.wrote..e.wrote_end {
+            if found.len() >= NEW_NAMES { return found }
+            let previous: Option<str> = if at > 0 { .Some(wrote[at - 1].clone()) } else { .None }
+            let word = bare(wrote[at])
+            if !name_like(wrote[at], previous) || known.any({ k => std.text.eq_ignore_ascii_case(k, word) }) { continue }
+            let same_length = e.heard_end - e.heard == e.wrote_end - e.wrote
+            let old = if same_length { heard[e.heard + at - e.wrote].clone() } else { std.text.join(heard[e.heard..e.heard_end].to_vec(), " ") }
+            found.push(Suggestion { word, heard: old })
+        }
+    }
+    found
+}
+
+/// Why a watch ended.
+@derive(Copy, Eq, Show)
+pub enum WatchEnd {
+    /// The window lost the focus. The field was read once more after that.
+    FocusLeft
+    Closed
+    /// It is a password field, of which nothing was read.
+    Protected
+    Unreadable
+    /// The field was emptied: the text was sent, or given up.
+    Emptied
+    /// Another dictation or paste begins.
+    Cancelled
+    SwitchedOff
+    TimeUp
+}
+
+/// What one watch came to.
+pub struct Watched {
+    /// The text that was pasted, which finds its place in the history.
+    said: str
+    /// What the user made of it, if anything.
+    corrected: Option<str>
+    /// How many new names there were.
+    names: u64
+    end: WatchEnd
+    reads: u64
+}
+
+/// For the log: how it went, and nothing that was read.
+pub fn Watched.summary(w: Watched) -> str {
+    let end = match w.end {
+        .FocusLeft => "the window lost the focus"
+        .Closed => "the window was closed"
+        .Protected => "it is a password field"
+        .Unreadable => "it could not be read any more"
+        .Emptied => "it was emptied"
+        .Cancelled => "something new began"
+        .SwitchedOff => "learning was switched off"
+        .TimeUp => "the time was up"
+    }
+    "Watched a paste for corrections: ${if w.corrected is .Some(_) { "corrected" } else { "unchanged" }}, new names: ${w.names}, reads: ${w.reads}. It ended because $end."
+}
+
+/// A field from the paste on.
+priv struct Watch {
+    spans: Spans
+    known: Vec<str>
+    started: u64
+    /// When the question that is open now was asked.
+    asked: Option<u64> = .None
+    /// When the next one is due.
+    due: u64
+    /// Whether the paste was seen in the field.
+    found: bool = false
+    reads: u64 = 0
+}
+
+/// Watches the field of the last paste, a step at a time, and collects the names the user corrects.
+pub struct Learning {
+    /// The names to offer to the user, for as long as the program runs.
+    suggestions: Vec<Suggestion> = []
+    /// Why the last field could not be watched, for the user.
+    limit: Option<str> = .None
+    priv on: bool = false
+    /// The app the watched field belongs to.
+    priv app: str = ""
+    priv watch: Option<Watch> = .None
+}
+
+priv const NO_SERVICE: str = "Thalvi can't reach this desktop's accessibility service."
+
+/// Why `app` could not be watched.
+priv fn not_shared(app: str) -> str {
+    let hint = if std.os.target() is .Windows { "Some apps don't share their text, and Windows blocks reading apps that run as administrator." }
+        else { "For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility." }
+    "${if app.is_empty() { "This app" } else { app }} shares no text with Thalvi. $hint"
+}
+
+/// Follows the switch in the settings. Switching it off ends a watch that goes on.
+pub fn Learning.switch(mut l: Learning, on: bool) -> Option<Watched> needs { Fields } {
+    if on == l.on { return .None }
+    l.on = on
+    let watched = if on { .None } else { l.finish(.SwitchedOff) }
+    Fields.listen(on)
+    watched
+}
+
+/// To call right before a paste into `window`, which belongs to `app`.
+pub fn Learning.arm(mut l: Learning, window: u64, app: str) needs { Fields } {
+    if !l.on { return }
+    l.app = app.clone()
+    Fields.arm(window)
+}
+
+/// Starts to watch the armed window for corrections of `pasted`, which has just been pasted there. Returns at once.
+pub fn Learning.follow(mut l: Learning, pasted: str, known: Vec<str>) needs { std.sys.Clock } {
+    if !l.on || is_blank(pasted) { return }
+    let now = std.sys.Clock.now()
+    l.limit = .None
+    l.watch = .Some(Watch { spans: Spans { pasted: pasted.clone() }, known: known.clone(), started: now, due: now })
+}
+
+/// Ends the watch, because another dictation or paste begins. Returns what it came to.
+pub fn Learning.stop(mut l: Learning) -> Option<Watched> needs { Fields } { l.finish(.Cancelled) }
+
+priv fn Learning.finish(mut l: Learning, end: WatchEnd) -> Option<Watched> needs { Fields } {
+    let .Some(w) = l.watch.take() else { return .None }
+    // Forgets the field, and what may still come from it.
+    Fields.arm(0)
+    let corrected = w.spans.kept()
+    let names: Vec<Suggestion> = if corrected is .Some(text) { suggestions(w.spans.pasted, text, w.known) } else { [] }
+    let new: u64 = 0
+    for name in names {
+        if l.suggestions.len() >= ALL_NAMES || l.suggestions.any({ s => s.word == name.word }) { continue }
+        l.suggestions.push(name.clone())
+        new += 1
+    }
+    .Some(Watched { said: w.spans.pasted.clone(), corrected, names: new, end, reads: w.reads })
+}
+
+/// Removes a suggestion that the user accepted or dismissed.
+pub fn Learning.remove(mut l: Learning, word: str) {
+    let left: Vec<Suggestion> = []
+    for s in l.suggestions { if s.word != word { left.push(s.clone()) } }
+    l.suggestions = move left
+}
+
+/// Moves the watch on: asks for the field's text when that is due, or takes in an answer. It never waits for either, so it
+/// can be called with every packet of audio. Returns what the watch came to once it ended.
+pub fn Learning.tick(mut l: Learning) -> Option<Watched> needs { Fields, std.sys.Clock } {
+    let .Some(w) = l.watch.take() else { return .None }
+    let now = std.sys.Clock.now()
+    let step = w.step(now)
+    l.watch = .Some(move w)
+    match step {
+        .Goes => .None
+        .Ends(end) => l.finish(end)
+        .Refused(limit) => {
+            let _ = l.finish(.Unreadable)
+            l.limit = .Some(if limit is .NoService { NO_SERVICE } else { not_shared(l.app) })
+            .None
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Limit { NoService, NotShared }
+
+@derive(Copy)
+priv enum WatchStep {
+    Goes
+    Ends(WatchEnd)
+    /// There is no field to watch.
+    Refused(Limit)
+}
+
+priv fn Watch.step(mut w: Watch, now: u64) -> WatchStep needs { Fields } {
+    let ms: u64 = 1_000_000
+    if now - w.started >= WATCH_MS * ms { return .Ends(.TimeUp) }
+    let .Some(asked) = w.asked else {
+        if now >= w.due {
+            Fields.ask(!w.found)
+            w.asked = .Some(now)
+        }
+        return .Goes
+    }
+    let answer = Fields.answer()
+    if answer is .Waiting {
+        if now - asked < REPLY_MS * ms { return .Goes }
+        answer = .Unreadable
+    }
+    w.asked = .None
+    match answer {
+        .Text { text: read, front } => {
+            // Some apps end their lines the way Windows or old Macs do.
+            let text = read.replace("\r\n", "\n").replace("\r", "\n")
+            if !w.found && text.contains(w.spans.pasted) { w.found = true }
+            if w.found {
+                w.reads += 1
+                if text.char_count() > FIELD_CHARS { return .Ends(.Unreadable) }
+                if !w.spans.observe(text) { return .Ends(.Emptied) }
+                if !front { return .Ends(.FocusLeft) }
+                w.due = asked + READ_MS * ms
+                return .Goes
+            }
+        }
+        .Protected => return .Ends(.Protected)
+        .Closed => return .Ends(.Closed)
+        .NoService => return .Refused(.NoService)
+        .Unreadable | .Waiting => if w.found { return .Ends(.Unreadable) }
+    }
+    // The app may not have got to the paste yet.
+    if now - w.started >= FIND_MS * ms { return .Refused(.NotShared) }
+    w.due = now + LOOK_MS * ms
+    .Goes
+}
+
+/// Puts the user's version beside the dictation `said` in the history: the newest one with that text, if it is still there.
+/// A damaged file is left as it is.
+pub fn History.correct(h: History, said: str, corrected: str) needs { std.sys.Fs, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
+    let path = std.path.join(h.folder, "history.json")
+    if !h.enabled || !std.sys.Fs.exists(path)? { return }
+    let entries: Vec<Entry> = std.json.decode<Vec<Entry>>(std.sys.Fs.read_text(path)?)?
+    for k in 0..entries.len() {
+        let at = entries.len() - 1 - k
+        if entries[at].text != said { continue }
+        entries[at].corrected = .Some(corrected.clone())
+        std.os.save_atomic(path, std.json.encode(entries))?
+        return
+    }
+}

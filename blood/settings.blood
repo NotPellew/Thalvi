@@ -9,6 +9,8 @@ pub struct Settings {
     writer: Option<Writer>
     cues: Cues
     history: History
+    learning: LearnRules
+    references: ReferenceApps
     clips: ClipRules
     wake: WakeSettings
     keys: Vec<KeyBind>
@@ -26,6 +28,8 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         writer: Writer.from_settings(json)?
         cues: Cues.from_settings(json)?
         history: History.from_settings(json, data)?
+        learning: LearnRules.from_settings(json)?
+        references: ReferenceApps.from_settings(json)?
         clips: ClipRules.from_settings(json)?
         wake: WakeSettings.from_settings(json)?
         microphone: std.json.Cursor.new(json).opt_str("microphone")? ?? ""

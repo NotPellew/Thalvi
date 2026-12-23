@@ -113,7 +113,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// Dictates into the window in front whenever one of the user's keys is held or was pressed, or the wake word is heard, until
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
-    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
@@ -132,7 +132,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -152,6 +152,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
     sweep_clips(file.clips)
     let pasted: Option<u64> = .None
     let recent = Recent {}
+    let learning = Learning {}
+    let _ = learning.switch(settings.learning.on)
+    defer Fields.listen(false)
     // The last text pasted or sent, for the key that pastes it again.
     let last = ""
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
@@ -202,6 +205,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
         }
         overlay.expire()
         give_back(mut pasted)
+        learned(settings, learning.tick(), mut last)
         if since_ms(checked) >= SETTINGS_MS {
             checked = std.sys.Clock.now()
             overlay.follow_system()
@@ -222,6 +226,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
                         source = Source.closed()
                         tried = .None
                     }
+                    learned(settings, learning.switch(next.learning.on), mut last)
                     settings = move next
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
@@ -243,6 +248,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
             if event.down { pressed = .Some(event) }
         }
         if pressed is .None && !called { continue }
+        learned(settings, learning.stop(), mut last)
         let window = DesktopSys.window_front()
         let start = Start { window, name: name_of(window), title: title_of(window), key: .None, follows: recent.has(window, std.sys.Clock.now()) }
         if pressed is .Some(event) {
@@ -261,7 +267,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
                 continue
             }
             if event.action == .PasteLast {
-                let (landed, note) = deliver(start, last, false)
+                let (landed, note) = deliver(start, last, false, settings, false, false, mut learning) {}
                 settings.cues.play(if landed is .Nowhere { .Error } else { .Accepted })
                 overlay.show(if landed is .Nowhere { .Failed(note) } else { .Done(note) }, Transcript {})
                 if !(landed is .Nowhere) { pasted = .Some(std.sys.Clock.now()) }
@@ -277,7 +283,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, wanted: std.sync
         }
         let transcript = Transcript {}
         try {
-            match take(settings, start, keys, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
+            match take(settings, start, keys, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
                 .Nowhere => ()
                 .Pasted | .Unsent => { pasted = .Some(std.sys.Clock.now()); recent.add(window, std.sys.Clock.now()) }
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
@@ -427,6 +433,15 @@ pub fn Recent.forget(mut r: Recent, window: u64) {
     r.pastes = move kept
 }
 
+/// Notes what a watch came to.
+priv fn learned(settings: Settings, watched: Option<Watched>, mut last: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let .Some(w) = watched else { return }
+    std.sys.Stdio.eprintln(w.summary())
+    let .Some(text) = w.corrected else { return }
+    if last == w.said { last = text.clone() }
+    try { settings.history.correct(w.said, text)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
+}
+
 /// Puts the clipboard back once the window had time to read the last paste.
 priv fn give_back(mut pasted: Option<u64>) needs { DesktopSys, std.sys.Clock, std.sys.Stdio } {
     let .Some(at) = pasted else { return }
@@ -476,9 +491,9 @@ pub fn Settings.due(s: Settings, text: str) -> Due {
 
 /// One dictation: streams audio while the key is down, or after a tap, another key or the wake word until it is ended, then does
 /// what its ending says.
-priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
+priv fn take(settings: Settings, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
     mut overlay: Overlay, mut pasted: Option<u64>) -> Landed
-    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
     let endings = settings.endings
     let called = start.key is .None
@@ -615,7 +630,7 @@ priv fn take(settings: Settings, start: Start, keys: Keys, mut last: str, mut tr
         }
     }
     let timing = "(connected in $opened ms).${if complete { "" } else { " The end may be missing." }}"
-    settle(settings, start, due, hands_free, move ready, ended, keys, mut last, transcript, mut overlay, timing)?
+    settle(settings, start, due, hands_free, move ready, ended, keys, mut learning, mut last, transcript, mut overlay, timing)?
 }
 
 /// A text ready to be pasted.
@@ -701,8 +716,8 @@ priv fn compose(settings: Settings, start: Start, words: str, keys: Keys, transc
 
 /// Pastes, sends, runs or drops the text of a dictation that has ended.
 priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, move ready: Option<Prepared>, ended: u64, keys: Keys,
-    mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
-    needs { DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    mut learning: Learning, mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
+    needs { DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let text = transcript.text()
     let enter = false
     // A key keeps the action it started with unless the words name another.
@@ -760,10 +775,10 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, mov
         note = p.note.clone()
     }
     if !text.is_empty() { last = text.clone() }
-    let (landed, result) = deliver(start, text, enter)
+    let (landed, result) = deliver(start, text, enter, settings, true, !write, mut learning) { overlay.tick(transcript) }
     let worked = landed is .Pasted | .Sent
     // That it was not cleaned up matters more than that it was pasted.
-    if note.is_empty() || !worked { note = result }
+    if note.is_empty() || !worked { note = result } else if result.starts_with("Pasted. ") { note = "$result $note" }
     settings.cues.play(if worked { .Accepted } else { .Error })
     overlay.show(if worked || note.starts_with("Copied") { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
     std.sys.Stdio.write_out("$note ${since_ms(ended)} ms after the end $timing\n  $text\n")?
@@ -772,12 +787,20 @@ priv fn settle(settings: Settings, start: Start, due: Due, hands_free: bool, mov
 }
 
 /// Pastes `text` where the dictation started, with Enter after it when wanted, and says what became of it.
-priv fn deliver(start: Start, text: str, enter: bool) -> (Landed, str) needs { DesktopSys, std.sys.Clock } {
+priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links: bool, learns: bool, mut learning: Learning, turn: () -> ()) -> (Landed, str)
+    needs { DesktopSys, Fields, Pasting, std.sys.Clock } {
     if !enter && text.contains("\n") && DesktopSys.window_terminal(start.window) != 0 {
         let copied = DesktopSys.window_paste(0, text) >= 0
         return (.Nowhere, if copied { "Copied, not pasted: line breaks can run commands in a terminal" } else { "Not pasted: line breaks can run commands in a terminal" })
     }
-    let result: i32 = if text.is_empty() { 0 } else { DesktopSys.window_paste(start.window, if start.follows { continued(text) } else { text.clone() }) }
+    let spaced = if start.follows { continued(text) } else { text.clone() }
+    if links && settings.references.links(start.name) {
+        let cut = cut_references(spaced)
+        if !cut.leads.is_empty() { return paste_linking(start.window, cut, enter, turn) }
+    }
+    if learns && !enter { learning.arm(start.window, start.name) }
+    let result: i32 = if text.is_empty() { 0 } else { DesktopSys.window_paste(start.window, spaced) }
+    if result == 0 && learns && !enter { learning.follow(text, settings.learning.known) }
     if result < 0 { return (.Nowhere, "The clipboard could not be set, so nothing was pasted") }
     if result > 0 { return (.Nowhere, "Copied, because the window changed") }
     // Nothing continues a text that ends in a line break.

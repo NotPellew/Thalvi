@@ -1,0 +1,212 @@
+/// Pull requests named in a dictation, picked from the menu of an app that links them.
+namespace thalvi
+
+/// The accessible name of T3 Code's menu of pull requests. In another language nothing matches.
+priv const PULL_REQUESTS: str = "Pull requests"
+/// How long the menu may take: T3 Code waits 180 ms before it looks a pull request up, and Chromium shares its page only a
+/// moment after the first read.
+priv const MENU_MS: u64 = 3_000
+/// The pause between two looks at the menu.
+priv const MENU_LOOK_MS: u64 = 50
+/// How long an app has to take a paste before the clipboard or a key brings the next thing.
+priv const SETTLE_MS: u64 = 250
+/// The longest the caller has to wait for its turn.
+priv const LINK_TURN_MS: u64 = 10
+
+/// The apps that link pull requests, from Thalvi's settings.
+@derive(Eq)
+pub struct ReferenceApps {
+    /// Their programs and window classes.
+    priv names: Vec<str> = []
+}
+
+pub fn ReferenceApps.from_settings(json: str) -> ReferenceApps fails { std.json.Bad } {
+    let out = ReferenceApps {}
+    let .Some(apps) = std.json.Cursor.new(json).opt_field("apps")? else { return out }
+    while apps.next_field()? is .Some(app) {
+        let .Some(kind) = app.value.opt_str("references")? else { continue }
+        if kind != "t3-pull-request" { fail std.json.Bad { at: 0, field: .Some("references"), expected: "t3-pull-request", found: .Str } }
+        for key in ["classes", "executables"] {
+            if app.value.opt_field(key)? is .Some(names) { for name in names.decode<Vec<str>>()? { out.names.push(name.clone()) } }
+        }
+    }
+    out
+}
+
+pub fn ReferenceApps.links(r: ReferenceApps, app: str) -> bool { r.names.any({ n => std.text.eq_ignore_ascii_case(n, app) }) }
+
+/// A text cut after each pull request it names.
+@derive(Eq, Show)
+pub struct Cut {
+    /// The pieces that end with a pull request, and its number.
+    leads: Vec<(str, u32)>
+    rest: str
+}
+
+pub fn Cut.whole(c: Cut) -> str {
+    let out = ""
+    for (lead, _) in c.leads { out.push(lead) }
+    out.push(c.rest)
+    out
+}
+
+/// Whether `before` ends with the whole word "PR" or the words "pull request", and one space.
+priv fn names_kind(before: str) -> bool {
+    for words in ["pr ", "pull request "] {
+        if before.len() < words.len() { continue }
+        let at = before.len() - words.len()
+        if !before.is_char_boundary(at) || !std.text.eq_ignore_ascii_case(before[at..], words) { continue }
+        if at == 0 || !std.text.is_alphanumeric(before.decode_char(before.char_start_before(at)).c) { return true }
+    }
+    false
+}
+
+/// Cuts `text` after each `PR #<n>` and `pull request #<n>`. A letter, digit, `_` or `-` right after the number would make
+/// it something else.
+pub fn cut_references(text: str) -> Cut {
+    let leads: Vec<(str, u32)> = []
+    let start: u64 = 0
+    for hash in 0..text.len() {
+        if text.byte(hash) != '#' || !names_kind(text[0..hash]) { continue }
+        let end = hash + 1
+        while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+        let number = std.num.parse_u64(text[hash + 1..end]) ?? 0
+        if number == 0 || number > std.u32.MAX.to_u64() { continue }
+        if end < text.len() {
+            let next = text.decode_char(end).c
+            if std.text.is_alphanumeric(next) || next == '_' || next == '-' { continue }
+        }
+        leads.push((text[start..end].clone(), number.to_u32()))
+        start = end
+    }
+    Cut { leads, rest: text[start..].clone() }
+}
+
+/// Whether a menu's `entry` is pull request `number`: T3 Code calls one `<state> #<n> <title>`.
+pub fn is_entry(entry: str, number: u32) -> bool {
+    let words = words_of(entry)
+    words.len() > 1 && words[1] == "#$number"
+}
+
+/// Pasting and Enter, as `DesktopSys` does them. Tests stand in for the desktop here.
+pub service Pasting {
+    /// Negative when the clipboard could not be set, 0 when pasted, positive when `window` is not in front and `text` was only
+    /// copied. Window 0 only copies.
+    fn paste(window: u64, text: str) -> i32;
+    /// Nonzero when Enter was not pressed.
+    fn enter(window: u64) -> i32;
+}
+
+pub layer Pasting.Live: Pasting needs { DesktopSys } {
+    fn paste(window: u64, text: str) -> i32 { DesktopSys.window_paste(window, text) }
+    fn enter(window: u64) -> i32 { DesktopSys.window_enter(window) }
+}
+
+/// What came of asking the app to link a pull request.
+@derive(Copy)
+priv enum Linking {
+    Linked
+    /// The menu did not select that pull request in time, so no key was pressed.
+    NotOffered
+    /// This app's menus cannot be read.
+    CannotRead
+    WindowChanged
+    Unsure
+}
+
+priv fn ms_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+/// Lets `ms` pass from `start` on, giving the caller its turns.
+priv fn pass(start: u64, ms: u64, turn: () -> ()) needs { std.sys.Clock } {
+    while ms_since(start) < ms {
+        turn()
+        std.sys.Clock.sleep(std.time.millis(LINK_TURN_MS.to_i64()))
+    }
+}
+
+/// Waits until the menu has selected pull request `number` and nothing else, then presses Tab.
+priv fn link(window: u64, number: u32, turn: () -> ()) -> Linking needs { Fields, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while ms_since(start) < MENU_MS {
+        Fields.ask_menu(window, PULL_REQUESTS)
+        let answer = MenuAnswer.Waiting
+        while answer is .Waiting && ms_since(start) < MENU_MS {
+            turn()
+            answer = Fields.answer_menu()
+            if answer is .Waiting { std.sys.Clock.sleep(std.time.millis(LINK_TURN_MS.to_i64())) }
+        }
+        match answer {
+            .Selected(entry) => if is_entry(entry, number) {
+                match Fields.pick(window) {
+                    .Pressed => return .Linked
+                    .WindowChanged => return .WindowChanged
+                    .Unsure => return .Unsure
+                    // By the time the key is up, the menu may have moved on, so it is read again.
+                    .KeyHeld => ()
+                }
+            }
+            .Unreadable => return .CannotRead
+            .Nothing | .Waiting => ()
+        }
+        pass(std.sys.Clock.now(), MENU_LOOK_MS, turn)
+    }
+    .NotOffered
+}
+
+/// Pastes a dictation with pull requests into `window`: up to each one, then picks it from the app's menu, and in the end the
+/// rest. Enter follows only if every one was linked: with nothing selected it would send the message without its link.
+/// `text` must have been cut already, with the space before it where one belongs. Takes up to 3 s for a pull request
+/// that the app does not offer, and calls `turn` every 10 ms meanwhile, which must not wait for anything itself.
+pub fn paste_linking(window: u64, text: Cut, enter: bool, turn: () -> ()) -> (Landed, str) needs { Pasting, Fields, std.sys.Clock } {
+    // What is still to be pasted of the pieces so far.
+    let waiting = ""
+    // A linked pull request ends with a space already.
+    let linked = false
+    let pasted: Option<u64> = .None
+    let unlinked: Vec<str> = []
+    let readable = true
+    for (lead, number) in text.leads {
+        waiting.push(if linked && lead.starts_with(" ") { lead[1..] } else { lead })
+        linked = false
+        if !readable { continue }
+        if paste_piece(window, waiting, text, mut pasted, turn) is .Some(why) { return (.Nowhere, why.clone()) }
+        waiting = ""
+        match link(window, number, turn) {
+            .Linked => linked = true
+            .NotOffered => unlinked.push("PR #$number")
+            .CannotRead => readable = false
+            .WindowChanged => return (.Nowhere, given_up(text, "because the window changed", true))
+            .Unsure => return (.Nowhere, given_up(text, "because Thalvi may or may not have picked the pull request", true))
+        }
+    }
+    waiting.push(if linked && text.rest.starts_with(" ") { text.rest[1..] } else { text.rest })
+    if !waiting.is_empty() {
+        if paste_piece(window, waiting, text, mut pasted, turn) is .Some(why) { return (.Nowhere, why.clone()) }
+    }
+    let note = if !readable { "Thalvi can't read this app's pull request menu, so the number stays as text." }
+        else if unlinked.is_empty() { "" }
+        else { "${std.text.join(unlinked, ", ")} ${if unlinked.len() == 1 { "wasn't" } else { "weren't" }} linked: the app offered no matching pull request." }
+    if !note.is_empty() {
+        return (.Pasted, "Pasted. $note${if enter { " Thalvi didn't press Enter, so you can check it first." } else { "" }}")
+    }
+    // Nothing continues a text that ends in a line break.
+    if !enter { return (if text.rest.ends_with("\n") { .Sent } else { .Pasted }, "Pasted") }
+    pass(std.sys.Clock.now(), SETTLE_MS, turn)
+    if Pasting.enter(window) == 0 { (.Sent, "Sent") } else { (.Unsent, "Not sent, because the window changed") }
+}
+
+/// Pastes the next piece once the app had time for the one before. Returns what to tell the user when it did not get there.
+priv fn paste_piece(window: u64, piece: str, text: Cut, mut pasted: Option<u64>, turn: () -> ()) -> Option<str> needs { Pasting, std.sys.Clock } {
+    let part = pasted is .Some(_)
+    if pasted is .Some(at) { pass(at, SETTLE_MS, turn) }
+    let result = Pasting.paste(window, piece)
+    pasted = .Some(std.sys.Clock.now())
+    if result == 0 { return .None }
+    .Some(given_up(text, if result < 0 { "because the text could not be pasted" } else { "because the window changed" }, part))
+}
+
+/// Copies the whole text after a piece of it did not get there: only the piece would be on the clipboard otherwise.
+priv fn given_up(text: Cut, why: str, part: bool) -> str needs { Pasting } {
+    let copied = Pasting.paste(0, text.whole()) >= 0
+    "${if copied { "Copied" } else { "Not pasted" }}, $why${if part { ". Part of the text was already pasted." } else { "" }}"
+}

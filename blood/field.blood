@@ -1,0 +1,116 @@
+/// Another app's text field and menu, read through the system's accessibility interface: UI Automation on Windows, AT-SPI
+/// on Linux.
+///
+/// An app that hangs can hold such a read up for a long time, and the thread that listens to the user must never wait for
+/// it. So no function here reads anything. An `ask` leaves a question for a thread that belongs to the C code and returns
+/// at once; an `answer` picks up what that thread has found by now, or says that there is nothing yet. How long to wait is
+/// up to the caller, who counts on the clock and gives up on a question by not looking for its answer any more.
+namespace thalvi
+
+/// What the C code of each system provides. None of these calls may wait for another app, the bus or the reading thread.
+/// Fields and menus each have a thread of their own, so a field in a hung app does not delay a menu.
+pub extern service FieldSys {
+    /// Starts (nonzero) or stops the thread that reads fields. While it is stopped, no app is asked for anything and every
+    /// question is answered with 5. Linux connects to the accessibility bus here and listens to `object:text-changed`,
+    /// which is also what makes apps share their text at all. Stopping does not wait for a read that goes on.
+    fn field_listen(on: i32) = "thalvi_field_listen"
+    /// Called right before each paste that will be watched: forgets the field before it, an open question and its answer,
+    /// and remembers `window`. Linux also remembers the time, to tell the paste's change of text from older ones.
+    fn field_arm(window: u64) = "thalvi_field_arm"
+    /// Asks for the whole text of a field in the armed window. With `find`, that is the one which has the focus now, and it is held on
+    /// to. On Linux it is one whose text changed since the window was armed, the oldest change first and each field once. Without `find`, it is the
+    /// one held, even when another one has the focus by now. A new question replaces the one before it, whose answer is
+    /// dropped even if the thread still works on it. Whether a field takes a password is asked before every read, and the
+    /// text of one that does is never asked for.
+    fn field_ask(find: i32) = "thalvi_field_ask"
+    /// Picks up the answer, once, and wipes it. 0: none yet. 1: `length` bytes of UTF-8 are in `out`. 2: it is a password
+    /// field. 3: the window is closed. 4: no field in that window has the focus, it shares no text, or the text does not fit
+    /// into `out`. 5: the accessibility interface cannot be reached. `front` is nonzero when the window had the focus right
+    /// before the text was read.
+    fn field_answer(mut out: [u8], mut length: u64, mut front: i32) -> i32 = "thalvi_field_answer"
+    /// Asks for the selected item of the list with the accessible name `menu` in `window`, or on Linux in the app that owns
+    /// it. The first call starts the thread for menus, whether or not `field_listen` was called. A new question replaces the
+    /// one before it.
+    fn menu_ask(window: u64, menu: [u8]) = "thalvi_menu_ask"
+    /// Picks up the answer, once. 0: none yet. 1: `length` bytes of the item's accessible name are in `out`. 2: there is no
+    /// such list, or nothing in it is selected. 3: this app's menus cannot be read at all, so asking again is no use.
+    fn menu_answer(mut out: [u8], mut length: u64) -> i32 = "thalvi_menu_answer"
+    /// Presses Tab in `window`. 0: pressed. 1: not pressed, because the window is not in front any more. 2: not pressed,
+    /// because the user holds a modifier that would join it. 3: it may or may not have arrived.
+    fn menu_pick(window: u64) -> i32 = "thalvi_menu_pick"
+}
+
+/// The most characters a field may have to be read.
+pub const FIELD_CHARS: u64 = 20_000
+
+/// What a look at the field came to.
+@derive(Eq, Show)
+pub enum FieldAnswer {
+    Waiting
+    /// `front`: the window still had the focus when the text was read.
+    Text { text: str, front: bool }
+    Protected
+    Closed
+    Unreadable
+    NoService
+}
+
+@derive(Eq, Show)
+pub enum MenuAnswer {
+    Waiting
+    Selected(str)
+    Nothing
+    Unreadable
+}
+
+@derive(Copy, Eq, Show)
+pub enum Pick { Pressed, WindowChanged, KeyHeld, Unsure }
+
+/// `FieldSys` for the rest of the program. Tests stand in for the apps here.
+pub service Fields {
+    fn listen(on: bool);
+    fn arm(window: u64);
+    fn ask(find: bool);
+    fn answer() -> FieldAnswer;
+    fn ask_menu(window: u64, menu: str);
+    fn answer_menu() -> MenuAnswer;
+    fn pick(window: u64) -> Pick;
+}
+
+pub layer Fields.Live: Fields needs { FieldSys } {
+    fn listen(on: bool) { FieldSys.field_listen(if on { 1 } else { 0 }) }
+    fn arm(window: u64) { FieldSys.field_arm(window) }
+    fn ask(find: bool) { FieldSys.field_ask(if find { 1 } else { 0 }) }
+    fn answer() -> FieldAnswer { field_answer() }
+    fn ask_menu(window: u64, menu: str) { FieldSys.menu_ask(window, menu) }
+    fn answer_menu() -> MenuAnswer { menu_answer() }
+    fn pick(window: u64) -> Pick {
+        match FieldSys.menu_pick(window) { 0 => .Pressed, 1 => .WindowChanged, 2 => .KeyHeld, _ => .Unsure }
+    }
+}
+
+priv fn field_answer() -> FieldAnswer needs { FieldSys } {
+    // Four bytes for each character it may have.
+    let out: Vec<u8> = Vec.filled(4 * FIELD_CHARS, 0u8)
+    let length: u64 = 0
+    let front: i32 = 0
+    match FieldSys.field_answer(mut out, mut length, mut front) {
+        0 => .Waiting
+        1 => .Text { text: std.text.from_utf8_lossy(out[0..length]), front: front != 0 }
+        2 => .Protected
+        3 => .Closed
+        5 => .NoService
+        _ => .Unreadable
+    }
+}
+
+priv fn menu_answer() -> MenuAnswer needs { FieldSys } {
+    let out: Vec<u8> = Vec.filled(4_096, 0u8)
+    let length: u64 = 0
+    match FieldSys.menu_answer(mut out, mut length) {
+        0 => .Waiting
+        1 => .Selected(std.text.from_utf8_lossy(out[0..length]))
+        2 => .Nothing
+        _ => .Unreadable
+    }
+}
