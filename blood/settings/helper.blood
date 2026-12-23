@@ -1,0 +1,113 @@
+namespace thalvi_settings
+
+/// `thalvi`, which does for this window what needs the network, the running program or its own rules (`../helper.blood`).
+/// Each job is a process of its own that prints a line for each piece of news, so the window never waits.
+pub service Helper {
+    /// Starts `thalvi window ARGS` as `job`; false when there is no `thalvi` or it cannot start.
+    fn start(job: str, args: Vec<str>) -> bool
+    fn send(job: str, line: str)
+    /// Closes the job's input, which cancels a download.
+    fn end(job: str)
+    /// The lines since the last call with their jobs. An empty line says that the job has ended.
+    fn news() -> Vec<(str, str)>
+}
+
+priv linear struct Job {
+    name: str
+    child: std.sys.IoChild
+    /// What came after the last whole line.
+    rest: std.bytes.Bytes
+}
+
+priv fn no_jobs() -> std.sync.Mutex<Vec<Job>> { std.sync.Mutex.new(Vec.new_linear<Job>()) }
+
+/// The jobs end by themselves once their input closes, and clean up what they had begun.
+priv fn leave_jobs(move held: std.sync.Mutex<Vec<Job>>) needs { std.sys.Process } {
+    Vec.drain_with(std.sync.Mutex.into_inner(move held)) { move job => leave_job(move job) }
+}
+
+priv fn leave_job(move job: Job) needs { std.sys.Process } {
+    let Job { child, .. } = move job
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => ()
+        .Err(refused) => { let std.sys.IoDetachError { child: left, .. } = move refused; std.sys.IoChild.abort(move left) }
+    }
+}
+
+/// `thalvi` next to this program, or in the folder above, where it is built.
+priv fn helper_path() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let windows = std.os.target() is .Windows
+    let own = std.sys.Process.self_path() ?? return .None
+    if windows { own = own.replace("\\", "/") }
+    let folder = std.path.parent(own) ?? return .None
+    for place in ["thalvi", "../thalvi"] {
+        let path = "$folder/$place${if windows { ".exe" } else { "" }}"
+        if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    }
+    .None
+}
+
+priv fn start_job(job: str, args: Vec<str>) -> Job needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(path) = helper_path() else { fail std.sys.io(.NotFound, "thalvi") }
+    let command = std.sys.command(path)
+    command.args = ["window"]
+    for a in args { command.args.push(a.clone()) }
+    // Detached, so that a job outlives a window that crashed for as long as it takes to clean up.
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true })?
+    Job { name: job.clone(), child, rest: std.bytes.Bytes.new() }
+}
+
+/// Adds the job's new lines to `out`; false once it has ended.
+priv fn Job.read(mut j: Job, mut out: Vec<(str, str)>) -> bool {
+    let goes = true
+    for _ in 0..64 {
+        let got: Option<u64> = try { .Some(j.child.read_stdout_within(mut j.rest, 0)?) } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => .None
+            _ => .Some(0)
+        }
+        let .Some(n) = got else { break }
+        if n == 0 { goes = false; break }
+    }
+    let bytes = j.rest.view_of()
+    let whole: u64 = 0
+    for i in 0..bytes.len() { if bytes[i] == 10 { whole = i + 1 } }
+    if whole > 0 {
+        let text = std.text.from_utf8(bytes[0..whole].to_vec()) ?? ""
+        let left = bytes[whole..].to_vec()
+        j.rest.clear()
+        j.rest.push_bytes(left)
+        for line in text.lines() { if !line.is_empty() { out.push((j.name.clone(), line.clone())) } }
+    }
+    goes
+}
+
+pub layer Helper.Thalvi: Helper needs { std.sys.Fs, std.sys.Process } {
+    let held: std.sync.Mutex<Vec<Job>> = no_jobs()
+    defer leave_jobs(move held)
+    fn start(job: str, args: Vec<str>) -> bool {
+        try {
+            let one = start_job(job, args)?
+            held.with { mut jobs => jobs.push_linear(move one) }
+            true
+        } catch { _ => false }
+    }
+    fn send(job: str, line: str) {
+        held.with { mut jobs => for i in 0..jobs.len_linear() { if jobs[i].name == job { jobs[i].child.write_all("$line\n") ?? () } } }
+    }
+    fn end(job: str) {
+        held.with { mut jobs => for i in 0..jobs.len_linear() { if jobs[i].name == job { jobs[i].child.close_stdin() } } }
+    }
+    fn news() -> Vec<(str, str)> {
+        held.with { mut jobs =>
+            let out: Vec<(str, str)> = []
+            let all = std.mem.replace(mut jobs, Vec.new_linear<Job>())
+            Vec.drain_with(move all) { move job =>
+                if job.read(mut out) { jobs.push_linear(move job) } else {
+                    out.push((job.name.clone(), ""))
+                    leave_job(move job)
+                }
+            }
+            out
+        }
+    }
+}

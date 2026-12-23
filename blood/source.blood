@@ -36,6 +36,9 @@ pub fn Source.is_closed(s: Source) -> bool { s.input is .Closed }
 
 pub fn Source.is_microphone(s: Source) -> bool { s.input is .Live(_) }
 
+/// The microphone's name; empty when there is none or only the system knows it.
+pub fn Source.name(s: Source) -> str needs { MicSys } { if s.input is .Live(mic) { mic.name() } else { "" } }
+
 pub fn Source.recording(move clip: audio.WavClip) -> Source needs { std.sys.Clock } {
     Source { input: .Recording(clip), started: std.sys.Clock.now() }
 }

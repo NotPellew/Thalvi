@@ -44,6 +44,8 @@ priv const CUE_TAIL_MS: i64 = 60
 priv const CUE_START_MS: i64 = 1_000
 /// How often the settings are looked at while nobody dictates.
 priv const SETTINGS_MS: u64 = 500
+/// How often the settings window's wishes are looked for, and the status is told to it.
+priv const LIVE_MS: u64 = 100
 /// How often old recordings are looked for.
 priv const SWEEP_MS: u64 = 10_000
 /// How often a microphone that does not open is tried again.
@@ -140,7 +142,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// Dictates into the window in front whenever one of the user's keys is held or was pressed, or the wake word is heard, until
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
@@ -186,7 +188,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>)
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -219,14 +221,40 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     std.sys.Stdio.write_out("${keys.hint()} Ctrl+C quits.\n")?
     let framer = Framer.new(source.rate(), SAMPLE_RATE)
     defer TraySys.tray_close()
+    let _ = LiveSys.live_open(file.data)
+    defer LiveSys.live_close()
+    let live = Live {}
+    let looked: u64 = 0
     let paused = was_paused
     // Whether the user knows that the microphone does not open, and when it was tried.
     let told = false
     let tried: Option<u64> = .None
     while true {
         if TrayItem.Quit.clicked() { return }
-        if TrayItem.Pause.clicked() {
-            paused = !paused
+        let pause = if TrayItem.Pause.clicked() { !paused } else { paused }
+        if since_ms(looked) >= LIVE_MS {
+            looked = std.sys.Clock.now()
+            for wish in wishes() {
+                match wish {
+                    .Pause => pause = true
+                    .Listen => pause = false
+                    .Forget => forget_last()
+                    .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
+                    // The server ends; the next text that needs it starts another.
+                    .FreeChat => { chat.follow(.None); chat.follow(settings.writer) }
+                }
+            }
+            live.show(LiveStatus {
+                paused: pause
+                open: source.is_microphone()
+                microphone: source.name()
+                problem: if told { "The microphone could not be opened. Trying again until it works." } else { "" }
+                names: live_names(learning.suggestions)
+                limit: learning.limit.clone() ?? ""
+            })
+        }
+        if pause != paused {
+            paused = pause
             told = false
             tried = .None
             // Only closing it turns the system's microphone sign off.
@@ -261,6 +289,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             tried = .None
             continue
         }
+        LiveSys.live_level(loudness(packet[0..got]))
         overlay.expire()
         give_back(mut pasted)
         learned(settings, learning.tick(), mut last)
@@ -370,7 +399,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
 
 /// Ends a dictation that broke off, and copies the words it had.
 priv fn rescue(settings: Settings, start: Start, what: str, why: str, transcript: Transcript, mut overlay: Overlay)
-    needs { DesktopSys, OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    needs { DesktopSys, OverlaySys, TraySys, CueSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     settings.cues.play(.Error)
     let text = settings.endings.corrected(transcript.text())
     let copied = !text.is_empty() && DesktopSys.window_paste(0, text) >= 0
@@ -382,7 +411,7 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, transcript
 
 /// Records the microphone while `key` is down, then pastes the recording as a file.
 priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: SettingsFile, keys: Keys, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay)
-    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let pressed = key.at
     let released = pressed
     let limit = settings.endings.max_ms
@@ -409,6 +438,7 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: Setti
         }
         let got = try { source.read(mut packet)? } catch { _ => { lost = true; 0u64 } }
         overlay.hear(packet[0..got])
+        LiveSys.live_level(loudness(packet[0..got]))
         look.follow(mut overlay)
         overlay.tick(Transcript {})
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
@@ -463,7 +493,8 @@ priv fn title_of(window: u64) -> str needs { DesktopSys } {
 }
 
 /// Notes a dictation in the history. Failing to do so must not cost the user the dictation.
-priv fn keep(history: History, text: str, target: str, outcome: Outcome) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+priv fn keep(history: History, text: str, target: str, outcome: Outcome) needs { LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    LastDictation { text: text.clone(), target: target.clone(), outcome: outcome.name() }.tell()
     try { history.add(text, target, outcome)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
@@ -501,11 +532,12 @@ pub fn Recent.forget(mut r: Recent, window: u64) {
 }
 
 /// Notes what a watch came to.
-priv fn learned(settings: Settings, watched: Option<Watched>, mut last: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+priv fn learned(settings: Settings, watched: Option<Watched>, mut last: str) needs { LiveSys, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let .Some(w) = watched else { return }
     std.sys.Stdio.eprintln(w.summary())
     let .Some(text) = w.corrected else { return }
     if last == w.said { last = text.clone() }
+    LastDictation { text: text.clone(), heard: w.said.clone() }.tell()
     try { settings.history.correct(w.said, text)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
@@ -560,7 +592,7 @@ pub fn Settings.due(s: Settings, text: str) -> Due {
 /// what its ending says.
 priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: LocalChat, start: Start, keys: Keys, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
     mut overlay: Overlay, mut pasted: Option<u64>) -> Landed
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { SpeechError, MicError, MicStalled, std.sys.IoError } {
     let endings = settings.endings
     let called = start.key is .None
@@ -684,6 +716,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             taken += got
         }
         overlay.hear(packet[0..got])
+        LiveSys.live_level(loudness(packet[0..got]))
         look.follow(mut overlay)
         if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
         quiet.hear(packet[0..got])
@@ -757,7 +790,7 @@ priv fn pressed_again(keys: Keys) -> bool needs { KeySys, TraySys, std.sys.Clock
 
 /// Ends a dictation the user does not want.
 priv fn dropped(settings: Settings, start: Start, text: str, transcript: Transcript, mut overlay: Overlay) -> Landed
-    needs { OverlaySys, TraySys, CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { OverlaySys, TraySys, CueSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     settings.cues.play(.Cancelled)
     overlay.show(.Done("Dropped"), transcript)
     std.sys.Stdio.write_out("Dropped.\n")?
@@ -797,7 +830,7 @@ priv fn compose(settings: Settings, chat: LocalChat, start: Start, words: str, k
 /// Pastes, sends, runs or drops the text of a dictation that has ended.
 priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hands_free: bool, move ready: Option<Prepared>, ended: u64, keys: Keys,
     mut learning: Learning, mut last: str, transcript: Transcript, mut overlay: Overlay, timing: str) -> Landed
-    needs { DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let text = transcript.text()
     let enter = false
     // A key keeps the action it started with unless the words name another.

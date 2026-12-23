@@ -1,0 +1,241 @@
+namespace thalvi_settings
+
+/// The last dictation as the History page shows it, to edit and copy.
+pub struct Draft {
+    /// What was pasted, or the user's correction of it.
+    text: str
+    /// What was pasted, when it was corrected since; empty otherwise.
+    heard: str
+    target: str
+    outcome: str
+}
+
+/// What was pasted: it tells one dictation from the next.
+priv fn Draft.said(d: Draft) -> str { if d.heard.is_empty() { d.text.clone() } else { d.heard.clone() } }
+
+pub fn Draft.about(d: Draft) -> str {
+    let what = match d.outcome {
+        "accepted" => "Delivered."
+        "cancelled" => "You cancelled this one, so nothing was pasted."
+        _ => "This was not delivered."
+    }
+    if d.target.is_empty() { what } else { "$what Meant for ${d.target}." }
+}
+
+/// The name of the draft's text field.
+pub const DRAFT_TEXT: str = "last.text"
+
+pub struct Download {
+    percent: u64 = 0
+    /// The user cancelled it, so its end is no news.
+    cancelled: bool = false
+}
+
+/// What the helper has told.
+pub struct Live {
+    /// Whether there is a helper, and whether it has told anything yet.
+    helped: bool = false
+    known: bool = false
+    /// Whether Thalvi runs, as far as the helper knows.
+    running: bool = false
+    news: std.json.Value = .Null
+    level: f32 = 0.0
+    /// The state of the listening switch that was asked for and not reached yet.
+    wanted: Option<bool> = .None
+    draft: Option<Draft> = .None
+    /// A newer dictation, while the one above is being edited.
+    newer: Option<Draft> = .None
+    /// The downloads and removals that go on, as `KIND NAME`.
+    downloads: Map<str, Download> = Map.new()
+    removing: Set<str> = Set.new()
+    /// The model that each recognizer on this computer waits for, by the path of its setting.
+    switching: Map<str, str> = Map.new()
+    /// Suggested names the user does not want.
+    dismissed: Vec<str> = []
+}
+
+/// How a download stands.
+pub enum Stand {
+    /// Nobody has told yet, or nobody can.
+    Unknown
+    Missing
+    Fetching { percent: u64 }
+    Ready
+}
+
+pub fn Live.stand(l: Live, what: str) -> Stand {
+    if l.downloads.lookup(what) is .Some(d) { return .Fetching { percent: d.percent } }
+    if !l.known { return .Unknown }
+    if texts_at(l.news, ["ready"]).contains(what) { .Ready } else { .Missing }
+}
+
+pub fn Live.paused(l: Live) -> bool { flag_at(l.news, at("status.paused"), false) }
+
+/// The name of the open microphone, as Thalvi words it.
+pub fn Live.microphone(l: Live, chosen: str) -> str {
+    if !flag_at(l.news, at("status.open"), false) { return "None — no microphone is open" }
+    let name = text_at(l.news, at("status.microphone"), "")
+    if !chosen.is_empty() { return if name.is_empty() { chosen.clone() } else { name } }
+    if name.is_empty() { "System default" } else { "System default ($name)" }
+}
+
+/// Takes over the last dictation, unless the one before it is being edited.
+priv fn Live.take_last(mut l: Live, last: Option<Draft>, edited: bool) {
+    let .Some(next) = last else {
+        l.newer = .None
+        if !edited { l.draft = .None }
+        return
+    }
+    let .Some(now) = l.draft.clone() else { l.draft = .Some(next.clone()); return }
+    if now.said() == next.said() {
+        l.newer = .None
+        // A correction comes without what was known before.
+        l.draft = .Some(Draft { target: if next.target.is_empty() { now.target.clone() } else { next.target.clone() }, ..next.clone() })
+    } else if edited { l.newer = .Some(next.clone()) } else { l.draft = .Some(next.clone()) }
+}
+
+/// Names to suggest for the word list: from the history, and from Thalvi's memory while it keeps no history.
+pub fn App.suggested(s: App) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let known: Set<str> = Set.new()
+    for word in texts_at(s.store.used, at("stt.phrases")) { known.insert(std.text.lower(word)) }
+    for word in s.live.dismissed { known.insert(std.text.lower(word)) }
+    for list in ["names", "status.names"] {
+        for name in items_at(s.live.news, at(list)) {
+            let word = text_at(name, ["word"], "")
+            if out.len() < MOST_NAMES && !word.is_empty() && known.insert(std.text.lower(word)) { out.push((word, text_at(name, ["heard"], ""))) }
+        }
+    }
+    out
+}
+
+priv const MOST_NAMES: u64 = 10
+
+/// Dismissed names are kept beside the history they come from, in a file of Blood's own.
+priv fn dismissed_file(data: str) -> str { std.path.join(data, "blood-dismissed.json") }
+
+pub fn read_dismissed(data: str) -> Vec<str> needs { std.sys.Fs } {
+    texts_at(std.json.Value.parse(std.sys.Fs.read_text(dismissed_file(data)) ?? "[]") ?? .Null, [])
+}
+
+pub fn App.dismiss(mut s: App, word: str) needs { std.sys.Fs } {
+    s.live.dismissed.push(word.clone())
+    try { std.sys.Fs.make_dir_all(s.data)?; std.sys.Fs.write(dismissed_file(s.data), std.bytes.of_str(texts_value(s.live.dismissed).encode()))? }
+    catch { std.sys.IoError { kind, .. } => s.say("suggested", false, "$word is dismissed only until this window closes: it could not be saved ($kind).") }
+}
+
+pub fn App.forget_dismissed(mut s: App) needs { std.sys.Fs } {
+    s.live.dismissed = []
+    std.sys.Fs.remove(dismissed_file(s.data)) ?? ()
+}
+
+/// Starts the helper, unless it runs.
+pub fn App.watch(mut s: App) needs { Helper } { if !s.live.helped { s.live.helped = Helper.start("watch", ["watch"]) } }
+
+/// Takes in what the helper's jobs have said since the last time.
+pub fn App.hear(mut s: App) needs { std.sys.Clock, std.sys.Fs, Helper } {
+    for (job, line) in Helper.news() {
+        if job == "watch" { s.hear_watch(line) }
+        else if job.starts_with("remove ") { s.hear_removal(job["remove ".len()..job.len()].clone(), line) }
+        else { s.hear_download(job, line) }
+    }
+}
+
+priv fn App.hear_watch(mut s: App, line: str) needs { std.sys.Clock, std.sys.Fs } {
+    if line.is_empty() {
+        s.live.helped = false
+        s.live.known = false
+        s.live.running = false
+        s.live.news = .Null
+        return
+    }
+    if line.starts_with("level ") { s.live.level = (std.num.parse_f64(line[6..line.len()]) ?? 0.0).to_f32(); return }
+    let news = std.json.Value.parse(line) ?? return
+    let before = lookup(s.live.news, ["last"])
+    s.live.news = news.clone()
+    s.live.known = true
+    s.live.running = flag_at(news, ["running"], false)
+    if !s.live.running { s.live.level = 0.0 }
+    if s.live.wanted is .Some(on) && (!s.live.running || on != s.live.paused()) { s.live.wanted = .None }
+    let last: Option<Draft> = if text_at(news, at("last.text"), "").is_empty() { .None } else { .Some(Draft {
+        text: text_at(news, at("last.text"), ""), heard: text_at(news, at("last.heard"), "")
+        target: text_at(news, at("last.target"), ""), outcome: text_at(news, at("last.outcome"), "")
+    }) }
+    s.live.take_last(last, s.drafts.contains(DRAFT_TEXT))
+    if s.page == "history" && lookup(news, ["last"]) != before { s.load_history() }
+}
+
+/// Fetches `what`, which is `KIND NAME`.
+pub fn App.fetch(mut s: App, what: str) needs { Helper } {
+    if s.live.downloads.contains(what) { return }
+    s.unsay(what)
+    let args: Vec<str> = ["fetch"]
+    for part in what.split(" ") { args.push(part.clone()) }
+    if Helper.start(what, args) { s.live.downloads.insert(what.clone(), Download {}) }
+    else { s.say(what, false, NO_HELPER) }
+}
+
+pub const NO_HELPER: str = "This needs the program thalvi, which is not next to this window or cannot start."
+
+pub fn App.cancel_fetch(mut s: App, what: str) needs { Helper } {
+    if s.live.downloads.lookup(what) is .Some(d) { s.live.downloads.insert(what.clone(), Download { cancelled: true, ..d }) }
+    Helper.end(what)
+    let _ = s.stop_switching(what)
+}
+
+/// The recognizers that wait for `what` keep the model they have.
+priv fn App.stop_switching(mut s: App, what: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for path in s.live.switching.keys_view() { if s.live.switching.lookup(path) is .Some(model) { if "speech $model" == what { paths.push(path.clone()) } } }
+    for path in paths { let _ = s.live.switching.remove(path) }
+    paths
+}
+
+priv fn App.hear_download(mut s: App, what: str, line: str) needs { std.sys.Fs, Helper } {
+    let .Some(d) = s.live.downloads.lookup(what) else { return }
+    if line.starts_with("percent ") {
+        s.live.downloads.insert(what.clone(), Download { percent: std.num.parse_u64(line[8..line.len()]) ?? d.percent, ..d })
+        return
+    }
+    let _ = s.live.downloads.remove(what)
+    Helper.end(what)
+    let paths = s.stop_switching(what)
+    if line == "done" {
+        // The helper looks at the disk only now and then.
+        s.live.news = edited(s.live.news, set_to(at("ready.${items_at(s.live.news, ["ready"]).len()}"), text_value(what)))
+        if what.starts_with("wake ") { Helper.send("watch", "wake") }
+        if what.starts_with("chat ") { s.say(what, true, "Installed. Starts when writing first needs it.") }
+        for path in paths { let _ = s.save(path, [set_to(at(path), text_value(what.split(" ")[1]))]) }
+    } else if !d.cancelled {
+        let why = if line.starts_with("failed ") { line[7..line.len()].clone() } else { "The download broke off. Try again, and report it if it keeps happening." }
+        s.say(what, false, why)
+    }
+}
+
+pub fn App.remove_files(mut s: App, what: str) needs { Helper } {
+    s.unsay(what)
+    let args: Vec<str> = ["remove"]
+    for part in what.split(" ") { args.push(part.clone()) }
+    if Helper.start("remove $what", args) { let _ = s.live.removing.insert(what.clone()) } else { s.say(what, false, NO_HELPER) }
+}
+
+priv fn App.hear_removal(mut s: App, what: str, line: str) needs { Helper } {
+    if !s.live.removing.remove(what) { return }
+    Helper.end("remove $what")
+    if line == "done" {
+        let left: Vec<str> = []
+        for ready in texts_at(s.live.news, ["ready"]) { if ready != what && !(what.starts_with("chat ") && ready.starts_with("chat ")) { left.push(ready.clone()) } }
+        s.live.news = edited(s.live.news, set_to(["ready"], texts_value(left)))
+    } else { s.say(what, false, if line.starts_with("failed ") { line[7..line.len()].clone() } else { "It could not be removed." }) }
+}
+
+/// Uses another model for a recognizer on this computer, once it is downloaded; the one it has stays until then.
+pub fn App.switch_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper } {
+    if s.live.switching.remove(path) is .Some(was) { if was != model { s.cancel_fetch("speech $was") } }
+    let what = "speech $model"
+    if model == text_at(s.store.used, at(path), "nemotron_160ms") { s.unsay(what); return }
+    // Without a helper nobody knows what is there, and Thalvi downloads the model itself.
+    if !(s.live.stand(what) is .Missing | .Fetching { .. }) { let _ = s.save(path, [set_to(at(path), text_value(model))]); return }
+    s.fetch(what)
+    if s.live.downloads.contains(what) { s.live.switching.insert(path.clone(), model.clone()) }
+}

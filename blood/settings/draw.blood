@@ -256,6 +256,10 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .Text { field, saved, hint } => { saved_field(s, mut v, f, row.title, field, saved, hint, std.num.min(w, 336.0)); note(s, mut v, f, id, right) }
         .Threshold => threshold(s, mut v, f)
         .WakeModel => wake_model(s, mut v, f, w)
+        .ActiveMicrophone => badge(mut v, f, "name", if s.live.running { s.live.microphone(text_at(used, ["microphone"], "")) } else { "Unknown" }, s.live.running && flag_at(s.live.news, at("status.open"), false))
+        .Level => { meter(mut v, f, "meter", if flag_at(s.live.news, at("status.open"), false) { s.live.level } else { 0.0 }); v.describe(0u8, "Level") }
+        .ChatModel => chat_model(s, mut v, f, w)
+        .LastDictation => last_dictation(s, mut v, f, w)
         .Key { at: i } => key_row(s, mut v, f, i, w)
         .NoKeys => {}
         .NewKey => {
@@ -294,12 +298,9 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .History => saved_dictations(s, mut v, f, w)
         .ClearHistory => confirmed(s, mut v, f, id, "Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", .ClearHistory)
         .Recordings => { button(mut v, f, "open", "Open folder", .Soft, true, .Act { act: .OpenRecordings }); note(s, mut v, f, id, true) }
-        .Version => label(mut v, "version", VERSION, f.p.text, font(14.0, ui.FACE_MEDIUM))
+        .Version => label(mut v, "version", text_at(s.live.news, ["version"], "Unknown"), f.p.text, font(14.0, ui.FACE_MEDIUM))
     }
 }
-
-/// The version of Thalvi these settings are for.
-priv const VERSION: str = "0.1.5"
 
 priv fn looks(mut v: ui.View<Msg>, f: Frame, options: Vec<(str, str)>, picked: str) {
     v.row("looks", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>

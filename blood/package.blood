@@ -17,15 +17,15 @@ Package {
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        symbols: ["thalvi_mic_*", "thalvi_key_*", "thalvi_window_*", "thalvi_clipboard_*", "thalvi_overlay_*", "thalvi_app_*", "thalvi_url_*", "thalvi_cue_*", "thalvi_tray_*", "thalvi_field_*", "thalvi_menu_*", "thalvi_onnx_*", "thalvi_start_*", "thalvi_login_*"]
+        symbols: ["thalvi_mic_*", "thalvi_key_*", "thalvi_window_*", "thalvi_clipboard_*", "thalvi_overlay_*", "thalvi_app_*", "thalvi_url_*", "thalvi_cue_*", "thalvi_tray_*", "thalvi_field_*", "thalvi_menu_*", "thalvi_onnx_*", "thalvi_start_*", "thalvi_login_*", "thalvi_live_*"]
         common: Link { c_sources: ["onnx/onnx.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
         linux: Link {
-            c_sources: ["linux/mic_linux.c", "linux/cue_linux.c", "linux/keys_linux.c", "linux/bus_linux.c", "linux/tray_linux.c", "linux/field_linux.c", "linux/desktop_linux.c", "linux/clipboard_linux.c", "linux/overlay_linux.c", "linux/onnx_linux.c", "linux/start_linux.c", "linux/login_linux.c", "linux/generated/ext-data-control-v1.c", "linux/generated/viewporter.c", "linux/generated/wlr-layer-shell-unstable-v1.c", "linux/generated/xdg-shell.c"]
+            c_sources: ["linux/mic_linux.c", "linux/live_linux.c", "linux/cue_linux.c", "linux/keys_linux.c", "linux/bus_linux.c", "linux/tray_linux.c", "linux/field_linux.c", "linux/desktop_linux.c", "linux/clipboard_linux.c", "linux/overlay_linux.c", "linux/onnx_linux.c", "linux/start_linux.c", "linux/login_linux.c", "linux/generated/ext-data-control-v1.c", "linux/generated/viewporter.c", "linux/generated/wlr-layer-shell-unstable-v1.c", "linux/generated/xdg-shell.c"]
             c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
             libs: ["asound", "dl", "systemd", "wayland-client"]
         }
         windows: Link {
-            c_sources: ["win/mic_win.c", "win/cue_win.c", "win/keys_win.c", "win/tray_win.c", "win/desktop_win.c", "win/overlay_win.c", "win/field_win.c", "win/onnx_win.c", "win/start_win.c", "win/login_win.c"]
+            c_sources: ["win/mic_win.c", "win/live_win.c", "win/cue_win.c", "win/keys_win.c", "win/tray_win.c", "win/desktop_win.c", "win/overlay_win.c", "win/field_win.c", "win/onnx_win.c", "win/start_win.c", "win/login_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
             libs: ["advapi32", "dwmapi", "gdi32", "ole32", "oleaut32", "shcore", "shell32", "user32", "winmm"]
         }

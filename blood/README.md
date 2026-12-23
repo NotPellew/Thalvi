@@ -66,17 +66,21 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   [Packages](#packages).
 - **Start at login:** `thalvi login on` in an installed copy, off by default. The choice is Blood's own (`blood.json` beside the
   settings), because Thalvi's `start_at_login` would start both programs. The system's entry is the truth: one that the user turned
-  off in Windows stays off, and a lost one comes back at the next start (`login.blood`). For the settings window,
-  `login_switch` in `settings/login.blood` reads and changes it; no page shows it yet.
+  off in Windows stays off, and a lost one comes back at the next start (`login.blood`). The settings window has it under App.
 - **Without a terminal** `thalvi` opens no console. If it cannot start, it says why in a box, and a second start opens the settings
   window (`start.blood`).
+- **What the window shows of `thalvi`:** the listening switch, the open microphone and its level, the last dictation, names the
+  user corrected, the app in front, and the downloads of wake words, speech models and the chat model. For each job the window
+  starts `thalvi window …` (`helper.blood`), which prints its news as lines and cleans up when the window closes or crashes.
+  The running program writes its state into a piece of memory of the same account (`live.blood`) and never waits for a reader.
+  Dismissed names are in `blood-dismissed.json` beside the history, and go with it.
 
 It runs on Windows 11 and on Linux with Hyprland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), the keys
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
-(`win/login_win.c`, `linux/login_linux.c`), and starting without a terminal and quitting (`win/start_win.c`,
-`linux/start_linux.c`).
+(`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
+`linux/start_linux.c`), and the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`).
 
 The tray and the desktop's dark or light setting come over D-Bus, through `libsystemd` (sd-bus, `linux/bus_linux.c`). `libdbus` loads that library itself on the usual desktops, so nothing
 weighs less, and GIO would bring in all of GLib.
@@ -104,20 +108,20 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 ## Missing
 
-- Suggesting the names that the user corrected: they are found, but no window shows them yet.
 - Updates: the code is there and switched off. See [Packages](#packages).
-- A button that installs the chat model; until then `thalvi chat install` does it.
 - Whisper Turbo, and the graphics card for speech models.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland, and keeping dictations out of a clipboard history, as Windows does.
 
-- In the settings window: everything that needs the running program or a download. That is the listening switch, the microphone's
-  name and level, the last dictation, suggested corrections, model and wake word downloads with their state, updates, the
-  start at login and app menu switches, and "Add the app you're in now". Files are typed as paths, not picked.
+- In the settings window: updates, and the start at login and app menu switches.
+- On Linux the live part of the settings window has never run: `linux/live_linux.c`, the microphone's name and the file dialog,
+  which needs `zenity` or `kdialog`.
 - In the settings window on Linux: changing a key reads the window's own keys, which follow the keyboard layout and lack AltGr.
 
 ## Set up
+
+`thalvi-settings` finds `thalvi` beside itself or one folder up. Without it, the window edits settings and nothing else.
 
 Both systems use the compiler of Blood commit `e586e2d8`, which calls itself 0.0.19 but is newer than the v0.0.19 release.
 `package.blood` pins Blood's packages to the same commit, because the release cannot compile them (`std.url.View` had
