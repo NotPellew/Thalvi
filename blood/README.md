@@ -158,7 +158,7 @@ Unpack `blood-0.0.22-linux-x86_64.tar.gz` of the release, for example in `~/.loc
 Then, in this folder with that `blood` on `PATH`:
 
 ```sh
-BLOOD_GIT=$PWD/linux/git-like-windows blood pkg fetch    # once, and after package.lock changes
+blood pkg fetch    # once, and after package.lock changes
 blood check && blood test
 blood build thalvi.main -o thalvi
 ```
@@ -177,12 +177,8 @@ LIBRARY_PATH=$WGPU/lib blood build thalvi_settings.main -o thalvi-settings
 LD_LIBRARY_PATH=$WGPU/lib ./thalvi-settings
 ```
 
-`blood check .` and `blood test .` keep to this package. The tests cannot find `wgpu-native` outside `/usr/local/lib`, so run them
-before copying `webgpu`.
-
-`linux/git-like-windows` is there because Blood's package hashes cover executable bits, which Windows does not have: the
-`http` package holds one executable script, so each system refuses the other's `package.lock`. Write the lock on Windows, or
-on Linux with the same `BLOOD_GIT`.
+`blood check .` and `blood test .` keep to this package. Run the tests before copying `webgpu`: `blood` starts tests that touch
+nothing outside without `LD_LIBRARY_PATH`, so with it they find `wgpu-native` only in `/usr/local/lib`.
 
 `linux/generated/` is written by `wayland-scanner` and never edited. To regenerate it (`libwayland-bin`, `wayland-protocols`;
 `linux/protocols/` holds the one protocol that package lacks):
@@ -230,7 +226,10 @@ WGPU=~/wgpu-native BLOOD_SOURCE=~/blood package/linux.sh
 tar -xzf package/out/Thalvi-in-Blood_*_linux-x86_64.tar.gz && thalvi-blood/install
 ```
 
-It installs to `~/.local/opt/thalvi-blood`, with a link `~/.local/bin/thalvi-blood`. Thalvi ships an AppImage; this is an archive
+It installs to `~/.local/opt/thalvi-blood`. "Thalvi in Blood" in the app menu, and the command `thalvi-blood`, quit Thalvi, wait
+until its keys are free and start Blood, or open Blood's settings when it runs already. "Back to Thalvi", or `thalvi-blood back`,
+does the reverse and starts Thalvi by its own menu entry. If one does not quit or start, a notification says why and the other
+runs. Neither changes what starts at login (`package/linux/switch`). Thalvi ships an AppImage; this is an archive
 because `blood-clipboard` runs on after `thalvi` has ended, when an AppImage's files may be gone, and because the login
 entry then keeps its path. The package needs the glibc of the system it was built on, or a newer one.
 
@@ -257,4 +256,4 @@ older version, and installing only between dictations. `update_feed` returns `.N
 | No transparent windows on Linux | [#160](https://github.com/anomalyco/blood/issues/160) |
 | An array length cannot be a named `const` | part of [#234](https://github.com/anomalyco/blood/issues/234) |
 | No microphone capture | [#610](https://github.com/anomalyco/blood/issues/610) |
-| A `package.lock` from Windows is refused on Linux when a package holds an executable file | [#633](https://github.com/anomalyco/blood/issues/633) |
+| A `package.lock` from Windows is refused on Linux when a package holds an executable file | [#633](https://github.com/anomalyco/blood/issues/633), fixed in 0.0.22 |
