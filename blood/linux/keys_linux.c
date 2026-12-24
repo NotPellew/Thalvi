@@ -38,14 +38,22 @@ static struct {
     size_t filled;
 } keys = {.events = -1, .guard = -1};
 
+// How a bind can spell a key. `unbind` removes every bind with one spelling, so ours get one that no other bind has: the
+// user's own bind on the key then works beside ours and stays when ours goes.
+enum { CODE, UPPER, LOWER, SPELLINGS };
+
 // Who binds a key without modifiers, in any submap.
 typedef struct {
-    bool ours, others;
-    // The same, among the binds that spell the key as a code and as a name.
-    bool ours_by[2], others_by[2];
+    // Thalvi, or a Blood that runs: one press would start two dictations.
+    bool thalvi;
+    bool ours[SPELLINGS], others[SPELLINGS];
 } owners_t;
 
-enum { CODE, NAME };
+static const char *spelling(const row_t *row, int as, char out[16]) {
+    if (as == CODE) snprintf(out, 16, "code:%u", row->keycode);
+    else snprintf(out, 16, "%c%s", as == UPPER ? 'F' : 'f', row->name + 1);
+    return out;
+}
 
 static bool starts_with(const char *text, const char *start) {
     return strncmp(text, start, strlen(start)) == 0;
@@ -58,44 +66,63 @@ static bool is_ours(const char *arg) {
     return sscanf(arg, "thalvi-blood-%d-", &pid) == 1 && pid > 0 && kill(pid, 0) != 0 && errno == ESRCH;
 }
 
+// Whether the bind that runs `arg`, up to its line's end, starts dictations: one of a Blood that runs, or of Thalvi, which binds
+// commands such as `'/usr/bin/thalvi-desktop' key 0 down`.
+static bool is_thalvis(const char *arg) {
+    static const char *const LAST[] = {"down", "up", "hold-start", "hold-end", "write-start", "write-end", "control-toggle"};
+    char line[1024];
+    if (starts_with(arg, "thalvi-blood-")) return true;
+    snprintf(line, sizeof line, "%.*s", (int)strcspn(arg, "\n"), arg);
+    const char *last = strrchr(line, ' ');
+    if (!last || !strcasestr(line, "thalvi")) return false;
+    for (size_t i = 0; i < sizeof LAST / sizeof *LAST; i++) {
+        if (strcmp(last + 1, LAST[i]) == 0) return true;
+    }
+    return false;
+}
+
 static bool find_owners(const row_t *row, owners_t *out) {
     const char *binds = hyprland_ask("binds");
     if (!binds) return false;
     *out = (owners_t){};
-    bool plain = false, by[2] = {};
+    bool plain = false;
+    int as = SPELLINGS;  // How this bind spells the key, or none of the ways.
+    char name[2][16];
+    spelling(row, UPPER, name[0]);
+    spelling(row, LOWER, name[1]);
     size_t name_length = strlen(row->name);
     for (const char *line = binds; *line;) {
         const char *end = line + strcspn(line, "\n");
         if (starts_with(line, "\tmodmask: ")) {
             plain = strtoul(line + strlen("\tmodmask: "), nullptr, 10) == 0;
-            by[CODE] = by[NAME] = false;
+            as = SPELLINGS;
         } else if (plain && starts_with(line, "\tkey: ")) {
-            const char *name = line + strlen("\tkey: ");
-            by[NAME] = (size_t)(end - name) == name_length && strncasecmp(name, row->name, name_length) == 0;
+            const char *key = line + strlen("\tkey: ");
+            if ((size_t)(end - key) == name_length && strncmp(key, name[0], name_length) == 0) as = UPPER;
+            if ((size_t)(end - key) == name_length && strncmp(key, name[1], name_length) == 0) as = LOWER;
         } else if (plain && starts_with(line, "\tkeycode: ")) {
-            by[CODE] = strtoul(line + strlen("\tkeycode: "), nullptr, 10) == row->keycode;
-        } else if ((by[CODE] || by[NAME]) && starts_with(line, "\targ: ")) {
-            bool ours = is_ours(line + strlen("\targ: "));
-            for (int i = CODE; i <= NAME; i++) *(ours ? &out->ours_by[i] : &out->others_by[i]) |= by[i];
-            *(ours ? &out->ours : &out->others) = true;
+            if (strtoul(line + strlen("\tkeycode: "), nullptr, 10) == row->keycode) as = CODE;
+        } else if (as != SPELLINGS && starts_with(line, "\targ: ")) {
+            const char *arg = line + strlen("\targ: ");
+            if (is_ours(arg)) out->ours[as] = true;
+            else {
+                out->others[as] = true;
+                out->thalvi |= is_thalvis(arg);
+            }
         }
         line = *end ? end + 1 : end;
     }
     return true;
 }
 
-// `unbind` removes every bind that spells the key the same, so ours stay when that would take another one.
+// Removes our binds. One stays when the user added a bind with the same spelling since: it does nothing once we are gone.
 static bool unbind(const row_t *row, const owners_t *owners) {
-    char request[64];
+    char request[64], key[16];
     bool done = true;
-    if (owners->ours_by[CODE]) {
-        snprintf(request, sizeof request, "keyword unbind , code:%u", row->keycode);
-        done = !owners->others_by[CODE] && hyprland_command(request);
-    }
-    // Leftovers of older versions.
-    if (owners->ours_by[NAME]) {
-        snprintf(request, sizeof request, "keyword unbind , %s", row->name);
-        done = !owners->others_by[NAME] && hyprland_command(request) && done;
+    for (int as = 0; as < SPELLINGS; as++) {
+        if (!owners->ours[as]) continue;
+        snprintf(request, sizeof request, "keyword unbind , %s", spelling(row, as, key));
+        done = !owners->others[as] && hyprland_command(request) && done;
     }
     return done;
 }
@@ -108,13 +135,17 @@ static void give_back(const row_t *row) {
 static int32_t bind_row(uint32_t at) {
     const row_t *row = &keys.rows[at];
     owners_t owners;
-    char press[96], release[96];
+    char press[96], release[96], key[16];
+    int as = 0;
     if (!find_owners(row, &owners)) return IMPOSSIBLE;
-    if (owners.others) return IN_USE;
-    if (owners.ours && !unbind(row, &owners)) return IMPOSSIBLE;
-    snprintf(press, sizeof press, "keyword bind , code:%u, event, %s%u-down", row->keycode, keys.prefix, at);
+    if (owners.thalvi) return IN_USE;
+    unbind(row, &owners);
+    while (as < SPELLINGS && owners.others[as]) as++;
+    if (as == SPELLINGS) return IN_USE;
+    spelling(row, as, key);
+    snprintf(press, sizeof press, "keyword bind , %s, event, %s%u-down", key, keys.prefix, at);
     // A plain release bind is lost while another key is held: `t` and `i` keep it.
-    snprintf(release, sizeof release, "keyword bindrti , code:%u, event, %s%u-up", row->keycode, keys.prefix, at);
+    snprintf(release, sizeof release, "keyword bindrti , %s, event, %s%u-up", key, keys.prefix, at);
     if (hyprland_command(press) && (!row->hold || hyprland_command(release))) return WORKS;
     give_back(row);
     return IMPOSSIBLE;
