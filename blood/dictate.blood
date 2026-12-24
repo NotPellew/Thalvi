@@ -500,8 +500,9 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: Setti
     std.sys.Stdio.write_out("$note\n")?
 }
 
-/// The wake word, when its models can be used. Missing ones are asked for.
+/// The wake word, when the settings want it and its models can be used. Missing ones are asked for.
 priv fn load_wake(settings: WakeSettings, data: str, wanted: std.sync.Channel<WakeSettings>) -> Option<Wake> needs { std.sys.Fs, std.sys.Stdio } {
+    if !settings.enabled { return .None }
     if !models_ready(settings.files(), data) {
         let _ = wanted.try_send(settings.clone())
         return .None
@@ -512,7 +513,6 @@ priv fn load_wake(settings: WakeSettings, data: str, wanted: std.sync.Channel<Wa
         return .None
     }
     std.sys.Stdio.eprintln("Listening for the wake word.")
-    if settings.used { std.sys.Stdio.eprintln("Thalvi's own wake word is on too: while Thalvi runs, both start at once.") }
     move wake
 }
 
