@@ -15,6 +15,16 @@ test "the active realtime server comes from the settings" {
     assert server.address == "ws://host:8013" && server.model == "qwen" && server.api_key == ""
 }
 
+test "the word list goes to a server that says it favours one" {
+    let entries = r#""entries": [{"kind": "realtime", "active": true, "address": "ws://host:8013", "model": "qwen"}]"#
+    let listed = Server.from_settings("{\"stt\": {$entries, \"phrases\": [\" Cybrex2 \", \"Zoë\"]}}")?
+    let unlisted = Server.from_settings("{\"stt\": {$entries}}")?
+    let favours = r#"{"sessionId": "x", "phraseBoosting": true}"#
+    assert listed.words_for(favours) == .Some(r#"{"type":"phrases","phrases":["Cybrex2","Zoë"]}"#)
+    assert unlisted.words_for(favours) is .None
+    for other in [r#"{"sessionId": "x"}"#, r#"{"sessionId": "x", "phraseBoosting": false}"#] { assert listed.words_for(other) is .None }
+}
+
 test "an active on-device model is not a server" {
     let json = r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "nemotron"}]}}"#
     let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer {} => true, std.json.Bad { .. } => false }

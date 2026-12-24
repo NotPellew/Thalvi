@@ -63,6 +63,9 @@ pub fn Session.open(server: Server) -> Session needs { Network } fails { SpeechE
         SpeechError { reason } => fail SpeechError { reason }
     }
     if !accepted { fail SpeechError { reason: "the speech server sent an answer Thalvi does not understand" } }
+    if server.words_for(answer) is .Some(words) {
+        try { s.conn.send_text(words, after(HANDSHAKE_MS))? } catch { err => fail broken(err) }
+    }
     s
 }
 

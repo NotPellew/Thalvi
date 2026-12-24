@@ -8,6 +8,8 @@ pub struct Server {
     address: str
     model: str
     api_key: str
+    /// The user's word list, for a server that favours one.
+    phrases: Vec<str>
 }
 
 /// Thalvi's settings name no active realtime server.
@@ -23,11 +25,22 @@ pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer 
                 address: entry.field("address")?.as_str()?
                 model: entry.field("model")?.as_str()?
                 api_key: entry.str_or("api_key", "")?
+                phrases: word_list(json)?
             }
         }
     }
     fail NoServer {}
 }
+
+/// What to send a server that accepted the session with `answer`: the word list, if it says that it favours one.
+pub fn Server.words_for(s: Server, answer: str) -> Option<str> {
+    let favours = std.json.Cursor.new(answer).bool_or("phraseBoosting", false) ?? false
+    if !favours || s.phrases.is_empty() { return .None }
+    .Some(std.json.encode(WordsRequest { type: "phrases", phrases: s.phrases.clone() }))
+}
+
+@derive(std.Json)
+priv struct WordsRequest { type: str, phrases: Vec<str> }
 
 /// What the server says while it listens.
 @derive(Eq, Show)

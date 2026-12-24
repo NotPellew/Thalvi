@@ -38,7 +38,7 @@ pub fn word_list(json: str) -> Vec<str> fails { std.json.Bad } {
     let out: Vec<str> = []
     let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return out }
     let .Some(phrases) = stt.opt_field("phrases")? else { return out }
-    while phrases.next_elem()? is .Some(phrase) { out.push(phrase.as_str()?) }
+    while phrases.next_elem()? is .Some(phrase) { out.push(phrase.as_str()?.trim()) }
     out
 }
 
