@@ -1,0 +1,163 @@
+#!/bin/sh
+# The command `thalvi-blood` and both menu entries. Thalvi and Thalvi in Blood use the same keys, so one of them runs at a time.
+#   thalvi-blood            quits Thalvi and starts Thalvi in Blood; when that runs already, opens its settings
+#   thalvi-blood back       quits Thalvi in Blood and starts Thalvi
+#   thalvi-blood ANYTHING   runs the program itself
+# Whatever fails, one of the two runs at the end, and a notification says why.
+set -u
+
+name=thalvi-blood
+here=$(dirname "$(readlink -f "$0")")
+blood=$here/thalvi
+runtime=${XDG_RUNTIME_DIR:-/tmp}
+# Seconds that one of the two may take to quit, and to start.
+QUIT_S=15
+START_S=30
+
+case ${1-} in
+'' | back) ;;
+*) exec "$blood" "$@" ;;
+esac
+
+say() {
+    echo "$1"
+    # Without `notify-send` the terminal or the journal still has it.
+    notify-send --app-name='Thalvi in Blood' --icon="$name" 'Thalvi in Blood' "$1" 2>/dev/null || true
+}
+
+# Thalvi's command as its menu entry has it, for `sh`; empty without an entry.
+find_thalvi() {
+    old_ifs=$IFS
+    IFS=:
+    for data in ${XDG_DATA_HOME:-$HOME/.local/share} ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+        entry=$data/applications/thalvi.desktop
+        [ -r "$entry" ] || continue
+        # `Exec` quotes as `sh` does, once the file's own doubled backslashes and percent signs are undone.
+        sed -n '/^Exec=/{s///;s/ %[a-zA-Z]//g;s/%%/%/g;s/\\\\/\\/g;p;q;}' "$entry"
+        break
+    done
+    IFS=$old_ifs
+}
+
+thalvi_runs() { [ -n "$thalvi" ] && sh -c "$thalvi state" >/dev/null 2>&1; }
+blood_runs() { "$blood" running; }
+
+# Thalvi binds its keys in Hyprland to a command of its own that ends like this. Blood's binds run no command.
+thalvi_has_keys() {
+    [ -n "${HYPRLAND_INSTANCE_SIGNATURE-}" ] || return 1
+    hyprctl binds 2>/dev/null | grep -Eiq 'arg: .*thalvi.* (key [0-9]+ (down|up)|control-toggle)$'
+}
+
+# Whether the command after the number of seconds comes true in that time.
+within() {
+    end=$(($(date +%s) + $1))
+    shift
+    until "$@"; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2
+    done
+}
+thalvi_is_gone() { ! thalvi_runs && ! thalvi_has_keys; }
+
+# Runs a line of `sh` that goes on without this script and its terminal. Hyprland starts it as it does at login; anything started
+# from a terminal could end with the terminal's own systemd unit.
+detach() {
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE-}" ] && [ "$(hyprctl dispatch exec "$1" 2>/dev/null)" = ok ]; then return; fi
+    setsid sh -c "$1" </dev/null >/dev/null 2>&1 9>&- &
+}
+
+quoted() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# Starts a line of `sh` and waits until the command after it succeeds. Not zero when that takes too long or the program ends
+# before; `why` is then the last thing it wrote to 8, which it also keeps locked for as long as it lives.
+start() {
+    log=$runtime/$name-start.log
+    rm -f "$log"
+    (umask 077 && : >"$log")
+    detach "exec 8>>$(quoted "$log"); flock -s 8; echo >&8; exec $1"
+    shift
+    within "$START_S" up_or_ended "$@"
+    "$@"
+    started=$?
+    why=$(tail -n 1 "$log" | cut -c 1-300)
+    rm -f "$log"
+    return $started
+}
+up_or_ended() { "$@" || { [ -s "$log" ] && flock -n "$log" true; }; }
+
+start_thalvi() { start "$thalvi --login" thalvi_runs; }
+
+# Only what Blood prints as errors is kept: the rest has the user's words in it.
+start_blood() { start "$(quoted "$blood") >/dev/null 2>&8" blood_runs; }
+
+to_blood() {
+    # A Thalvi that was killed leaves its keys bound, and only Thalvi takes them back.
+    if [ -n "$thalvi" ] && ! thalvi_runs && ! blood_runs && thalvi_has_keys; then start_thalvi; fi
+    if thalvi_runs; then
+        # Both can run when Thalvi was started later; Blood then has no keys, so it starts afresh.
+        if blood_runs && ! "$blood" quit; then
+            say 'Thalvi in Blood has not quit yet. Try again in a moment.'
+            return 1
+        fi
+        sh -c "$thalvi quit" >/dev/null 2>&1
+        if ! within "$QUIT_S" thalvi_is_gone; then
+            if thalvi_runs; then
+                say 'Thalvi has not quit, so Thalvi in Blood was not started. Try again in a moment, or quit Thalvi from its tray icon first.'
+            elif start_thalvi; then
+                say 'Thalvi quit but its keys stayed taken, so it was started again.'
+            else
+                say 'Thalvi quit, its keys stayed taken, and it does not start again. Start it from the app menu.'
+            fi
+            return 1
+        fi
+    elif blood_runs; then
+        # From a menu this opens the settings, and in a terminal it says that Blood runs.
+        "$blood" 9>&-
+        return
+    elif [ -z "$thalvi" ] && thalvi_has_keys; then
+        say 'Thalvi runs, but has no entry in the app menu to quit it by. Quit it from its tray icon, then try again.'
+        return 1
+    fi
+    if start_blood; then
+        say 'Thalvi in Blood runs now. "Back to Thalvi" in the app menu switches back.'
+        return
+    fi
+    problem="Thalvi in Blood did not start${why:+: ${why%.}}"
+    # One that is only slow must not come up beside Thalvi.
+    "$blood" quit
+    if [ -n "$thalvi" ] && start_thalvi; then
+        say "$problem. Thalvi runs again."
+    else
+        say "$problem. Thalvi does not start either: start it from the app menu."
+    fi
+    return 1
+}
+
+to_thalvi() {
+    if [ -z "$thalvi" ]; then
+        say 'Nothing was changed: Thalvi has no entry in the app menu to start it by. Its settings can add one, under App.'
+        return 1
+    fi
+    if ! "$blood" quit || ! within "$QUIT_S" blood_is_gone; then
+        say 'Thalvi in Blood has not quit, so Thalvi was not started. Try again in a moment, or quit Thalvi in Blood from its tray icon first.'
+        return 1
+    fi
+    if thalvi_runs; then
+        say 'Thalvi runs already.'
+    elif start_thalvi; then
+        say 'Thalvi runs again.'
+    elif start_blood; then
+        say 'Thalvi did not start, so Thalvi in Blood runs again.'
+        return 1
+    else
+        say "Neither Thalvi nor Thalvi in Blood starts${why:+: $why}"
+        return 1
+    fi
+}
+blood_is_gone() { ! blood_runs; }
+
+# A second click while a switch is going on does nothing.
+exec 9>"$runtime/$name-switch.lock"
+flock -n 9 || exit 0
+thalvi=$(find_thalvi)
+if [ "${1-}" = back ]; then to_thalvi; else to_blood; fi
