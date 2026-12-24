@@ -36,15 +36,25 @@ mv "$to.new" "$to"
 rm -rf "$to.old"
 
 cp "$to/$name.png" "$icons/$name.png"
-if [ -L "$link" ] || [ ! -e "$link" ]; then ln -sfn "$to/thalvi" "$link"; fi
+if [ -L "$link" ] || [ ! -e "$link" ]; then ln -sfn "$to/switch" "$link"; fi
 # What `Exec` reads specially gets a backslash, and the file wants each backslash doubled.
-program=$(printf '%s' "$to/thalvi" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+switch=$(printf '%s' "$to/switch" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
 cat >"$data/applications/$name.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Thalvi in Blood
 Comment=Dictates into the app in front
-Exec="$program"
+Exec="$switch"
+Icon=$name
+Categories=Utility;
+Terminal=false
+EOF
+cat >"$data/applications/$name-back.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Back to Thalvi
+Comment=Quits Thalvi in Blood and starts Thalvi
+Exec="$switch" back
 Icon=$name
 Categories=Utility;
 Terminal=false

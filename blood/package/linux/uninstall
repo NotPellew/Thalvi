@@ -15,8 +15,8 @@ main() {
         echo "Quit Thalvi in Blood from its tray icon, then try again." >&2
         exit 1
     fi
-    if [ "$(readlink "$link" || true)" = "$to/thalvi" ]; then rm -f "$link"; fi
-    rm -f "$data/applications/$name.desktop" "$data/icons/hicolor/128x128/apps/$name.png" "$config/autostart/$name.desktop"
+    case $(readlink "$link" || true) in "$to/switch" | "$to/thalvi") rm -f "$link" ;; esac
+    rm -f "$data/applications/$name.desktop" "$data/applications/$name-back.desktop" "$data/icons/hicolor/128x128/apps/$name.png" "$config/autostart/$name.desktop"
     rm -f "$config/thalvi/blood.json" "$config/thalvi/blood-update.json" "$data/thalvi/blood.lock"
     rm -f "$data/thalvi/blood-dismissed.json" "$data/thalvi/blood-portal-token"
     rm -rf "$data/thalvi/blood-update" "$to"

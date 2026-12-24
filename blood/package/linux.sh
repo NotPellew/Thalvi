@@ -47,8 +47,8 @@ done < <(LD_LIBRARY_PATH=$WGPU/lib ldd "$stage/thalvi" "$stage/thalvi-settings" 
 # Found beside the programs, without a variable that every program they start would inherit.
 patchelf --set-rpath '$ORIGIN/lib' "$stage/thalvi" "$stage/thalvi-settings"
 
-cp "$here/linux/install" "$here/linux/uninstall" "$stage/"
-chmod 755 "$stage/install" "$stage/uninstall"
+cp "$here/linux/install" "$here/linux/uninstall" "$here/linux/switch" "$stage/"
+chmod 755 "$stage/install" "$stage/uninstall" "$stage/switch"
 cp "$blood/../crates/thalvi-app/icons/icon.png" "$stage/thalvi-blood.png"
 cp "$blood/../LICENSE" "$stage/licenses/thalvi.txt"
 cp "$blood/LICENSE-webrtc" "$stage/licenses/webrtc.txt"

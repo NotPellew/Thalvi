@@ -44,7 +44,7 @@ static bool is_other(pid_t pid, const char *folder) {
     fclose(file);
     name[strcspn(name, "\n")] = 0;
     // The kernel cuts names after 15 bytes, which "thalvi-settings" has.
-    // "thalvi-blood" is the link that `package/linux/install` puts on PATH.
+    // "thalvi-blood" is what older copies were started as.
     if (strcmp(name, "thalvi") != 0 && strcmp(name, "thalvi-settings") != 0 && strcmp(name, "thalvi-blood") != 0) return false;
     snprintf(link, sizeof link, "/proc/%d/exe", (int)pid);
     ssize_t length = readlink(link, path, sizeof path - 1);

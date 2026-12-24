@@ -24,6 +24,7 @@ const USAGE: str = """
     thalvi wake FILE.wav            print how sure the wake word model is, for every 80 ms
     thalvi login [on | off]         show or change whether an installed copy starts at login
     thalvi quit                     have the copy that runs from the same folder quit
+    thalvi running                  succeed when Thalvi in Blood runs and has its keys
     thalvi version
     """
 
@@ -115,6 +116,7 @@ pub fn main() -> u8 {
             if args.len() > 1 && args[0] == "window" {
                 return provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } { help_window(args[1..], data_folder(), settings_path()) }
             }
+            if args.len() == 1 && args[0] == "running" { return if Running.look(data_folder()) is .Some(_) { 0 } else { 1 } }
             if args.len() != 0 && !login && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }
             if Lack.Support.reason() is .Some(why) {
                 std.sys.Stdio.eprintln(why)
