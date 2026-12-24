@@ -43,6 +43,28 @@ class OkJobs(unittest.TestCase):
                 self.assertIn("    if: ${{ always() }}\n", found[ok])
 
 
+class MutantsModels(unittest.TestCase):
+    """The mutants run the wake tests, which download pinned models when the cached copy is missing.
+    An outage of their host then fails a shard without testing its mutants."""
+
+    def test_each_job_that_runs_mutants_first_restores_the_desktop_jobs_models(self) -> None:
+        step = r"uses: actions/cache%s@.*\n +with:\n +path: target/tmp/models\n +key: (.+)\n"
+        saved = re.search(step % "", jobs((WORKFLOWS / "ci.yml").read_text())["desktop-linux"])
+        self.assertIsNotNone(saved, "desktop-linux saves no test models")
+        tested = 0
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            for name, job in jobs(workflow.read_text()).items():
+                run = re.search(r"^ +cargo mutants (?!--list)", job, re.MULTILINE)
+                if run is None:
+                    continue
+                tested += 1
+                with self.subTest(workflow=workflow.name, job=name):
+                    restored = re.search(step % "/restore", job[: run.start()])
+                    self.assertIsNotNone(restored, "no step restores target/tmp/models")
+                    self.assertEqual(restored.group(1), saved.group(1))
+        self.assertGreater(tested, 0, "no job runs cargo mutants")
+
+
 class MutantsShards(unittest.TestCase):
     """mutants-shards turns a planned mutant count into a capped shard count and matrix."""
 
