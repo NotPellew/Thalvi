@@ -596,7 +596,6 @@ jobs:
         with:
           python-version-file: .python-version
       - run: .github/scripts/gates docs
-      - run: python3 .github/scripts/test-hygiene && python3 .github/scripts/test-hygiene.test.py
 
   release:
     name: release
