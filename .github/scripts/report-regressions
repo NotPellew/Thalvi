@@ -17,15 +17,20 @@ def output(*command: str) -> str:
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
 
 
-def failing_jobs(pages: list[dict]) -> dict[str, list[str]]:
+def timed_out(repo: str, job: dict) -> bool:
+    """A time limit and a cancel by hand both end a job as cancelled; only the annotation differs."""
+    annotations = json.loads(output("gh", "api", f"repos/{repo}/check-runs/{job['id']}/annotations"))
+    return any("exceeded the maximum execution time" in note["message"] for note in annotations)
+
+
+def failing_jobs(repo: str, pages: list[dict]) -> dict[str, list[str]]:
     """Each failing job's name, shards merged, with one line per failed run of it."""
     failing: dict[str, list[str]] = {}
     for job in (job for page in pages for job in page["jobs"]):
-        # A job that hits its time limit ends as cancelled.
-        if job["conclusion"] not in ("failure", "cancelled"):
-            continue
         # An `-ok` job only repeats the result of the jobs it waits for.
         if job["name"].endswith("-ok"):
+            continue
+        if job["conclusion"] != "failure" and not (job["conclusion"] == "cancelled" and timed_out(repo, job)):
             continue
         # The step a time limit interrupted never gets a conclusion.
         step = next(
@@ -44,7 +49,7 @@ def main() -> None:
     repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
     run = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['GITHUB_RUN_ID']}"
     jobs = f"repos/{repo}/actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs"
-    failing = failing_jobs(json.loads(output("gh", "api", "--paginate", "--slurp", jobs)))
+    failing = failing_jobs(repo, json.loads(output("gh", "api", "--paginate", "--slurp", jobs)))
     if not failing:
         print("No job failed on its own, so there is nothing to file.")
         return

@@ -567,11 +567,17 @@ jobs:
   report:
     name: report
     needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
-    if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
+    # A job that hits its time limit ends as cancelled, which failure() ignores.
+    if: >-
+      always() &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
       issues: write
     steps:
