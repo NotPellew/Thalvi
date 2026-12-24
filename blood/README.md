@@ -132,16 +132,13 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 `thalvi-settings` finds `thalvi` beside itself or one folder up. Without it, the window edits settings and nothing else.
 
-Both systems use the compiler of Blood commit `e586e2d8`, which calls itself 0.0.19 but is newer than the v0.0.19 release.
-`package.blood` pins Blood's packages to the same commit, because the release cannot compile them (`std.url.View` had
-another name). Move the compiler and the pins together, on both systems.
+Both systems use the [v0.0.22 release](https://github.com/anomalyco/blood/releases/tag/v0.0.22) of Blood, and `package.blood`
+pins Blood's packages to its commit, `0d07ddcf`. Move the compiler and the pins together, on both systems.
 
 ### Windows
 
-Blood has no Windows release yet. Its CI builds one: artifact `blood-windows-x86_64-cold-bootstrap` of
-[run 51186235186](https://github.com/anomalyco/blood/actions/runs/51186235186) (0.0.19), installed with its
-`tools/install/install.ps1 -ArchivePath … -ChecksumsPath … -NoPathUpdate`. It also needs LLVM 21 (`clang`, `lld-link`) on
-`PATH` and the Visual Studio C++ build tools.
+Install `blood-0.0.22-windows-x86_64.zip` with `tools/install/install.ps1 -ArchivePath … -ChecksumsPath …` from Blood's source at
+that tag. It also needs LLVM 21 (`clang`, `lld-link`) on `PATH` and the Visual Studio C++ build tools.
 
 ```sh
 blood check && blood test
@@ -156,17 +153,7 @@ Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client
 of XCB (`libxcb1-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
 DejaVu Sans, and DejaVu Sans Mono or Liberation Mono. Without them it shows no text; dictation still works.
 
-Build the compiler with the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19), here unpacked in
-`~/.local/opt/blood-0.0.19`. It takes about 5 minutes of 4 cores and 3 GB of memory for the compiler, then the standard library:
-
-```sh
-git clone https://github.com/anomalyco/blood.git && cd blood
-git checkout e586e2d8076a789720155edb95ad0f23c80dc050
-sh tools/stage-bootstrap-ws.sh /var/tmp/blood-ws . && cd /var/tmp/blood-ws
-mkdir -p ~/.local/opt/blood-e586e2d8
-BLOOD_JOBS=4 BLOOD_STD_STORE=0 ~/.local/opt/blood-0.0.19/blood build blood.drive.main -o ~/.local/opt/blood-e586e2d8/blood
-BLOOD_JOBS=4 BLOOD_STD_STORE=0 ~/.local/opt/blood-e586e2d8/blood build --std-store ~/.local/opt/blood-e586e2d8/std-store
-```
+Unpack `blood-0.0.22-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.22`.
 
 Then, in this folder with that `blood` on `PATH`:
 

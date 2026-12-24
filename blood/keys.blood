@@ -99,7 +99,8 @@ priv fn KeyBind.of(action: Action, mode: KeyMode, name: str) -> KeyBind fails { 
 pub fn keys_from_settings(json: str, windows: bool) -> Vec<KeyBind> fails { std.json.Bad } {
     let out: Vec<KeyBind> = []
     if std.json.Cursor.new(json).opt_field("keys")? is .Some(rows) {
-        while rows.next_elem()? is .Some(row) {
+        let rest = rows
+        while rest.next_elem()? is .Some(row) {
             let action: Action = match row.field("action")?.as_str()? {
                 "dictate" => .Dictate
                 "write" => .Write

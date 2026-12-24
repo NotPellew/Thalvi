@@ -34,7 +34,8 @@ pub struct Tasks { priv scripts: Vec<Script> }
 priv fn lines_of(json: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
     let out = ""
     if json.opt_field(key)? is .Some(names) {
-        while names.next_elem()? is .Some(name) {
+        let rest = names
+        while rest.next_elem()? is .Some(name) {
             out.push(name.as_str()?.trim())
             out.push("\n")
         }

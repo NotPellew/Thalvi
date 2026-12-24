@@ -163,7 +163,8 @@ priv fn bad_url() -> WritingRefused {
 }
 
 priv fn holds_any(list: Option<std.json.Cursor>) -> bool fails { std.json.Bad } {
-    if list is .Some(entries) { entries.next_elem()? is .Some(_) } else { false }
+    let .Some(entries) = list else { return false }
+    entries.next_elem()? is .Some(_)
 }
 
 /// Thalvi refuses names it does not know, so that a typo is not ignored.
