@@ -12,6 +12,8 @@ priv const LOCAL_FRAME: u64 = 1_280
 priv const MAX_BATCH: u64 = 16
 /// How far behind the microphone the model may fall before the dictation stops.
 priv const KEEP_UP_MS: u64 = 3_000
+/// How the reason begins when it did.
+pub const TOO_SLOW: str = "this computer can't keep up with"
 
 /// The model that Thalvi's settings choose on this computer, and the words it favours.
 @derive(Eq)
@@ -46,10 +48,21 @@ pub enum Order {
     /// To free the model's memory.
     Unload
     Begin { id: u64, settings: LocalSettings }
-    Audio(Vec<i16>)
+    /// A frame, and when it was sent.
+    Audio { at: u64, pcm: Vec<i16> }
     /// The audio is over for now: every word in it is wanted.
     End
-    Drop
+    Drop(SessionEnd)
+}
+
+/// How a session ended. Only the metrics tell the difference.
+@derive(Copy)
+pub enum SessionEnd {
+    /// Its words were used.
+    Accepted
+    Cancelled
+    /// The model was so many nanoseconds behind.
+    Behind(u64)
 }
 
 pub enum News {
@@ -124,7 +137,7 @@ priv fn Desk.next(mut d: Desk) -> Option<Order> {
         d.waiting.push_back(move first)
     }
     while d.orders.try_recv() is .Ok(order) {
-        if order is .Begin { .. } || order is .Drop { d.forget() }
+        if order is .Begin { .. } || order is .Drop(_) { d.forget() }
         d.waiting.push_back(order.clone())
     }
     if d.orders.is_closed() { return .None }
@@ -136,7 +149,7 @@ priv fn Desk.tell(d: Desk, id: u64, move news: News) { let _ = d.heard.try_send(
 /// Loads models from Thalvi's data folder `data`, with the ONNX Runtime in the folder `runtime`, and recognizes speech with
 /// them until `LocalSpeech.stop`. For a task of its own.
 pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, data: str, runtime: str)
-    needs { OnnxSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { OnnxSys, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let desk = Desk { orders, heard, waiting: std.VecDeque.new() }
     let next = desk.next()
     while next.take() is .Some(order) {
@@ -154,12 +167,20 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
 /// Loads the model `settings` name and carries out `first` and what follows with it. Returns the order that needs another
 /// model or none, or needs this one loaded again after it failed.
 priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings, first: Order) -> Option<Order>
-    needs { OnnxSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
-    let model = Transducer.load(settings.model, data, runtime, settings.phrases)?
+    needs { OnnxSys, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
+    let started = std.sys.Clock.now()
+    // Blood runs every model on the processor.
+    let details: Vec<(str, Detail)> = [("model", .Word(settings.model.key())), ("device", .Word("cpu")), ("fallback", .Word("cpu_model"))]
+    let model = try { Transducer.load(settings.model, data, runtime, settings.phrases)? } catch { e => {
+        metric(.SpeechLoad, "error", .Some(std.sys.Clock.now() - started), [("model", .Word(settings.model.key()))])
+        fail e
+    } }
+    metric(.SpeechLoad, "ok", .Some(std.sys.Clock.now() - started), details)
     defer Transducer.close(move model)
     let phrases = settings.phrases.clone()
     let session: u64 = 0
     let recognition: Option<Recognition> = .None
+    let tally = Tally {}
     let order = first.clone()
     // What was asked for while the model loaded may have made `first` pointless.
     if !d.waiting.is_empty() || d.orders.len() > 0 {
@@ -178,26 +199,36 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
                 if order is .Begin { id, .. } {
                     session = id
                     recognition = .Some(Recognition.new(model))
+                    tally = Tally {}
                     d.tell(session, .Ready(std.sys.Clock.now()))
                 }
             }
             .Unload => return .Some(.Unload)
-            .Drop => recognition = .None
-            .Audio(_) | .End => {
-                let pcm: Vec<i16> = if order is .Audio(first_frame) { first_frame.clone() } else { [] }
+            .Drop(end) => {
+                if recognition is .Some(_) { tally.tell(end, details) }
+                recognition = .None
+            }
+            .Audio { .. } | .End => {
+                let sent = std.sys.Clock.now()
+                let pcm: Vec<i16> = []
+                if order is .Audio { at, pcm: first_frame } { sent = at; pcm = first_frame.clone() }
                 let frames = pcm.len() / LOCAL_FRAME
                 let ends = order is .End
                 // What has piled up is heard at once if that saves time.
                 while model.batches() && !ends && frames < MAX_BATCH {
-                    if d.waiting.front() is .Some(waiting) && !(waiting is .Audio(_) || waiting is .End) { break }
+                    if d.waiting.front() is .Some(waiting) && !(waiting is .Audio { .. } || waiting is .End) { break }
                     let .Some(more) = d.waiting.pop_front() else { break }
-                    if more is .Audio(samples) { for sample in samples { pcm.push(sample) }; frames += 1 } else { ends = true }
+                    if more is .Audio { pcm: samples, .. } { for sample in samples { pcm.push(sample) }; frames += 1 } else { ends = true }
                 }
                 if recognition.take() is .Some(going) {
+                    let begun = std.sys.Clock.now()
                     try {
-                        if ends { d.tell(session, .Ended { frames, events: going.finish(model, pcm)? }) }
-                        else { d.tell(session, .Heard { frames, events: going.hear(model, pcm)? }) }
+                        let events = if ends { going.finish(model, pcm)? } else { going.hear(model, pcm)? }
+                        tally.add(frames, begun, if events.is_empty() { .None } else { .Some(sent) })
+                        d.tell(session, if ends { .Ended { frames, events } } else { .Heard { frames, events } })
                     } catch { SpeechError { reason } => {
+                        tally.add(frames, begun, .None)
+                        tally.report("error", .None, details)
                         d.tell(session, .Failed(reason))
                         // The model may be what broke, so the next session gets it anew.
                         return d.next()
@@ -209,6 +240,46 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
         let .Some(newer) = d.next() else { return .None }
         order = move newer
     }
+}
+
+/// What one recognition cost.
+priv struct Tally {
+    frames: u64 = 0
+    /// Nanoseconds the model worked in all, and the longest it did at once.
+    model: u64 = 0
+    slowest: u64 = 0
+    /// The longest from sending a frame until its text was there.
+    late: u64 = 0
+}
+
+/// Counts what the model did with `frames` since `begun`. `sent` is when the first of them was sent, if text came of them.
+priv fn Tally.add(mut t: Tally, frames: u64, begun: u64, sent: Option<u64>) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    // Words that the end alone brought out belong to no frame.
+    if frames == 0 { return }
+    t.frames += frames
+    t.model += now - begun
+    t.slowest = std.num.max(t.slowest, now - begun)
+    if sent is .Some(at) { t.late = std.num.max(t.late, now - at) }
+}
+
+priv fn Tally.tell(t: Tally, end: SessionEnd, model: Vec<(str, Detail)>) needs { Recording, std.sys.Clock } {
+    match end {
+        .Accepted => t.report("ok", .None, model)
+        .Cancelled => t.report("cancelled", .None, model)
+        .Behind(lag) => t.report("cant_keep_up", .Some(lag), model)
+    }
+}
+
+priv fn Tally.report(t: Tally, outcome: str, lag: Option<u64>, model: Vec<(str, Detail)>) needs { Recording, std.sys.Clock } {
+    let details = model.clone()
+    details.push(("engine", .Word("local")))
+    details.push(("frames", .Count(t.frames)))
+    details.push(("model_mean_ms", .Time(t.model / std.num.max(t.frames, 1))))
+    details.push(("model_max_ms", .Time(t.slowest)))
+    details.push(("text_late_max_ms", .Time(t.late)))
+    if lag is .Some(ns) { details.push(("lag_ms", .Time(ns))) }
+    metric(.LocalStt, outcome, .Some(t.model), details)
 }
 
 /// An open recognition on this computer, to be closed exactly once.
@@ -227,6 +298,8 @@ pub linear struct LocalSession {
     priv title: str
     priv events: Vec<SpeechEvent>
     priv failure: Option<str>
+    /// How it ends when it is closed now.
+    priv ending: SessionEnd = .Cancelled
 }
 
 /// Begins a session at once; the model hears what is sent as soon as it is loaded.
@@ -266,27 +339,32 @@ priv fn LocalSession.catch_up(mut s: LocalSession) fails { SpeechError } {
     if s.failure is .Some(why) { fail SpeechError { reason: why.clone() } }
 }
 
-/// Whether the model is too far behind to go on listening.
-priv fn LocalSession.lags(s: LocalSession) -> bool needs { std.sys.Clock } {
+/// How many nanoseconds the model is behind, when that is too far to go on listening.
+priv fn LocalSession.lag(s: LocalSession) -> Option<u64> needs { std.sys.Clock } {
     if s.ready is .Some(ready) && s.sent.front() is .Some(oldest) {
         // Audio from while the model loaded counts from when it was ready.
         let since: u64 = ready
         if oldest > since { since = oldest.to_owned() }
-        return std.sys.Clock.now() > since + KEEP_UP_MS * 1_000_000
+        let now = std.sys.Clock.now()
+        if now > since + KEEP_UP_MS * 1_000_000 { return .Some(now - since) }
     }
-    false
+    .None
 }
 
 priv fn LocalSession.frame(mut s: LocalSession, move pcm: Vec<i16>) needs { std.sys.Clock } {
-    s.sent.push_back(std.sys.Clock.now())
-    let _ = s.speech.orders.try_send(.Audio(move pcm))
+    let at = std.sys.Clock.now()
+    s.sent.push_back(at)
+    let _ = s.speech.orders.try_send(.Audio { at, pcm: move pcm })
 }
 
 /// Sends 16 kHz mono samples, without waiting for the model. Fails when it is three seconds behind; once the audio is over,
 /// it may take its time.
 pub fn LocalSession.send(mut s: LocalSession, pcm: [i16]) needs { std.sys.Clock } fails { SpeechError } {
     s.catch_up()?
-    if s.lags() { fail SpeechError { reason: "this computer can't keep up with ${s.title}" } }
+    if s.lag() is .Some(behind) {
+        s.ending = .Behind(behind)
+        fail SpeechError { reason: "$TOO_SLOW ${s.title}" }
+    }
     for sample in pcm {
         s.rest.push(sample)
         if s.rest.len() == LOCAL_FRAME { s.frame(std.mem.take(mut s.rest)) }
@@ -324,6 +402,6 @@ pub fn LocalSession.hear(mut s: LocalSession, mut t: Transcript, wait_ms: u64) -
 
 /// Ends the session at once; what the model has not heard yet, it never will. The model stays loaded, or goes on loading.
 pub fn LocalSession.close(move s: LocalSession) {
-    let LocalSession { speech, .. } = move s
-    let _ = speech.orders.try_send(.Drop)
+    let LocalSession { speech, ending, .. } = move s
+    let _ = speech.orders.try_send(.Drop(ending))
 }

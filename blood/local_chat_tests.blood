@@ -57,7 +57,7 @@ priv layer FakeLlama.Script: ChatRuntime, FakeLlama {
     fn now() -> Llama { std.sync.Shared.with_mutex(state) { mut s => s.clone() } }
 }
 
-priv bundle FakeComputer = { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test, std.sys.Random.Live, std.os.Libc, FakeLlama.Script }
+priv bundle FakeComputer = { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test, std.sys.Random.Live, std.os.Libc, FakeLlama.Script, Recording.Off }
 
 priv fn small(kind: ModelKind, name: str, body: [u8]) -> ModelFile {
     ModelFile { kind, name: name.clone(), url: "https://models.example/$name", size: body.len(), sha256: hex(std.crypto.sha256(body)) }
@@ -92,7 +92,7 @@ priv fn chosen(more: str) -> Writer fails { std.json.Bad, WritingRefused, std.No
 /// Asks for the model once, for at most `turns` turns of the caller, with the keeper working between them. What came of it: `ready`,
 /// `cancelled` or the reason.
 priv fn use_once(mut keeper: Keeper, chat: LocalChat, turns: u64) -> str
-    needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.json.Bad, WritingRefused, std.NotFound } {
+    needs { ChatRuntime, Recording, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.json.Bad, WritingRefused, std.NotFound } {
     look_after(mut keeper, chat)
     let left = turns
     let got = chosen("")?.ready(chat, "hello", .None) { _ =>
@@ -241,7 +241,7 @@ test "a text is written with the key of the model that was started for it" {
 }
 
 test "closing ends the task and its server" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Live, std.sys.Random.Live, std.os.Libc, std.tasks.PoolTasks, FakeLlama.Script } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Live, std.sys.Random.Live, std.os.Libc, std.tasks.PoolTasks, FakeLlama.Script, Recording.Off } {
         let chat = installed(["cpu"], "")?
         defer LocalChat.release(move chat)
         let writer = chosen("")?
@@ -306,7 +306,7 @@ test "installing unpacks llama.cpp and fetches the model, and says what is wrong
         let config = http.ClientStubConfig.empty()
             .with_route(http.StubRoute.any(.Url { url: "https://models.example/runtimes/cpu.tar" }, .Ok { status: 200, body: archive.clone() }))
             .with_route(http.StubRoute.any(.Url { url: "https://models.example/m.gguf" }, served(model)))
-        provide { std.sys.Host, FakeLlama.Script, http.Client.Stub(config) } {
+        provide { std.sys.Host, FakeLlama.Script, Recording.Off, http.Client.Stub(config) } {
             let folder = std.test.TempDir.with_prefix("chat")?
             defer std.test.TempDir.close(move folder)?
             let data = folder.path().clone()

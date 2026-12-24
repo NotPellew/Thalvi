@@ -40,6 +40,23 @@ pub enum WritingError {
     Empty
 }
 
+/// Thalvi's name for it in the metrics.
+pub fn WritingError.kind(e: WritingError) -> str {
+    match e {
+        .NotSetUp => "not_set_up"
+        .NotInstalled => "not_installed"
+        .StartFailed => "start_failed"
+        .Stopped => "stopped"
+        .Timeout => "timeout"
+        .StillThinking => "still_thinking"
+        .Unreachable => "unreachable"
+        .Certificate(_) => "certificate"
+        .Status(_) => "status"
+        .BadResponse => "bad_response"
+        .Empty => "empty"
+    }
+}
+
 /// What to tell the user.
 pub fn WritingError.message(e: WritingError) -> str {
     match e {
@@ -233,6 +250,12 @@ priv fn spoken_words(text: str) -> str {
 /// The system message for `words`: that of the longest opening they begin with, else that of the first app style
 /// that fits, else the user's own.
 pub fn Writer.prompt_for(w: Writer, words: str, window: Option<WindowApp>) -> str {
+    let (prompt, _) = w.choose_prompt(words, window)
+    prompt
+}
+
+/// The same, with Thalvi's name for what chose it: `opening`, `app` or `default`.
+pub fn Writer.choose_prompt(w: Writer, words: str, window: Option<WindowApp>) -> (str, str) {
     let said = spoken_words(words)
     let longest: u64 = 0
     let chosen = ""
@@ -243,16 +266,19 @@ pub fn Writer.prompt_for(w: Writer, words: str, window: Option<WindowApp>) -> st
             chosen = opening.prompt.clone()
         }
     }
-    if longest > 0 { return chosen }
+    if longest > 0 { return (chosen, "opening") }
     if window is .Some(front) {
         for style in w.apps {
             if std.text.ascii_lower_str(style.app) != std.text.ascii_lower_str(front.app) { continue }
             if style.title is .Some(title) { if !std.text.ascii_lower_str(front.title).contains(std.text.ascii_lower_str(title)) { continue } }
-            return style.prompt.clone()
+            return (style.prompt.clone(), "app")
         }
     }
-    w.prompt.clone()
+    (w.prompt.clone(), "default")
 }
+
+/// The model's name. Only one on this computer can be missing.
+priv fn Writer.model(w: Writer) -> str { if w.endpoint is .Some(e) { e.model.clone() } else { CHAT_MODEL.clone() } }
 
 /// How far a writing call has come.
 pub enum Progress {
@@ -266,11 +292,42 @@ pub enum Progress {
 /// Has the model put `words` into proper text. `turn` gets the progress at least every 50 ms or so, and
 /// ends the call by returning false, which gives `.None`. A writer for the model on this computer comes from `Writer.ready`. Without words to write from, they come back as they are.
 pub fn Writer.write(w: Writer, words: str, window: Option<WindowApp>, turn: |Progress| -> bool) -> Option<str>
-    needs { Network } fails { WritingError } {
+    needs { Network, Recording } fails { WritingError } {
     if !has_words(words) { return .Some(words.clone()) }
-    let .Some(endpoint) = w.endpoint else { fail w.missing }
-    endpoint.ask(w.prompt_for(words, window), words, std.sys.Clock.now() + WRITING_MS * 1_000_000, turn)?
+    let .Some(endpoint) = w.endpoint else {
+        metric(.Writing, w.missing.kind(), .None, [])
+        fail w.missing
+    }
+    let (prompt, source) = w.choose_prompt(words, window)
+    let begun = std.sys.Clock.now()
+    let (thought, wrote): (Option<u64>, Option<u64>) = (.None, .None)
+    let outcome = "cancelled"
+    defer {
+        let details: [(str, Detail); 4] = [("model", .Word(w.model())), ("first_token_ms", span(wrote)), ("first_reasoning_ms", span(thought)), ("prompt_source", .Word(source))]
+        metric(.Writing, outcome, .Some(std.sys.Clock.now() - begun), details)
+    }
+    try {
+        let written = endpoint.ask(prompt, words, begun + WRITING_MS * 1_000_000) { progress =>
+            let first = if progress is .Writing(_) { wrote } else { thought }
+            if !(progress is .Waiting) && first is .None {
+                let took = std.sys.Clock.now() - begun
+                if progress is .Writing(_) { wrote = .Some(took) } else { thought = .Some(took) }
+            }
+            turn(progress)
+        }?
+        if written is .Some(_) {
+            outcome = "ok"
+            // All of it may come at once, with the end.
+            if wrote is .None { wrote = .Some(std.sys.Clock.now() - begun) }
+        }
+        written
+    } catch { e => {
+        outcome = e.kind()
+        fail e
+    } }
 }
+
+priv fn span(took: Option<u64>) -> Detail { if took is .Some(ns) { .Time(ns) } else { .Unknown } }
 
 /// What became of a dictation that was to be cleaned up.
 @derive(Eq, Show)
@@ -287,20 +344,32 @@ pub enum Cleaned {
 pub fn Writer.cleans(w: Writer, text: str) -> bool { w.cleaning && has_words(text) }
 
 /// Cleans up a dictation that ended at `ended` on the clock, when the settings ask for it. `turn` is that of `write`.
-pub fn Writer.clean(w: Writer, text: str, ended: u64, turn: |Progress| -> bool) -> Cleaned needs { Network } {
+pub fn Writer.clean(w: Writer, text: str, ended: u64, turn: |Progress| -> bool) -> Cleaned needs { Network, Recording } {
     if !w.cleans(text) { return .Text(text.clone()) }
+    let begun = std.sys.Clock.now()
     try {
         let .Some(endpoint) = w.endpoint else { fail w.missing }
         match endpoint.ask(CLEANUP_PROMPT, text, ended + CLEANUP_MS * 1_000_000, turn)? {
-            .Some(cleaned) => .Text(cleaned)
+            .Some(cleaned) => {
+                w.cleaned("cleaned", ended, begun)
+                .Text(cleaned)
+            }
             .None => .Cancelled
         }
     } catch {
         e => {
+            w.cleaned(if e is .StillThinking { "timeout" } else { e.kind() }, ended, begun)
             let reason = if e is .Timeout || e is .StillThinking { "The cleanup took longer than ${CLEANUP_MS / 1_000} seconds." } else { e.message() }
             .AsSaid { text: text.clone(), note: "Cleanup failed: $reason — pasted as said" }
         }
     }
+}
+
+/// Records a cleanup: `begun` is when the model was asked, `ended` when the dictation was over.
+priv fn Writer.cleaned(w: Writer, outcome: str, ended: u64, begun: u64) needs { Recording, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let took: Option<u64> = if w.endpoint is .Some(_) { .Some(now - begun) } else { .None }
+    metric(.Cleanup, outcome, took, [("model", .Word(w.model())), ("model_ms", span(took)), ("perceived_ms", .Time(now - std.num.min(ended, now)))])
 }
 
 @derive(std.Json)

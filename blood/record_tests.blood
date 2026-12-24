@@ -1,0 +1,221 @@
+namespace thalvi
+
+priv const ALL: RecordKinds = RecordKinds { metrics: true, text: true, audio: true }
+
+priv fn read_file(name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/data/recordings/$name") ?? "" }
+
+/// The events in the metrics with their outcomes, without `desktop_`.
+priv fn told(log: str) -> str fails { std.json.Bad } {
+    let out: Vec<str> = []
+    for line in log.lines() {
+        let entry = std.json.Cursor.new(line)
+        out.push("${entry.field("event")?.as_str()?.replace("desktop_", "")} ${entry.field("outcome")?.as_str()?}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "dictations that begin in the same second get folders of their own" {
+    let names = Names {}
+    let noon = std.time.at_offset(std.time.Timestamp { ns: 1_766_577_600_000_000_000 }, 0)
+    let later = std.time.at_offset(std.time.Timestamp { ns: 1_766_577_601_000_000_000 }, 0)
+    assert names.next(noon) == "2025-12-24/12-00-00"
+    assert names.next(noon) == "2025-12-24/12-00-00-2"
+    assert names.next(noon) == "2025-12-24/12-00-00-3"
+    assert names.next(later) == "2025-12-24/12-00-01"
+}
+
+test "each switch records its own kind, as it stood when the dictation began" {
+    for kinds in [RecordKinds {}, RecordKinds { metrics: true }, RecordKinds { text: true }, RecordKinds { audio: true }, ALL] {
+        let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+        defer std.sync.Channel.release(move notes)
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+            Recording.choose(kinds)
+            let key = KeyEvent { row: 0, action: .Dictate, mode: .Hold, down: true, at: std.sys.Clock.now(), exact: true }
+            let capture = Capture.start(.Some(key), "microphone", "My server", 48_000)
+            // The switches count for the dictation after this one.
+            Recording.choose(RecordKinds { metrics: kinds.metrics, text: !kinds.text, audio: !kinds.audio })
+            let heard = Transcript {}
+            for _ in 0..50 { capture.hear(Vec.filled(480, 0.25f32)) }
+            heard.apply(.Final("Hello Anna."))
+            capture.read(mut heard)
+            capture.flush()
+            capture.let_go("released", std.sys.Clock.now())
+            capture.accept("paste", "Hello, Anna.")
+            Capture.save(move capture)
+            std.sync.Channel.close(notes)
+            write_notes(notes, "/data")
+
+            assert (std.sys.Fs.exists("/data/recordings") ?? true) == kinds.any()
+            let folder = std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0), "%Y-%m-%d/%H-%M-%S")
+            assert read_file("$folder/text.txt") == if kinds.text { "heard: Hello Anna.\naccepted (paste): Hello, Anna.\n" } else { "" }
+            let wav: Vec<u8> = std.sys.Fs.read("/data/recordings/$folder/speech.wav") ?? []
+            assert wav.is_empty() == !kinds.audio
+            if kinds.audio {
+                let clip = audio.decode_wav_mono(wav)?
+                // Whole frames, the last one filled up.
+                assert clip.sample_rate == 16_000 && clip.samples.len() >= 8_000 && clip.samples.len() < 9_600
+            }
+            let log = read_file("metrics.jsonl")
+            assert told(log)? == if kinds.metrics { "hold_start ok, final_lag ok, transcription_ready cancelled, capture_flow ok, hold_end released" } else { "" }
+            assert !log.contains("Anna")
+        }
+    }
+}
+
+test "each ending is told in the words and names of Thalvi" {
+    for (ending, by_key, line, metrics) in [
+        ("empty wake", false, "accepted (paste): ", "capture_flow ok, wake_nothing empty"),
+        ("empty key", true, "failed: No words.", "hold_start ok, capture_flow failed, hold_end empty, wake_nothing hold_empty"),
+        ("cancel", false, "cancelled", "capture_flow cancelled, wake_nothing cancelled"),
+        ("server", true, "failed: The server is gone.", "hold_start ok, capture_flow failed, hold_end other, wake_nothing recognizer"),
+        ("submit", false, "accepted (submit): Hi", "capture_flow ok"),
+    ] {
+        let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+        defer std.sync.Channel.release(move notes)
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+            Recording.choose(ALL)
+            let key = KeyEvent { row: 0, action: .Dictate, mode: .Toggle, down: true, at: std.sys.Clock.now(), exact: true }
+            let capture = Capture.start(if by_key { .Some(key) } else { .None }, "file", "", 16_000)
+            capture.ready()
+            match ending {
+                "empty wake" => capture.accept("paste", "")
+                "empty key" => capture.fail_as("hold_empty", "No words.")
+                "cancel" => capture.cancel()
+                "server" => capture.fail_as("recognizer", "The server is gone.")
+                _ => capture.accept("submit", "Hi")
+            }
+            // Only the first end counts.
+            capture.cancel()
+            let folder = capture.folder.clone()
+            Capture.save(move capture)
+            std.sync.Channel.close(notes)
+            write_notes(notes, "/data")
+            std.test.assert_eq("$ending: text", read_file("$folder/text.txt"), "$line\n")
+            std.test.assert_eq("$ending: metrics", told(read_file("metrics.jsonl"))?.replace("transcription_ready ok, ", ""), metrics)
+        }
+    }
+}
+
+test "an ending that waits is told from its first words until it is taken or gone" {
+    let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+    defer std.sync.Channel.release(move notes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+        Recording.choose(RecordKinds { metrics: true })
+        let capture = Capture.start(.None, "file", "", 16_000)
+        capture.waits(.Nothing, true, true)
+        capture.waits(.Phrase(.Paste), true, true)
+        capture.waits(.Phrase(.Paste), true, true)
+        capture.waits(.Nothing, false, true)
+        capture.waits(.Phrase(.Paste), true, false)
+        capture.waits(.Nothing, true, false)
+        capture.waits(.Phrase(.Submit), true, false)
+        capture.taken(.Phrase(.Submit), 700)
+        std.sync.Channel.close(notes)
+        write_notes(notes, "/data")
+        let log = read_file("metrics.jsonl")
+        assert told(log)?.replace("ending_state ", "") == "pending, local_speech_paused, quiet_started, final_cancelled, pending, accepted, ending_pause ok"
+        assert log.contains("\"duration_ms\":700.0")
+    }
+}
+
+test "a line of metrics has the fields and units of Thalvi" {
+    let line = metric_line(1_700_000_000_123, .Cleanup, "say \"no\"", .Some(1_250_000), [("model", .Word("a\\b")), ("count", .Count(3)), ("first_token_ms", .Unknown), ("took", .Time(500_000)), ("peak", .Amount(0.25))])
+    assert line == r#"{"ts_ms":1700000000123,"app":"blood","event":"desktop_cleanup","outcome":"say \"no\"","duration_ms":1.25,"model":"a\\b","count":3,"first_token_ms":null,"took":0.5,"peak":0.25}"#
+    assert !metric_line(1, .Numbers, "ok", .None, []).contains("duration_ms")
+}
+
+test "the log moves aside when it is full, and two older ones stay" {
+    let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+    defer std.sync.Channel.release(move notes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys } {
+        // Each fills a log to the last byte but one, so that nothing fits after it.
+        for mark in ["a", "b", "c", "d"] { let _ = notes.try_send(.Metric(std.text.repeat(mark, 5_242_878))) }
+        std.sync.Channel.close(notes)
+        write_notes(notes, "/data")
+        let starts = ""
+        for name in ["metrics.jsonl", "metrics.jsonl.1", "metrics.jsonl.2", "metrics.jsonl.3"] { starts.push(if read_file(name).is_empty() { "-" } else { read_file(name)[0..1] }) }
+        assert starts == "dcb-"
+    }
+}
+
+test "what does not fit in the queue is dropped and counted, and nobody waits" {
+    let notes: std.sync.Channel<Note> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move notes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+        Recording.choose(RecordKinds { metrics: true })
+        for _ in 0..5 { metric(.Numbers, "ok", .None, []) }
+        assert Recording.dropped() == 3
+        std.sync.Channel.close(notes)
+        write_notes(notes, "/data")
+        assert read_file("metrics.jsonl").lines().len() == 2
+    }
+}
+
+test "a sound is told once it is over, or cut short by the next" {
+    let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+    defer std.sync.Channel.release(move notes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys } {
+        let sound = Playing { cue: .Wake, at: std.sys.Clock.now() }
+        std.sys.Clock.Test.advance(std.time.millis(300))
+        let playing: i32 = 40
+        let line = sound.over(playing)
+        assert line is .None
+        // It ended 30 ms ago, so it lasted 270 ms, of which 230 are its own.
+        let ended = sound.over(-30) ?? ""
+        assert told(ended)? == "ready_cue ok"
+        assert ended.contains("\"duration_ms\":270.0,\"cue\":\"wake\",\"start_ms\":40.0")
+        assert told(sound.over(-2_147_483_648) ?? "")? == "ready_cue error"
+        std.sys.Clock.Test.advance(std.time.millis(6_000))
+        assert told(sound.over(2_147_483_647) ?? "")? == "ready_cue error"
+
+        for cue in [Cue.Accepted, .Provisional] { let _ = notes.try_send(.Sound { cue, at: std.sys.Clock.now() }) }
+        std.sync.Channel.close(notes)
+        write_notes(notes, "/data")
+        assert told(read_file("metrics.jsonl"))? == "end_cue cancelled, cue cancelled"
+    }
+}
+
+test "near misses, refusals and a summary come from the wake word's scores" {
+    let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+    defer std.sync.Channel.release(move notes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+        Recording.choose(ALL)
+        let stats = WakeStats {}
+        let frame: Vec<i16> = Vec.filled(1_280, 2_000)
+        let loud: i32 = 20_000
+        for (score, loudest) in [(0.0f32, loud), (0.2, loud), (0.3, loud), (0.1, loud), (0.9, 1), (0.9, 1), (0.05, loud)] { stats.hear(frame, WakeFrame { score, loudest }, 0.5, 2_000_000) }
+        for _ in 0..43 { stats.hear(frame, WakeFrame { score: 0.0, loudest: loud }, 0.5, 4_000_000) }
+        stats.summarize()
+        stats.save("day/time")
+        std.sync.Channel.close(notes)
+        write_notes(notes, "/data")
+        let log = read_file("metrics.jsonl")
+        assert told(log)? == "wake_near_miss capture, wake_refused capture, wake_inference summary"
+        assert log.contains("\"peak\":0.3,\"threshold\":0.5")
+        assert log.contains("\"count\":50,\"p50_ms\":4.0,\"p95_ms\":4.0,\"max_ms\":4.0,\"sound_ms\":4000,\"quiet_ms\":0,\"switches\":0")
+        assert audio.decode_wav_mono(std.sys.Fs.read("/data/recordings/day/time/wake.wav")?)?.samples.len() == 32_000
+    }
+}
+
+test "a watch of a pasted text is told with its end and counts, and without the text" {
+    let cases: Vec<(str, Vec<FieldAnswer>, str)> = [
+        ("stopped", texts(["cyber x2", "Cybrex2"]), "\"outcome\":\"ended:cancel\",\"end\":\"cancel\",\"suggestions\":1"),
+        ("left", [reads_as("cyber x2"), reads_as("Cybrex2"), .Closed], "\"outcome\":\"corrected\",\"end\":\"closed\",\"suggestions\":1"),
+        ("a password", [.Protected], "\"outcome\":\"unchanged\",\"end\":\"protected\",\"suggestions\":0"),
+    ]
+    for (name, fields, expected) in cases {
+        let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
+        defer std.sync.Channel.release(move notes)
+        provide { FakeApps.Script(Shown { fields: fields.clone() }), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+            Recording.choose(RecordKinds { metrics: true })
+            let l = pasted_cyber()
+            FakeApps.show(.Waiting)
+            if wait_for(mut l, 600) is .None { let _ = l.stop() }
+            std.sync.Channel.close(notes)
+            write_notes(notes, "/data")
+            let entry = std.json.Cursor.new(read_file("metrics.jsonl"))
+            std.test.assert_eq(name, "\"outcome\":\"${entry.field("outcome")?.as_str()?}\",\"end\":\"${entry.field("end")?.as_str()?}\",\"suggestions\":${entry.field("suggestions")?.as_u64()?}", expected)
+            assert !read_file("metrics.jsonl").contains("ybrex")
+        }
+    }
+}

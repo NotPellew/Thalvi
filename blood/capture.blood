@@ -1,0 +1,209 @@
+/// What is recorded about one dictation, from the key or the wake word to what came of it. Everything is told at the moment and
+/// under the name that Thalvi's engine uses.
+namespace thalvi
+
+pub struct Capture {
+    /// The folder of its recordings.
+    pub folder: str
+    /// What was to be recorded when it began. Later changes count from the next one on.
+    priv kinds: RecordKinds
+    priv started: u64
+    priv source: str
+    /// The recognizer's name in the settings.
+    priv entry: str
+    priv held: Option<HeldKey>
+    /// What the recognizer got, at 16 kHz.
+    priv framer: Framer
+    priv pcm: Vec<i16> = []
+    priv voice: Voice
+    /// The first speech before the first words, and the last before a final text.
+    priv first: Option<u64> = .None
+    priv last: Option<u64> = .None
+    priv spoke: bool = false
+    priv answered: bool = false
+    priv connected: bool = false
+    /// Whether an ending waits, and whether its quiet goes on.
+    priv armed: bool = false
+    priv counting: bool = false
+    priv over: bool = false
+}
+
+/// The key that started it.
+priv struct HeldKey {
+    action: Action
+    mode: KeyMode
+    at: u64
+    /// How it ended the dictation, and after how long. Another end is `other`.
+    how: str = "other"
+    lasted: Option<u64> = .None
+}
+
+/// As the metrics name it.
+pub fn Action.name(a: Action) -> str { match a { .Dictate => "dictate", .Write => "write", .Audio => "audio", .PasteLast => "paste_last", .Cancel => "cancel" } }
+pub fn KeyMode.name(m: KeyMode) -> str { match m { .Hold => "hold", .Toggle => "toggle", .Start => "start", .Stop => "stop" } }
+
+/// Tells that pressing a key started nothing.
+pub fn refused_key(reason: str, mode: Option<KeyMode>) needs { Recording, std.sys.Clock } {
+    let details: Vec<(str, Detail)> = [("reason", .Word(reason.clone())), ("count", .Count(1))]
+    if mode is .Some(m) { details.push(("mode", .Word(m.name()))) }
+    metric(.HoldStart, "refused", .None, details)
+}
+
+/// Begins with `key`, or with the wake word without one. `rate` is that of the source.
+pub fn Capture.start(key: Option<KeyEvent>, source: str, entry: str, rate: u32) -> Capture needs { Recording, std.sys.Clock } {
+    let kinds = Recording.kinds()
+    let c = Capture {
+        folder: if kinds.any() { Recording.begin() } else { "" }
+        kinds, started: std.sys.Clock.now(), source: source.clone(), entry: entry.clone()
+        held: if key is .Some(k) { .Some(HeldKey { action: k.action, mode: k.mode, at: k.at }) } else { .None }
+        framer: Framer.new(rate, SAMPLE_RATE), voice: Voice.eager()
+    }
+    if c.held is .Some(_) { metric(.HoldStart, "ok", .None, c.key_details()) }
+    c
+}
+
+priv fn Capture.key_details(c: Capture) -> Vec<(str, Detail)> {
+    let .Some(k) = c.held else { return [] }
+    [("dictation", .Word(c.folder.clone())), ("action", .Word(k.action.name())), ("mode", .Word(k.mode.name()))]
+}
+
+/// Takes what the recognizer is sent too.
+pub fn Capture.hear(mut c: Capture, samples: [f32]) needs { std.sys.Clock } {
+    if !c.kinds.audio && !c.kinds.metrics { return }
+    let from = c.pcm.len()
+    let heard: Vec<i16> = []
+    c.framer.push(samples) { frame => for s in frame { heard.push(s) } }
+    for s in heard { c.pcm.push(s) }
+    c.judge(from)
+}
+
+/// Takes in the last part of a frame, which is filled up with silence, as for the recognizer.
+pub fn Capture.flush(mut c: Capture) needs { std.sys.Clock } {
+    let from = c.pcm.len()
+    let heard: Vec<i16> = []
+    c.framer.flush() { frame => for s in frame { heard.push(s) } }
+    for s in heard { c.pcm.push(s) }
+    c.judge(from)
+}
+
+/// Listens for speech in the samples from `from` on.
+priv fn Capture.judge(mut c: Capture, from: u64) needs { std.sys.Clock } {
+    let speech = false
+    if c.kinds.metrics { for i in 0..(c.pcm.len() - from) / VOICE_PART { if c.voice.hears(c.pcm[from + i * VOICE_PART..from + (i + 1) * VOICE_PART]) { speech = true } } }
+    if !c.kinds.audio { c.pcm.clear() }
+    if !speech { return }
+    let now = std.sys.Clock.now()
+    c.last = .Some(now)
+    c.spoke = true
+    if !c.answered && c.first is .None { c.first = .Some(now) }
+}
+
+/// Tells once that the recognizer hears.
+pub fn Capture.ready(mut c: Capture) needs { Recording, std.sys.Clock } { c.connection("ok") }
+
+priv fn Capture.connection(mut c: Capture, outcome: str) needs { Recording, std.sys.Clock } {
+    if c.connected { return }
+    c.connected = true
+    metric(.TranscriptionReady, outcome, .Some(std.sys.Clock.now() - c.started), [("entry", .Word(c.entry.clone()))])
+}
+
+/// Takes in what the recognizer brought since the last call.
+pub fn Capture.read(mut c: Capture, mut t: Transcript) needs { Recording, std.sys.Clock } {
+    if t.had_partial && !c.answered {
+        c.answered = true
+        c.lag(.PartialLag, c.first)
+    }
+    for text in std.mem.take(mut t.fresh) {
+        c.say("heard: $text")
+        if has_words(text) {
+            c.lag(.FinalLag, c.last)
+            c.last = .None
+        }
+    }
+}
+
+/// The same for words that no final text is awaited for, because the dictation is over.
+pub fn Capture.read_rest(c: Capture, t: Transcript) needs { Recording } { if !t.partial.trim().is_empty() { c.say("heard: ${t.partial}") } }
+
+priv fn Capture.lag(c: Capture, event: Event, since: Option<u64>) needs { Recording, std.sys.Clock } {
+    if since is .Some(at) { metric(event, "ok", .Some(std.sys.Clock.now() - at), []) }
+}
+
+priv fn Capture.say(c: Capture, line: str) needs { Recording } {
+    if c.kinds.text { Recording.put(.Text { dictation: c.folder.clone(), line: line.clone() }) }
+}
+
+/// Follows an ending that waits. `quiet` tells whether nobody speaks, and `open` whether its words may still change.
+pub fn Capture.waits(mut c: Capture, due: Due, quiet: bool, open: bool) needs { Recording, std.sys.Clock } {
+    let source = if open { "partial" } else { "final" }
+    if !(due is .Nothing | .Phrase(.Cancel)) {
+        if !c.armed { metric(.EndingState, if due is .Whole(_) { "pending_without_ending" } else { "pending" }, .None, [("source", .Word(source))]) }
+        else if !c.counting { metric(.EndingState, "quiet_started", .None, []) }
+        c.armed = true
+        c.counting = true
+        return
+    }
+    if !c.armed { return }
+    if quiet {
+        metric(.EndingState, "${source}_cancelled", .None, [])
+        c.armed = false
+    } else if c.counting { metric(.EndingState, "local_speech_paused", .None, []) }
+    c.counting = false
+}
+
+/// The ending that waited was taken after `quiet_ms` of quiet.
+pub fn Capture.taken(c: Capture, due: Due, quiet_ms: u64) needs { Recording, std.sys.Clock } {
+    if due is .Phrase(.Cancel) { return }
+    metric(.EndingState, if due is .Whole(_) { "accepted_without_ending" } else { "accepted" }, .None, [])
+    metric(.EndingPause, "ok", .Some(quiet_ms * 1_000_000), [])
+}
+
+/// The key that started it, or the press of another, ended it at `at`.
+pub fn Capture.let_go(mut c: Capture, how: str, at: u64) {
+    if c.held.take() is .Some(k) { c.held = .Some(HeldKey { how: how.clone(), lasted: .Some(at - std.num.min(k.at, at)), ..k }) }
+}
+
+/// How long the user waited, from the release at `released`, for a recognizer that was behind.
+pub fn Capture.waited(c: Capture, released: u64, complete: bool, has_text: bool) needs { Recording, std.sys.Clock } {
+    let took = std.sys.Clock.now() - released
+    if !c.spoke || took < RELEASE_NS { return }
+    metric(.ReleaseWait, if complete { "caught_up" } else if has_text { "bound" } else { "empty" }, .Some(took), [("dictation", .Word(c.folder.clone()))])
+}
+
+/// A final text that comes sooner than this after the release is no wait, as in Thalvi.
+priv const RELEASE_NS: u64 = 250_000_000
+
+/// `text` is about to go where `route` says. Without any, nothing comes of it.
+pub fn Capture.accept(mut c: Capture, route: str, text: str) needs { Recording, std.sys.Clock } {
+    c.finish("ok", "accepted ($route): $text", route, "", if text.is_empty() && route != "submit" { "empty" } else { "" })
+}
+
+pub fn Capture.cancel(mut c: Capture) needs { Recording, std.sys.Clock } { c.finish("cancelled", "cancelled", c.route(), "", "cancelled") }
+
+/// `kind` is Thalvi's name for what went wrong, and `why` what the user is told.
+pub fn Capture.fail_as(mut c: Capture, kind: str, why: str) needs { Recording, std.sys.Clock } {
+    if kind == "hold_empty" { if c.held.take() is .Some(k) { c.held = .Some(HeldKey { how: "empty", ..k }) } }
+    c.finish("failed", "failed: $why", c.route(), kind, kind)
+}
+
+/// Where the key's words go; the wake word's are open until the end.
+priv fn Capture.route(c: Capture) -> str { if c.held is .Some(k) { if k.action == .Write { "write" } else { "paste" } } else { "" } }
+
+priv fn Capture.finish(mut c: Capture, outcome: str, line: str, route: str, reason: str, nothing: str) needs { Recording, std.sys.Clock } {
+    if c.over { return }
+    c.over = true
+    c.connection(if outcome == "failed" { "error" } else { "cancelled" })
+    c.say(line)
+    let now = std.sys.Clock.now()
+    let details: Vec<(str, Detail)> = [("source", .Word(c.source.clone()))]
+    if !reason.is_empty() { details.push(("reason", .Word(reason.clone()))) }
+    if !route.is_empty() { details.push(("route", .Word(route.clone()))) }
+    metric(.CaptureFlow, outcome, .Some(now - c.started), details)
+    if c.held is .Some(k) { metric(.HoldEnd, k.how, .Some(k.lasted ?? now - k.at), c.key_details()) }
+    if !nothing.is_empty() { metric(.WakeNothing, nothing, .None, [("dictation", .Word(c.folder.clone()))]) }
+}
+
+/// Saves what the recognizer got. This comes last, so that nobody waits for it.
+pub fn Capture.save(move c: Capture) needs { Recording } {
+    if c.kinds.audio && !c.pcm.is_empty() { Recording.put(.Audio { dictation: c.folder, name: "speech.wav", pcm: c.pcm }) }
+}

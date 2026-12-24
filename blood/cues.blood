@@ -1,6 +1,6 @@
 namespace thalvi
 
-pub extern service CueSys {
+pub shareable extern service CueSys {
     /// Plays 16-bit mono samples on the default output and returns at once. Nonzero when that failed.
     fn cue_play(samples: [i16], rate: u32) -> i32 = "thalvi_cue_play"
     /// How many milliseconds the last sound goes on; negative once it is over, and the largest number before it starts.
@@ -20,6 +20,11 @@ pub enum Cue {
     Cancelled
     Accepted
     Error
+}
+
+/// As the metrics name it.
+pub fn Cue.name(c: Cue) -> str {
+    match c { .Wake => "wake", .Provisional => "provisional", .Cancelled => "cancelled", .Accepted => "accepted", .Error => "error" }
 }
 
 /// Which sounds are switched on.
@@ -44,7 +49,7 @@ pub fn Cues.from_settings(json: str) -> Cues fails { std.json.Bad } {
 }
 
 /// Plays `cue` if it is switched on. A missing output is no reason to stop a dictation.
-pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys } {
+pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys, Recording, std.sys.Clock } {
     let on = match cue {
         .Wake => c.wake
         .Provisional => c.provisional
@@ -52,7 +57,9 @@ pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys } {
         .Accepted => c.accepted
         .Error => c.error
     }
-    if on { let _ = CueSys.cue_play(cue.samples(CUE_RATE), CUE_RATE) }
+    if !on { return }
+    if Recording.kinds().metrics { Recording.put(.Sound { cue, at: std.sys.Clock.now() }) }
+    let _ = CueSys.cue_play(cue.samples(CUE_RATE), CUE_RATE)
 }
 
 /// Each note's frequency in Hz and length in seconds.

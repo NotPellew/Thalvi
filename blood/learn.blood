@@ -275,6 +275,21 @@ pub struct Watched {
     reads: u64
 }
 
+/// The outcome and the end of a watch, as the metrics name them.
+priv fn Watched.names_for_metrics(w: Watched) -> (str, str) {
+    let outcome = if w.corrected is .Some(_) { "corrected" } else { "unchanged" }
+    match w.end {
+        .FocusLeft => (outcome, "focus_left")
+        .Closed => (outcome, "closed")
+        .Protected => (outcome, "protected")
+        .Unreadable => (outcome, "unreadable")
+        .Emptied => (outcome, "emptied")
+        .Cancelled => ("ended:cancel", "cancel")
+        .SwitchedOff => ("ended:switch", "switch")
+        .TimeUp => ("ended:timeout", "timeout")
+    }
+}
+
 /// For the log: how it went, and nothing that was read.
 pub fn Watched.summary(w: Watched) -> str {
     let end = match w.end {
@@ -326,7 +341,7 @@ priv fn not_shared(app: str) -> str {
 }
 
 /// Follows the switch in the settings. Switching it off ends a watch that goes on.
-pub fn Learning.switch(mut l: Learning, on: bool) -> Option<Watched> needs { Fields } {
+pub fn Learning.switch(mut l: Learning, on: bool) -> Option<Watched> needs { Fields, Recording, std.sys.Clock } {
     if on == l.on { return .None }
     l.on = on
     let watched = if on { .None } else { l.finish(.SwitchedOff) }
@@ -350,10 +365,18 @@ pub fn Learning.follow(mut l: Learning, pasted: str, known: Vec<str>) needs { st
 }
 
 /// Ends the watch, because another dictation or paste begins. Returns what it came to.
-pub fn Learning.stop(mut l: Learning) -> Option<Watched> needs { Fields } { l.finish(.Cancelled) }
+pub fn Learning.stop(mut l: Learning) -> Option<Watched> needs { Fields, Recording, std.sys.Clock } { l.finish(.Cancelled) }
 
-priv fn Learning.finish(mut l: Learning, end: WatchEnd) -> Option<Watched> needs { Fields } {
+priv fn Learning.finish(mut l: Learning, end: WatchEnd) -> Option<Watched> needs { Fields, Recording, std.sys.Clock } {
     let .Some(w) = l.watch.take() else { return .None }
+    let (watched, found) = l.conclude(w, end)
+    let (outcome, why) = watched.names_for_metrics()
+    metric(.FieldWatch, outcome, .Some(std.sys.Clock.now() - w.started), [("end", .Word(why)), ("reads", .Count(w.reads)), ("suggestions", .Count(found))])
+    .Some(watched)
+}
+
+/// What the watch came to, and how many names the user corrected in it, known ones too.
+priv fn Learning.conclude(mut l: Learning, w: Watch, end: WatchEnd) -> (Watched, u64) needs { Fields } {
     // Forgets the field, and what may still come from it.
     Fields.arm(0)
     let corrected = w.spans.kept()
@@ -364,7 +387,7 @@ priv fn Learning.finish(mut l: Learning, end: WatchEnd) -> Option<Watched> needs
         l.suggestions.push(name.clone())
         new += 1
     }
-    .Some(Watched { said: w.spans.pasted.clone(), corrected, names: new, end, reads: w.reads })
+    (Watched { said: w.spans.pasted.clone(), corrected, names: new, end, reads: w.reads }, names.len())
 }
 
 /// Removes a suggestion that the user accepted or dismissed.
@@ -376,16 +399,19 @@ pub fn Learning.remove(mut l: Learning, word: str) {
 
 /// Moves the watch on: asks for the field's text when that is due, or takes in an answer. It never waits for either, so it
 /// can be called with every packet of audio. Returns what the watch came to once it ended.
-pub fn Learning.tick(mut l: Learning) -> Option<Watched> needs { Fields, std.sys.Clock } {
+pub fn Learning.tick(mut l: Learning) -> Option<Watched> needs { Fields, Recording, std.sys.Clock } {
     let .Some(w) = l.watch.take() else { return .None }
     let now = std.sys.Clock.now()
     let step = w.step(now)
+    let started = w.started
     l.watch = .Some(move w)
     match step {
         .Goes => .None
         .Ends(end) => l.finish(end)
         .Refused(limit) => {
-            let _ = l.finish(.Unreadable)
+            if l.watch.take() is .Some(refused) { let _ = l.conclude(refused, .Unreadable) }
+            let why = if limit is .NoService { "limit:no_accessibility" } else { "limit:not_shared" }
+            metric(.FieldWatch, why, .Some(now - started), [("end", .Word("limit")), ("reads", .Count(0)), ("suggestions", .Count(0))])
             l.limit = .Some(if limit is .NoService { NO_SERVICE } else { not_shared(l.app) })
             .None
         }

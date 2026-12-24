@@ -100,8 +100,13 @@ pub service Pasting {
     fn enter(window: u64) -> i32;
 }
 
-pub layer Pasting.Live: Pasting needs { DesktopSys } {
-    fn paste(window: u64, text: str) -> i32 { DesktopSys.window_paste(window, text) }
+pub layer Pasting.Live: Pasting needs { DesktopSys, Recording, std.sys.Clock } {
+    fn paste(window: u64, text: str) -> i32 {
+        let begun = std.sys.Clock.now()
+        let result = DesktopSys.window_paste(window, text)
+        host_call(if window == 0 { "copy" } else { "deliver" }, all_or_nothing(result == 0 || (window == 0 && result > 0)), begun)
+        result
+    }
     fn enter(window: u64) -> i32 { DesktopSys.window_enter(window) }
 }
 
@@ -160,7 +165,7 @@ priv fn link(window: u64, number: u32, turn: () -> ()) -> Linking needs { Fields
 /// rest. Enter follows only if every one was linked: with nothing selected it would send the message without its link.
 /// `text` must have been cut already, with the space before it where one belongs. Takes up to 3 s for a pull request
 /// that the app does not offer, and calls `turn` every 10 ms meanwhile, which must not wait for anything itself.
-pub fn paste_linking(window: u64, text: Cut, enter: bool, turn: () -> ()) -> (Landed, str) needs { Pasting, Fields, std.sys.Clock } {
+pub fn paste_linking(window: u64, text: Cut, enter: bool, turn: () -> ()) -> (Landed, str) needs { Pasting, Fields, Recording, std.sys.Clock } {
     // What is still to be pasted of the pieces so far.
     let waiting = ""
     // A linked pull request ends with a space already.
@@ -174,7 +179,12 @@ pub fn paste_linking(window: u64, text: Cut, enter: bool, turn: () -> ()) -> (La
         if !readable { continue }
         if paste_piece(window, waiting, text, mut pasted, turn) is .Some(why) { return (.Nowhere, why.clone()) }
         waiting = ""
-        match link(window, number, turn) {
+        let asked = std.sys.Clock.now()
+        let linking = link(window, number, turn)
+        let outcome = match linking { .Linked | .NotOffered => "ok", .CannotRead => "unsupported", .WindowChanged => "nothing_typed", .Unsure => "maybe_partial" }
+        host_call("link_reference", outcome, asked)
+        if outcome == "ok" { host_call("link_reference", if linking is .Linked { "linked" } else { "not_offered" }, asked) }
+        match linking {
             .Linked => linked = true
             .NotOffered => unlinked.push("PR #$number")
             .CannotRead => readable = false

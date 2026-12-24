@@ -459,10 +459,16 @@ pub fn Wake.score(mut w: Wake, frame: [i16]) -> f32 {
     run(w.steps, w.features.clone())
 }
 
+/// What one frame came to: the score, and the loudest sample of the last 16 frames.
+@derive(Copy)
+pub struct WakeFrame { score: f32, loudest: i32 }
+
 /// Whether the wake word was just said, by someone near enough.
-pub fn Wake.hears(mut w: Wake, frame: [i16]) -> bool {
-    let score = w.score(frame)
-    let loudest: i32 = 0
-    for p in w.peaks { loudest = std.num.max(loudest, p) }
-    score >= w.threshold && loudest >= MIN_PEAK
+pub fn Wake.hears(mut w: Wake, frame: [i16], mut stats: WakeStats) -> bool needs { Recording, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let heard = WakeFrame { score: w.score(frame), loudest: 0 }
+    let took = std.sys.Clock.now() - start
+    for p in w.peaks { heard.loudest = std.num.max(heard.loudest, p) }
+    stats.hear(frame, heard, w.threshold, took)
+    heard.score >= w.threshold && heard.loudest >= MIN_PEAK
 }

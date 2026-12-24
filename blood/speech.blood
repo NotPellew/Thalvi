@@ -71,6 +71,9 @@ pub struct Transcript {
     priv open: bool = false
     /// Finished stretches so far.
     pub finals: u64 = 0
+    /// The finished texts that `Capture.read` has not seen yet, and whether an unfinished one had words.
+    priv fresh: Vec<str> = []
+    priv had_partial: bool = false
 }
 
 /// A finished text, to show instead of what was heard.
@@ -79,9 +82,10 @@ pub fn Transcript.of(text: str) -> Transcript { Transcript { done: text.clone() 
 pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
     match event {
         .Started => t.open = true
-        .Partial(text) => { t.open = true; t.partial = text.clone() }
+        .Partial(text) => { t.open = true; t.partial = text.clone(); if has_words(text) { t.had_partial = true } }
         .Final(text) => {
             t.done = joined(t.done, text)
+            t.fresh.push(text.clone())
             t.partial = ""
             t.open = false
             t.finals += 1

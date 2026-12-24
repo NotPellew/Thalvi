@@ -51,6 +51,27 @@ pub enum ModelFailure {
     NotUnpacked { why: str },
 }
 
+/// Thalvi's name for it in the metrics.
+priv fn ModelFailure.kind(f: ModelFailure) -> str {
+    match f {
+        .Connect { .. } => "connect"
+        .Timeout => "timeout"
+        .Refused { status } => "status:$status"
+        .Certificate => "tls"
+        .Broken => "body"
+        .Cancelled => "cancelled"
+        .Damaged { .. } => "checksum"
+        .DiskFull | .Denied | .Unsaved { .. } => "io"
+        .NotUnpacked { .. } => "unpack"
+    }
+}
+
+/// Tells how a download went that began at `begun`. Like Thalvi, it leaves out one that the user cancelled.
+priv fn downloaded_metric(event: Event, failed: Option<ModelError>, begun: u64, details: [(str, Detail)]) needs { Recording, std.sys.Clock } {
+    let outcome = if failed is .Some(e) { if e.failure is .Cancelled { return } else { e.failure.kind() } } else { "ok" }
+    metric(event, outcome, .Some(std.sys.Clock.now() - begun), details)
+}
+
 /// Why a file could not be provided.
 pub struct ModelError {
     pub kind: ModelKind

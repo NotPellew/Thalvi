@@ -321,8 +321,8 @@ int32_t gnome_window_terminal(uint64_t) {
 }
 
 // The text stays for the user to paste it, so nothing is to be put back.
-int32_t gnome_clipboard_restore(void) {
-    return 0;
+int32_t gnome_clipboard_restore(uint64_t *, size_t) {
+    return NOTHING_KEPT;
 }
 
 int32_t gnome_app_focus(const char *, size_t, const char *, size_t, const char *, size_t) {

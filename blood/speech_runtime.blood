@@ -22,7 +22,14 @@ priv fn has_runtime(data: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(
 
 /// Downloads what the speech model `model` misses: ONNX Runtime, unpacked with the system's `tar`, and the model's files.
 /// `progress` is told each new percent, of each of the two anew. It blocks until all is there.
-pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
+pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
+    let begun = std.sys.Clock.now()
+    let failed: Option<ModelError> = try { fetch_speech(model, data, tar, progress)?; .None } catch { e => .Some(e) }
+    downloaded_metric(.SpeechDownload, failed, begun, [("model", .Word(model.key()))])
+    if failed.take() is .Some(e) { fail e }
+}
+
+priv fn fetch_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
     if !has_runtime(data) {
         let (archive, library) = runtime_archive()
         fetch_models([archive.clone()], data, progress)?

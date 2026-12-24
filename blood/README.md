@@ -66,6 +66,10 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   the settings that were edited, keeps what it does not know, refuses what Thalvi would refuse (`check.blood` repeats the rules of
   `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
   copies and deletes saved dictations.
+- **Recordings:** what the settings `recordings` (`metrics`, `text`, `audio`) switch on goes to `recordings` in Thalvi's data folder,
+  in Thalvi's files and form, so that its own summary reads Blood's lines too; `"app":"blood"` marks them. A task of its own
+  writes them (`record.blood`), so that dictating never waits. `capture.blood` follows one dictation, and `wake_stats.blood` the
+  wake word's scores.
 - **Installer:** a per-user one for Windows, and an archive with an install script for Linux, beside a released Thalvi. See
   [Packages](#packages).
 - **Start at login:** `thalvi login on` in an installed copy, off by default. The choice is Blood's own (`blood.json` beside the
@@ -121,7 +125,11 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 - Updates: the code is there and switched off. See [Packages](#packages).
 - Whisper Turbo, and the graphics card for speech models.
-- The settings `recordings` (`metrics`, `text`, `audio`), `desktop_control` and `control_key`: Blood records nothing and has no Control key.
+- The settings `desktop_control` and `control_key`: Blood has no Control key.
+- In the recordings: the 480 ms before a key was pressed, which Blood does not keep; the device's part of a sound's delay and the
+  stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
+  `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
+  because Blood does none of that. A microphone that does not open is told once, not at every try.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.

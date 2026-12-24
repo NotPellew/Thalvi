@@ -81,6 +81,8 @@ pub struct Overlay {
     priv endings: Option<Endings>
     priv stage: Stage
     priv visible: bool
+    /// Whether showing it failed the last time.
+    priv failed: bool
     priv tray: Tray
     /// What the tray shows while nothing goes on.
     priv rest: Mood
@@ -106,6 +108,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         endings: .None
         stage: .Done("")
         visible: false
+        failed: false
         tray: Tray {}
         rest: .Listening
         can_copy: false
@@ -159,7 +162,9 @@ priv fn Overlay.dress(mut o: Overlay) {
 }
 
 /// Shows a new stage at once.
-pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
+pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Clock } {
+    let asked = std.sys.Clock.now()
+    let hidden = !o.visible
     if stage is .Listening { o.ripple = Ripple {} }
     // A key's answer can be the first thing shown, on another monitor than the last dictation.
     if stage is .Listening || !o.visible { o.place() }
@@ -169,10 +174,14 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
     o.draw(transcript)
+    if !hidden || !o.used { return }
+    if o.visible { metric(.OverlayShown, "ok", .Some(std.sys.Clock.now() - asked), []) }
+    else if !o.failed { metric(.OverlayShown, "the window could not be shown", .Some(std.sys.Clock.now() - asked), []) }
+    o.failed = !o.visible
 }
 
 /// Changes what the pill says while the dictation goes on.
-pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
+pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Clock } {
     if o.stage != stage { o.show(move stage, transcript) }
 }
 
