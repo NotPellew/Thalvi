@@ -57,9 +57,16 @@ jobs:
             fi
           fi
           if base=$(git rev-parse -q --verify 'refs/tags/verified^{commit}'); then
-            git merge-base --is-ancestor "$base" "$GITHUB_SHA" ||
-              { echo "::error::verified ($base) is not an ancestor of $GITHUB_SHA, so there is no range to test; run on a commit that contains it"; exit 1; }
-            echo "Testing the commits since verified ($base)." | tee -a "$GITHUB_STEP_SUMMARY"
+            if git merge-base --is-ancestor "$base" "$GITHUB_SHA"; then
+              echo "Testing the commits since verified ($base)." | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [[ $GITHUB_EVENT_NAME == workflow_dispatch && $SCOPE != all ]]; then
+              # A scoped run never moves verified, so its branch may not contain it; test from the merge base.
+              base=$(git merge-base "$base" "$GITHUB_SHA")
+              echo "verified is not an ancestor of $GITHUB_SHA; this scoped run tests from the merge base $base." | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::verified ($base) is not an ancestor of $GITHUB_SHA, so there is no range to test; run on a commit that contains it"
+              exit 1
+            fi
           else
             # The first run has no verified tag, so it tests the change that just landed.
             base=$(git rev-parse "$GITHUB_SHA^")
