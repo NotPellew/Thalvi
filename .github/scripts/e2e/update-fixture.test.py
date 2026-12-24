@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the fixture reads the Plain look's colours from the app's own palette sources."""
+"""Check the fixture's Plain colours come from the app's palette sources, and its Windows stages hand over state."""
 
 import importlib.util
 import json
@@ -42,6 +42,43 @@ class PlainBackground(unittest.TestCase):
                     palette = {"plain": {"dark": {"background": dark}, "light": {"background": light}}}
                     (home / "palette.json").write_text(json.dumps(palette), encoding="utf-8")
                     self.assertEqual(update.plain_background(update.palette_source()), [light, dark])
+
+
+class WindowsStages(unittest.TestCase):
+    def test_separate_stages_serve_what_was_built_and_signed_at_the_baked_address(self):
+        feeds, served = [], {}
+
+        def build(_app, work, feed, public_key, version):
+            feeds.append(feed)
+            package = work / version
+            package.write_text(f"{version} for {public_key}", encoding="utf-8")
+            return package
+
+        def smoke(_what, command, _seconds):
+            with update.urlopen(update.Request(f"{origin}/offer/success", method="POST"), timeout=5):
+                pass
+            with update.urlopen(feeds[0], timeout=5) as reply:
+                offer = json.load(reply)["platforms"].popitem()[1]
+            with update.urlopen(offer["url"], timeout=5) as reply:
+                served.update(package=reply.read().decode(), signature=offer["signature"],
+                              installer=Path(command[command.index("-Installer") + 1]).name)
+
+        origin = f"http://127.0.0.1:{update.WINDOWS_FEED_PORT}"
+        keys = iter([("secret-key", "public-key"), ("other-key", "unused")])
+        with tempfile.TemporaryDirectory() as scratch, \
+                patch.multiple(update, keys=lambda _app: next(keys), build=build, stage=smoke,
+                               sign=lambda _app, key, package: f"{key} signed {package.name}",
+                               end_windows_leftovers=lambda: None):
+            work, out = Path(scratch) / "work", Path(scratch) / "out"
+            for name in ("build-a", "build-b", "update"):
+                update.windows_stage(name, work, out)
+            self.assertEqual(feeds, [f"{origin}/latest.json"] * 2)
+            self.assertEqual(served, {"package": f"{update.VERSION_B} for public-key",
+                                      "signature": f"secret-key signed {update.VERSION_B}",
+                                      "installer": update.VERSION_A})
+            for file in [*work.iterdir(), *out.iterdir()]:
+                text = file.read_text(encoding="utf-8")
+                self.assertFalse("secret-key\"" in text or "other-key\"" in text, f"{file.name} kept a private key")
 
 
 if __name__ == "__main__":
