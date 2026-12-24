@@ -20,10 +20,12 @@ fn keycode(key: &KeyName) -> i64 {
     i64::from(key.scan_code()) + 8
 }
 
-/// How Thalvi names `key` to Hyprland. `unbind` removes every bind whose key is spelled the same,
-/// so by keycode Thalvi's binds go without the user's `F9`.
-fn code_name(key: &KeyName) -> String {
-    format!("code:{}", keycode(key))
+/// Every way a bind can name `key`, in the order Thalvi prefers them. `unbind` removes all binds
+/// with one spelling, so Thalvi takes one the user's binds do not use.
+fn spellings(key: &KeyName) -> [String; 3] {
+    let name = key.to_string();
+    let lower = name.to_ascii_lowercase();
+    [format!("code:{}", keycode(key)), name, lower]
 }
 
 /// One bind Thalvi asks of Hyprland: a key without modifiers that runs `command`.
@@ -36,13 +38,10 @@ struct Bind {
 }
 
 impl Bind {
-    fn keyword(&self) -> String {
+    /// The command that adds this bind with its key spelled as `name`.
+    fn keyword(&self, name: &str) -> String {
         let bind = if self.release { "bindrti" } else { "bind" };
-        format!(
-            "keyword {bind} , {}, exec, {}",
-            code_name(&self.key),
-            self.command
-        )
+        format!("keyword {bind} , {name}, exec, {}", self.command)
     }
 
     /// Whether `row` is this very bind.
@@ -88,9 +87,13 @@ impl Row {
         }
     }
 
+    fn names_thalvi(&self) -> bool {
+        self.arg.to_ascii_lowercase().contains("thalvi")
+    }
+
     /// Whether the bind runs Thalvi's own program, whoever wrote it.
     fn runs_thalvi(&self) -> bool {
-        self.dispatcher == "exec" && self.arg.to_ascii_lowercase().contains("thalvi")
+        self.dispatcher == "exec" && self.names_thalvi()
     }
 
     /// Whether the bind reports one of Thalvi's hold key rows, whoever wrote it.
@@ -188,40 +191,76 @@ fn wanted(exe: &Path, keys: &[KeyBind]) -> Result<Vec<Bind>, HostError> {
 }
 
 /// What Hyprland needs to hold every wanted bind.
+#[derive(Default)]
 struct Changes<'a> {
-    /// Keys whose previous binds are obsolete or left over from a missing executable.
-    replace: Vec<&'a KeyName>,
-    add: Vec<&'a Bind>,
+    /// Spellings that only obsolete binds of Thalvi or leftovers from a missing executable use.
+    unbind: Vec<String>,
+    /// Each bind to add, with the spelling of its key.
+    add: Vec<(String, &'a Bind)>,
 }
 
-/// The binds of `wanted` that Hyprland lacks, or the notice why they cannot be added: another bind
-/// holds a key, or a hold bind that Thalvi did not add does. A bind identical to a wanted one is
-/// adopted, so it is neither added again nor in the way, and a leftover is replaced.
+/// The binds of `wanted` that Hyprland lacks, or the notice why they cannot be added: a hold bind
+/// that Thalvi did not add holds a key, or the user's binds leave no spelling of it. Any other bind
+/// of the user's shares the key. A bind identical to a wanted one is adopted, so it is neither added
+/// again nor in the way, and a leftover is replaced.
 fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Changes<'a>, String> {
     let mut keys: Vec<&KeyName> = wanted.iter().map(|bind| &bind.key).collect();
     keys.dedup();
-    let (mut doubled, mut control_doubled, mut taken, mut replace) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut doubled, mut control_doubled, mut taken) = (Vec::new(), Vec::new(), Vec::new());
+    let mut changes = Changes::default();
     for key in keys {
-        let (leftovers, others): (Vec<_>, Vec<_>) =
+        let (stale, others): (Vec<_>, Vec<_>) =
             rows.iter().filter(|row| row.on(key)).partition(|row| {
                 row.is_leftover()
                     || (owned.iter().any(|bind| bind.is(row))
                         && !wanted.iter().any(|bind| bind.is(row)))
             });
-        let conflicts: Vec<_> = others
+        let foreign: Vec<_> = others
             .into_iter()
             .filter(|row| !wanted.iter().any(|bind| bind.is(row)))
             .collect();
-        if !leftovers.is_empty() {
-            replace.push(key);
-        }
-        if conflicts.iter().any(|row| row.is_thalvi_hold()) {
+        if foreign.iter().any(|row| row.is_thalvi_hold()) {
             doubled.push(key.to_string());
-        } else if conflicts.iter().any(|row| row.is_thalvi_control()) {
+            continue;
+        }
+        if foreign.iter().any(|row| row.is_thalvi_control()) {
             control_doubled.push(key.to_string());
-        } else if !conflicts.is_empty() {
+            continue;
+        }
+        let foreign_uses = |name: &str| foreign.iter().any(|row| row.spelled() == name);
+        let (stuck, removable): (Vec<_>, Vec<_>) = stale
+            .into_iter()
+            .partition(|row| foreign_uses(&row.spelled()));
+        let mut unbind: Vec<String> = Vec::new();
+        for row in removable {
+            if !unbind.contains(&row.spelled()) {
+                unbind.push(row.spelled());
+            }
+        }
+        let add: Vec<&Bind> = wanted
+            .iter()
+            .copied()
+            .filter(|bind| {
+                bind.key == *key
+                    && !rows
+                        .iter()
+                        .any(|row| bind.is(row) && !unbind.contains(&row.spelled()))
+            })
+            .collect();
+        let free = spellings(key).into_iter().find(|name| !foreign_uses(name));
+        // A stuck leftover runs nothing, but an obsolete bind of this Thalvi would start a second action.
+        if foreign.iter().any(|row| row.names_thalvi())
+            || stuck.iter().any(|row| !row.is_leftover())
+            || (free.is_none() && !add.is_empty())
+        {
             taken.push(key.to_string());
+            continue;
+        }
+        changes.unbind.extend(unbind);
+        if let Some(name) = free {
+            changes
+                .add
+                .extend(add.into_iter().map(|bind| (name.clone(), bind)));
         }
     }
     let mut notices = Vec::new();
@@ -250,14 +289,7 @@ fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Cha
     if !notices.is_empty() {
         return Err(notices.join(" "));
     }
-    Ok(Changes {
-        add: wanted
-            .iter()
-            .copied()
-            .filter(|bind| replace.contains(&&bind.key) || !rows.iter().any(|row| bind.is(row)))
-            .collect(),
-        replace,
-    })
+    Ok(changes)
 }
 
 /// Successful watches, in installation order. The newest watch for a key owns that key while
@@ -314,24 +346,16 @@ impl<R: CommandRunner> Shared<R> {
     /// Adds the binds Hyprland lacks, after checking that nothing else holds their keys.
     fn ensure(&self, wanted: &[&Bind], owned: &[&Bind]) -> Result<(), HostError> {
         let rows = self.rows()?;
-        let Changes {
-            replace,
-            add: missing,
-        } = missing(wanted, &rows, owned).map_err(HostError::Unsupported)?;
-        if missing.is_empty() {
+        let Changes { unbind, add } =
+            missing(wanted, &rows, owned).map_err(HostError::Unsupported)?;
+        if unbind.is_empty() && add.is_empty() {
             return Ok(());
         }
-        let mut changed: Vec<String> = Vec::new();
-        for row in &rows {
-            if replace.iter().any(|key| row.on(key)) && !changed.contains(&row.spelled()) {
-                changed.push(row.spelled());
-            }
-        }
-        let mut commands: Vec<String> = changed
+        let mut commands: Vec<String> = unbind
             .iter()
-            .map(|key| format!("keyword unbind , {key}"))
+            .map(|name| format!("keyword unbind , {name}"))
             .collect();
-        commands.extend(missing.iter().map(|bind| bind.keyword()));
+        commands.extend(add.iter().map(|(name, bind)| bind.keyword(name)));
         let batch = commands.join("; ");
         let refusal = match self.run.run("hyprctl", &["--batch", &batch], None) {
             Ok(reply) => {
@@ -351,22 +375,24 @@ impl<R: CommandRunner> Shared<R> {
             Err(error) => error.to_string(),
         };
         // Some commands may have succeeded. Put back the owned bindings the batch replaced.
-        for bind in &missing {
-            let name = code_name(&bind.key);
-            if !changed.contains(&name)
-                && (replace.contains(&&bind.key) || !owned.iter().any(|old| old.key == bind.key))
+        let mut changed = unbind.clone();
+        for (name, bind) in &add {
+            let replaced = spellings(&bind.key)
+                .iter()
+                .any(|name| unbind.contains(name));
+            if !changed.contains(name) && (replaced || !owned.iter().any(|old| old.key == bind.key))
             {
-                changed.push(name);
+                changed.push(name.clone());
             }
         }
         self.unbind(&changed);
         let mut restore = Vec::new();
-        for bind in owned {
-            if replace.contains(&&bind.key) && rows.iter().any(|row| bind.is(row)) {
-                let command = bind.keyword();
-                if !restore.contains(&command) {
-                    restore.push(command);
-                }
+        for row in &rows {
+            let name = row.spelled();
+            if changed.contains(&name)
+                && let Some(bind) = owned.iter().find(|bind| bind.is(row))
+            {
+                restore.push(bind.keyword(&name));
             }
         }
         if !restore.is_empty()
@@ -862,7 +888,7 @@ mod tests {
         keys.iter()
             .enumerate()
             .flat_map(|(row, bind)| {
-                let key = code_name(&bind.key);
+                let [key, ..] = spellings(&bind.key);
                 let mut binds = vec![(key.clone(), false, format!("'{exe}' key {row} down"))];
                 if bind.mode == KeyMode::Hold {
                     binds.push((key, true, format!("'{exe}' key {row} up")));
@@ -1019,46 +1045,102 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_user_bind_on_the_same_key_survives_quitting_and_changing_the_key() {
-        for (name, user, separable) in [
-            ("plain bind", row("F9", false, "exec", "obs"), true),
-            ("release bind", row("F9", true, "exec", "obs"), true),
-            ("lowercase key name", row("f9", false, "exec", "obs"), true),
-            // `unbind` cannot tell this one from Thalvi's.
-            ("same keycode", row("code:75", false, "exec", "obs"), false),
-        ] {
-            for changed in [None, Some([hold("F8"), write("F10")])] {
-                let installed = Installed::default();
-                let hypr = Compositor::new(Vec::new());
-                let (old, notices) = bind_keys(&hypr, &installed, EXE, &defaults());
-                hypr.binds.lock().unwrap().push(user.clone());
-                let new = changed
-                    .as_ref()
-                    .map(|keys| bind_keys(&hypr, &installed, EXE, keys).0.unwrap());
-                drop(old.unwrap());
+    /// A user's binds on F9, and the spelling that leaves Thalvi.
+    fn shared_f9() -> [(&'static str, Vec<serde_json::Value>, &'static str); 5] {
+        let user = |key: &str| row(key, false, "exec", "obs");
+        [
+            ("key name", vec![user("F9")], "code:75"),
+            (
+                "release bind",
+                vec![row("F9", true, "exec", "obs")],
+                "code:75",
+            ),
+            ("lower case", vec![user("f9")], "code:75"),
+            ("keycode", vec![user("code:75")], "F9"),
+            ("keycode and name", vec![user("code:75"), user("F9")], "f9"),
+        ]
+    }
 
-                let mut expected =
-                    changed.map_or_else(Vec::new, |keys| bound_by_thalvi(EXE, &keys));
-                expected.push((
-                    spelling(&user),
-                    user["release"].as_bool().unwrap(),
-                    "obs".to_owned(),
-                ));
-                if !separable {
-                    expected.extend(bound_by_thalvi(EXE, &[hold("F9")]));
-                }
-                let mut bound = hypr.bound();
-                bound.sort();
-                expected.sort();
-                assert_eq!(bound, expected, "{name}, key changed: {}", new.is_some());
-                assert_eq!(
-                    notices.try_iter().any(|notice| notice
-                        == "Thalvi could not remove its hold key binds from Hyprland: another bind also uses code:75. They stay until Hyprland reloads its config."),
-                    !separable,
-                    "{name}"
-                );
-            }
+    #[test]
+    fn a_user_bind_on_the_same_key_shares_it_and_survives_every_release() {
+        let sorted = |mut binds: Vec<(String, bool, String)>| {
+            binds.sort();
+            binds
+        };
+        for (name, user, spelled) in shared_f9() {
+            let users = Compositor::new(user.clone()).bound();
+            let shared = || {
+                let mut binds = users.clone();
+                binds.extend([
+                    (spelled.to_owned(), false, format!("'{EXE}' key 0 down")),
+                    (spelled.to_owned(), true, format!("'{EXE}' key 0 up")),
+                ]);
+                sorted(binds)
+            };
+            let hypr = Compositor::new(user.clone());
+            let installed = Installed::default();
+            let (source, mut events, reports) = follow_start(&hypr, &installed, &[hold("F9")]);
+            let watch = source.and_then(watching).unwrap();
+            assert_eq!(sorted(hypr.bound()), shared(), "{name}");
+
+            // A reload leaves only what the config binds.
+            hypr.binds.lock().unwrap().clone_from(&user);
+            events.write_all(b"configreloaded>>\n").unwrap();
+            assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Working);
+            assert_eq!(sorted(hypr.bound()), shared(), "{name}: reloaded");
+
+            // The write row takes the key over, and its refused save gives it back.
+            let (changed, _) = bind_keys(&hypr, &installed, EXE, &[hold("F8"), write("F9")]);
+            assert!(changed.is_ok(), "{name}");
+            drop(changed);
+            assert_eq!(sorted(hypr.bound()), shared(), "{name}: change undone");
+            *hypr.refuses.lock().unwrap() = Some("code:74");
+            let (refused, _) = bind_keys(&hypr, &installed, EXE, &[write("F9"), hold("F8")]);
+            assert!(refused.is_err(), "{name}");
+            assert_eq!(sorted(hypr.bound()), shared(), "{name}: change refused");
+
+            drop(watch);
+            assert_eq!(hypr.bound(), users, "{name}: quit");
+        }
+    }
+
+    #[test]
+    fn a_user_bind_added_later_in_thalvis_spelling_is_never_unbound() {
+        for (user, separable) in [("F9", true), ("f9", true), ("code:75", false)] {
+            let hypr = Compositor::new(Vec::new());
+            let installed = Installed::default();
+            let (watch, notices) = bind_keys(&hypr, &installed, EXE, &[hold("F9")]);
+            hypr.binds
+                .lock()
+                .unwrap()
+                .push(row(user, false, "exec", "obs"));
+            // An old bind that cannot go would start a second action beside the new one.
+            let (changed, _) = bind_keys(&hypr, &installed, EXE, &[write("F8"), hold("F9")]);
+            assert_eq!(
+                changed.err(),
+                (!separable).then(|| HostError::Unsupported(
+                    "F9 is already bound in Hyprland. Pick another key or remove that bind."
+                        .to_owned()
+                )),
+                "{user}"
+            );
+            drop(watch);
+            let mut expected = if separable {
+                Vec::new()
+            } else {
+                bound_by_thalvi(EXE, &[hold("F9")])
+            };
+            expected.push((user.to_owned(), false, "obs".to_owned()));
+            let mut bound = hypr.bound();
+            bound.sort();
+            expected.sort();
+            assert_eq!(bound, expected, "{user}");
+            assert_eq!(
+                notices.try_iter().any(|notice| notice
+                    == "Thalvi could not remove its hold key binds from Hyprland: another bind also uses code:75. They stay until Hyprland reloads its config."),
+                !separable,
+                "{user}"
+            );
         }
     }
 
@@ -1114,6 +1196,23 @@ mod tests {
             drop(watch);
             assert_eq!(hypr.bound(), [], "{name}: the watch owns the replacements");
         }
+
+        // A crash left binds beside the user's: they go, unless that would take the user's too.
+        for (user, leftover, left) in [
+            ("F9", "code:75", 1),
+            ("code:75", "F9", 1),
+            ("code:75", "code:75", 2),
+        ] {
+            let hypr = Compositor::new(vec![
+                row(user, false, "exec", "obs"),
+                row(leftover, false, "exec", &format!("'{gone}' key 0 down")),
+            ]);
+            let (watch, _) = bind_keys(&hypr, &Installed::default(), EXE, &[hold("F9")]);
+            assert_eq!(hypr.bound().len(), left + 2, "{user}, {leftover}");
+            drop(watch.unwrap());
+            assert_eq!(hypr.bound().len(), left, "{user}, {leftover}");
+            assert_eq!(hypr.bound()[0].2, "obs", "{user}, {leftover}");
+        }
     }
 
     #[test]
@@ -1134,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_another_bind_holds_is_refused_and_nothing_is_bound() {
+    fn a_key_that_cannot_be_shared_is_refused_and_nothing_is_bound() {
         let taken = |key: &str| {
             format!("{key} is already bound in Hyprland. Pick another key or remove that bind.")
         };
@@ -1143,35 +1242,36 @@ mod tests {
                 "Hyprland already binds {keys} to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them."
             )
         };
+        let every_spelling = |code: &str, name: &str| {
+            [code, name, &name.to_ascii_lowercase()]
+                .map(|key| row(key, false, "exec", "obs key 0 down"))
+                .to_vec()
+        };
         let cases = [
             (
-                "another program's bind on the dictate key",
-                vec![row("F9", false, "exec", "obs --start")],
+                "user binds in every spelling of a key",
+                every_spelling("code:75", "F9"),
                 taken("F9"),
             ),
             (
-                "a bind of another dispatcher on the write key",
-                vec![row("F10", false, "togglefloating", "")],
-                taken("F10"),
-            ),
-            (
-                "the key's name in lower case",
-                vec![row("f9", false, "exec", "x")],
-                taken("F9"),
-            ),
-            (
-                "the key's keycode",
-                vec![row("code:75", false, "exec", "x")],
-                taken("F9"),
-            ),
-            (
-                "both keys",
-                vec![
-                    row("F9", false, "exec", "x"),
-                    row("F10", false, "exec", "y"),
-                ],
+                "user binds in every spelling of both keys",
+                [
+                    every_spelling("code:75", "F9"),
+                    every_spelling("code:76", "F10"),
+                ]
+                .concat(),
                 "F9 and F10 are already bound in Hyprland. Pick other keys or remove those binds."
                     .to_owned(),
+            ),
+            (
+                "a hand-written line for another Thalvi command",
+                vec![row("F9", false, "exec", "thalvi-desktop cancel")],
+                taken("F9"),
+            ),
+            (
+                "a bind of another dispatcher that names Thalvi",
+                vec![row("F10", false, "event", "thalvi-blood-12-0-down")],
+                taken("F10"),
             ),
             (
                 "hand-written Thalvi binds on both keys",
@@ -1190,16 +1290,12 @@ mod tests {
                 thalvi("F9"),
             ),
             (
-                "another program's bind that ends in a word like the hold commands",
-                vec![row("F9", false, "exec", "obs key 0 down")],
-                taken("F9"),
-            ),
-            (
-                "a hand-written Thalvi bind next to another program's on another key",
-                vec![
-                    row("F9", false, "exec", "thalvi-desktop key 0 down"),
-                    row("F10", false, "exec", "x"),
-                ],
+                "a hand-written Thalvi bind next to a key with no spelling left",
+                [
+                    vec![row("F9", false, "exec", "thalvi-desktop key 0 down")],
+                    every_spelling("code:76", "F10"),
+                ]
+                .concat(),
                 format!("{} {}", thalvi("F9"), taken("F10")),
             ),
         ];
@@ -1413,20 +1509,21 @@ mod tests {
         restored.sort();
         assert_eq!(restored, expected);
 
-        // F7 is taken by another bind: the change is refused and the keys in use stay.
+        // Another Thalvi holds F7: the change is refused and the keys in use stay.
+        let other = "thalvi-desktop key 0 down";
         hypr.binds
             .lock()
             .unwrap()
-            .push(row("F7", false, "exec", "obs"));
+            .push(row("F7", false, "exec", other));
         let (refused, _) = bind_keys(&hypr, &installed, EXE, &[hold("F7"), write("F10")]);
         assert!(refused.is_err());
         assert_eq!(
             hypr.bound().len(),
             5,
-            "the keys in use and the other program's bind"
+            "the keys in use and the other Thalvi's bind"
         );
         drop(new);
-        assert_eq!(hypr.bound(), [("F7".to_owned(), false, "obs".to_owned())]);
+        assert_eq!(hypr.bound(), [("F7".to_owned(), false, other.to_owned())]);
     }
 
     #[test]
@@ -1533,7 +1630,8 @@ mod tests {
     #[test]
     fn dropping_a_never_bound_watch_leaves_the_earlier_watch_owning_its_keys() {
         let installed = Installed::default();
-        let hypr = Compositor::new(vec![row("F7", false, "exec", "obs")]);
+        let other = "thalvi-desktop key 0 down";
+        let hypr = Compositor::new(vec![row("F7", false, "exec", other)]);
         let (earlier, _) = bind_keys(&hypr, &installed, EXE, &[hold("F9")]);
         let earlier = earlier.unwrap();
         let (source, mut events, reports) =
@@ -1556,7 +1654,7 @@ mod tests {
         );
         assert_eq!(hypr.bound().len(), 3, "the earlier watch still owns F9");
         drop(earlier);
-        assert_eq!(hypr.bound(), [("F7".to_owned(), false, "obs".to_owned())]);
+        assert_eq!(hypr.bound(), [("F7".to_owned(), false, other.to_owned())]);
     }
 
     struct Following {
@@ -1736,18 +1834,37 @@ mod tests {
     }
 
     #[test]
-    fn a_control_key_another_bind_holds_is_refused_and_nothing_is_bound() {
-        let hypr = Compositor::new(vec![row("F11", false, "exec", "obs --start")]);
-        let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
-        assert_eq!(
-            watch.err(),
-            Some(HostError::Unsupported(
-                "F11 is already bound in Hyprland. Pick another key or remove that bind."
-                    .to_owned()
-            ))
-        );
-        assert_eq!(hypr.commands(), ["hyprctl -j binds"]);
-        assert_eq!(hypr.bound().len(), 1);
+    fn a_control_key_shares_the_users_bind_until_no_spelling_is_left() {
+        let mut users = Vec::new();
+        for (user, spelled) in [
+            ("code:95", Some("F11")),
+            ("F11", Some("f11")),
+            ("f11", None),
+        ] {
+            users.push(row(user, false, "exec", "obs"));
+            let hypr = Compositor::new(users.clone());
+            let (watch, _) = bind_control_key(&hypr, &Installed::default(), EXE, "F11");
+            assert_eq!(
+                watch.as_ref().err(),
+                spelled
+                    .is_none()
+                    .then(|| HostError::Unsupported(
+                        "F11 is already bound in Hyprland. Pick another key or remove that bind."
+                            .to_owned()
+                    ))
+                    .as_ref(),
+                "{user}"
+            );
+            assert_eq!(
+                hypr.bound().get(users.len()),
+                spelled
+                    .map(|key| (key.to_owned(), false, format!("'{EXE}' control-toggle")))
+                    .as_ref(),
+                "{user}"
+            );
+            drop(watch);
+            assert_eq!(*hypr.binds.lock().unwrap(), users, "{user}");
+        }
     }
 
     #[test]
