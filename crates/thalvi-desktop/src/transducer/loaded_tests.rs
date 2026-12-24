@@ -30,7 +30,7 @@ fn echoed(from: &str, name: &str, elements: i64, dims: &[i64]) -> Given {
     }
 }
 
-/// A model with the first `count` of `given` as its outputs.
+/// A model that works out all of `given` and has the first `count` as its outputs.
 fn giving(
     count: usize,
     given: Vec<Given>,
@@ -39,10 +39,9 @@ fn giving(
 ) -> Vec<u8> {
     let (nodes, infos): (Vec<_>, Vec<_>) = given
         .into_iter()
-        .take(count)
         .map(|given| (given.node, given.info))
         .unzip();
-    model(&nodes, inputs, &infos, metadata)
+    model(&nodes, inputs, &infos[..count], metadata)
 }
 
 /// What a model gives; [`Self::fitting`] is one that works.

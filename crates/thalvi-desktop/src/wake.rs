@@ -779,7 +779,12 @@ mod tests {
             melspectrogram(&mut ragged, &[0.0; MEL_BINS + 1]),
             Err(WakeError::Inference(_))
         ));
-        let nothing = model(&[], &[value_info("x", FLOATS, &[1, 32])], &[], &[]);
+        let nothing = model(
+            &[node("Identity", &["x"], "y", &[])],
+            &[value_info("x", FLOATS, &[1, 32])],
+            &[],
+            &[],
+        );
         assert!(matches!(
             melspectrogram(&mut session("nothing.onnx", nothing), &[0.0; MEL_BINS]),
             Err(WakeError::Inference(_))
