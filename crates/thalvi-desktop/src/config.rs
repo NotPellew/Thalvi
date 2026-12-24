@@ -809,8 +809,8 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "start_at_login",
     "show_in_menu",
     "keys",
-    "desktop_control",
     "control_key",
+    "desktop_control",
     "audio",
     "writing",
     "gnome_paste",
@@ -1298,6 +1298,56 @@ mod tests {
         ] {
             let refused = loaded(json, &HYPRLAND()).unwrap_err();
             assert!(refused.contains(because), "{json}: {refused}");
+        }
+    }
+
+    #[test]
+    fn the_control_key_is_read_before_desktop_control_is_checked_against_it() {
+        let accept = |_: &[KeyBind]| -> Result<(), HostError> { Ok(()) };
+        // (desktop, the default Control key another shortcut takes, the Control key moved to)
+        for (desktop, taken, moved) in [(HYPRLAND, "F11", "F7"), (WINDOWS, "Alt+KeyC", "F7")] {
+            let defaults = desktop();
+            let json = format!(
+                r#"{{"keys": [{{"action": "audio", "mode": "hold", "key": "{taken}"}}], "desktop_control": true, "control_key": "{moved}"}}"#
+            );
+            let LoadedConfig {
+                config, unreadable, ..
+            } = load_with(Path::new("desktop.json"), &json, &defaults, accept)
+                .unwrap_or_else(|error| panic!("{json}: {error}"));
+            assert!(config.desktop_control, "{json}: {unreadable:?}");
+            assert_eq!(config.control_key.to_string(), moved, "{json}");
+            assert!(unreadable.is_empty(), "{json}: {unreadable:?}");
+
+            let written = config
+                .serialize_for(serde_json::value::Serializer, &defaults)
+                .unwrap()
+                .to_string();
+            let LoadedConfig {
+                config: again,
+                unreadable,
+                ..
+            } = load_with(Path::new("desktop.json"), &written, &defaults, accept)
+                .unwrap_or_else(|error| panic!("{written}: {error}"));
+            assert_eq!(again, config, "{written}");
+            assert!(unreadable.is_empty(), "{written}: {unreadable:?}");
+
+            let conflict = format!(
+                r#"{{"keys": [{{"action": "audio", "mode": "hold", "key": "{moved}"}}], "desktop_control": true, "control_key": "{moved}"}}"#
+            );
+            let LoadedConfig {
+                config, unreadable, ..
+            } = load_with(Path::new("desktop.json"), &conflict, &defaults, accept)
+                .unwrap_or_else(|error| panic!("{conflict}: {error}"));
+            assert!(!config.desktop_control, "{conflict}");
+            assert_eq!(unreadable.len(), 1, "{conflict}: {unreadable:?}");
+            assert_eq!(unreadable[0].key, "desktop_control", "{conflict}");
+            assert!(
+                unreadable[0]
+                    .reason
+                    .contains(&format!("{moved} is already assigned")),
+                "{conflict}: {}",
+                unreadable[0].reason
+            );
         }
     }
 
