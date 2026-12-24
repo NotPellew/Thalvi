@@ -50,6 +50,7 @@ struct Outputs {
     kind: EncoderKind,
     encoder: usize,
     decoder: usize,
+    joiner: usize,
     channels: i64,
     scores: usize,
 }
@@ -65,6 +66,7 @@ impl Outputs {
             kind,
             encoder,
             decoder: 4,
+            joiner: 1,
             channels: CHANNELS,
             scores,
         }
@@ -148,7 +150,8 @@ impl Outputs {
             value_info("encoded", FLOATS, &[1, CHANNELS, 1]),
             value_info("predicted", FLOATS, &[1, HIDDEN, 1]),
         ];
-        giving(1, vec![fixed("scores", &dims, &scores)], &inputs, &[])
+        let given = vec![fixed("scores", &dims, &scores)];
+        giving(self.joiner, given, &inputs, &[])
     }
 
     /// Loads the model from a folder and has it hear a second of a voice-like buzz.
@@ -213,6 +216,10 @@ fn a_model_that_gives_too_little_or_the_wrong_sizes_is_refused_or_fails_the_reco
         decoder: 3,
         ..Outputs::fitting(CacheAware)
     };
+    let joiner = Outputs {
+        joiner: 0,
+        ..Outputs::fitting(CacheAware)
+    };
     for (name, outputs, message) in [
         (
             "no cache length",
@@ -230,6 +237,7 @@ fn a_model_that_gives_too_little_or_the_wrong_sizes_is_refused_or_fails_the_reco
             refused("encoder.int8.onnx"),
         ),
         ("no second state", decoder, refused("decoder.int8.onnx")),
+        ("no scores", joiner, refused("joiner.int8.onnx")),
         ("a channel short", channels(CHANNELS - 1), failed()),
         ("a channel over", channels(CHANNELS + 1), failed()),
         ("too few scores", scores(CacheAware, SCORES - 2), failed()),
