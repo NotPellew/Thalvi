@@ -287,7 +287,7 @@ jobs:
     needs: start
     if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "update-ab"]'), inputs.scope || 'all')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -346,11 +346,22 @@ jobs:
             fi
             cp "$src" "crates/thalvi-app/helpers/webgpu/$dll"
           done
-      - name: run the signed update fixture
+      # One step per fixture stage (#1230): GitHub keeps step start times even when a frozen runner loses its log.
+      - name: build signed package A
         if: runner.os == 'Windows'
-        timeout-minutes: 40
+        timeout-minutes: 18
         shell: bash
-        run: python .github/scripts/e2e/update-fixture.py suite update-ab-evidence
+        run: python .github/scripts/e2e/update-fixture.py build-a "$RUNNER_TEMP/update-fixture" update-ab-evidence
+      - name: build and sign package B
+        if: runner.os == 'Windows'
+        timeout-minutes: 18
+        shell: bash
+        run: python .github/scripts/e2e/update-fixture.py build-b "$RUNNER_TEMP/update-fixture" update-ab-evidence
+      - name: install and update
+        if: runner.os == 'Windows'
+        timeout-minutes: 13
+        shell: bash
+        run: python .github/scripts/e2e/update-fixture.py update "$RUNNER_TEMP/update-fixture" update-ab-evidence
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

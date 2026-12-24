@@ -28,6 +28,9 @@ ACCENT = "#6bf8ff"
 # Plain, the default look, draws no accent on the App page; its background follows the system light or dark scheme,
 # and other looks show a few of these pixels too, so it must fill much of the window.
 PLAIN_PIXELS = 100_000
+# Both Windows builds bake in this feed address and a later step serves it, so it cannot be a port picked at run
+# time; it is below Windows' ephemeral range, so no outgoing connection takes it in between.
+WINDOWS_FEED_PORT = 47391
 PALETTE_SOURCES = (Path("palette.json"), Path("src/look-plain.css"))
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -208,8 +211,8 @@ class Feed(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def loopback():
-    with ThreadingHTTPServer(("127.0.0.1", 0), Feed) as server:
+def loopback(port=0):
+    with ThreadingHTTPServer(("127.0.0.1", port), Feed) as server:
         server.origin = f"http://127.0.0.1:{server.server_port}"
         server.offers = {}
         server.offer = "empty"
@@ -243,52 +246,86 @@ def run_linux(root, work, package, out, origin):
             subprocess.run([rig, "down", run], env=env, check=True)
 
 
+def fixture_keys(app):
+    secret, public = keys(app)
+    other, _ = keys(app)
+    return {"secret": secret, "other": other, "public": public}
+
+
+def signed_offers(app, work, out, signing, a, b):
+    """Signs what the feed offers in each case and records the packages in the evidence."""
+    invalid = work / "invalid-package"
+    invalid.write_bytes(b"This signed update payload is not an installer.\n")
+    offers = {
+        "signature": (b, sign(app, signing["other"], b)),
+        "install": (invalid, sign(app, signing["secret"], invalid)),
+        "success": (b, sign(app, signing["secret"], b)),
+    }
+    write_json(out / "packages.json", {
+        "a": {"file": a.name, "version": VERSION_A, "sha256": sha256(a)},
+        "b": {"file": b.name, "version": VERSION_B, "sha256": sha256(b)},
+        "invalid_sha256": sha256(invalid),
+    })
+    return offers
+
+
+def windows_stage(name, work, out):
+    """One stage of the Windows suite. Each is its own CI step, so a runner that freezes and loses its log
+    still shows which stage it was in. The stages share `work`, which is never uploaded."""
+    app = Path(__file__).resolve().parents[3] / "crates/thalvi-app"
+    work.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    origin = f"http://127.0.0.1:{WINDOWS_FEED_PORT}"
+    feed = f"{origin}/latest.json"
+    signing_file = work / "signing.json"
+    built_a = work / "built-a.json"
+    offers_file = work / "offers.json"
+    # A minute over the stage's own limit, so that limit reports first. The last stage starts about 16 minutes into
+    # the 30-minute job, so its limit is short enough to fire before the job's.
+    timer = watchdog((600 if name == "update" else 900) + 60)
+    try:
+        if name == "build-a":
+            signing = fixture_keys(app)
+            write_json(signing_file, signing)
+            write_json(built_a, str(build(app, work, feed, signing["public"], VERSION_A)))
+        elif name == "build-b":
+            signing = json.loads(signing_file.read_text(encoding="utf-8"))
+            a = Path(json.loads(built_a.read_text(encoding="utf-8")))
+            b = build(app, work, feed, signing["public"], VERSION_B)
+            offers = signed_offers(app, work, out, signing, a, b)
+            signing_file.unlink()
+            write_json(offers_file, {case: [str(package), signature] for case, (package, signature) in offers.items()})
+        else:
+            a = json.loads(built_a.read_text(encoding="utf-8"))
+            offers = json.loads(offers_file.read_text(encoding="utf-8"))
+            with loopback(WINDOWS_FEED_PORT) as server:
+                server.offers = {case: (Path(package), signature) for case, (package, signature) in offers.items()}
+                root = app.parent.parent
+                stage("the Windows smoke and update check", ["pwsh", "-NoProfile", "-File",
+                      root / ".github/scripts/windows-smoke.ps1", "-Installer", a, "-OutDir", out,
+                      "-UpdateFeed", origin, "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], 600)
+    finally:
+        timer.cancel()
+        end_windows_leftovers()
+
+
 def suite(out):
-    if WINDOWS:
-        timer = watchdog(30 * 60)
-        try:
-            run_suite(out)
-        finally:
-            timer.cancel()
-            end_windows_leftovers()
-    else:
-        run_suite(out)
-
-
-def run_suite(out):
+    """The whole Linux suite; Windows runs it as separate stages."""
     root = Path(__file__).resolve().parents[3]
     app = root / "crates/thalvi-app"
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="thalvi-update-", dir=None if WINDOWS else "/var/tmp") as scratch, loopback() as server:
+    with tempfile.TemporaryDirectory(prefix="thalvi-update-", dir="/var/tmp") as scratch, loopback() as server:
         work = Path(scratch)
-        secret, public = keys(app)
-        other, _ = keys(app)
+        signing = fixture_keys(app)
         feed = f"{server.origin}/latest.json"
-        a = build(app, work, feed, public, VERSION_A)
-        b = build(app, work, feed, public, VERSION_B)
-        invalid = work / "invalid-package"
-        invalid.write_bytes(b"This signed update payload is not an installer.\n")
-        server.offers = {
-            "signature": (b, sign(app, other, b)),
-            "install": (invalid, sign(app, secret, invalid)),
-            "success": (b, sign(app, secret, b)),
-        }
-        del secret, other
-        packages = {
-            "a": {"file": a.name, "version": VERSION_A, "sha256": sha256(a)},
-            "b": {"file": b.name, "version": VERSION_B, "sha256": sha256(b)},
-            "invalid_sha256": sha256(invalid),
-        }
-        write_json(out / "packages.json", packages)
-        if WINDOWS:
-            stage("the Windows smoke and update check", ["pwsh", "-NoProfile", "-File",
-                  root / ".github/scripts/windows-smoke.ps1", "-Installer", a, "-OutDir", out,
-                  "-UpdateFeed", server.origin, "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], 1200)
-        else:
-            run_linux(root, work, a, out, server.origin)
-            receipt = json.loads((out / "update-receipt.json").read_text(encoding="utf-8"))
-            require(receipt["success"]["installed_sha256"] == packages["b"]["sha256"],
-                    "The updated AppImage does not match package B")
+        a = build(app, work, feed, signing["public"], VERSION_A)
+        b = build(app, work, feed, signing["public"], VERSION_B)
+        server.offers = signed_offers(app, work, out, signing, a, b)
+        del signing
+        run_linux(root, work, a, out, server.origin)
+        receipt = json.loads((out / "update-receipt.json").read_text(encoding="utf-8"))
+        require(receipt["success"]["installed_sha256"] == sha256(b),
+                "The updated AppImage does not match package B")
 
 
 class Desktop:
@@ -472,6 +509,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("suite").add_argument("out", type=Path)
+    for name in ("build-a", "build-b", "update"):
+        staged = commands.add_parser(name)
+        staged.add_argument("work", type=Path)
+        staged.add_argument("out", type=Path)
     installed = commands.add_parser("drive")
     installed.add_argument("package", type=Path)
     installed.add_argument("out", type=Path)
@@ -479,6 +520,8 @@ def main():
     args = parser.parse_args()
     if args.command == "suite":
         suite(args.out.resolve())
+    elif args.command != "drive":
+        windows_stage(args.command, args.work.resolve(), args.out.resolve())
     else:
         drive(args.package, args.out, args.origin)
 
