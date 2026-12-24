@@ -13,7 +13,7 @@
 
 extern char **environ;
 
-enum { QUIT_MS = 10000, ASK_MS = 100 };
+enum { QUIT_MS = 10000, FORCE_MS = 8000, ASK_MS = 100 };
 
 static bool heard = true;
 
@@ -56,7 +56,8 @@ static bool is_other(pid_t pid, const char *folder) {
     return strcmp(path, folder) == 0;
 }
 
-// Asks each other process of this installation to quit, when `now`, and returns how many there are.
+// Asks each other process of this installation to quit, when `now`, and returns how many there are. One that is asked twice
+// ends at once.
 static int others(const char *folder, bool now) {
     DIR *all = opendir("/proc");
     int count = 0;
@@ -80,7 +81,7 @@ int32_t thalvi_start_quit(void) {
     int left = others(folder, true);
     for (int waited = 0; left > 0 && waited < QUIT_MS; waited += ASK_MS) {
         nanosleep(&(struct timespec){.tv_nsec = ASK_MS * 1000000L}, nullptr);
-        left = others(folder, false);
+        left = others(folder, waited == FORCE_MS);
     }
     return left > 0;
 }

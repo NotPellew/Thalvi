@@ -354,6 +354,9 @@ static bool start_helper(void) {
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, nullptr);
         signal(SIGCHLD, SIG_IGN);
+        // The app takes these as a wish to quit (`tray_linux.c`).
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
         prctl(PR_SET_NAME, "blood-clipboard");
         dup2(ends[1], STDIN_FILENO);
         close_range(STDOUT_FILENO, ~0U, 0);
