@@ -280,8 +280,9 @@ def windows_stage(name, work, out):
     signing_file = work / "signing.json"
     built_a = work / "built-a.json"
     offers_file = work / "offers.json"
-    # A minute over the stage's own limit, so that limit reports first.
-    timer = watchdog((1200 if name == "update" else 900) + 60)
+    # A minute over the stage's own limit, so that limit reports first. The last stage starts about 16 minutes into
+    # the 30-minute job, so its limit is short enough to fire before the job's.
+    timer = watchdog((600 if name == "update" else 900) + 60)
     try:
         if name == "build-a":
             signing = fixture_keys(app)
@@ -293,17 +294,16 @@ def windows_stage(name, work, out):
             b = build(app, work, feed, signing["public"], VERSION_B)
             offers = signed_offers(app, work, out, signing, a, b)
             signing_file.unlink()
-            write_json(offers_file, {"a": str(a), "offers": {
-                case: [str(package), signature] for case, (package, signature) in offers.items()}})
+            write_json(offers_file, {case: [str(package), signature] for case, (package, signature) in offers.items()})
         else:
-            built = json.loads(offers_file.read_text(encoding="utf-8"))
+            a = json.loads(built_a.read_text(encoding="utf-8"))
+            offers = json.loads(offers_file.read_text(encoding="utf-8"))
             with loopback(WINDOWS_FEED_PORT) as server:
-                server.offers = {case: (Path(package), signature)
-                                 for case, (package, signature) in built["offers"].items()}
+                server.offers = {case: (Path(package), signature) for case, (package, signature) in offers.items()}
                 root = app.parent.parent
                 stage("the Windows smoke and update check", ["pwsh", "-NoProfile", "-File",
-                      root / ".github/scripts/windows-smoke.ps1", "-Installer", built["a"], "-OutDir", out,
-                      "-UpdateFeed", origin, "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], 1200)
+                      root / ".github/scripts/windows-smoke.ps1", "-Installer", a, "-OutDir", out,
+                      "-UpdateFeed", origin, "-ExpectedInstaller", f"Thalvi-{VERSION_B}-installer.exe"], 600)
     finally:
         timer.cancel()
         end_windows_leftovers()
