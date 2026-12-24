@@ -121,9 +121,15 @@ priv fn replacements(entries: std.json.Cursor) -> Vec<Replacement> fails { std.j
 ///
 /// Thalvi's optional cleanup by a language model comes after this and before `Rules.shape`.
 pub fn Rules.format(r: Rules, text: str) -> str {
+    let (out, _) = r.format_counting(text)
+    out
+}
+
+/// The same, with how many numbers it wrote as digits.
+pub fn Rules.format_counting(r: Rules, text: str) -> (str, u64) {
     let ascii = text.is_ascii()
     let marked = spoken_marks(replaced(text, r.replacements), r.layout, r.symbols)
-    if !r.numbers { return marked.text.clone() }
+    if !r.numbers { return (marked.text.clone(), 0) }
     digits_written(marked, Tongue.of(r.language, ascii), r.words)
 }
 

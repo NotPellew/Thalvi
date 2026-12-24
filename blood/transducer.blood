@@ -50,6 +50,16 @@ priv fn read_pieces(text: str) -> Vec<str> {
     out
 }
 
+/// The model's name in the settings and the metrics.
+pub fn SpeechModel.key(m: SpeechModel) -> str {
+    match m {
+        .Nemotron => "nemotron_160ms"
+        .Unified | .UnifiedGpu => "unified_160ms"
+        .Parakeet => "parakeet_tdt_v3"
+        .WhisperTurbo => "whisper_turbo"
+    }
+}
+
 /// The model's name for the user.
 pub fn SpeechModel.title(m: SpeechModel) -> str {
     match m {

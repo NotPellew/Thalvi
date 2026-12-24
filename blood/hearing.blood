@@ -19,6 +19,15 @@ pub fn Recognizer.from_settings(json: str) -> Recognizer fails { std.json.Bad, N
     if local is .Some(l) { .Local(l.clone()) } else { .Server(Server.from_settings(json)?) }
 }
 
+/// What the settings call the active recognizer. A fresh install has none in them.
+pub fn recognizer_name(json: str) -> str fails { std.json.Bad } {
+    if std.json.Cursor.new(json).opt_field("stt")? is .Some(stt) && stt.opt_field("entries")? is .Some(entries) {
+        let rest = entries
+        while rest.next_elem()? is .Some(entry) { if entry.bool_or("active", false)? { return entry.str_or("name", "")? } }
+    }
+    "On this computer"
+}
+
 /// The settings of the model on this computer, when that is chosen.
 pub fn Recognizer.local(r: Recognizer) -> Option<LocalSettings> { if r is .Local(l) { .Some(l.clone()) } else { .None } }
 
@@ -79,6 +88,12 @@ pub fn Hearing.hear(mut h: Hearing, mut t: Transcript, wait_ms: u64) -> bool nee
         h.here.hear(mut t, wait_ms)?
     }
 }
+
+/// Whether it hears by now. A model on this computer may still be loading.
+pub fn Hearing.is_ready(h: Hearing) -> bool { !h.local || !h.here.is_loading() }
+
+/// The words are wanted, so that closing it now does not count as a cancelled recognition.
+pub fn Hearing.accept(mut h: Hearing) { h.here.ending = .Accepted }
 
 /// Asks for the last words, because the speaker paused or is done.
 pub fn Hearing.end(mut h: Hearing) needs { Network } fails { SpeechError } {

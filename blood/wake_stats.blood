@@ -1,0 +1,105 @@
+/// What the wake word's scores are worth telling: near misses, refusals, and each minute how long scoring took and how much of it
+/// had sound. Thalvi's `wake_stats.rs` does the same.
+namespace thalvi
+
+/// The score from which the wake word counts as nearly heard.
+priv const NEAR_MISS: f32 = 0.15
+/// How long a summary covers.
+priv const SUMMARY_NS: u64 = 60_000_000_000
+/// Frames that are judged together to be sound or quiet, 2 s, and the peak that makes them sound.
+priv const LEVEL_FRAMES: u64 = 25
+priv const SOUND_PEAK: i32 = 1_000
+/// Samples kept for `wake.wav`, 2 s.
+priv const WAKE_CLIP: u64 = 32_000
+
+/// What was listened to since the last dictation.
+pub struct WakeStats {
+    /// The audio up to the last frame.
+    priv clip: std.VecDeque<i16> = std.VecDeque.new()
+    /// The highest score of a near miss that goes on.
+    priv peak: Option<f32> = .None
+    /// Whether the frame before was refused for being too quiet.
+    priv refused: bool = false
+    priv since: Option<u64> = .None
+    /// Nanoseconds for each frame.
+    priv took: Vec<u64> = []
+    priv frames: u64 = 0
+    priv loud: bool = false
+    priv sound: u64 = 0
+    priv quiet: u64 = 0
+    priv switches: u64 = 0
+    priv before: Option<bool> = .None
+}
+
+priv fn round3(score: f32) -> Detail { .Amount((score.to_f64() * 1_000.0).round() / 1_000.0) }
+
+/// Notes a frame whose scoring took `took` nanoseconds. `loudest` is the peak of the last 1.28 s, and `threshold` what the score must
+/// reach.
+pub fn WakeStats.hear(mut s: WakeStats, frame: [i16], heard: WakeFrame, threshold: f32, took: u64) needs { Recording, std.sys.Clock } {
+    for sample in frame { s.clip.push_back(sample) }
+    while s.clip.len() > WAKE_CLIP { let _ = s.clip.pop_front() }
+    if !Recording.kinds().metrics { return }
+    s.level(frame)
+    s.near_miss(heard.score, threshold)
+    let now = std.sys.Clock.now()
+    let since = s.since ?? now
+    s.since = .Some(since)
+    s.took.push(took)
+    if now - since >= SUMMARY_NS { s.summarize() }
+    let refused = heard.score >= threshold && heard.loudest < MIN_PEAK
+    if refused && !s.refused {
+        metric(.WakeRefused, "capture", .None, [("capture", round3(heard.score)), ("level", .Count(heard.loudest.to_u64())), ("floor", .Count(MIN_PEAK.to_u64()))])
+    }
+    s.refused = refused
+}
+
+priv fn WakeStats.level(mut s: WakeStats, frame: [i16]) {
+    for sample in frame { if sample.to_i32().abs() >= SOUND_PEAK { s.loud = true } }
+    s.frames += 1
+    if s.frames < LEVEL_FRAMES { return }
+    if s.before is .Some(before) && before != s.loud { s.switches += 1 }
+    s.before = .Some(s.loud)
+    if s.loud { s.sound += s.frames * 80 } else { s.quiet += s.frames * 80 }
+    s.frames = 0
+    s.loud = false
+}
+
+/// Tells of a score that rose near the threshold and fell back.
+priv fn WakeStats.near_miss(mut s: WakeStats, score: f32, threshold: f32) needs { Recording, std.sys.Clock } {
+    if score >= threshold { s.peak = .None; return }
+    if score >= NEAR_MISS { s.peak = .Some(std.num.max(s.peak ?? score, score)); return }
+    if s.peak is .Some(peak) { metric(.WakeNearMiss, "capture", .None, [("peak", round3(peak)), ("threshold", round3(threshold))]) }
+    s.peak = .None
+}
+
+/// Tells how the time since the last summary went. To be called too when a dictation begins.
+pub fn WakeStats.summarize(mut s: WakeStats) needs { Recording, std.sys.Clock } {
+    let took = std.mem.take(mut s.took)
+    let n = took.len()
+    if n > 0 {
+        took.sort()
+        metric(.WakeInference, "summary", .None, [
+            ("count", .Count(n)), ("p50_ms", .Time(took[(n * 50 + 99) / 100 - 1])), ("p95_ms", .Time(took[(n * 95 + 99) / 100 - 1])), ("max_ms", .Time(took[n - 1])),
+            ("sound_ms", .Count(s.sound)), ("quiet_ms", .Count(s.quiet)), ("switches", .Count(s.switches)),
+        ])
+    }
+    s.since = .None
+    s.sound = 0
+    s.quiet = 0
+    s.switches = 0
+}
+
+/// Saves the audio up to the wake word, if that is recorded.
+pub fn WakeStats.save(s: WakeStats, folder: str) needs { Recording } {
+    if !Recording.kinds().audio { return }
+    let pcm: Vec<i16> = Vec.with_capacity(s.clip.len())
+    for i in 0..s.clip.len() { if s.clip.get(i) is .Some(sample) { pcm.push(sample.to_owned()) } }
+    Recording.put(.Audio { dictation: folder.clone(), name: "wake.wav", pcm })
+}
+
+/// Forgets what was heard, because what comes next is no longer next to it.
+pub fn WakeStats.reset(mut s: WakeStats) {
+    s.clip.clear()
+    s.peak = .None
+    s.refused = false
+}

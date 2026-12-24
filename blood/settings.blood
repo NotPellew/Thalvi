@@ -14,6 +14,9 @@ pub struct Settings {
     clips: ClipRules
     wake: WakeSettings
     keys: Vec<KeyBind>
+    recordings: RecordKinds
+    /// What the settings call the recognizer.
+    entry: str
     /// The microphone's name; empty for the default one.
     microphone: str
     /// Whether Thalvi may ask GNOME to let it press the paste keys.
@@ -29,6 +32,8 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         rules: Rules.from_settings(json)?
         writer: Writer.from_settings(json)?
         cues: Cues.from_settings(json)?
+        recordings: RecordKinds.from_settings(json)?
+        entry: recognizer_name(json)?
         history: History.from_settings(json, data)?
         learning: LearnRules.from_settings(json)?
         references: ReferenceApps.from_settings(json)?

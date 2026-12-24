@@ -9,6 +9,12 @@ namespace thalvi
 @derive(Copy, Eq, Show)
 pub enum ChatBuild { Vulkan, Cpu }
 
+/// The file of the model on this computer.
+pub const CHAT_MODEL: str = "Qwen3-4B-Q4_K_M.gguf"
+
+/// Its name in the settings and the metrics.
+pub fn ChatBuild.key(b: ChatBuild) -> str { match b { .Vulkan => "vulkan", .Cpu => "cpu" } }
+
 /// What a build needs: the archive of its llama.cpp, the folder of models' subfolder that is unpacked into, and the model.
 pub struct ChatFiles {
     pub runtime: ModelFile
@@ -30,7 +36,7 @@ priv fn ChatBuild.files(b: ChatBuild) -> ChatFiles {
     ChatFiles {
         runtime: pinned(.ChatRuntime, "runtimes/", LLAMA, archive, size, sha256)
         folder: match b { .Vulkan => "runtimes/b12255-vulkan", .Cpu => "runtimes/b12255-cpu" }
-        model: pinned(.ChatModel, "", QWEN, "Qwen3-4B-Q4_K_M.gguf", 2_497_280_256, "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")
+        model: pinned(.ChatModel, "", QWEN, CHAT_MODEL, 2_497_280_256, "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")
     }
 }
 
@@ -52,7 +58,15 @@ priv fn find_server(dir: str, depth: u64) -> Option<str> needs { std.sys.Fs } {
 /// Downloads and unpacks the llama.cpp of `requested` and downloads the model, whichever is missing, then does the same for
 /// the CPU's llama.cpp when no graphics card can be used. `progress` is told each new percent, of each round anew.
 /// It blocks until all is there, like `fetch_models`, so it needs a task of its own while the user dictates.
-pub fn LocalChat.install(c: LocalChat, requested: Option<ChatBuild>, progress: |u64|) needs { http.Client, ChatRuntime, std.sys.Fs, std.sys.Process } fails { ModelError } {
+pub fn LocalChat.install(c: LocalChat, requested: Option<ChatBuild>, progress: |u64|) needs { http.Client, ChatRuntime, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
+    let begun = std.sys.Clock.now()
+    let failed: Option<ModelError> = try { c.install_missing(requested, progress)?; .None } catch { e => .Some(e) }
+    let details: [(str, Detail); 2] = [("model", .Word(c.vulkan.model.name.clone())), ("build", .Word((requested ?? c.usable_build(.None)).key()))]
+    downloaded_metric(.ChatDownload, failed, begun, details)
+    if failed.take() is .Some(e) { fail e }
+}
+
+priv fn LocalChat.install_missing(c: LocalChat, requested: Option<ChatBuild>, progress: |u64|) needs { http.Client, ChatRuntime, std.sys.Fs, std.sys.Process } fails { ModelError } {
     let build = requested ?? .Vulkan
     install_files(c.files(build), c.data, c.tar, progress)?
     let chosen = c.usable_build(requested)
@@ -293,7 +307,7 @@ pub fn LocalChat.follow(c: LocalChat, writer: Option<Writer>) {
 
 /// Keeps the server until `close`: starts it when `Writer.ready` first needs it, once more after it ended, and stops it.
 /// This blocks, so it has a task of its own.
-pub fn LocalChat.run(c: LocalChat) needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+pub fn LocalChat.run(c: LocalChat) needs { ChatRuntime, Recording, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
     defer ChatRuntime.stop()
     let keeper = Keeper {}
     while !std.sync.Channel.is_closed(c.bell) {
@@ -323,7 +337,7 @@ priv struct Keeper {
 priv fn failed_start(again: bool) -> WritingError { if again { .Stopped } else { .StartFailed } }
 
 /// Does what is to be done now.
-priv fn look_after(mut k: Keeper, c: LocalChat) needs { ChatRuntime, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+priv fn look_after(mut k: Keeper, c: LocalChat) needs { ChatRuntime, Recording, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
     let (wanted, choice, asked, outdated) = c.board.with { mut b => (b.wanted, b.choice, b.asked, b.outdated) }
     if choice != k.choice {
         ChatRuntime.stop()
@@ -333,20 +347,32 @@ priv fn look_after(mut k: Keeper, c: LocalChat) needs { ChatRuntime, std.sys.Fs,
     if k.server.clone() is .Some(server) {
         if ChatRuntime.exited() {
             k.end()
+            if !server.ready { loaded_chat(k.build, failed_start(k.starts > 1).kind(), .Some(server.at)) }
             if server.ready { k.tell(c, .Ended); return }
             k.tell(c, .Failed(failed_start(k.starts > 1)))
         } else if !server.ready {
             if since_ms(server.at) >= UNPROVEN_MS && ChatRuntime.healthy(server.port) && !ChatRuntime.exited() {
                 k.server = .Some(Started { ready: true, ..server.clone() })
+                loaded_chat(k.build, "ok", .Some(server.at))
                 k.tell(c, .Ready(server.endpoint.clone()))
             } else if since_ms(server.at) >= LOAD_S * 1_000 {
                 k.end()
+                loaded_chat(k.build, failed_start(k.starts > 1).kind(), .Some(server.at))
                 k.tell(c, .Failed(failed_start(k.starts > 1)))
             }
         }
         return
     }
-    if asked > k.answered { try { k.start(c, requested)? } catch { e => k.tell(c, .Failed(e)) } }
+    if asked > k.answered { try { k.start(c, requested)? } catch { e => {
+        loaded_chat(k.build, e.kind(), .None)
+        k.tell(c, .Failed(e))
+    } } }
+}
+
+/// Tells how a start of the server went that began at `since`, if it got that far.
+priv fn loaded_chat(build: ChatBuild, outcome: str, since: Option<u64>) needs { Recording, std.sys.Clock } {
+    let took: Option<u64> = if since is .Some(at) { .Some(std.sys.Clock.now() - at) } else { .None }
+    metric(.ChatLoad, outcome, took, [("build", .Word(build.key()))])
 }
 
 priv fn Keeper.end(mut k: Keeper) needs { ChatRuntime } {
@@ -402,8 +428,9 @@ priv fn server_args(model: str, port: u16, build: ChatBuild) -> Vec<str> needs {
 /// it if need be. Every 20 ms `turn` hears whether it is a start again and may end the wait by returning false, which gives
 /// `.None`; the model goes on loading for the next text. For a cleanup, `ended` is when the dictation ended, and the wait counts
 /// towards its three seconds. If no model comes, the writer that is returned fails with the reason.
-pub fn Writer.ready(w: Writer, chat: LocalChat, text: str, ended: Option<u64>, turn: |bool| -> bool) -> Option<Writer> needs { std.sys.Clock } {
+pub fn Writer.ready(w: Writer, chat: LocalChat, text: str, ended: Option<u64>, turn: |bool| -> bool) -> Option<Writer> needs { Recording, std.sys.Clock } {
     if w.here is .None || !has_words(text) { return .Some(w.clone()) }
+    let begun = std.sys.Clock.now()
     let mine: Option<u64> = .None
     loop {
         let (ready, failed, asked, again) = chat.board.with { mut b =>
@@ -416,7 +443,10 @@ pub fn Writer.ready(w: Writer, chat: LocalChat, text: str, ended: Option<u64>, t
             let _ = chat.bell.try_send(true)
         }
         if failed is .Some((until, why)) { if until >= (mine ?? asked) { return .Some(Writer { missing: why, ..w.clone() }) } }
-        if !turn(again) { return .None }
+        if !turn(again) {
+            loaded_chat((w.here ?? .None) ?? .Vulkan, "cancelled", .Some(begun))
+            return .None
+        }
         if ended is .Some(at) { if std.sys.Clock.now() >= at + CLEANUP_MS * 1_000_000 { return .Some(Writer { missing: .Timeout, ..w.clone() }) } }
         std.sys.Clock.sleep(std.time.millis(WAIT_MS))
     }

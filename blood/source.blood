@@ -52,11 +52,15 @@ pub fn Source.rate(s: Source) -> u32 {
 }
 
 /// Waits for the next packet, copies it into `out` and returns its length.
-pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, std.sys.Clock } fails { MicError, MicStalled } {
+pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, Recording, std.sys.Clock } fails { MicError, MicStalled } {
     let got = match s.input {
         .Live(mic) => {
             let n = mic.read(mut out, PACKET_TIMEOUT_MS)?
-            if n == 0 { fail MicStalled {} }
+            if mic.gaps() > 0 { metric(.AudioGap, "xrun", .None, []) }
+            if n == 0 {
+                metric(.AudioGap, "stalled", .None, [])
+                fail MicStalled {}
+            }
             n
         }
         .Recording(clip) => {

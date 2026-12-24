@@ -1,0 +1,353 @@
+/// Opt-in recordings on this computer: metrics, and the text and audio of each dictation. Thalvi writes the same files in
+/// the same form, so both programs' data can be read together, also by Thalvi's own summary.
+namespace thalvi
+
+/// How much may wait for the writer before what comes next is dropped.
+pub const QUEUE: u64 = 256
+/// The size at which `metrics.jsonl` moves aside; two older files are kept.
+priv const LOG_LIMIT: u64 = 5_242_880
+/// Only the user may read the files and enter the folders. On Windows they inherit that.
+priv const PRIVATE_FILE: u32 = 0x180
+priv const PRIVATE_FOLDER: u32 = 0x1C0
+
+/// What is recorded. All of it is personal, so all of it is off by default.
+@derive(Copy, Eq, Show)
+pub struct RecordKinds {
+    metrics: bool = false
+    text: bool = false
+    audio: bool = false
+}
+
+pub fn RecordKinds.from_settings(json: str) -> RecordKinds fails { std.json.Bad } {
+    let .Some(kinds) = std.json.Cursor.new(json).opt_field("recordings")? else { return RecordKinds {} }
+    RecordKinds { metrics: kinds.bool_or("metrics", false)?, text: kinds.bool_or("text", false)?, audio: kinds.bool_or("audio", false)? }
+}
+
+pub fn RecordKinds.any(k: RecordKinds) -> bool { k.metrics || k.text || k.audio }
+
+/// Something for the writer.
+pub enum Note {
+    /// A finished line of metrics.
+    Metric(str)
+    /// A line for `text.txt` in the folder of a dictation.
+    Text { dictation: str, line: str }
+    Audio { dictation: str, name: str, pcm: Vec<i16> }
+    /// A sound that is about to play. The writer waits for its end, which is a metric.
+    Sound { cue: Cue, at: u64 }
+}
+
+/// Takes notes without ever making the caller wait.
+pub shareable service Recording {
+    fn kinds() -> RecordKinds;
+    /// Another choice, for everything from now on.
+    fn choose(kinds: RecordKinds);
+    /// The folder of a dictation that begins now: `DATE/TIME`, with `-2` and so on for others in the same second.
+    fn begin() -> str;
+    /// Queues a note, or drops it when the writer is too far behind.
+    fn put(move note: Note);
+    /// How many were dropped.
+    fn dropped() -> u64;
+}
+
+/// Its fields make it linear.
+priv struct Recorder {
+    notes: std.sync.Sink<Note>
+    kinds: RecordKinds = RecordKinds {}
+    names: Names = Names {}
+    dropped: u64 = 0
+}
+
+/// Names the folders of dictations by the second they began.
+pub struct Names {
+    priv last: str = ""
+    priv repeats: u64 = 0
+}
+
+/// The folder for a dictation at `now`, in local time.
+pub fn Names.next(mut r: Names, now: std.time.DateTime) -> str {
+    let name = std.time.format_civil(now, "%Y-%m-%d/%H-%M-%S")
+    if name != r.last {
+        r.last = name.clone()
+        r.repeats = 0
+        return name
+    }
+    r.repeats += 1
+    "$name-${r.repeats + 1}"
+}
+
+priv fn new_recorder(move notes: std.sync.Sink<Note>) -> std.sync.Mutex<Recorder> { std.sync.Mutex.new(Recorder { notes }) }
+
+priv fn drop_recorder(move held: std.sync.Mutex<Recorder>) {
+    let Recorder { notes, .. } = std.sync.Mutex.into_inner(move held)
+    std.sync.Sink.release(move notes)
+}
+
+/// Queues for a task that runs `write_notes`.
+pub layer Recording.Queued(move notes: std.sync.Sink<Note>): Recording needs { std.sys.Clock, std.sys.Stdio } {
+    let held: std.sync.Mutex<Recorder> = new_recorder(move notes)
+    defer drop_recorder(move held)
+    fn kinds() -> RecordKinds { held.with { mut r => r.kinds } }
+    fn choose(kinds: RecordKinds) { held.with { mut r => r.kinds = kinds } }
+    fn begin() -> str {
+        let now = std.sys.Clock.wall()
+        let zone = std.sys.Clock.zone_offset(now) ?? 0
+        held.with { mut r => r.names.next(std.time.at_offset(now, zone)) }
+    }
+    fn put(move note: Note) {
+        let first = held.with { mut r =>
+            if r.notes.try_send(move note) is .Ok(_) { return false }
+            r.dropped += 1
+            r.dropped == 1
+        }
+        if first { std.sys.Stdio.eprintln("Recordings are being dropped, because the disk is too slow.") }
+    }
+    fn dropped() -> u64 { held.with { mut r => r.dropped } }
+}
+
+/// Records nothing.
+pub layer Recording.Off: Recording {
+    fn kinds() -> RecordKinds { RecordKinds {} }
+    fn choose(kinds: RecordKinds) { let _ = kinds }
+    fn begin() -> str { "" }
+    fn put(move note: Note) { let _ = move note }
+    fn dropped() -> u64 { 0 }
+}
+
+/// The moments that metrics tell of, named as in Thalvi, which says more about each (`metrics.rs`).
+@derive(Copy, Eq)
+pub enum Event {
+    WakeLoad
+    WakeInference
+    WakeNearMiss
+    WakeRefused
+    WakeNothing
+    WakeReset
+    TranscriptionReady
+    PartialLag
+    FinalLag
+    Writing
+    Cleanup
+    Numbers
+    SpeechLoad
+    SpeechDownload
+    ChatDownload
+    ChatLoad
+    LocalStt
+    ReadyCue
+    Cue
+    EndCue
+    EndingState
+    EndingPause
+    CaptureFlow
+    HoldStart
+    HoldEnd
+    ReleaseWait
+    HostCall
+    ClipboardRestore
+    AudioGap
+    MicrophoneOpen
+    OverlayShown
+    FieldWatch
+}
+
+priv fn Event.name(e: Event) -> str {
+    match e {
+        .WakeLoad => "desktop_wake_load"
+        .WakeInference => "desktop_wake_inference"
+        .WakeNearMiss => "desktop_wake_near_miss"
+        .WakeRefused => "desktop_wake_refused"
+        .WakeNothing => "desktop_wake_nothing"
+        .WakeReset => "desktop_wake_reset"
+        .TranscriptionReady => "desktop_transcription_ready"
+        .PartialLag => "desktop_partial_lag"
+        .FinalLag => "desktop_final_lag"
+        .Writing => "desktop_writing"
+        .Cleanup => "desktop_cleanup"
+        .Numbers => "desktop_numbers"
+        .SpeechLoad => "desktop_speech_load"
+        .SpeechDownload => "desktop_speech_download"
+        .ChatDownload => "desktop_chat_download"
+        .ChatLoad => "desktop_chat_load"
+        .LocalStt => "desktop_local_stt"
+        .ReadyCue => "desktop_ready_cue"
+        .Cue => "desktop_cue"
+        .EndCue => "desktop_end_cue"
+        .EndingState => "desktop_ending_state"
+        .EndingPause => "desktop_ending_pause"
+        .CaptureFlow => "desktop_capture_flow"
+        .HoldStart => "desktop_hold_start"
+        .HoldEnd => "desktop_hold_end"
+        .ReleaseWait => "desktop_release_wait"
+        .HostCall => "desktop_host_call"
+        .ClipboardRestore => "desktop_clipboard_restore"
+        .AudioGap => "desktop_audio_gap"
+        .MicrophoneOpen => "desktop_microphone_open"
+        .OverlayShown => "desktop_overlay_shown"
+        .FieldWatch => "desktop_field_watch"
+    }
+}
+
+/// A detail of a metric. It never holds anything that was said.
+pub enum Detail {
+    Word(str)
+    Count(u64)
+    Amount(f64)
+    /// Nanoseconds, written as milliseconds.
+    Time(u64)
+    Unknown
+}
+
+priv fn Detail.push(d: Detail, mut line: std.bytes.Bytes) {
+    match d {
+        .Word(text) => std.json.push_str(mut line, text)
+        .Count(n) => line.push_u64(n)
+        .Amount(x) => line.push_str(std.json.encode(x))
+        .Time(ns) => line.push_str(std.json.encode(ns.to_f64() / 1_000_000.0))
+        .Unknown => line.push_str("null")
+    }
+}
+
+/// One line for `metrics.jsonl`. `app` is the only thing in it that Thalvi does not write: it tells the two programs apart.
+pub fn metric_line(now_ms: u64, event: Event, outcome: str, took: Option<u64>, details: [(str, Detail)]) -> str {
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"ts_ms\":$now_ms,\"app\":\"blood\",\"event\":\"${event.name()}\",\"outcome\":")
+    std.json.push_str(mut line, outcome)
+    if took is .Some(ns) {
+        line.push_str(",\"duration_ms\":")
+        Detail.Time(ns).push(mut line)
+    }
+    for (name, detail) in details {
+        line.push_str(",\"$name\":")
+        detail.push(mut line)
+    }
+    line.push_str("}")
+    line.to_str() ?? ""
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// Records that `event` ended in `outcome` after `took` nanoseconds.
+pub fn metric(event: Event, outcome: str, took: Option<u64>, details: [(str, Detail)]) needs { Recording, std.sys.Clock } {
+    if !Recording.kinds().metrics { return }
+    Recording.put(.Metric(metric_line(now_ms(), event, outcome, took, details)))
+}
+
+/// How often the end of a sound is looked for.
+priv const SOUND_LOOK_NS: u64 = 10_000_000
+
+/// Writes what is queued into `recordings` in Thalvi's data folder `data`, until the queue is closed and empty. It has a task of
+/// its own while the user dictates.
+pub fn write_notes(notes: std.sync.Channel<Note>, data: str) needs { CueSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let root = std.path.join(data, "recordings")
+    let told = false
+    let playing: Option<Playing> = .None
+    while true {
+        let next: Option<Note> = .None
+        if playing is .Some(sound) {
+            let closed = false
+            match move notes.recv_timeout(SOUND_LOOK_NS) {
+                .Ok(note) => next = .Some(note)
+                .Err(why) => closed = why is .Closed
+            }
+            if closed {
+                try { write_metric(root, sound.cut_short())? } catch { _ => () }
+                playing = .None
+                continue
+            }
+        } else {
+            next = try { .Some(notes.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+            if next is .None { return }
+        }
+        let .Some(note) = next.take() else {
+            if playing is .Some(sound) {
+                // With another note there, what the system tells may be about the next sound already.
+                if notes.len() == 0 && sound.over(CueSys.cue_left()) is .Some(line) {
+                    playing = .None
+                    try { write_metric(root, line)? } catch { _ => () }
+                }
+            }
+            continue
+        }
+        let written = try {
+            match note {
+                .Metric(line) => write_metric(root, line)?
+                .Text { dictation, line } => append_file(private_folder(std.path.join(root, dictation))?, "text.txt", std.bytes.of_str("$line\n"))?
+                .Audio { dictation, name, pcm } => append_file(private_folder(std.path.join(root, dictation))?, name, audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)?)?
+                .Sound { cue, at } => {
+                    // Playing one ends the one before.
+                    if playing is .Some(sound) { write_metric(root, sound.cut_short())? }
+                    playing = .Some(Playing { cue, at })
+                }
+            }
+            true
+        } catch { _ => false }
+        if !written && !told {
+            told = true
+            std.sys.Stdio.eprintln("A recording could not be written. Later failures are not reported.")
+        }
+    }
+}
+
+/// A sound whose end is awaited, and when it was asked for.
+@derive(Copy)
+struct Playing { cue: Cue, at: u64 }
+
+priv fn Playing.line(p: Playing, outcome: str, took: u64, start: Option<u64>) -> str needs { std.sys.Clock } {
+    let event = match p.cue { .Wake => Event.ReadyCue, .Provisional => Event.Cue, _ => Event.EndCue }
+    let details: Vec<(str, Detail)> = [("cue", .Word(p.cue.name()))]
+    if start is .Some(ns) {
+        details.push(("start_ms", .Time(ns)))
+        // No system tells how long the device itself takes.
+        for unknown in ["output_ms", "audible_ms", "perceived_ms"] { details.push((unknown.clone(), .Unknown)) }
+    }
+    metric_line(now_ms(), event, outcome, .Some(took), details)
+}
+
+priv fn Playing.cut_short(p: Playing) -> str needs { std.sys.Clock } { p.line("cancelled", std.sys.Clock.now() - p.at, .None) }
+
+/// How it went, once it has ended. `remaining` is what `cue_left` returns.
+fn Playing.over(p: Playing, remaining: i32) -> Option<str> needs { std.sys.Clock } {
+    let left = remaining.to_i64()
+    let waited = std.sys.Clock.now() - p.at
+    if left >= 0 && waited < STUCK_SOUND_NS { return .None }
+    let lasted = waited.to_i64() + left * 1_000_000
+    let length = p.cue.ms().to_i64() * 1_000_000
+    // One that failed is over at once. The system's clock for sounds may be a few milliseconds off.
+    if left >= 0 || left == FAILED_SOUND || lasted < length / 2 { return .Some(p.line("error", waited, .None)) }
+    .Some(p.line("ok", lasted.to_u64(), .Some(std.num.max(lasted - length, 0).to_u64())))
+}
+
+/// How long a sound may take, with the output that has to open first.
+priv const STUCK_SOUND_NS: u64 = 5_000_000_000
+/// What `cue_left` returns after a sound that could not play.
+priv const FAILED_SOUND: i64 = -2_147_483_648
+
+/// Makes a folder and those above it that are missing, and returns its path.
+priv fn private_folder(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return path.clone() }
+    let above = std.path.parent(path) ?? ""
+    if !above.is_empty() { let _ = private_folder(above)? }
+    std.sys.Fs.create_dir_mode(path, PRIVATE_FOLDER)?
+    path.clone()
+}
+
+priv fn open_private(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, PRIVATE_FILE)?
+}
+
+priv fn append_file(folder: str, name: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = open_private(std.path.join(folder, name))?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+}
+
+/// Opened anew for each line, because the downloads of the settings window write to it from a process of their own.
+priv fn write_metric(root: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(private_folder(root)?, "metrics.jsonl")
+    let size: u64 = if std.sys.Fs.exists(path)? { std.sys.Fs.stat(path)?.len } else { 0 }
+    if size + line.len() + 1 > LOG_LIMIT && size > 0 {
+        if std.sys.Fs.exists("$path.1")? { std.sys.Fs.rename("$path.1", "$path.2")? }
+        std.sys.Fs.rename(path, "$path.1")?
+    }
+    append_file(root, "metrics.jsonl", std.bytes.of_str("$line\n"))?
+}

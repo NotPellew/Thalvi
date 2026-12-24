@@ -129,16 +129,16 @@ static bool take(char *text, size_t length) {
 // Does what the app asks on standard input; false once the app is gone.
 static bool obey(void) {
     command_t command;
-    bool ok = true;
+    answer_t answer = {.ok = true, .result = NOTHING_KEPT};
     if (!clipboard_receive(STDIN_FILENO, &command, sizeof command)) return false;
     if (command.op == TAKE || command.op == TAKE_FILE) {
         char *data = malloc(command.length + 1);
         if (!data || !clipboard_receive(STDIN_FILENO, data, command.length)) return false;
-        ok = command.op == TAKE && take(data, command.length);
+        answer.ok = command.op == TAKE && take(data, command.length);
         if (command.op == TAKE_FILE) free(data);
     }
     // Nothing is put back here, so there is no difference between a text that is kept and one that is not.
-    if (command.op != KEEP) send(STDIN_FILENO, &ok, sizeof ok, MSG_NOSIGNAL);
+    if (command.op != KEEP) send(STDIN_FILENO, &answer, sizeof answer, MSG_NOSIGNAL);
     return true;
 }
 

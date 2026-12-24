@@ -44,12 +44,8 @@ priv fn files_named(kind: str, name: str) -> Option<Vec<ModelFile>> {
 
 /// Whisper Turbo is not among them: it does not run in Blood yet.
 priv fn speech_named(name: str) -> Option<SpeechModel> {
-    match name {
-        "nemotron_160ms" => .Some(.Nemotron)
-        "unified_160ms" => .Some(.Unified)
-        "parakeet_tdt_v3" => .Some(.Parakeet)
-        _ => .None
-    }
+    for model in [SpeechModel.Nemotron, .Unified, .Parakeet] { if model.key() == name { return .Some(model) } }
+    .None
 }
 
 priv fn build_named(name: str) -> Option<ChatBuild> { match name { "vulkan" => .Some(.Vulkan), "cpu" => .Some(.Cpu), _ => .None } }
@@ -154,11 +150,17 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
 /// Why something was not done, on one line.
 priv fn failed_line(why: str) -> str { "failed ${why.replace("\r", "").replace("\n", " ")}" }
 
-priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str, tar: str) needs { http.Client, ChatRuntime, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str, tar: str) needs { http.Client, ChatRuntime, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     try {
         if kind == "chat" { chat.install(build_named(name)) { percent => say_line("percent $percent") }? }
         else if kind == "speech" && speech_named(name) is .Some(model) { install_speech(model, data, tar) { percent => say_line("percent $percent") }? }
-        else if files_named(kind, name) is .Some(files) { fetch_models(files, data) { percent => say_line("percent $percent") }? }
+        else if files_named(kind, name) is .Some(files) {
+            let begun = std.sys.Clock.now()
+            let failed: Option<ModelError> = try { fetch_models(files, data) { percent => say_line("percent $percent") }?; .None } catch { e => .Some(e) }
+            let outcome = if failed is .Some(e) { if e.failure is .Cancelled { "" } else { "error" } } else { "ok" }
+            if !outcome.is_empty() { metric(.WakeLoad, outcome, .Some(std.sys.Clock.now() - begun), [("model", .Word(name.clone())), ("source", .Word("settings_download"))]) }
+            if failed.take() is .Some(e) { fail e }
+        }
         say_line("done")
     } catch { e => say_line(failed_line(e.message())) }
 }
@@ -185,7 +187,7 @@ priv fn remove_for_window(chat: LocalChat, kind: str, name: str, data: str) need
 
 /// Runs one of the commands above. `data` is Thalvi's data folder and `settings` its settings file.
 pub fn help_window(args: [str], data: str, settings: str) -> u8
-    needs { LiveSys, DesktopSys, ChatRuntime, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    needs { LiveSys, DesktopSys, ChatRuntime, Recording, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let known = args.len() == 3 && (files_named(args[1], args[2]) is .Some(_) || (args[1] == "chat" && build_named(args[2]) is .Some(_)))
     let watches = args.len() == 1 && args[0] == "watch"
     if !watches && !(known && (args[0] == "fetch" || (args[0] == "remove" && args[1] != "wake"))) { return 2 }

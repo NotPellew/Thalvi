@@ -25,8 +25,9 @@ enum { ANSWER_S = 3, WRITE_S = 10 };
 
 typedef struct {
     struct { char *mime, *data; size_t size; } clips[MAX_FORMATS];
-    size_t count;
-    bool lost;  // There was something, and none of it could be read.
+    size_t count, skipped;
+    int64_t took;  // Milliseconds that reading it took.
+    bool lost;     // There was something, and none of it could be read.
 } contents_t;
 
 // --- The helper process. Any failure of the Wayland connection ends it.
@@ -194,7 +195,7 @@ static void remember(void) {
         return;
     }
     look();
-    int64_t deadline = now_ms() + READ_MS;
+    int64_t begun = now_ms(), deadline = begun + READ_MS;
     size_t room = MAX_BYTES, offered = before.count;
     for (int turn = 0; turn < 4; turn++) {
         for (size_t i = 0; i < before.count; i++) {
@@ -209,6 +210,8 @@ static void remember(void) {
         else free(before.clips[i].mime);
     }
     before.count = kept;
+    before.skipped = offered - kept;
+    before.took = now_ms() - begun;
     before.lost = offered > 0 && kept == 0;
     if (found) ext_data_control_offer_v1_destroy(found);
     found = nullptr;
@@ -248,14 +251,16 @@ static bool take_file(char *uris, size_t length) {
     return source;
 }
 
-static bool restore(void) {
-    if (!pending) return true;
+static answer_t restore(void) {
+    answer_t answer = {.result = NOTHING_KEPT, .told = {before.count, 0, before.skipped, (uint64_t)before.took * 1000}};
+    if (!pending) return answer;
+    for (size_t i = 0; i < before.count; i++) answer.told[1] += before.clips[i].size;
     pending = false;
     sync_events();
-    if (source && before.lost) return false;
-    if (source) offer(&before);
-    clear(&before);
-    return true;
+    answer.result = !source ? NEWER : before.lost ? LOST : PUT_BACK;
+    if (answer.result == PUT_BACK) offer(&before);
+    if (answer.result != LOST) clear(&before);
+    return answer;
 }
 
 static void on_global(void *, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
@@ -279,16 +284,17 @@ static bool obey(void) {
         clear(&before);
         return true;
     }
-    bool ok;
+    answer_t answer = {};
     if (command.op == TAKE || command.op == TAKE_FILE) {
         char *data = malloc(command.length);
         if (!data || !clipboard_receive(STDIN_FILENO, data, command.length)) return false;
-        ok = command.op == TAKE ? take(data, command.length) : take_file(data, command.length);
+        answer.ok = command.op == TAKE ? take(data, command.length) : take_file(data, command.length);
     } else {
-        ok = restore();
+        answer = restore();
+        answer.ok = true;
     }
     // If the app is gone, the next read finds out.
-    send(STDIN_FILENO, &ok, sizeof ok, MSG_NOSIGNAL);
+    send(STDIN_FILENO, &answer, sizeof answer, MSG_NOSIGNAL);
     return true;
 }
 
@@ -376,29 +382,34 @@ static bool send_all(const void *data, size_t length) {
 }
 
 // Whether the helper did it. One that does not answer is left alone; the next text starts another.
-static bool request(op_t op, const char *data, size_t length) {
+static bool request(op_t op, const char *data, size_t length, answer_t *answer) {
     const command_t command = {.op = op, .length = length};
-    bool ok = op == KEEP;
-    if (send_all(&command, sizeof command) && send_all(data, length) && (ok || clipboard_receive(helper, &ok, sizeof ok))) return ok;
+    if (send_all(&command, sizeof command) && send_all(data, length) && (op == KEEP || clipboard_receive(helper, answer, sizeof *answer)))
+        return op == KEEP || answer->ok;
     close(helper);
     helper = -1;
     return false;
 }
 
 bool clipboard_take(const char *text, size_t length) {
-    return (helper >= 0 || start_helper()) && request(TAKE, text, length);
+    answer_t answer;
+    return (helper >= 0 || start_helper()) && request(TAKE, text, length, &answer);
 }
 
 bool clipboard_take_file(const char *uris, size_t length) {
-    return (helper >= 0 || start_helper()) && request(TAKE_FILE, uris, length);
+    answer_t answer;
+    return (helper >= 0 || start_helper()) && request(TAKE_FILE, uris, length, &answer);
 }
 
 void clipboard_keep(void) {
-    if (helper >= 0) request(KEEP, nullptr, 0);
+    if (helper >= 0) request(KEEP, nullptr, 0, nullptr);
 }
 
-// Puts back what the last paste replaced, unless something newer was copied since. Positive when that
-// was impossible.
-int32_t hyprland_clipboard_restore(void) {
-    return helper >= 0 && !request(RESTORE, nullptr, 0);
+// Puts back what the last paste replaced, unless something newer was copied since.
+int32_t hyprland_clipboard_restore(uint64_t *told, size_t room) {
+    answer_t answer = {};
+    if (helper < 0) return NOTHING_KEPT;
+    if (!request(RESTORE, nullptr, 0, &answer)) return LOST;
+    for (size_t i = 0; i < room && i < sizeof answer.told / sizeof *answer.told; i++) told[i] = answer.told[i];
+    return answer.result;
 }

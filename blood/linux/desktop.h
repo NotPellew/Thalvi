@@ -15,7 +15,7 @@
     CALL(uint64_t, window_name, (uint64_t window, char *out, size_t room), (window, out, room)) \
     CALL(uint64_t, window_title, (uint64_t window, char *out, size_t room), (window, out, room)) \
     CALL(int32_t, window_terminal, (uint64_t window), (window)) \
-    CALL(int32_t, clipboard_restore, (void), ()) \
+    CALL(int32_t, clipboard_restore, (uint64_t *told, size_t room), (told, room)) \
     CALL(int32_t, app_focus, (const char *classes, size_t classes_length, const char *programs, size_t programs_length, \
         const char *keys, size_t keys_length), (classes, classes_length, programs, programs_length, keys, keys_length)) \
     CALL(void, key_add, (uint32_t modifiers, uint32_t scan, uint32_t hold), (modifiers, scan, hold)) \

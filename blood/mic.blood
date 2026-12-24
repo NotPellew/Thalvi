@@ -4,10 +4,27 @@ namespace thalvi
 @derive(Copy)
 pub struct MicError { code: i32 }
 
+/// Thalvi's name for why no microphone opened: the default one, or one that the settings name.
+pub fn MicError.kind(e: MicError, chosen: bool) -> str {
+    let (missing, denied, busy): ([i32; 2], [i32; 2], [i32; 2]) = if std.os.target() is .Windows {
+        // ERROR_NOT_FOUND, AUDCLNT_E_DEVICE_INVALIDATED, E_ACCESSDENIED, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_EXCLUSIVE_MODE_ONLY.
+        ([-2_147_023_728, -2_004_287_484], [-2_147_024_891, -2_147_024_891], [-2_004_287_478, -2_004_287_471])
+    } else {
+        // ENOENT, ENODEV, EPERM, EACCES, EBUSY.
+        ([-2, -19], [-1, -13], [-16, -16])
+    }
+    if e.code == missing[0] || e.code == missing[1] { return if chosen { "device_missing" } else { "no_device" } }
+    if e.code == denied[0] || e.code == denied[1] { return "permission_denied" }
+    if e.code == busy[0] || e.code == busy[1] { return "busy" }
+    "open_failed"
+}
+
 pub extern service MicSys {
     /// The microphone called `name`, or the default one for an empty name.
     fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 = "thalvi_mic_open"
     fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 = "thalvi_mic_read"
+    /// How often audio was lost since the last call.
+    fn mic_gaps(handle: u64) -> u32 = "thalvi_mic_gaps"
     /// Writes the name of the open device and returns its length: 0 when only the system knows it.
     fn mic_name(handle: u64, mut out: [u8]) -> u64 = "thalvi_mic_name"
     fn close(handle: u64) = "thalvi_mic_close"
@@ -34,6 +51,9 @@ pub fn Mic.read(mic: Mic, mut out: [f32], timeout_ms: u32) -> u64 needs { MicSys
     if code < 0 { fail MicError { code } }
     got
 }
+
+/// How often audio was lost since the last call.
+pub fn Mic.gaps(mic: Mic) -> u32 needs { MicSys } { MicSys.mic_gaps(mic.handle) }
 
 /// The name of the open device; empty when only the system knows it.
 pub fn Mic.name(mic: Mic) -> str needs { MicSys } {

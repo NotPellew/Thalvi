@@ -1,7 +1,7 @@
 namespace thalvi
 
 /// The real loopback network, but a clock that only the tests move.
-priv bundle FakeNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup }
+priv bundle FakeNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, Recording.Off }
 
 /// What the fake chat server does once its script is over.
 @derive(Copy, Eq)

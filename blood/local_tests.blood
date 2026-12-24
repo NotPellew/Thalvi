@@ -108,7 +108,7 @@ test "a session fails once the model is three seconds behind, not while it loads
 }
 
 test "a session is told in plain words why there is no model" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, Recording.Off } {
         let speech = LocalSpeech.new()
         let settings = NEMOTRON_SETTINGS
         let orders = speech.orders

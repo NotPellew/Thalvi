@@ -23,6 +23,7 @@ typedef struct {
     float *ring;
     size_t room, at, count;
     uint32_t rate;
+    uint32_t gaps;  // In the audio since they were last asked for.
     int err;  // Why it ended, or 0.
     bool open, closing, done;
     bool left;  // The app no longer waits, so the thread frees this.
@@ -108,6 +109,7 @@ static int mic_fill(mic_t *mic, snd_pcm_t *pcm) {
         size_t space = end < mic->at ? mic->at - end : mic->room - end;
         // The app only takes samples away, so this stretch stays free without the lock.
         pthread_mutex_unlock(&mic->lock);
+        bool lost = false;
         snd_pcm_sframes_t frames = snd_pcm_readi(pcm, mic->ring + end, space);
         if (frames <= 0) {
             err = frames == 0 || frames == -EAGAIN ? snd_pcm_wait(pcm, 100) : (int)frames;
@@ -115,9 +117,11 @@ static int mic_fill(mic_t *mic, snd_pcm_t *pcm) {
                 // Audio was lost because nobody read for longer than the buffer, or the computer slept.
                 err = snd_pcm_recover(pcm, err, 1);
                 if (err >= 0) err = snd_pcm_start(pcm);
+                lost = err >= 0;
             }
         }
         pthread_mutex_lock(&mic->lock);
+        mic->gaps += lost;
         if (frames > 0) {
             mic->count += (size_t)frames;
             pthread_cond_broadcast(&mic->changed);
@@ -249,6 +253,16 @@ int32_t thalvi_mic_read(uint64_t handle, float *out, size_t cap, uint32_t timeou
     pthread_mutex_unlock(&mic->lock);
     *got = count;
     return err < 0 ? err : 0;
+}
+
+// How often audio was lost since the last call.
+uint32_t thalvi_mic_gaps(uint64_t handle) {
+    mic_t *mic = (mic_t *)(uintptr_t)handle;
+    pthread_mutex_lock(&mic->lock);
+    uint32_t gaps = mic->gaps;
+    mic->gaps = 0;
+    pthread_mutex_unlock(&mic->lock);
+    return gaps;
 }
 
 // Writes the name the open device was asked for and returns its length: none for the default one, which the sound system

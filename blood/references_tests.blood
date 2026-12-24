@@ -49,7 +49,7 @@ test "each pull request is picked from the menu, and the user hears which were n
     ]
     for (shown, enter, text, landed, note, calls, most) in cases {
         let script = shown.clone()
-        provide { FakeApps.Script(script), std.sys.Clock.Test } {
+        provide { FakeApps.Script(script), std.sys.Clock.Test, Recording.Off } {
             // The longest the caller waited for its turn.
             let (last, gap) = (0u64, 0u64)
             let (where, said) = paste_linking(7, cut_references(text), enter) {

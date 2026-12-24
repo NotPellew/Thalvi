@@ -27,6 +27,9 @@ typedef struct {
     IAudioCaptureClient *capture;
     HANDLE ready;
     bool com;
+    bool delivering;
+    // Gaps in the audio since they were last asked for.
+    uint32_t gaps;
     // The device as Windows shows it, in UTF-8.
     char name[256];
 } mic_t;
@@ -154,8 +157,19 @@ int32_t thalvi_mic_read(uint64_t handle, float *out, size_t cap, uint32_t timeou
     } else {
         memcpy(out, data, frames * sizeof(float));
     }
+    // Windows also marks the first packet that way.
+    mic->gaps += mic->delivering && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
+    mic->delivering = true;
     *got = frames;
     return IAudioCaptureClient_ReleaseBuffer(mic->capture, frames);
+}
+
+// How often audio was lost since the last call.
+uint32_t thalvi_mic_gaps(uint64_t handle) {
+    mic_t *mic = (mic_t *)(uintptr_t)handle;
+    uint32_t gaps = mic->gaps;
+    mic->gaps = 0;
+    return gaps;
 }
 
 // Writes the name of the open device and returns its length.

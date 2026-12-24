@@ -138,6 +138,8 @@ static struct {
     DWORD written;  // The clipboard's sequence number once it held the dictation.
     bool pending;
     bool complete;
+    size_t bytes;
+    uint64_t took;  // Microseconds that copying it here took.
 } before;
 
 static void release(UINT format, HANDLE data) {
@@ -148,7 +150,7 @@ static void release(UINT format, HANDLE data) {
 
 static void forget(void) {
     for (size_t i = 0; i < before.count; i++) release(before.clips[i].format, before.clips[i].data);
-    before.count = 0;
+    before.count = before.bytes = before.took = 0;
     before.pending = before.complete = false;
 }
 
@@ -192,9 +194,15 @@ static HANDLE duplicate(UINT format, size_t *room) {
     return memory;
 }
 
+static uint64_t now_us(void) {
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return (uint64_t)(now.QuadPart / frequency.QuadPart * 1000000 + now.QuadPart % frequency.QuadPart * 1000000 / frequency.QuadPart);
+}
+
 // Copies everything on the open clipboard into `before`, or marks it incomplete.
-static void remember(void) {
-    forget();
+static void remember_all(void) {
     size_t room = MAX_BYTES;
     SetLastError(ERROR_SUCCESS);
     for (UINT format = 0; (format = EnumClipboardFormats(format));) {
@@ -204,9 +212,17 @@ static void remember(void) {
         if (!data) return;
         before.clips[before.count].format = format;
         before.clips[before.count++].data = data;
+        before.bytes = MAX_BYTES - room;
         SetLastError(ERROR_SUCCESS);
     }
     before.complete = GetLastError() == ERROR_SUCCESS;
+}
+
+static void remember(void) {
+    forget();
+    uint64_t begun = now_us();
+    remember_all();
+    before.took = now_us() - begun;
 }
 
 // Replaces what the open clipboard holds with `before`.
@@ -221,19 +237,24 @@ static bool put_back(void) {
     return ok;
 }
 
-// Puts back what the last paste replaced, unless something newer was copied since. Positive when that
-// was impossible.
-int32_t thalvi_clipboard_restore(void) {
-    if (!before.pending) return 0;
+// What became of what a paste replaced. The same numbers as in `dictate.blood`.
+enum { PUT_BACK = 0, LOST = 1, NEWER = 2, NOTHING_KEPT = 3 };
+
+// Puts back what the last paste replaced, unless something newer was copied since. `told` gets how many formats that was and how
+// many bytes, how many formats could not be kept, and the microseconds it took to read them.
+int32_t thalvi_clipboard_restore(uint64_t *told, size_t room) {
+    const uint64_t facts[] = {before.count, before.bytes, 0, before.took};
+    memcpy(told, facts, (room < ARRAYSIZE(facts) ? room : ARRAYSIZE(facts)) * sizeof *facts);
+    if (!before.pending) return NOTHING_KEPT;
     if (!before.complete || !open_clipboard()) {
         forget();
-        return 1;
+        return LOST;
     }
-    bool ok = true;
-    if (GetClipboardSequenceNumber() == before.written) ok = put_back();
+    int32_t result = NEWER;
+    if (GetClipboardSequenceNumber() == before.written) result = put_back() ? PUT_BACK : LOST;
     else forget();
     CloseClipboard();
-    return !ok;
+    return result;
 }
 
 // Puts `data` on the clipboard, kept out of the clipboard history and cloud sync, and remembers what it replaces.
