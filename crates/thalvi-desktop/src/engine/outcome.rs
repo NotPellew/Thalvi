@@ -94,7 +94,8 @@ impl UserError for CaptureError {
 /// Whole minutes read as minutes, anything else as seconds.
 fn plain_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
-    let (count, unit) = if seconds > 0 && seconds.is_multiple_of(60) {
+    let whole_minutes = seconds > 0 && seconds.is_multiple_of(60);
+    let (count, unit) = if whole_minutes {
         (seconds / 60, "minute")
     } else {
         (seconds, "second")
