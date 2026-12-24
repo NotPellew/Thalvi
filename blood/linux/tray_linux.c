@@ -2,6 +2,8 @@
 // (`bus_linux.c`). The icon shows whenever a panel with a tray runs.
 #include "bus_linux.h"
 #include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -31,6 +33,8 @@ static struct {
     uint32_t clicked;  // One bit for each item chosen and not asked for yet.
     bool wanted;       // The app has shown something.
 } state;
+// Whether a signal, such as that of `thalvi quit`, asks the app to quit.
+static atomic_bool signalled;
 // What the panel was told last, if anything; only the bus's thread uses these.
 static look_t shown;
 static bool served;
@@ -55,6 +59,17 @@ static int get_pixels(sd_bus *, const char *, const char *, const char *, sd_bus
 
 static int get_tip(sd_bus *, const char *, const char *, const char *, sd_bus_message *reply, void *, sd_bus_error *) {
     return sd_bus_message_append(reply, "(sa(iiay)ss)", "", 0, shown.title, "");
+}
+
+// With `lock` held.
+static void choose(int32_t id) {
+    state.clicked |= 1u << id;
+    // Whoever pauses or quits does not want the dictation that goes on either.
+    if ((id == PAUSE || id == QUIT) && state.look.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
+}
+
+static void on_signal(int) {
+    atomic_store(&signalled, true);
 }
 
 static bool enabled(int32_t id) {
@@ -123,9 +138,7 @@ static int read_event(sd_bus_message *call) {
     if (err >= 0) err = sd_bus_message_skip(call, "vu");
     if (err >= 0 && strcmp(kind, "clicked") == 0 && enabled(id)) {
         pthread_mutex_lock(&lock);
-        state.clicked |= 1u << id;
-        // Whoever pauses or quits does not want the dictation that goes on either.
-        if ((id == PAUSE || id == QUIT) && shown.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
+        choose(id);
         pthread_mutex_unlock(&lock);
     }
     return err;
@@ -260,8 +273,15 @@ int32_t thalvi_tray_show(const uint8_t *pixels, size_t size, const char *title, 
     memcpy(state.look.title, title, length);
     state.look.title[length] = 0;
     state.look.flags = flags;
+    bool first = !state.wanted;
     state.wanted = true;
     pthread_mutex_unlock(&lock);
+    if (first) {
+        // Only the first signal is gentle: the next one ends a process that hangs.
+        const struct sigaction gentle = {.sa_handler = on_signal, .sa_flags = SA_RESTART | (int)SA_RESETHAND};
+        sigaction(SIGINT, &gentle, nullptr);
+        sigaction(SIGTERM, &gentle, nullptr);
+    }
     if (!bus_start()) return 1;
     bus_wake();
     return 0;
@@ -270,6 +290,7 @@ int32_t thalvi_tray_show(const uint8_t *pixels, size_t size, const char *title, 
 // Whether `item` was chosen since the last call.
 uint32_t thalvi_tray_clicked(uint32_t item) {
     pthread_mutex_lock(&lock);
+    if (atomic_exchange(&signalled, false)) choose(QUIT);
     uint32_t bit = 1u << item, chosen = (state.clicked & bit) != 0;
     state.clicked &= ~bit;
     pthread_mutex_unlock(&lock);
