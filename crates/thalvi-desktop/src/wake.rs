@@ -499,7 +499,11 @@ fn run(session: &mut Session, shape: &[usize], data: Vec<f32>) -> Result<Vec<f32
     let fail = |error: ort::Error| WakeError::Inference(error.to_string());
     let input = Tensor::from_array((shape.to_vec(), data)).map_err(fail)?;
     let outputs = session.run(ort::inputs![input]).map_err(fail)?;
-    let (_, values) = outputs[0].try_extract_tensor::<f32>().map_err(fail)?;
+    let (_, output) = outputs
+        .iter()
+        .next()
+        .ok_or_else(|| WakeError::Inference("a wake model returned nothing".to_owned()))?;
+    let (_, values) = output.try_extract_tensor::<f32>().map_err(fail)?;
     Ok(values.to_vec())
 }
 
@@ -553,6 +557,9 @@ mod tests {
     use ort::value::{Shape, SymbolicDimensions, ValueType};
 
     use super::*;
+    use crate::runtime::onnx_file::{
+        FLOATS, attribute_int, attribute_ints, model, node, value_info,
+    };
 
     const FLOAT: TensorElementType = TensorElementType::Float32;
 
@@ -677,119 +684,36 @@ mod tests {
         serde_json::from_str(json).map_err(|error| error.to_string())
     }
 
-    fn varint(mut value: u64, out: &mut Vec<u8>) {
-        loop {
-            let byte = u8::try_from(value & 0x7f).unwrap_or_default();
-            value >>= 7;
-            if value == 0 {
-                out.push(byte);
-                return;
-            }
-            out.push(byte | 0x80);
-        }
-    }
-
-    fn bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
-        varint(u64::from(field) << 3 | 2, out);
-        varint(bytes.len() as u64, out);
-        out.extend_from_slice(bytes);
-    }
-
-    fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
-        bytes_field(field, value.as_bytes(), out);
-    }
-
-    fn int_field(field: u32, value: i64, out: &mut Vec<u8>) {
-        varint(u64::from(field) << 3, out);
-        varint(value.cast_unsigned(), out);
-    }
-
-    fn value_info(name: &str, dims: &[i64]) -> Vec<u8> {
-        let mut shape = Vec::new();
-        for dim in dims {
-            let mut dimension = Vec::new();
-            int_field(1, *dim, &mut dimension);
-            bytes_field(1, &dimension, &mut shape);
-        }
-        let mut tensor = Vec::new();
-        int_field(1, 1, &mut tensor);
-        bytes_field(2, &shape, &mut tensor);
-        let mut ty = Vec::new();
-        bytes_field(1, &tensor, &mut ty);
-        let mut info = Vec::new();
-        str_field(1, name, &mut info);
-        bytes_field(2, &ty, &mut info);
-        info
-    }
-
-    fn attribute_ints(name: &str, values: &[i64]) -> Vec<u8> {
-        let mut packed = Vec::new();
-        for value in values {
-            varint(value.cast_unsigned(), &mut packed);
-        }
-        let mut attribute = Vec::new();
-        str_field(1, name, &mut attribute);
-        bytes_field(8, &packed, &mut attribute);
-        int_field(20, 7, &mut attribute);
-        attribute
-    }
-
-    fn attribute_int(name: &str, value: i64) -> Vec<u8> {
-        let mut attribute = Vec::new();
-        str_field(1, name, &mut attribute);
-        int_field(3, value, &mut attribute);
-        int_field(20, 2, &mut attribute);
-        attribute
-    }
-
-    fn node(op: &str, input: &str, output: &str, attributes: &[Vec<u8>]) -> Vec<u8> {
-        let mut node = Vec::new();
-        str_field(1, input, &mut node);
-        str_field(2, output, &mut node);
-        str_field(4, op, &mut node);
-        for attribute in attributes {
-            bytes_field(5, attribute, &mut node);
-        }
-        node
-    }
-
     /// A head ONNX taking `input` and giving the mean of all embeddings as `[1, 1]`; it loads in
     /// ONNX Runtime without any downloaded model.
     fn head_onnx(input: &[i64]) -> Vec<u8> {
         let reduce = node(
             "ReduceMean",
-            "x",
+            &["x"],
             "r",
             &[
                 attribute_ints("axes", &[1, 2]),
                 attribute_int("keepdims", 0),
             ],
         );
-        let unsqueeze = node("Unsqueeze", "r", "y", &[attribute_ints("axes", &[1])]);
-        model_onnx(&[reduce, unsqueeze], input, &[1, 1])
+        let unsqueeze = node("Unsqueeze", &["r"], "y", &[attribute_ints("axes", &[1])]);
+        model(
+            &[reduce, unsqueeze],
+            &[value_info("x", FLOATS, input)],
+            &[value_info("y", FLOATS, &[1, 1])],
+            &[],
+        )
     }
 
     /// A model ONNX that answers its `[1, len]` input unchanged.
     fn identity_onnx(len: usize) -> Vec<u8> {
         let dims = [1, i64::try_from(len).unwrap_or_default()];
-        model_onnx(&[node("Identity", "x", "y", &[])], &dims, &dims)
-    }
-
-    fn model_onnx(nodes: &[Vec<u8>], input: &[i64], output: &[i64]) -> Vec<u8> {
-        let mut graph = Vec::new();
-        for node in nodes {
-            bytes_field(1, node, &mut graph);
-        }
-        str_field(2, "head", &mut graph);
-        bytes_field(11, &value_info("x", input), &mut graph);
-        bytes_field(12, &value_info("y", output), &mut graph);
-        let mut opset = Vec::new();
-        int_field(2, 7, &mut opset);
-        let mut model = Vec::new();
-        int_field(1, 7, &mut model);
-        bytes_field(7, &graph, &mut model);
-        bytes_field(8, &opset, &mut model);
-        model
+        model(
+            &[node("Identity", &["x"], "y", &[])],
+            &[value_info("x", FLOATS, &dims)],
+            &[value_info("y", FLOATS, &dims)],
+            &[],
+        )
     }
 
     #[test]

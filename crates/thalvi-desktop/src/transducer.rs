@@ -207,6 +207,14 @@ impl EncoderKind {
             _ => None,
         }
     }
+
+    /// The outputs read from an encoder of this kind, counted from its first.
+    fn outputs(&self) -> usize {
+        match self {
+            Self::CacheAware => 5,
+            Self::Buffered | Self::Tdt => 2,
+        }
+    }
 }
 
 fn tdt_dimension(
@@ -360,6 +368,15 @@ impl Transducer {
         let Some(kind) = kind else {
             return Err(unsupported(path, &"it is not a streaming NeMo transducer"));
         };
+        for (path, session, outputs) in [
+            (path, &sessions.encoder, kind.outputs()),
+            (&files.decoder, &sessions.decoder, 4),
+            (&files.joiner, &sessions.joiner, 1),
+        ] {
+            if session.outputs().len() < outputs {
+                return Err(unsupported(path, &"it is not a streaming NeMo transducer"));
+            }
+        }
         let tokens: Vec<String> = std::fs::read_to_string(&files.tokens)
             .map_err(|error| load_error(&files.tokens, &error))?
             .lines()
@@ -853,6 +870,10 @@ fn decode(
     encoded: Encoded<'_>,
     range: std::ops::Range<usize>,
 ) -> Result<Vec<Vec<usize>>, RecognizerError> {
+    // The model's file states the channels, so what the encoder returned can differ.
+    if encoded.values.len() != encoded.stride * shape.encoder_dim {
+        return Err(failed("the encoder returned an unexpected shape"));
+    }
     let predictor = if let Some(predictor) = carried.predictor.take() {
         predictor
     } else {
@@ -936,6 +957,10 @@ impl Joiner for OnnxJoiner<'_> {
         ];
         let outputs = self.sessions.joiner.run(inputs).map_err(failed)?;
         let (_, logits) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
+        // The TDT search checks its own count, which includes the durations.
+        if !self.shape.tdt && logits.len() != self.shape.blank + 1 {
+            return Err(failed("the joiner returned an unexpected number of scores"));
+        }
         Ok(logits.to_vec())
     }
 
@@ -2970,3 +2995,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod loaded_tests;
