@@ -1330,6 +1330,33 @@ describe("the word list", () => {
     expect(sent(stub).stt.phrases).toEqual(["Cybrex2", "Thalvi"]);
   });
 
+  it.each(["saved", "still saving"] as const)("keeps a word added during a slow reload, %s when the reload ends", async (save) => {
+    const stub = await openWordList(["Alpha"]);
+    stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(stub.applied().at(-1) ?? { ...SETTINGS, stt: { ...stt([device()]), phrases: ["Alpha"] } })));
+    const listing = deferred();
+    stub.backend.listMicrophones.mockImplementationOnce(() => listing.promise.then(() => []));
+    const saving = deferred();
+    const accept = stub.backend.saveSettings.getMockImplementation();
+    if (save === "still saving") {
+      stub.backend.saveSettings.mockImplementationOnce(async (patch) => {
+        await saving.promise;
+        await accept?.(patch);
+      });
+    }
+
+    stub.changedElsewhere();
+    await settle();
+    await add("Beta");
+    listing.resolve();
+    await settle();
+    saving.resolve();
+    await settle();
+    expect(chips()).toEqual(["Alpha", "Beta"]);
+
+    await add("Gamma");
+    expect(sent(stub).stt.phrases).toEqual(["Alpha", "Beta", "Gamma"]);
+  });
+
   it("shows saved terms and removes them", async () => {
     const stub = await openWordList(["Cybrex2", "Thalvi"]);
     expect(chips()).toEqual(["Cybrex2", "Thalvi"]);
