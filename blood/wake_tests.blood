@@ -29,8 +29,8 @@ test "a layer over single rows gives what it gives over the whole picture" {
 
 test "the wake word comes from the settings" {
     let named = WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "hey_mycroft", "threshold": 0.4}, "enabled": false}}"#)?
-    assert named.head == "hey_mycroft_v0.1.onnx" && !named.used && named.threshold > 0.39 && named.threshold < 0.41
+    assert named.head == "hey_mycroft_v0.1.onnx" && !named.enabled && named.threshold > 0.39 && named.threshold < 0.41
     let own = WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "/home/me/my.onnx"}}}"#)?
-    assert own.head == "/home/me/my.onnx" && own.used && own.threshold == 0.5
+    assert own.head == "/home/me/my.onnx" && own.enabled && own.threshold == 0.5
     assert WakeSettings.from_settings("{}")?.head == "hey_thalvi_v0.0.14.onnx"
 }

@@ -9,11 +9,13 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   then pastes the text if the same window is still in front, and otherwise only copies it.
 - **Wake word:** "Hey Thalvi" starts a hands-free dictation. `wake.blood` runs openWakeWord's three models in pure Blood
   (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. "Hey Mycroft" and "Hey Jarvis" work too. It
-  shares Thalvi's models and downloads missing ones in the background (`models.blood`). It takes the wake word and threshold from its settings, but listens even when Thalvi's own wake word is off. If both are on, both start.
+  shares Thalvi's models and downloads missing ones in the background (`models.blood`). It takes the wake word, the
+  threshold and the switch from its settings. With the switch off only the keys start a dictation; the microphone stays open, as with Thalvi.
   `thalvi wake FILE.wav` prints the scores for a recording.
 - **Keys:** the rows from Thalvi's settings, with Hold, Toggle, Start and Stop, and the key that pastes the last dictation again;
   without any, Alt+Z on Windows and F9 on Linux (`keys.blood`). On Windows a keyboard hook keeps them from the app in front.
-  Quit Thalvi first: on Windows both would start, and on Linux F8 dictates while Thalvi has the keys.
+  Quit Thalvi first: on Windows both would start, and on Linux F8 dictates while Thalvi has the keys. On Hyprland a bind of the
+  user's own on the same key works beside Blood's and is never removed; Thalvi itself refuses such a key since #1227.
 - **Hands-free:** a tap on a Hold key, or any other key, starts a dictation that goes on without the key. It ends with another press, or with an ending
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
   the sentence before it. Without new words it stops after a minute, and only copies the text. The pause and limits come
@@ -119,6 +121,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 - Updates: the code is there and switched off. See [Packages](#packages).
 - Whisper Turbo, and the graphics card for speech models.
+- The settings `recordings` (`metrics`, `text`, `audio`), `desktop_control` and `control_key`: Blood records nothing and has no Control key.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.

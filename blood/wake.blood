@@ -347,14 +347,14 @@ pub struct WakeSettings {
     /// Full path, or a file name in Thalvi's folder of models.
     pub head: str
     pub threshold: f32
-    /// Whether Thalvi itself listens for the wake word.
-    pub used: bool
+    /// Without it only the keys start a dictation. The microphone stays open all the same, as with Thalvi.
+    pub enabled: bool
 }
 
 pub fn WakeSettings.from_settings(json: str) -> WakeSettings fails { std.json.Bad } {
-    let out = WakeSettings { head: "hey_thalvi_v0.0.14.onnx", threshold: 0.7, used: true }
+    let out = WakeSettings { head: "hey_thalvi_v0.0.14.onnx", threshold: 0.7, enabled: true }
     let .Some(wake) = std.json.Cursor.new(json).opt_field("wake")? else { return out }
-    out.used = wake.bool_or("enabled", true)?
+    out.enabled = wake.bool_or("enabled", true)?
     let .Some(capture) = wake.opt_field("capture")? else { return out }
     let model = capture.str_or("model", "hey_thalvi")?
     if model != "hey_thalvi" {
