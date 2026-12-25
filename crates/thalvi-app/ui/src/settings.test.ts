@@ -640,6 +640,53 @@ describe("applying a change", () => {
       expect(control("Show the draft", "input").checked).toBe(false);
     });
 
+    // (field, page, the control, the outside change to its setting, what the control then shows)
+    const focusedOnly: [string, string, () => HTMLInputElement, (settings: Settings) => void, string][] = [
+      ["a number", "commands", () => control("Quiet before paste", "input"), (s) => { s.ending_pause.paste = 2.5; }, "2.5"],
+      ["a text field", "commands", () => root.querySelector<HTMLInputElement>('input[aria-label="Label of script 1"]') as HTMLInputElement, (s) => { (s.scripts[0] as Settings["scripts"][number]).label = "their label"; }, "their label"],
+      ["a slider", "listening", () => control("Threshold (dictation)", "input"), (s) => { s.wake.capture.threshold = 0.8; }, "0.8"],
+    ];
+
+    it.each(focusedOnly)("shows the new value in %s that has focus but no typed text, and saves nothing on leaving", async (_kind, page, field, change, shown) => {
+      const stub = await open();
+      goTo(page);
+      const changed = structuredClone(SETTINGS);
+      change(changed);
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      field().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(field().value).toBe(shown);
+      expect(document.activeElement).toBe(field());
+      // A slider's thumb and the number beside it agree.
+      if (field().type === "range") expect(Number(field().closest(".slider")?.querySelector("output")?.textContent)).toBe(field().valueAsNumber);
+      field().blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it.each(["typed before the reload", "typed during the reload", "saved during the reload"] as const)("keeps only unsaved text: %s", async (when) => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const read = deferred();
+      // The other program's change lands after anything saved here, so it is what the reload reads.
+      const changed = structuredClone(SETTINGS);
+      changed.ending_pause.paste = 2.5;
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      stub.backend.listMicrophones.mockImplementationOnce(() => read.promise.then(() => []));
+      field().focus();
+      if (when === "typed before the reload") typeIn(field(), "1.5");
+      stub.changedElsewhere();
+      await settle();
+      if (when !== "typed before the reload") typeIn(field(), "1.5");
+      if (when === "saved during the reload") field().dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      read.resolve();
+      await settle();
+      expect(field().value).toBe(when === "saved during the reload" ? "2.5" : "1.5");
+    });
+
     it("loads the new settings and stays on the current page", async () => {
       const stub = await open(several());
       const changed = several();
