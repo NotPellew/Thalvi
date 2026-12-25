@@ -163,6 +163,13 @@ launch_held() {
   echo $! > "$pidfile"
 }
 
+# Whether PID is still the holder of run R: once a holder has ended, another process can get its number.
+# Every holder's command line binds the run's runtime directory.
+holds() {
+  local name=${1%/}
+  grep -qF -- "/${name##*/}/rt" "/proc/$2/cmdline" 2>/dev/null
+}
+
 # The sockets in the run's private runtime dir: the outer (kwin) and inner (Hyprland) displays.
 outer_display() { cat "$1/outer.display"; }
 inner_display() { cat "$1/inner.display"; }
@@ -424,6 +431,9 @@ link_models() {
 }
 
 cmd_up() {
+  # A developer whose desktop an agent must not be able to end writes this file, saying where runs go instead.
+  local refusal=$HOME/.config/thalvi-rig/refuse
+  [ ! -e "$refusal" ] || die "up: this account refuses rig runs ($refusal): $(cat "$refusal")"
   local size=1920x1080 gnome=0 mic=0 offline=0 software=0 models=
   while [ $# -gt 0 ]; do
     case $1 in
@@ -652,8 +662,10 @@ cmd_app_stop() {
   [ ! -e "$r/app.hosted" ] || { run_hypr "$r" dispatch exec "pkill -x app-bin" > /dev/null; rm -f "$r/app.hosted"; sleep 2; }
   [ -s "$r/app.pid" ] || return 0
   local pid; pid=$(cat "$r/app.pid")
-  kill "$pid" 2>/dev/null || true
-  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if holds "$r" "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  fi
   : > "$r/app.pid"
 }
 
@@ -672,8 +684,10 @@ cmd_down() {
   [ -e "$r/app.hosted" ] || cmd_app_stop "$r"
   if [ -s "$r/compositor.pid" ]; then
     local pid; pid=$(cat "$r/compositor.pid")
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if holds "$r" "$pid"; then
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    fi
     : > "$r/compositor.pid"
   fi
   echo "down: $r (evidence stays in $r/out)"

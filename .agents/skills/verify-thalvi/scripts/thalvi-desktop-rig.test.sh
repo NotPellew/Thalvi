@@ -6,6 +6,8 @@ rig=$(cd "$(dirname "$0")" && pwd)/thalvi-desktop-rig
 scratch=$(mktemp -d)
 status=0
 stubs=()
+# The developer's own refusal file must not decide these cases.
+export HOME=$scratch/home
 
 pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; status=1; }
@@ -136,6 +138,14 @@ test_hyprland_startup() {
   if [ "$monitor_delay" != never ] && [ "$pause" = 0 ]; then
     if [ "$rc" = 0 ] && [ "$elapsed" -ge 11000 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout"; then
       pass 'Hyprland up waits for a monitor that appears after the old 10 s limit'
+      local run pid
+      run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+      IFS= read -r pid < "$run/compositor.pid"
+      if "$rig" down "$run" > /dev/null && timeout 2s tail --pid="$pid" -s 0.1 -f /dev/null; then
+        pass 'down stops the holder of a live run'
+      else
+        fail 'down left the holder of a live run running'
+      fi
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
       fail "Hyprland up did not wait for the late monitor (exit $rc in ${elapsed}ms)"
@@ -354,6 +364,44 @@ test_render_node_choice() {
   esac
 }
 
+# A stale PID file whose number now belongs to another process: here a sleep this test started.
+test_down_stale_pid() {
+  local run other
+  run=$(mktemp -d "$scratch/run-XXXXXX")
+  sleep 60 &
+  other=$!
+  echo "$other" > "$run/compositor.pid"
+  echo "$other" > "$run/app.pid"
+  "$rig" app-stop "$run"
+  echo "$other" > "$run/app.pid"
+  "$rig" down "$run" > /dev/null
+  if kill -0 "$other" 2>/dev/null; then
+    pass 'app-stop and down leave a process that is not the run'"'"'s holder running'
+  else
+    fail 'app-stop or down signalled a process that is not the run'"'"'s holder'
+  fi
+  kill "$other" 2>/dev/null || true
+}
+
+test_up_refused() {
+  local base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
+  mkdir -p "$home/.config/thalvi-rig" "$stub"
+  echo 'run it in the test account' > "$home/.config/thalvi-rig/refuse"
+  # An `up` that wrongly goes ahead must not start real compositors.
+  printf '#!/bin/sh\nexit 1\n' > "$stub/bwrap"
+  chmod +x "$stub/bwrap"
+  HOME=$home THALVI_RIG_BASE=$base PATH="$stub:$PATH" THALVI_RIG_RENDER=hardware \
+    "$rig" up > /dev/null 2> "$scratch/refused.err" || rc=$?
+  if [ "$rc" = 1 ] && grep -Fq 'run it in the test account' "$scratch/refused.err" && [ ! -e "$base" ]; then
+    pass 'up starts nothing in an account that refuses rig runs and says why'
+  else
+    cat "$scratch/refused.err" >&2
+    fail "up in a refusing account (exit $rc)"
+  fi
+}
+
+test_down_stale_pid
+test_up_refused
 test_hyprland_startup 11000 60
 test_hyprland_startup never 3
 test_hyprland_startup 4000 3 1
