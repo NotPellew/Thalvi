@@ -23,6 +23,7 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 - Never rewrite `main`; tests/CI never call paid services; get sign-off to break rules.
 - Conventional Commits (commits/PRs): `type(scope): summary` (lowercase); types `feat fix docs refactor test chore ci build perf`, scopes `desktop ci deps docs`. Run `git config core.hooksPath .githooks` once.
 - Never commit secrets (rotate if leaked), weights, datasets, captures, logs, plans, scratch, or screenshots.
+- Test reference images (`crates/thalvi-app/tests/goldens/`) are allowed, unlike PR screenshots; change them in the same PR as the drawing (`THALVI_UPDATE_GOLDENS=1 cargo test -p thalvi-app overlay_goldens`).
 
 ## Good UX
 
