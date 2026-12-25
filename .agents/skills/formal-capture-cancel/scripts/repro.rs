@@ -30,8 +30,10 @@ use thalvi_desktop::recognizer::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// The app crate's overlay failure, which no replayed control carries.
+/// The app crate's overlay and lighter-model failures, which no replayed control carries.
 type Failure = ();
+fn note_overlay(_: &mut Option<Failure>, _: Option<Failure>) {}
+fn switch_failure(_: String) -> Failure {}
 
 mod command {
     //! The replay never starts a desktop command.

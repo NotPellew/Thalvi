@@ -205,6 +205,7 @@ impl<S: Rig> Runner<S> {
         };
         super::stop_watch(&mut self.watch_cancel);
         requests.hold_problem = self.hold_problem.take();
+        requests.unshown = self.unshown.take();
         self.publisher.woke(None, false);
         self.publisher.mode(Mode::Idle);
         let outcome = if permit.stopped() {

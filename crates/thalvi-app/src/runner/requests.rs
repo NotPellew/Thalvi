@@ -8,6 +8,8 @@ use thalvi_desktop::models::ListedSpeech;
 use tokio::sync::mpsc;
 
 use super::Control;
+use super::run::{note_overlay, switch_failure};
+use crate::status::Failure;
 use crate::update::Stop;
 
 /// What the user asked for while a capture ran.
@@ -23,6 +25,8 @@ pub(super) struct Requests {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key, to show once the capture is over.
     pub(super) hold_problem: Option<String>,
+    /// The latest overlay or lighter-model failure, to show once the capture is over.
+    pub(super) unshown: Option<Failure>,
     /// A model whose download finished, to load once the capture is over.
     pub(super) reload: Option<ListedSpeech>,
 }
@@ -71,7 +75,15 @@ impl Requests {
                 self.refused = Some(thalvi_desktop::hold::Refusal::Capturing);
                 false
             }
-            Some(Control::Overlay(_) | Control::DismissError | Control::OfferFailed(_)) => false,
+            Some(Control::Overlay(failure)) => {
+                note_overlay(&mut self.unshown, failure);
+                false
+            }
+            Some(Control::OfferFailed(notice)) => {
+                self.unshown = Some(switch_failure(notice));
+                false
+            }
+            Some(Control::DismissError) => false,
             Some(Control::RemoveChat(reply)) => {
                 let _ = reply.send(Err(
                     "Wait for the current dictation to finish before removing the chat model."

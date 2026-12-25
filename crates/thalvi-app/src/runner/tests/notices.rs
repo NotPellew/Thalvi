@@ -227,14 +227,136 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
         .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
-    let overlay_failure = || Failure {
+fn overlay_failure() -> Failure {
+    Failure {
         kind: FailureKind::Other,
         headline: "Status overlay unavailable".to_owned(),
         notice: "The overlay surface closed.".to_owned(),
         causes: Vec::new(),
+    }
+}
+
+fn shown_headline(status: &Status) -> Option<&str> {
+    match status {
+        Status::Failed { headline, .. } => Some(headline),
+        _ => None,
+    }
+}
+
+/// Waits until the runner has shown what it kept: the first answer can come while the microphone
+/// still opens or the capture still ends.
+async fn settled(script: &FedRun) {
+    script.checkpoint().await;
+    script.checkpoint().await;
+}
+
+/// Starts a dictation by wake word and cancels it.
+async fn cancelled_capture(script: &mut FedRun, during: Vec<Control>) {
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+    use thalvi_desktop::wake::WakeEvent;
+
+    script.wake.fire(WakeEvent::Capture);
+    let mut heard = [0_i16; FRAME_SAMPLES];
+    heard[1] = 1_500;
+    script.send_frame(&heard);
+    status_until(
+        &mut script.status,
+        "the dictation did not start",
+        |status| matches!(status, Status::Starting { .. } | Status::Capturing { .. }),
+    )
+    .await;
+    for control in during {
+        script.link.send(control);
+    }
+    script.link.send(Control::Cancel);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_reported_at_startup_or_during_a_capture_is_shown_afterwards() {
+    const OVERLAY: &str = "Status overlay unavailable";
+    const SWITCH: &str = "Could not switch model";
+    let overlay = || Control::Overlay(Some(overlay_failure()));
+    let switch = || Control::OfferFailed("The download failed.".to_owned());
+    let settings = || Control::Apply(Box::new(feed_config()));
+    let cases = || {
+        [
+            (vec![overlay()], Some(OVERLAY)),
+            (vec![switch()], Some(SWITCH)),
+            (vec![switch(), overlay()], Some(OVERLAY)),
+            (vec![overlay(), settings()], Some(OVERLAY)),
+            (vec![overlay(), Control::Overlay(None)], None),
+            (vec![switch(), Control::Overlay(None)], Some(SWITCH)),
+        ]
     };
+    LocalSet::new()
+        .run_until(async {
+            for capturing in [false, true] {
+                for (case, (reported, expected)) in cases().into_iter().enumerate() {
+                    let mut script = FedRun::start(false, false);
+                    if capturing {
+                        yield_until("listening did not start", || {
+                            matches!(&*script.status.borrow(), Status::Listening)
+                        })
+                        .await;
+                        cancelled_capture(&mut script, reported).await;
+                    } else {
+                        for control in reported {
+                            script.link.send(control);
+                        }
+                    }
+                    settled(&script).await;
+                    assert_eq!(
+                        shown_headline(&script.status.borrow()),
+                        expected,
+                        "case {case}, capturing={capturing}"
+                    );
+                    script.stop().await;
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_control_key_press_at_startup_is_refused_before_a_waiting_overlay_failure_shows() {
+    LocalSet::new()
+        .run_until(async {
+            for (paused, settings, refusal) in [
+                (false, false, "Microphone closed — key ignored"),
+                (false, true, "Microphone closed — key ignored"),
+                (true, false, "Paused — key ignored"),
+            ] {
+                let label = format!("paused={paused} settings={settings}");
+                let mut script = FedRun::start(false, paused);
+                script.link.command.enable(true);
+                script.link.send(Control::Overlay(Some(overlay_failure())));
+                script.link.command.press().unwrap();
+                if settings {
+                    script.link.send(Control::Apply(Box::new(feed_config())));
+                }
+                settled(&script).await;
+                assert_eq!(
+                    shown_headline(&script.status.borrow()),
+                    Some(refusal),
+                    "{label}"
+                );
+                if !paused && !settings {
+                    cancelled_capture(&mut script, Vec::new()).await;
+                    settled(&script).await;
+                    assert_eq!(
+                        shown_headline(&script.status.borrow()),
+                        Some("Status overlay unavailable"),
+                        "{label}: the overlay failure waits for the refusal to go"
+                    );
+                }
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
     LocalSet::new()
         .run_until(async {
             for (paused, resting) in [(false, Status::Listening), (true, Status::Paused)] {
