@@ -199,6 +199,10 @@ pub struct KeyEvent {
     pub exact: bool
 }
 
+/// How long after `start`, when an earlier event happened. The system's clock for keys is coarse, so of two close ones the later
+/// can seem to be the earlier.
+pub fn KeyEvent.since(e: KeyEvent, start: u64) -> u64 { e.at - std.num.min(start, e.at) }
+
 /// The oldest event nobody asked for yet.
 pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, std.sys.Clock } {
     if TrayItem.Cancel.clicked() {

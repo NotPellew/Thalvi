@@ -16,17 +16,17 @@ priv fn counting() -> Source needs { std.sys.Clock } {
 }
 
 test "a press hears the 480 ms before it once, and then goes on without a gap" {
-    // How long was listened before the press, and how much of that counts.
-    for (before, lead) in [(100i64, 100u64), (2_000, 480)] {
+    // How long was listened, how long ago the press was by then, and how much counts.
+    for (before, ago, lead) in [(100i64, 0u64, 100u64), (2_000, 0, 480), (2_000, 700, 1_180)] {
         provide { std.sys.Clock.Test, MicSys, Recording.Off } {
             let source = counting()
             defer Source.close(move source)
             let heard: u64 = 0
             for _ in 0..4 { heard += hear(mut source, before / 4)?.len() }
-            source.rewind()
+            source.rewind(std.sys.Clock.now() - ago * 1_000_000)
             let first = hear(mut source, 0)?
             let second = hear(mut source, 50)?
-            assert first.len() >= lead && first.len() <= 480
+            assert first.len() >= lead && first.len() <= ago + 480
             assert first[first.len() - 1] == (heard - 1).to_f32() && first[0] == (heard - first.len()).to_f32()
             assert second[0] == heard.to_f32()
         }
@@ -40,7 +40,7 @@ test "the next dictation has nothing of the one before" {
         let heard = hear(mut source, 1_000)?.len()
         source.forget()
         heard += hear(mut source, 20)?.len()
-        source.rewind()
+        source.rewind(std.sys.Clock.now())
         assert hear(mut source, 0)?[0] >= 1_000.0
     }
 }
@@ -50,7 +50,7 @@ test "a key let go while connecting leaves what was said until then" {
         let source = counting()
         defer Source.close(move source)
         let heard = hear(mut source, 1_000)?.len()
-        source.rewind()
+        source.rewind(std.sys.Clock.now())
         std.sys.Clock.Test.advance(std.time.millis(300))
         let released = std.sys.Clock.now()
         std.sys.Clock.Test.advance(std.time.millis(700))

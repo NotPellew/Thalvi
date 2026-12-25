@@ -7,6 +7,9 @@ priv const PACKET_TIMEOUT_MS: u32 = 500
 
 /// How much from before a press belongs to the dictation, as with Thalvi: people start to speak as the key goes down.
 priv const LEAD_MS: u64 = 480
+/// How long a press may wait unnoticed, such as while the dictation before it still gets its last words. The microphone keeps no
+/// more than this either.
+priv const UNNOTICED_MS: u64 = 2_000
 
 /// The microphone is open but has stopped delivering audio.
 @derive(Copy)
@@ -72,11 +75,13 @@ pub fn Source.rate(s: Source) -> u32 {
     }
 }
 
-/// Has the next reads return the last `LEAD_MS` again.
-pub fn Source.rewind(mut s: Source) {
+/// Has the next reads return again what was read since `LEAD_MS` before `pressed`.
+pub fn Source.rewind(mut s: Source, pressed: u64) needs { std.sys.Clock } {
     let past = std.mem.replace(mut s.past, Past {})
     s.again = owned(past.samples[past.oldest..past.samples.len()])
     append(mut s.again, past.samples[0..past.oldest])
+    let wanted = ((std.sys.Clock.now() - pressed) / 1_000_000 + LEAD_MS) * s.rate().to_u64() / 1_000
+    s.again = owned(s.again[s.again.len() - std.num.min(wanted, s.again.len())..s.again.len()])
 }
 
 /// Has the next dictation begin no earlier than now.
@@ -142,7 +147,7 @@ pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, Reco
         .Closed => { std.sys.Clock.sleep(std.time.millis(20)); 0 }
     }
     s.at += got
-    s.past.add(out[0..got], s.rate().to_u64() * LEAD_MS / 1_000)
+    s.past.add(out[0..got], s.rate().to_u64() * (LEAD_MS + UNNOTICED_MS) / 1_000)
     got
 }
 

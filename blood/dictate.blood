@@ -455,8 +455,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 listen_afresh(mut detector, mut stats)
                 continue
             }
+            source.rewind(event.at)
             start.key = .Some(event)
-            source.rewind()
         }
         stats.summarize()
         let capture = Capture.start(start.key, if uses_mic { "microphone" } else { "file" }, settings.entry, source.rate())
@@ -536,7 +536,7 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: Setti
             }
             if event.row == key.row && !event.down {
                 down = false
-                released = event.at
+                released = pressed + event.since(pressed)
                 break
             }
         }
@@ -767,7 +767,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 released = true
                 let_go_at = event.at
                 // Without its time, a key that came up while the server was connecting could have been down for all of that.
-                tapped = if first_look && !event.exact { opened < UNSEEN_TAP_MS } else { event.at - pressed < TAP_MS * 1_000_000 }
+                tapped = if first_look && !event.exact { opened < UNSEEN_TAP_MS } else { event.since(pressed) < TAP_MS * 1_000_000 }
             }
             if event.down && hands_free && event.action != .PasteLast && event.mode.ends() {
                 ends = true
