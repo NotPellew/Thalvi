@@ -53,11 +53,10 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
         }
         Status::CleaningUp { .. } => Some("Cleaning up".to_owned()),
         Status::Done {
-            route: CaptureRoute::Control,
-            notice,
+            route: CaptureRoute::Task,
             ..
-        } => Some(notice.clone()),
-        Status::Done { route, target, .. } => Some(delivered(*route, target.as_deref())),
+        } => Some("Task completed".to_owned()),
+        Status::Done { notice, .. } => Some(notice.clone()),
         Status::Failed {
             notice,
             headline,
@@ -70,17 +69,6 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
             Some("Resumed".to_owned())
         }
         _ => None,
-    }
-}
-
-/// Where a delivered capture's words went: the window by name, or the notice that says they are
-/// on the clipboard instead.
-fn delivered(route: CaptureRoute, target: Option<&str>) -> String {
-    match (route, target) {
-        (CaptureRoute::Task, _) => "Task completed".to_owned(),
-        (_, Some(target)) => format!("Sent to {target}"),
-        (CaptureRoute::Submit, None) => "Copied — press Ctrl+V then Enter".to_owned(),
-        (_, None) => "Copied — press Ctrl+V to paste".to_owned(),
     }
 }
 
@@ -315,6 +303,12 @@ pub(crate) mod tests {
             cleaning_up(),
             working(),
             done(None, "Copied \u{2014} press Ctrl+V to paste"),
+            done(
+                Some("Editor"),
+                "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
+            ),
+            done(Some("Editor"), "Paste requested \u{00b7} Check the app"),
+            done(None, "Check the app before pasting again"),
             starting(),
             capturing(),
             finishing(),
@@ -356,12 +350,15 @@ pub(crate) mod tests {
             [
                 "Finishing",
                 "Writing",
-                "Sent to kitty",
+                "Delivered.",
                 "Paused",
                 "Resumed",
                 "Finishing",
                 "Cleaning up",
                 "Copied \u{2014} press Ctrl+V to paste",
+                "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
+                "Paste requested \u{00b7} Check the app",
+                "Check the app before pasting again",
                 "Finishing",
                 "Clipboard failed \u{2014} text in Settings. Clipboard recovery failed: locked.",
                 "Finishing",
