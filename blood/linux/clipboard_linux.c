@@ -74,12 +74,13 @@ static void on_send(void *, struct ext_data_control_source_v1 *asked, const char
         if (fork() == 0) {
             signal(SIGPIPE, SIG_DFL);
             signal(SIGALRM, SIG_DFL);
-            alarm(WRITE_S);
             close(STDIN_FILENO);
             fcntl(fd, F_SETFL, 0);
             const char *data = served.clips[i].data;
             for (size_t left = served.clips[i].size; left > 0;) {
-                ssize_t wrote = write(fd, data, left);
+                // Counts anew for each piece, so that a slow program gets everything as long as it reads.
+                alarm(WRITE_S);
+                ssize_t wrote = write(fd, data, left < CHUNK ? left : CHUNK);
                 if (wrote < 0) break;
                 data += wrote;
                 left -= (size_t)wrote;
