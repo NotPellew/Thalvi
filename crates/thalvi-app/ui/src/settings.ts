@@ -438,14 +438,20 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     const startAtLogin = await backend.getStartAtLogin().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const menuEntry = await backend.getMenuEntry().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const pasteKeys = await backend.getPasteKeysSwitch().catch((error: unknown): PasteKeysRead => ({ kind: "unreadable", message: errorText(error) }));
-    const loadedAudio = await backend.getAudio().catch(() => null);
     const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys };
-    // The settings are read last and shown in the queue's turn, so no save lands between the two and gets lost.
+    // The settings are read and shown in the queue's turn, so no save lands between the two and gets lost.
+    // The audio status is read after them, so an audio event during the reload is not overwritten by an older value.
     const shown = queue.then(async () => {
       if (request !== loadRequest) return;
       const loaded = await backend.getSettings();
+      const loadedAudio = await backend.getAudio().catch(() => ({
+        selected: loaded.microphone,
+        active: null,
+        paused: false,
+        problem: null,
+      }));
       if (request !== loadRequest) return;
-      audio = loadedAudio ?? { selected: loaded.microphone, active: null, paused: false, problem: null };
+      audio = loadedAudio;
       showSettings(loaded, nextInputs, typing);
     });
     queue = shown.catch(() => undefined);

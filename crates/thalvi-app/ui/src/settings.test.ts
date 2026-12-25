@@ -4226,6 +4226,28 @@ describe("live controls", () => {
     expect(output?.dataset["state"]).toBe(state);
   });
 
+  it.each(["the settings are read", "a save is pending"] as const)("keeps an audio change that arrives during a reload while %s", async (when) => {
+    const stub = await open();
+    goTo("listening");
+    const listing = deferred();
+    const held = deferred();
+    stub.backend.listMicrophones.mockImplementationOnce(() => listing.promise.then(() => ["USB Microphone", "Built-in"]));
+    if (when === "a save is pending") stub.backend.saveSettings.mockImplementationOnce(() => held.promise);
+    else stub.backend.getSettings.mockImplementationOnce(() => held.promise.then(() => structuredClone(SETTINGS)));
+
+    stub.changedElsewhere();
+    await settle();
+    if (when === "a save is pending") choose(control("Microphone", "select"), "USB Microphone");
+    listing.resolve();
+    await settle();
+    stub.audio({ selected: null, active: null, paused: true, problem: null });
+    held.resolve();
+    await settle();
+
+    expect(control("Listening", "input").checked).toBe(false);
+    expect(rowOf("Active microphone").querySelector("output")?.textContent).toBe("None — no microphone is open");
+  });
+
   it("lays the microphone picker out like the wake model row", async () => {
     await open();
     goTo("listening");
