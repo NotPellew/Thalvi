@@ -1,4 +1,4 @@
-/// Records what the computer plays and the microphone at once (`linux/tape_linux.c`), and what a recording needs besides sound.
+/// Records what the computer plays and the microphone at once (`linux/tape_linux.c`, `win/tape_win.c`), and what a recording needs besides sound.
 /// Sides are 0 for the computer's sound and 1 for the microphone, moments are microseconds since `tape_start`.
 namespace thalvi
 
@@ -17,6 +17,8 @@ pub extern service TapeSys {
     fn tape_read(side: u32, mut at: u64, mut out: [i16]) -> u64 = "thalvi_tape_read"
     /// From now on Ctrl+C and being told to quit only make `tape_ended` say so.
     fn tape_attend() = "thalvi_tape_attend"
+    /// Has the recording of another process end, as Ctrl+C does; nonzero when there is none.
+    fn tape_tell(process: u64) -> i32 = "thalvi_tape_tell"
     /// 1 after Ctrl+C, 2 when the session or the terminal goes away, 0 before.
     fn tape_ended() -> i32 = "thalvi_tape_ended"
     /// From now on both end the program at once, with `text` as its last words.
@@ -24,6 +26,8 @@ pub extern service TapeSys {
     fn tape_notify(title: [u8], text: [u8]) = "thalvi_tape_notify"
     /// Asks a released Thalvi for its state and returns the answer's length: -1 when none runs, -2 when it does not say.
     fn tape_ask(mut out: [u8]) -> i64 = "thalvi_tape_ask"
+    /// Writes where the system keeps the user's documents and returns the length; 0 when it does not say.
+    fn tape_documents(mut out: [u8]) -> u64 = "thalvi_tape_documents"
 }
 
 /// How often dictations, the display and the devices are looked at, in microseconds.
@@ -49,6 +53,9 @@ priv const NEVER_US: u64 = 180_000_000
 
 /// What one side has delivered. All moments are microseconds since the start.
 pub struct SideWatch {
+    /// Whether packets come also while there is no sound. Windows sends nothing for the computer's side while nothing plays, so
+    /// neither a pause nor silence says anything there.
+    steady: bool = true
     /// When the last packet arrived.
     priv heard: u64 = 0
     /// When the side was last opened again, or last had an error, which `tape_tend` takes care of.
@@ -62,14 +69,16 @@ pub struct SideWatch {
 /// A packet arrived whose loudest sample is `peak`.
 pub fn SideWatch.hear(mut w: SideWatch, now: u64, peak: i32) {
     w.heard = now
+    if !w.steady { return }
     w.zeros = if peak > 0 { .None } else { .Some(w.zeros ?? now) }
     if peak > 0 { w.settled = true }
 }
 
-pub fn SideWatch.is_stuck(w: SideWatch, now: u64) -> bool { now >= w.heard + STUCK_US }
+pub fn SideWatch.is_stuck(w: SideWatch, now: u64) -> bool { w.steady && now >= w.heard + STUCK_US }
 
 /// Whether to open the side again now. `state` is that of `tape_state`.
 pub fn SideWatch.reopens(mut w: SideWatch, now: u64, state: i32) -> bool {
+    if !w.steady { return false }
     if state >= 0 && now < std.num.max(w.heard, w.opened) + (if state == 0 { SLOW_US } else { STUCK_US }) { return false }
     w.opened = now
     state >= 0
@@ -138,14 +147,14 @@ pub fn record_call(folder: CallFolder, mut recording: CallRecording, data: str, 
         // Before `tape_attend`, because a first icon hears the system's signals too.
         show_call(.Recording, Mood.Recording.title(), "")
         TapeSys.tape_attend()
-        if TapeSys.tape_start() != 0 { fail TranscriptFailed { reason: "This computer's sound cannot be recorded here: PulseAudio's library libpulse.so.0 is missing." } }
+        if TapeSys.tape_start() != 0 { fail TranscriptFailed { reason: "This computer's sound cannot be recorded here${if std.os.target() is .Windows { "" } else { ": PulseAudio's library libpulse.so.0 is missing" }}." } }
         defer TapeSys.tape_stop()
         recording.started = CallStart.now()
         folder.save(recording)?
         await_sides()?
         ready()
         let now = TapeSys.tape_now()
-        let taping = Taping { them: SideWatch { heard: now }, me: SideWatch { heard: now } }
+        let taping = Taping { them: SideWatch { steady: !(std.os.target() is .Windows), heard: now }, me: SideWatch { heard: now } }
         let end = try { taping.run(folder, mut recording, data, mut them, mut me)? } catch { e => TapeEnd.Failed("the recording could not be written: ${file_trouble(e)}") }
         if end is .Failed(why) {
             recording.ending = .Some(why.clone())

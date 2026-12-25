@@ -191,7 +191,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 /// Writes the recordings that wait in `notes`.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.Channel<Note>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
@@ -244,7 +244,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, Network, Installer, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }

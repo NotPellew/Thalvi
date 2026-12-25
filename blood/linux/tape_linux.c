@@ -349,6 +349,15 @@ void thalvi_tape_attend(void) {
     close(name);
 }
 
+// Has the recording of `process` end, as Ctrl+C does. Nonzero when there is none.
+int32_t thalvi_tape_tell(uint64_t process) { return kill((pid_t)process, SIGINT) == 0 ? 0 : 1; }
+
+// The desktop's own file says that; see `documents_folder`.
+uint64_t thalvi_tape_documents(char *out, size_t room) {
+    (void)out, (void)room;
+    return 0;
+}
+
 // 1 after Ctrl+C, 2 when the session or the terminal is going away, 0 before.
 int32_t thalvi_tape_ended(void) { return atomic_load(&ended); }
 

@@ -138,8 +138,6 @@ pub fn Mood.pixels(m: Mood) -> Vec<u8> {
 /// What the menu says about calls.
 @derive(Eq)
 pub struct CallMenu {
-    /// Whether this system can record them.
-    offered: bool = false
     recording: bool = false
     /// The names of the recordings without a transcript, the newest first.
     waiting: Vec<str> = []
@@ -157,7 +155,7 @@ pub fn Tray.show(mut t: Tray, mood: Mood, can_copy: bool, calls: CallMenu) needs
     menu.push(TrayItem.Cancel.line(live, "Cancel capture"))
     menu.push(TrayItem.Copy.line(can_copy, "Copy last dictation"))
     if calls.recording { menu.push(TrayItem.StopCall.line(true, "Stop transcript")) }
-        else if calls.offered { menu.push(TrayItem.StartCall.line(true, "Start transcript")) }
+        else { menu.push(TrayItem.StartCall.line(true, "Start transcript")) }
     for i in 0..std.num.min(calls.waiting.len(), LISTED_CALLS) {
         menu.push(TrayItem.Retry(i.to_u32()).line(true, "Transcribe again: ${calls.waiting[i]}"))
         menu.push(TrayItem.Delete(i.to_u32()).line(true, "Delete recording: ${calls.waiting[i]}…"))

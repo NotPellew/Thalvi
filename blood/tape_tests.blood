@@ -27,6 +27,15 @@ test "a side that delivers nothing is opened again, and one that gives only zero
     }
 }
 
+test "a side that is quiet without packets is neither opened again nor called silent" {
+    let w = SideWatch { steady: false }
+    w.hear(1_000_000, 0)
+    for minute in 1..10u64 {
+        let now = minute * 60_000_000
+        assert !w.is_stuck(now) && !w.reopens(now, 1) && !w.is_silent(now) && !w.warns(now)
+    }
+}
+
 test "after an error the reopened side gets time to deliver, and sound ends the silence" {
     let w = SideWatch {}
     assert !w.reopens(9_000_000, -1) && !w.reopens(9_250_000, 1) && w.reopens(11_000_000, 1)

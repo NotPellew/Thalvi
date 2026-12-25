@@ -436,10 +436,33 @@ int32_t thalvi_app_settings(void) {
     return 1;
 }
 
-// Calls are not recorded on Windows yet, and the tray offers nothing that gets here.
+// Runs this program's `transcript` with `arguments`, a line each, on its own; nonzero when it cannot be started. The names of
+// recordings have no quotation marks.
 int32_t thalvi_app_transcript(const char *arguments, size_t length) {
-    (void)arguments, (void)length;
-    return 1;
+    wchar_t path[1024], text[1024], command[3072];
+    STARTUPINFOW how = {.cb = sizeof how};
+    PROCESS_INFORMATION started;
+    DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, arguments, (int)length, text, ARRAYSIZE(text) - 1);
+    if (size == 0 || size >= ARRAYSIZE(path) || units == 0) return 1;
+    text[units] = 0;
+    lstrcpyW(command, L"\"");
+    lstrcatW(command, path);
+    lstrcatW(command, L"\" transcript \"");
+    wchar_t *at = command + lstrlenW(command);
+    for (const wchar_t *c = text; *c && at < command + ARRAYSIZE(command) - 5; c++) {
+        if (*c != L'\n') { *at++ = *c; continue; }
+        *at++ = L'"';
+        *at++ = L' ';
+        *at++ = L'"';
+    }
+    *at++ = L'"';
+    *at = 0;
+    // Without a console it asks in a window.
+    if (!CreateProcessW(path, command, nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &how, &started)) return 1;
+    CloseHandle(started.hThread);
+    CloseHandle(started.hProcess);
+    return 0;
 }
 
 int32_t thalvi_url_open(const char *url, size_t length) {
