@@ -23,7 +23,6 @@
 "crates/thalvi-desktop/src/host/hyprland.rs" = 1947
 "crates/thalvi-desktop/src/host/hyprland/hold_binds.rs" = 1994
 "crates/thalvi-desktop/src/host/windows.rs" = 2283
-"crates/thalvi-desktop/src/host/windows/field.rs" = 1216
 "crates/thalvi-desktop/src/metrics.rs" = 1402
 "crates/thalvi-desktop/src/models.rs" = 1783
 "crates/thalvi-desktop/src/transducer.rs" = 2972
