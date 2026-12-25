@@ -460,6 +460,7 @@ impl GatedWatch {
             Shared {
                 rig: NoticeRig,
                 key: ends.key,
+                screen: ends.screen,
                 quitting: ends.quitting,
                 history: Arc::clone(&history),
                 drafts: Arc::clone(&drafts),

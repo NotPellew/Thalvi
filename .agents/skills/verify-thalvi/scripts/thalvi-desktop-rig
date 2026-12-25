@@ -41,7 +41,7 @@ say R WAV                  runs with a microphone: play WAV into it, in real tim
                            prints QUEUED=NAME, and R/out/mic.log gets `played NAME` when it has played
 sound-restart R [SECONDS]  `up --mic` runs: stop the run's own PipeWire, keep it away for SECONDS (default 1) and
                            start it again, as after a crash or an update; returns once the microphone is back
-gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | clip | clip-set TEXT | victim LOG |
+gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | lock | unlock | clip | clip-set TEXT | victim LOG |
                            portal-introspect | portal-flow TOKEN (the portal-* verbs run in the compositor's own
                            sandbox and drive the real org.freedesktop.portal.RemoteDesktop; portal-flow does
                            CreateSession -> SelectDevices(types=1, persist_mode=2) -> Start, answers GNOME's
@@ -307,7 +307,9 @@ wait_until() {
 }
 stage 'the private buses'
 bus_config session "$RUN/bus"
-bus_config system /run/dbus/system_bus_socket
+# In the shared runtime directory, so an app in another sandbox can be pointed at it; clients here use the usual path.
+bus_config system "$RUN/rig-system-bus"
+ln -s "$RUN/rig-system-bus" /run/dbus/system_bus_socket
 dbus-daemon --config-file=/home/rig/dbus-session.conf --nofork --nopidfile > /tmp/out/dbus.log 2>&1 &
 dbus-daemon --config-file=/home/rig/dbus-system.conf --nofork --nopidfile > /tmp/out/dbus-system.log 2>&1 &
 wait_until test -S /run/dbus/system_bus_socket
@@ -322,7 +324,7 @@ wireplumber > /tmp/out/wireplumber.log 2>&1 &
 # A keyfile settings backend is shared by every process; the shell would otherwise start in its overview.
 mkdir -p /home/rig/.config/glib-2.0/settings
 printf '[org/gnome/shell]\nstart-in-overview=false\n[org/gnome/desktop/interface]\nenable-animations=false\n' > /home/rig/.config/glib-2.0/settings/keyfile
-export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile
+export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_ID=1 GSETTINGS_BACKEND=keyfile
 stage 'the GNOME Shell start-up message'
 gnome-shell --headless --wayland --virtual-monitor "${RIG_W}x${RIG_H}" --wayland-display rig-gnome > /tmp/out/gnome-shell.log 2>&1 &
 shell=$!

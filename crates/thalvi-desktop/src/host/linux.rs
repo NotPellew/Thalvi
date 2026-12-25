@@ -3,11 +3,13 @@
 mod announce;
 mod hyprland;
 mod layer;
+mod lock;
 mod place;
 mod xwayland;
 
 use std::fmt;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -263,6 +265,17 @@ impl Desktop {
         match Session::detect()? {
             Session::Hyprland => Hyprland::watch_control_key(key, on_press, on_problem),
             Session::Gnome => Ok(Gnome::control_key()),
+        }
+    }
+
+    /// Calls `on_change` with whether the screen is locked at each lock and unlock, and at once
+    /// when it is locked already. Blocks until the desktop stops reporting it, or returns at once
+    /// where it never does.
+    pub fn watch_screen_lock(on_change: &Rc<dyn Fn(bool)>) -> HostError {
+        match Session::detect() {
+            Ok(Session::Hyprland) => lock::hyprland(&**on_change),
+            Ok(Session::Gnome) => lock::gnome(&**on_change),
+            Err(error) => error,
         }
     }
 

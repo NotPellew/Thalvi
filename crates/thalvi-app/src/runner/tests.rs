@@ -28,6 +28,7 @@ use crate::update::Stop;
 
 mod fed;
 mod loading;
+mod lock;
 mod microphone;
 mod notices;
 mod publisher;

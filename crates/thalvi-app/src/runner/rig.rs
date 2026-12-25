@@ -10,7 +10,8 @@ use thalvi_desktop::audio::{Frames, InputGate, Microphone};
 use thalvi_desktop::chosen::{Chosen, Preload};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::engine::{
-    CpalCuePlayer, CuePlayer, Engine, EngineHandle, EngineState, FrameSource, Parts, WakeDetector,
+    CpalCuePlayer, CuePlayer, Engine, EngineHandle, EngineState, FrameSource, Parts, UntilLocked,
+    WakeDetector,
 };
 use thalvi_desktop::feed::{Fed, Feeder};
 use thalvi_desktop::hold::KeyState;
@@ -195,7 +196,7 @@ pub(super) struct Session<S: Rig> {
     pub(super) device: Option<String>,
     pub(super) metrics: Metrics,
     pub(super) microphone: Option<S::Input>,
-    pub(super) frames: Option<Fed<<S::Input as Input>::Frames>>,
+    pub(super) frames: Option<UntilLocked<Fed<<S::Input as Input>::Frames>>>,
     pub(super) feeder: Feeder,
 }
 

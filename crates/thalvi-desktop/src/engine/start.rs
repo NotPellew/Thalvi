@@ -192,7 +192,7 @@ where
                 released,
                 interrupted,
             }) => {
-                let (done, decided) = if let Some(interruption) = interrupted {
+                let ended = if let Some(interruption) = interrupted {
                     let done = self
                         .recover_interruption(&mut live, interruption, backlog, None)
                         .await;
@@ -201,10 +201,13 @@ where
                     self.drive(frames, &mut live, backlog, held.as_ref(), released)
                         .await
                 };
-                self.conclude(done, decided, Some(live), &woke.dictation)
+                self.conclude_unlocked(frames, ended, Some(live), &woke.dictation)
                     .await
             }
-            Err((done, decided)) => self.conclude(done, decided, None, &woke.dictation).await,
+            Err(ended) => {
+                self.conclude_unlocked(frames, ended, None, &woke.dictation)
+                    .await
+            }
         };
         let pressed = self.key_presses();
         if pressed > 0 {

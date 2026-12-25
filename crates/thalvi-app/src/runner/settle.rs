@@ -9,7 +9,9 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::{Draft, Drafts};
-use thalvi_desktop::engine::{AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome};
+use thalvi_desktop::engine::{
+    AudioClip, AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome,
+};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
@@ -19,6 +21,7 @@ use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::RecognizerError;
 use tokio::sync::{oneshot, watch};
 
+use super::lock::{Stopped, withheld};
 use super::requests::{Requests, drive};
 use super::rig::{Rig, Session};
 use super::run::{Flow, Runner};
@@ -64,6 +67,7 @@ impl<S: Rig> Runner<S> {
                 learning,
                 watch_enabled,
                 watch_cancel,
+                stopped_by_lock,
                 ..
             } = &mut *self;
             let Some(Session {
@@ -102,6 +106,11 @@ impl<S: Rig> Runner<S> {
                     (None, None, ignored, None, FailureKind::Delivery, false)
                 }
                 Some(outcome) => {
+                    let locked = !requests.ended && frames.stopped();
+                    let outcome = if locked { withheld(outcome) } else { outcome };
+                    if locked {
+                        *stopped_by_lock = Stopped::of(&outcome);
+                    }
                     silent = matches!(
                         &outcome,
                         CaptureOutcome::Failed {
@@ -131,7 +140,7 @@ impl<S: Rig> Runner<S> {
                     .settle(
                         &outcome,
                         cleanup.as_ref(),
-                        requests.ended,
+                        requests.ended || locked,
                         &bound,
                         key,
                         |refusal, count| {
@@ -237,26 +246,23 @@ impl<S: Rig> Runner<S> {
             Some(AudioHoldOutcome::Stopped { clip, error }) => (clip, Some(error)),
             Some(AudioHoldOutcome::Cancelled) | None => (None, None),
         };
+        if !requests.ended && frames.stopped() {
+            self.stopped_by_lock =
+                Some(clip.map_or(Stopped::Words { kept: false }, Stopped::Recording));
+            return self.after_capture(requests, Mode::Idle, None);
+        }
         let silent = matches!(stopped, Some(CaptureError::MicStopped));
         let mode = match (clip, stopped) {
             (Some(clip), stopped) if !requests.ended => {
-                let target = target.filter(|_| stopped.is_none());
-                let pasting = target.is_some();
-                match self
-                    .delivery
-                    .copy_audio(engine.recorder(), clip, target)
-                    .await
-                {
-                    Ok((file, delivery)) => {
-                        while self.audio_copies.try_join_next().is_some() {}
-                        self.audio_copies.spawn(file.expire());
-                        copied_recording(delivery, pasting, stopped)
-                    }
-                    Err(error) => Mode::Failed(Failure {
-                        headline: "Could not copy audio".to_owned(),
-                        ..Failure::of(&error)
-                    }),
-                }
+                copy_recording(
+                    &self.delivery,
+                    engine.recorder(),
+                    &mut self.audio_copies,
+                    clip,
+                    target.filter(|_| stopped.is_none()),
+                    stopped,
+                )
+                .await
             }
             (None, Some(error)) => Mode::Failed(Failure {
                 kind: FailureKind::Delivery,
@@ -288,6 +294,10 @@ impl<S: Rig> Runner<S> {
         let recorder = session.engine.recorder();
         self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
         let bound = self.delivery.bind(recorder).await;
+        if self.screen.borrow().is_locked() {
+            self.publisher.mode(Mode::Idle);
+            return Flow::Continue;
+        }
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
         let refused = RefCell::new(Vec::new());
@@ -536,6 +546,29 @@ pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
 
 /// What the notice says when the model in use cannot keep up and no lighter one is offered.
 const SERVER_RECOGNIZER_HINT: &str = "Pick a server recognizer in Settings → Speech & spelling.";
+
+/// Copies the recording `clip`, pastes it into `target` if there is one, and says how that went.
+pub(super) async fn copy_recording<H: Host + 'static>(
+    delivery: &Delivery<H>,
+    recorder: &Recorder,
+    copies: &mut tokio::task::JoinSet<()>,
+    clip: AudioClip,
+    target: Option<H::Target>,
+    stopped: Option<CaptureError>,
+) -> Mode {
+    let pasting = target.is_some();
+    match delivery.copy_audio(recorder, clip, target).await {
+        Ok((file, delivery)) => {
+            while copies.try_join_next().is_some() {}
+            copies.spawn(file.expire());
+            copied_recording(delivery, pasting, stopped)
+        }
+        Err(error) => Mode::Failed(Failure {
+            headline: "Could not copy audio".to_owned(),
+            ..Failure::of(&error)
+        }),
+    }
+}
 
 /// What the overlay says once a recording is on the clipboard; `stopped` is why it ended early.
 fn copied_recording(delivery: AudioDelivery, pasting: bool, stopped: Option<CaptureError>) -> Mode {

@@ -257,6 +257,22 @@ does not join the paste shortcut. Only virtual keyboards are measured; a physica
 is unproven (the issue cites a live sighting; `decisions/delivery.md` records the design concern
 that a held modifier would join Ctrl+V).
 
+## Lock the screen
+
+Only ever inside a run; never lock the developer's session.
+
+- Hyprland: write a `background {}` block to `$R/home/.config/hypr/hyprlock.conf` (without a
+  config hyprlock exits at once), then `$H hypr $R dispatch exec hyprlock`. `$H hypr $R locked -j`
+  says when it holds the screen, and `$H hypr $R dispatch exec 'pkill -USR1 hyprlock'` unlocks
+  without a password. The app's binds use key codes, so `wtype` cannot press them; use the bind's
+  command or a virtual keyboard with the seat's keymap, as `e2e/hyprland/vkhold.c` has.
+- GNOME: `$H gnome $R lock` and `unlock` ask the run's stand-in logind, and gnome-shell locks and
+  sets `LockedHint` itself. Start the app with
+  `--env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/user/$(id -u)/rig-system-bus`, or it finds no logind.
+
+Expect: the capture ends at the lock, `hold-start` is refused, the notice appears only after the
+unlock and stays about 5 s, and the next press records.
+
 ## Speak, type and go offline (Hyprland)
 
 `$H up --mic --offline` adds what a dictation check needs. `--mic` gives the run the

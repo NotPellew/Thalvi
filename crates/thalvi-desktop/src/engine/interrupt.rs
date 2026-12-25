@@ -1,11 +1,14 @@
 //! Recovering the words of a capture whose microphone was interrupted.
 
+use std::pin::pin;
+use std::sync::Arc;
+
 use futures_util::future::FutureExt;
 use serde_json::json;
 use tokio::time::Instant;
 
 use super::live::{Done, Interruption, Live, Release, Stop};
-use super::{CuePlayer, Engine, FrameSource, WakeDetector, until};
+use super::{CaptureOutcome, CuePlayer, Engine, FrameSource, WakeDetector, until};
 use crate::audio::AudioError;
 use crate::capture::has_words;
 use crate::frame::Queued;
@@ -18,7 +21,7 @@ pub(super) fn take_interrupted_frames(frames: &mut impl FrameSource, queued: &mu
     }
 }
 
-/// Which microphone failures still owe words the recognizer has not returned.
+/// Which interruptions still owe words the recognizer has not returned.
 pub(super) fn interrupts_capture(error: &AudioError) -> bool {
     matches!(
         error,
@@ -27,6 +30,7 @@ pub(super) fn interrupts_capture(error: &AudioError) -> bool {
             | AudioError::Dropped
             | AudioError::Stalled
             | AudioError::StreamFailed(_)
+            | AudioError::ScreenLocked
     )
 }
 
@@ -81,6 +85,33 @@ where
         };
         self.interrupted_wait(&live.dictation, at, outcome);
         done
+    }
+
+    /// Settles a capture that ended. A screen that locks before an accepted one is handed on stops
+    /// what is left of it, as a cancel does, and keeps its words.
+    pub(super) async fn conclude_unlocked(
+        &mut self,
+        frames: &mut impl FrameSource,
+        (done, decided): (Done, Instant),
+        live: Option<Live<R::Session>>,
+        dictation: &Dictation,
+    ) -> CaptureOutcome {
+        let accepted = matches!(done, Done::Accepted(_));
+        let cancel = Arc::clone(&self.cancel_tx);
+        let mut concluded = pin!(self.conclude(done, decided, live, dictation));
+        tokio::select! {
+            biased;
+            outcome = &mut concluded => return outcome,
+            () = frames.locked(), if accepted => {}
+        }
+        cancel.send_modify(|count| *count = count.wrapping_add(1));
+        match concluded.await {
+            CaptureOutcome::Cancelled { dictated } => CaptureOutcome::Failed {
+                error: AudioError::ScreenLocked.into(),
+                recoverable_text: dictated,
+            },
+            outcome => outcome,
+        }
     }
 
     /// Drains the mic and retains the last words under the backend's usual release rules.
