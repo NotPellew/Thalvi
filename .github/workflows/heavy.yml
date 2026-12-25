@@ -1,7 +1,7 @@
 name: Heavy
 
 # Every gate with no path detection, a 60 s run of each fuzz target, plus mutation testing over the
-# high-risk Rust changed since the `verified` tag. A green full run on main moves `verified`; a failed one files a ci-regression issue.
+# high-risk Rust changed since the `verified` tag. A green full run on main moves `verified`; a failed one files a ci-regression issue per failing job.
 on:
   push:
     branches: [main]
@@ -567,11 +567,17 @@ jobs:
   report:
     name: report
     needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
-    if: failure() && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
+    # A job that hits its time limit ends as cancelled, which failure() ignores.
+    if: >-
+      always() &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
       issues: write
     steps:
@@ -579,21 +585,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: open or update the ci-regression issue
+      - name: open or update each failing job's ci-regression issue
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           BASE: ${{ needs.start.outputs.base }}
-        run: |
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
-          # shellcheck disable=SC2016 # Markdown backticks
-          body=$(printf '%s failed on `main` at %s.\n\nFailed jobs:\n%s\n\nCommits since `verified`:\n```\n%s\n```\n' \
-            "$run_url" "$GITHUB_SHA" "$failed" "$(git log --oneline "${BASE:-$GITHUB_SHA^}..$GITHUB_SHA")")
-          issue=$(gh issue list --label ci-regression --state open --limit 1 --json number --jq '.[0].number // empty')
-          if [[ -n $issue ]]; then
-            gh issue comment "$issue" --body "$body"
-          else
-            gh issue create --title "CI regression on main" --label ready --label ci-regression --body "$body"
-          fi
+        run: .github/scripts/report-regressions

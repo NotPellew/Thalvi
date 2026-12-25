@@ -141,17 +141,13 @@ impl<S: Rig> Runner<S> {
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
-        if let Some(config) = requests.pending
-            && config != self.config
-        {
+        if let Some(config) = requests.pending {
             self.pending = Some(config);
         }
-        if self.stopping || self.pending.is_some() {
-            self.publish_audio();
-            return;
-        }
-        if self.paused {
+        if self.paused && !self.stopping {
             self.publisher.mode(Mode::Paused);
+        }
+        if self.stopping || self.paused || self.pending.is_some() {
             self.publish_audio();
             return;
         }

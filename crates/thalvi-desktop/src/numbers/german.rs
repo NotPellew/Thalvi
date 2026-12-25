@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Word, digit_run, grouped, whitespace_between};
+use super::{Form, Word, digit_run, grouped, whitespace_between};
 
 /// Whether the number word at `at` is half of an estimate such as "zwei, drei Tage" or "zwei oder
 /// drei Prozent": two numbers up to twelve beside each other, which German writes as words. Both
@@ -208,8 +208,13 @@ fn german_part(word: &str) -> Option<u64> {
         .or_else(|| german_cardinal(word))
 }
 
-pub(super) fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
+pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
     let first = *words.first()?;
+    if form == Form::Reference {
+        return german_version(words)
+            .or_else(|| german_percentage(words))
+            .or_else(|| german_joined(words));
+    }
     if let Some(digits) = german_hyphen_digits(first) {
         return Some((1, digits));
     }
@@ -241,10 +246,8 @@ pub(super) fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
     if german_keeps_word(first) {
         return None;
     }
-    if let [number, "prozent", ..] = words
-        && let Some(value) = german_value(number)
-    {
-        return Some((2, format!("{} %", grouped(value, '.'))));
+    if let Some(percentage) = german_percentage(words) {
+        return Some(percentage);
     }
     if let [number, "komma", rest @ ..] = words
         && let Some(value) = german_value(number)
@@ -253,6 +256,52 @@ pub(super) fn german_replacement(words: &[&str]) -> Option<(usize, String)> {
         return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
     }
     german_value(first).map(|value| (1, grouped(value, '.')))
+}
+
+fn german_percentage(words: &[&str]) -> Option<(usize, String)> {
+    let [number, "prozent", ..] = words else {
+        return None;
+    };
+    let value = german_value(number)?;
+    Some((2, format!("{} %", grouped(value, '.'))))
+}
+
+/// The digits of a reference: one value, or numbers under a hundred said in a row, so
+/// "elf fünfundneunzig" is 1195.
+fn german_joined(words: &[&str]) -> Option<(usize, String)> {
+    let mut digits = String::new();
+    let mut used = 0;
+    for word in words {
+        if let Some(code) = german_hyphen_digits(word) {
+            digits.push_str(&code);
+        } else if *word != "eins" && german_keeps_word(word) {
+            break;
+        } else if let Some(value) = german_value(word).or_else(|| german_hundreds(word))
+            && (used == 0 || value < 100)
+        {
+            digits.push_str(&value.to_string());
+            if value >= 100 {
+                return Some((1, digits));
+            }
+        } else {
+            break;
+        }
+        used += 1;
+    }
+    (used > 0).then_some((used, digits))
+}
+
+/// A number said in hundreds from ten up, as in "elfhundertfünfundneunzig". Prose keeps it as
+/// words.
+pub(super) fn german_hundreds(word: &str) -> Option<u64> {
+    let (hundreds, rest) = word.split_once("hundert")?;
+    let hundreds = german_below_100(hundreds).filter(|value| (10..100).contains(value))?;
+    let rest = if rest.is_empty() {
+        0
+    } else {
+        german_below_100(rest).filter(|value| *value < 100)?
+    };
+    Some(hundreds * 100 + rest)
 }
 
 /// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1".
