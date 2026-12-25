@@ -3285,6 +3285,7 @@ mod tests {
             ),
         );
         let path = rig.fake.file("said.wav", &wav(16_000, 1_280));
+        let settings = json!({"look": "neon"});
         let requests = [
             Request::Status,
             Request::State,
@@ -3302,11 +3303,9 @@ mod tests {
             },
             Request::SettingsGet,
             Request::SettingsCheck {
-                settings: json!({"look": "neon"}),
+                settings: settings.clone(),
             },
-            Request::SettingsSet {
-                settings: json!({"look": "neon"}),
-            },
+            Request::SettingsSet { settings },
             Request::MetricsSummary,
             Request::Key { row: 0, down: true },
             Request::ListKey { key: ListKey::Down },

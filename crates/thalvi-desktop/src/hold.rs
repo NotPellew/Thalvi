@@ -1016,8 +1016,8 @@ enum Main {
 /// Decides, event by event, which keys are a keybind's key. Pure: the hook asks and acts.
 pub struct HoldHook {
     key: KeyName,
-    /// Whether the key's release is reported, which every press then waits for.
-    releases: bool,
+    /// Hold for every key whose release is reported.
+    mode: KeyMode,
     main: Main,
     /// Which sides of each modifier are down, as bits.
     down: [u8; 4],
@@ -1050,10 +1050,10 @@ enum AltGrPhase {
 
 impl HoldHook {
     #[must_use]
-    pub fn new(key: KeyName, releases: bool) -> Self {
+    pub fn new(key: KeyName, mode: KeyMode) -> Self {
         Self {
             key,
-            releases,
+            mode,
             main: Main::Up,
             down: [0; 4],
             masks: Vec::new(),
@@ -1246,7 +1246,8 @@ impl HoldHook {
                         self.masks.push(*modifier);
                     }
                 }
-                let started = if self.releases {
+                // A Hold key waits for its own release; every other mode acts on each press.
+                let started = if self.mode == KeyMode::Hold {
                     !std::mem::replace(&mut self.holding, true)
                 } else {
                     true
@@ -1259,7 +1260,7 @@ impl HoldHook {
             }
             (false, Main::Swallowed) => {
                 self.main = Main::Up;
-                let ended = self.releases && self.end_if_clear();
+                let ended = self.mode == KeyMode::Hold && self.end_if_clear();
                 Decision::swallow(ended.then_some(false))
             }
             (false, Main::Passed) => {
@@ -1300,7 +1301,12 @@ impl HoldHooks {
                 .iter()
                 .enumerate()
                 .map(|(row, bind)| {
-                    let hook = HoldHook::new(bind.key.clone(), bind.acts_on_release());
+                    let mode = if bind.acts_on_release() {
+                        KeyMode::Hold
+                    } else {
+                        bind.mode
+                    };
+                    let hook = HoldHook::new(bind.key.clone(), mode);
                     (
                         row,
                         if altgr && !hook.key.is_altgr() {
@@ -1554,7 +1560,7 @@ mod tests {
     /// Feeds `events`, `(vk, down)`, to a hook for `key`, with a keyboard that holds down what the
     /// events pressed, and returns what each one got.
     fn run(key: &str, events: &[(u16, bool)]) -> Vec<Decision> {
-        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), true);
+        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Hold);
         let mut keyboard = std::collections::HashSet::new();
         events
             .iter()
@@ -1625,7 +1631,7 @@ mod tests {
 
     #[test]
     fn events_another_program_sent_are_never_the_hold_key() {
-        let mut hook = HoldHook::new(KeyName::alt_z(), true);
+        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
         let alt_down = |vk| vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), alt_down), PASS);
         let injected = KeyEvent {
@@ -1753,7 +1759,7 @@ mod tests {
     #[test]
     fn the_modifier_release_ends_the_hold_even_while_windows_still_reports_the_modifier_down() {
         for (key, modifier) in [("Alt+KeyZ", ALT), ("Win+KeyZ", RIGHT_WIN)] {
-            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), true);
+            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Hold);
             let keyboard = |vk| vk == modifier;
             assert_eq!(
                 hook.on_event(event(modifier, true), keyboard),
@@ -1776,7 +1782,7 @@ mod tests {
 
     #[test]
     fn a_modifier_release_lost_while_the_key_is_up_still_ends_the_hold_on_the_next_event() {
-        let mut hook = HoldHook::new(KeyName::alt_z(), true);
+        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
         let alt = |vk| vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), alt), PASS);
         assert_eq!(
@@ -1794,7 +1800,7 @@ mod tests {
     #[test]
     fn a_modifier_release_the_hook_never_saw_does_not_keep_the_hold_key_from_working() {
         // Win+L: the lock screen takes Win's release, so the hook only saw it go down.
-        let mut hook = HoldHook::new(KeyName::alt_z(), true);
+        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
         assert_eq!(hook.on_event(event(WIN, true), |vk| vk == WIN), PASS);
         let keyboard = |vk| vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), keyboard), PASS);
@@ -1803,7 +1809,7 @@ mod tests {
             decision(Verdict::Swallow, Some(true))
         );
         // A modifier the keyboard really holds still spoils the chord.
-        let mut hook = HoldHook::new(KeyName::alt_z(), true);
+        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
         let with_win = |vk| vk == WIN || vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), with_win), PASS);
         assert_eq!(hook.on_event(event(Z, true), with_win), PASS);
@@ -2316,7 +2322,7 @@ mod tests {
     #[test]
     fn a_key_that_is_no_hold_starts_a_capture_on_every_press_even_with_its_modifier_down() {
         let key = "Ctrl+F9";
-        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), false);
+        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Toggle);
         let keyboard = |vk| vk == CTRL;
         let got: Vec<Decision> = [
             (CTRL, true),
@@ -2353,7 +2359,7 @@ mod tests {
             }),
             windows_lags in proptest::bool::ANY,
         ) {
-            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), true);
+            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Hold);
             let mut keyboard = std::collections::BTreeSet::new();
             let mut program = std::collections::BTreeSet::new();
             let mut holding = false;

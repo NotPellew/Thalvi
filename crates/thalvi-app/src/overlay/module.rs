@@ -47,7 +47,7 @@ pub(super) struct Module {
     finish: Finish,
     background: Canvas,
     /// The panel behind the list, for the number of lines it was last drawn with.
-    list: Option<(usize, Canvas)>,
+    list: Option<(usize, Box<Canvas>)>,
     theme: Theme,
     glows: Vec<(Tone, Canvas)>,
 }
@@ -188,7 +188,7 @@ impl Module {
         {
             let hangs = [left, width, list::height(rows.len())];
             self.list = background(self.finish, &self.theme, canvas.scale_of(), hangs)
-                .map(|panel| (rows.len(), panel));
+                .map(|panel| (rows.len(), Box::new(panel)));
         }
         canvas.clear();
         if let Some((_, panel)) = &self.list {

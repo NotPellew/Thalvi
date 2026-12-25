@@ -1296,7 +1296,7 @@ mod tests {
         let desktop = windows(Fake::desktop());
         for on in [true, false] {
             assert_eq!(desktop.list_keys(on), Ok(()));
-            assert_eq!(desktop.api.with(|state| state.list_keys), on);
+            assert_eq!(desktop.api.0.lock().unwrap().list_keys, on);
         }
     }
 

@@ -213,7 +213,9 @@ impl View {
         let mut countdown = None;
         self.line = self.line_of(next);
         match next {
-            Status::Paused | Status::Listening | Status::KeyboardOnly => self.tone = Tone::Live,
+            Status::Picking { .. } | Status::Paused | Status::Listening | Status::KeyboardOnly => {
+                self.tone = Tone::Live;
+            }
             Status::Starting { loading: true, .. } | Status::Loading { .. } => {
                 self.working("LOADING");
             }
@@ -252,7 +254,6 @@ impl View {
                     });
                 }
             }
-            Status::Picking { .. } => self.tone = Tone::Live,
             Status::Writing { .. } => self.working("WRITING…"),
             Status::Thinking { .. } => self.working("THINKING…"),
             Status::StartingChat { again: false, .. } => self.working("STARTING MODEL…"),
