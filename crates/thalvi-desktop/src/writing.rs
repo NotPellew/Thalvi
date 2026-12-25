@@ -603,6 +603,8 @@ pub enum WritingError {
     BadResponse,
     #[error("The writing model returned no text.")]
     Empty,
+    #[error("The writing model cut the reply off at its length limit.")]
+    CutOff,
 }
 
 impl WritingError {
@@ -621,6 +623,7 @@ impl WritingError {
             Self::Status(_) => "status",
             Self::BadResponse => "bad_response",
             Self::Empty => "empty",
+            Self::CutOff => "cut_off",
         }
     }
 }
@@ -639,6 +642,7 @@ impl UserError for WritingError {
             Self::Status(_) => "Writing model failed",
             Self::BadResponse => "Writing reply unreadable",
             Self::Empty => "Writing returned no text",
+            Self::CutOff => "Writing reply cut off",
         }
         .to_owned()
     }
@@ -722,6 +726,9 @@ fn read_line(line: &[u8]) -> Result<Line, WritingError> {
     let piece: Value = serde_json::from_str(data).map_err(|_| WritingError::BadResponse)?;
     if piece.get("error").is_some() {
         return Err(WritingError::BadResponse);
+    }
+    if piece.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length") {
+        return Err(WritingError::CutOff);
     }
     let Some(delta) = piece.pointer("/choices/0/delta") else {
         return Ok(Line::Nothing);
@@ -1090,6 +1097,57 @@ mod tests {
         ] {
             let (_, result) = pieces(reply_of(&[body])).await;
             assert_eq!(result, Err(WritingError::BadResponse), "{body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_off_at_the_length_limit_fails_while_stop_and_no_field_pass() {
+        // (the stream, the pieces read, the result)
+        let cases: &[(&[&[u8]], Vec<Piece>, Result<(), WritingError>)] = &[
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                ],
+                vec![text("Hi")],
+                Err(WritingError::CutOff),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"length\"}]}\n\n",
+                ],
+                vec![],
+                Err(WritingError::CutOff),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    b"data: [DONE]\n\n",
+                ],
+                vec![text("Hi")],
+                Ok(()),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: [DONE]\n\n",
+                ],
+                vec![text("Hi")],
+                Ok(()),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n",
+                ],
+                vec![text("Hi")],
+                Ok(()),
+            ),
+        ];
+        for (stream, expected_pieces, expected_result) in cases {
+            let (read, result) = pieces(reply_of(stream)).await;
+            assert_eq!((read, result), (expected_pieces.clone(), expected_result.clone()), "{stream:?}");
         }
     }
 }
