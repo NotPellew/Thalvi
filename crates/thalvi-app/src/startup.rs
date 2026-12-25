@@ -2,8 +2,7 @@
 
 use std::fmt;
 
-use tauri::{AppHandle, Runtime};
-use tauri_plugin_autostart::ManagerExt;
+use tauri::{AppHandle, Builder, Runtime};
 
 use crate::build::BuildKind;
 use crate::switch::{SwitchState, Unavailable};
@@ -27,6 +26,11 @@ pub const APP_NAME: &str = "Thalvi";
 /// The argument the login entry passes, so that starting at login stays in the tray.
 pub const LOGIN_ARG: &str = "--login";
 
+/// Registers what the startup entry needs from the app.
+pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    os::register(builder)
+}
+
 /// The current user's startup entry.
 pub trait Registration {
     /// # Errors
@@ -38,6 +42,9 @@ pub trait Registration {
     /// # Errors
     /// Why the entry could not be removed.
     fn disable(&self) -> Result<(), String>;
+    /// Removes the entry for every user of this computer that an earlier version wrote, when this
+    /// process has the right to. Only Windows ever had one.
+    fn remove_machine_entry(&self);
     /// Whether the user turned Thalvi off in the system's own startup list, which an entry written
     /// by [`Registration::enable`] would silently override.
     fn turned_off_by_user(&self) -> bool;
@@ -45,24 +52,22 @@ pub trait Registration {
     fn unavailable(&self) -> Option<Unavailable>;
 }
 
-/// The plugin's entry in the user's XDG autostart folder or Windows `Run` key.
+/// The entry in the user's XDG autostart folder or Windows `Run` key.
 impl<R: Runtime> Registration for AppHandle<R> {
     fn is_enabled(&self) -> Result<bool, String> {
-        self.autolaunch()
-            .is_enabled()
-            .map_err(|error| error.to_string())
+        os::is_enabled(self)
     }
 
     fn enable(&self) -> Result<(), String> {
-        self.autolaunch()
-            .enable()
-            .map_err(|error| error.to_string())
+        os::enable(self)
     }
 
     fn disable(&self) -> Result<(), String> {
-        self.autolaunch()
-            .disable()
-            .map_err(|error| error.to_string())
+        os::disable(self)
+    }
+
+    fn remove_machine_entry(&self) {
+        os::remove_machine_entry();
     }
 
     fn turned_off_by_user(&self) -> bool {
@@ -198,9 +203,10 @@ pub fn set(
 }
 
 /// Re-adds the startup entry on start when the user's preference is on: a Windows upgrade removes
-/// it, and an `AppImage` that moved needs its path refreshed. Does nothing when the preference is
-/// off, when the session would never run the entry, or for a test build, which never rewrites the
-/// entry; the switch then says why.
+/// it, and an `AppImage` that moved needs its path refreshed. First removes a machine-wide entry,
+/// whatever the preference. Adds nothing when the preference is off or when the session would never
+/// run the entry, and does nothing for a test build, which never rewrites the entry; the switch then
+/// says why.
 ///
 /// # Errors
 /// [`StartupError::TurnedOff`] when the user turned Thalvi off in the system's startup list,
@@ -210,7 +216,11 @@ pub fn restore(
     preferred: bool,
     build: BuildKind,
 ) -> Result<(), StartupError> {
-    if build.test().is_some() || !preferred || registration.unavailable().is_some() {
+    if build.test().is_some() {
+        return Ok(());
+    }
+    registration.remove_machine_entry();
+    if !preferred || registration.unavailable().is_some() {
         return Ok(());
     }
     if registration.turned_off_by_user() {
@@ -237,6 +247,7 @@ mod tests {
         unavailable: Option<Unavailable>,
         enables: Cell<u32>,
         disables: Cell<u32>,
+        machine_removals: Cell<u32>,
     }
 
     impl Registration for Fake {
@@ -263,6 +274,10 @@ mod tests {
             }
             self.entry.set(self.ignores_changes);
             Ok(())
+        }
+
+        fn remove_machine_entry(&self) {
+            self.machine_removals.set(self.machine_removals.get() + 1);
         }
 
         fn turned_off_by_user(&self) -> bool {
@@ -457,6 +472,11 @@ mod tests {
                 ),
                 (entry, 0, 0)
             );
+            assert_eq!(
+                untouched.machine_removals.get(),
+                1,
+                "a machine-wide entry goes whatever the preference"
+            );
         }
     }
 
@@ -548,6 +568,7 @@ mod tests {
         moved.entry.set(true);
         assert_eq!(restore(&moved, true, test), Ok(()));
         assert_eq!(moved.enables.get(), 0, "no rewrite on start either");
+        assert_eq!(moved.machine_removals.get(), 0);
 
         let unreadable = Fake {
             unreadable: true,
