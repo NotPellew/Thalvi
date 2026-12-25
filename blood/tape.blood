@@ -50,6 +50,8 @@ priv const SLOW_US: u64 = 5_000_000
 /// for a while: a headset that is muted, and a computer before and after the call, give exact zeros.
 priv const SILENT_US: u64 = 60_000_000
 priv const NEVER_US: u64 = 180_000_000
+/// Windows turns zeros into samples of 1 and -1 here and there as it converts them.
+priv const ROUNDING: i32 = 1
 
 /// What one side has delivered. All moments are microseconds since the start.
 pub struct SideWatch {
@@ -70,8 +72,8 @@ pub struct SideWatch {
 pub fn SideWatch.hear(mut w: SideWatch, now: u64, peak: i32) {
     w.heard = now
     if !w.steady { return }
-    w.zeros = if peak > 0 { .None } else { .Some(w.zeros ?? now) }
-    if peak > 0 { w.settled = true }
+    w.zeros = if peak > ROUNDING { .None } else { .Some(w.zeros ?? now) }
+    if peak > ROUNDING { w.settled = true }
 }
 
 pub fn SideWatch.is_stuck(w: SideWatch, now: u64) -> bool { w.steady && now >= w.heard + STUCK_US }

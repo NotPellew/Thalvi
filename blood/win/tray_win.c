@@ -168,6 +168,9 @@ int32_t thalvi_tray_show(const char *, size_t, const uint8_t *pixels, size_t siz
     return window ? 0 : 1;
 }
 
+// The window that the icon belongs to, or nothing.
+HWND thalvi_tray_window(void) { return window; }
+
 // Whether `item` was chosen since the last call.
 uint32_t thalvi_tray_clicked(uint32_t item) {
     AcquireSRWLockExclusive(&lock);

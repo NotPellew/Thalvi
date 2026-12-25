@@ -23,7 +23,7 @@ pub fn run_command(args: [str], config: str) -> Option<u8> needs { StartSys, Log
     }
     if args.len() == 1 && args[0] == "quit" {
         if StartSys.start_quit() == 0 { return .Some(0) }
-        std.sys.Stdio.eprintln("Thalvi in Blood is still running.")
+        std.sys.Stdio.eprintln("Thalvi in Blood is still running${if std.os.target() is .Windows { ", or records a call" } else { "" }}.")
         return .Some(1)
     }
     if args.is_empty() || args.len() > 2 || args[0] != "login" { return .None }

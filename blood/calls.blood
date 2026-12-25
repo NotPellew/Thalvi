@@ -16,6 +16,9 @@ pub const TRANSCRIPT_USAGE: str = """
 /// What the user types to run this program.
 pub fn program() -> str { if std.os.target() is .Windows { "thalvi" } else { "thalvi-blood" } }
 
+/// `path` as the user knows it from the system.
+priv fn shown(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
 /// Where the commands find things: Thalvi's settings file and data folder, and the user's documents.
 pub struct CallPlaces { settings: str, data: str, documents: str }
 
@@ -80,11 +83,11 @@ priv const NOT_AGREED: str = "Nothing was recorded."
 
 /// What is recorded, where the sound goes, and that the others must agree.
 pub fn recording_notice(store: CallStore, host: str, keeping: Keeping) -> str {
-    let after = if keeping == .Delete { "Then it is deleted, and only the text stays, in ${store.transcripts}." } else { "It stays there until you delete it. The text goes to ${store.transcripts}." }
+    let after = if keeping == .Delete { "Then it is deleted, and only the text stays, in ${shown(store.transcripts)}." } else { "It stays there until you delete it. The text goes to ${shown(store.transcripts)}." }
     """
     Thalvi will record everything your computer plays and what your microphone hears, until you stop it.
 
-    The recording stays on this computer, in ${store.recordings}, until it has been transcribed. To transcribe it, Thalvi sends the audio to $host. $after
+    The recording stays on this computer, in ${shown(store.recordings)}, until it has been transcribed. To transcribe it, Thalvi sends the audio to $host. $after
 
     The others are not told by Thalvi. Tell them yourself, and record only if everyone agrees: in many countries it is a crime to record a conversation in secret.
     """
@@ -135,7 +138,7 @@ priv fn record_new(store: CallStore, uploads: Uploads, data: str, keeping: Keepi
     let end = try {
         record_call(folder, mut recording, data) { =>
             say("Recording what this computer plays (Them) and the microphone (Me).")
-            say("The audio stays in ${folder.path} until ${if keeping == .Delete { "its transcript is saved" } else { "you delete it" }}. It is transcribed by ${uploads.address}.")
+            say("The audio stays in ${shown(folder.path)} until ${if keeping == .Delete { "its transcript is saved" } else { "you delete it" }}. It is transcribed by ${uploads.address}.")
             say("What you dictate to Thalvi meanwhile stays out of the recording.")
             say("Stop with Ctrl+C or: ${program()} transcript stop")
             TapeSys.tape_notify("Recording for a transcript", "Your computer's sound and microphone are recorded.")
@@ -159,11 +162,11 @@ priv fn transcript_finish(store: CallStore, folder: CallFolder, uploads: Uploads
     TapeSys.tape_farewell("\nCancelled.\n$kept\n")
     let text = try { transcribe_call(folder, uploads)? } catch { TranscriptFailed { reason } => fail TranscriptFailed { reason: "Transcription failed: $reason\n$kept" } }
     let path = try { store.write_transcript(folder.id, text)? } catch { e => fail TranscriptFailed { reason: "The transcript could not be written: ${file_trouble(e)}.\n$kept" } }
-    let stays = try { folder.transcribed()? } catch { _ => fail TranscriptFailed { reason: "Saved $path, but the audio in ${folder.path} could not be put away." } }
+    let stays = try { folder.transcribed()? } catch { _ => fail TranscriptFailed { reason: "Saved ${shown(path)}, but the audio in ${shown(folder.path)} could not be put away." } }
     let tenths = (std.sys.Clock.now() - begun) / 100_000_000
-    say("Saved $path in ${tenths / 10}.${tenths % 10} s.")
-    if stays { say("The audio is kept in ${folder.path}. Delete it with: ${program()} transcript delete \"${folder.id}\"") }
-    TapeSys.tape_notify("Transcript saved", path)
+    say("Saved ${shown(path)} in ${tenths / 10}.${tenths % 10} s.")
+    if stays { say("The audio is kept in ${shown(folder.path)}. Delete it with: ${program()} transcript delete \"${folder.id}\"") }
+    TapeSys.tape_notify("Transcript saved", shown(path))
 }
 
 /// The text of the transcript file.
@@ -244,7 +247,7 @@ priv fn transcript_list(places: CallPlaces) needs { std.sys.Fs, std.sys.Clock, s
     for id in store.ids() {
         try {
             let folder = store.folder(id)?
-            say("$id  ${if folder.waiting() { "no transcript yet" } else { "transcribed, audio kept" }}  ${folder.path}")
+            say("$id  ${if folder.waiting() { "no transcript yet" } else { "transcribed, audio kept" }}  ${shown(folder.path)}")
             CallFolder.close(move folder)
         } catch { _ => say("$id  in use") }
     }

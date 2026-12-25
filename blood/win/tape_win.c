@@ -340,6 +340,9 @@ static void widen(const char *text, size_t length, wchar_t *out, int room) {
     out[units] = 0;
 }
 
+// In `tray_win.c`.
+HWND thalvi_tray_window(void);
+
 static NOTIFYICONDATAW note = {.cbSize = sizeof note, .uID = 1};
 static ULONGLONG noted;
 
@@ -353,6 +356,8 @@ static void take_note_away(void) {
 
 // Shows a notification, for a recording that a key started or stopped.
 void thalvi_tape_notify(const char *title, size_t title_length, const char *text, size_t length) {
+    // The recorder's own icon says it. Only what goes wrong before there is one needs another.
+    if (!note.hWnd && (note.hWnd = thalvi_tray_window())) atexit(take_note_away);
     if (!note.hWnd) {
         note.hWnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"Thalvi", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
         if (!note.hWnd) return;

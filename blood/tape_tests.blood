@@ -40,9 +40,9 @@ test "after an error the reopened side gets time to deliver, and sound ends the 
     let w = SideWatch {}
     assert !w.reopens(9_000_000, -1) && !w.reopens(9_250_000, 1) && w.reopens(11_000_000, 1)
     w.hear(12_000_000, 0)
-    w.hear(72_000_000, 0)
+    w.hear(72_000_000, 1)
     assert !w.is_silent(71_000_000) && w.is_silent(72_000_000)
-    w.hear(74_000_000, 1)
+    w.hear(74_000_000, 2)
     assert !w.is_silent(74_000_000)
     // Silence after the call, or a mute in the middle, shows but tells nothing.
     w.hear(75_000_000, 0)
