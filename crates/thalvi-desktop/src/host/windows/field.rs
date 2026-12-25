@@ -932,7 +932,10 @@ mod tests {
         for row in cases {
             check(row, pasted);
         }
+    }
 
+    #[test]
+    fn a_field_with_its_own_line_breaks_is_watched_and_its_correction_offered() {
         let pasted = "Hello team,\nask cyber x2";
         for (name, line_break) in [("CRLF breaks", "\r\n"), ("CR breaks", "\r")] {
             let shared = format!("Hello team,{line_break}ask cyber x2");
