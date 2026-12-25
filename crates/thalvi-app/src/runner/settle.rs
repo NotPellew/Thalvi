@@ -369,13 +369,17 @@ impl<H: Host + 'static> Settling<'_, H> {
         } else {
             // The presses so far were the capture's; a later one finds the user waiting.
             key.skip();
-            while_delivering(
-                self.delivery
-                    .finish(outcome, bound, self.config, self.recorder),
-                key,
-                refuse,
-            )
-            .await
+            let delivery = self
+                .delivery
+                .finish(outcome, bound, self.config, self.recorder);
+            if outcome.heard_nothing() {
+                // Nothing is delivered: a press meanwhile starts the engine's next capture.
+                let finished = delivery.await;
+                key.skip();
+                finished
+            } else {
+                while_delivering(delivery, key, refuse).await
+            }
         };
         let (entry, draft) = self.keep(outcome, cleanup, ended, finished.as_ref(), bound);
         if let Some(field) = finished.as_mut().and_then(|finished| finished.field.take()) {
