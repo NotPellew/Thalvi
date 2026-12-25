@@ -55,10 +55,13 @@ priv fn refused_with(l: Login, on: bool) -> str needs { LoginEntry, std.sys.Fs }
 test "the login entry is off at first, and each change is noted" {
     provide { std.sys.MemFs, FakeLogin.Script } {
         assert installed_copy().state()? == .Off { problem: "" } && !installed_copy().wanted()
+        save_choices("/config/blood.json", BloodChoices { transcript_server: "asr.lan" })?
         installed_copy().set(true)?
         assert installed_copy().state()? == .On && installed_copy().wanted()
         installed_copy().set(false)?
         assert installed_copy().state()? == .Off { problem: "" } && !installed_copy().wanted()
+        // The switch leaves the other choices alone.
+        assert read_choices("/config/blood.json").transcript_server == "asr.lan"
     }
 }
 

@@ -30,6 +30,13 @@ priv fn answers(kind: str, body: str) -> http.StubReply fails { http.InvalidHead
     .Ok { status: 200, headers, body: std.bytes.of_str(body) }
 }
 
+test "the server is named to the user without its path" {
+    for address in ["http://asr.lan:8000/v1", "https://asr.lan:8000"] {
+        let entry = "{\"kind\": \"open_ai\", \"active\": true, \"address\": \"$address\", \"model\": \"m\"}"
+        std.test.assert_eq(address, Uploads.from_settings(settings_with(entry, "[]"))?.host(), "asr.lan:8000")
+    }
+}
+
 test "a piece's text is read from every form of answer, and a failure is tried once more" {
     let upload = r#"{"kind": "open_ai", "active": true, "address": "http://asr.lan/v1", "model": "m", "api_key": "k", "language": "de"}"#
     let chat = r#"{"kind": "open_ai", "active": true, "address": "http://asr.lan/v1", "model": "m", "request": "chat"}"#

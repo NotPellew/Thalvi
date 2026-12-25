@@ -71,6 +71,12 @@ priv fn Uploads.asked(u: Uploads, move request: http.ClientRequest, limit_ms: u6
 }
 
 /// Whether the server answers at all now.
+/// The server's name, for the user.
+pub fn Uploads.host(u: Uploads) -> str {
+    let from = (u.address.find("://") ?? 0) + 3
+    u.address[from..u.address.find_from("/", from) ?? u.address.len()].clone()
+}
+
 pub fn Uploads.reachable(u: Uploads) -> bool needs { http.Client } {
     try { let _ = u.asked(http.ClientRequest.get("${u.address}/models"), THERE_MS)?; true } catch { _ => false }
 }

@@ -26,6 +26,7 @@ pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallToo
         if std.os.target() is .Windows { fail TranscriptFailed { reason: "Transcripts of calls work only on Linux so far." } }
         if name == "start" && (more == 0 || more == 1 && args[1] == "--keep-audio") {
             try { transcript_start(places, if more == 1 { .Keep } else { .Delete })? } catch { TranscriptFailed { reason } => {
+                if reason == NOT_AGREED { fail TranscriptFailed { reason } }
                 // A key may have started it, and then nobody sees the terminal.
                 TapeSys.tape_notify("Transcript problem", reason)
                 fail TranscriptFailed { reason }
@@ -62,6 +63,7 @@ priv fn transcript_start(places: CallPlaces, keeping: Keeping) needs { CallTools
     let store = places.store()?
     let recorder = store.recorder_lock()?
     let (folder, end) = try {
+        ask_first(places, store, uploads.host(), keeping)?
         if !uploads.reachable() { say("The speech server does not answer now. Recording anyway; it is needed at the end.") }
         record_new(store, uploads, places.data, keeping)?
     } catch { TranscriptFailed { reason } => {
@@ -73,6 +75,56 @@ priv fn transcript_start(places: CallPlaces, keeping: Keeping) needs { CallTools
     defer CallFolder.close(move folder)
     if end is .Closing { fail TranscriptFailed { reason: "The recording is kept. ${folder.hint()}" } }
     transcript_finish(store, folder, uploads)?
+}
+
+priv const NOT_AGREED: str = "Nothing was recorded."
+
+/// What is recorded, where the sound goes, and that the others must agree.
+pub fn recording_notice(store: CallStore, host: str, keeping: Keeping) -> str {
+    let after = if keeping == .Delete { "Then it is deleted, and only the text stays, in ${store.transcripts}." } else { "It stays there until you delete it. The text goes to ${store.transcripts}." }
+    """
+    Thalvi will record everything your computer plays and what your microphone hears, until you stop it.
+
+    The recording stays on this computer, in ${store.recordings}, until it has been transcribed. To transcribe it, Thalvi sends the audio to $host. $after
+
+    The others are not told by Thalvi. Tell them yourself, and record only if everyone agrees: in many countries it is a crime to record a conversation in secret.
+    """
+}
+
+/// Before the first recording, and again when recordings would go to another server, the user has to confirm the notice.
+priv fn ask_first(places: CallPlaces, store: CallStore, host: str, keeping: Keeping) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { TranscriptFailed } {
+    let file = choices_path(std.path.parent(places.settings) ?? "")
+    let choices = read_choices(file)
+    if choices.transcript_server == host { return }
+    let text = recording_notice(store, host, keeping)
+    let agreed = if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.write_out("$text\n\nDoes everyone agree? Start recording? [y/N] ") ?? ()
+        let answer = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut answer) ?? 0
+        std.text.lower((answer.to_str() ?? "").trim()).starts_with("y")
+    } else { asked_in_window("Record for a transcript?", "Everyone agrees, start recording", "Not now", text)? }
+    if !agreed { fail TranscriptFailed { reason: NOT_AGREED } }
+    choices.transcript_server = host.clone()
+    try { save_choices(file, choices)? } catch { e => fail TranscriptFailed { reason: "Your answer could not be saved: ${file_trouble(e)}." } }
+}
+
+/// How long the user may take to answer, in seconds.
+priv const ANSWER_S: u64 = 3_600
+
+/// Asks a yes-or-no question in a window, which the settings program shows.
+priv fn asked_in_window(title: str, yes: str, no: str, text: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
+    let folder = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    for place in ["thalvi-settings", "settings/thalvi-settings"] {
+        let program = std.path.join(folder, place)
+        if !(std.sys.Fs.exists(program) ?? false) { continue }
+        match try { run_unseen(program, ["ask", title.clone(), yes.clone(), no.clone(), text.clone()], ANSWER_S)?.status } catch { _ => .Unknown } {
+            // As in `settings/ask.blood`. An older settings program knows no questions and gives neither answer.
+            .Code { code: 10 } => return true
+            .Code { code: 11 } => return false
+            _ => ()
+        }
+    }
+    fail TranscriptFailed { reason: "Thalvi could not ask you “$title”. Start it once in a terminal: thalvi-blood transcript start" }
 }
 
 /// Records a call into a new folder. Without any sound, nothing stays.

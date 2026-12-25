@@ -14,6 +14,7 @@ priv fn shell(s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, SystemSys, Desktop.System, Helper.Thalvi, ui.WindowHost } {
+        if Question.from_args(std.os.args(), Desktop.dark()) is .Some(question) { return question.clone().run() }
         let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME")
         let s = App.open(std.path.join(config_folder(), "desktop.json"), data_folder())
         let r = ui.app.Runner.open<ui.app.Main, Msg>()

@@ -135,6 +135,8 @@ pub enum Msg {
     Login { state: LoginSwitch }
     Tick
     Close
+    /// Only for a question (`ask.blood`).
+    Answer { agreed: bool }
 }
 
 pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
@@ -329,6 +331,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             s.see_scheme()
         }
         .Close => c.quit()
+        .Answer { .. } => ()
     }
 }
 

@@ -44,8 +44,24 @@ pub enum LoginState {
 @derive(Eq, Show)
 pub struct LoginFailed { pub reason: str }
 
+/// The user's choices that are Blood's own, in `blood.json`.
 @derive(std.Json)
-priv struct BloodChoices { start_at_login: bool = false }
+pub struct BloodChoices {
+    start_at_login: bool = false
+    /// The server that the user agreed to send recordings of calls to; empty before the first one.
+    transcript_server: str = ""
+}
+
+/// Where they are, in the folder `config` of Thalvi's settings.
+pub fn choices_path(config: str) -> str { std.path.join(config, "blood.json") }
+
+/// A damaged or missing file counts as no choice.
+pub fn read_choices(path: str) -> BloodChoices needs { std.sys.Fs } { try { std.json.decode<BloodChoices>(std.sys.Fs.read_text(path)?)? } catch { _ => BloodChoices {} } }
+
+pub fn save_choices(path: str, choices: BloodChoices) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(choices)))?
+}
 
 priv const TURNED_OFF: str = "Thalvi in Blood is turned off in the system's list of startup apps. Turn it on there, or switch it off and on here."
 priv const NOT_INSTALLED: str = "Only an installed Thalvi in Blood can start at login. This copy was not installed."
@@ -60,7 +76,7 @@ pub struct Login {
 
 /// `config` is the folder of Thalvi's settings.
 pub fn Login.here(config: str) -> Login needs { std.sys.Process, std.sys.Fs } {
-    Login { program: installed_program(), choices: std.path.join(config, "blood.json") }
+    Login { program: installed_program(), choices: choices_path(config) }
 }
 
 /// This program's path with `/`, when it was installed: its uninstaller is next to it.
@@ -83,10 +99,7 @@ pub fn Login.state(l: Login) -> LoginState needs { LoginEntry, std.sys.Fs } fail
 pub fn Login.set(l: Login, on: bool) needs { LoginEntry, std.sys.Fs } fails { LoginFailed } {
     if l.refusal() is .Some(.Unavailable { reason, line }) { fail LoginFailed { reason: if line.is_empty() { reason.clone() } else { "$reason $line" } } }
     l.change(on)?
-    try {
-        std.sys.Fs.make_dir_all(std.path.parent(l.choices) ?? "")?
-        std.sys.Fs.write_atomic(l.choices, std.bytes.of_str(std.json.encode(BloodChoices { start_at_login: on })))?
-    } catch {
+    try { save_choices(l.choices, BloodChoices { start_at_login: on, ..read_choices(l.choices) })? } catch {
         e => fail LoginFailed { reason: "Thalvi in Blood changed its startup entry but could not save that choice, so it may be undone when it next starts: ${e.kind.message()}" }
     }
 }
@@ -123,10 +136,8 @@ priv fn Login.refusal(l: Login) -> Option<LoginState> needs { LoginEntry } {
     .Some(.Unavailable { reason: NO_AUTOSTART, line: exec_once(program) })
 }
 
-/// Whether the user switched it on. A damaged file counts as off, as a missing one does.
-pub fn Login.wanted(l: Login) -> bool needs { std.sys.Fs } {
-    try { std.json.decode<BloodChoices>(std.sys.Fs.read_text(l.choices)?)?.start_at_login } catch { _ => false }
-}
+/// Whether the user switched it on.
+pub fn Login.wanted(l: Login) -> bool needs { std.sys.Fs } { read_choices(l.choices).start_at_login }
 
 /// The line that starts `program` with Hyprland, which runs the value in a shell and takes a single `#` for a comment.
 priv fn exec_once(program: str) -> str {

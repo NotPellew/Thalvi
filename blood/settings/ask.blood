@@ -1,0 +1,71 @@
+/// `thalvi-settings ask TITLE YES NO TEXT`: a question in a window of its own, for `thalvi`, which has no windows to ask in.
+namespace thalvi_settings
+
+/// The exit status of either answer. An older copy of this program that knows no questions ends with neither.
+pub const AGREED: u8 = 10
+pub const DECLINED: u8 = 11
+
+pub struct Question {
+    title: str
+    yes: str
+    no: str
+    /// Paragraphs with an empty line between them.
+    text: str
+    dark: bool
+    agreed: bool = false
+}
+
+/// The question that the arguments of the program ask, if they do.
+pub fn Question.from_args(args: [str], dark: bool) -> Option<Question> {
+    if args.len() != 5 || args[0] != "ask" { return .None }
+    .Some(Question { title: args[1].clone(), yes: args[2].clone(), no: args[3].clone(), text: args[4].clone(), dark })
+}
+
+/// Shows the question until it is answered, and returns the exit status. Closing the window means no.
+pub fn Question.run(move q: Question) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut q, { q, mut sh => q.shell(mut sh) }, { _, q, mut v => q.draw(mut v) }, { mut q, move msg, mut c => q.update(move msg, mut c) }) {}
+    if q.agreed { AGREED } else { DECLINED }
+}
+
+priv fn Question.shell(q: Question, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    // Room for the longest text; it scrolls when the user makes the window smaller.
+    let lines = q.text.len().to_f32() / 62.0 + 2.0 * q.paragraphs().len().to_f32()
+    let size = ui.app.Size.new(520.0, std.num.min(150.0 + lines * 20.0, 640.0))
+    sh.window_with(ui.app.Main {}, q.title, ui.app.WindowSpec {
+        kind: .Standard { initial_size: size, min: .Some(ui.app.Size.new(360.0, 200.0)) }
+        theme: if q.dark { .Dark } else { .Light }
+    })
+    sh.on_close(.Close)
+}
+
+priv fn Question.paragraphs(q: Question) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in q.text.split("\n\n") { if !part.trim().is_empty() { out.push(part.trim()) } }
+    out
+}
+
+priv fn Question.update(mut q: Question, move msg: Msg, mut c: ui.Cmds<Msg>) {
+    if msg is .Answer { agreed } { q.agreed = agreed }
+    if msg is .Answer { .. } | .Close { c.quit() }
+}
+
+priv fn Question.draw(q: Question, mut v: ui.View<Msg>) {
+    let p = palette(q.dark)
+    let f = Frame { p, w: v.width() - 48.0, small: 13.0, row_pad: 10.0, roomy: true }
+    let back = v.style(ui.Style { bg: .Some(p.bg) })
+    v.col("question", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.xy(24.0, 20.0), style: back }) { mut v =>
+        paragraph(mut v, "title", q.title, p.text, font(18.0, ui.FACE_SEMIBOLD))
+        v.scroll("text", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+            let parts = q.paragraphs()
+            for i in 0..parts.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => paragraph(mut v, "words", parts[i], p.text, font(14.0, ui.FACE_REGULAR)) } }
+        }
+        v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.spacer("left", .Fill, .Fixed { pt: LINE })
+            button(mut v, f, "no", q.no, .Soft, true, .Answer { agreed: false })
+            button(mut v, f, "yes", q.yes, .Primary, true, .Answer { agreed: true })
+        }
+        v.key(.Escape, ui.Mods {}, .Answer { agreed: false })
+    }
+}

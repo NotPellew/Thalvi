@@ -1,0 +1,16 @@
+namespace thalvi
+
+test "nothing is recorded before the user agreed for this very server" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("thalvi-notice")?
+        defer std.test.TempDir.close_quiet(move root)
+        let places = CallPlaces { settings: root.join("config/desktop.json")?, data: root.join("data")?, documents: root.join("documents")? }
+        let store = CallStore.open(places.data, places.documents)?
+        // Without a terminal the settings program asks, which is not there.
+        save_choices(root.join("config/blood.json")?, BloodChoices { start_at_login: true, transcript_server: "asr.lan" })?
+        for (host, expected) in [("asr.lan", true), ("elsewhere.example", false)] {
+            let went_on = try { ask_first(places, store, host, .Delete)?; true } catch { TranscriptFailed { .. } => false }
+            assert went_on == expected
+        }
+    }
+}
