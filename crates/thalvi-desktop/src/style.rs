@@ -35,9 +35,11 @@ impl Tongue {
         }
     }
 
-    fn fillers(self) -> &'static [&'static str] {
+    fn fillers(self, reported: bool) -> &'static [&'static str] {
         match self {
-            Self::English => &["um", "umm", "uh", "uhh", "uhm", "erm", "hmm"],
+            Self::English if reported => &["um", "umm", "uh", "uhh", "uhm", "erm", "hmm"],
+            // Unreported ASCII text may be German, where "um" is an ordinary word.
+            Self::English => &["umm", "uh", "uhh", "uhm", "erm", "hmm"],
             Self::German => &["äh", "ähm", "öh", "hm"],
             Self::Other => &[],
         }
@@ -82,6 +84,7 @@ pub(crate) fn apply(text: &str, style: Style, language: Option<Language>) -> Str
         return text.to_owned();
     }
     let tongue = Tongue::of(language, text);
+    let fillers = tongue.fillers(language.is_some());
     let short = !text.contains('\n');
     let mut quotes = Quotes::default();
     let mut result = String::new();
@@ -90,7 +93,7 @@ pub(crate) fn apply(text: &str, style: Style, language: Option<Language>) -> Str
             result.push('\n');
         }
         let line = normalize(line);
-        let line = drop_fillers(&line, tongue);
+        let line = drop_fillers(&line, fillers);
         if style == Style::Notes && tongue != Tongue::Other {
             let broken = note_breaks(&line, &mut quotes);
             for (index, line) in broken.split('\n').enumerate() {
@@ -180,8 +183,7 @@ fn words(line: &str) -> impl Iterator<Item = Word<'_>> {
     })
 }
 
-fn drop_fillers(line: &str, tongue: Tongue) -> Cow<'_, str> {
-    let fillers = tongue.fillers();
+fn drop_fillers<'a>(line: &'a str, fillers: &[&str]) -> Cow<'a, str> {
     if fillers.is_empty() {
         return Cow::Borrowed(line);
     }
@@ -626,6 +628,24 @@ mod tests {
             "First new.\nLine second.",
             "first new\nline second",
             "First new\nLine second",
+        ),
+        (
+            "german um without a language",
+            "Wir treffen uns um 8 im Park.",
+            "",
+            "Wir treffen uns um 8 im Park.",
+            "Wir treffen uns um 8 im Park.",
+            "wir treffen uns um 8 im Park",
+            "Wir treffen uns um 8 im Park",
+        ),
+        (
+            "an english filler without a language",
+            "i will uh send it",
+            "",
+            "i will uh send it",
+            "I will send it.",
+            "i will send it",
+            "I will send it",
         ),
     ];
 
