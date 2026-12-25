@@ -2488,8 +2488,6 @@ function speech(context: PageContext): SpeechRows {
       else delete next.writing.openings;
     }).then(() => {
       if (rebuild) renderOpenings();
-    }, (error: unknown) => {
-      say(openingProblem, errorText(error));
     });
   }
 
@@ -2502,7 +2500,9 @@ function speech(context: PageContext): SpeechRows {
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other)), false),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch((error: unknown) => {
+            say(openingProblem, errorText(error));
+          });
         }, "destructive");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
@@ -2529,6 +2529,8 @@ function speech(context: PageContext): SpeechRows {
       if (!(settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) return;
       input.value = "";
       input.focus();
+    }, (error: unknown) => {
+      say(openingProblem, errorText(error));
     });
   });
   const openingsField = el(
