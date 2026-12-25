@@ -3753,10 +3753,21 @@ describe("live controls", () => {
     expect(toggle.checked).toBe(false);
     expect(stub.backend.getStartAtLogin).toHaveBeenCalledTimes(1);
 
-    flip(toggle);
+    let saved = (): void => undefined;
+    stub.backend.setStartAtLogin.mockImplementationOnce(() => new Promise<void>((resolve) => { saved = resolve; }));
+    goTo("app");
+    toggle.focus();
+    toggle.click();
+    // While the save runs the switch keeps focus and ignores another press.
+    toggle.click();
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    saved();
     await settle();
-    expect(stub.backend.setStartAtLogin).toHaveBeenLastCalledWith(true);
+    expect(stub.backend.setStartAtLogin.mock.calls).toEqual([[true]]);
     expect(toggle.checked).toBe(true);
+    expect(toggle.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(toggle);
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
 
     stub.backend.getStartAtLogin.mockResolvedValue({ kind: "available", on: true, problem: null });
@@ -3772,10 +3783,10 @@ describe("live controls", () => {
     const toggle = control("Start Thalvi when I log in", "input");
     stub.backend.setStartAtLogin.mockRejectedValue("Thalvi could not be set to start at login: permission denied");
     flip(toggle);
-    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
     await settle();
     expect(toggle.checked).toBe(false);
-    expect(toggle.disabled).toBe(false);
+    expect(toggle.hasAttribute("aria-disabled")).toBe(false);
     expect(rowOf("Start Thalvi when I log in").querySelector(".note")?.textContent).toBe(
       "Thalvi could not be set to start at login: permission denied",
     );
