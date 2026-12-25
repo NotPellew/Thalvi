@@ -45,6 +45,8 @@ pub trait Registration {
     /// Removes the entry for every user of this computer that an earlier version wrote, when this
     /// process has the right to. Only Windows ever had one.
     fn remove_machine_entry(&self);
+    /// Whether such an entry is still there and would start Thalvi.
+    fn starts_for_every_user(&self) -> bool;
     /// Whether the user turned Thalvi off in the system's own startup list, which an entry written
     /// by [`Registration::enable`] would silently override.
     fn turned_off_by_user(&self) -> bool;
@@ -70,6 +72,10 @@ impl<R: Runtime> Registration for AppHandle<R> {
         os::remove_machine_entry();
     }
 
+    fn starts_for_every_user(&self) -> bool {
+        os::starts_for_every_user()
+    }
+
     fn turned_off_by_user(&self) -> bool {
         os::turned_off_by_user()
     }
@@ -93,6 +99,9 @@ pub enum StartupError {
     },
     /// The user turned Thalvi off in the system's startup list, so Thalvi left the entry alone.
     TurnedOff,
+    /// The user's own entry is off, but one for every user of this computer remains, which only an
+    /// administrator can remove.
+    EveryUser,
     /// Nothing in this session would run an entry, so none was written.
     Unavailable(String),
     /// The OS took the change but still reports the old state, for example because the user
@@ -122,6 +131,10 @@ impl fmt::Display for StartupError {
             Self::TurnedOff => write!(
                 f,
                 "Thalvi is turned off in the system's list of startup apps. Turn it on there, or switch it off and on here."
+            ),
+            Self::EveryUser => write!(
+                f,
+                "An earlier version set Thalvi to start for every user of this computer, so an administrator has to turn that off. Run Thalvi as administrator once."
             ),
             Self::Unavailable(reason) => f.write_str(reason),
             Self::NotKept { on: true } => write!(
@@ -170,14 +183,16 @@ pub fn switch(
 }
 
 /// Adds or removes the startup entry, checks that the OS holds it as asked, then has `remember`
-/// save the choice as Thalvi's login preference. A change the OS did not take is not remembered.
-/// A test build refuses the change.
+/// save the choice as Thalvi's login preference. A change the OS did not take is not remembered,
+/// except switching off while an entry for every user remains: no later start may add the user's
+/// entry again. A test build refuses the change.
 ///
 /// # Errors
 /// [`StartupError::Unavailable`] when the session would never run the entry,
 /// [`StartupError::Change`] when the OS refuses, [`StartupError::NotKept`] when it does not keep the
 /// change; the entry is then as the OS reports it, which [`state`] tells. [`StartupError::Remember`]
-/// when the entry changed but `remember` failed.
+/// when the entry changed but `remember` failed. [`StartupError::EveryUser`] when switching off left
+/// an entry for every user.
 pub fn set(
     registration: &impl Registration,
     on: bool,
@@ -196,6 +211,10 @@ pub fn set(
         registration.disable()
     }
     .map_err(|reason| StartupError::Change { on, reason })?;
+    if !on && registration.starts_for_every_user() {
+        remember().map_err(|reason| StartupError::Remember { reason })?;
+        return Err(StartupError::EveryUser);
+    }
     if state(registration)? != on {
         return Err(StartupError::NotKept { on });
     }
@@ -237,6 +256,10 @@ mod tests {
 
     /// An OS whose startup entry the test controls.
     #[derive(Default)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "each one sets up a separate answer of the fake OS"
+    )]
     struct Fake {
         entry: Cell<bool>,
         refuse: Option<&'static str>,
@@ -244,6 +267,7 @@ mod tests {
         ignores_changes: bool,
         unreadable: bool,
         turned_off_in_system: bool,
+        every_user: bool,
         unavailable: Option<Unavailable>,
         enables: Cell<u32>,
         disables: Cell<u32>,
@@ -278,6 +302,10 @@ mod tests {
 
         fn remove_machine_entry(&self) {
             self.machine_removals.set(self.machine_removals.get() + 1);
+        }
+
+        fn starts_for_every_user(&self) -> bool {
+            self.every_user
         }
 
         fn turned_off_by_user(&self) -> bool {
@@ -433,6 +461,20 @@ mod tests {
             remembered.get(),
             1,
             "a change the OS did not take is not remembered"
+        );
+
+        let every_user = Fake {
+            every_user: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            set(&every_user, false, BuildKind::Release, remember),
+            Err(StartupError::EveryUser)
+        );
+        assert_eq!(
+            remembered.get(),
+            2,
+            "off is remembered, so that no start adds the user's entry again"
         );
 
         let error = set(&Fake::default(), true, BuildKind::Release, || {

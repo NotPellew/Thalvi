@@ -37,6 +37,10 @@ pub fn disable<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 /// XDG autostart is per user here; Thalvi never wrote a system-wide file.
 pub fn remove_machine_entry() {}
 
+pub fn starts_for_every_user() -> bool {
+    false
+}
+
 /// The plugin's entry is an XDG autostart file, which the user's system startup list governs.
 pub fn turned_off_by_user() -> bool {
     false

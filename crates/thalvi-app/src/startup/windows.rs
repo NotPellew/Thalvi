@@ -3,7 +3,7 @@
 
 use auto_launch::{AutoLaunch, WindowsEnableMode};
 use tauri::{Builder, Runtime};
-use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
 use super::{APP_NAME, LOGIN_ARG};
 use crate::switch::Unavailable;
@@ -12,9 +12,6 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The registry key Windows records a Task Manager or Settings toggle in, apart from the `Run` entry.
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-
-const ADMINISTRATOR_NEEDED: &str = "an earlier version set it to start for every user of this computer, \
-    so an administrator has to turn that off. Run Thalvi as administrator once, then switch this off.";
 
 /// Windows needs no plugin: the entry is written directly.
 pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
@@ -32,8 +29,31 @@ fn entry() -> Result<AutoLaunch, String> {
     ))
 }
 
+/// Either hive's entry starts Thalvi. `auto-launch` would also let the machine's off toggle hide the
+/// user's own entry.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Linux module's answer can fail"
+)]
 pub fn is_enabled<A>(_: &A) -> Result<bool, String> {
-    entry()?.is_enabled().map_err(|error| error.to_string())
+    Ok(starts(CURRENT_USER) || starts_for_every_user())
+}
+
+pub fn starts_for_every_user() -> bool {
+    starts(LOCAL_MACHINE)
+}
+
+fn starts(hive: &Key) -> bool {
+    hive.open(RUN_KEY)
+        .and_then(|key| key.get_type(APP_NAME))
+        .is_ok()
+        && !toggled_off(hive)
+}
+
+fn toggled_off(hive: &Key) -> bool {
+    hive.open(KEY)
+        .and_then(|key| key.get_value(APP_NAME))
+        .is_ok_and(|value| is_off(&value))
 }
 
 pub fn enable<A>(_: &A) -> Result<(), String> {
@@ -42,15 +62,7 @@ pub fn enable<A>(_: &A) -> Result<(), String> {
 
 pub fn disable<A>(_: &A) -> Result<(), String> {
     remove_machine_entry();
-    entry()?.disable().map_err(|error| error.to_string())?;
-    if LOCAL_MACHINE
-        .open(RUN_KEY)
-        .and_then(|key| key.get_string(APP_NAME))
-        .is_ok()
-    {
-        return Err(ADMINISTRATOR_NEEDED.to_owned());
-    }
-    Ok(())
+    entry()?.disable().map_err(|error| error.to_string())
 }
 
 /// Without administrator rights the machine's keys cannot be opened for writing, and the entry
@@ -84,10 +96,7 @@ pub fn remove_machine_entry() {
 
 /// Whether the user turned Thalvi off in the system's own startup list.
 pub fn turned_off_by_user() -> bool {
-    CURRENT_USER
-        .open(KEY)
-        .and_then(|key| key.get_value(APP_NAME))
-        .is_ok_and(|value| is_off(&value))
+    toggled_off(CURRENT_USER)
 }
 
 /// The `Run` key is the OS's own startup list on Windows, so every session runs an entry.
@@ -108,7 +117,7 @@ mod tests {
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RegOverridePredefKey,
     };
-    use windows_registry::{Key, Type};
+    use windows_registry::Type;
 
     use super::*;
     use crate::build::BuildKind;
@@ -136,6 +145,10 @@ mod tests {
 
         fn remove_machine_entry(&self) {
             remove_machine_entry();
+        }
+
+        fn starts_for_every_user(&self) -> bool {
+            starts_for_every_user()
         }
 
         fn turned_off_by_user(&self) -> bool {
@@ -260,12 +273,24 @@ mod tests {
         deny_machine_writes(&root, "AddAccessRule");
         assert_eq!(restore(&Login, true, BuildKind::Release), Ok(()));
         assert_eq!(entries(), (true, true), "ordinary, on start");
-        let error = switch(false).unwrap_err();
+        let preferred = std::cell::Cell::new(true);
         assert_eq!(
-            error.to_string(),
-            format!("Thalvi could not be stopped from starting at login: {ADMINISTRATOR_NEEDED}")
+            set(&Login, false, BuildKind::Release, || {
+                preferred.set(false);
+                Ok(())
+            }),
+            Err(StartupError::EveryUser)
         );
+        assert_eq!(restore(&Login, preferred.get(), BuildKind::Release), Ok(()));
         assert_eq!(entries(), (true, false), "ordinary, switched off");
+        deny_machine_writes(&root, "RemoveAccessRule");
+
+        // An entry turned off for everyone neither hides the user's own nor needs an administrator.
+        old_machine_entry(OFF);
+        deny_machine_writes(&root, "AddAccessRule");
+        assert_eq!(switch(true), Ok(()));
+        assert_eq!(switch(false), Ok(()));
+        assert_eq!(entries(), (true, false), "ordinary, off for everyone");
         deny_machine_writes(&root, "RemoveAccessRule");
     }
 
