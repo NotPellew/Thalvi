@@ -25,7 +25,12 @@ pub(super) trait Menus: Send + Sync {
     ///
     /// # Errors
     /// [`Unreadable`] when the accessibility bus or the app's tree can't be reached in time.
-    fn selected(&self, pid: u32, list: &str, timeout: Duration) -> Result<Option<String>, Unreadable>;
+    fn selected(
+        &self,
+        pid: u32,
+        list: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, Unreadable>;
     /// Waits between two reads.
     fn pause(&self, pause: Duration);
 }
@@ -142,7 +147,12 @@ fn bit(index: u32, words: usize) -> Vec<i32> {
 }
 
 impl Menus for AtSpi {
-    fn selected(&self, pid: u32, list: &str, timeout: Duration) -> Result<Option<String>, Unreadable> {
+    fn selected(
+        &self,
+        pid: u32,
+        list: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, Unreadable> {
         let (tx, rx) = std::sync::mpsc::channel();
         let this = self.clone();
         let list = list.to_owned();
@@ -247,7 +257,12 @@ pub(super) struct FakeMenu(pub(super) Result<Option<(u32, &'static str)>, Unread
 
 #[cfg(test)]
 impl Menus for FakeMenu {
-    fn selected(&self, pid: u32, list: &str, _timeout: Duration) -> Result<Option<String>, Unreadable> {
+    fn selected(
+        &self,
+        pid: u32,
+        list: &str,
+        _timeout: Duration,
+    ) -> Result<Option<String>, Unreadable> {
         Ok(self.0?.and_then(|(owner, item)| {
             (owner == pid && list == "Pull requests").then(|| item.to_owned())
         }))
@@ -262,7 +277,12 @@ pub(super) struct FrozenMenu;
 
 #[cfg(test)]
 impl Menus for FrozenMenu {
-    fn selected(&self, _pid: u32, _list: &str, timeout: Duration) -> Result<Option<String>, Unreadable> {
+    fn selected(
+        &self,
+        _pid: u32,
+        _list: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, Unreadable> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _held = tx;
