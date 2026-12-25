@@ -94,7 +94,8 @@ pub fn main() -> u8 {
             }
             if args.len() == 2 && args[0] == "wake" {
                 let settings = WakeSettings.from_settings(std.sys.Fs.read_text(settings_path())?)?
-                print_scores(mut Wake.load(settings, data_folder())?, audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)?
+                let wake = Wake.load(settings, data_folder())?
+                print_scores(mut wake, audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?)?
                 return 0
             }
             if args.len() == 2 && args[0] == "speech" && args[1] == "install" {
