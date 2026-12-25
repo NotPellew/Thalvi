@@ -2351,7 +2351,7 @@ function speech(context: PageContext): SpeechRows {
         next.writing = { ...next.writing, local: true };
       }).then(syncChatSource);
     }
-    if (settings.writing?.url && settings.writing?.model) {
+    if (settings.writing?.url && settings.writing.model) {
       writingSourceDraft.current = null;
       return apply((next) => {
         if (next.writing !== null) next.writing.local = false;
@@ -2495,7 +2495,7 @@ function speech(context: PageContext): SpeechRows {
     }).then(() => {
       writingUrl.acknowledge(settings.writing?.url ?? "");
       writingModel.acknowledge(settings.writing?.model ?? "");
-      if (settings.writing?.url && settings.writing?.model && settings.writing?.local === false) writingSourceDraft.current = null;
+      if (settings.writing?.url && settings.writing.model && settings.writing.local === false) writingSourceDraft.current = null;
       syncCleanup();
       syncChatSource();
     });
