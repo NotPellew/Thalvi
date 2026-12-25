@@ -332,6 +332,37 @@ pub struct AppState {
     pub(crate) settings_ready: AtomicBool,
     /// Set when Settings was asked for before the window was ready to be shown.
     pub(crate) settings_wanted: AtomicBool,
+    /// Forwards microphone levels to the Settings window only while it is visible.
+    settings_levels: SettingsLevels,
+}
+
+/// Gates the microphone level events sent to the Settings window on its visibility.
+/// The overlay receives every level through `Overlay::level`, independent of this gate.
+pub(crate) struct SettingsLevels {
+    visible: AtomicBool,
+}
+
+impl SettingsLevels {
+    fn new() -> Self {
+        Self {
+            visible: AtomicBool::new(false),
+        }
+    }
+
+    /// Records that the Settings window was shown or hidden.
+    fn set_visible(&self, visible: bool) {
+        self.visible.store(visible, Ordering::SeqCst);
+    }
+
+    /// Sends `level` to the Settings window when it is visible, by `emit`; whether it was sent.
+    fn send(&self, level: f32, emit: impl FnOnce(f32)) -> bool {
+        if self.visible.load(Ordering::SeqCst) {
+            emit(level);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// What starting the app made: the state, whether it is the first start, what the user is told
@@ -439,6 +470,7 @@ impl AppState {
             restarting: AtomicBool::new(false),
             settings_ready: AtomicBool::new(false),
             settings_wanted: AtomicBool::new(false),
+            settings_levels: SettingsLevels::new(),
         };
         Ok(Started {
             state,
@@ -1161,10 +1193,15 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         app.state::<AppState>().set_dark(theme == Theme::Dark);
     }
     let window = settings.clone();
+    let handle = app.clone();
     settings.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let _ = window.hide();
+            handle
+                .state::<AppState>()
+                .settings_levels
+                .set_visible(false);
         }
     });
     Ok(())
@@ -1239,8 +1276,13 @@ fn follow_engine(app: &AppHandle) -> tauri::Result<()> {
     tauri::async_runtime::spawn(async move {
         while level.changed().await.is_ok() {
             let level = *level.borrow_and_update();
-            handle.state::<AppState>().overlay.level(level);
-            let _ = handle.emit("thalvi://level", Level { level });
+            let state = handle.state::<AppState>();
+            state.overlay.level(level);
+            state.settings_levels.send(level, |level| {
+                if let Some(window) = handle.get_webview_window(SETTINGS) {
+                    let _ = window.emit("thalvi://level", Level { level });
+                }
+            });
         }
     });
     Ok(())
@@ -1296,6 +1338,12 @@ fn reveal_settings(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        let state = app.state::<AppState>();
+        state.settings_levels.set_visible(true);
+        // Send the current level at once, so the meter never shows a stale value from before the
+        // window opened; the next audio frame follows within 80 ms.
+        let current = *state.link.level_updates().borrow();
+        let _ = window.emit("thalvi://level", Level { level: current });
     }
 }
 
@@ -1553,6 +1601,32 @@ mod tests {
     use thalvi_desktop::config::Look;
 
     use super::*;
+
+    #[test]
+    fn levels_reach_settings_only_while_the_window_is_visible() {
+        let levels = SettingsLevels::new();
+        let sent = Mutex::new(Vec::new());
+
+        // Hidden: no level reaches the window.
+        assert!(!levels.send(0.1, |l| sent.lock().unwrap().push(l)));
+        assert!(!levels.send(0.2, |l| sent.lock().unwrap().push(l)));
+        assert!(sent.lock().unwrap().is_empty(), "none while hidden");
+
+        // Visible: every level reaches the window.
+        levels.set_visible(true);
+        assert!(levels.send(0.3, |l| sent.lock().unwrap().push(l)));
+        assert!(levels.send(0.4, |l| sent.lock().unwrap().push(l)));
+        assert_eq!(*sent.lock().unwrap(), [0.3, 0.4]);
+
+        // Hidden again: no more levels reach the window.
+        levels.set_visible(false);
+        assert!(!levels.send(0.5, |l| sent.lock().unwrap().push(l)));
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [0.3, 0.4],
+            "none while hidden again"
+        );
+    }
 
     struct FormApplication {
         expected: DesktopConfig,
