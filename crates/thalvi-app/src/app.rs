@@ -21,9 +21,9 @@ use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::feed::{Clip, FeedEnd};
 use thalvi_desktop::history;
 use thalvi_desktop::hold::Action;
-use thalvi_desktop::host::{
-    Desktop, HoldSource, HoldWatch, Host, HostError, RequestServer, refusal,
-};
+use thalvi_desktop::host::{Desktop, HoldWatch, Host, RequestServer, refusal};
+#[cfg(test)]
+use thalvi_desktop::host::{HoldSource, HostError};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{CatalogHead, ModelStore, SpeechDownloads};
@@ -36,6 +36,9 @@ use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
 use crate::exit;
+#[cfg(test)]
+use crate::key_watch::{Held, command_registration, held};
+use crate::key_watch::{save_keys, watch_command, watch_hold_keys};
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
@@ -637,135 +640,6 @@ impl AppState {
         self.saves.set(config);
         self.link.send(Control::Apply(Box::new(config.clone())));
         self.updates.config_changed();
-    }
-}
-
-/// What watching the hold keys came to.
-#[derive(Default)]
-struct Held {
-    watch: Option<HoldWatch>,
-    /// Why this desktop offers no hold key, for Settings.
-    unavailable: Option<&'static str>,
-    /// What the user is told when the desktop refused the keys.
-    refusal: Option<String>,
-}
-
-/// Starts watching the changed keys before `write` saves them, so that a desktop that refuses
-/// them leaves the old keys in use and the file as it was; `start` is told whether there is a
-/// watch to keep. Unchanged keys keep their watch.
-fn save_keys<T>(
-    previous: &mut Option<HoldWatch>,
-    keys_changed: bool,
-    start: impl FnOnce(bool) -> Held,
-    write: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    let next = if keys_changed {
-        let next = start(previous.is_some());
-        if let Some(refusal) = next.refusal {
-            return Err(refusal);
-        }
-        Some(next.watch)
-    } else {
-        None
-    };
-    let saved = write()?;
-    if let Some(watch) = next {
-        *previous = watch;
-    }
-    Ok(saved)
-}
-
-fn watch_command(config: &DesktopConfig, link: &EngineLink, keeping: bool) -> Held {
-    if !config.desktop_control {
-        return Held::default();
-    }
-    let command = link.command.clone();
-    command_registration(
-        Desktop::watch_control_key(
-            &config.control_key,
-            move || {
-                let _ = command.press();
-            },
-            link.hold_problems(),
-        ),
-        keeping,
-    )
-}
-
-fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
-    match source {
-        Ok(HoldSource::Watching(watch)) => Held {
-            watch: Some(watch),
-            ..Held::default()
-        },
-        Ok(HoldSource::Unavailable(_)) => Held::default(),
-        Ok(HoldSource::Refused { reason, watch }) if !keeping => Held {
-            watch: Some(watch),
-            refusal: Some(format!(
-                "Desktop control is unavailable. {reason} The Control key works once that is fixed and the desktop reloads its config."
-            )),
-            ..Held::default()
-        },
-        Ok(HoldSource::Refused { reason, .. }) => command_registration(Err(reason), keeping),
-        Err(reason) => Held {
-            refusal: Some(format!("Desktop control is unavailable. {reason}")),
-            ..Held::default()
-        },
-    }
-}
-
-/// Starts reporting the hold and write keys to the engine where the desktop lets the app see
-/// them, by a hook or binds of its own. Where the desktop offers no hold key, Settings says so and
-/// nothing looks like an error; where the desktop refuses, the refusal says so in plain words, and
-/// the rest of the app goes on. `keeping` says that the keys in use stay when the desktop refuses.
-fn watch_hold_keys(config: &DesktopConfig, link: &EngineLink, keeping: bool) -> Held {
-    let input = link.hold_input();
-    let binds = config.keys.clone();
-    held(
-        Desktop::watch_hold_keys(
-            &config.keys,
-            move |row, change| {
-                if let Some(bind) = binds.get(row) {
-                    input.apply(row, bind, change);
-                }
-            },
-            link.hold_problems(),
-        ),
-        keeping,
-    )
-}
-
-fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
-    match source {
-        Ok(HoldSource::Watching(watch)) => Held {
-            watch: Some(watch),
-            ..Held::default()
-        },
-        Ok(HoldSource::Unavailable(reason)) => {
-            println!("{reason}");
-            Held {
-                unavailable: Some(reason),
-                ..Held::default()
-            }
-        }
-        Ok(HoldSource::Refused { reason, watch }) if !keeping => Held {
-            watch: Some(watch),
-            refusal: Some(format!(
-                "{reason} The hold keys work once that is fixed and the desktop reloads its config; the wake word still works meanwhile."
-            )),
-            ..Held::default()
-        },
-        Ok(HoldSource::Refused { reason, .. }) => held(Err(reason), keeping),
-        Err(error) => Held {
-            refusal: Some(if keeping {
-                format!("{error} The keys that were set before still work.")
-            } else {
-                format!(
-                    "{error} Dictating by holding a key does not work until Thalvi is restarted or another key is set; the wake word still works."
-                )
-            }),
-            ..Held::default()
-        },
     }
 }
 
