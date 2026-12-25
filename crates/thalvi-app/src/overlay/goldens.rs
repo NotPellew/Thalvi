@@ -30,10 +30,10 @@ const LOOKS: [(&str, Look, bool); 6] = [
     ("gunmetal-dark", Look::Gunmetal, true),
 ];
 
-fn states() -> [(&'static str, Status); 8] {
+/// Paused has no scene of its own: it draws the same as listening.
+fn states() -> [(&'static str, Status); 7] {
     let target = || Some("kitty".to_owned());
     [
-        ("paused", Status::Paused),
         ("listening", Status::Listening),
         (
             "capturing",
@@ -114,18 +114,13 @@ fn render(look: Look, dark: bool, status: &Status) -> Pixmap {
 
 /// What sets `frame` apart from the image at `reference`, or `None` when they match.
 fn mismatch(frame: &Pixmap, reference: &Path) -> Option<String> {
-    let reference = match Pixmap::load_png(reference) {
-        Ok(reference) => reference,
-        Err(error) => return Some(format!("the reference cannot be read: {error}")),
-    };
     let size = |image: &Pixmap| (image.width(), image.height());
-    if size(frame) != size(&reference) {
-        return Some(format!(
-            "the size is {:?}, not {:?}",
-            size(frame),
-            size(&reference)
-        ));
-    }
+    let Some(reference) = Pixmap::load_png(reference)
+        .ok()
+        .filter(|reference| size(reference) == size(frame))
+    else {
+        return Some("no reference image of this size".to_owned());
+    };
     let off: Vec<u8> = frame
         .data()
         .as_chunks::<4>()
