@@ -14,7 +14,9 @@ Without --os it means this system. Only short checks run here, through dev-job, 
   Linux, Windows:  cargo fmt, npm test, npm run typecheck, npm run lint, npm run build
 Everything else runs on GitHub, also with a free slot. So does a cargo test with an option try does not know.
 GitHub gets the tracked files with your edits and the staged new files. That upload and the log are public.
-Its output comes without colors, and files the command writes there are lost: use --local for a build you need here.
+Its output comes without colors. Set variables in the command: try -- env NAME=value cargo test ...
+Files a command writes on GitHub are lost, so run cargo fmt and npm ci directly. For a build you need here:
+  try --local -- cargo build --target-dir target ...    (dev-job deletes its own target folder)
 
 Exit codes of try itself, when the command gave none:
   2    wrong usage
@@ -57,19 +59,24 @@ done
 # Options that are not listed, such as --workspace and --release, may mean a long build.
 is_filtered_test() {
   local packages=0 filter=false
-  while (( $# > 0 )); do
+  [[ $* != *'*'* ]] || return 1
+  while (( $# > 0 )) && [[ $1 != -- ]]; do
     case $1 in
-      --)
-        [[ ${2:--} == -* ]] || filter=true
-        break
-        ;;
       -p | --package) packages=$((packages + 1)); shift ;;
       -p* | --package=*) packages=$((packages + 1)) ;;
-      --test | --bin | --features | -F) shift ;;
+      --test | --bin | --features | -F | --jobs | -j) shift ;;
       --test=* | --bin=* | --features=* | --lib | --bins | --tests | --locked | --offline | --frozen) ;;
       --all-features | --no-default-features | --no-fail-fast | -q | --quiet | -v | --verbose) ;;
       -*) return 1 ;;
-      *) filter=true ;;
+      ?*) filter=true ;;
+    esac
+    shift
+  done
+  while (( $# > 0 )); do
+    case $1 in
+      --skip | --test-threads | --color | --format | --logfile | --shuffle-seed | -Z) shift ;;
+      -*) ;;
+      ?*) filter=true ;;
     esac
     shift
   done
@@ -86,7 +93,7 @@ is_short() {
       shift
       while (( $# > 0 )); do
         case $1 in
-          --prefix) shift ;;
+          --prefix | -C) shift ;;
           -*) ;;
           *) words+=("$1") ;;
         esac
@@ -144,8 +151,7 @@ limit=6
 active_runs() {
   gh api "$workflow/runs?per_page=50" --jq '[.workflow_runs[] | select(.status != "completed")] | length'
 }
-active=$(active_runs) || fail 120 'could not read the active runs from GitHub'
-if [[ $active -ge $limit && $may_run_here == true ]]; then
+if [[ $may_run_here == true ]] && active=$(active_runs) && (( active >= limit )); then
   run_here "in the queue for a build slot: $active runs are active on GitHub" "$@"
 fi
 
@@ -232,14 +238,27 @@ if (( ${#stale[@]} > 0 )); then
   git push --quiet origin --delete "${stale[@]}" || say "could not delete old branches: ${stale[*]}"
 fi
 
+active=$(active_runs) || fail 120 'could not read the active runs from GitHub'
 if (( active >= limit )); then
   say "$active runs are active on GitHub, and $limit is the limit; waiting up to 10 minutes for a place"
 fi
+# In the background, so that a signal ends the wait at once, and without the caller's output, which it would hold open.
+pause() {
+  sleep "$1" > /dev/null 2>&1 &
+  wait $!
+}
+misses=0
 for (( waited = 0; active >= limit; waited += 15 )); do
   (( waited < 600 )) || fail 120 'no run on GitHub ended within 10 minutes; try again later'
-  sleep 15 &
-  wait $!
-  active=$(active_runs) || active=$limit
+  pause 15
+  # Calls that wait together see a free place together, so each looks again after a time of its own.
+  if active=$(active_runs) && { (( active >= limit )) || { pause $((RANDOM % 15)) && active=$(active_runs); }; }; then
+    misses=0
+  else
+    misses=$((misses + 1))
+    (( misses < 6 )) || fail 120 'GitHub stopped answering; nothing was uploaded'
+    active=$limit
+  fi
 done
 
 say "on GitHub ($os), $why"
@@ -282,9 +301,7 @@ while true; do
       ;;
   esac
   if [[ $now != "$shown" && $now != - ]]; then say "$((SECONDS / 60))m$((SECONDS % 60))s $now"; shown=$now; fi
-  # In the background, so that a signal ends the wait at once.
-  sleep 8 &
-  wait $!
+  pause 8
 done
 finished=true
 took="$((SECONDS / 60))m$((SECONDS % 60))s"

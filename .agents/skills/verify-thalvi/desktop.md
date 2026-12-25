@@ -41,9 +41,9 @@ Wayland sockets have a path limit.
 cd <worktree>   # at the commit to verify
 ui=crates/thalvi-app/ui
 [ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json -newer $ui/dist/settings.html)" ] ||
-  (cd $ui && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build -p thalvi-app --locked
-T=${CARGO_TARGET_DIR:-target}
+  { { [ -d $ui/node_modules ] || npm ci --prefix $ui; } && .github/scripts/try --local -- npm run build --prefix $ui; }
+.github/scripts/try --local -- cargo build -p thalvi-app --locked --target-dir target
+T=target
 mkdir -p /var/tmp/thalvi-rig/bin/<name> &&
 cp $T/debug/thalvi-desktop /var/tmp/thalvi-rig/bin/<name>/ &&
 cp -L $T/debug/libwebgpu_dawn.so /var/tmp/thalvi-rig/bin/<name>/

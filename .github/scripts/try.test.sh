@@ -10,7 +10,10 @@ export SCRIPT=$dir/try
 export STATE=$dir/state
 origin=$dir/github.com/demo/demo.git
 mkdir -p "$dir/bin" "$STATE"
-case $(uname -s) in Linux) here=linux there=windows ;; *) here=windows there=linux ;; esac
+system=$(uname -s)
+case $system in Linux) here=linux there=windows ;; *) here=windows there=linux ;; esac
+REAL_SLEEP=$(command -v sleep)
+export REAL_SLEEP
 
 awk '
   /^      - name: / { step = $0 ~ /name: Run the command$/; body = 0 }
@@ -42,7 +45,7 @@ case "$*" in
     fi
     echo 42
     ;;
-  *'/workflows/try.yml/runs?'*) cat "$STATE/active" ;;
+  *'/workflows/try.yml/runs?'*) grep -v down "$STATE/active" ;;
   # Like GitHub, it knows a new run only at the second call.
   *'/runs?branch='*) if [[ -e $STATE/listed ]]; then echo 42; else touch "$STATE/listed"; fi ;;
   *'/runs/42/cancel')
@@ -76,13 +79,21 @@ else
   "${@:2}"
 fi
 DEVJOB
-# Time passes only here, and a run on GitHub ends once $STATE/ends-after seconds have.
+# Time passes only here. Each line of $STATE/later gives the active runs after that many seconds.
 cat > "$dir/bin/sleep" <<'SLEEP'
 #!/usr/bin/env bash
 slept=$(($(cat "$STATE/slept") + $1))
 echo "$slept" > "$STATE/slept"
-if [[ -e $STATE/ends-after ]] && (( slept >= $(cat "$STATE/ends-after") )); then echo 5 > "$STATE/active"; fi
+while read -r after active; do
+  if (( slept >= after )); then echo "$active" > "$STATE/active"; fi
+done < "$STATE/later"
+if [[ -e $STATE/kill-at-wait ]]; then
+  echo $$ > "$STATE/sleeper"
+  kill -TERM "$(cat "$STATE/pid")"
+  exec "$REAL_SLEEP" 30
+fi
 SLEEP
+printf '#!/usr/bin/env bash\ncat "$STATE/system"\n' > "$dir/bin/uname"
 printf '#!/usr/bin/env bash\n' > "$dir/bin/gitleaks"
 printf '#!/usr/bin/env bash\nls\n' > "$dir/bin/npm"
 cp "$dir/bin/npm" "$dir/bin/cargo"
@@ -114,11 +125,13 @@ flunk() {
 # Each case starts with a taken build slot, no active run and a job that ends well.
 start() {
   name=$1
-  rm -rf "$STATE"/{machine,local,command,cancelled,listed,queued,ends-after,lose-origin,edit-the-script,kill-at-*}
+  rm -rf "$STATE"/{machine,local,command,cancelled,listed,queued,lose-origin,edit-the-script,kill-at-*}
   cp "$root/.github/scripts/try" "$SCRIPT"
   echo 'build slot 0: held by someone' > "$STATE/slots"
   echo 0 > "$STATE/active"
   echo 0 > "$STATE/slept"
+  : > "$STATE/later"
+  echo "$system" > "$STATE/system"
   echo success > "$STATE/conclusion"
   : > "$STATE/notes"
 }
@@ -225,40 +238,48 @@ where free 5 0 "$here" --github -- true
 where 'held by x' 0 0 "$here" -- npm test
 where 'held by x' 6 0 here -- npm test
 
-while read -r command; do
-  # shellcheck disable=SC2086 # words of the command
-  where free 0 0 here -- $command
-done <<'SHORT'
+# routes LINUX WINDOWS ; reads commands and checks where each system runs them with a free slot.
+routes() {
+  local words
+  while read -r -a words; do
+    start "free slot on Linux: ${words[*]}"
+    echo Linux > "$STATE/system"
+    echo 'slot 1/1: free' > "$STATE/slots"
+    try 0 -- "${words[@]}"
+    ran_on "$1"
+    start "free slot on Windows: ${words[*]}"
+    echo MINGW64_NT-10.0 > "$STATE/system"
+    echo 'build slot 0: free' > "$STATE/slots"
+    try 0 -- "${words[@]}"
+    ran_on "$2"
+  done
+}
+routes here here <<'SHORT'
 cargo fmt --all --check
 npm test
 npm test --prefix crates/thalvi-app/ui -- settings
 npm --prefix crates/thalvi-app/ui run build
+npm -C crates/thalvi-app/ui test
 npm run typecheck
 npm run lint
 SHORT
-if [[ $here == linux ]]; then short_on_linux=here; else short_on_linux=windows; fi
-while read -r command; do
-  # shellcheck disable=SC2086 # words of the command
-  where free 0 0 "$short_on_linux" -- $command
-done <<'SHORT_ON_LINUX'
+routes here windows <<'SHORT_ON_LINUX'
 cargo test -p thalvi-desktop engine::
 cargo test --locked --package=thalvi-desktop --lib engine:: -- --nocapture
-cargo test -p thalvi-desktop -- engine::
+cargo test -p thalvi-desktop -j 4 -- --exact engine::one
 cargo lint
 cargo clippy -p thalvi-app
 cargo check
 SHORT_ON_LINUX
-while read -r command; do
-  # shellcheck disable=SC2086 # words of the command
-  where free 0 0 "$here" -- $command
-done <<'LONG'
+routes linux windows <<'LONG'
 cargo test
 cargo test --workspace
 cargo test --workspace engine::
 cargo test engine::
 cargo test -p thalvi-app
 cargo test -p thalvi-app --test whole_file
-cargo test -p thalvi-app -- --nocapture
+cargo test -p thalvi-app -- --nocapture --skip slow
+cargo test -p thalvi-* engine::
 cargo test -p thalvi-app -p thalvi-desktop engine::
 cargo test --release -p thalvi-desktop engine::
 cargo build --release
@@ -266,17 +287,25 @@ npm run layout
 true
 LONG
 where free 0 127 "$here" -- .github/scripts/gates docs
-start 'the Linux dev-job names its slots differently'
-echo 'slot 1/1: free' > "$STATE/slots"
-try 0 -- npm test
-ran_on here
-
 start 'at the limit it waits for a place'
 echo 6 > "$STATE/active"
-echo 45 > "$STATE/ends-after"
+printf '15 down\n30 6\n45 5\n' > "$STATE/later"
 try 0 -- cargo build --release
 says 'waiting up to 10 minutes for a place'
 ran_on "$here"
+(( $(cat "$STATE/slept") >= 45 )) || flunk 'took an error for a place'
+start 'it stops when GitHub stops answering during the wait'
+echo 6 > "$STATE/active"
+echo '15 down' > "$STATE/later"
+try 120 -- cargo build --release
+says 'GitHub stopped answering'
+ran_on nowhere
+start 'a signal ends the wait at once'
+echo 6 > "$STATE/active"
+touch "$STATE/kill-at-wait"
+try 143 -- cargo build --release
+ran_on nowhere
+kill "$(cat "$STATE/sleeper")" 2> /dev/null || flunk 'it slept on'
 start 'without a place in 10 minutes it stops'
 echo 6 > "$STATE/active"
 try 120 -- cargo build --release
