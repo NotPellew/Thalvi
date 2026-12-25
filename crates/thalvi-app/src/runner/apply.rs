@@ -144,6 +144,8 @@ fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
         recordings: old.recordings,
         history: old.history,
         update_channel: old.update_channel,
+        start_at_login: old.start_at_login,
+        show_in_menu: old.show_in_menu,
         audio: old.audio.clone(),
         wake: new.wake.clone().with_enabled(old.wake.enabled()),
         stt: thalvi_desktop::config::SttConfig {
