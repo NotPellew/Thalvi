@@ -25,15 +25,6 @@ desktop_ui() {
   step npm run build --prefix crates/thalvi-app/ui
 }
 
-node_checks() {
-  local dir=$1
-  in_dir "$dir" npm ci
-  in_dir "$dir" npm run typecheck
-  in_dir "$dir" npm run lint
-  in_dir "$dir" npm test
-  in_dir "$dir" npm run build
-}
-
 # TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects.
 tests() {
   local packages=${TESTS:-$1}
@@ -127,14 +118,25 @@ gate_package_windows() {
   bundle nsis
 }
 
-# Needs Node pinned in .node-version and, on Linux, the system libraries Chromium and WebKit need:
-# install them with `npm exec --prefix crates/thalvi-app/ui -- playwright-core install-deps chromium webkit`, which
-# uses sudo (ubuntu-latest lacks WebKit's).
+# Needs Node pinned in .node-version and, on Linux, the system libraries Chromium and WebKit need.
+# The gate launches both once after npm ci, so a missing library fails here with Playwright's own
+# message, before lint, tests and build; install the libraries outside the gate, not with root rights.
 gate_desktop_ui() {
-  node_checks crates/thalvi-app/ui
+  in_dir crates/thalvi-app/ui npm ci
   # Fetches the browser builds playwright-core pins.
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install --only-shell chromium
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install webkit
+  in_dir crates/thalvi-app/ui node --input-type=module -e '
+    import { chromium, webkit } from "playwright-core";
+    for (const engine of [chromium, webkit]) {
+      const browser = await engine.launch();
+      await browser.close();
+    }
+  '
+  in_dir crates/thalvi-app/ui npm run typecheck
+  in_dir crates/thalvi-app/ui npm run lint
+  in_dir crates/thalvi-app/ui npm test
+  in_dir crates/thalvi-app/ui npm run build
   in_dir crates/thalvi-app/ui npm run layout
   in_dir crates/thalvi-app/ui npm run accessibility
   in_dir crates/thalvi-app/ui npm run explore
@@ -157,20 +159,24 @@ gate_speech() {
 
 # Needs pipx, git, perl and python3.
 gate_issue_sync() {
-  step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
+  step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/gates.test.sh .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
     .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
     .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
     .github/scripts/pre-push.test.sh .githooks/pre-push \
     .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh \
-    .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh
+    .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh \
+    .github/scripts/try .github/scripts/try.test.sh
   step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
   step python3 .github/scripts/issue-hold.test.py
   step .github/scripts/commit-msg.test.sh
   step .github/scripts/break-it.test.sh
   step .github/scripts/capped.test.sh
+  step .github/scripts/gates.test.sh
   step .github/scripts/mutants-local.test.sh
+  step .github/scripts/try.test.sh
   step python3 .github/scripts/mutants-timeout.test.py
+  step python3 .github/scripts/heavy-range.test.py
   step .github/scripts/changed.test.sh
   step .github/scripts/e2e/gnome/appimage-smoke.test.sh
   step python3 .github/scripts/required-checks.test.py
