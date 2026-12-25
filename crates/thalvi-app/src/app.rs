@@ -399,16 +399,12 @@ impl AppState {
         if let Some(notice) = held.refusal.take() {
             link.send(Control::HoldKeyFailed(notice));
         }
-        let command_watch = match watch_command(&config, &link) {
-            Ok(watch) => {
-                link.command.enable(config.desktop_control);
-                watch
-            }
-            Err(reason) => {
-                link.send(Control::HoldKeyFailed(reason));
-                None
-            }
-        };
+        let mut command_held = watch_command(&config, &link, false);
+        if let Some(notice) = command_held.refusal.take() {
+            link.send(Control::HoldKeyFailed(notice));
+        }
+        link.command.enable(config.desktop_control);
+        let command_watch = command_held.watch;
         let state = Self {
             command_watch: Mutex::new(command_watch),
             link,
@@ -499,9 +495,20 @@ impl AppState {
     ) -> Result<(), String> {
         let command_changed = current.desktop_control != config.desktop_control
             || current.control_key != config.control_key;
-        let command = command_changed
-            .then(|| watch_command(config, &self.link))
-            .transpose()?;
+        let command = if command_changed {
+            let keeping = self
+                .command_watch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some();
+            let held = watch_command(config, &self.link, keeping);
+            if let Some(refusal) = held.refusal {
+                return Err(refusal);
+            }
+            Some(held.watch)
+        } else {
+            None
+        };
         let keys_changed = current.keys != config.keys;
         let mut watch = self
             .hold_watch
@@ -668,29 +675,42 @@ fn save_keys<T>(
     Ok(saved)
 }
 
-fn watch_command(config: &DesktopConfig, link: &EngineLink) -> Result<Option<HoldWatch>, String> {
+fn watch_command(config: &DesktopConfig, link: &EngineLink, keeping: bool) -> Held {
     if !config.desktop_control {
-        return Ok(None);
+        return Held::default();
     }
     let command = link.command.clone();
-    command_registration(Desktop::watch_control_key(
-        &config.control_key,
-        move || {
-            let _ = command.press();
-        },
-        link.hold_problems(),
-    ))
+    command_registration(
+        Desktop::watch_control_key(
+            &config.control_key,
+            move || {
+                let _ = command.press();
+            },
+            link.hold_problems(),
+        ),
+        keeping,
+    )
 }
 
-fn command_registration(
-    source: Result<HoldSource, HostError>,
-) -> Result<Option<HoldWatch>, String> {
+fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
     match source {
-        Ok(HoldSource::Watching(watch)) => Ok(Some(watch)),
-        Ok(HoldSource::Unavailable(_)) => Ok(None),
-        Ok(HoldSource::Refused { reason, .. }) | Err(reason) => {
-            Err(format!("Desktop control is unavailable. {reason}"))
-        }
+        Ok(HoldSource::Watching(watch)) => Held {
+            watch: Some(watch),
+            ..Held::default()
+        },
+        Ok(HoldSource::Unavailable(_)) => Held::default(),
+        Ok(HoldSource::Refused { reason, watch }) if !keeping => Held {
+            watch: Some(watch),
+            refusal: Some(format!(
+                "Desktop control is unavailable. {reason} The Control key works once that is fixed and the desktop reloads its config."
+            )),
+            ..Held::default()
+        },
+        Ok(HoldSource::Refused { reason, .. }) => command_registration(Err(reason), keeping),
+        Err(reason) => Held {
+            refusal: Some(format!("Desktop control is unavailable. {reason}")),
+            ..Held::default()
+        },
     }
 }
 
@@ -1946,8 +1966,8 @@ mod tests {
         );
         let refused = || Err(HostError::Unsupported("Hook refused.".to_owned()));
         assert_eq!(
-            command_registration(Err(HostError::Unsupported("Alt+C is taken.".into())))
-                .err()
+            command_registration(Err(HostError::Unsupported("Alt+C is taken.".into())), false)
+                .refusal
                 .as_deref(),
             Some("Desktop control is unavailable. Alt+C is taken.")
         );
@@ -2014,6 +2034,36 @@ mod tests {
                     "Hyprland refused F9. The keys that were set before still work."
                 } else {
                     "Hyprland refused F9. The hold keys work once that is fixed and the desktop reloads its config; the wake word still works meanwhile."
+                })
+            );
+            assert_eq!(dropped.lock().unwrap().len(), usize::from(keeping));
+            drop(held);
+            assert_eq!(*dropped.lock().unwrap(), ["waiting"]);
+        }
+    }
+
+    #[test]
+    fn a_refused_control_key_start_keeps_its_watch_but_a_refused_key_change_drops_it() {
+        for keeping in [false, true] {
+            let dropped = Arc::new(Mutex::new(Vec::new()));
+            let held = command_registration(
+                Ok(HoldSource::Refused {
+                    reason: HostError::Unsupported("Hyprland refused F11.".to_owned()),
+                    watch: HoldWatch::new(Named(Arc::clone(&dropped), "waiting")),
+                }),
+                keeping,
+            );
+            assert_eq!(
+                held.watch.is_some(),
+                !keeping,
+                "start must keep its waiting watch"
+            );
+            assert_eq!(
+                held.refusal.as_deref(),
+                Some(if keeping {
+                    "Desktop control is unavailable. Hyprland refused F11."
+                } else {
+                    "Desktop control is unavailable. Hyprland refused F11. The Control key works once that is fixed and the desktop reloads its config."
                 })
             );
             assert_eq!(dropped.lock().unwrap().len(), usize::from(keeping));
