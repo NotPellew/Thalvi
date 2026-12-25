@@ -149,6 +149,8 @@ class TestHygiene(unittest.TestCase):
             ({"logs/run.log": "fake"}, "forbidden tracked artifact (.log)"),
             ({"caps/clip.webm": "fake"}, "forbidden tracked artifact (.webm)"),
             ({"crates/thalvi-app/icons/icon.png": "fake"}, None),
+            ({"crates/thalvi-app/tests/goldens/plain-dark-done.png": "fake"}, None),
+            ({"crates/thalvi-app/tests/shot.png": "fake"}, "forbidden tracked artifact (.png)"),
             ({".github/scripts/e2e/fixtures/dictation-feed.wav": "fake"}, None),
             ({"crates/a.rs": rust(f'let _ = "{OPENAI}/v1/audio";')}, "embeds a paid API URL"),
             ({"crates/a.rs": rust(f'let _ = "{ANTHROPIC}/v1/messages";')}, "embeds a paid API URL"),

@@ -16,7 +16,7 @@
    a *.test.ts file must not pass a positive delay to setTimeout outside a clock-deadline poll
    or a fake clock installed by the test or its `beforeEach` hook. Comments and strings are ignored.
 5. A tracked file must not have a forbidden artifact extension (model weights, audio or video
-   captures, logs, screenshots) outside ALLOWED_ARTIFACTS.
+   captures, logs, screenshots) outside ALLOWED_ARTIFACTS and REFERENCE_IMAGE.
 6. Workflows, test files by name and Rust files under a tests/ directory must not embed a live
    paid-model API URL (http(s):// or ws(s):// on a known host, matched at an exact host boundary,
    so lookalike hosts do not hit); comments are ignored. A URL inside a Rust test body is reported
@@ -83,6 +83,8 @@ ALLOWED_ARTIFACTS = {
     "crates/thalvi-app/icons/icon.png",
     ".github/scripts/e2e/fixtures/dictation-feed.wav",
 }
+# The overlay's reference frames, which its goldens test compares against.
+REFERENCE_IMAGE = re.compile(r"crates/thalvi-app/tests/goldens/[^/]+\.png")
 
 HINT_UNRUN = "name it in a gate or workflow, or move it where a runner collects it"
 HINT_RETURN = 'mark it #[ignore = "<how to run it>"] and fail when its inputs are missing'
@@ -264,7 +266,7 @@ def code_view(name: str, text: str) -> str:
 def forbidden_artifacts(files: list[str]) -> list[str]:
     findings = []
     for name in files:
-        if name in ALLOWED_ARTIFACTS:
+        if name in ALLOWED_ARTIFACTS or REFERENCE_IMAGE.fullmatch(name):
             continue
         suffix = Path(name).suffix.lower()
         if suffix in FORBIDDEN_EXTENSIONS:
