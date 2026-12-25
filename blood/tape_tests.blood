@@ -1,0 +1,41 @@
+namespace thalvi
+
+test "a side that delivers nothing is opened again, and one that gives only zeros is not" {
+    // The states of the side at each quarter of a second, whether packets arrive meanwhile and how loud they are, and when it is
+    // opened again and the user warned.
+    let cases: Vec<(str, i32, Option<i32>, str)> = [
+        ("sound", 1, .Some(900), ""),
+        ("a microphone muted from the start", 1, .Some(0), "warned at 180"),
+        ("an open stream without data", 1, .None, "opened at 2, 4, 6"),
+        ("a stream that never gets ready", 0, .None, "opened at 5, 10, 15"),
+        ("a device that is gone, which has its own remedy", -1, .None, ""),
+    ]
+    for (name, state, peak, expected) in cases {
+        let w = SideWatch {}
+        let opened: Vec<str> = []
+        let warned: Vec<str> = []
+        for quarter in 1..1_000u64 {
+            let now = quarter * 250_000
+            if peak is .Some(p) { w.hear(now, p) }
+            if w.reopens(now, state) { opened.push("${now / 1_000_000}") }
+            if w.warns(now) { warned.push("${now / 1_000_000}") }
+            assert w.is_stuck(now) == (peak is .None && now >= 2_000_000)
+        }
+        opened.truncate(3)
+        let got = if !opened.is_empty() { "opened at ${std.text.join(opened, ", ")}" } else if !warned.is_empty() { "warned at ${std.text.join(warned, ", ")}" } else { "" }
+        std.test.assert_eq(name, got, expected)
+    }
+}
+
+test "after an error the reopened side gets time to deliver, and sound ends the silence" {
+    let w = SideWatch {}
+    assert !w.reopens(9_000_000, -1) && !w.reopens(9_250_000, 1) && w.reopens(11_000_000, 1)
+    w.hear(12_000_000, 0)
+    w.hear(72_000_000, 0)
+    assert !w.is_silent(71_000_000) && w.is_silent(72_000_000)
+    w.hear(74_000_000, 1)
+    assert !w.is_silent(74_000_000)
+    // Silence after the call, or a mute in the middle, shows but tells nothing.
+    w.hear(75_000_000, 0)
+    assert w.is_silent(400_000_000) && !w.warns(400_000_000)
+}

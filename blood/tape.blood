@@ -7,6 +7,8 @@ pub extern service TapeSys {
     fn tape_start() -> i32 = "thalvi_tape_start"
     /// Opens again what is not open. To be called about once a second.
     fn tape_tend() = "thalvi_tape_tend"
+    /// Closes a side that is open but delivers nothing, and opens it again.
+    fn tape_reopen(side: u32) = "thalvi_tape_reopen"
     fn tape_stop() = "thalvi_tape_stop"
     fn tape_now() -> u64 = "thalvi_tape_now"
     /// 1 when the side is being recorded, 0 while it is being opened, -1 when that failed; then `out` gets the reason.
@@ -37,6 +39,52 @@ priv const DRAIN_US: u64 = 400_000
 /// press, which belongs to it too.
 priv const NOTICED_US: u64 = 780_000
 
+/// Nothing for this long from an open side means that it hangs, because silence arrives as zeros. One that is still opening gets longer.
+priv const STUCK_US: u64 = 2_000_000
+priv const SLOW_US: u64 = 5_000_000
+/// How long a side gives only zeros until that is shown, and until the user is told when it never gave anything else. Both are normal
+/// for a while: a headset that is muted, and a computer before and after the call, give exact zeros.
+priv const SILENT_US: u64 = 60_000_000
+priv const NEVER_US: u64 = 180_000_000
+
+/// What one side has delivered. All moments are microseconds since the start.
+pub struct SideWatch {
+    /// When the last packet arrived.
+    priv heard: u64 = 0
+    /// When the side was last opened again, or last had an error, which `tape_tend` takes care of.
+    priv opened: u64 = 0
+    /// Since when it gives only zeros.
+    priv zeros: Option<u64> = .None
+    /// Whether it has given any sound, or the user knows that it has not.
+    priv settled: bool = false
+}
+
+/// A packet arrived whose loudest sample is `peak`.
+pub fn SideWatch.hear(mut w: SideWatch, now: u64, peak: i32) {
+    w.heard = now
+    w.zeros = if peak > 0 { .None } else { .Some(w.zeros ?? now) }
+    if peak > 0 { w.settled = true }
+}
+
+pub fn SideWatch.is_stuck(w: SideWatch, now: u64) -> bool { now >= w.heard + STUCK_US }
+
+/// Whether to open the side again now. `state` is that of `tape_state`.
+pub fn SideWatch.reopens(mut w: SideWatch, now: u64, state: i32) -> bool {
+    if state >= 0 && now < std.num.max(w.heard, w.opened) + (if state == 0 { SLOW_US } else { STUCK_US }) { return false }
+    w.opened = now
+    state >= 0
+}
+
+/// Whether it works but has given only zeros for a minute.
+pub fn SideWatch.is_silent(w: SideWatch, now: u64) -> bool { if w.zeros is .Some(from) { now >= from + SILENT_US } else { false } }
+
+/// Whether to tell the user now, once, that it has not given any sound yet.
+pub fn SideWatch.warns(mut w: SideWatch, now: u64) -> bool {
+    let due = !w.settled && w.zeros is .Some(from) && now >= from + NEVER_US
+    if due { w.settled = true }
+    due
+}
+
 /// How a recording ended.
 pub enum TapeEnd {
     Stopped
@@ -63,18 +111,18 @@ priv struct Taping {
     dictated: Dictated = Dictated {}
     /// The loudest sample of each side since it was last shown.
     peaks: [i32; 2] = [0; 2]
+    them: SideWatch
+    me: SideWatch
 }
 
 priv fn Side.number(s: Side) -> u32 { match s { .Them => 0, .Me => 1 } }
 
-/// Why the side is not being recorded; empty when it is, `.None` while it is being opened.
-priv fn side_trouble(side: Side) -> Option<str> needs { TapeSys } {
+/// What `tape_state` says of the side, and why it is not being recorded, or nothing.
+priv fn side_state(side: Side) -> (i32, str) needs { TapeSys } {
     let reason: Vec<u8> = Vec.filled(256, 0u8)
     let length: u64 = 0
     let state = TapeSys.tape_state(side.number(), mut reason, mut length)
-    if state == 0 { return .None }
-    if state > 0 { return .Some("") }
-    .Some(std.text.from_utf8(reason[0..length].to_vec()) ?? "unknown")
+    (state, if state >= 0 { "" } else { std.text.from_utf8(reason[0..length].to_vec()) ?? "unknown" })
 }
 
 /// Records a call into `folder` until something ends it, and keeps `recording` there up to date.
@@ -92,7 +140,8 @@ pub fn record_call(folder: CallFolder, mut recording: CallRecording, data: str, 
         folder.save(recording)?
         await_sides()?
         ready()
-        let taping = Taping {}
+        let now = TapeSys.tape_now()
+        let taping = Taping { them: SideWatch { heard: now }, me: SideWatch { heard: now } }
         let end = try { taping.run(folder, mut recording, data, mut them, mut me)? } catch { e => TapeEnd.Failed("the recording could not be written: ${file_trouble(e)}") }
         if end is .Failed(why) {
             recording.ending = .Some(why.clone())
@@ -109,9 +158,10 @@ pub fn record_call(folder: CallFolder, mut recording: CallRecording, data: str, 
 priv fn await_sides() needs { TapeSys, std.sys.Clock } fails { TranscriptFailed } {
     for side in [Side.Them, Side.Me] {
         while true {
-            let trouble = side_trouble(side) ?? if TapeSys.tape_now() > OPEN_US { "the sound server did not answer" } else { "?" }
-            if trouble.is_empty() { break }
-            if trouble != "?" { fail TranscriptFailed { reason: "${side.subject()} cannot be recorded: $trouble." } }
+            let (state, trouble) = side_state(side)
+            if state > 0 { break }
+            if state == 0 && TapeSys.tape_now() > OPEN_US { trouble = "the sound server did not answer" }
+            if !trouble.is_empty() { fail TranscriptFailed { reason: "${side.subject()} cannot be recorded: $trouble." } }
             std.sys.Clock.sleep(std.time.millis(TURN_US))
         }
     }
@@ -134,7 +184,7 @@ priv fn Taping.run(mut t: Taping, folder: CallFolder, mut recording: CallRecordi
         }
         if now >= shown + SHOW_US {
             shown = now
-            if note_interruptions(mut recording, now) { folder.save(recording)? }
+            if t.look_at_sides(mut recording, now) { folder.save(recording)? }
             if terminal { std.sys.Stdio.write_out("\r${t.status(now)}") ?? () }
         }
         if now >= tended + TEND_US {
@@ -166,7 +216,10 @@ priv fn Taping.write_packets(mut t: Taping, mut them: TrackWriter, mut me: Track
             let got = TapeSys.tape_read(side.number(), mut at, mut packet)
             if got == 0 { break }
             let which = side.number().to_u64()
-            for i in 0..got { t.peaks[which] = std.num.max(t.peaks[which], packet[i].to_i32().abs()) }
+            let peak: i32 = 0
+            for i in 0..got { peak = std.num.max(peak, packet[i].to_i32().abs()) }
+            t.peaks[which] = std.num.max(t.peaks[which], peak)
+            if side == .Them { t.them.hear(TapeSys.tape_now(), peak) } else { t.me.hear(TapeSys.tape_now(), peak) }
             if side == .Them { them.write(at, packet[0..got])?; continue }
             if t.dictated.has(at, got) { for i in 0..got { packet[i] = 0 } }
             me.write(at, packet[0..got])?
@@ -174,11 +227,19 @@ priv fn Taping.write_packets(mut t: Taping, mut them: TrackWriter, mut me: Track
     }
 }
 
-/// Notes which sides stopped or began again; returns whether any did.
-priv fn note_interruptions(mut recording: CallRecording, now: u64) -> bool needs { TapeSys } {
+/// Notes which sides stopped or began again, returns whether any did, and opens those again that hang.
+priv fn Taping.look_at_sides(mut t: Taping, mut recording: CallRecording, now: u64) -> bool needs { TapeSys } {
     let changed = false
     for side in [Side.Them, Side.Me] {
-        let .Some(trouble) = side_trouble(side) else { continue }
+        let (state, trouble) = side_state(side)
+        let from = now
+        if if side == .Them { t.them.reopens(now, state) } else { t.me.reopens(now, state) } { TapeSys.tape_reopen(side.number()) }
+        if if side == .Them { t.them.warns(now) } else { t.me.warns(now) } { TapeSys.tape_notify("No sound so far", side.silence()) }
+        let watch = if side == .Them { t.them.clone() } else { t.me.clone() }
+        if state >= 0 && watch.is_stuck(now) {
+            trouble = "it stopped delivering sound"
+            from = watch.heard
+        } else if state == 0 { continue }
         let open: Option<u64> = .None
         for i in 0..recording.interruptions.len() { if recording.interruptions[i].side == side && recording.interruptions[i].to is .None { open = .Some(i) } }
         if open is .Some(i) {
@@ -187,18 +248,27 @@ priv fn note_interruptions(mut recording: CallRecording, now: u64) -> bool needs
         } else {
             if trouble.is_empty() { continue }
             TapeSys.tape_notify("Transcript problem", "${side.subject()} is not being recorded: $trouble.")
-            recording.interruptions.push(Interruption { side, from: now, to: .None, reason: trouble })
+            recording.interruptions.push(Interruption { side, from, to: .None, reason: trouble })
         }
         changed = true
     }
     changed
 }
 
+/// What it may mean that a side has given no sound yet, for the user.
+priv fn Side.silence(s: Side) -> str {
+    match s {
+        .Them => "Your computer has played nothing in 3 minutes of recording. If the call has begun, it plays on another device than the default one. The recording goes on."
+        .Me => "Your microphone has given no sound in 3 minutes of recording. That is right if it is muted. The recording goes on."
+    }
+}
+
 /// One line of the terminal: the time and how loud both sides are.
 priv fn Taping.status(mut t: Taping, now: u64) -> str {
     let seconds = now / 1_000_000
-    let mine = if t.dictated.goes_on() { "dictating " } else { meter(t.peaks[1]) }
-    let line = "${padded(seconds / 60, 2)}:${padded(seconds % 60, 2)}  Them ${meter(t.peaks[0])}  Me $mine "
+    let mine = if t.dictated.goes_on() { "dictating " } else if t.me.is_silent(now) { "silent    " } else { meter(t.peaks[1]) }
+    let theirs = if t.them.is_silent(now) { "silent    " } else { meter(t.peaks[0]) }
+    let line = "${padded(seconds / 60, 2)}:${padded(seconds % 60, 2)}  Them $theirs  Me $mine "
     t.peaks = [0; 2]
     line
 }

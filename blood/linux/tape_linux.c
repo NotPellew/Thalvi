@@ -234,6 +234,18 @@ void thalvi_tape_tend(void) {
     pa.threaded_mainloop_unlock(loop);
 }
 
+// For a stream that is open but delivers nothing, or never got ready.
+void thalvi_tape_reopen(uint32_t which) {
+    side_t *side = &sides[which % SIDES];
+    if (!loop) return;
+    pa.threaded_mainloop_lock(loop);
+    let_go(side);
+    // Neither open nor failed, which is being opened.
+    fail(side, "");
+    if (context && pa.context_get_state(context) == PA_CONTEXT_READY) done(pa.context_get_server_info(context, on_devices, nullptr));
+    pa.threaded_mainloop_unlock(loop);
+}
+
 void thalvi_tape_stop(void) {
     if (!loop) return;
     pa.threaded_mainloop_lock(loop);

@@ -6,6 +6,8 @@ int32_t thalvi_tape_start(void) { return 1; }
 
 void thalvi_tape_tend(void) {}
 
+void thalvi_tape_reopen(uint32_t which) { (void)which; }
+
 void thalvi_tape_stop(void) {}
 
 uint64_t thalvi_tape_now(void) { return 0; }
