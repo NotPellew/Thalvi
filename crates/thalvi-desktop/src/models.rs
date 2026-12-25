@@ -870,9 +870,11 @@ impl ModelStore {
     }
 
     /// Removes partial download files left by processes that no longer run; a running process's
-    /// file is left alone. Also cleans the `runtimes` subfolder, where chat runtime archives go.
+    /// file is left alone. Every folder a download can write to is cleaned, derived from the
+    /// known model files so a new folder is included by itself.
     pub fn cleanup_stale_parts(&self) {
-        for dir in [self.dir.clone(), self.dir.join("runtimes")] {
+        for relative in download_dirs() {
+            let dir = self.dir.join(&relative);
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -1307,6 +1309,45 @@ fn part_pid(name: &str) -> Option<u32> {
     let ext = rest.rsplit_once('.')?.1;
     let (pid, _) = ext.split_once('-')?;
     pid.parse().ok()
+}
+
+/// Every folder a download can write to, relative to the store root, derived from the known
+/// model files so a new folder is included by itself.
+fn download_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut add = |file_name: &str| {
+        let parent = Path::new(file_name)
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf);
+        if !dirs.contains(&parent) {
+            dirs.push(parent);
+        }
+    };
+    for head in CatalogHead::ALL {
+        add(head.asset().file_name);
+    }
+    add(MELSPECTROGRAM.file_name);
+    add(EMBEDDING.file_name);
+    for speech in CatalogSpeech::ALL {
+        for asset in speech.assets().files() {
+            add(asset.file_name);
+        }
+        if let Some(gpu) = speech.gpu_assets() {
+            for asset in gpu.files() {
+                add(asset.file_name);
+            }
+        }
+    }
+    for asset in WHISPER_TURBO.files() {
+        add(asset.file_name);
+    }
+    add(crate::chat::MODEL.asset.file_name);
+    for build in [crate::chat::Build::Vulkan, crate::chat::Build::Cpu] {
+        let files = build.files();
+        add(files.runtime.file_name);
+        add(files.model.file_name);
+    }
+    dirs
 }
 
 /// What is on disk under a pinned name.
@@ -1744,6 +1785,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("thalvi-stale-parts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("runtimes")).expect("temp dir");
+        std::fs::create_dir_all(dir.join("unified_160ms.gpu")).expect("temp dir");
 
         // A partial file from a process that no longer runs.
         let dead = dir.join("model.99999999-0.part");
@@ -1762,6 +1804,20 @@ mod tests {
         // A partial chat runtime archive from this running process.
         let live_runtime = dir.join(format!("runtimes/llama.tar.{}-1.part", std::process::id()));
         std::fs::write(&live_runtime, b"partial").expect("live runtime partial file");
+        // A partial GPU model file from a dead process in the GPU subfolder.
+        let dead_gpu = dir.join("unified_160ms.gpu/encoder.fp16.99999999-2.part");
+        std::fs::write(&dead_gpu, b"partial").expect("dead GPU partial file");
+        // A partial GPU model file from this running process.
+        let live_gpu = dir.join(format!(
+            "unified_160ms.gpu/encoder.fp16.{}-2.part",
+            std::process::id()
+        ));
+        std::fs::write(&live_gpu, b"partial").expect("live GPU partial file");
+        // A complete GPU model file and a file that is not a partial download.
+        let complete_gpu = dir.join("unified_160ms.gpu/encoder.fp16.onnx");
+        std::fs::write(&complete_gpu, b"complete").expect("complete GPU model");
+        let other_gpu = dir.join("unified_160ms.gpu/notes.txt");
+        std::fs::write(&other_gpu, b"notes").expect("unrelated GPU file");
 
         ModelStore::in_dir(&dir).cleanup_stale_parts();
 
@@ -1777,6 +1833,16 @@ mod tests {
             live_runtime.exists(),
             "a running process's runtime partial file stays"
         );
+        assert!(
+            !dead_gpu.exists(),
+            "a dead process's GPU partial file is removed"
+        );
+        assert!(
+            live_gpu.exists(),
+            "a running process's GPU partial file stays"
+        );
+        assert!(complete_gpu.exists(), "a complete GPU model file stays");
+        assert!(other_gpu.exists(), "an unrelated GPU file stays");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
