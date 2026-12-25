@@ -25,6 +25,7 @@ use crate::phrases::WordList;
 use crate::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
 };
+use crate::secondary::Language;
 use crate::whole_clip;
 
 #[cfg(target_os = "linux")]
@@ -945,7 +946,8 @@ pub struct WhisperSession<L: Launcher = ProcessLauncher> {
     previewed_frames: usize,
     /// The text of the last preview shown.
     shown: String,
-    /// The language the latest non-empty preview detected, which the final pass reuses.
+    /// The language the latest non-empty preview or the final answer detected, which the final
+    /// pass reuses and `language()` reports.
     language: Option<String>,
 }
 
@@ -1077,6 +1079,9 @@ impl<L: Launcher> WhisperSession<L> {
         self.request = Request::Answered { ok };
         match answer {
             Ok(Ok(transcript)) => {
+                if let Some(language) = transcript.language {
+                    self.language = Some(language);
+                }
                 let cleaned = whole_clip::clean(&transcript.text, &self.shared.words);
                 if let Some(dropped) = cleaned.dropped {
                     whole_clip::record(&self.shared.metrics, dropped, "whisper_helper");
@@ -1096,6 +1101,10 @@ impl<L: Launcher> RecognizerSession for WhisperSession<L> {
 
     fn final_wait(&self) -> Duration {
         request_timeout(self.finished_frames.unwrap_or(self.frames.len())) + FINAL_MARGIN
+    }
+
+    fn language(&self) -> Option<Language> {
+        self.language.as_deref().and_then(Language::detected)
     }
 
     #[expect(
@@ -1549,6 +1558,8 @@ pub(crate) mod tests {
         Dropped,
         /// Answers once the test says so, unless its helper was killed: a dead process answers nothing.
         Held(&'static str),
+        /// Like `Held`, but the answer also carries a detected language.
+        HeldWithLanguage(&'static str, &'static str),
     }
 
     struct Server {
@@ -1610,6 +1621,17 @@ pub(crate) mod tests {
                     std::future::pending::<()>().await;
                 }
                 ok(text).into_response()
+            }
+            Reply::HeldWithLanguage(text, language) => {
+                server.release.notified().await;
+                if server.killed.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                (
+                    StatusCode::OK,
+                    json!({"text": text, "language": language}).to_string(),
+                )
+                    .into_response()
             }
         }
     }
@@ -1841,19 +1863,22 @@ pub(crate) mod tests {
     }
 
     impl Scripted {
-        /// A helper that answers the capture's one request with `text`, or with an HTTP error when
-        /// `text` is none, only once released when `held`; a GPU helper reads `preview` while the
-        /// capture lasts.
+        /// A helper that answers the capture's one request with `text` and the detected `language`,
+        /// or with an HTTP error when `text` is none, only once released when `held`; a GPU helper
+        /// reads `preview` while the capture lasts.
         pub(crate) fn new(
             preview: Option<&'static str>,
             text: Option<&'static str>,
             held: bool,
+            language: Option<&'static str>,
         ) -> Self {
             let scratch = Scratch::with_files("contract");
-            let answer = match text {
-                Some(text) if held => Reply::Held(text),
-                Some(text) => Reply::Text(text),
-                None => Reply::Status(500),
+            let answer = match (text, language) {
+                (Some(text), Some(language)) if held => Reply::HeldWithLanguage(text, language),
+                (Some(text), Some(language)) => Reply::WithLanguage(text, language),
+                (Some(text), None) if held => Reply::Held(text),
+                (Some(text), None) => Reply::Text(text),
+                (None, _) => Reply::Status(500),
             };
             let backend = if preview.is_some() {
                 WhisperBackend::Vulkan
@@ -3099,6 +3124,90 @@ pub(crate) mod tests {
             reused,
             [true, false, true],
             "a final says when it reused a preview's language"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_session_reports_the_language_its_helper_detected() {
+        for (case, backend, replies, expected) in [
+            (
+                "the CPU helper's final answer",
+                WhisperBackend::Cpu,
+                vec![Reply::WithLanguage("Hallo Welt.", "german")],
+                Some("de"),
+            ),
+            (
+                "the CPU helper's final answer without a language",
+                WhisperBackend::Cpu,
+                vec![Reply::Text("Hello world.")],
+                None,
+            ),
+            (
+                "a Vulkan preview",
+                WhisperBackend::Vulkan,
+                vec![
+                    Reply::WithLanguage("Hallo", "german"),
+                    Reply::Text("Hallo Welt."),
+                ],
+                Some("de"),
+            ),
+            (
+                "a Vulkan final answer that adds a language no preview detected",
+                WhisperBackend::Vulkan,
+                vec![
+                    Reply::Text("Hello"),
+                    Reply::WithLanguage("Hello world.", "english"),
+                ],
+                Some("en"),
+            ),
+        ] {
+            let scratch = Scratch::with_files("language-reported");
+            let plan = match backend {
+                WhisperBackend::Cpu => Plan {
+                    replies,
+                    ..Plan::default()
+                },
+                WhisperBackend::Vulkan => vulkan(replies),
+            };
+            let fake = Fake::new([plan]);
+            let recognizer = recognizer(&fake, backend, &scratch);
+            let mut session = within(recognizer.connect()).await.unwrap();
+            assert_eq!(session.language(), None, "{case}: none before any answer");
+            send_all(&mut session, &numbered(13)).await;
+            if backend == WhisperBackend::Vulkan {
+                let _ = within(session.next_event()).await.unwrap();
+            }
+            session.finish_audio().await.unwrap();
+            let _ = within(session.next_event()).await.unwrap();
+            assert_eq!(
+                session.language().map(|language| language.code()),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_german_dictation_with_a_number_word_is_written_with_digits() {
+        let scratch = Scratch::with_files("german-numbers");
+        let fake = Fake::new([Plan {
+            replies: vec![Reply::WithLanguage(
+                "Ich habe fünfzehn offene Tickets.",
+                "german",
+            )],
+            ..Plan::default()
+        }]);
+        let recognizer = recognizer(&fake, WhisperBackend::Cpu, &scratch);
+        let mut session = within(recognizer.connect()).await.unwrap();
+        send_all(&mut session, &numbered(13)).await;
+        session.finish_audio().await.unwrap();
+        let RecognizerEvent::Final(text) = within(session.next_event()).await.unwrap() else {
+            panic!("the capture ended as one final");
+        };
+        let formatted = crate::numbers::format(&text, session.language(), &[]);
+        assert_eq!(
+            formatted.text, "Ich habe 15 offene Tickets.",
+            "the detected German formats the number word as digits"
         );
     }
 

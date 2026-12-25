@@ -54,12 +54,17 @@ impl Adapter for Whisper {
         "WhisperSession".to_owned()
     }
 
+    fn detected_language() -> Option<&'static str> {
+        Some("de")
+    }
+
     async fn open(&self, plan: Plan) -> Opened<WhisperSession<Fake>> {
         let held = plan.hold == Hold::Answer;
         let scripted = Scripted::new(
             plan.preview.then_some(PREVIEW),
             (plan.says == Says::Words).then_some("one two three"),
             held,
+            (plan.says == Says::Words).then_some("german"),
         );
         let session = scripted.session().await.expect("the helper starts");
         let helper = Arc::new(Helper {

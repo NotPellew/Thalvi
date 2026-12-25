@@ -300,6 +300,12 @@ trait Adapter {
     fn words(&self) -> Words {
         Words::per_frame()
     }
+
+    /// The ISO 639-1 code of the language the scripted backend detects, which the session must
+    /// report once it has answered; none for a backend that detects no language.
+    fn detected_language() -> Option<&'static str> {
+        None
+    }
 }
 
 /// An adapter whose session `ChosenSession` can wrap.
@@ -725,6 +731,23 @@ async fn words_keep_their_order<A: Adapter>(adapter: &A) -> Check {
     two_stretches(adapter, Wait::Patient).await
 }
 
+async fn the_session_reports_the_detected_language<A: Adapter>(adapter: &A) -> Check {
+    let Some(expected) = A::detected_language() else {
+        return Ok(());
+    };
+    let dictation = dictate(adapter, Said::Words).await?;
+    let (_, answers) = dictation
+        .answers
+        .last()
+        .expect("a dictation records its answers");
+    ensure!(
+        answers.language.as_deref() == Some(expected),
+        "after the answer, language() was {:?}, expected {expected:?}",
+        answers.language
+    );
+    Ok(())
+}
+
 async fn a_release_finishes_what_was_said<A: Adapter>(adapter: &A) -> Check {
     for (said, case, mut expected) in [
         (Said::Words, "words", adapter.words().one_stretch),
@@ -887,6 +910,13 @@ async fn rows<A: Adapter>(adapter: &A) -> Report {
             Applies::Every,
             "a cancel lets go",
             a_cancel_lets_go(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Every,
+            "the session reports the detected language",
+            the_session_reports_the_detected_language(adapter),
         )
         .await;
     report
