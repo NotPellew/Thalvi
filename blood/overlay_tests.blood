@@ -3,7 +3,7 @@ namespace thalvi
 /// Letters one point wide, wrapped at `width`; each line's text, joined by `|`.
 priv fn wrapped(text: str, width: f64) -> str {
     let letters: Vec<Letter> = []
-    for c in text.chars() { letters.push(Letter { font: 0, glyph: 1, width: 1.0, space: c == 32 }) }
+    for c in text.chars() { letters.push(Letter { font: 0, glyph: 1, width: 1.0, space: c == 32, starts: starts_line(c) }) }
     let starts = wrap(letters, width)
     let out = ""
     let i: u64 = 0
@@ -21,6 +21,10 @@ test "words wrap at spaces, and a word too long for a line breaks" {
     assert wrapped("one two three four", 8.0) == "one two |three |four"
     assert wrapped("one two  three", 7.0) == "one two  |three"
     assert wrapped("a verylongword b", 6.0) == "a |verylo|ngword |b"
+    // Chinese and Japanese wrap anywhere, but keep a full stop with its sentence; Korean words stay whole.
+    assert wrapped("ab 今日は雨です。", 6.0) == "ab 今日は|雨です。"
+    assert wrapped("今日雨。明日", 3.0) == "今日|雨。明|日"
+    assert wrapped("오늘 회의는 세", 5.0) == "오늘 |회의는 세"
 }
 
 priv fn push16(mut out: std.bytes.Bytes, values: [u64]) { for v in values { out.push_byte((v >> 8).to_u8()); out.push_byte((v & 255).to_u8()) } }
@@ -84,6 +88,64 @@ test "a character comes from the first font that has it, whatever kind of file t
             std.test.assert_eq("wide $wide, collection $collection", widths(fonts, "acß✓😀d\u{200D}"), "1 1 1 2 3 1 0")
         }
     }
+}
+
+test "Asian text gets the font of its language, once there is some" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:/Windows/Fonts")?
+        let everything: [(u64, u64, u64); 1] = [(0x3000, 0xD7AF, 1)]
+        std.sys.Fs.write("C:/Windows/Fonts/segoeui.ttf", font_file(1, [(32, 126, 1)], true, false))?
+        std.sys.Fs.write("C:/Windows/Fonts/YuGothM.ttc", font_file(2, [(0x3000, 0x9FFF, 1)], true, true))?
+        std.sys.Fs.write("C:/Windows/Fonts/malgun.ttf", font_file(3, everything, true, false))?
+        std.sys.Fs.write("C:/Windows/Fonts/msyh.ttc", font_file(4, [(0x3000, 0x9FFF, 1)], true, true))?
+        let fonts = Fonts.load()
+        assert fonts.all.len() == 1
+        // The same character looks as the words around it need it.
+        for (text, expected) in [("a中", "1 4"), ("中の", "2 2"), ("中한", "3 3"), ("한の中", "3 2 2")] {
+            fonts.fetch(text)
+            std.test.assert_eq(text, widths(fonts, text), expected)
+        }
+        assert fonts.all.len() == 4
+    }
+}
+
+/// Draws glyph 1 of a font with outlines of the other kind, whose program it is, and tells which of some points it covers.
+priv fn covered(program: [u8], points: [(u64, u64)]) -> str fails { BadFont, svg.Error } {
+    let file = font_file(1, [(97, 97, 1)], true, false)
+    // The font's second table becomes the one with the programs, which goes to the end.
+    let entry: u64 = 12 + 16
+    let start = file.len()
+    let tag: [u8; 4] = [67, 70, 70, 32]
+    for i in 0..4u64 { file[entry + i] = tag[i] }
+    file[entry + 10] = (start >> 8).to_u8()
+    file[entry + 11] = (start & 255).to_u8()
+    // Its header, a name, the font's entry (its programs are at 29), no strings, and a shared subroutine, number -107, which
+    // draws a line of 40 along x. Then the programs: none for glyph 0.
+    for b in [1u8, 0, 4, 1, 0, 1, 1, 1, 2, 97, 0, 1, 1, 1, 5, 28, 0, 29, 17, 0, 0, 0, 1, 1, 1, 4, 179, 6, 11, 0, 2, 1, 1, 1, (program.len() + 1).to_u8()] { file.push(b) }
+    for b in program { file.push(b) }
+    let f = Font.parse(move file, 0)?
+    let p = Paint.new(100)?
+    svg.canvas_clear(mut p.canvas, 0)
+    f.draw(1, 0.0, 100.0, 1_000.0, mut p.path)
+    p.fill(svg.Rgba8 { r: 255, g: 255, b: 255, a: 255 }, 1.0)
+    let out = ""
+    for (x, y) in points { out.push(if std.bytes.load_u32_le(p.canvas.pixels, (y * p.canvas.width + x) * 4) != 0 { "x" } else { "-" }) }
+    out
+}
+
+test "outlines of the other kind of font are drawn by their programs" {
+    // All start at 10, 10, and are looked at in the middle, near the first corner and outside.
+    let points: [(u64, u64); 3] = [(30, 70), (12, 88), (55, 70)]
+    let cases: Vec<(str, Vec<u8>, str)> = [
+        ("a square of lines along the axes", [149, 149, 21, 179, 179, 99, 6, 14], "xx-"),
+        ("the same with a width, hints and their mask before it", [200, 149, 149, 18, 149, 149, 19, 0xF0, 149, 149, 21, 179, 179, 99, 6, 14], "xx-"),
+        ("the same with its first side from a subroutine", [149, 149, 21, 32, 29, 179, 7, 99, 6, 14], "xx-"),
+        // From its lowest point round by the right, the top and the left.
+        ("a circle of curves", [169, 149, 21, 150, 148, 148, 150, 150, 130, 148, 128, 128, 130, 130, 128, 128, 148, 130, 150, 31, 14], "x--"),
+        ("a program that ends in the middle", [149, 149, 21, 179, 28], "---"),
+        ("a subroutine that is not there", [149, 149, 21, 179, 179, 99, 6, 139, 29], "xx-"),
+    ]
+    for (name, program, expected) in cases { std.test.assert_eq(name, covered(program, points)?, expected) }
 }
 
 test "the look and the colours come from the settings, and unknown names count as the defaults" {

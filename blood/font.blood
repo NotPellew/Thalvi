@@ -1,6 +1,6 @@
 namespace thalvi
 
-/// A TrueType font, or the first one of a collection, enough of it to draw text that needs no shaping:
+/// A TrueType or OpenType font, or one of a collection, enough of it to draw text that needs no shaping:
 /// outlines and widths, without kerning.
 ///
 /// Reads past the end of the file give 0, so a damaged font draws nothing instead of stopping the app.
@@ -11,6 +11,8 @@ pub struct Font {
     priv characters: u64
     /// Whether the character map is in format 12, which covers all of Unicode, and not in format 4.
     priv wide: bool
+    /// Outlines of the other kind, instead of those in `glyf`.
+    priv cff: Option<Cff>
     priv glyf: u64
     priv loca: u64
     priv long_loca: bool
@@ -22,7 +24,7 @@ pub struct Font {
     priv descent: f64
 }
 
-/// The file is not a TrueType font with outlines this can read.
+/// The file is not a font with outlines this can read.
 @derive(Copy)
 pub struct BadFont {}
 
@@ -31,14 +33,20 @@ priv const MAX_NESTING: u64 = 4
 /// "ttcf", which a file with several fonts starts with.
 priv const COLLECTION: u64 = 0x7474_6366
 
-pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
+/// `face` counts the fonts of a collection.
+pub fn Font.parse(move data: Vec<u8>, face: u64) -> Font fails { BadFont } {
     let f = Font {
-        data, start: 0, characters: 0, wide: false, glyf: 0, loca: 0, long_loca: false
+        data, start: 0, characters: 0, wide: false, cff: .None, glyf: 0, loca: 0, long_loca: false
         hmtx: 0, widths: 0, units: 0.0, ascent: 0.0, descent: 0.0
     }
-    if f.long(0) == COLLECTION { f.start = f.long(12) }
-    f.glyf = f.table("glyf")?
-    f.loca = f.table("loca")?
+    if f.long(0) == COLLECTION { f.start = f.long(12 + face * 4) }
+    if f.has_table("glyf") {
+        f.glyf = f.table("glyf")?
+        f.loca = f.table("loca")?
+    } else {
+        let outlines = f.parse_cff(f.table("CFF ")?)?
+        f.cff = .Some(outlines)
+    }
     f.hmtx = f.table("hmtx")?
     let head = f.table("head")?
     f.units = f.word(head + 18).to_f64()
@@ -60,13 +68,13 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
     f
 }
 
-priv fn Font.byte(f: Font, at: u64) -> u64 { if at < f.data.len() { f.data[at].to_u64() } else { 0 } }
+pub fn Font.byte(f: Font, at: u64) -> u64 { if at < f.data.len() { f.data[at].to_u64() } else { 0 } }
 
-priv fn Font.word(f: Font, at: u64) -> u64 { f.byte(at) << 8 | f.byte(at + 1) }
+pub fn Font.word(f: Font, at: u64) -> u64 { f.byte(at) << 8 | f.byte(at + 1) }
 
-priv fn Font.long(f: Font, at: u64) -> u64 { f.word(at) << 16 | f.word(at + 2) }
+pub fn Font.long(f: Font, at: u64) -> u64 { f.word(at) << 16 | f.word(at + 2) }
 
-priv fn Font.signed(f: Font, at: u64) -> f64 {
+pub fn Font.signed(f: Font, at: u64) -> f64 {
     let x = f.word(at).to_f64()
     if x >= 32_768.0 { x - 65_536.0 } else { x }
 }
@@ -80,6 +88,8 @@ priv fn Font.table(f: Font, name: str) -> u64 fails { BadFont } {
     }
     fail BadFont {}
 }
+
+priv fn Font.has_table(f: Font, name: str) -> bool { try { let _ = f.table(name)?; true } catch { BadFont {} => false } }
 
 /// The first of `count` ascending numbers, `step` bytes apart from `at`, that is at least `c`.
 priv fn Font.search(f: Font, at: u64, count: u64, step: u64, c: u64) -> u64 {
@@ -130,7 +140,8 @@ pub fn Font.baseline(f: Font, size: f64, height: f64) -> f64 {
 /// Adds a glyph's outline to `out`, its origin at `(x, y)` on the baseline.
 pub fn Font.draw(f: Font, glyph: u64, x: f64, y: f64, size: f64, mut out: svg.PathBuf) {
     let scale = size / f.units
-    f.outline(glyph, svg.Transform { a: scale, b: 0.0, c: 0.0, d: 0.0 - scale, e: x, f: y }, 0, mut out)
+    let tf = svg.Transform { a: scale, b: 0.0, c: 0.0, d: 0.0 - scale, e: x, f: y }
+    if f.cff is .Some(c) { f.draw_cff(c, glyph, tf, mut out) } else { f.outline(glyph, tf, 0, mut out) }
 }
 
 priv fn Font.offset(f: Font, glyph: u64) -> u64 {

@@ -57,6 +57,53 @@ priv const SYMBOL_FONTS: [str; 10] = [
     "/usr/share/fonts/gnu-free/FreeSerif.ttf"
 ]
 
+/// What the words of these languages are drawn with, found only once there are some: a file has up to 22 MB. Noto's holds the
+/// same characters four times, in the shapes of each language.
+@derive(Copy, Eq)
+priv enum Lettering { Japanese, Korean, Chinese }
+
+priv const LETTERINGS: [Lettering; 3] = [.Japanese, .Korean, .Chinese]
+
+priv const NOTO_CJK_FONTS: [str; 5] = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"
+    "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"
+    "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc"
+]
+
+/// The file on Windows, and the place of the font in Noto's.
+priv fn Lettering.fonts(s: Lettering) -> (str, u64) {
+    match s {
+        .Japanese => ("C:/Windows/Fonts/YuGothM.ttc", 0)
+        .Korean => ("C:/Windows/Fonts/malgun.ttf", 1)
+        .Chinese => ("C:/Windows/Fonts/msyh.ttc", 2)
+    }
+}
+
+priv fn is_kana(c: u32) -> bool { (c >= 0x3040 && c <= 0x30FF) || (c >= 0x31F0 && c <= 0x31FF) || (c >= 0xFF66 && c <= 0xFF9F) }
+
+priv fn is_hangul(c: u32) -> bool { (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F) }
+
+/// Chinese characters, and the punctuation and wide letters that all three languages use.
+priv fn is_shared(c: u32) -> bool {
+    (c >= 0x2E80 && c <= 0x303F) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x323AF)
+}
+
+/// The languages `text` needs, the one that shapes the shared characters first: only Japanese has kana, and only Korean Hangul.
+priv fn letterings_of(text: str) -> Vec<Lettering> {
+    let (kana, hangul, shared) = (false, false, false)
+    for c in text.chars() {
+        if c < 0x1100 { continue }
+        if is_kana(c) { kana = true } else if is_hangul(c) { hangul = true } else if is_shared(c) { shared = true }
+    }
+    let out: Vec<Lettering> = []
+    if kana { out.push(.Japanese) }
+    if hangul { out.push(.Korean) }
+    if shared && out.is_empty() { out.push(.Chinese) }
+    out
+}
+
 @derive(Copy, Eq)
 pub enum Typeface { Label, Message, Words }
 
@@ -76,6 +123,9 @@ pub struct Fonts {
     priv own: [u64; 3]
     /// From here on come the fonts for what those lack.
     priv symbols: u64
+    priv symbols_end: u64
+    /// Where in `all` the font of each of `LETTERINGS` is, `NO_FONT` when there is none; empty until its language comes up.
+    priv letterings: [Option<u64>; 3] = [.None; 3]
 }
 
 priv const NO_FONT: u64 = 0xFFFF_FFFF
@@ -84,7 +134,7 @@ priv const NO_FONT: u64 = 0xFFFF_FFFF
 priv fn Fonts.add(mut f: Fonts, paths: [str], every: bool) -> u64 needs { std.sys.Fs } {
     let first = NO_FONT
     for path in paths {
-        let font = try { Font.parse(move std.sys.Fs.read(path)?)? } catch { _ => continue }
+        let font = try { Font.parse(move std.sys.Fs.read(path)?, 0)? } catch { _ => continue }
         if first == NO_FONT { first = f.all.len() }
         f.all.push(move font)
         if !every { break }
@@ -93,12 +143,33 @@ priv fn Fonts.add(mut f: Fonts, paths: [str], every: bool) -> u64 needs { std.sy
 }
 
 pub fn Fonts.load() -> Fonts needs { std.sys.Fs } {
-    let f = Fonts { all: [], own: [NO_FONT; 3], symbols: 0 }
+    let f = Fonts { all: [], own: [NO_FONT; 3], symbols: 0, symbols_end: 0 }
     f.own = [f.add(LABEL_FONTS, false), f.add(MESSAGE_FONTS, false), f.add(WORDS_FONTS, false)]
     f.symbols = f.all.len()
     f.add(SYMBOL_FONTS, true)
+    f.symbols_end = f.all.len()
     f
 }
+
+/// Gets the fonts that `text` needs and that were not looked for before.
+pub fn Fonts.fetch(mut f: Fonts, text: str) needs { std.sys.Fs } {
+    for lettering in letterings_of(text) {
+        let place = lettering.place()
+        if f.letterings[place] is .Some(_) { continue }
+        f.letterings[place] = .Some(NO_FONT)
+        let (windows, face) = lettering.fonts()
+        let found: Option<Font> = read_font(windows, 0)
+        for path in NOTO_CJK_FONTS { if found is .None { found = read_font(path, face) } }
+        if move found is .Some(font) {
+            f.letterings[place] = .Some(f.all.len())
+            f.all.push(move font)
+        }
+    }
+}
+
+priv fn read_font(path: str, face: u64) -> Option<Font> needs { std.sys.Fs } { try { .Some(Font.parse(move std.sys.Fs.read(path)?, face)?) } catch { _ => .None } }
+
+priv fn Lettering.place(s: Lettering) -> u64 { match s { .Japanese => 0, .Korean => 1, .Chinese => 2 } }
 
 @derive(Copy)
 pub struct Letter {
@@ -107,12 +178,25 @@ pub struct Letter {
     glyph: u64
     width: f64
     space: bool
+    /// Whether a line may start with it although no space comes before.
+    starts: bool = false
 }
 
 priv fn Fonts.of(f: Fonts, typeface: Typeface) -> u64 { f.own[match typeface { .Label => 0u64, .Message => 1, .Words => 2 }] }
 
 /// Which font draws a character, and its glyph there.
-priv fn Fonts.find(f: Fonts, typeface: Typeface, c: u32) -> Option<(u64, u64)> {
+priv fn Fonts.find(f: Fonts, typeface: Typeface, c: u32, letterings: [Lettering]) -> Option<(u64, u64)> {
+    if is_kana(c) || is_hangul(c) || is_shared(c) {
+        // Those of the text first, then whichever is there.
+        for order in [letterings, LETTERINGS[0..3]] {
+            for lettering in order {
+                let .Some(at) = f.letterings[lettering.place()] else { continue }
+                if at == NO_FONT { continue }
+                let glyph = f.all[at].glyph(c)
+                if glyph != 0 { return .Some((at, glyph)) }
+            }
+        }
+    }
     let own = f.of(typeface)
     let words = f.of(.Words)
     for at in [own, words] {
@@ -120,7 +204,7 @@ priv fn Fonts.find(f: Fonts, typeface: Typeface, c: u32) -> Option<(u64, u64)> {
         let glyph = f.all[at].glyph(c)
         if glyph != 0 { return .Some((at, glyph)) }
     }
-    for at in f.symbols..f.all.len() {
+    for at in f.symbols..f.symbols_end {
         let glyph = f.all[at].glyph(c)
         if glyph != 0 { return .Some((at, glyph)) }
     }
@@ -137,18 +221,25 @@ priv fn is_invisible(c: u32) -> bool {
 pub fn Fonts.letters(f: Fonts, face: Face, text: str) -> Vec<Letter> {
     let out: Vec<Letter> = []
     let own = f.of(face.typeface)
+    let letterings = letterings_of(text)
     for c in text.chars() {
         if is_invisible(c) {
             out.push(Letter { font: 0, glyph: 0, width: 0.0, space: false })
             continue
         }
         // A character that no font has shows as its own font's box.
-        let (font, glyph) = f.find(face.typeface, c) ?? (own, 0u64)
+        let (font, glyph) = f.find(face.typeface, c, letterings) ?? (own, 0u64)
         let width = if font == NO_FONT { 0.0 } else { f.all[font].advance(glyph, face.size) + face.tracking }
-        out.push(Letter { font, glyph, width, space: c == 32 })
+        out.push(Letter { font, glyph, width, space: c == 32 || c == 0x3000, starts: starts_line(c) })
     }
     out
 }
+
+/// Chinese and Japanese have no spaces: a line may start with any of their characters, but not with one that closes something or
+/// lengthens the one before. Korean words wrap at spaces.
+priv fn starts_line(c: u32) -> bool { (is_kana(c) || is_shared(c)) && !is_one_of(NEVER_FIRST, std.text.Char(c)) }
+
+priv const NEVER_FIRST: str = "、。，．：；！？」』）］｝〉》】〕〗〙〞・ー々ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ｡｣､･ｰ～"
 
 /// The same, cut with an ellipsis where it is wider than `room`.
 pub fn Fonts.letters_within(f: Fonts, face: Face, text: str, room: f64) -> Vec<Letter> {
@@ -193,7 +284,7 @@ pub fn without_tail(letters: [Letter]) -> [Letter] {
     letters[0..end]
 }
 
-/// Where each line starts when `letters` wrap at `width`: after a space, or within a word too long for a line.
+/// Where each line starts when `letters` wrap at `width`: after a space, with a letter that may start one, or within a word too long for a line.
 pub fn wrap(letters: [Letter], width: f64) -> Vec<u64> {
     let starts: Vec<u64> = [0]
     let start: u64 = 0
@@ -201,6 +292,7 @@ pub fn wrap(letters: [Letter], width: f64) -> Vec<u64> {
     let used = 0.0
     for i in 0..letters.len() {
         let l = letters[i]
+        if l.starts { after_space = i }
         if used + l.width > width && !l.space && i > start {
             start = if after_space > start { after_space } else { i }
             starts.push(start)

@@ -1,0 +1,282 @@
+/// The outlines of an OpenType font that has them in a CFF table, such as Noto Sans CJK: curves of degree three, drawn by
+/// little programs (Type 2 charstrings).
+///
+/// Reads past the end of the file give 0, so a damaged font draws nothing instead of stopping the app.
+namespace thalvi
+
+/// Where the outlines are. All places count from the start of the file.
+pub struct Cff {
+    priv programs: Listing
+    priv shared: Listing
+    /// The subroutines of each part of a font that is made of several.
+    priv own: Vec<Listing> = []
+    /// Which part a glyph belongs to; 0 when there is only one.
+    priv parts: u64 = 0
+}
+
+/// An INDEX: byte strings of different lengths in a row.
+@derive(Copy)
+priv struct Listing { at: u64 = 0, count: u64 = 0, width: u64 = 1 }
+
+/// How deep subroutines may nest, how many steps a glyph may take, and how many numbers may wait.
+priv const MAX_CALLS: u64 = 10
+priv const GLYPH_STEPS: u64 = 100_000
+priv const MAX_WAITING: u64 = 513
+
+priv fn Font.listing(f: Font, at: u64) -> Listing { Listing { at, count: f.word(at), width: f.byte(at + 2) } }
+
+priv fn Font.listed_at(f: Font, l: Listing, i: u64) -> u64 {
+    let out: u64 = 0
+    for k in 0..std.num.min(l.width, 4) { out = out << 8 | f.byte(l.at + 3 + i * l.width + k) }
+    l.at + 2 + (l.count + 1) * l.width + out
+}
+
+/// Where entry `i` starts and ends.
+priv fn Font.listed(f: Font, l: Listing, i: u64) -> (u64, u64) {
+    if i >= l.count { return (0, 0) }
+    (f.listed_at(l, i), std.num.min(f.listed_at(l, i + 1), f.data.len()))
+}
+
+priv fn Font.after(f: Font, l: Listing) -> u64 { if l.count == 0 { l.at + 2 } else { f.listed_at(l, l.count) } }
+
+/// The numbers before the operator `wanted` in the dictionary from `at` to `end`; those after an escape count from 256.
+priv fn Font.entry(f: Font, at: u64, end: u64, wanted: u64) -> Vec<u64> {
+    let numbers: Vec<u64> = []
+    let next = at
+    while next < end {
+        let b = f.byte(next)
+        next += 1
+        if b <= 21 {
+            let operator = b
+            if b == 12 { operator = 256 + f.byte(next); next += 1 }
+            if operator == wanted { return numbers }
+            numbers.clear()
+        } else if b == 28 { numbers.push(f.word(next)); next += 2 }
+        else if b == 29 { numbers.push(f.long(next)); next += 4 }
+        else if b == 30 {
+            // A fraction, which none of the wanted entries has: it ends with a half byte of ones.
+            while next < end && f.byte(next) & 15 != 15 { next += 1 }
+            next += 1
+            numbers.push(0)
+        } else if b >= 32 && b <= 246 { numbers.push(std.num.max(b, 139) - 139) }
+        else if b >= 247 && b <= 250 { numbers.push((b - 247) * 256 + f.byte(next) + 108); next += 1 }
+        else if b >= 251 && b <= 254 { numbers.push(0); next += 1 }
+    }
+    []
+}
+
+/// The subroutines that the dictionary from `at` to `end` points to, by way of its private one.
+priv fn Font.own_listing(f: Font, table: u64, at: u64, end: u64) -> Listing {
+    let private = f.entry(at, end, 18)
+    if private.len() != 2 { return Listing {} }
+    let from = table + private[1]
+    let subroutines = f.entry(from, from + private[0], 19)
+    if subroutines.len() == 1 { f.listing(from + subroutines[0]) } else { Listing {} }
+}
+
+pub fn Font.parse_cff(f: Font, table: u64) -> Cff fails { BadFont } {
+    let names = f.listing(table + f.byte(table + 2))
+    let fonts = f.listing(f.after(names))
+    let strings = f.listing(f.after(fonts))
+    let (at, end) = f.listed(fonts, 0)
+    let programs = f.entry(at, end, 17)
+    if programs.len() != 1 { fail BadFont {} }
+    let out = Cff { programs: f.listing(table + programs[0]), shared: f.listing(f.after(strings)) }
+    let several = f.entry(at, end, 256 + 36)
+    let parts = f.entry(at, end, 256 + 37)
+    if several.len() == 1 && parts.len() == 1 {
+        out.parts = table + parts[0]
+        let list = f.listing(table + several[0])
+        for i in 0..list.count {
+            let (from, to) = f.listed(list, i)
+            out.own.push(f.own_listing(table, from, to))
+        }
+    } else { out.own.push(f.own_listing(table, at, end)) }
+    if out.programs.count == 0 { fail BadFont {} }
+    out
+}
+
+/// The part of the font that a glyph belongs to.
+priv fn Font.part(f: Font, c: Cff, glyph: u64) -> u64 {
+    if c.parts == 0 { return 0 }
+    if f.byte(c.parts) == 0 { return f.byte(c.parts + 1 + glyph) }
+    let ranges = f.word(c.parts + 1)
+    let (low, high) = (0u64, ranges)
+    while low < high {
+        let middle = (low + high) / 2
+        if f.word(c.parts + 3 + middle * 3) <= glyph { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { 0 } else { f.byte(c.parts + 3 + (low - 1) * 3 + 2) }
+}
+
+/// A glyph being drawn.
+priv struct Tracing {
+    tf: svg.Transform
+    own: Listing
+    shared: Listing
+    waiting: Vec<f64> = []
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// Hints are skipped, but how many there are says how long their masks are.
+    hints: u64 = 0
+    open: bool = false
+    steps: u64 = 0
+}
+
+/// Adds a glyph's outline to `out`.
+pub fn Font.draw_cff(f: Font, c: Cff, glyph: u64, tf: svg.Transform, mut out: svg.PathBuf) {
+    let part = f.part(c, glyph)
+    let (at, end) = f.listed(c.programs, glyph)
+    let t = Tracing { tf, own: if part < c.own.len() { c.own[part] } else { Listing {} }, shared: c.shared }
+    f.run_program(at, end, 0, mut t, mut out)
+    if t.open { out.close() }
+}
+
+priv fn Tracing.number(t: Tracing, i: u64) -> f64 { if i < t.waiting.len() { t.waiting[i] } else { 0.0 } }
+
+priv fn Tracing.move_by(mut t: Tracing, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    if t.open { out.close() }
+    t.open = true
+    t.x += dx
+    t.y += dy
+    let p = t.tf.apply(t.x, t.y)
+    out.move_to(p.x, p.y)
+}
+
+priv fn Tracing.line_by(mut t: Tracing, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    t.x += dx
+    t.y += dy
+    let p = t.tf.apply(t.x, t.y)
+    if t.open { out.line_to(p.x, p.y) }
+}
+
+priv fn Tracing.curve_by(mut t: Tracing, d: [f64; 6], mut out: svg.PathBuf) {
+    let a = t.tf.apply(t.x + d[0], t.y + d[1])
+    let b = t.tf.apply(t.x + d[0] + d[2], t.y + d[1] + d[3])
+    t.x += d[0] + d[2] + d[4]
+    t.y += d[1] + d[3] + d[5]
+    let p = t.tf.apply(t.x, t.y)
+    if t.open { out.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y) }
+}
+
+/// The curve whose six steps start at number `i`.
+priv fn Tracing.curve_at(mut t: Tracing, i: u64, mut out: svg.PathBuf) {
+    t.curve_by([t.number(i), t.number(i + 1), t.number(i + 2), t.number(i + 3), t.number(i + 4), t.number(i + 5)], mut out)
+}
+
+/// Curves that start and end along an axis, in turns: the first one along x when `flat`.
+priv fn Tracing.turning_curves(mut t: Tracing, first_flat: bool, mut out: svg.PathBuf) {
+    let flat = first_flat
+    let i: u64 = 0
+    while i + 4 <= t.waiting.len() {
+        // Only the last one may end at an angle.
+        let last = if t.waiting.len() - i == 5 { t.number(i + 4) } else { 0.0 }
+        if flat { t.curve_by([t.number(i), 0.0, t.number(i + 1), t.number(i + 2), last, t.number(i + 3)], mut out) }
+            else { t.curve_by([0.0, t.number(i), t.number(i + 1), t.number(i + 2), t.number(i + 3), last], mut out) }
+        flat = !flat
+        i += 4
+    }
+}
+
+/// Curves that all start and end along the same axis: x when `flat`.
+priv fn Tracing.level_curves(mut t: Tracing, flat: bool, mut out: svg.PathBuf) {
+    let i = t.waiting.len() % 4 % 2
+    let aside = if i == 1 { t.number(0) } else { 0.0 }
+    while i + 4 <= t.waiting.len() {
+        if flat { t.curve_by([t.number(i), aside, t.number(i + 1), t.number(i + 2), t.number(i + 3), 0.0], mut out) }
+            else { t.curve_by([aside, t.number(i), t.number(i + 1), t.number(i + 2), 0.0, t.number(i + 3)], mut out) }
+        aside = 0.0
+        i += 4
+    }
+}
+
+/// Runs the subroutine whose number waits last; false when the glyph is complete.
+priv fn Font.call(f: Font, from: Listing, calls: u64, mut t: Tracing, mut out: svg.PathBuf) -> bool {
+    if t.waiting.is_empty() { return false }
+    let number = t.waiting.pop() ?? 0.0
+    let bias = if from.count < 1_240 { 107.0 } else if from.count < 33_900 { 1_131.0 } else { 32_768.0 }
+    if number + bias < 0.0 || calls == MAX_CALLS { return false }
+    let (at, end) = f.listed(from, (number + bias).to_u64())
+    f.run_program(at, end, calls + 1, mut t, mut out)
+}
+
+/// Runs the program from `from` to `end`; false when the glyph is complete.
+priv fn Font.run_program(f: Font, from: u64, end: u64, calls: u64, mut t: Tracing, mut out: svg.PathBuf) -> bool {
+    let at = from
+    while at < end {
+        t.steps += 1
+        if t.steps > GLYPH_STEPS || t.waiting.len() > MAX_WAITING { return false }
+        let b = f.byte(at)
+        at += 1
+        if b == 28 { t.waiting.push(f.signed(at)); at += 2; continue }
+        if b >= 32 {
+            if b <= 246 { t.waiting.push(b.to_f64() - 139.0) }
+                else if b <= 250 { t.waiting.push(((b - 247) * 256 + f.byte(at) + 108).to_f64()); at += 1 }
+                else if b <= 254 { t.waiting.push(0.0 - ((b - 251) * 256 + f.byte(at) + 108).to_f64()); at += 1 }
+                else { t.waiting.push(f.signed(at) + f.word(at + 2).to_f64() / 65_536.0); at += 4 }
+            continue
+        }
+        let n = t.waiting.len()
+        match b {
+            10 => { if !f.call(t.own, calls, mut t, mut out) { return false }; continue }
+            29 => { if !f.call(t.shared, calls, mut t, mut out) { return false }; continue }
+            11 => return true
+            14 => return false
+            1 | 3 | 18 | 23 => t.hints += n / 2
+            19 | 20 => { t.hints += n / 2; at += (t.hints + 7) / 8 }
+            // The first move or hint may have the glyph's width in front.
+            21 => if n >= 2 { t.move_by(t.number(n - 2), t.number(n - 1), mut out) }
+            22 => if n >= 1 { t.move_by(t.number(n - 1), 0.0, mut out) }
+            4 => if n >= 1 { t.move_by(0.0, t.number(n - 1), mut out) }
+            5 => for i in 0..n / 2 { t.line_by(t.number(i * 2), t.number(i * 2 + 1), mut out) }
+            6 | 7 => for i in 0..n { if (i % 2 == 0) == (b == 6) { t.line_by(t.number(i), 0.0, mut out) } else { t.line_by(0.0, t.number(i), mut out) } }
+            8 => for i in 0..n / 6 { t.curve_at(i * 6, mut out) }
+            24 => if n >= 2 {
+                for i in 0..(n - 2) / 6 { t.curve_at(i * 6, mut out) }
+                t.line_by(t.number(n - 2), t.number(n - 1), mut out)
+            }
+            25 => if n >= 6 {
+                for i in 0..(n - 6) / 2 { t.line_by(t.number(i * 2), t.number(i * 2 + 1), mut out) }
+                t.curve_at(n - 6, mut out)
+            }
+            26 => t.level_curves(false, mut out)
+            27 => t.level_curves(true, mut out)
+            30 => t.turning_curves(false, mut out)
+            31 => t.turning_curves(true, mut out)
+            12 => {
+                let kind = f.byte(at)
+                at += 1
+                t.flex(kind, mut out)
+            }
+            _ => ()
+        }
+        t.waiting.clear()
+    }
+    true
+}
+
+/// Two shallow curves in a row, in four ways to write them.
+priv fn Tracing.flex(mut t: Tracing, kind: u64, mut out: svg.PathBuf) {
+    let n: [f64; 12] = [0.0; 12]
+    for i in 0..12u64 { n[i] = t.number(i) }
+    match kind {
+        35 => { t.curve_at(0, mut out); t.curve_at(6, mut out) }
+        34 => {
+            t.curve_by([n[0], 0.0, n[1], n[2], n[3], 0.0], mut out)
+            t.curve_by([n[4], 0.0, n[5], 0.0 - n[2], n[6], 0.0], mut out)
+        }
+        36 => {
+            t.curve_by([n[0], n[1], n[2], n[3], n[4], 0.0], mut out)
+            t.curve_by([n[5], 0.0, n[6], n[7], n[8], 0.0 - n[1] - n[3] - n[7]], mut out)
+        }
+        37 => {
+            let dx = n[0] + n[2] + n[4] + n[6] + n[8]
+            let dy = n[1] + n[3] + n[5] + n[7] + n[9]
+            t.curve_at(0, mut out)
+            // The last number goes along the longer way, and the other way ends where it began.
+            let flat = std.num.max(dx, 0.0 - dx) > std.num.max(dy, 0.0 - dy)
+            t.curve_by([n[6], n[7], n[8], n[9], if flat { n[10] } else { 0.0 - dx }, if flat { 0.0 - dy } else { n[10] }], mut out)
+        }
+        _ => ()
+    }
+}

@@ -56,7 +56,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it.
 - **Overlay:** Thalvi's four looks, Plain and Neon also in light colours, with the words as they are heard. Blood draws them, text
-  included (`overlay.blood`, `looks.blood`); C only opens the window.
+  included (`overlay.blood`, `looks.blood`); C only opens the window. Chinese, Japanese and Korean use Windows' own fonts or Noto Sans
+  CJK, read once such text comes up (`lettering.blood`, `cff.blood`).
 - `thalvi --from FILE.wav` does the same with a recording, which tests everything but the microphone.
 - `thalvi record SECONDS FILE.wav` records the microphone.
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
@@ -130,7 +131,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
   `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.
-- In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.
+- In the overlay: kerning, scripts that need shaping, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.
 
@@ -162,7 +163,7 @@ blood build thalvi_settings.main -o thalvi-settings.exe
 
 Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`), the headers
 of XCB (`libxcb1-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
-DejaVu Sans, and DejaVu Sans Mono or Liberation Mono. Without them it shows no text; dictation still works.
+DejaVu Sans, and DejaVu Sans Mono or Liberation Mono, and for Chinese, Japanese and Korean Noto Sans CJK. Without them it shows no text; dictation still works.
 
 Unpack `blood-0.0.22-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.22`.
 

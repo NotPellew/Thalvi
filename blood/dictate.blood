@@ -909,7 +909,7 @@ priv fn Settings.cleans(s: Settings, text: str) -> bool { if s.writer is .Some(w
 /// Applies the text rules, and the chat model's cleanup when the settings ask for it. `.None` when the user pressed a key
 /// meanwhile, which drops the text.
 priv fn prepare(settings: Settings, chat: LocalChat, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
-    needs { Network, KeySys, OverlaySys, TraySys, Recording } {
+    needs { Network, KeySys, OverlaySys, TraySys, Recording, std.sys.Fs } {
     let text = formatted(settings, raw)
     let note = ""
     if settings.cleans(text) && settings.writer is .Some(writer) {
@@ -937,7 +937,7 @@ priv fn formatted(settings: Settings, text: str) -> str needs { Recording, std.s
 }
 
 /// One turn while the model on this computer loads; false when the user pressed a key.
-priv fn starting(again: bool, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> bool needs { KeySys, OverlaySys, TraySys, Recording, std.sys.Clock } {
+priv fn starting(again: bool, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> bool needs { KeySys, OverlaySys, TraySys, Recording, std.sys.Clock, std.sys.Fs } {
     overlay.note(.Working(if again { "RESTARTING MODEL…" } else { "STARTING MODEL…" }), transcript)
     overlay.tick(transcript)
     !pressed_again(keys)
@@ -971,7 +971,7 @@ priv enum Composed {
 
 /// Has the chat model put `words` into proper text.
 priv fn compose(settings: Settings, chat: LocalChat, start: Start, words: str, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Composed
-    needs { Network, KeySys, OverlaySys, TraySys, Recording } {
+    needs { Network, KeySys, OverlaySys, TraySys, Recording, std.sys.Fs } {
     let .Some(writer) = settings.writer else {
         metric(.Writing, "not_set_up", .None, [])
         return .Failed(WritingError.NotSetUp.message())
@@ -1130,7 +1130,7 @@ priv fn settled(result: i32, turn: |bool|) -> i32 needs { DesktopSys, std.sys.Cl
 
 /// Ends a hands-free dictation nobody ended. What was said is only copied: nobody expects a paste now.
 priv fn stop_forgotten(limit: str, endings: Endings, transcript: Transcript, mut overlay: Overlay)
-    needs { DesktopSys, OverlaySys, TraySys, Recording, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { DesktopSys, OverlaySys, TraySys, Recording, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let text = endings.corrected(transcript.text())
     let copied = !text.is_empty() && copy_text(text)
     let note = if copied { "Stopped after $limit. The text is copied." } else { "Stopped after $limit." }
@@ -1148,7 +1148,7 @@ priv fn catch_up(mut session: Hearing, mut framer: Framer, mut capture: Capture,
 
 /// Waits for the text of everything said before `released`; false when the server never finished it.
 priv fn finish(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, released: u64) -> bool
-    needs { Network, OverlaySys, TraySys, Recording } fails { SpeechError } {
+    needs { Network, OverlaySys, TraySys, Recording, std.sys.Fs } fails { SpeechError } {
     capture.flush()
     let complete = last_words(mut session, mut framer, mut transcript, mut capture, mut overlay, released)?
     capture.waited(released, complete, !transcript.text().is_empty())
@@ -1156,7 +1156,7 @@ priv fn finish(mut session: Hearing, mut framer: Framer, mut transcript: Transcr
 }
 
 priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, released: u64) -> bool
-    needs { Network, OverlaySys, TraySys, Recording } fails { SpeechError } {
+    needs { Network, OverlaySys, TraySys, Recording, std.sys.Fs } fails { SpeechError } {
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?

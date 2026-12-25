@@ -162,7 +162,7 @@ priv fn Overlay.dress(mut o: Overlay) {
 }
 
 /// Shows a new stage at once.
-pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Clock } {
+pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Fs, std.sys.Clock } {
     let asked = std.sys.Clock.now()
     let hidden = !o.visible
     if stage is .Listening { o.ripple = Ripple {} }
@@ -181,7 +181,7 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
 }
 
 /// Changes what the pill says while the dictation goes on.
-pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Clock } {
+pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Fs, std.sys.Clock } {
     if o.stage != stage { o.show(move stage, transcript) }
 }
 
@@ -189,7 +189,7 @@ pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) n
 pub fn Overlay.hear(mut o: Overlay, samples: [f32]) { o.ripple.hear(samples) }
 
 /// Draws the next frame when it is due.
-pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
+pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
     let waited = since_ms(o.drawn)
     if !o.visible || waited < FRAME_MS { return }
     o.ripple.step(waited.to_f64())
@@ -260,7 +260,7 @@ priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) {
     }
 }
 
-priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Clock } {
+priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
     draw_picture(mut o, transcript)
     let .Some(p) = o.paint.take() else { return }
     o.visible = OverlaySys.overlay_show(p.canvas.width.to_u32(), p.canvas.height.to_u32(), p.canvas.pixels) >= 0
@@ -268,12 +268,14 @@ priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys,
 }
 
 /// Draws the picture without showing it.
-priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Clock } {
+priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Fs, std.sys.Clock } {
     o.dress()
     let .Some(p) = o.paint.take() else { return }
     svg.canvas_clear(mut p.canvas, 0)
     let listens = o.stage is .Listening || o.stage is .HandsFree
     let text = if o.stage.is_live() && !(o.stage is .Recording) { transcript.text() } else { "" }
+    o.fonts.fetch(text)
+    o.fonts.fetch(o.stage.label())
     // What an action will send is shown even when the words are switched off.
     let shown = if listens { o.words_shown } else { !text.is_empty() && (o.words_shown || o.stage is .Pending(_)) }
     let (face, width) = if o.skin.is_module() { (TICKER, TICKER_WIDTH) } else { (DRAFT, CARD_TEXT_WIDTH) }
