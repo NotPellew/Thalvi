@@ -64,12 +64,14 @@ priv enum Lettering { Japanese, Korean, Chinese }
 
 priv const LETTERINGS: [Lettering; 3] = [.Japanese, .Korean, .Chinese]
 
+/// Where Debian and Ubuntu, Arch and Gentoo, Red Hat up to 9, Fedora and Red Hat 10, and Alpine and Void have it. What Fedora and
+/// openSUSE install by default are variable fonts, which `cff.blood` does not read.
 priv const NOTO_CJK_FONTS: [str; 5] = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"
     "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"
     "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"
-    "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc"
+    "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc"
 ]
 
 /// The file on Windows, and the place of the font in Noto's.

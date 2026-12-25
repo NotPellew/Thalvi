@@ -131,6 +131,8 @@ to an `extern service` changes both C files, and a change that was tried on only
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
   `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.
+- In the overlay, variable fonts: Fedora and openSUSE install Noto Sans CJK as such, so Chinese, Japanese and Korean show boxes
+  there. On Fedora the package `google-noto-sans-cjk-fonts` brings the kind that works.
 - In the overlay: kerning, scripts that need shaping, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.
