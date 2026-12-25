@@ -131,19 +131,19 @@ class TestHygiene(unittest.TestCase):
               'it("inherits the clock", () => { setTimeout(run, 100); }); });\n'
               'describe("real clock", () => { it("uses real time", () => { setTimeout(run, 250); }); });\n'}, "fixed setTimeout(250ms)"),
             ({f"{UI}/a.test.ts": 'it("c", async () => { /* setTimeout(r, 500) */ run(); });\n'}, None),
-            *(({f"{UI}/a.test.ts": f'it("a", () => {{ {line} }});\nit("b", () => {{ setTimeout(run, 500); }});\n'},
+            *(({f"{UI}/a.test.ts": f'it("a", () => {{ {line} setTimeout(run, 500); }});\n'},
                "fixed setTimeout(500ms)") for line in (
                 "expect(text).toMatch(/doesn't/g);",
                 r"expect(text).toMatch(/[/']/);",
                 r"expect(text).toMatch(/\/'/);",
-                r"expect(text).toMatch(/[\]']/);",
+                r"expect(text).toMatch(/[\]/']/);",
                 "return /`/.test(text);",
-                "if (ready) /'/.test(text);",
-            )),
-            *(({f"{UI}/a.test.ts": f'it("divides", () => {{ {line} setTimeout(run, 500); }});\n'},
-               "fixed setTimeout(500ms)") for line in (
+                "if (ready) /'/.test(text);\n",
                 'const x = width / 2 + "/".length;',
-                'const x = (a) / 2 + b[0] / 2 + c! / 2 + d++ / 2 + "/".length;',
+                'const x = (a) / 2 + "/".length;',
+                'const x = b[0] / 2 + "/".length;',
+                'const x = c! / 2 + "/".length;',
+                'const x = d++ / 2 + "/".length;',
             )),
         ):
             with self.subTest(files=files):
