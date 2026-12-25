@@ -1,0 +1,409 @@
+//! Reads the streamed answer of a writing call: the chat-completions SSE chunks, piece by piece.
+
+use std::pin::Pin;
+
+use futures_util::{Stream, StreamExt};
+use serde_json::{Value, json};
+
+use crate::report::UserError;
+use crate::writing::Endpoint;
+
+impl Endpoint {
+    /// Streams writing under the selected prompt.
+    ///
+    /// # Errors
+    /// The connection, status or response failure.
+    pub async fn ask(
+        &self,
+        client: &reqwest::Client,
+        system: &str,
+        user: &str,
+    ) -> Result<Reply, WritingError> {
+        let body = json!({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "stream": true,
+        });
+        let mut request = client
+            .post(format!("{}/chat/completions", self.url))
+            .header("Accept", "text/event-stream")
+            .json(&body);
+        if !self.key.is_empty() {
+            request = request.bearer_auth(&self.key);
+        }
+        let response = request.send().await.map_err(|error| {
+            crate::report::CertificateProblem::from_error(&error)
+                .map_or(WritingError::Unreachable, WritingError::Certificate)
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(WritingError::Status(status.as_u16()));
+        }
+        Ok(Reply {
+            chunks: Box::pin(
+                response
+                    .bytes_stream()
+                    .map(|chunk| chunk.map(|bytes| bytes.to_vec())),
+            ),
+            pending: Vec::new(),
+            over: false,
+        })
+    }
+}
+
+/// Why writing produced no text. Messages are shown to the user as written, and the engine adds
+/// that nothing was pasted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WritingError {
+    #[error("The writing model's secure connection failed. {0}")]
+    Certificate(crate::report::CertificateProblem),
+    #[error("No writing model is set up. Add one under Settings → Providers.")]
+    NotSetUp,
+    #[error("The writing model took longer than 15 seconds.")]
+    Timeout,
+    /// The limit passed while the model had only reasoned.
+    #[error(
+        "The writing model was still thinking after 15 seconds. Turn off its thinking on the model server."
+    )]
+    StillThinking,
+    #[error("The writing model could not be reached.")]
+    Unreachable,
+    #[error("The chat model is not installed. Download it under Settings → Providers.")]
+    NotInstalled,
+    #[error("The chat model could not start. Check its installation under Settings → Providers.")]
+    StartFailed,
+    #[error(
+        "The chat model stopped again. Switch it off and on under Settings → Providers before trying again."
+    )]
+    Stopped,
+    #[error("The writing model failed with status {0}.")]
+    Status(u16),
+    #[error("The writing model sent an answer Thalvi could not read.")]
+    BadResponse,
+    #[error("The writing model returned no text.")]
+    Empty,
+    #[error("The writing model cut the reply off at its length limit.")]
+    CutOff,
+}
+
+impl WritingError {
+    /// A short name for the metrics, without any text.
+    #[must_use]
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::NotSetUp => "not_set_up",
+            Self::Timeout => "timeout",
+            Self::StillThinking => "still_thinking",
+            Self::Unreachable => "unreachable",
+            Self::NotInstalled => "not_installed",
+            Self::StartFailed => "start_failed",
+            Self::Stopped => "stopped",
+            Self::Certificate(_) => "certificate",
+            Self::Status(_) => "status",
+            Self::BadResponse => "bad_response",
+            Self::Empty => "empty",
+            Self::CutOff => "cut_off",
+        }
+    }
+}
+
+impl UserError for WritingError {
+    fn headline(&self) -> String {
+        match self {
+            Self::NotSetUp => "Writing not set up — Settings",
+            Self::Timeout => "Writing took too long",
+            Self::StillThinking => "Writing model still thinking",
+            Self::Unreachable => "Writing model unreachable",
+            Self::NotInstalled => "Chat model not installed",
+            Self::StartFailed => "Chat model could not start",
+            Self::Stopped => "Chat model stopped",
+            Self::Certificate(_) => "Server certificate problem",
+            Self::Status(_) => "Writing model failed",
+            Self::BadResponse => "Writing reply unreadable",
+            Self::Empty => "Writing returned no text",
+            Self::CutOff => "Writing reply cut off",
+        }
+        .to_owned()
+    }
+}
+
+/// What one streamed piece of an answer holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    /// The model reasoned before writing; what it reasoned is dropped unread.
+    Thinking,
+    Text(String),
+}
+
+/// One streamed answer, read a piece at a time.
+pub struct Reply {
+    chunks: Pin<Box<dyn Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
+    /// Bytes received that do not yet end a line.
+    pending: Vec<u8>,
+    over: bool,
+}
+
+/// What one line of the stream says.
+enum Line {
+    Piece(Piece),
+    Done,
+    Nothing,
+}
+
+impl Reply {
+    /// The next piece, or `None` once the answer is complete. Safe to drop and call again.
+    ///
+    /// # Errors
+    /// [`WritingError::Unreachable`] when the connection breaks, or
+    /// [`WritingError::BadResponse`] when a piece is not the chat completions format.
+    pub async fn next(&mut self) -> Result<Option<Piece>, WritingError> {
+        loop {
+            if let Some(line) = self.take_line() {
+                match read_line(&line)? {
+                    Line::Piece(piece) => return Ok(Some(piece)),
+                    Line::Done => {
+                        self.over = true;
+                        return Ok(None);
+                    }
+                    Line::Nothing => continue,
+                }
+            }
+            if self.over {
+                return Ok(None);
+            }
+            match self.chunks.next().await {
+                Some(Ok(bytes)) => self.pending.extend_from_slice(&bytes),
+                Some(Err(_)) => return Err(WritingError::Unreachable),
+                None => {
+                    self.over = true;
+                    // An answer that ends without a final newline still ends in a line.
+                    if !self.pending.is_empty() {
+                        self.pending.push(b'\n');
+                    }
+                }
+            }
+        }
+    }
+
+    fn take_line(&mut self) -> Option<Vec<u8>> {
+        let end = self.pending.iter().position(|byte| *byte == b'\n')?;
+        let mut line: Vec<u8> = self.pending.drain(..=end).collect();
+        line.pop();
+        Some(line)
+    }
+}
+
+fn read_line(line: &[u8]) -> Result<Line, WritingError> {
+    let line = std::str::from_utf8(line).map_err(|_| WritingError::BadResponse)?;
+    let Some(data) = line.trim().strip_prefix("data:") else {
+        return Ok(Line::Nothing);
+    };
+    let data = data.trim();
+    if data == "[DONE]" {
+        return Ok(Line::Done);
+    }
+    let piece: Value = serde_json::from_str(data).map_err(|_| WritingError::BadResponse)?;
+    if piece.get("error").is_some() {
+        return Err(WritingError::BadResponse);
+    }
+    if piece
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("length")
+    {
+        return Err(WritingError::CutOff);
+    }
+    let Some(delta) = piece.pointer("/choices/0/delta") else {
+        return Ok(Line::Nothing);
+    };
+    let said = |field: &str| {
+        delta
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    if let Some(text) = said("content") {
+        return Ok(Line::Piece(Piece::Text(text.to_owned())));
+    }
+    // llama.cpp names the field `reasoning_content`; newer vLLM and others name it `reasoning`.
+    if said("reasoning_content")
+        .or_else(|| said("reasoning"))
+        .is_some()
+    {
+        return Ok(Line::Piece(Piece::Thinking));
+    }
+    Ok(Line::Nothing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply_of(parts: &[&[u8]]) -> Reply {
+        reply_from(parts.iter().map(|part| Ok(part.to_vec())).collect())
+    }
+
+    fn reply_from(parts: Vec<reqwest::Result<Vec<u8>>>) -> Reply {
+        Reply {
+            chunks: Box::pin(futures_util::stream::iter(parts)),
+            pending: Vec::new(),
+            over: false,
+        }
+    }
+
+    async fn pieces(mut reply: Reply) -> (Vec<Piece>, Result<(), WritingError>) {
+        let mut out = Vec::new();
+        loop {
+            match reply.next().await {
+                Ok(Some(piece)) => out.push(piece),
+                Ok(None) => return (out, Ok(())),
+                Err(error) => return (out, Err(error)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_streamed_answer_is_read_across_chunk_boundaries_and_stops_at_done() {
+        let hello = "data: {\"choices\":[{\"delta\":{\"content\":\"Héllo\"}}]}\n\n";
+        let split = hello.find('é').unwrap() + 1;
+        let (before, after) = hello.as_bytes().split_at(split);
+        let reply = reply_of(&[
+            b": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
+            before,
+            after,
+            b"data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\n",
+            b"data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n",
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"after done\"}}]}\n\n",
+        ]);
+        assert_eq!(
+            pieces(reply).await,
+            (vec![text("Héllo"), text(" there")], Ok(()))
+        );
+
+        let cut = reqwest::Client::new()
+            .get("no url")
+            .build()
+            .expect_err("a request without a URL cannot be built");
+        let broken = reply_from(vec![
+            Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n".to_vec()),
+            Err(cut),
+        ]);
+        assert_eq!(
+            pieces(broken).await,
+            (vec![text("Hi")], Err(WritingError::Unreachable)),
+            "a connection that breaks mid-answer keeps what came before it"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_ends_without_done_or_a_final_newline_still_ends() {
+        let reply = reply_of(&[b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}"]);
+        assert_eq!(pieces(reply).await, (vec![text("Hi")], Ok(())));
+    }
+
+    fn text(piece: &str) -> Piece {
+        Piece::Text(piece.to_owned())
+    }
+
+    #[tokio::test]
+    async fn reasoning_is_read_as_thinking_and_never_as_text() {
+        // (the delta, what it reads as)
+        let cases = [
+            (
+                r#"{"reasoning_content":"Anna is late"}"#,
+                Some(Piece::Thinking),
+            ),
+            (r#"{"reasoning":"Anna is late"}"#, Some(Piece::Thinking)),
+            (r#"{"reasoning_content":"","content":null}"#, None),
+            (r#"{"content":"Hi"}"#, Some(text("Hi"))),
+            (
+                r#"{"reasoning_content":"Anna is late","content":"Hi"}"#,
+                Some(text("Hi")),
+            ),
+        ];
+        for (delta, expected) in cases {
+            let line = format!("data: {{\"choices\":[{{\"delta\":{delta}}}]}}\n");
+            let (read, result) = pieces(reply_of(&[line.as_bytes()])).await;
+            assert_eq!(
+                (read, result),
+                (expected.into_iter().collect(), Ok(())),
+                "{delta}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_chat_completions_is_unreadable() {
+        for body in [
+            &b"data: not json\n"[..],
+            b"data: {\"error\":{\"message\":\"overloaded\"}}\n",
+            b"data: \xff\n",
+        ] {
+            let (_, result) = pieces(reply_of(&[body])).await;
+            assert_eq!(result, Err(WritingError::BadResponse), "{body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_off_at_the_length_limit_fails_while_stop_and_no_field_pass() {
+        // (the stream, the pieces read, the result)
+        type Case = (
+            &'static [&'static [u8]],
+            Vec<Piece>,
+            Result<(), WritingError>,
+        );
+        let cases: &[Case] = &[
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                ],
+                vec![text("Hi")],
+                Err(WritingError::CutOff),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"length\"}]}\n\n",
+                ],
+                vec![],
+                Err(WritingError::CutOff),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    b"data: [DONE]\n\n",
+                ],
+                vec![text("Hi")],
+                Ok(()),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: [DONE]\n\n",
+                ],
+                vec![text("Hi")],
+                Ok(()),
+            ),
+            (
+                &[
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                    b"data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n",
+                ],
+                vec![text("Hi")],
+                Ok(()),
+            ),
+        ];
+        for (stream, expected_pieces, expected_result) in cases {
+            let (read, result) = pieces(reply_of(stream)).await;
+            assert_eq!(
+                (read, result),
+                (expected_pieces.clone(), *expected_result),
+                "{stream:?}"
+            );
+        }
+    }
+}

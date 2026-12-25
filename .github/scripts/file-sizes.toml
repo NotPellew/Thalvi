@@ -11,7 +11,7 @@
 "crates/thalvi-app/src/overlay/painter.rs" = 1090
 "crates/thalvi-app/src/settings.rs" = 1743
 "crates/thalvi-app/src/status.rs" = 1231
-"crates/thalvi-desktop/src" = 48
+"crates/thalvi-desktop/src" = 49
 "crates/thalvi-desktop/src/capture.rs" = 2059
 "crates/thalvi-desktop/src/chat.rs" = 1030
 "crates/thalvi-desktop/src/config.rs" = 2432
@@ -28,4 +28,3 @@
 "crates/thalvi-desktop/src/models.rs" = 1783
 "crates/thalvi-desktop/src/transducer.rs" = 2972
 "crates/thalvi-desktop/src/whisper.rs" = 3707
-"crates/thalvi-desktop/src/writing.rs" = 1095
