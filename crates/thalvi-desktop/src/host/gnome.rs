@@ -1,10 +1,12 @@
 //! GNOME Wayland host: the app's own X11 GTK clipboard and `gio`, since Mutter shows apps no focused window and takes no typed keys.
 //! With the opt-in paste-keys switch on, keys go through the `RemoteDesktop` portal instead.
 
+mod lazy;
 mod portal;
 mod toolkit;
 
-use self::portal::{Portal, PortalFailure, RemoteDesktop};
+use self::lazy::LazyPortal;
+use self::portal::{Portal, PortalFailure};
 use self::toolkit::{Gtk, Toolkit};
 
 use std::fmt;
@@ -120,73 +122,6 @@ impl Gnome {
     #[must_use]
     pub fn control_key() -> HoldSource {
         HoldSource::Unavailable("GNOME does not support a global Control key.")
-    }
-}
-
-/// Connects to the portal on the first call only, so with the paste-keys switch off the app
-/// never touches the portal. A failed connect is not remembered: the next call tries again,
-/// so a portal that was not ready yet can answer later. [`reset`](Portal::reset) drops the
-/// cached connection, so turning the switch off and on connects again.
-pub struct LazyPortal {
-    connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
-    connection: Mutex<Option<std::sync::Arc<dyn Portal>>>,
-}
-
-impl Default for LazyPortal {
-    fn default() -> Self {
-        Self::new(|| {
-            RemoteDesktop::connect()
-                .map(|portal| std::sync::Arc::new(portal) as std::sync::Arc<dyn Portal>)
-        })
-    }
-}
-
-impl LazyPortal {
-    fn new(connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>) -> Self {
-        Self {
-            connect,
-            connection: Mutex::new(None),
-        }
-    }
-
-    fn get(&self) -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
-        let mut slot = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(portal) = slot.as_ref() {
-            return Ok(portal.clone());
-        }
-        let portal = (self.connect)()?;
-        *slot = Some(portal.clone());
-        Ok(portal)
-    }
-}
-
-impl Portal for LazyPortal {
-    fn open(&self, restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
-        self.get()?.open(restore_token)
-    }
-
-    fn key(
-        &self,
-        session: &portal::Session,
-        keycode: i32,
-        pressed: bool,
-    ) -> Result<(), PortalFailure> {
-        self.get()?.key(session, keycode, pressed)
-    }
-
-    fn close(&self, session: &portal::Session) -> Result<(), PortalFailure> {
-        self.get()?.close(session)
-    }
-
-    fn reset(&self) {
-        let mut slot = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = None;
     }
 }
 
@@ -1295,6 +1230,10 @@ mod tests {
     fn the_portal_is_connected_lazily_only_when_a_paste_needs_it() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "the connect seam takes a Result; this fake always succeeds"
+        )]
         fn counting() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
             CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
             Ok(std::sync::Arc::new(FakePortal::default()))
@@ -1397,7 +1336,7 @@ mod tests {
         let missing = PortalFailure::Missing.sentence();
         assert_eq!(
             host.deliver(&target, &typed("hi"), false),
-            Err(HostError::NothingTyped(missing.clone()))
+            Err(HostError::NothingTyped(missing))
         );
         assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(
