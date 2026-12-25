@@ -160,7 +160,15 @@ mod hyprland {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+
     use super::*;
+    use crate::appimage;
+    use crate::build::BuildKind;
+    use crate::startup::{APP_NAME, LOGIN_ARG, restore, set};
 
     #[test]
     fn only_hyprland_gets_login_advice_and_gnome_keeps_the_plain_os_entry() {
@@ -182,6 +190,76 @@ mod tests {
             });
             assert_eq!(result.is_some(), shown, "{session:?}");
             assert_eq!(asked, shown, "{session:?}: Hyprland alone is asked");
+        }
+    }
+
+    const LAUNCH_TEST: &str =
+        "startup::linux::tests::a_login_entry_starts_an_appimage_whose_path_contains_a_space";
+
+    /// The entry goes into the home folder and names `APPIMAGE`, so each path runs in a child
+    /// process with its own of both.
+    #[test]
+    fn a_login_entry_starts_an_appimage_whose_path_contains_a_space() {
+        if let Some(home) = std::env::var_os("THALVI_LOGIN_TEST_HOME").map(PathBuf::from) {
+            let appimage = appimage::path().unwrap();
+            fs::create_dir_all(appimage.parent().unwrap()).unwrap();
+            fs::write(&appimage, "#!/bin/sh\necho \"started with $*\"\n").unwrap();
+            fs::set_permissions(&appimage, fs::Permissions::from_mode(0o700)).unwrap();
+            let entry = home.join(".config/autostart/Thalvi.desktop");
+            fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            let unquoted = format!(
+                "[Desktop Entry]\nType=Application\nName=Thalvi\nExec={} --login",
+                appimage.display()
+            );
+            fs::write(&entry, unquoted).unwrap();
+
+            let app = tauri::test::mock_builder()
+                .plugin(
+                    tauri_plugin_autostart::Builder::new()
+                        .app_name(APP_NAME)
+                        .arg(LOGIN_ARG)
+                        .build(),
+                )
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            assert_eq!(restore(app.handle(), true, BuildKind::Release), Ok(()));
+            let launched = Command::new("gio")
+                .arg("launch")
+                .arg(&entry)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&launched.stdout),
+                "started with --login\n",
+                "{}",
+                String::from_utf8_lossy(&launched.stderr)
+            );
+
+            assert_eq!(
+                set(app.handle(), false, BuildKind::Release, || Ok(())),
+                Ok(())
+            );
+            assert!(!entry.exists(), "switching off removes the entry");
+            return;
+        }
+
+        for path in ["Thalvi_0.1.5_amd64 (1).AppImage", "My Apps/Thalvi.AppImage"] {
+            let home = std::env::temp_dir().join(format!("thalvi-login-{}", std::process::id()));
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", LAUNCH_TEST, "--nocapture"])
+                .env("THALVI_LOGIN_TEST_HOME", &home)
+                .env("HOME", &home)
+                .env("APPIMAGE", home.join(path))
+                .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+                .env_remove("XDG_CURRENT_DESKTOP")
+                .output()
+                .unwrap();
+            let _ = fs::remove_dir_all(&home);
+            assert!(
+                child.status.success(),
+                "{path}: {}",
+                String::from_utf8_lossy(&child.stderr)
+            );
         }
     }
 }

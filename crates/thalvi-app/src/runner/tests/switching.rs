@@ -562,6 +562,61 @@ async fn quit_stops_during_a_blocked_engine_rebuild_without_waiting_for_load() {
         .await;
 }
 
+/// Saving "Start at login" or "Show in menu" sends the runner nothing, so the next saved look
+/// brings the switch along.
+#[tokio::test(start_paused = true)]
+async fn a_look_change_after_a_login_or_menu_switch_keeps_the_engine() {
+    LocalSet::new()
+        .run_until(async {
+            for (label, switched) in [
+                (
+                    "start at login",
+                    DesktopConfig {
+                        start_at_login: true,
+                        ..feed_config()
+                    },
+                ),
+                (
+                    "show in menu",
+                    DesktopConfig {
+                        show_in_menu: true,
+                        ..feed_config()
+                    },
+                ),
+            ] {
+                let mut script = FedRun::configured(
+                    false,
+                    false,
+                    FedOptions {
+                        rebuild: Some(OnRebuild::Fail),
+                        ..FedOptions::default()
+                    },
+                );
+                status_until(&mut script.status, "the app listened", |status| {
+                    *status == Status::Listening
+                })
+                .await;
+                script.link.send(Control::Apply(Box::new(DesktopConfig {
+                    look: thalvi_desktop::config::Look::Neon,
+                    ..switched
+                })));
+                script.checkpoint().await;
+                assert_eq!(
+                    *script.status.borrow(),
+                    Status::Listening,
+                    "{label}: the look change built a second engine"
+                );
+                assert_eq!(
+                    script.opens.get(),
+                    1,
+                    "{label}: the look change reopened the microphone"
+                );
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
 /// A setting saved while the first engine build runs must still open the microphone once the
 /// build finishes; the saved config waits as pending and `apply` opens what `start` left closed.
 #[tokio::test(start_paused = true)]
@@ -598,27 +653,37 @@ async fn a_look_change_saved_while_the_engine_starts_still_opens_the_microphone(
         .await;
 }
 
-/// A setting saved while a rebuild builds must still open the microphone on the new engine;
-/// the saved config waits as pending and `apply` opens what `rebuild` left closed.
+/// Settings saved while a rebuild builds must still leave the new engine listening, or paused if
+/// asked: the last one waits as pending, also when it puts back the config being built.
 #[tokio::test(start_paused = true)]
-async fn a_look_change_saved_while_the_engine_rebuilds_still_opens_the_microphone() {
+async fn settings_saved_while_the_engine_rebuilds_end_at_listening_or_paused() {
     LocalSet::new()
         .run_until(async {
-            for (label, change) in [
-                (
-                    "look",
-                    DesktopConfig {
-                        look: thalvi_desktop::config::Look::Neon,
-                        ..feed_config()
-                    },
-                ),
-                (
-                    "microphone",
-                    DesktopConfig {
-                        microphone: Some("USB Mic".to_owned()),
-                        ..feed_config()
-                    },
-                ),
+            // A cues change rebuilds the engine; the load gate holds the rebuild.
+            let cues = |wake, accepted| DesktopConfig {
+                cues: thalvi_desktop::cues::Cues {
+                    wake,
+                    accepted,
+                    ..feed_config().cues
+                },
+                ..feed_config()
+            };
+            let rebuilding = cues(false, true);
+            let look = DesktopConfig {
+                look: thalvi_desktop::config::Look::Neon,
+                ..rebuilding.clone()
+            };
+            let microphone = DesktopConfig {
+                microphone: Some("USB Mic".to_owned()),
+                ..rebuilding.clone()
+            };
+            let put_back = vec![cues(false, false), rebuilding.clone()];
+            for (label, saves, pause) in [
+                ("look", vec![look.clone()], false),
+                ("microphone", vec![microphone], false),
+                ("put back", put_back.clone(), false),
+                ("look, then paused", vec![look], true),
+                ("put back, then paused", put_back, true),
             ] {
                 let (load_entered_tx, load_entered) = oneshot::channel();
                 let (load_release, load_release_rx) = oneshot::channel();
@@ -648,33 +713,33 @@ async fn a_look_change_saved_while_the_engine_rebuilds_still_opens_the_microphon
                 })
                 .await;
 
-                // A cues change rebuilds the engine; the load gate holds the rebuild.
-                let rebuilding = DesktopConfig {
-                    cues: thalvi_desktop::cues::Cues {
-                        wake: false,
-                        ..feed_config().cues
-                    },
-                    ..feed_config()
-                };
                 link.begin_rebuild();
                 link.send(Control::Apply(Box::new(rebuilding.clone())));
                 tokio::time::timeout(Duration::from_secs(5), load_entered)
                     .await
                     .unwrap()
                     .unwrap();
-                // Saved while the rebuild builds: queued, then read as pending by the
-                // `open_microphone` at the end of `rebuild`. The change builds on the
-                // rebuilding config so only the named setting differs and `apply` retunes.
-                link.send(Control::Apply(Box::new(DesktopConfig {
-                    look: change.look,
-                    microphone: change.microphone.clone(),
-                    ..rebuilding.clone()
-                })));
+                let mut current = &rebuilding;
+                for save in &saves {
+                    if needs_rebuild(current, save) {
+                        link.begin_rebuild();
+                    }
+                    link.send(Control::Apply(Box::new(save.clone())));
+                    current = save;
+                }
+                if pause {
+                    link.send(Control::SetListening(false));
+                }
                 load_release.send(()).unwrap();
 
+                let settled = if pause {
+                    Status::Paused
+                } else {
+                    Status::Listening
+                };
                 pump_until(
-                    &format!("{label}: the microphone did not open after the rebuild"),
-                    || link.status() == Status::Listening,
+                    &format!("{label}: the status did not settle after the rebuild"),
+                    || link.status() == settled && !link.publisher.view().rebuilding,
                 )
                 .await;
                 link.send(Control::Quit);

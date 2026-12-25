@@ -142,6 +142,32 @@ mod tests {
     }
 
     #[test]
+    fn every_state_the_bar_can_show_has_a_waybar_icon_and_style() {
+        let module = include_str!("../../../integrations/hyprland/waybar-module.jsonc");
+        let module = module
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<String>();
+        let module: Value = serde_json::from_str(&format!("{{{module}}}")).unwrap();
+        let icons = &module["custom/thalvi"]["format-icons"];
+        let style = include_str!("../../../integrations/hyprland/waybar-style.css");
+        let mut shown = vec![answered("loading", false), bar(Ok(None))];
+        shown.extend(
+            ICONS
+                .into_iter()
+                .map(|icon| answered(describe(icon).0, false)),
+        );
+        for state in shown {
+            let alt = state["alt"].as_str().unwrap();
+            assert!(icons.get(alt).is_some(), "no format-icons entry for {alt}");
+            assert!(
+                style.contains(&format!("#custom-thalvi.{alt}")),
+                "no style for {alt}"
+            );
+        }
+    }
+
+    #[test]
     fn the_shared_state_follows_the_engine_and_never_the_text() {
         let (sender, receiver) = watch::channel(Status::Paused);
         let state = || word(&receiver);

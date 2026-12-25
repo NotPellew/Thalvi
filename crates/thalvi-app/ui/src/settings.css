@@ -29,7 +29,7 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 input[type="number"] { width: var(--field-number-width); font-family: var(--mono); }
 button { background: var(--button-bg); border: var(--hairline) solid var(--button-edge); border-radius: var(--radius-button); padding: var(--button-pad-y) var(--button-pad-x); cursor: pointer; }
 button:hover { border-color: var(--button-hover-edge); background: var(--button-hover-bg); }
-button:disabled, button[aria-disabled="true"], input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+button:disabled, button[aria-disabled="true"], input:disabled, input[aria-disabled="true"], select:disabled { opacity: 0.55; cursor: not-allowed; }
 button.primary { background: var(--neon); border-color: var(--primary-edge); color: var(--on-accent); font-weight: var(--weight-label); box-shadow: var(--primary-shadow); }
 button.quiet { color: var(--button-quiet); }
 

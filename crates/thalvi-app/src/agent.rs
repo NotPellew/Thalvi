@@ -658,17 +658,18 @@ async fn toggle(running: &impl Running, wait: Duration) -> String {
 }
 
 async fn cancel(running: &impl Running, wait: Duration) -> String {
+    let stoppable = |status: &Status| capturing(status) || status.cancellable();
     let mut status = running.status();
     let mut feeding = running.feeding();
-    let (busy, delivering) = {
+    let (busy, working) = {
         let current = status.borrow();
         (
-            capturing(&current),
+            stoppable(&current),
             matches!(&*current, Status::Working { .. }),
         )
     };
     let feeding_now = *feeding.borrow();
-    if delivering {
+    if working && !busy {
         return no_effect(
             running,
             "The text is being delivered, which cannot be cancelled.",
@@ -678,10 +679,12 @@ async fn cancel(running: &impl Running, wait: Duration) -> String {
         return no_effect(running, "There is no capture to cancel.");
     }
     running.control(Control::Cancel);
-    if reached(&mut status, wait, |status| !capturing(status)).await
+    if reached(&mut status, wait, |status| !stoppable(status)).await
         && reached(&mut feeding, wait, |feeding| !*feeding).await
     {
         took_effect(running)
+    } else if working {
+        no_effect(running, "The voice command did not stop.")
     } else {
         no_effect(running, "The capture did not stop.")
     }
@@ -2095,10 +2098,21 @@ mod tests {
                 "delivering"
             )
         );
+        let command = Status::Working {
+            target: None,
+            route: CaptureRoute::Control,
+        };
+        rig.fake.set_status(command.clone());
+        assert_eq!(ask(Request::Cancel), took("listening"));
 
         // An engine that does nothing with a control is told so, rather than believed.
-        rig.fake.set_status(Status::Listening);
         rig.fake.ignoring.store(true, Ordering::SeqCst);
+        rig.fake.set_status(command);
+        assert_eq!(
+            ask(Request::Cancel),
+            missed("The voice command did not stop.", "delivering")
+        );
+        rig.fake.set_status(Status::Listening);
         assert_eq!(
             ask(Request::Pause),
             missed("Thalvi did not pause.", "listening")

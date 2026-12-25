@@ -19,7 +19,7 @@ Branches, CI, checks and releases.
 - **One required check per workflow.** The ruleset requires only `ci-ok` and `commits-ok`, which wait
   for every other job of their workflow; a test fails when a job is missing from their `needs`. Why: each
   renamed or added job needed an owner edit of the ruleset. A branch from before a new job can merge
-  without it; heavy.yml's run on `main` then runs it and files a ci-regression issue on failure.
+  without it; heavy.yml's run on `main` then runs it and keeps one open ci-regression issue per failing job.
   Rejected: naming every job in the ruleset (Vardli's list missed six gates); a glob (rulesets have none).
 - **Issues are optional.** Why: in a 9-day solo build, PRs and the commit
   history are record enough. Rejected: an issue for every change.
