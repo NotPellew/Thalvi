@@ -141,7 +141,7 @@ test_hyprland_startup() {
       local run pid
       run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
       IFS= read -r pid < "$run/compositor.pid"
-      if "$rig" down "$run" > /dev/null && timeout 2s tail --pid="$pid" -s 0.1 -f /dev/null; then
+      if "$rig" down "$run/." > /dev/null && timeout 2s tail --pid="$pid" -s 0.1 -f /dev/null; then
         pass 'down stops the holder of a live run'
       else
         fail 'down left the holder of a live run running'
@@ -383,6 +383,23 @@ test_down_stale_pid() {
   kill "$other" 2>/dev/null || true
 }
 
+# A holder that does not end: a sleep that ignores SIGTERM and carries the run's name, as a holder does.
+test_down_unstopped() {
+  local run holder rc=0
+  run=$(mktemp -d "$scratch/run-XXXXXX")
+  bash -c 'trap "" TERM; exec -a "$0" sleep 60' "$run/rt" &
+  holder=$!
+  echo "$holder" > "$run/compositor.pid"
+  timeout 2s bash -c 'until grep -qF "$0" "/proc/$1/cmdline"; do sleep 0.05; done' "$run/rt" "$holder"
+  "$rig" down "$run" > /dev/null 2>&1 || rc=$?
+  if [ "$rc" != 0 ] && [ "$(cat "$run/compositor.pid")" = "$holder" ]; then
+    pass 'down fails and keeps the record while the holder is still running'
+  else
+    fail "down reported a running holder as stopped (exit $rc)"
+  fi
+  kill -KILL "$holder"
+}
+
 test_up_refused() {
   local base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
   mkdir -p "$home/.config/thalvi-rig" "$stub"
@@ -401,6 +418,7 @@ test_up_refused() {
 }
 
 test_down_stale_pid
+test_down_unstopped
 test_up_refused
 test_hyprland_startup 11000 60
 test_hyprland_startup never 3
