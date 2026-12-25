@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fails on tests that never run, tests that pass by returning early, duplicate test bodies, fixed sleeps, paid API URLs and forbidden artifacts.
+"""Fails on tests that never run, tests that pass by returning early, duplicate test bodies, fixed sleeps, paid API URLs, forbidden artifacts and empty files.
 
 1. A tracked *.test.sh, *.test.py, *.test.ps1, *.test.ts or test_*.py file must be named (by path
    or basename) in another tracked non-Markdown file, or sit where a runner collects it: vitest
@@ -21,6 +21,7 @@
    paid-model API URL (http(s):// or ws(s):// on a known host, matched at an exact host boundary,
    so lookalike hosts do not hit); comments are ignored. A URL inside a Rust test body is reported
    once, from the test-body scan.
+7. A tracked file must not be empty.
 
 Static scope: mask-and-regex checks, not a parser; string-concatenated URLs, dynamic hosts and
 non-literal delays are out of scope.
@@ -61,7 +62,7 @@ TS_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
 # Words, and the `!`, `++` and `--` that leave a value a value (or an operator an operator).
 TS_TOKEN = re.compile(r"[\w$]+|\+\+|--|!")
 # After these words, as after an operator, a `/` starts a regular expression instead of dividing.
-TS_BEFORE_REGEX = frozenset("await case delete do else in instanceof new of return throw typeof void yield".split())
+TS_BEFORE_REGEX = frozenset(["await", "case", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"])
 TS_TIMER_CALL = re.compile(r"\b(setTimeout|useFakeTimers|useRealTimers)\s*\(")
 TS_ARG_END = re.compile(r"[({\[,)]")
 TS_POSITIVE_DELAY = re.compile(r",\s*([1-9]\d*)\s*[,)]")
@@ -98,6 +99,7 @@ HINT_DUPLICATE = "delete one of them, or give them different inputs"
 HINT_SLEEP = "drive time with a paused/fake clock (`start_paused = true`, `useFakeTimers`) or poll an observable event in a bounded loop"
 HINT_ARTIFACT = "never commit model weights, captures, logs, or screenshots (keep them in scratch outside git)"
 HINT_PAID_API = "tests and CI must never call paid model APIs; use a local fake/mock server"
+HINT_EMPTY = "delete it or add content; empty tracked files are accidental"
 
 
 def load_lint_exceptions():
@@ -293,6 +295,14 @@ def forbidden_artifacts(files: list[str]) -> list[str]:
     return findings
 
 
+def empty_files(files: list[str]) -> list[str]:
+    return [
+        f"{name}:1: empty tracked file; {HINT_EMPTY}"
+        for name in files
+        if Path(name).stat().st_size == 0
+    ]
+
+
 def paid_api_refs(files: list[str], skip: set[str]) -> list[str]:
     """Live paid-model API URLs in workflows, test files and Rust tests/ directories.
 
@@ -399,9 +409,9 @@ def scan_rust(files: list[str]) -> tuple[list[str], dict[str, list[str]], set[st
         ]
         for test, line, start, end, paused in rust_tests(masked):
             for index in early_returns(masked, start, end):
-                findings.append(f"{name}:{line_of(text, index)}: test {test} passes by returning early; {HINT_RETURN}")
+                findings.append(f"{name}:{line_of(text, index)}: test {test} passes by returning early; {HINT_RETURN}")  # noqa: PERF401
             for index in fixed_sleeps(masked, start, end, paused, imports):
-                findings.append(f"{name}:{line_of(text, index)}: test {test} sleeps for a fixed time; {HINT_SLEEP}")
+                findings.append(f"{name}:{line_of(text, index)}: test {test} sleeps for a fixed time; {HINT_SLEEP}")  # noqa: PERF401
             for match in PAID_API_URL.finditer(code, start, end):
                 where = f"{name}:{line_of(text, match.start())}"
                 findings.append(f"{where}: test {test} embeds a paid API URL; {HINT_PAID_API}")
@@ -446,7 +456,7 @@ def ts_fixed_timeouts(masked: str, start: int, end: int, fake_clock: bool = Fals
     polls = []
     for loop in TS_WHILE.finditer(masked, start, end):
         condition_end = match_close(masked, loop.end() - 1)
-        if ts_deadline_guard(masked[loop.end():condition_end - 1]):
+        if ts_deadline_guard(masked[loop.end():condition_end - 1]):  # noqa: SIM102
             if block := BLOCK_START.match(masked, condition_end, end):
                 polls.append((block.end(), match_close(masked, block.end() - 1)))
     for call in TS_TIMER_CALL.finditer(masked, start, end):
@@ -495,11 +505,11 @@ def scan_ts(files: list[str]) -> tuple[list[str], dict[str, list[str]]]:
 
 
 def duplicates(bodies: dict[str, list[str]]) -> list[str]:
-    findings = []
-    for sites in bodies.values():
-        for site in sites[1:]:
-            findings.append(f"{site.split(' ', 1)[0]}: same body as {sites[0]}; {HINT_DUPLICATE}")
-    return findings
+    return [
+        f"{site.split(' ', 1)[0]}: same body as {sites[0]}; {HINT_DUPLICATE}"
+        for sites in bodies.values()
+        for site in sites[1:]
+    ]
 
 
 def main() -> int:
@@ -511,6 +521,7 @@ def main() -> int:
     findings = [
         *unrun_tests(files),
         *forbidden_artifacts(files),
+        *empty_files(files),
         *paid_api_refs(files, rust_paid),
         *rust_findings,
         *ts_findings,

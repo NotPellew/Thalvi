@@ -79,7 +79,7 @@ def main(args: list[str]) -> int:
         print(path)
     if body_file is None:
         return 0
-    with open(body_file, encoding="utf-8") as file:
+    with Path(body_file).open(encoding="utf-8") as file:
         missing = unexplained(listed, file.read())
     if missing:
         print("guard-changes: say under Guard changes in the PR description why each of these changed:", file=sys.stderr)

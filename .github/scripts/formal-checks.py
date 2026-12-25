@@ -9,10 +9,10 @@ an unset one, runs every skill.
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 # A caller can point Git at another checkout. Selection has to read this one.
 REDIRECTS = (
@@ -44,11 +44,11 @@ def discover(root):
     base = root / '.agents' / 'skills'
     if not base.is_dir():
         return []
-    skills = []
-    for skill in sorted(base.glob('formal-*')):
-        if skill.is_dir() and skill.name != 'formal-setup' and (skill / 'scripts' / 'check.py').is_file():
-            skills.append(skill)
-    return skills
+    return [
+        skill
+        for skill in sorted(base.glob('formal-*'))
+        if skill.is_dir() and skill.name != 'formal-setup' and (skill / 'scripts' / 'check.py').is_file()
+    ]
 
 
 def matches(root, skill, paths):

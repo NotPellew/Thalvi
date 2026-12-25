@@ -154,6 +154,7 @@ fi
 
 grep -F 'Created surfaceless renderer without GPU' "$run/out/gnome-shell.log" > "$out/renderer.txt"
 "$rig" proof "$run" > /dev/null
+# shellcheck disable=SC2016 # variables expand in the inner sh, not here
 "$rig" sh "$run" sh -ec 'test "$XDG_CURRENT_DESKTOP" = GNOME; test "$XDG_SESSION_TYPE" = wayland; test ! -e /dev/dri; test ! -e /dev/snd' > "$out/session.txt"
 if [[ $models_copied == yes ]]; then
   ns=$(grep 'network namespace:' "$run/out/isolation.txt")
@@ -176,6 +177,7 @@ grep -E 'fuse\.[^ ]+ ro,' "$out/sandbox-mount"
 
 {
   printf '#!/usr/bin/env bash\nexport APPDIR=%q APPIMAGE=%q ARGV0=%q\n' "$probe/mounted" "$image" "$image"
+  # shellcheck disable=SC2016 # variables expand when the generated script runs, not here
   printf 'exec "$APPDIR/AppRun" "$@"\n'
 } > "$probe/launch"
 chmod +x "$probe/launch"

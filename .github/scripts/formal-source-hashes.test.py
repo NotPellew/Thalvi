@@ -91,7 +91,7 @@ class MappedItems(unittest.TestCase):
     def skill(self, name, names, relative=FILE, record=True):
         directory = self.repo / '.agents' / 'skills' / name
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / 'source.json').write_text(json.dumps({'files': {relative: {'items': {n: '' for n in names}}}}))
+        (directory / 'source.json').write_text(json.dumps({'files': {relative: {'items': dict.fromkeys(names, '')}}}))
         if record:
             self.run_script('--update', name)
 

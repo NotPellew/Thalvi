@@ -9,9 +9,9 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 CONST = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:')
 IMPL_TYPE = re.compile(r'(?:dyn\s+|&\s*(?:mut\s+)?)*(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)')
