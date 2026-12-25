@@ -44,4 +44,5 @@ windows-registry.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tauri = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }
