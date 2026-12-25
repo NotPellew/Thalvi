@@ -150,10 +150,11 @@ test_hyprland_startup() {
   fi
 }
 
-# shell: seconds until GNOME Shell logs its start-up message, or never (it hangs) or exit (it crashes);
+# shell: seconds until GNOME Shell logs its start-up message, or never (it hangs) or exit (it crashes). 16 passes on
+# a fake clock, so host load cannot decide that case: sleeps return at once, and probe 151 moves the clock on;
 # shm: 1 when its Xwayland still offers MIT-SHM.
 test_gnome_startup() {
-  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 pid=
+  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 pid= gnome_rig=$rig
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
   stub=$fixture/stubs
   mkdir "$stub"
@@ -171,7 +172,6 @@ bind() {
 socket.socket(socket.AF_UNIX).bind(sys.argv[1])
 signal.pause()' "$(basename "$1")"
 }
-monotonic_ms() { read -r uptime _ < /proc/uptime; echo "$(( 10#${uptime/./} * 10 ))"; }
 case ${0##*/} in
   dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
   pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
@@ -185,10 +185,13 @@ case ${0##*/} in
       probes=0
       [ ! -e "$RUN/gnome-probes" ] || read -r probes < "$RUN/gnome-probes"
       printf '%s\n' "$(( probes + 1 ))" > "$RUN/gnome-probes"
-      # The old 150 probes and final check must miss even when the runner is slow.
+      # The old limit was 150 probes and a final check, which must all miss.
       (( probes >= 151 )) || exit 1
+      echo 1016.00 > "$RIG_TEST_CLOCK.new"
+      mv "$RIG_TEST_CLOCK.new" "$RIG_TEST_CLOCK"
     fi
     exec /bin/grep "$@" ;;
+  sleep) [ "$RIG_TEST_SHELL" = 16 ] || exec /bin/sleep "$@" ;;
   helper)
     case $1 in
       input) bind "$RUN/rig-input.sock" ;;
@@ -196,12 +199,10 @@ case ${0##*/} in
       *) hold ;;
     esac ;;
   gnome-shell)
-    start=$(monotonic_ms)
     case $RIG_TEST_SHELL in
       never) for i in $(seq 25); do echo "gnome-shell log line $i"; done; hold ;;
       exit) echo "gnome-shell log line crash"; exit 1 ;;
     esac
-    while (( $(monotonic_ms) - start < RIG_TEST_SHELL * 1000 )); do sleep 0.1; done
     touch "$RUN/.mutter-Xwaylandauth.fixture"
     echo 'Using public X11 display :0, (using :1 for managed X11 display)'
     echo 'GNOME Shell started at fixture'
@@ -210,13 +211,20 @@ esac
 STUB
   chmod +x "$stub/bwrap" "$stub/gnome-fixture"
   local command
-  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep helper gnome-shell; do
+  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
     ln -s gnome-fixture "$stub/$command"
   done
+  if [ "$shell" = 16 ]; then
+    gnome_rig=$fixture/rig
+    echo 1000.00 > "$fixture/clock"
+    sed "s|/proc/uptime|$fixture/clock|g" "$rig" > "$gnome_rig"
+    chmod +x "$gnome_rig"
+  fi
 
   start=$(monotonic_ms)
+  # The rig's own deadline (60 s by default) ends a failed start; the outer timeout only stops a rig that hangs.
   env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT="$deadline" RIG_TEST_SHELL="$shell" RIG_TEST_SHM="$shm" RIG_TEST_PAUSE=0 \
-    timeout --kill-after=1s 30s "$rig" up --gnome --software \
+    RIG_TEST_CLOCK="$fixture/clock" timeout --kill-after=1s 120s "$gnome_rig" up --gnome --software \
     > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
   elapsed=$(( $(monotonic_ms) - start ))
   [ ! -s "$stub/compositor.pid" ] || IFS= read -r pid < "$stub/compositor.pid"
@@ -232,7 +240,8 @@ STUB
   fi
   local description='GNOME up waits for a shell that starts after the old 15 s limit and returns RUN_DIR'
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
-    if [ "$rc" = 0 ] && [ "$elapsed" -ge 16000 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout"; then
+    if [ "$rc" = 0 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout" &&
+        grep -qx 1016.00 "$THALVI_RIG_BASE"/run-*/out/ready.at; then
       pass "$description"
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
