@@ -1,7 +1,7 @@
 //! Runs desktop tools as child processes with a time limit; the seam the Linux hosts are tested through.
 
 use std::io::{ErrorKind, Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -15,6 +15,9 @@ const STDERR_LIMIT: u64 = 4096;
 
 /// How long a failed tool's stderr may take to arrive once the tool has exited.
 const STDERR_GRACE: Duration = Duration::from_millis(200);
+
+/// How long a detached program may take to fail at once before it is left running.
+const START_GRACE: Duration = Duration::from_millis(200);
 
 /// Longest reason shown to the user, in characters.
 const REASON_CHARS: usize = 200;
@@ -78,6 +81,13 @@ pub trait CommandRunner: Send + Sync {
         args: &[&str],
         stdin: Option<&str>,
     ) -> Result<String, CommandError>;
+
+    /// Starts `program` with `args` on its own, never ended by Thalvi, also not when Thalvi quits.
+    /// Returns once the program has started.
+    ///
+    /// # Errors
+    /// Fails when the program is missing or exits at once with an error.
+    fn spawn_detached(&self, program: &str, args: &[&str]) -> Result<(), CommandError>;
 }
 
 #[cfg(test)]
@@ -94,6 +104,52 @@ impl CommandRunner for SystemRunner {
         stdin: Option<&str>,
     ) -> Result<String, CommandError> {
         run_within(TIMEOUT, program, args, stdin)
+    }
+
+    fn spawn_detached(&self, program: &str, args: &[&str]) -> Result<(), CommandError> {
+        spawn_detached(program, args).map(|_| ())
+    }
+}
+
+/// Starts `program` with `args` as a detached process Thalvi never ends.
+///
+/// Returns the child once the program has started; dropping it leaves the process running.
+/// A program that cannot start, or exits within [`START_GRACE`] with an error, gives an error.
+fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
+    let failed = |reason| CommandError::Failed {
+        program: program.to_owned(),
+        reason,
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                CommandError::NotInstalled(program.to_owned())
+            } else {
+                failed(None)
+            }
+        })?;
+    let stderr = child.stderr.take().map(|mut pipe| {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let _ = (&mut pipe).take(STDERR_LIMIT).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            let _ = sender.send(kept);
+        });
+        receiver
+    });
+    std::thread::sleep(START_GRACE);
+    match child.try_wait() {
+        Ok(Some(status)) if !status.success() => {
+            Err(failed(stderr.and_then(|receiver| reason(&receiver))))
+        }
+        Ok(Some(_) | None) => Ok(child),
+        Err(_) => Err(failed(None)),
     }
 }
 
@@ -222,5 +278,36 @@ mod tests {
             run_within(Duration::from_millis(100), "sleep", &["60"], None),
             Err(CommandError::TimedOut("sleep".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_detached_program_is_never_ended_and_one_that_fails_at_once_is_an_error() {
+        // A program that stays open is still running after the old 8-second limit.
+        let mut child = spawn_detached("sleep", &["60"]).expect("sleep starts");
+        std::thread::sleep(Duration::from_secs(9));
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "the detached program is still running after the old time limit"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+
+        // A program that cannot start is an error.
+        assert_eq!(
+            spawn_detached("thalvi-no-such-tool", &[]).unwrap_err(),
+            CommandError::NotInstalled("thalvi-no-such-tool".to_owned())
+        );
+
+        // A program that exits at once with an error is an error.
+        assert_eq!(
+            spawn_detached("false", &[]).unwrap_err(),
+            CommandError::Failed {
+                program: "false".to_owned(),
+                reason: None,
+            }
+        );
+
+        // A program that exits at once successfully is fine (it handed off, like xdg-open).
+        assert!(spawn_detached("true", &[]).is_ok());
     }
 }

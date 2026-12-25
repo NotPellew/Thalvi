@@ -54,4 +54,14 @@ impl CommandRunner for FakeRunner {
             .push((command, stdin.map(str::to_owned)));
         reply
     }
+
+    fn spawn_detached(&self, program: &str, args: &[&str]) -> Result<(), CommandError> {
+        let command: Vec<String> = std::iter::once(program)
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        let reply = (self.reply)(&command, None);
+        self.calls.lock().unwrap().push((command, None));
+        reply.map(|_| ())
+    }
 }

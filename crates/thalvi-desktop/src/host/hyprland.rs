@@ -753,15 +753,13 @@ impl<R: CommandRunner> Host for Hyprland<R> {
                 )
             })?;
         self.run
-            .run(browser, &["--new-tab", url.as_str()], None)
-            .map(|_| ())
+            .spawn_detached(browser, &["--new-tab", url.as_str()])
             .map_err(|error| tool(&error))
     }
 
     fn open_folder(&self, path: &Path) -> Result<(), HostError> {
         self.run
-            .run("xdg-open", &[&path.to_string_lossy()], None)
-            .map(|_| ())
+            .spawn_detached("xdg-open", &[&path.to_string_lossy()])
             .map_err(|error| tool(&error))
     }
 }
