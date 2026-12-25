@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::control::{Focus, Permit, Service};
 use thalvi_desktop::cues::{Cue, CueError, CueTiming, Mic};
-use thalvi_desktop::delivery::{Bound, Delivery, Finished};
+use thalvi_desktop::delivery::{Bound, Delivery, Finished, Watched};
 use thalvi_desktop::draft::Draft;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::fakes::{FakeFrames, FakeWake};
@@ -23,7 +23,7 @@ use thalvi_desktop::host::{
     App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
     Reference, WebUrl, WindowApp,
 };
-use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
+use thalvi_desktop::learn::{FieldLimit, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
