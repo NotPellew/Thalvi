@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::feed::{Clip, FeedEnd};
-use thalvi_desktop::hold::{Action, KeyMode};
+use thalvi_desktop::hold::{Action, KeyBind, KeyMode, ListKey};
 use thalvi_desktop::metrics::{self, SUMMARY_WINDOW};
 use thalvi_desktop::models::{SpeechModelInfo, SpeechProgress, WakeModelInfo};
 use thalvi_desktop::transducer::SpeechChoice;
@@ -24,7 +24,7 @@ use crate::status::{Failure, FailureKind, Status};
 pub const EFFECT_WAIT: Duration = Duration::from_secs(3);
 
 /// The commands a refusal lists, so that it need not repeat the one that was sent.
-const COMMANDS: [&str; 24] = [
+const COMMANDS: [&str; 25] = [
     "status",
     "state",
     "pause",
@@ -42,6 +42,7 @@ const COMMANDS: [&str; 24] = [
     "settings-set",
     "metrics-summary",
     "key",
+    "list-key",
     "paste-last",
     "control-toggle",
     "feed",
@@ -99,6 +100,8 @@ pub enum Request {
     WriteEnd,
     /// Row `row` of Settings → Listening & keys → Keys went down or up, counting from 0.
     Key { row: usize, down: bool },
+    /// A key for the open list of recent dictations.
+    ListKey { key: ListKey },
     /// Paste the last dictation again into the window in front; the reply never holds its text.
     PasteLast,
     /// Starts or ends a command, or stops one already settling or running.
@@ -163,6 +166,7 @@ impl Request {
                 | Self::ModelDownload { .. }
                 | Self::SpeechCheck { .. }
                 | Self::Key { .. }
+                | Self::ListKey { .. }
                 | Self::Show { .. }
         );
         if !takes_details && details > 1 {
@@ -217,7 +221,7 @@ pub trait Running {
     /// Presses or releases the dictation key.
     fn hold(&self, kind: Action, down: bool);
     /// Presses or releases row `row` of Settings → Listening & keys → Keys, refusing a row that does not exist.
-    fn key(&self, row: usize, down: bool) -> Result<KeyMode, String>;
+    fn key(&self, row: usize, down: bool) -> Result<KeyBind, String>;
     /// Opens the Settings window, at `page` when one is given.
     fn show_settings(&self, page: Option<&str>);
     async fn copy_error(&self) -> Result<(), String>;
@@ -400,6 +404,10 @@ async fn handle(running: &impl Running, wait: Duration, request: Request) -> Str
         Request::WriteStart => hold_start(running, Action::Write, wait).await,
         Request::WriteEnd => hold_end(running, Action::Write, wait).await,
         Request::Key { row, down } => key_row(running, row, down, wait).await,
+        Request::ListKey { key } => {
+            running.control(Control::ListKey(key));
+            took_effect(running)
+        }
         Request::ControlToggle => match running.control_toggle() {
             Ok(()) => done(json!({"took_effect":true})),
             Err(reason) => refused(reason, json!({})),
@@ -431,6 +439,7 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
         Status::Pending { .. } => "pending",
         Status::Transcribing { .. } | Status::Finishing { .. } => "transcribing",
         Status::CleaningUp { .. } => "cleaning",
+        Status::Picking { .. } => "picking",
         Status::Working { .. } => "delivering",
         Status::Writing { .. } | Status::Thinking { .. } | Status::StartingChat { .. } => "writing",
         Status::Failed { .. } => "failed",
@@ -439,7 +448,7 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
 
 /// What the overlay shows for `status`.
 fn overlay_word(status: &Status, on: bool) -> &'static str {
-    if !on && !status.requires_final_preview() {
+    if !on && !status.needs_overlay() {
         return "hidden";
     }
     match status {
@@ -462,6 +471,7 @@ fn overlay_word(status: &Status, on: bool) -> &'static str {
         Status::Pending { .. } => "countdown",
         Status::Writing { .. } => "writing",
         Status::Thinking { .. } => "thinking",
+        Status::Picking { .. } => "list",
         Status::Working { .. } => "working",
         Status::Transcribing { .. } => "transcribing",
         Status::Finishing { .. } => "finishing",
@@ -703,10 +713,18 @@ async fn key_row(running: &impl Running, row: usize, down: bool, wait: Duration)
         };
         (speaking(&current), refusal)
     };
-    let mode = match running.key(row, down) {
-        Ok(mode) => mode,
+    let bind = match running.key(row, down) {
+        Ok(bind) => bind,
         Err(error) => return refused(&error, json!({"took_effect": false})),
     };
+    let mode = bind.mode;
+    if bind.action == Action::PasteLast {
+        // The press shows nothing until its release or the list, and its bind waits for no reply.
+        return match refusal {
+            Some(refusal) => no_effect(running, refusal),
+            None => took_effect(running),
+        };
+    }
     if !down && mode != KeyMode::Hold {
         return no_effect(running, "This keybind acts when pressed.");
     }
@@ -802,6 +820,7 @@ async fn paste_last(running: &impl Running, wait: Duration) -> String {
     let refusal = match &*status.borrow_and_update() {
         Status::Paused => Some("Thalvi is paused. Resume it first."),
         current if capturing(current) => Some("A capture is already running."),
+        Status::Picking { .. } => Some("The list of recent dictations is open."),
         Status::Working { .. } => Some("The last text is still being delivered."),
         _ => None,
     };
@@ -1253,7 +1272,7 @@ mod tests {
             }
         }
 
-        fn key(&self, row: usize, down: bool) -> Result<KeyMode, String> {
+        fn key(&self, row: usize, down: bool) -> Result<KeyBind, String> {
             lock(&self.sent).push(format!("key {row} {}", if down { "down" } else { "up" }));
             let config = self.config();
             let Some(bind) = config.keys.get(row) else {
@@ -1271,7 +1290,7 @@ mod tests {
                     notice: None,
                 });
             }
-            Ok(bind.mode)
+            Ok(bind.clone())
         }
 
         fn control_toggle(&self) -> Result<(), &'static str> {
@@ -2415,6 +2434,18 @@ mod tests {
                 "thinking",
                 "ready",
             ),
+            (
+                Status::Picking {
+                    rows: vec![crate::status::PickRow {
+                        text: "my password is hunter2".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                "picking",
+                "list",
+                "ready",
+            ),
             (Status::Paused, "paused", "hidden", "paused"),
             (Status::Listening, "listening", "hidden", "ready"),
             (Status::KeyboardOnly, "keyboard", "hidden", "ready"),
@@ -3278,6 +3309,7 @@ mod tests {
             },
             Request::MetricsSummary,
             Request::Key { row: 0, down: true },
+            Request::ListKey { key: ListKey::Down },
             Request::PasteLast,
             Request::ControlToggle,
             Request::Feed { path },

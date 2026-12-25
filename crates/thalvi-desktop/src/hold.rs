@@ -329,6 +329,12 @@ impl KeyBind {
     pub fn new(action: Action, mode: KeyMode, key: KeyName) -> Self {
         Self { action, mode, key }
     }
+
+    /// Whether the key's release means something, so the desktop must report it too.
+    #[must_use]
+    pub fn acts_on_release(&self) -> bool {
+        self.mode == KeyMode::Hold || self.action == Action::PasteLast
+    }
 }
 
 /// The presses the input has recorded and no cursor has taken yet, oldest first.
@@ -340,7 +346,7 @@ struct Impulse {
     mode: KeyMode,
     /// Where the key went down among the queued frames.
     at: Order,
-    /// The press's release, for a Hold key.
+    /// The press's release, for a Hold key and the paste-last key.
     release: Cutoff,
     since: Option<Order>,
 }
@@ -425,6 +431,15 @@ const OVERTAKEN_PRESS: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, Default)]
 pub struct Cutoff(Arc<OnceLock<Order>>);
 
+impl PartialEq for Cutoff {
+    /// Whether both are the release of the same press.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Cutoff {}
+
 impl Cutoff {
     fn release(&self) {
         self.0.get_or_init(Order::next);
@@ -436,6 +451,12 @@ impl Cutoff {
         let cutoff = Self::default();
         let _ = cutoff.0.set(order);
         cutoff
+    }
+
+    /// Whether the key was released.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.0.get().is_some()
     }
 
     /// Whether the key was released before a frame queued at `order`.
@@ -554,6 +575,13 @@ impl Presses {
             .await
             .is_err()
         {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Resolves when the press `release` belongs to is released; never when the input is gone.
+    pub async fn released(&mut self, release: &Cutoff) {
+        if self.state.wait_for(|_| release.passed()).await.is_err() {
             std::future::pending::<()>().await;
         }
     }
@@ -690,8 +718,8 @@ impl HoldInput {
         self.set_action(Action::Write, down);
     }
 
-    /// A virtual Hold press or release, independent of configured rows; paste-last acts on the
-    /// press alone.
+    /// A virtual Hold press or release, independent of configured rows. Paste-last has no key to
+    /// hold here, so its press is a tap.
     pub fn set_action(&self, action: Action, down: bool) {
         let (row, mode) = match action {
             Action::Dictate => (VIRTUAL_DICTATE, KeyMode::Hold),
@@ -700,6 +728,9 @@ impl HoldInput {
             Action::PasteLast => (VIRTUAL_PASTE_LAST, KeyMode::Start),
         };
         self.change(row, action, mode, down, None);
+        if action == Action::PasteLast && down {
+            self.change(row, action, mode, false, None);
+        }
     }
 
     /// Row `row` of `binds` went down or up, as a compositor bind or the legacy agent command
@@ -833,17 +864,28 @@ impl HoldInput {
             },
         );
         if mode != KeyMode::Hold {
+            // Only the paste-last key acts on its release; no other of these modes looks at it.
+            let pastes = action == Action::PasteLast;
             if !down {
-                return false;
+                let pressed = |press: &&Impulse| press.row == row && press.action == action;
+                let Some(press) = state.log.iter().rfind(pressed).filter(|_| pastes) else {
+                    return false;
+                };
+                press.release.release();
+                return true;
             }
             state.presses += 1;
+            let release = Cutoff::default();
+            if pastes && overtaken {
+                release.release();
+            }
             state.push(Impulse {
                 number: state.presses,
                 row,
                 action,
                 mode,
                 at: Order::next(),
-                release: Cutoff::default(),
+                release,
                 since,
             });
             return true;
@@ -974,7 +1016,8 @@ enum Main {
 /// Decides, event by event, which keys are a keybind's key. Pure: the hook asks and acts.
 pub struct HoldHook {
     key: KeyName,
-    mode: KeyMode,
+    /// Whether the key's release is reported, which every press then waits for.
+    releases: bool,
     main: Main,
     /// Which sides of each modifier are down, as bits.
     down: [u8; 4],
@@ -1007,10 +1050,10 @@ enum AltGrPhase {
 
 impl HoldHook {
     #[must_use]
-    pub fn new(key: KeyName, mode: KeyMode) -> Self {
+    pub fn new(key: KeyName, releases: bool) -> Self {
         Self {
             key,
-            mode,
+            releases,
             main: Main::Up,
             down: [0; 4],
             masks: Vec::new(),
@@ -1203,8 +1246,7 @@ impl HoldHook {
                         self.masks.push(*modifier);
                     }
                 }
-                // A Hold key waits for its own release; every other mode acts on each press.
-                let started = if self.mode == KeyMode::Hold {
+                let started = if self.releases {
                     !std::mem::replace(&mut self.holding, true)
                 } else {
                     true
@@ -1217,7 +1259,7 @@ impl HoldHook {
             }
             (false, Main::Swallowed) => {
                 self.main = Main::Up;
-                let ended = self.mode == KeyMode::Hold && self.end_if_clear();
+                let ended = self.releases && self.end_if_clear();
                 Decision::swallow(ended.then_some(false))
             }
             (false, Main::Passed) => {
@@ -1258,7 +1300,7 @@ impl HoldHooks {
                 .iter()
                 .enumerate()
                 .map(|(row, bind)| {
-                    let hook = HoldHook::new(bind.key.clone(), bind.mode);
+                    let hook = HoldHook::new(bind.key.clone(), bind.acts_on_release());
                     (
                         row,
                         if altgr && !hook.key.is_altgr() {
@@ -1309,6 +1351,86 @@ impl HoldHooks {
             }));
         }
         (verdict, changes)
+    }
+}
+
+/// A key that works the open list of recent dictations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListKey {
+    Up,
+    Down,
+    Enter,
+    Escape,
+}
+
+impl ListKey {
+    pub const ALL: [Self; 4] = [Self::Up, Self::Down, Self::Enter, Self::Escape];
+
+    /// The name the `list-key` command takes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Enter => "enter",
+            Self::Escape => "escape",
+        }
+    }
+
+    /// The Windows virtual key.
+    const fn vk(self) -> u16 {
+        match self {
+            Self::Up => 0x26,
+            Self::Down => 0x28,
+            Self::Enter => 0x0D,
+            Self::Escape => 0x1B,
+        }
+    }
+}
+
+/// Decides, event by event, which keys go to the open list instead of the focused program. Pure.
+#[derive(Default)]
+pub struct ListHook {
+    /// The keys whose press was kept from the program, so their repeats and release are too, even
+    /// after the list closed.
+    kept: Vec<u16>,
+}
+
+impl ListHook {
+    /// What becomes of `event` while the list is `open` or closed, and the key it presses in it.
+    /// `physically_down` is [`HoldHook::on_event`]'s: a key the program already has down stays its.
+    #[must_use]
+    pub fn on_event(
+        &mut self,
+        event: KeyEvent,
+        open: bool,
+        physically_down: impl Fn(u16) -> bool,
+    ) -> (Verdict, Option<ListKey>) {
+        if event.injected {
+            return (Verdict::Pass, None);
+        }
+        if let Some(at) = self.kept.iter().position(|vk| *vk == event.vk) {
+            if !event.down {
+                self.kept.remove(at);
+            }
+            return (Verdict::Swallow, None);
+        }
+        let key = ListKey::ALL
+            .into_iter()
+            .find(|key| key.vk() == event.vk)
+            .filter(|_| {
+                open && event.down
+                    && !physically_down(event.vk)
+                    && !HoldHook::SIDES
+                        .iter()
+                        .any(|(vk, _, _)| physically_down(*vk))
+            });
+        if key.is_none() {
+            return (Verdict::Pass, None);
+        }
+        self.kept.push(event.vk);
+        (Verdict::Swallow, key)
     }
 }
 
@@ -1432,7 +1554,7 @@ mod tests {
     /// Feeds `events`, `(vk, down)`, to a hook for `key`, with a keyboard that holds down what the
     /// events pressed, and returns what each one got.
     fn run(key: &str, events: &[(u16, bool)]) -> Vec<Decision> {
-        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Hold);
+        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), true);
         let mut keyboard = std::collections::HashSet::new();
         events
             .iter()
@@ -1503,7 +1625,7 @@ mod tests {
 
     #[test]
     fn events_another_program_sent_are_never_the_hold_key() {
-        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
+        let mut hook = HoldHook::new(KeyName::alt_z(), true);
         let alt_down = |vk| vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), alt_down), PASS);
         let injected = KeyEvent {
@@ -1631,7 +1753,7 @@ mod tests {
     #[test]
     fn the_modifier_release_ends_the_hold_even_while_windows_still_reports_the_modifier_down() {
         for (key, modifier) in [("Alt+KeyZ", ALT), ("Win+KeyZ", RIGHT_WIN)] {
-            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Hold);
+            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), true);
             let keyboard = |vk| vk == modifier;
             assert_eq!(
                 hook.on_event(event(modifier, true), keyboard),
@@ -1654,7 +1776,7 @@ mod tests {
 
     #[test]
     fn a_modifier_release_lost_while_the_key_is_up_still_ends_the_hold_on_the_next_event() {
-        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
+        let mut hook = HoldHook::new(KeyName::alt_z(), true);
         let alt = |vk| vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), alt), PASS);
         assert_eq!(
@@ -1672,7 +1794,7 @@ mod tests {
     #[test]
     fn a_modifier_release_the_hook_never_saw_does_not_keep_the_hold_key_from_working() {
         // Win+L: the lock screen takes Win's release, so the hook only saw it go down.
-        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
+        let mut hook = HoldHook::new(KeyName::alt_z(), true);
         assert_eq!(hook.on_event(event(WIN, true), |vk| vk == WIN), PASS);
         let keyboard = |vk| vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), keyboard), PASS);
@@ -1681,7 +1803,7 @@ mod tests {
             decision(Verdict::Swallow, Some(true))
         );
         // A modifier the keyboard really holds still spoils the chord.
-        let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
+        let mut hook = HoldHook::new(KeyName::alt_z(), true);
         let with_win = |vk| vk == WIN || vk == ALT;
         assert_eq!(hook.on_event(event(ALT, true), with_win), PASS);
         assert_eq!(hook.on_event(event(Z, true), with_win), PASS);
@@ -1830,6 +1952,72 @@ mod tests {
             step(&mut hooks, Z, false, &|_| false),
             (Verdict::Swallow, vec![(0, HoldChange::Up)])
         );
+    }
+
+    #[test]
+    fn a_paste_last_key_reports_its_release_too() {
+        let bind = |action| KeyBind::new(action, KeyMode::Start, KeyName::f9());
+        for (action, released) in [
+            (Action::PasteLast, vec![(0, HoldChange::Up)]),
+            (Action::Dictate, vec![]),
+        ] {
+            let mut hooks = HoldHooks::new(&[bind(action)]);
+            let mut step = |down| hooks.on_event(event(F9, down), |_| false);
+            assert_eq!(
+                step(true),
+                (Verdict::Swallow, vec![(0, HoldChange::Down)]),
+                "{action:?}"
+            );
+            assert_eq!(step(false), (Verdict::Swallow, released), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn the_open_list_takes_only_its_four_keys_and_gives_them_back_once_closed() {
+        const UP: u16 = 0x26;
+        const DOWN: u16 = 0x28;
+        const ENTER: u16 = 0x0D;
+        const ESCAPE: u16 = 0x1B;
+        const PASS: (Verdict, Option<ListKey>) = (Verdict::Pass, None);
+        const KEPT: (Verdict, Option<ListKey>) = (Verdict::Swallow, None);
+        let mut hook = ListHook::default();
+        for (vk, key) in [
+            (UP, ListKey::Up),
+            (DOWN, ListKey::Down),
+            (ENTER, ListKey::Enter),
+            (ESCAPE, ListKey::Escape),
+        ] {
+            let mut step = |down, open, held: Option<u16>| {
+                hook.on_event(event(vk, down), open, |vk| Some(vk) == held)
+            };
+            assert_eq!(step(true, false, None), PASS, "{key:?} before the list");
+            assert_eq!(step(false, false, None), PASS);
+            assert_eq!(step(true, true, None), (Verdict::Swallow, Some(key)));
+            assert_eq!(step(true, true, None), KEPT, "{key:?} repeats");
+            assert_eq!(step(true, false, None), KEPT, "{key:?} still down");
+            assert_eq!(
+                step(false, false, None),
+                KEPT,
+                "the program never saw {key:?} go down"
+            );
+            assert_eq!(step(true, false, None), PASS, "{key:?} after the list");
+            assert_eq!(step(false, false, None), PASS);
+
+            assert_eq!(
+                step(true, true, Some(vk)),
+                PASS,
+                "{key:?} was down before the list opened"
+            );
+            assert_eq!(step(false, true, None), PASS);
+            assert_eq!(step(true, true, Some(ALT)), PASS, "Alt and {key:?}");
+            assert_eq!(step(false, true, Some(ALT)), PASS);
+            let injected = KeyEvent {
+                injected: true,
+                ..event(vk, true)
+            };
+            assert_eq!(hook.on_event(injected, true, |_| false), PASS);
+        }
+        assert_eq!(hook.on_event(event(Z, true), true, |_| false), PASS);
     }
 
     #[test]
@@ -2084,10 +2272,51 @@ mod tests {
         assert!(presses.is_over(press.number));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_paste_last_press_knows_its_own_release_even_when_refused_or_overtaken() {
+        let paste = KeyBind::new(Action::PasteLast, KeyMode::Start, KeyName::f9());
+        let dictate = KeyBind::new(Action::Dictate, KeyMode::Hold, KeyName::f10());
+        let (input, state) = HoldInput::new();
+        let mut presses = Presses::new(state);
+
+        input.key(0, &paste, true);
+        let held = presses.take().expect("the press");
+        assert!(presses.released(&held.release).now_or_never().is_none());
+        input.key(1, &dictate, true);
+        input.key(1, &dictate, false);
+        assert!(
+            !held.release.passed(),
+            "another key's release is not this one's"
+        );
+        input.key(0, &paste, false);
+        assert!(presses.released(&held.release).now_or_never().is_some());
+
+        presses.skip();
+        input.key(0, &paste, true);
+        presses.skip();
+        input.key(0, &paste, false);
+        assert!(
+            presses.take().is_none(),
+            "the release of a press that was refused asks for nothing"
+        );
+
+        tokio::time::advance(OVERTAKEN_PRESS).await;
+        input.key(0, &paste, false);
+        input.key(0, &paste, true);
+        let overtaken = presses.take().expect("a tap whose release came first");
+        assert!(overtaken.release.passed());
+
+        input.set_action(Action::PasteLast, true);
+        input.set_action(Action::PasteLast, false);
+        let command = presses.take().expect("the command's press");
+        assert!(command.release.passed(), "a command is a tap");
+        assert!(presses.take().is_none(), "one command is one press");
+    }
+
     #[test]
     fn a_key_that_is_no_hold_starts_a_capture_on_every_press_even_with_its_modifier_down() {
         let key = "Ctrl+F9";
-        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Toggle);
+        let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), false);
         let keyboard = |vk| vk == CTRL;
         let got: Vec<Decision> = [
             (CTRL, true),
@@ -2124,7 +2353,7 @@ mod tests {
             }),
             windows_lags in proptest::bool::ANY,
         ) {
-            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), KeyMode::Hold);
+            let mut hook = HoldHook::new(KeyName::parse(key).unwrap(), true);
             let mut keyboard = std::collections::BTreeSet::new();
             let mut program = std::collections::BTreeSet::new();
             let mut holding = false;

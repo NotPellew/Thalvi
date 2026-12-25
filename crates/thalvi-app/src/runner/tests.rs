@@ -30,6 +30,7 @@ mod fed;
 mod loading;
 mod microphone;
 mod notices;
+mod pick;
 mod publisher;
 mod requests;
 mod settle;
@@ -147,7 +148,18 @@ pub(super) struct TestHost(
     Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
     NextAudioFault,
     Option<super::command::Toggle>,
+    Front,
 );
+
+/// The window in front.
+#[derive(Clone)]
+struct Front(Arc<Mutex<&'static str>>);
+
+impl Default for Front {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new("Editor")))
+    }
+}
 
 impl TestHost {
     fn called(&self, call: &'static str) {
@@ -169,6 +181,7 @@ impl TestHost {
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
             None,
+            Front::default(),
         )
     }
 
@@ -183,6 +196,7 @@ impl TestHost {
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
             None,
+            Front::default(),
         )
     }
 
@@ -244,7 +258,7 @@ impl Host for TestHost {
     }
 
     fn capture_target(&self) -> Result<String, thalvi_desktop::host::HostError> {
-        Ok("Editor".to_owned())
+        Ok((*self.6.0.lock().unwrap()).to_owned())
     }
 
     fn deliver(
@@ -306,6 +320,11 @@ impl Host for TestHost {
         } else {
             "paste_keys:off"
         });
+        Ok(())
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), thalvi_desktop::host::HostError> {
+        self.called(if on { "list_keys:on" } else { "list_keys:off" });
         Ok(())
     }
 
@@ -604,6 +623,7 @@ struct FedRun {
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     host_calls: Arc<Mutex<Vec<&'static str>>>,
     audio_fault: NextAudioFault,
+    front: Front,
     texts: Arc<Mutex<Vec<String>>>,
     status: watch::Receiver<Status>,
     audio: watch::Receiver<AudioStatus>,
@@ -619,6 +639,7 @@ enum OnRebuild {
 struct FedOptions {
     config: DesktopConfig,
     history: Arc<History>,
+    drafts: Arc<Drafts>,
     recorder: Recorder,
     local: Option<Arc<dyn Preload>>,
     rebuild: Option<OnRebuild>,
@@ -634,6 +655,7 @@ impl Default for FedOptions {
         Self {
             config: feed_config(),
             history: Arc::new(History::at("unused-scripted-feed")),
+            drafts: Arc::default(),
             recorder: Recorder::disabled(),
             local: None,
             rebuild: None,
@@ -702,6 +724,7 @@ impl FedRun {
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let texts = Arc::new(Mutex::new(Vec::new()));
         let audio_fault = NextAudioFault::default();
+        let front = Front::default();
         let host = TestHost(
             Arc::clone(&host_calls),
             Arc::clone(&texts),
@@ -709,6 +732,7 @@ impl FedRun {
             Arc::new(Mutex::new(None)),
             Arc::clone(&audio_fault),
             options.stop_during_focus.then(|| link.command.clone()),
+            front.clone(),
         );
         let status = link.status_updates();
         let audio = link.audio_updates();
@@ -719,7 +743,7 @@ impl FedRun {
             lab,
             Arc::new(Delivery::new(host)),
             options.history,
-            Arc::new(Drafts::default()),
+            options.drafts,
         ));
         Self {
             link,
@@ -733,6 +757,7 @@ impl FedRun {
             feed,
             host_calls,
             audio_fault,
+            front,
             texts,
             status,
             audio,

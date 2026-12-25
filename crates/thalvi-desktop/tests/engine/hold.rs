@@ -7,7 +7,7 @@ use thalvi_desktop::control::{CommandCapture, command_input};
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::{CaptureError, CaptureOutcome, EngineState, WakeTrigger};
 use thalvi_desktop::frame::Frame;
-use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName, Refusal};
+use thalvi_desktop::hold::{Action, Cutoff, KeyBind, KeyMode, KeyName, Refusal};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::FakeCall;
 use thalvi_desktop::wake::WakeEvent;
@@ -620,7 +620,13 @@ async fn the_wake_word_starts_a_capture_only_with_wake_words_on_and_the_hold_key
         (OFF, None, WakeThenHold, Some(WakeTrigger::Key), false),
         ("{}", Some(false), Wake, None, false),
         (OFF, Some(true), Wake, Some(WakeTrigger::Capture), true),
-        (OFF, None, PasteLast, Some(WakeTrigger::PasteLast), false),
+        (
+            OFF,
+            None,
+            PasteLast,
+            Some(WakeTrigger::PasteLast(Cutoff::default())),
+            false,
+        ),
     ];
     LocalSet::new()
         .run_until(async {
@@ -647,7 +653,12 @@ async fn the_wake_word_starts_a_capture_only_with_wake_words_on_and_the_hold_key
                     settle().await;
                 }
                 if let Some(trigger) = expected {
-                    assert_eq!(finished(task).await, trigger, "case {case}");
+                    let heard = finished(task).await;
+                    let kind = std::mem::discriminant::<WakeTrigger>;
+                    assert_eq!(kind(&heard), kind(&trigger), "case {case}");
+                    if let WakeTrigger::PasteLast(release) = heard {
+                        assert!(release.passed(), "the paste-last command holds no key");
+                    }
                 } else {
                     assert!(!task.is_finished(), "case {case}: the wake word started it");
                     task.abort();

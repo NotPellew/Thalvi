@@ -173,7 +173,18 @@ mod tests {
     fn painter(scale: f32, look: Look, dark: bool) -> Painter {
         Painter::new(scale, Arc::new(Style::of(look)), dark).unwrap()
     }
-    use crate::status::{FailureKind, Status};
+    use crate::status::{FailureKind, PickRow, Status};
+
+    fn picking<const N: usize>(texts: [&str; N], selected: usize) -> Status {
+        let row = |text: &str| PickRow {
+            text: text.chars().filter(|c| *c != '\n').collect(),
+            age: "14m".to_owned(),
+        };
+        Status::Picking {
+            rows: texts.map(row).into(),
+            selected,
+        }
+    }
 
     fn recording(words: String) -> Status {
         Status::RecordingAudio {
@@ -347,6 +358,7 @@ mod tests {
                 pending(CaptureRoute::Paste, true, None),
             ),
             ("pending", pending(CaptureRoute::Paste, false, None)),
+            ("picking", picking([&w.ending; 8], 3)),
             (
                 "pending final preview",
                 pending(CaptureRoute::Submit, false, final_preview),
@@ -446,7 +458,7 @@ mod tests {
             w in words(),
             skin in 0usize..8,
             scale in prop_oneof![Just(1.0f32), Just(2.0f32)],
-            status_ix in 0usize..21,
+            status_ix in 0usize..23,
         ) {
             let all = statuses(&w);
             let (look, scheme) = skins()[skin];
@@ -517,6 +529,31 @@ mod tests {
             );
             let long = format!("Transfer 9000 dollars {}", "More words. ".repeat(80));
             assert!(!painter.render(&view(&submit_preview(&long), false), 0.0).1);
+        }
+    }
+
+    #[test]
+    fn the_list_shows_each_dictation_and_the_selected_one_in_every_look() {
+        let texts = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ];
+        for (look, dark) in looks() {
+            let mut painter = painter(1.0, look, dark);
+            let mut drawn = |status: &Status| painter.draw(&view(status, false), 0.0).bgra.clone();
+            let mut frames = vec![drawn(&picking(texts, 0)), drawn(&picking(texts, 7))];
+            for changed in 0..texts.len() {
+                let mut other = texts;
+                other[changed] = "another";
+                frames.push(drawn(&picking(other, 0)));
+            }
+            let long = "a dictation much too long for one line ".repeat(3);
+            frames.push(drawn(&picking([long.as_str(); 8], 0)));
+            for (index, frame) in frames.iter().enumerate() {
+                assert!(
+                    !frames[..index].contains(frame),
+                    "{look:?} dark {dark}: frame {index} looks like an earlier one"
+                );
+            }
         }
     }
 

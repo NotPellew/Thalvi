@@ -4,11 +4,12 @@ use std::io;
 use std::path::PathBuf;
 
 use serde_json::Value;
+use thalvi_desktop::hold::ListKey;
 
 use crate::agent::{Catalog, Request};
 use crate::startup::LOGIN_ARG;
 
-const USAGE: &str = "Usage: thalvi-desktop [toggle | pause | resume | cancel | hold-start | hold-end | write-start | write-end | key <row> down|up | control-toggle | paste-last | copy-error | state | status | watch [--json] | show [page] | quit | feed <wav-file> | models | model-download <wake|speech|chat> <name> | speech-check <json> | settings get | settings check <json> | settings set <json> | metrics summary | config-file]";
+const USAGE: &str = "Usage: thalvi-desktop [toggle | pause | resume | cancel | hold-start | hold-end | write-start | write-end | key <row> down|up | list-key up|down|enter|escape | control-toggle | paste-last | copy-error | state | status | watch [--json] | show [page] | quit | feed <wav-file> | models | model-download <wake|speech|chat> <name> | speech-check <json> | settings get | settings check <json> | settings set <json> | metrics summary | config-file]";
 
 /// The command line after the program name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +58,12 @@ impl Launch {
             ["key", row, edge @ ("down" | "up")] => Ok(Self::Ask(Request::Key {
                 row: row.parse().map_err(|_| USAGE.to_owned())?,
                 down: *edge == "down",
+            })),
+            ["list-key", name] => Ok(Self::Ask(Request::ListKey {
+                key: ListKey::ALL
+                    .into_iter()
+                    .find(|key| key.name() == *name)
+                    .ok_or_else(|| USAGE.to_owned())?,
             })),
             ["control-toggle"] => Ok(Self::Ask(Request::ControlToggle)),
             ["paste-last"] => Ok(Self::Ask(Request::PasteLast)),
@@ -108,6 +115,7 @@ impl Launch {
                         | "speech-check"
                         | "watch"
                         | "key"
+                        | "list-key"
                 ) =>
             {
                 open(false, Some(PathBuf::from(path)))
@@ -185,6 +193,14 @@ mod tests {
                     down: false,
                 }),
             ),
+            (
+                &["list-key", "escape"][..],
+                ask(Request::ListKey {
+                    key: ListKey::Escape,
+                }),
+            ),
+            (&["list-key"][..], Err(USAGE.to_owned())),
+            (&["list-key", "left"][..], Err(USAGE.to_owned())),
             (&["key"][..], Err(USAGE.to_owned())),
             (&["key", "-1", "down"][..], Err(USAGE.to_owned())),
             (&["key", "0", "start"][..], Err(USAGE.to_owned())),

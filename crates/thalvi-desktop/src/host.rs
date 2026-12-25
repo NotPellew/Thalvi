@@ -596,6 +596,13 @@ pub trait Host: Send + Sync {
     /// Whether this desktop offers the paste-keys switch, with the last problem in plain words.
     fn paste_keys_switch(&self) -> PasteKeys;
 
+    /// Gives Up, Down, Enter and Escape to the open list of recent dictations, or back to the
+    /// focused app. The presses arrive where the hold keys' do.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    fn list_keys(&self, on: bool) -> Result<(), HostError>;
+
     /// Closes the open input session, so the desktop's remote-control indicator goes off.
     ///
     /// # Errors

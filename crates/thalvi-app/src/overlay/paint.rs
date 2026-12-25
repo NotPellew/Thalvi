@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use cosmic_text::fontdb::{Database, ID as FontId, Style as FaceStyle};
 use cosmic_text::{
-    Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight,
-    Wrap,
+    Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
+    SwashCache, SwashContent, Weight, Wrap,
 };
 use thalvi_desktop::host::OverlayFrame;
 use thalvi_desktop::theme::overlay::{MONO, SANS};
@@ -550,11 +550,12 @@ fn rounded(left: f32, top: f32, width: f32, height: f32, radius: f32) -> Option<
     path.finish()
 }
 
-/// Where a run of text sits: one line from its left edge, or wrapped in a width, each line from
-/// its left edge or centred.
+/// Where a run of text sits: one line from its left edge, whole or cut to a width with an ellipsis,
+/// or wrapped in a width, each line from its left edge or centred.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Layout {
     Line,
+    Cut { width: f32 },
     Wrapped { width: f32 },
     Centred { width: f32 },
 }
@@ -662,13 +663,17 @@ impl Text {
             // Lines are centred when drawn; cosmic-text's own centring spreads the words apart.
             let width = match layout {
                 Layout::Line => None,
-                Layout::Wrapped { width } | Layout::Centred { width } => Some(width * scale),
+                Layout::Cut { width } | Layout::Wrapped { width } | Layout::Centred { width } => {
+                    Some(width * scale)
+                }
             };
-            buffer.set_wrap(if width.is_some() {
-                Wrap::Word
-            } else {
-                Wrap::None
+            buffer.set_wrap(match layout {
+                Layout::Line | Layout::Cut { .. } => Wrap::None,
+                Layout::Wrapped { .. } | Layout::Centred { .. } => Wrap::Word,
             });
+            if let Layout::Cut { .. } = layout {
+                buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+            }
             buffer.set_size(width, None);
             buffer.set_rich_text(
                 spans.iter().map(|(text, color)| {
@@ -802,7 +807,7 @@ impl Text {
             #[cfg(not(test))]
             let _ = line;
             let indent = match layout {
-                Layout::Line | Layout::Wrapped { .. } => 0.0,
+                Layout::Line | Layout::Cut { .. } | Layout::Wrapped { .. } => 0.0,
                 Layout::Centred { width } => ((width * scale - run.line_w) / 2.0).max(0.0),
             };
             for glyph in run.glyphs {

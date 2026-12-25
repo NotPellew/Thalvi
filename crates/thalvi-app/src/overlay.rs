@@ -1,6 +1,7 @@
 //! Runs the overlay thread, draws frames on the CPU and sends them to the desktop surface.
 
 mod aurora;
+mod list;
 mod module;
 mod neon;
 mod paint;
@@ -90,10 +91,11 @@ pub enum Visibility {
 
 impl Visibility {
     /// Shown from the wake word until the delivery has been confirmed, and briefly for a failure,
-    /// which `dismiss_error` can hide sooner. Final Submit still shows the exact text when disabled.
+    /// which `dismiss_error` can hide sooner. Final Submit and the list of recent dictations show
+    /// even when disabled.
     #[must_use]
     pub fn of(status: &Status, enabled: bool) -> Self {
-        if status.requires_final_preview() {
+        if status.needs_overlay() {
             return Self::Show;
         }
         if !enabled {
@@ -109,6 +111,7 @@ impl Visibility {
             Status::Starting { .. }
             | Status::Capturing { .. }
             | Status::RecordingAudio { .. }
+            | Status::Picking { .. }
             | Status::Pending { .. }
             | Status::Writing { .. }
             | Status::Thinking { .. }

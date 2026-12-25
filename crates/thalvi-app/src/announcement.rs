@@ -51,6 +51,9 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
         {
             Some("Writing".to_owned())
         }
+        Status::Picking { .. } if !matches!(previous, Status::Picking { .. }) => {
+            Some("Paste a recent dictation".to_owned())
+        }
         Status::CleaningUp { .. } => Some("Cleaning up".to_owned()),
         Status::Done {
             route: CaptureRoute::Control,

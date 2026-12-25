@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::device::{Export, Step};
+use thalvi_desktop::draft::Recent;
 use thalvi_desktop::engine::{EngineState, SubmitPreview};
 use thalvi_desktop::report::{UserError, causes};
 
@@ -20,6 +21,36 @@ pub struct LighterModel {
     pub name: &'static str,
     /// What Settings calls it.
     pub title: &'static str,
+}
+
+/// The most characters of a dictation the list keeps; the overlay cuts them to its own width.
+const PICK_CHARS: usize = 120;
+
+/// One line of the open list of recent dictations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickRow {
+    /// The start of the text, on one line.
+    pub text: String,
+    /// How long ago it was dictated, such as `14m`.
+    pub age: String,
+}
+
+impl PickRow {
+    /// The line for `dictation`, seen at `now_ms`.
+    #[must_use]
+    pub fn new(dictation: &Recent, now_ms: u64) -> Self {
+        let words: Vec<&str> = dictation.text.split_whitespace().take(PICK_CHARS).collect();
+        let minutes = now_ms.saturating_sub(dictation.timestamp_ms) / 60_000;
+        Self {
+            text: words.join(" ").chars().take(PICK_CHARS).collect(),
+            age: match minutes {
+                0 => "now".to_owned(),
+                1..60 => format!("{minutes}m"),
+                60..1440 => format!("{}h", minutes / 60),
+                _ => format!("{}d", minutes / 1440),
+            },
+        }
+    }
 }
 
 /// The status event's payload; its JSON form is the contract with the TypeScript UI.
@@ -47,6 +78,14 @@ pub enum Status {
         /// Overlay only. Settings and control clients receive no transcript.
         #[serde(skip)]
         preview: Option<String>,
+    },
+    /// The held paste-last key lists the recent dictations.
+    Picking {
+        /// Overlay only, newest first. Settings and control clients receive no transcript.
+        #[serde(skip)]
+        rows: Vec<PickRow>,
+        #[serde(skip)]
+        selected: usize,
     },
     Capturing {
         target: Option<String>,
@@ -159,6 +198,11 @@ impl Status {
     /// Whether the overlay must show these exact words before they are sent.
     pub(crate) const fn requires_final_preview(&self) -> bool {
         self.final_preview().is_some()
+    }
+
+    /// Whether the overlay shows this even when it is switched off: the user answers what it shows.
+    pub(crate) const fn needs_overlay(&self) -> bool {
+        self.requires_final_preview() || matches!(self, Self::Picking { .. })
     }
 
     /// The lighter model this failure offers, if any.
@@ -316,6 +360,8 @@ pub enum Mode {
     WakeDownload,
     /// The microphone is closed.
     Paused,
+    /// The held paste-last key lists the recent dictations, newest first.
+    Picking { rows: Vec<PickRow>, selected: usize },
     /// An accepted capture is being delivered.
     Delivering(CaptureRoute),
     /// The last capture was delivered, until the next one starts.
@@ -350,7 +396,7 @@ impl View {
             && matches!(self.engine, EngineState::Listening)
             && !matches!(
                 self.mode,
-                Mode::Paused | Mode::WakeDownload | Mode::Delivering(_)
+                Mode::Paused | Mode::WakeDownload | Mode::Picking { .. } | Mode::Delivering(_)
             )
         {
             return Some(Status::Loading {
@@ -385,6 +431,10 @@ impl View {
                 downloading: true,
             },
             (Mode::Paused, _) => Status::Paused,
+            (Mode::Picking { rows, selected }, _) => Status::Picking {
+                rows: rows.clone(),
+                selected: *selected,
+            },
             (Mode::Delivering(route), _) => Status::Working {
                 target,
                 route: *route,
@@ -962,6 +1012,16 @@ mod tests {
                 },
                 json!({"state": "recordingAudio"}),
             ),
+            (
+                Status::Picking {
+                    rows: vec![PickRow {
+                        text: "secret words".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                json!({"state": "picking"}),
+            ),
             (Status::Paused, json!({"state": "paused"})),
             (Status::Listening, json!({"state": "listening"})),
             (Status::KeyboardOnly, json!({"state": "keyboardOnly"})),
@@ -1130,6 +1190,7 @@ mod tests {
                 | Status::Starting { .. }
                 | Status::Capturing { .. }
                 | Status::RecordingAudio { .. }
+                | Status::Picking { .. }
                 | Status::Pending { .. }
                 | Status::Writing { .. }
                 | Status::Thinking { .. }
@@ -1157,6 +1218,30 @@ mod tests {
             sent, declared,
             "every status the app sends is a state of contract.ts's Status with the same fields, and only those"
         );
+    }
+
+    #[test]
+    fn a_line_of_the_list_is_the_start_of_the_text_and_its_age() {
+        for (text, minutes, line, age) in [
+            ("two\n\n lines\there ", 0, "two lines here", "now"),
+            ("a", 1, "a", "1m"),
+            ("a", 59, "a", "59m"),
+            ("a", 60, "a", "1h"),
+            ("a", 1_439, "a", "23h"),
+            ("a", 1_440, "a", "1d"),
+        ] {
+            let dictated = Recent {
+                text: text.to_owned(),
+                timestamp_ms: 5_000,
+            };
+            let row = PickRow::new(&dictated, 5_000 + minutes * 60_000 + 59_999);
+            assert_eq!((row.text.as_str(), row.age.as_str()), (line, age));
+        }
+        let long = Recent {
+            text: "ä".repeat(500),
+            timestamp_ms: 5_000,
+        };
+        assert_eq!(PickRow::new(&long, 0).text, "ä".repeat(PICK_CHARS));
     }
 
     #[test]

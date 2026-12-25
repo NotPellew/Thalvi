@@ -10,12 +10,13 @@ use thalvi_desktop::theme::overlay::{
 };
 
 use super::aurora::{Aurora, Mode};
+use super::list;
 use super::paint::{Canvas, Fill, Layout, Rgba, Style, Text, TextBounds};
 use super::view::{
     HEIGHT, SUBMIT_DRAFT_SURFACE, SUBMIT_DRAFT_TEXT, Tone, View, WIDTH, copies_text, done_message,
     spaced,
 };
-use crate::status::Status;
+use crate::status::{PickRow, Status};
 
 /// The pill theme and hit targets from the last frame.
 pub(super) struct Neon {
@@ -42,6 +43,11 @@ impl Neon {
 
     pub(super) fn draw(&mut self, canvas: &mut Canvas, text: &mut Text, view: &View) -> bool {
         canvas.clear();
+        if let Status::Picking { rows, selected } = &view.status {
+            self.cancel = None;
+            self.list(canvas, text, rows, *selected);
+            return true;
+        }
         let pill = self.pill(canvas, text, view);
         draft(view).is_some_and(|words| {
             card(
@@ -53,6 +59,33 @@ impl Neon {
                 pill.1 + pill.3 + art::GAP * self.theme.measures.spacing,
             )
         })
+    }
+
+    fn list(&self, canvas: &mut Canvas, text: &mut Text, rows: &[PickRow], selected: usize) {
+        let theme = &self.theme;
+        let left = art::SIDE;
+        let rect = (
+            left,
+            art::LIST_TOP,
+            WIDTH - 2.0 * left,
+            list::height(rows.len()),
+        );
+        shadow(canvas, rect, art::CARD_RADIUS, theme);
+        canvas.rect(rect, art::CARD_RADIUS, &Fill::Solid(theme.card));
+        canvas.outline(rect, art::CARD_RADIUS, theme.line, theme.measures.border);
+        let inset = art::DRAFT_INSETS.0;
+        list::draw(
+            canvas,
+            text,
+            theme.measures,
+            &list::Colors {
+                text: theme.fg,
+                muted: theme.muted,
+                accent: theme.accent,
+            },
+            (rows, selected),
+            (rect.0 + inset, rect.1, rect.2 - 2.0 * inset),
+        );
     }
 
     /// Draws the pill; its rectangle.
@@ -442,7 +475,8 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
         ),
         Status::Failed { headline, .. } => (Tone::Failed, words(headline), None),
         Status::Loading { notice, .. } => (Tone::Working, notice.clone(), None),
-        Status::Paused | Status::Listening | Status::KeyboardOnly => {
+        // The list takes the pill's place.
+        Status::Picking { .. } | Status::Paused | Status::Listening | Status::KeyboardOnly => {
             (Tone::Live, String::new(), None)
         }
     }

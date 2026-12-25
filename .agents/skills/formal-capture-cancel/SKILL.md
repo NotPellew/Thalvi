@@ -31,6 +31,9 @@ deferred reload after download, and waiting for an on-device load. Their mapped 
 switching, and closing one that went silent, happen after capture; notices, metrics and endpoint payload changes
 add no delivery path. `Control::Overlay` returns false from `Requests::ends`
 and leaves `ended` alone, so the model omits it.
+`Control::ListKey`, a key of the open list of recent dictations, is the same during a capture.
+That list and its paste (`runner/pick.rs`) belong to no capture, so they are outside this model;
+`runner/tests/pick.rs` checks that Cancel and pause close it without a paste.
 A queued `Control::Command` during another capture is received as `command`,
 which also leaves `ended` unchanged. The overlay still sends `Cancel` after
 revoking any command. The Control route has its own settlement and never

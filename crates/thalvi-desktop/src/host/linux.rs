@@ -18,7 +18,7 @@ use super::{
     InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference, RequestServer,
     Restored, WebUrl, WindowApp, channel,
 };
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 
@@ -241,11 +241,14 @@ impl Desktop {
     pub fn watch_hold_keys(
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
-            Session::Hyprland => Hyprland::watch_hold_keys(keys, on_change, on_problem),
-            Session::Gnome => Gnome::watch_hold_keys(keys, on_change, on_problem),
+            Session::Hyprland => {
+                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_problem)
+            }
+            Session::Gnome => Gnome::watch_hold_keys(keys, on_change, on_list_key, on_problem),
         }
     }
 
@@ -431,6 +434,13 @@ impl Host for Desktop {
         match self {
             Self::Hyprland(host) => host.paste_keys(on),
             Self::Gnome(host) => host.paste_keys(on),
+        }
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        match self {
+            Self::Hyprland(host) => host.list_keys(on),
+            Self::Gnome(host) => host.list_keys(on),
         }
     }
 

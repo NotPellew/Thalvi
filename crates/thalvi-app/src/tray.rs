@@ -58,7 +58,8 @@ impl Icon {
                 Self::Capturing
             }
             Status::Pending { .. } => Self::Pending,
-            Status::Working { .. }
+            Status::Picking { .. }
+            | Status::Working { .. }
             | Status::Transcribing { .. }
             | Status::Finishing { .. }
             | Status::CleaningUp { .. }
@@ -188,6 +189,7 @@ pub fn title(status: &Status) -> String {
             },
             seconds(*pause_ms)
         ),
+        Status::Picking { .. } => "choosing a dictation to paste".to_owned(),
         Status::Working { .. } => "working".to_owned(),
         Status::Transcribing { .. } => "transcribing".to_owned(),
         Status::Finishing { .. } => "finishing".to_owned(),
@@ -460,6 +462,17 @@ mod tests {
                 Status::KeyboardOnly,
                 Icon::Keyboard,
                 "Thalvi: listening (hold keys only)",
+            ),
+            (
+                Status::Picking {
+                    rows: vec![crate::status::PickRow {
+                        text: "secret words".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                Icon::Working,
+                "Thalvi: choosing a dictation to paste",
             ),
             (
                 Status::Starting {
