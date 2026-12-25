@@ -269,6 +269,34 @@ async fn a_released_buffered_hold_waits_as_long_as_its_recognizer_needs_for_the_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_buffered_upload_near_the_capture_limit_is_not_cut_off_by_the_limit() {
+    LocalSet::new()
+        .run_until(async {
+            // A 60 s capture limit; the hold is released at 55 s, five seconds before it.
+            let (mut rig, engine, frames) = Rig::new(r#"{"capture_limits": {"max": 60}}"#);
+            rig.server.buffer_audio();
+            // The final may take 30 s; the tail bounds the wait at 85.1 s.
+            rig.server.final_wait(ms(30_000));
+            let task = hold_task(engine, frames);
+            rig.hold().await;
+            rig.feed_until(2_000, Kind::Voice).await;
+            // Keep the microphone alive with quiet frames up to near the 60 s limit
+            // (which counts from CAPTURE_OPENS = 230 ms).
+            rig.feed_until(55_000, Kind::Quiet).await;
+            rig.release(55_100).await;
+            // The final arrives 15 s after the release, past the 60 s limit.
+            rig.at(55_100 + 15_000).await;
+            rig.finals("slow but in time").await;
+            assert_eq!(
+                finished(task).await,
+                accepted(CaptureRoute::Paste, "slow but in time"),
+                "the upload's own final wait bounds it, not the capture limit"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_release_skips_silence_when_the_session_flushes_on_end() {
     LocalSet::new()
         .run_until(async {
