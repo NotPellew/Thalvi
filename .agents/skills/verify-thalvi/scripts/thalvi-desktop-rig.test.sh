@@ -154,7 +154,7 @@ test_hyprland_startup() {
 # a fake clock, so host load cannot decide that case: sleeps return at once, and probe 151 moves the clock on;
 # shm: 1 when its Xwayland still offers MIT-SHM.
 test_gnome_startup() {
-  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 pid= gnome_rig=$rig
+  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 gnome_rig=$rig pid=
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
   stub=$fixture/stubs
   mkdir "$stub"
