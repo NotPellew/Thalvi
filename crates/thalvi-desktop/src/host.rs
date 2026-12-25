@@ -441,14 +441,19 @@ const LINK_POLLS: u32 = 60;
 
 /// Reads the menu `reference` is listed in with `selected` until its selected entry is that
 /// reference, pausing with `pause` between reads; whether it was before the wait ran out.
+/// Each `selected` call gets the time left of `LINK_WAIT`, so a frozen app cannot block past it.
 fn offered<E>(
     reference: Reference,
-    mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
+    mut selected: impl FnMut(&str, Duration) -> Result<Option<String>, E>,
     mut pause: impl FnMut(Duration),
 ) -> Result<bool, E> {
     let started = Instant::now();
     for _ in 0..LINK_POLLS {
-        if selected(reference.kind.menu())?
+        let remaining = LINK_WAIT.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        if selected(reference.kind.menu(), remaining)?
             .is_some_and(|entry| reference.kind.names(&entry, reference.number))
         {
             return Ok(true);
@@ -669,7 +674,7 @@ mod tests {
                     kind: References::T3PullRequest,
                     number: 1114,
                 },
-                |menu| {
+                |menu, _remaining| {
                     count += 1;
                     Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
                         (count >= after && list == menu).then(|| entry.to_owned())

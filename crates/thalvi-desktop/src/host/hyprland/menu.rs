@@ -1,7 +1,7 @@
 //! Picks a pull request from an app's open menu over AT-SPI, only once the menu shows it selected.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use xkbcommon::xkb::Keysym;
@@ -20,11 +20,12 @@ pub(super) struct Unreadable;
 
 /// Reads apps' menus.
 pub(super) trait Menus: Send + Sync {
-    /// The name of the selected item in the list named `list`, in the app that owns process `pid`.
+    /// The name of the selected item in the list named `list`, in the app that owns process `pid`,
+    /// within `timeout`.
     ///
     /// # Errors
-    /// [`Unreadable`] when the accessibility bus or the app's tree can't be reached.
-    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable>;
+    /// [`Unreadable`] when the accessibility bus or the app's tree can't be reached in time.
+    fn selected(&self, pid: u32, list: &str, timeout: Duration) -> Result<Option<String>, Unreadable>;
     /// Waits between two reads.
     fn pause(&self, pause: Duration);
 }
@@ -54,14 +55,15 @@ type MatchRule = (
 );
 
 /// The desktop's AT-SPI bus, opened on the first read and again after a read fails.
+#[derive(Clone)]
 pub(super) struct AtSpi {
-    bus: Mutex<Option<Connection>>,
+    bus: Arc<Mutex<Option<Connection>>>,
 }
 
 impl AtSpi {
     pub(super) fn new() -> Self {
         Self {
-            bus: Mutex::new(None),
+            bus: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -140,7 +142,26 @@ fn bit(index: u32, words: usize) -> Vec<i32> {
 }
 
 impl Menus for AtSpi {
-    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
+    fn selected(&self, pid: u32, list: &str, timeout: Duration) -> Result<Option<String>, Unreadable> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let this = self.clone();
+        let list = list.to_owned();
+        std::thread::spawn(move || {
+            let _ = tx.send(this.read_selected(pid, &list));
+        });
+        rx.recv_timeout(timeout).unwrap_or_else(|_| {
+            self.forget_bus();
+            Err(Unreadable)
+        })
+    }
+
+    fn pause(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+}
+
+impl AtSpi {
+    fn read_selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
         let bus = self.bus()?;
         let Some(app) = app_of(&bus, pid) else {
             self.forget_bus();
@@ -168,10 +189,6 @@ impl Menus for AtSpi {
                 .then(|| name(&bus, item))?
         }))
     }
-
-    fn pause(&self, pause: Duration) {
-        std::thread::sleep(pause);
-    }
 }
 
 impl<R: CommandRunner> Hyprland<R> {
@@ -183,7 +200,7 @@ impl<R: CommandRunner> Hyprland<R> {
     ) -> Result<Linking, HostError> {
         let found = offered(
             reference,
-            |list| self.menus.selected(target.pid, list),
+            |list, remaining| self.menus.selected(target.pid, list, remaining),
             |pause| self.menus.pause(pause),
         )
         .map_err(|Unreadable| {
@@ -230,10 +247,30 @@ pub(super) struct FakeMenu(pub(super) Result<Option<(u32, &'static str)>, Unread
 
 #[cfg(test)]
 impl Menus for FakeMenu {
-    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
+    fn selected(&self, pid: u32, list: &str, _timeout: Duration) -> Result<Option<String>, Unreadable> {
         Ok(self.0?.and_then(|(owner, item)| {
             (owner == pid && list == "Pull requests").then(|| item.to_owned())
         }))
+    }
+
+    fn pause(&self, _pause: Duration) {}
+}
+
+/// A menu whose app never answers: the read blocks past any timeout, as a frozen app's would.
+#[cfg(test)]
+pub(super) struct FrozenMenu;
+
+#[cfg(test)]
+impl Menus for FrozenMenu {
+    fn selected(&self, _pid: u32, _list: &str, timeout: Duration) -> Result<Option<String>, Unreadable> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _held = tx;
+            loop {
+                std::thread::park();
+            }
+        });
+        rx.recv_timeout(timeout).unwrap_or(Err(Unreadable))
     }
 
     fn pause(&self, _pause: Duration) {}
@@ -284,5 +321,35 @@ mod tests {
                 "{shows:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_frozen_app_ends_the_paste_within_the_limit_and_the_next_paste_works() {
+        let mut host = desktop(vec![row("0x1", 7, "t3", 0)], "0x1", "0x1");
+        host.menus = Box::new(FrozenMenu);
+        let reference = Reference {
+            kind: References::T3PullRequest,
+            number: 1114,
+        };
+        let target = window("0x1", 7, "t3");
+
+        let started = std::time::Instant::now();
+        let picked = host.pick_reference(&target, reference);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "paste took {elapsed:?}, past the 3 s limit"
+        );
+        assert_eq!(
+            picked,
+            Err(HostError::Unsupported(format!(
+                "Thalvi can't read this app's pull request menu, so the number stays as text. {HINT}"
+            )))
+        );
+
+        host.menus = Box::new(FakeMenu(Ok(Some((7, "Open #1114 title")))));
+        let picked = host.pick_reference(&target, reference);
+        assert_eq!(picked, Ok(Linking::Linked));
     }
 }
