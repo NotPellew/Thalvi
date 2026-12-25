@@ -252,12 +252,12 @@ struct Edit<'a> {
 fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
     let (before, after) = (heard.len(), wrote.len());
     let mut table = vec![vec![0usize; after + 1]; before + 1];
-    for i in (0..before).rev() {
-        for j in (0..after).rev() {
-            table[i][j] = if key(heard[i]) == key(wrote[j]) {
-                table[i + 1][j + 1] + 1
+    for i in 1..=before {
+        for j in 1..=after {
+            table[i][j] = if key(heard[i - 1]) == key(wrote[j - 1]) {
+                table[i - 1][j - 1] + 1
             } else {
-                table[i + 1][j].max(table[i][j + 1])
+                table[i - 1][j].max(table[i][j - 1])
             };
         }
     }
@@ -268,16 +268,12 @@ fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
             ops.push((i - 1, false, false));
             i -= 1;
             j -= 1;
+        } else if table[i - 1][j] >= table[i][j - 1] {
+            ops.push((i - 1, true, false));
+            i -= 1;
         } else {
-            let tie = table[i - 1][j] == table[i][j - 1];
-            let heard_matches_later = wrote[..j].iter().any(|word| key(word) == key(heard[i - 1]));
-            if table[i - 1][j] > table[i][j - 1] || (tie && !heard_matches_later) {
-                ops.push((i - 1, true, false));
-                i -= 1;
-            } else {
-                ops.push((j - 1, false, true));
-                j -= 1;
-            }
+            ops.push((j - 1, false, true));
+            j -= 1;
         }
     }
     while i > 0 {
