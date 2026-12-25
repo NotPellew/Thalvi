@@ -917,8 +917,8 @@ async fn a_waiting_update_is_dropped_without_stopping_the_app_once_the_install_c
         }
     );
     assert_eq!(rig.host.log().asked.len(), 1, "the app is not stopped");
-    assert!(rig.fake.script().installs.is_empty());
-    assert!(rig.host.log().relaunches.is_empty());
+    assert_eq!(rig.fake.script().installs.len(), 0);
+    assert_eq!(rig.host.log().relaunches.len(), 0);
     assert!(!rig.task.is_finished(), "the app keeps running");
 }
 
