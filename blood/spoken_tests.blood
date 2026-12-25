@@ -31,7 +31,7 @@ priv fn spans(marked: Marked) -> str {
 test "spoken commands need the whole phrase and space themselves" {
     let wrong: Vec<str> = []
     for (said, expected) in SPOKEN {
-        let written = spoken_marks(Marked { text: said.clone() }, true, true).text.clone()
+        let written = spoken_marks(Marked { text: said.clone() }, true, true, .English, Set.new()).text.clone()
         if written != expected { wrong.push("$said => $written") }
     }
     assert std.text.join(wrong, "; ") == ""
@@ -39,9 +39,9 @@ test "spoken commands need the whole phrase and space themselves" {
 
 test "layout and symbols are separate, and replacements stay as written" {
     let said = Marked { text: "first new line protected comma next", kept: [(15, 24)] }
-    assert spans(spoken_marks(said.clone(), false, false)) == "first new line protected comma next| 15-24"
-    assert spans(spoken_marks(said.clone(), true, false)) == "first\nprotected comma next| 5-6 6-15"
-    assert spans(spoken_marks(said.clone(), false, true)) == "first new line protected, next| 15-24 24-25"
+    assert spans(spoken_marks(said.clone(), false, false, .English, Set.new())) == "first new line protected comma next| 15-24"
+    assert spans(spoken_marks(said.clone(), true, false, .English, Set.new())) == "first\nprotected comma next| 5-6 6-15"
+    assert spans(spoken_marks(said.clone(), false, true, .English, Set.new())) == "first new line protected, next| 15-24 24-25"
     let quoted = Marked { text: "quote comma  unquote", kept: [(6, 13)] }
-    assert spans(spoken_marks(quoted.clone(), true, true)) == "\"comma  \"| 0-1 1-8 8-9"
+    assert spans(spoken_marks(quoted.clone(), true, true, .English, Set.new())) == "\"comma  \"| 0-1 1-8 8-9"
 }

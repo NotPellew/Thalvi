@@ -10,6 +10,28 @@ priv const ENGLISH_ORDINALS: [str; 31] = ["first", "second", "third", "fourth", 
     "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth", "fortieth",
     "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth", "hundredth", "thousandth", "millionth", "billionth"]
 
+/// How a number is read: as prose, or as the reference after a spoken "#", which is never a time, a year or grouped.
+@derive(Copy, Eq)
+priv enum Form { Prose, Reference }
+
+/// The number `text` starts with as a reference, such as that of an issue, and where it ends. Digits the recognizer wrote
+/// count in every language.
+pub fn reference_at(text: str, tongue: Tongue, listed: Set<str>) -> Option<(u64, str)> {
+    // The German words include runs of digits.
+    let words = number_words(text, .German)
+    if words.is_empty() || words[0].start > 0 { return .None }
+    if tongue != Tongue.Other && number_at(text, words, 0, tongue, listed, .Reference) is .Some((used, digits)) { return .Some((words[used - 1].end, digits.clone())) }
+    if is_digit(words[0].lower.byte(0).to_u32()) && stands_alone(text, words[0]) { .Some((words[0].end, ungrouped(words[0].lower))) } else { .None }
+}
+
+/// Written digits without thousands separators or the colon of a time. Other points and commas stay: "2.5".
+priv fn ungrouped(digits: str) -> str {
+    let out = digits.replace(":", "")
+    let groups = digits.replace(",", ".").split(".")
+    for i in 0..groups.len() { if (i == 0 && groups[i].len() > 3) || (i > 0 && groups[i].len() != 3) { return out } }
+    out.replace(",", "").replace(".", "")
+}
+
 /// The text with its number words as digits, and how many numbers those were. What is kept and the words of `listed` stay as they are.
 pub fn digits_written(marked: Marked, tongue: Tongue, listed: Set<str>) -> (str, u64) {
     if tongue == Tongue.Other { return (marked.text.clone(), 0) }
@@ -31,7 +53,7 @@ priv fn write_numbers(mut out: str, text: str, tongue: Tongue, listed: Set<str>)
     let copied: u64 = 0
     let at: u64 = 0
     while at < words.len() {
-        if number_at(text, words, at, tongue, listed) is .Some((used, digits)) {
+        if number_at(text, words, at, tongue, listed, .Prose) is .Some((used, digits)) {
             out.push(text[copied..words[at].start])
             out.push(digits)
             at += used
@@ -72,7 +94,7 @@ priv fn number_words(text: str, tongue: Tongue) -> Vec<NumberWord> {
 }
 
 /// The number that starts with the word `at`: how many words it takes, and its digits.
-priv fn number_at(text: str, words: [NumberWord], at: u64, tongue: Tongue, listed: Set<str>) -> Option<(u64, str)> {
+priv fn number_at(text: str, words: [NumberWord], at: u64, tongue: Tongue, listed: Set<str>, form: Form) -> Option<(u64, str)> {
     if !stands_alone(text, words[at]) || listed.contains(words[at].lower) || !starts_number(tongue, words[at].lower) { return .None }
     let phrase: Vec<str> = [words[at].lower.clone()]
     for i in at + 1..words.len() {
@@ -82,9 +104,14 @@ priv fn number_at(text: str, words: [NumberWord], at: u64, tongue: Tongue, liste
         if !is_letter(next.decode_char(0).c) && !stands_alone(text, words[i]) { break }
         phrase.push(next.clone())
     }
-    let .Some((used, digits)) = (if tongue == Tongue.German { german_number(phrase) } else { english_number(phrase) }) else { return .None }
+    let found = match form {
+        .Prose => if tongue == Tongue.German { german_number(phrase) } else { english_number(phrase) }
+        .Reference => if tongue == Tongue.German { german_reference(phrase) } else { english_reference(phrase) }
+    }
+    let .Some((used, digits)) = found else { return .None }
     let last = at + used - 1
-    let stays = if tongue == Tongue.German { german_stays(text, words, at, last, listed) } else { english_stays(text, words, at, last) }
+    let stays = if form == Form.Reference { tongue == Tongue.English && joins_ordinal(words[last].lower) && is_before_ordinal(text, words, last) }
+        else if tongue == Tongue.German { german_stays(text, words, at, last, listed) } else { english_stays(text, words, at, last) }
     if stays || !stands_alone(text, words[last]) { .None } else { .Some((used, digits)) }
 }
 
@@ -100,7 +127,7 @@ priv fn is_glue(c: std.text.Char) -> bool { c == 0x2d || std.text.is_alphanumeri
 pub fn is_spaced(text: str, words: [NumberWord], first: u64, second: u64) -> bool { is_blank(text[words[first].end..words[second].start]) }
 
 priv fn starts_number(tongue: Tongue, word: str) -> bool {
-    if tongue == Tongue.German { return german_value(word).is_some() || german_hyphen_digits(word).is_some() || german_digits(word).is_some() }
+    if tongue == Tongue.German { return german_value(word).is_some() || german_hyphen_digits(word).is_some() || german_digits(word).is_some() || german_hundreds(word).is_some() }
     if word.contains("-") {
         let at = word.find("-") ?? 0
         return english_ten(word[0..at]).is_some() && english_unit(word[at + 1..word.len()]).is_some()
@@ -234,6 +261,43 @@ priv fn english_number(words: [str]) -> Option<(u64, str)> {
     .Some((used, grouped(value, ",")))
 }
 
+/// The same for a reference.
+priv fn english_reference(words: [str]) -> Option<(u64, str)> {
+    let .Some((value, used)) = english_prefix(words) else { return .None }
+    let after = phrase_word(words, used)
+    if after == "percent" { return .Some((used + 1, "$value%")) }
+    if after == "point" {
+        let fraction = digit_run(words[used + 1..words.len()], { word => english_unit(word) })
+        // "hashtag five point out": the reference ends before "point".
+        if !fraction.is_empty() { return .Some((used + 1 + fraction.len(), "$value.$fraction")) }
+    }
+    for word in words[0..used] { if word == "hundred" || english_scale(word).is_some() { return .Some((used, "$value")) } }
+    if english_hundreds(words) is .Some((taken, digits)) { .Some((taken, digits.clone())) } else { english_joined(words) }
+}
+
+/// A number said in hundreds from ten up: "twelve hundred and five" is 1205.
+priv fn english_hundreds(words: [str]) -> Option<(u64, str)> {
+    let .Some((hundreds, at)) = english_two_digits(words, 99) else { return .None }
+    if phrase_word(words, at) != "hundred" { return .None }
+    let from = if phrase_word(words, at + 1) == "and" { at + 2 } else { at + 1 }
+    if english_below_100(words[from..words.len()]) is .Some((rest, more)) { .Some((from + more, "${hundreds * 100 + rest}")) } else { .Some((at + 1, "${hundreds * 100}")) }
+}
+
+/// The digits of numbers under a hundred said in a row: "eleven ninety five" is 1195 and "three oh five" is 305.
+priv fn english_joined(words: [str]) -> Option<(u64, str)> {
+    let digits = ""
+    let at: u64 = 0
+    while true {
+        let from = at
+        while phrase_word(words, from) == "oh" { from += 1 }
+        let .Some((value, used)) = english_below_100(words[from..words.len()]) else { break }
+        digits.push("0".repeat(from - at))
+        digits.push_u64(value)
+        at = from + used
+    }
+    if at > 0 { .Some((at, digits)) } else { .None }
+}
+
 /// The digits of the single digits said at the start of `words`.
 pub fn digit_run(words: [str], value_of: |str| -> Option<u64>) -> str {
     let digits = ""
@@ -257,11 +321,18 @@ pub fn grouped(value: u64, separator: str) -> str {
     out
 }
 
+/// "twenty second" is an ordinal, so its first word stays; "twenty seconds" is a unit.
+priv fn is_before_ordinal(text: str, words: [NumberWord], last: u64) -> bool {
+    last + 1 < words.len() && index_in(ENGLISH_ORDINALS, words[last + 1].lower).is_some() && is_spaced(text, words, last, last + 1)
+}
+
+/// After a reference only these make one number with an ordinal: "#5 first" is two things.
+priv fn joins_ordinal(word: str) -> bool { word == "hundred" || english_ten(word).is_some() || english_scale(word).is_some() }
+
 /// Whether the number from `at` to `last` stays words: a lone "one" outside a "to" range, "the other two",
 /// "half past three" and the start of an ordinal.
 priv fn english_stays(text: str, words: [NumberWord], at: u64, last: u64) -> bool {
-    // "twenty second" is an ordinal, so its first word stays; "twenty seconds" is a unit.
-    if last + 1 < words.len() && index_in(ENGLISH_ORDINALS, words[last + 1].lower).is_some() && is_spaced(text, words, last, last + 1) { return true }
+    if is_before_ordinal(text, words, last) { return true }
     let previous = if at > 0 { words[at - 1].lower.clone() } else { "" }
     if previous == "other" || previous == "no" { return true }
     if (previous == "past" || previous == "to") && at > 1 && (words[at - 2].lower == "half" || words[at - 2].lower == "quarter") { return true }

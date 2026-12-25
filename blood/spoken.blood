@@ -54,14 +54,14 @@ priv fn command_single(said: str, layout: bool, symbols: bool) -> Option<Command
     }
 }
 
-/// Turns spoken commands for `layout` and `symbols` into what they name. What they insert is kept as well.
-pub fn spoken_marks(move marked: Marked, layout: bool, symbols: bool) -> Marked {
-    if !layout && !symbols { return marked }
-    let edits = find_edits(marked, layout, symbols)
+/// Turns spoken commands for `layout` and `symbols` into what they name. What they insert is kept as well. A hashtag directly
+/// before a number needs no switch: together they are one reference, "#1195".
+pub fn spoken_marks(move marked: Marked, layout: bool, symbols: bool, tongue: Tongue, listed: Set<str>) -> Marked {
+    let edits = find_edits(marked, layout, symbols, tongue, listed)
     if edits.len() == 0 { marked } else { with_edits(marked, edits) }
 }
 
-priv fn find_edits(marked: Marked, layout: bool, symbols: bool) -> Vec<Edit> {
+priv fn find_edits(marked: Marked, layout: bool, symbols: bool, tongue: Tongue, listed: Set<str>) -> Vec<Edit> {
     let text: view str = marked.text
     let edits: Vec<Edit> = []
     let words = word_spans(text)
@@ -75,6 +75,11 @@ priv fn find_edits(marked: Marked, layout: bool, symbols: bool) -> Vec<Edit> {
         let (floor, ceiling) = room(marked, start)
         if end > ceiling { continue }
         let said = lower_case(text[start..end])
+        if numbered_hashtag(text, words, index, said, ceiling, tongue, listed) is .Some((until, digits)) {
+            edits.push(Edit { start, end: until, mark: Mark.prefix("#$digits") })
+            while next < words.len() && words[next].0 < until { next += 1 }
+            continue
+        }
         let command: Option<Command> = .None
         if index + 1 < words.len() {
             let (from, to) = words[index + 1]
@@ -104,6 +109,19 @@ priv fn find_edits(marked: Marked, layout: bool, symbols: bool) -> Vec<Edit> {
     }
     edits.sort_by { (a: Edit, b: Edit) -> Ordering => a.start.cmp(b.start) }
     edits
+}
+
+/// The end and digits of a hashtag, the word `index` that is `said`, and the number directly after it. A comma or colon between
+/// them is the recognizer's; the end of a sentence separates them.
+priv fn numbered_hashtag(text: str, words: [(u64, u64)], index: u64, said: str, ceiling: u64, tongue: Tongue, listed: Set<str>) -> Option<(u64, str)> {
+    let (_, at) = words[index]
+    if said == "hash" && index + 1 < words.len() {
+        let (from, to) = words[index + 1]
+        if to > ceiling || !is_blank(text[at..from]) || lower_case(text[from..to]) != "sign" { return .None }
+        at = to
+    } else if said != "hashtag" { return .None }
+    while at < ceiling && (std.text.is_whitespace(text.decode_char(at).c) || is_one_of(",:;", text.decode_char(at).c)) { at += text.decode_char(at).len }
+    if reference_at(text[at..ceiling], tongue, listed) is .Some((length, digits)) { .Some((at + length, digits.clone())) } else { .None }
 }
 
 /// The stretch around `at` that no kept part reaches into.

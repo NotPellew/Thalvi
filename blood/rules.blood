@@ -127,10 +127,10 @@ pub fn Rules.format(r: Rules, text: str) -> str {
 
 /// The same, with how many numbers it wrote as digits.
 pub fn Rules.format_counting(r: Rules, text: str) -> (str, u64) {
-    let ascii = text.is_ascii()
-    let marked = spoken_marks(replaced(text, r.replacements), r.layout, r.symbols)
+    let tongue = Tongue.of(r.language, text.is_ascii())
+    let marked = spoken_marks(replaced(text, r.replacements), r.layout, r.symbols, tongue, r.words)
     if !r.numbers { return (marked.text.clone(), 0) }
-    digits_written(marked, Tongue.of(r.language, ascii), r.words)
+    digits_written(marked, tongue, r.words)
 }
 
 /// Shapes formatted text in the chosen dictation style: the last step before a paste.

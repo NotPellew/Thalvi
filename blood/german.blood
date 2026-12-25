@@ -126,12 +126,48 @@ pub fn german_number(words: [str]) -> Option<(u64, str)> {
     if german_version(words) is .Some((used, version)) { return .Some((used, version.clone())) }
     if is_german_article(first) { return .None }
     let .Some(value) = german_value(first) else { return .None }
-    if second == "prozent" { return .Some((2, "${grouped(value, ".")} %")) }
+    if german_percentage(words) is .Some((used, digits)) { return .Some((used, digits.clone())) }
     if second == "komma" {
         let fraction = digit_run(words[2..words.len()], { word => german_unit(word) })
         return if fraction.is_empty() { .None } else { .Some((2 + fraction.len(), "${grouped(value, ".")},$fraction")) }
     }
     .Some((1, grouped(value, ".")))
+}
+
+priv fn german_percentage(words: [str]) -> Option<(u64, str)> {
+    if phrase_word(words, 1) != "prozent" { return .None }
+    if german_value(words[0]) is .Some(value) { .Some((2, "${grouped(value, ".")} %")) } else { .None }
+}
+
+/// The same for a reference: one value, or numbers under a hundred said in a row, so "elf fünfundneunzig" is 1195.
+pub fn german_reference(words: [str]) -> Option<(u64, str)> {
+    if german_version(words) is .Some((used, digits)) { return .Some((used, digits.clone())) }
+    if german_percentage(words) is .Some((used, digits)) { return .Some((used, digits.clone())) }
+    let out = ""
+    let count: u64 = 0
+    for word in words {
+        if german_hyphen_digits(word) is .Some(code) { out.push(code) } else {
+            if word != "eins" && is_german_article(word) { break }
+            let found = if german_value(word) is .Some(v) { Option.Some(v) } else { german_hundreds(word) }
+            let .Some(value) = found else { break }
+            if count > 0 && value >= 100 { break }
+            out.push_u64(value)
+            if value >= 100 { return .Some((1, out)) }
+        }
+        count += 1
+    }
+    if count > 0 { .Some((count, out)) } else { .None }
+}
+
+/// A number said in hundreds from ten up, as in "elfhundertfünfundneunzig". Prose keeps it as words.
+pub fn german_hundreds(word: str) -> Option<u64> {
+    if !word.contains("hundert") { return .None }
+    let at = word.find("hundert") ?? 0
+    let .Some(hundreds) = german_below_100(word[0..at]) else { return .None }
+    if hundreds < 10 || hundreds >= 100 { return .None }
+    let rest = word[at + 7..word.len()]
+    if rest.is_empty() { return .Some(hundreds * 100) }
+    if german_below_100(rest) is .Some(value) && value < 100 { .Some(hundreds * 100 + value) } else { .None }
 }
 
 /// A version said with "Punkt" between its numbers: "drei Punkt zehn Punkt eins" is "3.10.1". One of digits alone

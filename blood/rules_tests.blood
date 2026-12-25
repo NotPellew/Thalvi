@@ -34,6 +34,57 @@ test "replacements match whole words once, and numbers around them become digits
     assert std.text.join(wrong, "; ") == ""
 }
 
+/// What was said, the language, and what is written with both switches off, with only numbers as digits, and with symbols too.
+/// The rows are Thalvi's own.
+priv const HASHTAGS: [(str, str, str, str, str); 33] = [
+    ("see hashtag 1195 please", "", "see #1195 please", "see #1195 please", "see #1195 please"),
+    ("Hashtag, 1195.", "", "#1195.", "#1195.", "#1195."),
+    ("hashtag eleven ninety five", "", "#1195", "#1195", "#1195"),
+    ("hashtag one", "", "#1", "#1", "#1"),
+    ("hashtag twelve thousand five hundred", "", "#12500", "#12500", "#12500"),
+    ("look at PR hash sign 7", "", "look at PR #7", "look at PR #7", "look at PR #7"),
+    ("Hashtag elfhundertfünfundneunzig", "de", "#1195", "#1195", "#1195"),
+    ("see hashtag topic", "", "see hashtag topic", "see hashtag topic", "see #topic"),
+    ("two hashtags", "", "two hashtags", "2 hashtags", "2 hashtags"),
+    ("hashtag three thirty", "", "#330", "#330", "#330"),
+    ("hashtag twelve oh five", "", "#1205", "#1205", "#1205"),
+    ("hashtag thirty five fifty", "", "#3550", "#3550", "#3550"),
+    ("hashtag twelve hundred", "", "#1200", "#1200", "#1200"),
+    ("hashtag 12,500", "", "#12500", "#12500", "#12500"),
+    ("Hashtag 12.500", "de", "#12500", "#12500", "#12500"),
+    ("hashtag 3:30", "", "#330", "#330", "#330"),
+    ("Hashtag zwölftausendfünfhundert", "de", "#12500", "#12500", "#12500"),
+    ("Hashtag elf fünfundneunzig", "de", "#1195", "#1195", "#1195"),
+    ("Hashtag eins", "de", "#1", "#1", "#1"),
+    ("Hashtag drei Uhr", "de", "#3 Uhr", "#3 Uhr", "#3 Uhr"),
+    ("hashtag 1195", "es", "#1195", "#1195", "#1195"),
+    ("hashtag five, hashtag six and seven", "", "#5, #6 and seven", "#5, #6 and 7", "#5, #6 and 7"),
+    ("hashtag five point out two bugs", "", "#5 point out two bugs", "#5 point out 2 bugs", "#5 point out 2 bugs"),
+    ("hashtag five first", "", "#5 first", "#5 first", "#5 first"),
+    ("hashtag two point five", "", "#2.5", "#2.5", "#2.5"),
+    ("Hashtag fünf Komma zwei", "de", "#5 Komma zwei", "#5 Komma 2", "#5, 2"),
+    ("hashtag 5G", "", "hashtag 5G", "hashtag 5G", "#5G"),
+    ("hashtag a topic", "", "hashtag a topic", "hashtag a topic", "#a topic"),
+    ("hashtag twenty second", "", "hashtag twenty second", "hashtag twenty second", "#twenty second"),
+    ("Hashtag ein Thema", "de", "Hashtag ein Thema", "Hashtag ein Thema", "#ein Thema"),
+    ("Is it a hashtag? 5 people asked", "", "Is it a hashtag? 5 people asked", "Is it a hashtag? 5 people asked", "Is it a #5 people asked"),
+    ("hashtag alias, my tag 5", "", "hashtag two, hashtag 5", "hashtag two, hashtag 5", "#two, hashtag 5"),
+    ("hashtag five comma slash", "", "#5 comma slash", "#5 comma slash", "#5,/"),
+]
+
+test "a hashtag before a number is written as plain digits, whatever the switches" {
+    let wrong: Vec<str> = []
+    for (said, language, off, digits, on) in HASHTAGS {
+        for (numbers, symbols, expected) in [(false, false, off.clone()), (true, false, digits.clone()), (true, true, on.clone())] {
+            let rules = Rules.from_settings("{\"stt\": {\"replacements\": [{\"heard\": \"alias\", \"written\": \"two\"}, {\"heard\": \"my tag\", \"written\": \"hashtag\"}]}, \"writing\": {\"numbers_as_digits\": $numbers, \"spoken_symbols\": $symbols}}")?
+            if !language.is_empty() { rules.language = .Some(language.clone()) }
+            let written = rules.format(said)
+            if written != expected { wrong.push("$said, $numbers, $symbols => $written") }
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
 test "settings choose the rules, and leave out what is off by default" {
     let said = "um get hub new line two hashtag"
     let own = Rules.from_settings("{}")?
