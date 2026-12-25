@@ -921,7 +921,7 @@ function recordKey(
     }
   };
   for (const notice of others) say(notice, "");
-  prompt.textContent = "Press the new key. Escape cancels.";
+  say(prompt, "Press the new key. Escape cancels.");
   busy(start, true);
   start.focus();
   window.addEventListener("keydown", record, true);
@@ -978,7 +978,7 @@ function keybindRow(
     mode.field.disabled = fixed;
   };
   const clear = (): void => {
-    applied.textContent = "";
+    say(applied, "");
     say(problem, "");
   };
   const change = (edit: (row: KeyBind) => KeyBind, explain?: (reason: string) => string): Promise<void> => {
@@ -988,7 +988,7 @@ function keybindRow(
       if (row === undefined) return;
       next.keys[index] = edit(row);
     }, explain === undefined ? {} : { explain }).then(() => {
-      applied.textContent = APPLIED_TEXT;
+      say(applied, APPLIED_TEXT);
       describe(settings.keys[index] ?? bind);
     });
   };
@@ -1101,7 +1101,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
       applied,
       [problem],
       (name) => {
-        applied.textContent = "";
+        say(applied, "");
         apply((next) => {
           next.keys.push({ action: "dictate", mode: "hold", key: name });
         }, { explain: (reason) => keyNotice(reason, name) }).then(
@@ -1114,7 +1114,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
         );
       },
       () => {
-        applied.textContent = "";
+        say(applied, "");
       },
     );
   });
@@ -1167,7 +1167,7 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
         void apply((next) => {
           next.control_key = name;
         }, { explain: (reason) => keyNotice(reason, name) }).then(() => {
-          applied.textContent = APPLIED_TEXT;
+          say(applied, APPLIED_TEXT);
           describe();
         }, (error: unknown) => {
           say(problem, errorText(error));
