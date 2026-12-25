@@ -23,7 +23,7 @@
     "crates/thalvi-app/src/runner/settle.rs": {
       "items": {
         "Runner::capture": "56fa8006f7716a8f5d20dd0b2aa8132fda6cc4949b3e27e2411d83e64985582f",
-        "Settling::settle": "a1ace3eb3632e44962b795b80a0747a6efc8af4a85e1031fc6718b8724e828e2",
+        "Settling::settle": "60177858698c94f52b9805f7fa6983d11f3167db6409cbf91a8af91eb3bf73f4",
         "Settling": "6520b3df1dfb23f8e1183eebec7223010bc4b21f9d8e7b9e10e1bc4a2db4abba",
         "Settling::start_watch": "57816277c7519278e1c095fa01a88afb9f79992bb992085d7ca1a4bcb2806ae0",
         "Settling::keep": "52cc18f3771651cddd9b94419b359c604f342679eaff2b0ce9bb8574e6be14b0",
@@ -50,9 +50,10 @@
     },
     "crates/thalvi-desktop/src/engine/conclude.rs": {
       "items": {
-        "Engine::conclude": "9249b6d19141c69dad6195e7dd6289a9663a97e41a24a45b215c428cddd1648d",
+        "Engine::conclude": "42c60ee9ef0e535455d148a4c2dc89bef27edba3365c15204f291249ebfd6c14",
+        "Engine::play_ending_cue": "accbd4daa7c815be6ce8173619bd589a2f0ab308ba895164bf08603984f03d57",
         "Engine::end_cue": "2cb629c9de389e01275bf142df89e3742e5fb91417adcfdd18363bafd4a91324",
-        "Engine::end_with": "1561f6fdce8f003719ca0f29243d46237f9a52e27841bf128a81be1c882898c4",
+        "Engine::end_with": "b25ba7a85b0e0bd3d3dd36b81f29090485461769984a516168e56be832840fd6",
         "Engine::prepare_submit": "cd922788d7c3adb47ef5c8b6efad77f3319f93948f063fa4c406f8e620fa7089",
         "Engine::cleans_dictation": "489d41e472ea4e570a4b52fd42fe5ec092bba714eb13fbe5673bc12ff1559a81",
         "Engine::format_final_text": "80fbe3b45e56e1dd5947d1146e6902b34edbca1ff75f4a04f371d8db342d6774",
@@ -95,7 +96,7 @@
     },
     "crates/thalvi-desktop/src/engine/start.rs": {
       "items": {
-        "Engine::capture": "9991d99a77b2d720fa26332adf9e50cc5e0c0d7fb2be54e35842bc304ed606d6",
+        "Engine::capture": "5cbeb172c03788f08909c2c6753f0c67f4324091000a010f259a94b1ced2dfd4",
         "Engine::start": "ddacf89cace2f3c42183d1a4cc0094fffbb5e6089b3dc1aedf1211527e984c57",
         "download_started": "8f78c2386e533c1605fa850ba3b405a3d673840b43288ef8ca6c4592efad281a",
         "Engine::capture_control": "10164941d097ff5bc16f1091cef9ba989220e1b587b79f1aee2896837dbdca1b"

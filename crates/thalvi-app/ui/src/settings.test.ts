@@ -3266,6 +3266,14 @@ describe("writing", () => {
       await settle();
       expect(notice()).toBe("writing.openings has a blank prompt for “write me an email”.");
       expect(promptOf("write me an email").value).toBe("  ");
+      const prompt = promptOf("write me an email");
+      expect(rows().textContent).not.toContain("Applied.");
+      prompt.dispatchEvent(new Event("blur"));
+      await settle();
+      expect(withEndpoint.backend.saveSettings).toHaveBeenCalledTimes(2);
+      prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(prompt.value).toBe("Email.");
+      expect(notice()).toBe("");
     });
 
     it("keeps the prompt field in the page when a blur saves an edit", async () => {
@@ -3893,6 +3901,7 @@ describe("live controls", () => {
       ]);
       expect(row.querySelector(".keys-bind")?.textContent).toBe("Ctrl+Shift+Y · Hold · Dictate");
       expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
+      expect(row.querySelector<HTMLElement>(".keybind-applied")?.hidden).toBe(false);
       expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
     });
 
@@ -3980,6 +3989,7 @@ describe("live controls", () => {
       const recording = "Press the new key. Escape cancels.";
       add.click();
       expect(add.closest(".row")?.textContent).toContain(recording);
+      expect(add.closest(".row")?.querySelector<HTMLElement>(".keybind-applied")?.hidden).toBe(false);
       press("Escape");
       expect(add.closest(".row")?.textContent).not.toContain(recording);
       add.click();
@@ -5647,6 +5657,7 @@ describe("desktop control", () => {
     expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ control_key: "Ctrl+KeyG" }]);
     expect(row.querySelector("kbd")?.textContent).toBe("Ctrl+G");
     expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
+    expect(row.querySelector<HTMLElement>(".keybind-applied")?.hidden).toBe(false);
     expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
   });
 
