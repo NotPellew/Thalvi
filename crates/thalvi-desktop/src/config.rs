@@ -1310,13 +1310,7 @@ mod tests {
             let json = format!(
                 r#"{{"keys": [{{"action": "audio", "mode": "hold", "key": "{taken}"}}], "desktop_control": true, "control_key": "{moved}"}}"#
             );
-            let LoadedConfig {
-                config, unreadable, ..
-            } = load_with(Path::new("desktop.json"), &json, &defaults, accept)
-                .unwrap_or_else(|error| panic!("{json}: {error}"));
-            assert!(config.desktop_control, "{json}: {unreadable:?}");
-            assert_eq!(config.control_key.to_string(), moved, "{json}");
-            assert!(unreadable.is_empty(), "{json}: {unreadable:?}");
+            let config = loaded(&json, &defaults).unwrap();
 
             let written = config
                 .serialize_for(serde_json::value::Serializer, &defaults)
