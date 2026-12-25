@@ -25,14 +25,6 @@ desktop_ui() {
   step npm run build --prefix crates/thalvi-app/ui
 }
 
-node_checks() {
-  local dir=$1
-  in_dir "$dir" npm run typecheck
-  in_dir "$dir" npm run lint
-  in_dir "$dir" npm test
-  in_dir "$dir" npm run build
-}
-
 # TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects.
 tests() {
   local packages=${TESTS:-$1}
@@ -134,7 +126,6 @@ gate_desktop_ui() {
   # Fetches the browser builds playwright-core pins.
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install --only-shell chromium
   in_dir crates/thalvi-app/ui npm exec -- playwright-core install webkit
-  # Launching both once surfaces missing system libraries here, not at the layout sweep.
   in_dir crates/thalvi-app/ui node --input-type=module -e '
     import { chromium, webkit } from "playwright-core";
     for (const engine of [chromium, webkit]) {
@@ -142,7 +133,10 @@ gate_desktop_ui() {
       await browser.close();
     }
   '
-  node_checks crates/thalvi-app/ui
+  in_dir crates/thalvi-app/ui npm run typecheck
+  in_dir crates/thalvi-app/ui npm run lint
+  in_dir crates/thalvi-app/ui npm test
+  in_dir crates/thalvi-app/ui npm run build
   in_dir crates/thalvi-app/ui npm run layout
   in_dir crates/thalvi-app/ui npm run accessibility
   in_dir crates/thalvi-app/ui npm run explore

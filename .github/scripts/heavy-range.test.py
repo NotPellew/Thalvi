@@ -49,11 +49,9 @@ class RangeStep(unittest.TestCase):
         self.a = commit(self.repo, "A")
         self.b = commit(self.repo, "B")
         self.c = commit(self.repo, "C")
-        git(self.repo, "update-ref", "refs/remotes/origin/main", self.c)
         # branch: A --- B --- D (diverges from main at B)
         git(self.repo, "switch", "-q", "-c", "branch", self.b)
         self.d = commit(self.repo, "D")
-        git(self.repo, "update-ref", "refs/remotes/origin/branch", self.d)
         git(self.repo, "switch", "-q", "main")
         # verified points at B (an ancestor of both C and D).
         git(self.repo, "tag", "verified", self.b)
@@ -65,9 +63,6 @@ class RangeStep(unittest.TestCase):
     def run_step(self, event: str, sha: str, scope: str = "all",
                  ref: str = "refs/heads/main") -> subprocess.CompletedProcess:
         env = os.environ.copy()
-        for key in ("GITHUB_EVENT_NAME", "GITHUB_SHA", "SCOPE", "GITHUB_OUTPUT",
-                     "GITHUB_STEP_SUMMARY", "GITHUB_REF", "GITHUB_REF_NAME"):
-            env.pop(key, None)
         output = Path(self.temp.name) / "output"
         summary = Path(self.temp.name) / "summary"
         output.unlink(missing_ok=True)
@@ -105,24 +100,13 @@ class RangeStep(unittest.TestCase):
         self.assertEqual(self.output_base(), merge_base)
         self.assertIn("merge base", self.summary_text())
 
-    def test_full_dispatch_on_same_commit_is_refused(self):
+    def test_full_runs_on_the_same_commit_are_refused(self):
         git(self.repo, "tag", "-f", "verified", self.c)
-        result = self.run_step("workflow_dispatch", self.d, scope="all",
-                                ref="refs/heads/branch")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not an ancestor", result.stdout + result.stderr)
-
-    def test_push_on_same_commit_is_refused(self):
-        git(self.repo, "tag", "-f", "verified", self.c)
-        result = self.run_step("push", self.d, scope="all", ref="refs/heads/branch")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not an ancestor", result.stdout + result.stderr)
-
-    def test_schedule_on_same_commit_is_refused(self):
-        git(self.repo, "tag", "-f", "verified", self.c)
-        result = self.run_step("schedule", self.d, scope="all", ref="refs/heads/branch")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not an ancestor", result.stdout + result.stderr)
+        for event in ("workflow_dispatch", "push", "schedule"):
+            with self.subTest(event=event):
+                result = self.run_step(event, self.d, scope="all", ref="refs/heads/branch")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not an ancestor", result.stdout + result.stderr)
 
     def test_commit_containing_verified_is_unchanged(self):
         # C contains verified (B is an ancestor of C); full run keeps today's base.
