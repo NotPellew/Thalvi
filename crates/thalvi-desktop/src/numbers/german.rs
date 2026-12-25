@@ -149,6 +149,12 @@ fn german_word(word: &str) -> Option<u64> {
         .find_map(|(known, value)| (*known == word).then_some(*value))
 }
 
+/// A scale word that stands as its own word after a number, as "Million" and "Milliarde" do,
+/// unlike "hundert" and "tausend", which are parts of compound number words.
+fn german_scale(word: &str) -> Option<u64> {
+    german_word(word).filter(|value| *value >= 1_000_000)
+}
+
 fn german_below_100(word: &str) -> Option<u64> {
     if let Some(value) = german_word(word) {
         return Some(value);
@@ -215,6 +221,11 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
             .or_else(|| german_percentage(words))
             .or_else(|| german_joined(words));
     }
+    // A scale word with no whole number before it stays a word: "Millionen von Menschen", and
+    // after a decimal or digits the recognizer wrote ("1,5 Millionen", "2 Millionen").
+    if german_scale(first).is_some() {
+        return None;
+    }
     if let Some(digits) = german_hyphen_digits(first) {
         return Some((1, digits));
     }
@@ -243,17 +254,22 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
     if let Some(version) = german_version(words) {
         return Some(version);
     }
-    if german_keeps_word(first) {
-        return None;
-    }
-    if let Some(percentage) = german_percentage(words) {
-        return Some(percentage);
-    }
+    // A decimal is one number and keeps a scale word after it as a word: "eins Komma fünf
+    // Millionen" is "1,5 Millionen".
     if let [number, "komma", rest @ ..] = words
         && let Some(value) = german_value(number)
     {
         let (fraction, used) = digit_run(rest, german_unit)?;
         return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
+    }
+    if let Some(scaled) = german_scaled(words) {
+        return Some(scaled);
+    }
+    if german_keeps_word(first) {
+        return None;
+    }
+    if let Some(percentage) = german_percentage(words) {
+        return Some(percentage);
     }
     german_value(first).map(|value| (1, grouped(value, '.')))
 }
@@ -264,6 +280,40 @@ fn german_percentage(words: &[&str]) -> Option<(usize, String)> {
     };
     let value = german_value(number)?;
     Some((2, format!("{} %", grouped(value, '.'))))
+}
+
+/// A whole number before a scale word as one number, with the smaller parts after the scale word
+/// belonging to it: "zwei Millionen" is 2.000.000, "zwei Millionen dreihunderttausend" is
+/// 2.300.000 and "drei Milliarden zwei Millionen" is 3.002.000.000. A part before a smaller scale
+/// word is at most 999, and no part reaches the last scale, so a repeated scale word starts a new
+/// number instead of making a wrong sum. Digits the recognizer wrote are no number word, so
+/// "2 Millionen" keeps the scale word as a word.
+fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
+    let number = german_value(words.first()?)?;
+    let scale = german_scale(words.get(1)?)?;
+    let mut total = number.checked_mul(scale)?;
+    let mut last_scale = scale;
+    let mut used = 2;
+    while used < words.len() {
+        let Some(value) = german_value(words[used]) else {
+            break;
+        };
+        if let Some(next_scale) = words.get(used + 1).and_then(|word| german_scale(word)) {
+            if next_scale >= last_scale || value > 999 {
+                break;
+            }
+            total = total.checked_add(value.checked_mul(next_scale)?)?;
+            last_scale = next_scale;
+            used += 2;
+        } else {
+            if value >= last_scale {
+                break;
+            }
+            total = total.checked_add(value)?;
+            used += 1;
+        }
+    }
+    Some((used, grouped(total, '.')))
 }
 
 /// The digits of a reference: one value, or numbers under a hundred said in a row, so

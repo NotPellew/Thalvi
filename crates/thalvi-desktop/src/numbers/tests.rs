@@ -196,6 +196,21 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     ("eintausend", "1000"),
     ("zwölftausendfünfhundert", "12.500"),
     ("eins zwei drei", "123"),
+    // A whole number before a scale word is one number, with smaller parts after it.
+    ("zwei Millionen Euro", "2.000.000 Euro"),
+    ("eine Million Euro", "1.000.000 Euro"),
+    ("eine Milliarde Euro", "1.000.000.000 Euro"),
+    ("drei Milliarden", "3.000.000.000"),
+    ("zwei Millionen dreihunderttausend", "2.300.000"),
+    ("drei Milliarden zwei Millionen", "3.002.000.000"),
+    // A decimal keeps the scale word after it, as do digits the recognizer wrote, and a scale
+    // word with no number before it stays a word.
+    ("eins Komma fünf", "1,5"),
+    ("eins Komma fünf Millionen", "1,5 Millionen"),
+    ("2 Millionen", "2 Millionen"),
+    ("Millionen von Menschen", "Millionen von Menschen"),
+    // A repeated scale word starts a new number, not a wrong sum.
+    ("zwei Millionen drei Millionen", "2.000.000 3.000.000"),
     // Kept as words: pronouns, articles, ordinals and fractions.
     ("ein Laufwerk", "ein Laufwerk"),
     ("einer von ihnen", "einer von ihnen"),
