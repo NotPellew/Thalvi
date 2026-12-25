@@ -36,8 +36,9 @@ git add -A
 git commit -qm base
 
 # check NAME WANT_STATUS LIB FAILING PUSHED_OID EXPECTED_OUTPUT... ; FAILING names the stub checks
-# that fail, PUSHED_OID is head, other or delete. The hook runs with PATH=$hook_path.
+# that fail, PUSHED_OID is head, other or delete. The hook runs with PATH=$hook_path and pushes to $branch.
 hook_path=$PATH
+branch=x
 check() {
   local name=$1 want=$2 lib=$3 failing=$4 pushed=$5 oid out got=0
   shift 5
@@ -49,7 +50,7 @@ check() {
     other) oid=$(git rev-parse HEAD~1) ;;
     delete) oid=$zeros ;;
   esac
-  out=$(printf 'refs/heads/x %s refs/heads/x %s\n' "$oid" "$zeros" | PATH=$hook_path "$hook" 2>&1) || got=$?
+  out=$(printf 'refs/heads/x %s refs/heads/%s %s\n' "$oid" "$branch" "$zeros" | PATH=$hook_path "$hook" 2>&1) || got=$?
   if [[ $got != "$want" ]]; then
     printf 'FAIL %s: exit %s, want %s\n' "$name" "$got" "$want" >&2
     status=1
@@ -76,6 +77,9 @@ check 'two failing checks are reported together' 1 "$formatted" 'rust-layout tes
 check 'formatting and a check are reported together' 1 "$unformatted" formal-source-hashes.py head 'cargo fmt --all' 'formal-source-hashes.py demo'
 check 'a commit that is not checked out is not checked' 0 "$unformatted" rust-layout other 'not checked out'
 check 'deleting a ref checks nothing' 0 "$unformatted" rust-layout delete
+branch=try/1
+check 'a snapshot may be unfinished' 0 "$unformatted" rust-layout head
+branch=x
 
 # A PATH with git alone: neither cargo nor python3.
 mkdir bin

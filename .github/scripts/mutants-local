@@ -31,4 +31,8 @@ diff=$(mktemp)
 trap 'rm -f "$diff"' EXIT
 git diff "$base_commit...HEAD" -- > "$diff"
 
+# CI runners have 4 cores; a 16-thread desktop exhausts the capped runner's 4 GiB address space
+# on the unmutated thalvi-app tests. Default to CI's count; a caller's own value wins.
+export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
+
 run_isolated cargo mutants --in-diff "$diff" --timeout "$MUTANTS_TIMEOUT" "$@"
