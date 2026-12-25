@@ -127,11 +127,17 @@ hold_samples() {
     .out // empty)' "$1"
 }
 
-# Starts a sandbox and prints its folder. The nested Hyprland sometimes hangs while it starts, so it gets a second try.
+# Starts a sandbox and prints its folder. On a busy machine about one start in ten leaves the nested Hyprland without
+# a monitor for good, sometimes twice in a row, while a good start takes a few seconds: hence short waits, several tries.
 start_sandbox() {
-  local up=("$rig" up --mic --offline --models "$models") started
-  started=$("${up[@]}") || started=$("${up[@]}") || return
-  sed -n 's/^RUN_DIR=//p' <<< "$started"
+  local started
+  for _ in {1..5}; do
+    if started=$(THALVI_RIG_STARTUP_TIMEOUT=20 "$rig" up --mic --offline --models "$models"); then
+      sed -n 's/^RUN_DIR=//p' <<< "$started"
+      return
+    fi
+  done
+  return 1
 }
 
 run=

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # perf-ab's table from fixture samples, its latencies from a fixture metrics log, and its block in a PR
 # description: added, replaced alone, and refused once edited by hand. Also what a run survives: a sandbox that fails
-# to start once, and an app that does not say it listens after a paste. Needs no rig; fakes stand in for it and gh.
+# to start a few times, and an app that does not say it listens after a paste. Needs no rig; fakes stand in for it and gh.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/perf-ab
@@ -96,13 +96,13 @@ fake_rig() {
   esac
 }
 rig=fake_rig
-for failures in 0 1; do
+for failures in 0 4; do
   rm -f "$scratch/starts"
   check "sandbox after $failures failed starts" "$run" "$(start_sandbox)"
 done
-failures=2
+failures=5
 rm -f "$scratch/starts"
-if (start_sandbox) > /dev/null; then check 'two failed starts' 'a failure' 'exit 0'; fi
+if (start_sandbox) > /dev/null; then check 'every start fails' 'a failure' 'exit 0'; fi
 hold "$scratch/holds.jsonl" 1
 hold "$scratch/holds.jsonl" 2
 
