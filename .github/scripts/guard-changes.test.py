@@ -80,6 +80,9 @@ class Listing(unittest.TestCase):
             ("a new workflow", {".github/workflows/new.yml": "name: n\n"}, None, [".github/workflows/new.yml"]),
             ("a hook", {".githooks/pre-push": "#!/bin/sh\nexit 0\n"}, None, [".githooks/pre-push"]),
             ("a checker script", {".github/scripts/gates": "#!/bin/bash\nset -e\n"}, None, [".github/scripts/gates"]),
+            ("the before-push script", {".github/scripts/before-push": "#!/usr/bin/env python3\n"}, None, [".github/scripts/before-push"]),
+            ("the before-push test", {".github/scripts/before-push.test.py": "import unittest\n"}, None, [".github/scripts/before-push.test.py"]),
+            ("the CI checks list", {".github/scripts/ci-checks.txt": "semantic-title|before push||@title\n"}, None, [".github/scripts/ci-checks.txt"]),
             (
                 "a formal model, its configuration and its checker",
                 {

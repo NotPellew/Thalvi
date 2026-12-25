@@ -45,13 +45,15 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 
 ## Gates
 
+Before push: .github/scripts/before-push
+
 Use [gates](.github/scripts/gates) (`GATES_DRY_RUN=1` for plan); `gates docs` checks caps/routing. Add checks there & components to [CI](.github/workflows/ci.yml) (pinned toolchains, `windows-2025-vs2026`, npm lockfiles), wired into `ci-ok`/`commits-ok` ([required-checks.test.py](.github/scripts/required-checks.test.py)). `desktop-windows` uses/restores clipboard.
 
 Outside `gates`: `cargo deny --workspace --locked check advisories licenses sources`; `gitleaks git --redact --no-banner --verbose --log-opts=HEAD .` (hook scans staged).
 
 Local stages (none replaces CI):
 - **Editing:** closest check (`cargo test -p <crate> <filter>`, UI test, `npm run typecheck`); `cargo lint` needs UI built (`npm ci && npm run build` in `crates/thalvi-app/ui`).
-- **Before push:** `.github/scripts/gates changed origin/main HEAD` on committed changes; report skipped gates. Linux desktop/app: `windows-lint` needs `cargo-xwin` (`cargo install cargo-xwin`; MS CRT/SDK, MS terms) + LLVM `clang-cl` & `llvm-rc` on `PATH`; else `SKIPPED windows-lint`.
+- **Before push:** `.github/scripts/before-push` for the quick checks (PR title, commit messages, changed tests and guard files named, format, formal source map, layout, lint exceptions, test hygiene, docs), then `.github/scripts/gates changed origin/main HEAD` on committed changes; report skipped gates. Linux desktop/app: `windows-lint` needs `cargo-xwin` (`cargo install cargo-xwin`; MS CRT/SDK, MS terms) + LLVM `clang-cl` & `llvm-rc` on `PATH`; else `SKIPPED windows-lint`.
 - **After pushing:** check [PR CI](.github/workflows/ci.yml) and [Heavy CI](.github/workflows/heavy.yml) on `main`.
 
 Fuzz (`fuzz/`, nightly): `cargo fuzz run <target> -- -max_total_time=300`. Soak: `.github/scripts/break-it` (`break-it cloud` paid—ask only). Mutants: `.github/scripts/mutants-local` (if asked).
