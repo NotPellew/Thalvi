@@ -21,6 +21,8 @@ cleanup() {
       kill -- "-$pid" 2>/dev/null || true
     fi
   done
+  # The GNOME fixture runs the supervisor on the host, which writes X lock files to the host's /tmp.
+  rm -f /tmp/.X{0..89}-lock 2>/dev/null || true
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -214,7 +216,8 @@ case ${0##*/} in
       exit) echo "gnome-shell log line crash"; exit 1 ;;
     esac
     touch "$RUN/.mutter-Xwaylandauth.fixture"
-    echo 'Using public X11 display :0, (using :1 for managed X11 display)'
+    # The run claims displays 0-89 with lock files; a real mutter would skip them and pick 90+.
+    echo 'Using public X11 display :90, (using :91 for managed X11 display)'
     echo 'GNOME Shell started at fixture'
     hold ;;
 esac
@@ -417,6 +420,81 @@ test_up_refused() {
   fi
 }
 
+# A GNOME run claims X display numbers 0-89 with lock files holding the supervisor's live PID,
+# so its Xwayland picks a display no desktop uses and its abstract socket (visible on the host
+# when the network namespace is shared) is on X90+, which no host program tries. The test
+# verifies the supervisor script carries the claiming loop and the run reads back a high
+# display number; the fixture stub reports :90 as a real mutter would behind the claimed locks.
+# The stub runs the supervisor on the host, so the lock files land in the host's /tmp; the
+# cleanup trap removes them.
+test_gnome_x_display_claim() {
+  local fixture stub rc=0 run display_number
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  export THALVI_RIG_BASE=$fixture/base
+  mkdir "$THALVI_RIG_BASE"
+  stubs+=("$stub")
+  stub_bwrap "$stub"
+  cat > "$stub/gnome-fixture" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+hold() { exec python3 -c 'import signal; signal.pause()'; }
+bind() {
+  cd "$(dirname "$1")"
+  exec python3 -c 'import signal,socket,sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+signal.pause()' "$(basename "$1")"
+}
+case ${0##*/} in
+  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
+  pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
+  wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
+  gdbus) echo '(true,)' ;;
+  xdpyinfo) echo '    BIG-REQUESTS  (opcode: 133)' ;;
+  grep) exec /bin/grep "$@" ;;
+  sleep) exec /bin/sleep "$@" ;;
+  helper)
+    case $1 in
+      input) bind "$RUN/rig-input.sock" ;;
+      execd) bind "$RUN/rig-exec.sock" ;;
+      *) hold ;;
+    esac ;;
+  gnome-shell)
+    touch "$RUN/.mutter-Xwaylandauth.fixture"
+    echo 'Using public X11 display :90, (using :91 for managed X11 display)'
+    echo 'GNOME Shell started at fixture'
+    hold ;;
+esac
+STUB
+  chmod +x "$stub/bwrap" "$stub/gnome-fixture"
+  local command
+  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
+    ln -s gnome-fixture "$stub/$command"
+  done
+
+  env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT=30 RIG_TEST_SHELL=0 RIG_TEST_SHM=0 RIG_TEST_PAUSE=0 \
+    timeout --kill-after=1s 60s "$rig" up --gnome --software \
+    > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
+  run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+  # The stub ran the supervisor on the host; remove the lock files it wrote to the host's /tmp.
+  rm -f /tmp/.X{0..89}-lock
+  if [ "$rc" != 0 ] || [ -z "$run" ]; then
+    cat "$THALVI_RIG_BASE/stderr" >&2
+    fail "GNOME x display claim: up failed (exit $rc)"
+    return
+  fi
+  read -r display_number < "$run/x11.number"
+  if grep -qF 'for n in $(seq 0 89)' "$run/supervisor.sh" &&
+      grep -qF '/tmp/.X${n}-lock' "$run/supervisor.sh" &&
+      [ "$display_number" = 90 ]; then
+    pass 'GNOME up claims X displays 0-89 with lock files and its Xwayland uses a display no desktop uses'
+  else
+    fail "GNOME x display claim: display_number=$display_number (want 90), claiming loop in supervisor.sh: $(grep -cF '/tmp/.X${n}-lock' "$run/supervisor.sh")"
+  fi
+  "$rig" down "$run" > /dev/null 2>&1 || true
+}
+
 test_down_stale_pid
 test_down_unstopped
 test_up_refused
@@ -427,6 +505,7 @@ test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
 test_gnome_startup 0 '' 1
+test_gnome_x_display_claim
 test_render_node_choice render-node
 test_render_node_choice vgem
 test_render_node_choice primary-only
