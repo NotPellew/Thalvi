@@ -5,13 +5,17 @@
 #include "overlay_linux.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { ROWS = 32, EVENTS = 64 };
@@ -29,14 +33,20 @@ typedef struct {
 static struct {
     row_t rows[ROWS];
     uint32_t count;
-    int32_t queue[EVENTS];  // A row's number from 1 on when it went down, and minus that when it came up.
+    struct {
+        int32_t event;  // A row's number from 1 on when it went down, and minus that when it came up.
+        int64_t time;
+    } queue[EVENTS];
     uint32_t first, length;
     char prefix[32];    // What the binds announce, followed by the row, "-" and "down" or "up".
-    int events, guard;  // Hyprland's event socket, and a pipe that is open for as long as the binds are wanted.
+    int64_t now, last;  // When the event being handled arrived, and the last one of `hyprland_key_next`.
+    int socket;         // Hyprland's events, which `listener` reads.
+    pthread_t listener;
+    int events, guard;  // What `listener` passes on, and a pipe that is open for as long as the binds are wanted.
     pid_t guard_pid;
     char buffer[8192];
     size_t filled;
-} keys = {.events = -1, .guard = -1};
+} keys = {.socket = -1, .events = -1, .guard = -1};
 
 // How a bind can spell a key. `unbind` removes every bind with one spelling, so ours get one that no other bind has: the
 // user's own bind on the key then works beside ours and stays when ours goes.
@@ -53,6 +63,12 @@ static const char *spelling(const row_t *row, int as, char out[16]) {
     if (as == CODE) snprintf(out, 16, "code:%u", row->keycode);
     else snprintf(out, 16, "%c%s", as == UPPER ? 'F' : 'f', row->name + 1);
     return out;
+}
+
+static int64_t now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 static bool starts_with(const char *text, const char *start) {
@@ -185,7 +201,9 @@ static void report(uint32_t row, bool down) {
         keys.first = (keys.first + 1) % EVENTS;
         keys.length--;
     }
-    keys.queue[(keys.first + keys.length++) % EVENTS] = down ? (int32_t)row + 1 : -(int32_t)row - 1;
+    uint32_t place = (keys.first + keys.length++) % EVENTS;
+    keys.queue[place].event = down ? (int32_t)row + 1 : -(int32_t)row - 1;
+    keys.queue[place].time = keys.now;
 }
 
 // For when a release can no longer arrive.
@@ -222,16 +240,69 @@ static void handle(const char *event) {
     }
 }
 
+// Reads Hyprland's events as they come and passes on those about the keys, each behind the time it came: Hyprland does not say
+// when a key moved, and the app may be busy for a second, such as while it connects to a server.
+static void *listen_to_hyprland(void *out) {
+    int pipe_end = (int)(intptr_t)out;
+    static char buffer[8192];
+    size_t filled = 0;
+    for (;;) {
+        // A line longer than the buffer is a window title, which nothing here needs.
+        if (filled == sizeof buffer - 1) filled = 0;
+        ssize_t got = read(keys.socket, buffer + filled, sizeof buffer - 1 - filled);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        int64_t now = now_ms();
+        filled += (size_t)got;
+        buffer[filled] = 0;
+        char *line = buffer;
+        for (char *end; (end = strchr(line, '\n')); line = end + 1) {
+            *end = 0;
+            if (strcmp(line, "configreloaded>>") == 0 || (starts_with(line, "custom>>") && starts_with(line + 8, keys.prefix)))
+                dprintf(pipe_end, "%" PRId64 " %s\n", now, line);
+        }
+        filled -= (size_t)(line - buffer);
+        memmove(buffer, line, filled);
+    }
+    close(pipe_end);
+    return nullptr;
+}
+
+static bool start_listener(void) {
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC) != 0) return false;
+    fcntl(ends[0], F_SETFL, O_NONBLOCK);
+    // The app's signals are for its own threads, and a write to a closed pipe only fails.
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
+    int err = pthread_create(&keys.listener, nullptr, listen_to_hyprland, (void *)(intptr_t)ends[1]);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    if (err != 0) {
+        close(ends[0]);
+        close(ends[1]);
+        return false;
+    }
+    keys.events = ends[0];
+    return true;
+}
+
+static void stop_listener(void) {
+    if (keys.events < 0) return;
+    close(keys.events);
+    keys.events = -1;
+    shutdown(keys.socket, SHUT_RDWR);
+    pthread_join(keys.listener, nullptr);
+}
+
 static void take_events(void) {
     while (keys.events >= 0) {
-        // A line longer than the buffer is a window title, which nothing here needs.
-        if (keys.filled == sizeof keys.buffer - 1) keys.filled = 0;
         ssize_t got = read(keys.events, keys.buffer + keys.filled, sizeof keys.buffer - 1 - keys.filled);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0 && errno == EAGAIN) return;
         if (got <= 0) {
-            close(keys.events);
-            keys.events = -1;
+            stop_listener();
+            keys.now = now_ms();
             release_all();
             fprintf(stderr, "The keys stopped working because Hyprland closed the connection.\n");
             return;
@@ -241,7 +312,9 @@ static void take_events(void) {
         char *line = keys.buffer;
         for (char *end; (end = strchr(line, '\n')); line = end + 1) {
             *end = 0;
-            handle(line);
+            char *event;
+            keys.now = strtoll(line, &event, 10);
+            handle(event + 1);
         }
         keys.filled -= (size_t)(line - keys.buffer);
         memmove(keys.buffer, line, keys.filled);
@@ -266,15 +339,14 @@ void hyprland_key_add(uint32_t modifiers, uint32_t scan, uint32_t hold) {
 // Nonzero when this desktop gives out no keys.
 int32_t hyprland_key_start(void) {
     snprintf(keys.prefix, sizeof keys.prefix, "thalvi-blood-%d-", getpid());
-    keys.events = hyprland_connect(".socket2.sock");
-    if (keys.events < 0) return 1;
-    fcntl(keys.events, F_SETFL, O_NONBLOCK);
+    keys.socket = hyprland_connect(".socket2.sock");
+    if (keys.socket < 0) return 1;
     // The guard starts before the binds, so it must try every key that may get one.
     for (uint32_t i = 0; i < keys.count; i++) keys.rows[i].refused = keys.rows[i].keycode ? WORKS : IMPOSSIBLE;
-    if (!hyprland_ask("binds") || !start_guard()) {
+    if (!hyprland_ask("binds") || !start_guard() || !start_listener()) {
         for (uint32_t i = 0; i < keys.count; i++) keys.rows[i].refused = IMPOSSIBLE;
-        close(keys.events);
-        keys.events = -1;
+        close(keys.socket);
+        keys.socket = -1;
         return 1;
     }
     for (uint32_t i = 0; i < keys.count; i++) {
@@ -301,25 +373,26 @@ int32_t hyprland_key_next(void) {
     overlay_catch_up();
     take_events();
     if (keys.length == 0) return 0;
-    int32_t event = keys.queue[keys.first];
+    int32_t event = keys.queue[keys.first].event;
+    keys.last = keys.queue[keys.first].time;
     keys.first = (keys.first + 1) % EVENTS;
     keys.length--;
     return event;
 }
 
-// How many milliseconds ago the last event of `hyprland_key_next` happened; negative because Hyprland does
-// not say, and its events wait unread while the app is busy.
+// How many milliseconds ago the last event of `hyprland_key_next` happened.
 int32_t hyprland_key_age(void) {
-    return -1;
+    return (int32_t)(now_ms() - keys.last);
 }
 
 // Gives all keys back and forgets them.
 void hyprland_key_stop(void) {
-    if (keys.events >= 0) close(keys.events);
+    stop_listener();
+    if (keys.socket >= 0) close(keys.socket);
     if (keys.guard >= 0) {
         close(keys.guard);
         while (waitpid(keys.guard_pid, nullptr, 0) < 0 && errno == EINTR) {}
     }
     memset(&keys, 0, sizeof keys);
-    keys.events = keys.guard = -1;
+    keys.socket = keys.events = keys.guard = -1;
 }
