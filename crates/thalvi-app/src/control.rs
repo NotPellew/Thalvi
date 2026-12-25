@@ -152,11 +152,18 @@ mod tests {
         let icons = &module["custom/thalvi"]["format-icons"];
         let style = include_str!("../../../integrations/hyprland/waybar-style.css");
         let mut shown = vec![answered("loading", false), bar(Ok(None))];
-        shown.extend(ICONS.into_iter().map(|icon| answered(describe(icon).0, false)));
+        shown.extend(
+            ICONS
+                .into_iter()
+                .map(|icon| answered(describe(icon).0, false)),
+        );
         for state in shown {
             let alt = state["alt"].as_str().unwrap();
             assert!(icons.get(alt).is_some(), "no format-icons entry for {alt}");
-            assert!(style.contains(&format!("#custom-thalvi.{alt}")), "no style for {alt}");
+            assert!(
+                style.contains(&format!("#custom-thalvi.{alt}")),
+                "no style for {alt}"
+            );
         }
     }
 
