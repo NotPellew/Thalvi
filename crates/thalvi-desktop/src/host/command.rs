@@ -107,8 +107,26 @@ impl CommandRunner for SystemRunner {
     }
 
     fn spawn_detached(&self, program: &str, args: &[&str]) -> Result<(), CommandError> {
-        spawn_detached(program, args).map(|_| ())
+        spawn_detached(program, args).map(|mut child| {
+            // Reap the process when it exits, so it never stays a zombie; this never ends it.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        })
     }
+}
+
+/// Drains `pipe` on its own thread, keeping the first [`STDERR_LIMIT`] bytes for the failure
+/// reason and dropping the rest, so a chatty tool never blocks on a full pipe.
+fn kept_stderr(mut pipe: std::process::ChildStderr) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let _ = (&mut pipe).take(STDERR_LIMIT).read_to_end(&mut kept);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        let _ = sender.send(kept);
+    });
+    receiver
 }
 
 /// Starts `program` with `args` as a detached process Thalvi never ends.
@@ -133,16 +151,7 @@ fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
                 failed(None)
             }
         })?;
-    let stderr = child.stderr.take().map(|mut pipe| {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut kept = Vec::new();
-            let _ = (&mut pipe).take(STDERR_LIMIT).read_to_end(&mut kept);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            let _ = sender.send(kept);
-        });
-        receiver
-    });
+    let stderr = child.stderr.take().map(kept_stderr);
     std::thread::sleep(START_GRACE);
     match child.try_wait() {
         Ok(Some(status)) if !status.success() => {
@@ -186,16 +195,7 @@ fn run_within(
         std::thread::spawn(move || pipe.write_all(text.as_bytes()));
     }
     let mut stdout = child.stdout.take().ok_or_else(|| failed(None))?;
-    let stderr = child.stderr.take().map(|mut pipe| {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut kept = Vec::new();
-            let _ = (&mut pipe).take(STDERR_LIMIT).read_to_end(&mut kept);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            let _ = sender.send(kept);
-        });
-        receiver
-    });
+    let stderr = child.stderr.take().map(kept_stderr);
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut output = String::new();
