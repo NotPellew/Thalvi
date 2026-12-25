@@ -102,6 +102,10 @@ pub trait Portal: Send + Sync {
     /// # Errors
     /// Why the session could not be closed.
     fn close(&self, session: &Session) -> Result<(), PortalFailure>;
+
+    /// Drops any cached connection, so the next call connects again; a no-op for a portal
+    /// that holds no cache.
+    fn reset(&self) {}
 }
 
 impl<P: Portal + ?Sized> Portal for std::sync::Arc<P> {
@@ -115,6 +119,10 @@ impl<P: Portal + ?Sized> Portal for std::sync::Arc<P> {
 
     fn close(&self, session: &Session) -> Result<(), PortalFailure> {
         (**self).close(session)
+    }
+
+    fn reset(&self) {
+        (**self).reset();
     }
 }
 

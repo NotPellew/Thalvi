@@ -124,47 +124,48 @@ impl Gnome {
 }
 
 /// Connects to the portal on the first call only, so with the paste-keys switch off the app
-/// never touches the portal; a failed connect is remembered as a [`BrokenPortal`], which
-/// answers every later call as [`PortalFailure::Missing`].
+/// never touches the portal. A failed connect is not remembered: the next call tries again,
+/// so a portal that was not ready yet can answer later. [`reset`](Portal::reset) drops the
+/// cached connection, so turning the switch off and on connects again.
 pub struct LazyPortal {
-    connect: fn() -> std::sync::Arc<dyn Portal>,
+    connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
     connection: Mutex<Option<std::sync::Arc<dyn Portal>>>,
 }
 
 impl Default for LazyPortal {
     fn default() -> Self {
-        Self::new(|| match RemoteDesktop::connect() {
-            Ok(portal) => std::sync::Arc::new(portal),
-            Err(_) => std::sync::Arc::new(BrokenPortal),
+        Self::new(|| {
+            RemoteDesktop::connect()
+                .map(|portal| std::sync::Arc::new(portal) as std::sync::Arc<dyn Portal>)
         })
     }
 }
 
 impl LazyPortal {
-    fn new(connect: fn() -> std::sync::Arc<dyn Portal>) -> Self {
+    fn new(connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>) -> Self {
         Self {
             connect,
             connection: Mutex::new(None),
         }
     }
 
-    fn get(&self) -> std::sync::Arc<dyn Portal> {
+    fn get(&self) -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
         let mut slot = self
             .connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(portal) = slot.as_ref() {
-            return portal.clone();
+            return Ok(portal.clone());
         }
-        let portal = (self.connect)();
+        let portal = (self.connect)()?;
         *slot = Some(portal.clone());
-        portal
+        Ok(portal)
     }
 }
 
 impl Portal for LazyPortal {
     fn open(&self, restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
-        self.get().open(restore_token)
+        self.get()?.open(restore_token)
     }
 
     fn key(
@@ -173,34 +174,19 @@ impl Portal for LazyPortal {
         keycode: i32,
         pressed: bool,
     ) -> Result<(), PortalFailure> {
-        self.get().key(session, keycode, pressed)
+        self.get()?.key(session, keycode, pressed)
     }
 
     fn close(&self, session: &portal::Session) -> Result<(), PortalFailure> {
-        self.get().close(session)
-    }
-}
-
-/// A portal that cannot be reached answers every call as missing, so a desktop without one
-/// still reports the problem instead of failing to start.
-struct BrokenPortal;
-
-impl Portal for BrokenPortal {
-    fn open(&self, _restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
-        Err(PortalFailure::Missing)
+        self.get()?.close(session)
     }
 
-    fn key(
-        &self,
-        _session: &portal::Session,
-        _keycode: i32,
-        _pressed: bool,
-    ) -> Result<(), PortalFailure> {
-        Err(PortalFailure::Missing)
-    }
-
-    fn close(&self, _session: &portal::Session) -> Result<(), PortalFailure> {
-        Err(PortalFailure::Missing)
+    fn reset(&self) {
+        let mut slot = self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = None;
     }
 }
 
@@ -523,12 +509,18 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
 
     // No I/O: an open session closes at the release the last paste scheduled.
     fn paste_keys(&self, on: bool) -> Result<(), HostError> {
-        let mut switch = self.switch();
-        switch.on = on;
+        {
+            let mut switch = self.switch();
+            switch.on = on;
+            if on {
+                // Off→on asks GNOME again.
+                switch.sticky = false;
+                switch.problem = None;
+            }
+        }
         if on {
-            // Off→on asks GNOME again.
-            switch.sticky = false;
-            switch.problem = None;
+            // Drop any cached connection, so the next paste connects again.
+            self.portal.reset();
         }
         Ok(())
     }
@@ -1210,7 +1202,7 @@ mod tests {
 
     /// A host whose portal connects through `connect`, so a test can count the connections.
     fn lazy_host(
-        connect: fn() -> std::sync::Arc<dyn Portal>,
+        connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
     ) -> Gnome<FakeRunner, FakeToolkit, LazyPortal, FakeSleep> {
         Gnome {
             run: FakeRunner::new(|_, _| Ok(String::new())),
@@ -1303,9 +1295,9 @@ mod tests {
     fn the_portal_is_connected_lazily_only_when_a_paste_needs_it() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        fn counting() -> std::sync::Arc<dyn Portal> {
+        fn counting() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
             CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            std::sync::Arc::new(FakePortal::default())
+            Ok(std::sync::Arc::new(FakePortal::default()))
         }
         let host = lazy_host(counting);
         // Switch off: the clipboard target, the switch and a release touch no portal.
@@ -1344,9 +1336,9 @@ mod tests {
     fn a_failed_connect_is_a_sticky_missing_portal_until_the_switch_is_turned_on_again() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        fn broken() -> std::sync::Arc<dyn Portal> {
+        fn broken() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
             CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            std::sync::Arc::new(BrokenPortal)
+            Err(PortalFailure::Missing)
         }
         let host = lazy_host(broken);
         host.paste_keys(true).unwrap();
@@ -1370,14 +1362,65 @@ mod tests {
         assert_eq!(
             CONNECTS.load(AtomicOrdering::SeqCst),
             1,
-            "the failed connect is remembered, not retried per paste"
+            "the failed connect is not retried while sticky"
         );
+        // Turning the switch on again asks GNOME again: a second connect.
         host.paste_keys(true).unwrap();
         assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
         assert_eq!(
             host.deliver(&target, &typed("hi"), false),
             Err(HostError::NothingTyped(missing))
         );
+        assert_eq!(
+            CONNECTS.load(AtomicOrdering::SeqCst),
+            2,
+            "the switch toggle connects again"
+        );
+    }
+
+    #[test]
+    fn a_portal_that_answers_later_is_connected_after_the_switch_is_toggled() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        static CONNECTS: AtomicUsize = AtomicUsize::new(0);
+        fn flaky() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+            let n = CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
+            if n == 0 {
+                // The portal is not ready at the first paste.
+                Err(PortalFailure::Missing)
+            } else {
+                Ok(std::sync::Arc::new(FakePortal::default()))
+            }
+        }
+        let host = lazy_host(flaky);
+        host.paste_keys(true).unwrap();
+        let target = host.capture_target().unwrap();
+        let missing = PortalFailure::Missing.sentence();
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Err(HostError::NothingTyped(missing.clone()))
+        );
         assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(
+            host.capture_target(),
+            Ok(Target::Clipboard),
+            "missing is sticky"
+        );
+        // Turning the switch off and on connects again; the portal answers now.
+        host.paste_keys(false).unwrap();
+        host.paste_keys(true).unwrap();
+        assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(
+            CONNECTS.load(AtomicOrdering::SeqCst),
+            2,
+            "the toggle reconnects and the portal answers"
+        );
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered { problem: None }
+        );
     }
 }
