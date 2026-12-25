@@ -357,7 +357,11 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
           failedDownload = wanted;
           const onRow = field.node.contains(document.activeElement);
           state.render();
-          if (onRow) download.focus();
+          if (onRow && !download.hidden) {
+            download.focus();
+            // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
+            if (document.activeElement !== download) picker.focus();
+          }
         },
       );
     }
