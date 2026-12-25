@@ -88,6 +88,7 @@ pub struct Overlay {
     priv rest: Mood
     /// Whether there is a last dictation to copy.
     pub can_copy: bool
+    pub calls: CallMenu
     priv drawn: u64
     priv changed: u64
     /// When the countdown started, if one runs.
@@ -112,6 +113,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         tray: Tray {}
         rest: .Listening
         can_copy: false
+        calls: CallMenu {}
         drawn: 0
         changed: 0
         counting: 0
@@ -170,7 +172,7 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     if stage is .Listening || !o.visible { o.place() }
     if stage is .Pending(_) && !(o.stage is .Pending(_)) { o.counting = std.sys.Clock.now() }
     o.stage = move stage
-    o.tray.show(o.stage.mood(o.rest), o.can_copy)
+    o.tray.show(o.stage.mood(o.rest), o.can_copy, o.calls)
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
     o.draw(transcript)
@@ -200,7 +202,7 @@ pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, 
 /// What the tray shows while nothing goes on.
 pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys } {
     o.rest = mood
-    o.tray.show(o.stage.mood(mood), o.can_copy)
+    o.tray.show(o.stage.mood(mood), o.can_copy, o.calls)
 }
 
 priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
@@ -227,7 +229,7 @@ pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock
 pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys } {
     if o.visible { o.hide() }
     o.stage = .Done("")
-    o.tray.show(o.rest, o.can_copy)
+    o.tray.show(o.rest, o.can_copy, o.calls)
 }
 
 pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {

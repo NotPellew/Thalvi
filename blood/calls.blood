@@ -16,7 +16,7 @@ pub const TRANSCRIPT_USAGE: str = """
 /// Where the commands find things: Thalvi's settings file and data folder, and the user's documents.
 pub struct CallPlaces { settings: str, data: str, documents: str }
 
-pub bundle CallTools = { TapeSys, LiveSys, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+pub bundle CallTools = { TapeSys, TraySys, LiveSys, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
 
 /// Runs the command in `args` and returns the exit status.
 pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallTools } {
@@ -25,16 +25,11 @@ pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallToo
     try {
         if std.os.target() is .Windows { fail TranscriptFailed { reason: "Transcripts of calls work only on Linux so far." } }
         if name == "start" && (more == 0 || more == 1 && args[1] == "--keep-audio") {
-            try { transcript_start(places, if more == 1 { .Keep } else { .Delete })? } catch { TranscriptFailed { reason } => {
-                if reason == NOT_AGREED { fail TranscriptFailed { reason } }
-                // A key may have started it, and then nobody sees the terminal.
-                TapeSys.tape_notify("Transcript problem", reason)
-                fail TranscriptFailed { reason }
-            } }
+            transcript_start(places, if more == 1 { .Keep } else { .Delete })?
         } else if name == "stop" && more == 0 { transcript_stop(places)? }
         else if name == "list" && more == 0 { transcript_list(places)? }
         else if name == "retry" && more <= 1 { transcript_retry(places, if more == 1 { args[1] } else { "" })? }
-        else if name == "delete" && more == 1 { transcript_delete(places, args[1])? }
+        else if name == "delete" && (more == 1 || more == 2 && args[2] == ASKED) { transcript_delete(places, args[1], more == 2)? }
         else {
             std.sys.Stdio.eprintln(TRANSCRIPT_USAGE)
             return 2
@@ -42,6 +37,8 @@ pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallToo
         0
     } catch { TranscriptFailed { reason } => {
         std.sys.Stdio.eprintln(reason)
+        // The tray or a key may have started it, and a recording ends long after anyone looked at the terminal.
+        if reason != NOT_AGREED && (name == "start" || !std.sys.Stdio.is_tty(2)) { TapeSys.tape_notify("Transcript problem", reason) }
         1
     } }
 }
@@ -154,6 +151,7 @@ priv fn CallFolder.hint(f: CallFolder) -> str { "Transcribe it with: thalvi-bloo
 priv fn transcript_finish(store: CallStore, folder: CallFolder, uploads: Uploads) needs { CallTools } fails { TranscriptFailed } {
     let begun = std.sys.Clock.now()
     let kept = "The recording is kept. ${folder.hint()}"
+    show_call(.Transcribing, "Transcribing the recording", TrayItem.CancelCall.line(true, "Cancel transcription"))
     TapeSys.tape_attend()
     TapeSys.tape_farewell("\nCancelled.\n$kept\n")
     let text = try { transcribe_call(folder, uploads)? } catch { TranscriptFailed { reason } => fail TranscriptFailed { reason: "Transcription failed: $reason\n$kept" } }
@@ -166,7 +164,7 @@ priv fn transcript_finish(store: CallStore, folder: CallFolder, uploads: Uploads
 }
 
 /// The text of the transcript file.
-priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { http.Client, std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
+priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { http.Client, TraySys, std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
     try {
         let recording = folder.load()?
         let them = TrackReader.open(folder.track(.Them))?
@@ -183,6 +181,8 @@ priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { htt
         let lines: Vec<SpokenLine> = []
         say("Transcribing: 0 of $total pieces")
         for n in 0..total {
+            show_call(.Transcribing, "Transcribing the recording · ${n * 100 / total} %", TrayItem.CancelCall.line(true, "Cancel transcription"))
+            if TrayItem.CancelCall.clicked() { fail TranscriptFailed { reason: "it was cancelled." } }
             let (side, piece): (Side, SpeechPiece) = if n < theirs.len() { (.Them, theirs[n]) } else { (.Me, mine[n - theirs.len()]) }
             let pcm = if side == .Them { them.frames(piece.start, piece.end)? } else { me.frames(piece.start, piece.end)? }
             let text = uploads.transcribe(pcm)?
@@ -197,13 +197,15 @@ priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { htt
     }
 }
 
-priv fn transcript_stop(places: CallPlaces) needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
-    let .Some(pid) = places.store()?.recorder() else { fail TranscriptFailed { reason: "Nothing is recording." } }
+priv fn transcript_stop(places: CallPlaces) needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } { places.store()?.stop_recorder()? }
+
+priv fn CallStore.stop_recorder(s: CallStore) needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
+    let .Some(pid) = s.recorder() else { fail TranscriptFailed { reason: "Nothing is recording." } }
     // As Ctrl+C does.
     try { std.sys.Process.kill(pid, 2)? } catch { _ => fail TranscriptFailed { reason: "The recording could not be stopped." } }
 }
 
-priv fn transcript_list(places: CallPlaces) needs { std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
+priv fn transcript_list(places: CallPlaces) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { TranscriptFailed } {
     let store = places.store()?
     for id in store.ids() {
         try {
@@ -214,9 +216,13 @@ priv fn transcript_list(places: CallPlaces) needs { std.sys.Fs, std.sys.Stdio } 
     }
 }
 
-priv fn transcript_delete(places: CallPlaces, id: str) needs { std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
+/// The option of `delete` for the tray: a window asks first.
+priv const ASKED: str = "--ask"
+
+priv fn transcript_delete(places: CallPlaces, id: str, asks: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { TranscriptFailed } {
     let folder = places.store()?.folder(id)?
     defer CallFolder.close(move folder)
+    if asks && !asked_in_window("Delete the recording?", "Delete", "Keep it", "Delete the recording from $id? It has no transcript yet.")? { return }
     try { folder.delete()? } catch { e => fail TranscriptFailed { reason: "The recording could not be deleted: ${file_trouble(e)}." } }
     say("Deleted the audio of $id.")
 }
@@ -230,7 +236,7 @@ priv fn transcript_retry(places: CallPlaces, id: str) needs { CallTools } fails 
 }
 
 /// The newest recording without a transcript that nobody uses.
-priv fn CallStore.newest_waiting(s: CallStore) -> CallFolder needs { std.sys.Fs } fails { TranscriptFailed } {
+priv fn CallStore.newest_waiting(s: CallStore) -> CallFolder needs { std.sys.Fs, std.sys.Clock } fails { TranscriptFailed } {
     let ids = s.ids()
     for i in 0..ids.len() {
         let folder = try { s.folder(ids[ids.len() - 1 - i])? } catch { _ => continue }
@@ -238,4 +244,33 @@ priv fn CallStore.newest_waiting(s: CallStore) -> CallFolder needs { std.sys.Fs 
         CallFolder.close(move folder)
     }
     fail TranscriptFailed { reason: "No recording is waiting for a transcript." }
+}
+
+/// The recorder's own icon in the tray, so that a recording shows the whole time, also when nothing else of Thalvi runs.
+pub fn show_call(mood: Mood, title: str, menu: str) needs { TraySys } { let _ = TraySys.tray_show("thalvi-blood-transcript", mood.pixels(), title, menu) }
+
+/// What the menu of the dictating Thalvi offers about calls.
+pub struct CallWatch { priv store: CallStore, pub menu: CallMenu }
+
+/// `data` is Thalvi's data folder.
+pub fn CallWatch.new(data: str) -> CallWatch {
+    CallWatch { store: CallStore { recordings: recordings_in(data), transcripts: "" }, menu: CallMenu { offered: std.os.target() is .Linux } }
+}
+
+pub fn CallWatch.look(mut w: CallWatch) needs { std.sys.Fs } {
+    w.menu.recording = w.store.recorder() is .Some(_)
+    w.menu.waiting = w.store.waiting(LISTED_CALLS)
+}
+
+/// Does what the user chose in the menu; false when that was not possible.
+pub fn CallWatch.act(w: CallWatch) -> bool needs { TraySys, AppSys, std.sys.Fs, std.sys.Process } {
+    // It may have ended by itself since the menu was opened.
+    if TrayItem.StopCall.clicked() { w.store.stop_recorder() ?? () }
+    let done = !TrayItem.StartCall.clicked() || AppSys.app_transcript("start") == 0
+    for i in 0..w.menu.waiting.len() {
+        let (id, place) = (w.menu.waiting[i].clone(), i.to_u32())
+        if TrayItem.Retry(place).clicked() && AppSys.app_transcript("retry\n$id") != 0 { done = false }
+        if TrayItem.Delete(place).clicked() && AppSys.app_transcript("delete\n$id\n$ASKED") != 0 { done = false }
+    }
+    done
 }

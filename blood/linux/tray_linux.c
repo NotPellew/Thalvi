@@ -6,14 +6,12 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
-enum { SIDE = 32 };
-enum { PAUSED = 1, CAN_CANCEL = 2, CAN_COPY = 4 };
-// The same numbers as in `tray.blood`; the menu itself is 0, and its first line, the title, comes last here.
-enum { MENU, PAUSE, CANCEL, COPY, SETTINGS, QUIT, TITLE };
-static const int32_t ORDER[] = {TITLE, PAUSE, CANCEL, COPY, SETTINGS, QUIT};
-enum { ITEMS = sizeof ORDER / sizeof *ORDER };
+enum { SIDE = 32, MOST_ITEMS = 32 };
+// The same numbers as in `tray.blood`. The menu itself is 0, and its first line, the title, has the number after the last.
+enum { MENU, PAUSE = 1, CANCEL = 2, QUIT = 5, TITLE = 32 };
 
 #define ITEM_PATH "/StatusNotifierItem"
 #define ITEM_NAME "org.kde.StatusNotifierItem"
@@ -22,9 +20,16 @@ enum { ITEMS = sizeof ORDER / sizeof *ORDER };
 #define WATCHER "org.kde.StatusNotifierWatcher"
 
 typedef struct {
+    int32_t id;
+    bool enabled;
+    char label[128];
+} item_t;
+
+typedef struct {
     uint8_t pixels[SIDE * SIDE * 4];  // ARGB, as panels want it.
-    char title[128];
-    uint32_t flags;
+    char name[32], title[128];
+    item_t items[MOST_ITEMS];
+    size_t count;
 } look_t;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -38,9 +43,15 @@ static atomic_bool signalled;
 // What the panel was told last, if anything; only the bus's thread uses these.
 static look_t shown;
 static bool served;
+// Counts the menus whose items were others than before.
+static uint32_t revision = 1;
 
 static int get_title(sd_bus *, const char *, const char *, const char *, sd_bus_message *reply, void *, sd_bus_error *) {
     return sd_bus_message_append(reply, "s", shown.title);
+}
+
+static int get_name(sd_bus *, const char *, const char *, const char *, sd_bus_message *reply, void *, sd_bus_error *) {
+    return sd_bus_message_append(reply, "s", shown.name);
 }
 
 static int add_pixels(sd_bus_message *reply) {
@@ -61,27 +72,28 @@ static int get_tip(sd_bus *, const char *, const char *, const char *, sd_bus_me
     return sd_bus_message_append(reply, "(sa(iiay)ss)", "", 0, shown.title, "");
 }
 
+static bool enabled(const look_t *look, int32_t id) {
+    for (size_t i = 0; i < look->count; i++) {
+        if (look->items[i].id == id) return look->items[i].enabled;
+    }
+    return false;
+}
+
 // With `lock` held.
 static void choose(int32_t id) {
     state.clicked |= 1u << id;
     // Whoever pauses or quits does not want the dictation that goes on either.
-    if ((id == PAUSE || id == QUIT) && state.look.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
+    if ((id == PAUSE || id == QUIT) && enabled(&state.look, CANCEL)) state.clicked |= 1u << CANCEL;
 }
 
 static void on_signal(int) {
     atomic_store(&signalled, true);
 }
 
-static bool enabled(int32_t id) {
-    return id >= PAUSE && id <= QUIT && (id != CANCEL || shown.flags & CAN_CANCEL) && (id != COPY || shown.flags & CAN_COPY);
-}
-
-// Appends `id` and its properties, without the brackets around them.
-static int add_item(sd_bus_message *to, int32_t id) {
-    const char *const labels[] = {[PAUSE] = shown.flags & PAUSED ? "Resume listening" : "Pause listening", [CANCEL] = "Cancel capture",
-        [COPY] = "Copy last dictation", [SETTINGS] = "Settings…", [QUIT] = "Quit", [TITLE] = shown.title};
-    if (id == MENU) return sd_bus_message_append(to, "ia{sv}", id, 1, "children-display", "s", "submenu");
-    return sd_bus_message_append(to, "ia{sv}", id, 2, "label", "s", labels[id], "enabled", "b", enabled(id));
+// Appends an item and its properties, without the brackets around them; null is the menu itself.
+static int add_item(sd_bus_message *to, const item_t *item) {
+    if (!item) return sd_bus_message_append(to, "ia{sv}", MENU, 1, "children-display", "s", "submenu");
+    return sd_bus_message_append(to, "ia{sv}", item->id, 2, "label", "s", item->label, "enabled", "b", item->enabled);
 }
 
 static int get_layout(sd_bus_message *call, void *, sd_bus_error *error) {
@@ -89,17 +101,20 @@ static int get_layout(sd_bus_message *call, void *, sd_bus_error *error) {
     sd_bus_message *reply = nullptr;
     int err = sd_bus_message_read(call, "ii", &parent, &depth);
     if (err < 0) return err;
-    if (parent < MENU || parent > TITLE) return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "No such item");
+    const item_t *top = nullptr;
+    for (size_t i = 0; i < shown.count; i++) {
+        if (shown.items[i].id == parent) top = &shown.items[i];
+    }
+    if (parent != MENU && !top) return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "No such item");
     err = sd_bus_message_new_method_return(call, &reply);
-    // The items never change, only their properties do, so the layout keeps its first revision.
-    if (err >= 0) err = sd_bus_message_append(reply, "u", 1);
+    if (err >= 0) err = sd_bus_message_append(reply, "u", revision);
     if (err >= 0) err = sd_bus_message_open_container(reply, 'r', "ia{sv}av");
-    if (err >= 0) err = add_item(reply, parent);
+    if (err >= 0) err = add_item(reply, top);
     if (err >= 0) err = sd_bus_message_open_container(reply, 'a', "v");
-    for (size_t i = 0; err >= 0 && parent == MENU && depth != 0 && i < ITEMS; i++) {
+    for (size_t i = 0; err >= 0 && parent == MENU && depth != 0 && i < shown.count; i++) {
         err = sd_bus_message_open_container(reply, 'v', "(ia{sv}av)");
         if (err >= 0) err = sd_bus_message_open_container(reply, 'r', "ia{sv}av");
-        if (err >= 0) err = add_item(reply, ORDER[i]);
+        if (err >= 0) err = add_item(reply, &shown.items[i]);
         if (err >= 0) err = sd_bus_message_append(reply, "av", 0);
         if (err >= 0) err = sd_bus_message_close_container(reply);
         if (err >= 0) err = sd_bus_message_close_container(reply);
@@ -114,9 +129,9 @@ static int get_layout(sd_bus_message *call, void *, sd_bus_error *error) {
 // Appends all items with their properties, as an array.
 static int add_items(sd_bus_message *to) {
     int err = sd_bus_message_open_container(to, 'a', "(ia{sv})");
-    for (size_t i = 0; err >= 0 && i < ITEMS; i++) {
+    for (size_t i = 0; err >= 0 && i < shown.count; i++) {
         err = sd_bus_message_open_container(to, 'r', "ia{sv}");
-        if (err >= 0) err = add_item(to, ORDER[i]);
+        if (err >= 0) err = add_item(to, &shown.items[i]);
         if (err >= 0) err = sd_bus_message_close_container(to);
     }
     return err < 0 ? err : sd_bus_message_close_container(to);
@@ -136,7 +151,7 @@ static int read_event(sd_bus_message *call) {
     const char *kind;
     int err = sd_bus_message_read(call, "is", &id, &kind);
     if (err >= 0) err = sd_bus_message_skip(call, "vu");
-    if (err >= 0 && strcmp(kind, "clicked") == 0 && enabled(id)) {
+    if (err >= 0 && strcmp(kind, "clicked") == 0 && enabled(&shown, id)) {
         pthread_mutex_lock(&lock);
         choose(id);
         pthread_mutex_unlock(&lock);
@@ -167,16 +182,16 @@ static int about_to_show_all(sd_bus_message *call, void *, sd_bus_error *) {
 }
 
 static const struct {
-    const char *category, *id, *active, *none, *menu, *normal, *direction;
+    const char *category, *active, *none, *menu, *normal, *direction;
     int by_menu;
     uint32_t version;
-} FIXED = {"ApplicationStatus", "thalvi-blood", "Active", "", MENU_PATH, "normal", "ltr", true, 3};
+} FIXED = {"ApplicationStatus", "Active", "", MENU_PATH, "normal", "ltr", true, 3};
 #define FIXED_PROPERTY(name, type, field) SD_BUS_PROPERTY(name, type, nullptr, offsetof(typeof(FIXED), field), SD_BUS_VTABLE_PROPERTY_CONST)
 
 static const sd_bus_vtable ITEM[] = {
     SD_BUS_VTABLE_START(0),
     FIXED_PROPERTY("Category", "s", category),
-    FIXED_PROPERTY("Id", "s", id),
+    SD_BUS_PROPERTY("Id", "s", get_name, 0, SD_BUS_VTABLE_PROPERTY_CONST),
     FIXED_PROPERTY("Status", "s", active),
     FIXED_PROPERTY("IconName", "s", none),
     FIXED_PROPERTY("Menu", "o", menu),
@@ -231,13 +246,16 @@ static int join(sd_bus *bus) {
 static int refresh(sd_bus *bus, const look_t *next) {
     bool pixels = memcmp(shown.pixels, next->pixels, sizeof shown.pixels) != 0;
     bool title = strcmp(shown.title, next->title) != 0;
-    bool menu = title || shown.flags != next->flags;
+    bool menu = shown.count != next->count || memcmp(shown.items, next->items, sizeof shown.items) != 0;
+    bool layout = shown.count != next->count;
+    for (size_t i = 0; i < shown.count && !layout; i++) layout = shown.items[i].id != next->items[i].id;
     sd_bus_message *signal = nullptr;
     int err = 0;
     shown = *next;
     if (pixels) err = sd_bus_emit_signal(bus, ITEM_PATH, ITEM_NAME, "NewIcon", "");
     if (err >= 0 && title) err = sd_bus_emit_signal(bus, ITEM_PATH, ITEM_NAME, "NewTitle", "");
     if (err >= 0 && title) err = sd_bus_emit_signal(bus, ITEM_PATH, ITEM_NAME, "NewToolTip", "");
+    if (err >= 0 && layout) err = sd_bus_emit_signal(bus, MENU_PATH, MENU_NAME, "LayoutUpdated", "ui", ++revision, MENU);
     if (err >= 0 && menu) {
         err = sd_bus_message_new_signal(bus, &signal, MENU_PATH, MENU_NAME, "ItemsPropertiesUpdated");
         if (err >= 0) err = add_items(signal);
@@ -261,18 +279,41 @@ int tray_serve(sd_bus *bus, bool fresh) {
     return join(bus);
 }
 
-// Shows 32 x 32 RGBA `pixels` with `title`; the first call adds the icon. Nonzero when there can be no tray.
-int32_t thalvi_tray_show(const uint8_t *pixels, size_t size, const char *title, size_t length, uint32_t flags) {
+static void copy(char *out, size_t room, const char *text, size_t length) {
+    if (length >= room) length = room - 1;
+    memcpy(out, text, length);
+    out[length] = 0;
+}
+
+static void read_menu(look_t *look, const char *menu, size_t length) {
+    const char *end = menu + length;
+    memset(look->items, 0, sizeof look->items);
+    look->items[0].id = TITLE;
+    strcpy(look->items[0].label, look->title);
+    look->count = 1;
+    for (const char *line = menu, *next; line < end && look->count < MOST_ITEMS; line = next + 1) {
+        next = memchr(line, '\n', (size_t)(end - line));
+        if (!next) return;
+        char *label;
+        item_t *item = &look->items[look->count++];
+        item->id = (int32_t)strtol(line, &label, 10);
+        item->enabled = label[1] == '1';
+        copy(item->label, sizeof item->label, label + 3, (size_t)(next - label - 3));
+    }
+}
+
+// Shows 32 x 32 RGBA `pixels` with `title` and `menu`; the first call adds the icon. Nonzero when there can be no tray.
+int32_t thalvi_tray_show(const char *name, size_t name_length, const uint8_t *pixels, size_t size, const char *title, size_t title_length, const char *menu,
+    size_t menu_length) {
     if (size != sizeof state.look.pixels) return 1;
-    if (length >= sizeof state.look.title) length = sizeof state.look.title - 1;
     pthread_mutex_lock(&lock);
     for (size_t i = 0; i < size; i += 4) {
         state.look.pixels[i] = pixels[i + 3];
         memcpy(state.look.pixels + i + 1, pixels + i, 3);
     }
-    memcpy(state.look.title, title, length);
-    state.look.title[length] = 0;
-    state.look.flags = flags;
+    copy(state.look.name, sizeof state.look.name, name, name_length);
+    copy(state.look.title, sizeof state.look.title, title, title_length);
+    read_menu(&state.look, menu, menu_length);
     bool first = !state.wanted;
     state.wanted = true;
     pthread_mutex_unlock(&lock);

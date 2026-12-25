@@ -79,6 +79,12 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   finishes it later (`calls.blood`, `recordings.blood`). What the user dictates to Thalvi or Blood meanwhile stays out. Where the
   speakers leak into the microphone, `echo.blood` silences them. It is a port of the private lab's Rust program with the same folders and
   files, so that either finishes the other's recordings; on the same three synthetic calls both wrote the same transcripts.
+  Before the first one, and again for another speech server, it says what is recorded, where the sound goes and that the others must
+  agree: in the terminal, or in a window of the settings program (`settings/ask.blood`). A side that delivers nothing for 2 s is
+  opened again. One that gives only zeros, such as a muted headset, is left alone: after a minute the icon and the terminal say so.
+- **Calls in the tray:** a running recorder has an icon of its own, red, with the minutes and **Stop transcript**, however it was
+  started; while it transcribes, a blue one with **Cancel transcription**. Thalvi's own menu starts and stops recordings, and lists
+  the newest five without a transcript to transcribe or delete (`CallWatch` in `calls.blood`).
 - **Installer:** a per-user one for Windows, and an archive with an install script for Linux, beside a released Thalvi. See
   [Packages](#packages).
 - **Start at login:** `thalvi login on` in an installed copy, off by default. The choice is Blood's own (`blood.json` beside the

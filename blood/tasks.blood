@@ -7,6 +7,8 @@ pub extern service AppSys {
     fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32 = "thalvi_app_focus"
     /// Opens the settings window; nonzero when it is not there.
     fn app_settings() -> i32 = "thalvi_app_settings"
+    /// Runs `thalvi transcript` with these arguments, a line each, on its own; nonzero when it cannot be started.
+    fn app_transcript(arguments: [u8]) -> i32 = "thalvi_app_transcript"
     fn url_open(url: [u8]) -> i32 = "thalvi_url_open"
 }
 

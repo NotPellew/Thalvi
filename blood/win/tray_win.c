@@ -2,17 +2,24 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
-enum { SIDE = 32, CHANGED = WM_APP, CLICKED = WM_APP + 1 };
-enum { PAUSED = 1, CAN_CANCEL = 2, CAN_COPY = 4 };
+enum { SIDE = 32, MOST_ITEMS = 32, CHANGED = WM_APP, CLICKED = WM_APP + 1 };
 // The same numbers as in `tray.blood`.
-enum { PAUSE = 1, CANCEL, COPY, SETTINGS, QUIT };
+enum { PAUSE = 1, CANCEL = 2, QUIT = 5 };
+
+typedef struct {
+    int id;
+    bool enabled;
+    wchar_t label[128];
+} item_t;
 
 static struct {
     uint8_t pixels[SIDE * SIDE * 4];
     wchar_t title[128];
-    uint32_t flags;
+    item_t items[MOST_ITEMS];
+    size_t count;
     uint32_t clicked;  // One bit for each item chosen and not asked for yet.
 } state;
 static SRWLOCK lock = SRWLOCK_INIT;
@@ -59,26 +66,23 @@ static void refresh(DWORD message) {
 static void choose(int item) {
     AcquireSRWLockExclusive(&lock);
     state.clicked |= 1u << item;
-    // Whoever pauses or quits does not want the dictation that goes on either.
-    if ((item == PAUSE || item == QUIT) && state.flags & CAN_CANCEL) state.clicked |= 1u << CANCEL;
+    for (size_t i = 0; i < state.count; i++) {
+        // Whoever pauses or quits does not want the dictation that goes on either.
+        if ((item == PAUSE || item == QUIT) && state.items[i].id == CANCEL && state.items[i].enabled) state.clicked |= 1u << CANCEL;
+    }
     ReleaseSRWLockExclusive(&lock);
 }
 
 static void show_menu(void) {
-    wchar_t title[ARRAYSIZE(state.title)];
     HMENU menu = CreatePopupMenu();
     POINT at;
     if (!menu) return;
     AcquireSRWLockShared(&lock);
-    lstrcpynW(title, state.title, ARRAYSIZE(title));
-    uint32_t flags = state.flags;
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, state.title);
+    for (size_t i = 0; i < state.count; i++) {
+        AppendMenuW(menu, MF_STRING | (state.items[i].enabled ? 0 : MF_GRAYED), (UINT_PTR)state.items[i].id, state.items[i].label);
+    }
     ReleaseSRWLockShared(&lock);
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, title);
-    AppendMenuW(menu, MF_STRING, PAUSE, flags & PAUSED ? L"Resume listening" : L"Pause listening");
-    AppendMenuW(menu, MF_STRING | (flags & CAN_CANCEL ? 0 : MF_GRAYED), CANCEL, L"Cancel capture");
-    AppendMenuW(menu, MF_STRING | (flags & CAN_COPY ? 0 : MF_GRAYED), COPY, L"Copy last dictation");
-    AppendMenuW(menu, MF_STRING, SETTINGS, L"Settings\u2026");
-    AppendMenuW(menu, MF_STRING, QUIT, L"Quit");
     GetCursorPos(&at);
     // Without this the menu stays open when the user clicks elsewhere.
     SetForegroundWindow(window);
@@ -125,14 +129,33 @@ static DWORD WINAPI run(void *) {
     return 0;
 }
 
-// Shows 32 x 32 RGBA `pixels` with `title`; the first call adds the icon. Nonzero when there is no tray.
-int32_t thalvi_tray_show(const uint8_t *pixels, size_t size, const char *title, size_t length, uint32_t flags) {
+static void copy(wchar_t *out, int room, const char *text, size_t length) {
+    int units = MultiByteToWideChar(CP_UTF8, 0, text, (int)length, out, room - 1);
+    out[units] = 0;
+}
+
+static void read_menu(const char *menu, size_t length) {
+    const char *end = menu + length;
+    state.count = 0;
+    for (const char *line = menu, *next; line < end && state.count < MOST_ITEMS; line = next + 1) {
+        next = memchr(line, '\n', (size_t)(end - line));
+        if (!next) return;
+        char *label;
+        item_t *item = &state.items[state.count++];
+        item->id = (int)strtol(line, &label, 10);
+        item->enabled = label[1] == '1';
+        copy(item->label, ARRAYSIZE(item->label), label + 3, (size_t)(next - label - 3));
+    }
+}
+
+// Shows 32 x 32 RGBA `pixels` with `title` and `menu`; the first call adds the icon. Nonzero when there is no tray. Windows
+// tells icons apart by their window, so the name is not used.
+int32_t thalvi_tray_show(const char *, size_t, const uint8_t *pixels, size_t size, const char *title, size_t title_length, const char *menu, size_t menu_length) {
     if (size != sizeof state.pixels) return 1;
     AcquireSRWLockExclusive(&lock);
     memcpy(state.pixels, pixels, size);
-    int units = MultiByteToWideChar(CP_UTF8, 0, title, (int)length, state.title, ARRAYSIZE(state.title) - 1);
-    state.title[units] = 0;
-    state.flags = flags;
+    copy(state.title, ARRAYSIZE(state.title), title, title_length);
+    read_menu(menu, menu_length);
     ReleaseSRWLockExclusive(&lock);
     if (!thread) {
         ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);

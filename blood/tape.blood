@@ -113,6 +113,8 @@ priv struct Taping {
     peaks: [i32; 2] = [0; 2]
     them: SideWatch
     me: SideWatch
+    /// What the icon says.
+    title: str = ""
 }
 
 priv fn Side.number(s: Side) -> u32 { match s { .Them => 0, .Me => 1 } }
@@ -127,12 +129,14 @@ priv fn side_state(side: Side) -> (i32, str) needs { TapeSys } {
 
 /// Records a call into `folder` until something ends it, and keeps `recording` there up to date.
 pub fn record_call(folder: CallFolder, mut recording: CallRecording, data: str, ready: () -> ()) -> TapeEnd
-    needs { TapeSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { TranscriptFailed } {
+    needs { TapeSys, TraySys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { TranscriptFailed } {
     try {
         let them = TrackWriter.create(folder.track(.Them))?
         defer TrackWriter.close(move them)
         let me = TrackWriter.create(folder.track(.Me))?
         defer TrackWriter.close(move me)
+        // Before `tape_attend`, because a first icon hears the system's signals too.
+        show_call(.Recording, Mood.Recording.title(), "")
         TapeSys.tape_attend()
         if TapeSys.tape_start() != 0 { fail TranscriptFailed { reason: "This computer's sound cannot be recorded here: PulseAudio's library libpulse.so.0 is missing." } }
         defer TapeSys.tape_stop()
@@ -168,7 +172,7 @@ priv fn await_sides() needs { TapeSys, std.sys.Clock } fails { TranscriptFailed 
 }
 
 priv fn Taping.run(mut t: Taping, folder: CallFolder, mut recording: CallRecording, data: str, mut them: TrackWriter, mut me: TrackWriter) -> TapeEnd
-    needs { TapeSys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { TapeSys, TraySys, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let (looked, shown, tended): (u64, u64, u64) = (0, 0, 0)
     let terminal = std.sys.Stdio.is_tty(1)
     let told = TapeSys.tape_ended()
@@ -185,6 +189,7 @@ priv fn Taping.run(mut t: Taping, folder: CallFolder, mut recording: CallRecordi
         if now >= shown + SHOW_US {
             shown = now
             if t.look_at_sides(mut recording, now) { folder.save(recording)? }
+            t.show(now)
             if terminal { std.sys.Stdio.write_out("\r${t.status(now)}") ?? () }
         }
         if now >= tended + TEND_US {
@@ -194,7 +199,7 @@ priv fn Taping.run(mut t: Taping, folder: CallFolder, mut recording: CallRecordi
             me.sync()?
         }
         std.sys.Clock.sleep(std.time.millis(TURN_US))
-        told = TapeSys.tape_ended()
+        told = if TrayItem.StopCall.clicked() { 1 } else { TapeSys.tape_ended() }
     }
     let end = TapeSys.tape_now()
     while TapeSys.tape_now() < end + DRAIN_US {
@@ -261,6 +266,16 @@ priv fn Side.silence(s: Side) -> str {
         .Them => "Your computer has played nothing in 3 minutes of recording. If the call has begun, it plays on another device than the default one. The recording goes on."
         .Me => "Your microphone has given no sound in 3 minutes of recording. That is right if it is muted. The recording goes on."
     }
+}
+
+/// Keeps the icon's words up to date: for how long it has been recording, and which side is silent.
+priv fn Taping.show(mut t: Taping, now: u64) needs { TraySys } {
+    let title = "Recording for a transcript · ${now / 60_000_000} min"
+    if t.them.is_silent(now) { title.push(" · the computer is silent") }
+    if t.me.is_silent(now) { title.push(" · the microphone is silent") }
+    if title == t.title { return }
+    show_call(.Recording, title, TrayItem.StopCall.line(true, "Stop transcript"))
+    t.title = title
 }
 
 /// One line of the terminal: the time and how loud both sides are.

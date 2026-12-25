@@ -155,14 +155,28 @@ priv fn save_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.
 }
 
 /// Opens and locks the file at `path`; `.None` when another process holds it. The system frees the lock of a process that ended.
-priv fn lock_file(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn lock_file(path: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let file = open_private(path)?
-    try { std.sys.Fs.lock(file, .ExclusiveNonBlocking)? } catch { e => {
-        std.sys.Fs.close_quiet(move file)
-        if e.kind is .WouldBlock { return .None }
-        fail e
-    } }
-    .Some(move file)
+    // A look by `is_held` is over in a moment.
+    for tries in 0..20 {
+        try {
+            std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
+            return .Some(move file)
+        } catch { e => if !(e.kind is .WouldBlock) {
+            std.sys.Fs.close_quiet(move file)
+            fail e
+        } }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.sys.Fs.close_quiet(move file)
+    .None
+}
+
+/// Whether a process holds the lock at `path`. Two who look do not take each other for a holder.
+priv fn is_held(path: str) -> bool needs { std.sys.Fs } {
+    let file = try { std.sys.Fs.open(path, .Read)? } catch { _ => return false }
+    defer std.sys.Fs.close_quiet(move file)
+    try { std.sys.Fs.lock(file, .SharedNonBlocking)?; false } catch { e => e.kind is .WouldBlock }
 }
 
 /// The folder of a recording. Holding it keeps other processes away from it.
@@ -186,12 +200,16 @@ pub fn CallFolder.save(f: CallFolder, recording: CallRecording) needs { std.sys.
     save_private(std.path.join(f.path, "recording.json"), recording.to_json())?
 }
 
-pub fn CallFolder.load(f: CallFolder) -> CallRecording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    CallRecording.parse(std.sys.Fs.read_text(std.path.join(f.path, "recording.json"))?)?
+pub fn CallFolder.load(f: CallFolder) -> CallRecording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { load_recording(f.path)? }
+
+priv fn load_recording(folder: str) -> CallRecording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    CallRecording.parse(std.sys.Fs.read_text(std.path.join(folder, "recording.json"))?)?
 }
 
 /// Whether it still has no transcript.
-pub fn CallFolder.waiting(f: CallFolder) -> bool needs { std.sys.Fs } { try { f.load()?.keeping != .Kept } catch { _ => true } }
+pub fn CallFolder.waiting(f: CallFolder) -> bool needs { std.sys.Fs } { is_waiting(f.path) }
+
+priv fn is_waiting(folder: str) -> bool needs { std.sys.Fs } { try { load_recording(folder)?.keeping != .Kept } catch { _ => true } }
 
 /// Deletes the sound, whose transcript is written, unless the user wants to keep it; returns whether it is still there.
 pub fn CallFolder.transcribed(f: CallFolder) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -210,9 +228,12 @@ pub fn CallFolder.delete(f: CallFolder) needs { std.sys.Fs } fails { std.sys.IoE
 /// Where recordings are kept and transcripts are written.
 pub struct CallStore { recordings: str, transcripts: str }
 
+/// Where the recordings are in Thalvi's data folder.
+pub fn recordings_in(data: str) -> str { std.path.join(data, "transcripts") }
+
 /// `data` is Thalvi's data folder, `documents` the user's.
 pub fn CallStore.open(data: str, documents: str) -> CallStore needs { std.sys.Fs } fails { TranscriptFailed } {
-    let s = CallStore { recordings: std.path.join(data, "transcripts"), transcripts: std.path.join(documents, "Thalvi/Transcripts") }
+    let s = CallStore { recordings: recordings_in(data), transcripts: std.path.join(documents, "Thalvi/Transcripts") }
     for folder in [s.recordings.clone(), s.transcripts.clone()] {
         try { let _ = private_folder(folder)? } catch { e => fail TranscriptFailed { reason: "$folder could not be made: ${file_trouble(e)}." } }
     }
@@ -220,7 +241,7 @@ pub fn CallStore.open(data: str, documents: str) -> CallStore needs { std.sys.Fs
 }
 
 /// The lock that a running recorder holds, with its process number inside for `stop`.
-pub fn CallStore.recorder_lock(s: CallStore) -> std.os.Fd needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
+pub fn CallStore.recorder_lock(s: CallStore) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { TranscriptFailed } {
     let path = std.path.join(s.recordings, "recorder.lock")
     let held = try { lock_file(path)? } catch { e => fail TranscriptFailed { reason: "$path could not be opened: ${file_trouble(e)}." } }
     let .Some(file) = move held else { fail TranscriptFailed { reason: "A transcript is already recording. Stop it with: thalvi-blood transcript stop" } }
@@ -237,18 +258,14 @@ pub fn CallStore.recorder_lock(s: CallStore) -> std.os.Fd needs { std.sys.Fs, st
 /// The process that records now.
 pub fn CallStore.recorder(s: CallStore) -> Option<u64> needs { std.sys.Fs } {
     let path = std.path.join(s.recordings, "recorder.lock")
-    let held = try { lock_file(path)? } catch { _ => return .None }
-    if move held is .Some(file) {
-        std.sys.Fs.close_quiet(move file)
-        return .None
-    }
+    if !is_held(path) { return .None }
     let pid = std.num.parse_u64(std.sys.Fs.read_text(path) ?? "") ?? 0
     // Signals to 0 go to this process and its relatives.
     if pid == 0 { .None } else { .Some(pid) }
 }
 
 /// Makes the folder of a recording that begins now, once it is sure that its transcript can be written later.
-pub fn CallStore.create(s: CallStore, started: CallStart) -> CallFolder needs { std.sys.Fs } fails { TranscriptFailed } {
+pub fn CallStore.create(s: CallStore, started: CallStart) -> CallFolder needs { std.sys.Fs, std.sys.Clock } fails { TranscriptFailed } {
     let probe = std.path.join(s.transcripts, ".thalvi-write-check")
     try {
         std.sys.Fs.write(probe, [])?
@@ -267,13 +284,25 @@ pub fn CallStore.create(s: CallStore, started: CallStart) -> CallFolder needs { 
 }
 
 /// Takes the recording `id`, unless it is in use.
-pub fn CallStore.folder(s: CallStore, id: str) -> CallFolder needs { std.sys.Fs } fails { TranscriptFailed } {
+pub fn CallStore.folder(s: CallStore, id: str) -> CallFolder needs { std.sys.Fs, std.sys.Clock } fails { TranscriptFailed } {
     // Only a listed name can become a path.
     if !s.ids().contains(id) { fail TranscriptFailed { reason: "There is no recording “$id”." } }
     let path = std.path.join(s.recordings, id)
     let held = try { lock_file(std.path.join(path, "lock"))? } catch { e => fail TranscriptFailed { reason: "The recording could not be opened: ${file_trouble(e)}." } }
     let .Some(lock) = move held else { fail TranscriptFailed { reason: "The recording “$id” is in use." } }
     CallFolder { id: id.clone(), path, lock }
+}
+
+/// The recordings without a transcript that nobody uses now, the newest first, at most `most`.
+pub fn CallStore.waiting(s: CallStore, most: u64) -> Vec<str> needs { std.sys.Fs } {
+    let ids = s.ids()
+    let out: Vec<str> = []
+    for i in 0..ids.len() {
+        let id = ids[ids.len() - 1 - i].clone()
+        let path = std.path.join(s.recordings, id)
+        if out.len() < most && !is_held(std.path.join(path, "lock")) && is_waiting(path) { out.push(id) }
+    }
+    out
 }
 
 /// Every recording whose sound is still on the disk, the oldest first.

@@ -436,6 +436,12 @@ int32_t thalvi_app_settings(void) {
     return 1;
 }
 
+// Calls are not recorded on Windows yet, and the tray offers nothing that gets here.
+int32_t thalvi_app_transcript(const char *arguments, size_t length) {
+    (void)arguments, (void)length;
+    return 1;
+}
+
 int32_t thalvi_url_open(const char *url, size_t length) {
     wchar_t wide[4096];
     int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, (int)length, wide, ARRAYSIZE(wide) - 1);

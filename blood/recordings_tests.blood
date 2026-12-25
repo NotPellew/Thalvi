@@ -18,10 +18,13 @@ test "a recording is found until it is deleted, and no transcript is overwritten
             folder.save(recording)?
             std.test.assert_eq("name", folder.id, "2026-12-05 14-03")
             let refused = try { CallFolder.close(store.folder("2026-12-05 14-03")?); "" } catch { TranscriptFailed { reason } => reason }
+            // The tray offers nothing that is in use.
+            assert store.waiting(5).is_empty()
             std.test.assert_eq("held", refused, "The recording “2026-12-05 14-03” is in use.")
             using(store.create(started)?) { second => std.test.assert_eq("same minute", second.id, "2026-12-05 14-03 (2)") }
         }?
         // As when the process ends: the lock is gone, and the recording is still there.
+        assert store.waiting(5) == ["2026-12-05 14-03 (2)", "2026-12-05 14-03"] && store.waiting(1).len() == 1
         using(store.folder("2026-12-05 14-03")?) { folder =>
             assert folder.load()? == recording
             let (one, two) = (store.write_transcript(folder.id, "one")?, store.write_transcript(folder.id, "two")?)

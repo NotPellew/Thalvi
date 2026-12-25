@@ -244,7 +244,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, Network, Installer, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -288,6 +288,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     defer LiveSys.live_close()
     let live = Live {}
     let looked: u64 = 0
+    let calls = CallWatch.new(file.data)
     let paused = was_paused
     // Whether the user knows that the microphone does not open, whether that is recorded, and when it was tried.
     let told = false
@@ -325,6 +326,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         }
         if TrayItem.Copy.clicked() && !last.is_empty() { let _ = copy_text(last) }
         if TrayItem.Settings.clicked() && AppSys.app_settings() != 0 { overlay.show(.Failed("The settings window is not here"), Transcript {}) }
+        if !calls.act() { overlay.show(.Failed("The recorder could not be started"), Transcript {}) }
         let due = if tried is .Some(at) { since_ms(at) >= MIC_RETRY_MS } else { true }
         if uses_mic && !paused && source.is_closed() && due {
             let asked = std.sys.Clock.now()
@@ -364,6 +366,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         learned(settings, learning.tick(), mut last)
         if since_ms(checked) >= SETTINGS_MS {
             checked = std.sys.Clock.now()
+            calls.look()
+            overlay.calls = calls.menu.clone()
             overlay.follow_system()
             let now = file.stamp()
             if now != stamp {

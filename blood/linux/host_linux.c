@@ -56,8 +56,8 @@ uint64_t thalvi_app_lacks(int32_t what, char *out, size_t room) {
     return length;
 }
 
-// Starts `program` with one argument, or none for a null one; nonzero when it cannot be started.
-static int32_t start(const char *program, const char *argument) {
+// Starts the program that `arguments` begin with; nonzero when it cannot be started. An `unseen` one gets no terminal.
+static int32_t start(const char *const *arguments, bool unseen) {
     int failure[2], reason = 0;
     if (pipe2(failure, O_CLOEXEC) != 0) return 1;
     pid_t child = fork();
@@ -66,7 +66,9 @@ static int32_t start(const char *program, const char *argument) {
         if (fork() != 0) _exit(0);
         setsid();
         close_range(STDERR_FILENO + 1, ~0U, CLOSE_RANGE_CLOEXEC);
-        execlp(program, program, argument, nullptr);
+        int nothing = unseen ? open("/dev/null", O_RDWR | O_CLOEXEC) : -1;
+        for (int fd = 0; nothing >= 0 && fd <= STDERR_FILENO; fd++) dup2(nothing, fd);
+        execvp(arguments[0], (char *const *)arguments);
         reason = errno;
         write(failure[1], &reason, sizeof reason);
         _exit(127);
@@ -89,7 +91,7 @@ int32_t thalvi_app_settings(void) {
     char *name = strrchr(path, '/') + 1;
     for (size_t i = 0; i < sizeof PLACES / sizeof *PLACES; i++) {
         strcpy(name, PLACES[i]);
-        if (access(path, X_OK) == 0) return start(path, nullptr);
+        if (access(path, X_OK) == 0) return start((const char *[]){path, nullptr}, false);
     }
     return 1;
 }
@@ -100,5 +102,19 @@ int32_t thalvi_url_open(const char *url, size_t length) {
     if (length >= sizeof address) return 1;
     memcpy(address, url, length);
     address[length] = 0;
-    return start("xdg-open", address);
+    return start((const char *[]){"xdg-open", address, nullptr}, false);
+}
+
+// Runs this program's `transcript` with `arguments`, a line each, on its own; nonzero when it cannot be started.
+int32_t thalvi_app_transcript(const char *arguments, size_t length) {
+    char path[PATH_MAX], text[1024];
+    const char *all[8] = {path, "transcript"};
+    ssize_t size = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (size <= 0 || length >= sizeof text) return 1;
+    path[size] = 0;
+    memcpy(text, arguments, length);
+    text[length] = 0;
+    size_t count = 2;
+    for (char *rest = text, *line; count < 7 && (line = strsep(&rest, "\n"));) all[count++] = line;
+    return start(all, true);
 }
