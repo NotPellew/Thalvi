@@ -254,7 +254,6 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     if (options.list) input.setAttribute("list", options.list);
     if (options.label) input.setAttribute("aria-label", options.label);
     input.value = value;
-    input.defaultValue = input.value;
     input.addEventListener("input", () => {
       set(input.value);
     });
