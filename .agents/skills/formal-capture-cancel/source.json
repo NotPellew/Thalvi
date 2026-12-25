@@ -23,9 +23,9 @@
     "crates/thalvi-app/src/runner/settle.rs": {
       "items": {
         "Runner::capture": "56fa8006f7716a8f5d20dd0b2aa8132fda6cc4949b3e27e2411d83e64985582f",
-        "Settling::settle": "1c204ed40b80e2cd979d5729cdad84d8f88c4f89656bb02497308ed96a48004b",
+        "Settling::settle": "a1ace3eb3632e44962b795b80a0747a6efc8af4a85e1031fc6718b8724e828e2",
         "Settling": "6520b3df1dfb23f8e1183eebec7223010bc4b21f9d8e7b9e10e1bc4a2db4abba",
-        "Settling::start_watch": "c8f4474c259e8448a8ed6df4f75626a96900640463a806706cb3611bf29a7522",
+        "Settling::start_watch": "57816277c7519278e1c095fa01a88afb9f79992bb992085d7ca1a4bcb2806ae0",
         "Settling::keep": "52cc18f3771651cddd9b94419b359c604f342679eaff2b0ce9bb8574e6be14b0",
         "while_delivering": "44c9ca88ffdc531549d0ad1a1458db28ed734fbd0019ea608a8fd7f469e5ec4e",
         "Runner::audio_hold": "ed8d1978186151bcbe875a5c5a6144a80c48aba28be6e46beba048913cd61247"
@@ -117,7 +117,7 @@
     "crates/thalvi-desktop/src/delivery.rs": {
       "items": {
         "Delivery::finish": "5d979655cc4a5a9799768ce6691ee09fe0f994f6d848f05c8a1c4fc45a3e0fab",
-        "Delivery::paste_in": "5c593c369cc5ec7f9cacc0798e3da7762f0b708b317e42177850fa6b278d7620",
+        "Delivery::paste_in": "d299e98faf1cbeebad4680f90c9813359d0e6eb3be365e11ee4ce8d412bb004d",
         "Delivery::call": "42f082e6ee63029ee179d4a9e5ce055b86b948d0077df4e8e77bcb1f2b0dbca3"
       }
     },

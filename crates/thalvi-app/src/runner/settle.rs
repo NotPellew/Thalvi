@@ -7,14 +7,14 @@ use std::sync::{Arc, PoisonError};
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::delivery::{Bound, Delivery, Finished};
+use thalvi_desktop::delivery::{Bound, Delivery, Finished, Watched};
 use thalvi_desktop::draft::{Draft, Drafts};
 use thalvi_desktop::engine::{AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
 use thalvi_desktop::host::{AudioDelivery, Host};
-use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
+use thalvi_desktop::learn::{FieldLimit, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::RecognizerError;
 use tokio::sync::{oneshot, watch};
@@ -377,7 +377,7 @@ impl<H: Host + 'static> Settling<'_, H> {
         if let Some(field) = finished.as_mut().and_then(|finished| finished.field.take()) {
             match field {
                 Err(limit) => self.learning.limit(limit),
-                Ok(field) => self.start_watch(outcome, field, entry, draft),
+                Ok(watched) => self.start_watch(watched, entry, draft),
             }
         }
         finished
@@ -385,8 +385,7 @@ impl<H: Host + 'static> Settling<'_, H> {
 
     fn start_watch(
         &mut self,
-        outcome: &CaptureOutcome,
-        probe: Box<dyn FieldProbe>,
+        Watched { probe, pasted }: Watched,
         entry: Option<oneshot::Receiver<Option<u64>>>,
         draft: Option<u64>,
     ) {
@@ -394,10 +393,6 @@ impl<H: Host + 'static> Settling<'_, H> {
         let (cancel, cancel_rx) = oneshot::channel();
         stop_watch(self.watch_cancel);
         *self.watch_cancel = Some(cancel);
-        let pasted = match outcome {
-            CaptureOutcome::Accepted(request) => request.text.clone(),
-            _ => String::new(),
-        };
         let known = self.config.stt.phrases.phrases().to_vec();
         let enabled = self.watch_enabled.subscribe();
         let (history, drafts, learning) = (

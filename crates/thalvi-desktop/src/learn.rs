@@ -156,7 +156,7 @@ impl Spans {
     }
 
     /// The latest cleaned-up version, when it differs from what was pasted. Text added on an open
-    /// side of the paste is not a correction.
+    /// side of the paste is not a correction, nor is the space that set the paste off.
     #[must_use]
     pub fn kept(&self) -> Option<&str> {
         let kept = self.kept.as_deref()?;
@@ -166,7 +166,9 @@ impl Spans {
             (anchor.before.is_empty() && trimmed.ends_with(pasted))
                 || (anchor.after.is_empty() && trimmed.starts_with(pasted))
         });
-        if kept == self.pasted || added_outside {
+        let kept = kept.strip_prefix(' ').unwrap_or(kept);
+        let written = self.pasted.strip_prefix(' ').unwrap_or(&self.pasted);
+        if kept == written || added_outside {
             None
         } else {
             Some(kept)

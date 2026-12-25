@@ -87,7 +87,14 @@ pub struct Finished {
     /// The probe armed before a pasted capture, or why none could be armed. Only on the paste
     /// route with learning on and a paste that reached a window. Resolving it belongs to the
     /// watch, never to delivery.
-    pub field: Option<Result<Box<dyn FieldProbe>, FieldLimit>>,
+    pub field: Option<Result<Watched, FieldLimit>>,
+}
+
+/// A paste to watch for corrections.
+pub struct Watched {
+    pub probe: Box<dyn FieldProbe>,
+    /// The text as it was pasted, with the space that sets it off from an earlier one.
+    pub pasted: String,
 }
 
 impl Finished {
@@ -287,7 +294,8 @@ where
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
         let mut unlinked = None;
-        let result = match (&bound.result, PasteText::new(&self.spaced(bound, text))) {
+        let spaced = self.spaced(bound, text);
+        let result = match (&bound.result, PasteText::new(&spaced)) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
                     return self.keep(recorder, text, &TerminalLines).await;
@@ -309,7 +317,10 @@ where
                         }
                         let target = target.clone();
                         if learn {
-                            armed = Some(self.host.watch_field(&target));
+                            armed = Some(self.host.watch_field(&target).map(|probe| Watched {
+                                probe,
+                                pasted: pasted.as_str().to_owned(),
+                            }));
                         }
                         self.deliver_piece(recorder, &target, pasted, enter).await
                     }
@@ -356,8 +367,8 @@ where
                 };
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
-                    (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
-                        Some(Ok(probe))
+                    (Some(Ok(watched)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
+                        Some(Ok(watched))
                     }
                     _ => None,
                 };
@@ -817,6 +828,37 @@ mod tests {
             ),
             "the reason reaches the runner"
         );
+
+        // A second paste into the window is set off with a space, and its watch learns the edit.
+        let source = FakeFieldSource::default();
+        source.text(" the blue umbrella");
+        source.text(" Zed blue umbrella");
+        source.end(FieldEnd::FocusLeft);
+        let delivery = Delivery::new(FakeHost::default().watching(FakeProbe::new(source)));
+        let bound = delivery.bind(&Recorder::disabled()).await;
+        let outcome = accepted(CaptureRoute::Paste, "the blue umbrella");
+        delivery
+            .finish(&outcome, &bound, &config, &Recorder::disabled())
+            .await;
+        let Some(Ok(Watched { probe, pasted })) = delivery
+            .finish(&outcome, &bound, &config, &Recorder::disabled())
+            .await
+            .and_then(|finished| finished.field)
+        else {
+            panic!("the second paste is watched");
+        };
+        let (_enabled, enabled_rx) = tokio::sync::watch::channel(true);
+        let (_cancel, cancel_rx) = tokio::sync::oneshot::channel();
+        let learned = learn_watch(
+            probe.field(&pasted),
+            &pasted,
+            &[],
+            enabled_rx,
+            cancel_rx,
+            &Recorder::disabled().metrics(),
+        )
+        .await;
+        assert_eq!(learned.corrected.as_deref(), Some("Zed blue umbrella"));
     }
 
     #[tokio::test]
@@ -849,7 +891,7 @@ mod tests {
         .expect("delivery did not wait for the field")
         .expect("an accepted capture is settled");
         assert!(finished.delivered, "the paste was admitted");
-        let Some(Ok(probe)) = finished.field else {
+        let Some(Ok(Watched { probe, .. })) = finished.field else {
             panic!("a probe was handed on");
         };
         assert!(

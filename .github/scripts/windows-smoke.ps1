@@ -627,7 +627,11 @@ function Invoke-FileDelivery {
         if ((ConvertTo-DictationComparable $edited) -ne $expectedEdit) {
           throw 'The injected keys did not replace the first word of the pasted text in Notepad'
         }
-        if (-not [Windows]::FocusTaskbar()) {
+        # Windows names no foreground window for a moment while it switches.
+        $null = [Windows]::FocusTaskbar()
+        try {
+          Wait-Until { [Windows]::ForegroundClass() -eq 'Shell_TrayWnd' } 'the taskbar' 5
+        } catch {
           throw "The taskbar could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
         }
         Add-Step 'taskbar in front'
@@ -663,15 +667,16 @@ function Invoke-FileDelivery {
           throw "$($_.Exception.Message). Last field watch (outcome/end): $(Get-LearnOutcome $metrics). Foreground after the paste: $afterPaste. Fixture text only: History text $(& $shown $entry.text), History corrected $(& $shown $entry.corrected), Notepad before the edit $(& $shown $original), after $(& $shown $edited)."
         }
         Wait-Until { (Get-LearnOutcome $metrics) -like 'corrected/*' } 'the learn outcome in metrics.jsonl' 30
-        # High risk: #875 - the watched field must never reach the app's logs.
-        foreach ($name in 'app.log', 'app.err') {
-          $log = [string](Get-Content -LiteralPath (Join-Path $OutDir $name) -Raw)
-          if ($log.Contains($original.Trim()) -or $log.Contains($edited.Trim())) {
-            throw "A watched field reached $name"
-          }
-        }
-        Write-StepNote "Correction check: passed. History's newest entry has the edited text and the watch recorded corrected. Neither app log holds the watched field."
+        Write-StepNote "Correction check: passed. History's newest entry has the edited text and the watch recorded corrected."
       }
+      # High risk: #875 - the watched field must never reach the app's logs.
+      foreach ($name in 'app.log', 'app.err') {
+        $log = [string](Get-Content -LiteralPath (Join-Path $OutDir $name) -Raw)
+        if ($log.Contains($original.Trim()) -or $log.Contains($edited.Trim())) {
+          throw "A watched field reached $name"
+        }
+      }
+      Write-StepNote 'Watched field check: passed. Neither app log holds it.'
 
       Set-CorrectionLearning $false
       try {
