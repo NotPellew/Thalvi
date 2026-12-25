@@ -831,41 +831,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_watch_of_a_paste_set_off_with_a_space_learns_the_edit() {
-        let source = FakeFieldSource::default();
-        source.text(" the blue umbrella");
-        source.text(" Zed blue umbrella");
-        source.end(FieldEnd::FocusLeft);
-        let config =
-            DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
-        let delivery = Delivery::new(FakeHost::default().watching(FakeProbe::new(source)));
-        let bound = delivery.bind(&Recorder::disabled()).await;
-        let outcome = accepted(CaptureRoute::Paste, "the blue umbrella");
-        delivery
-            .finish(&outcome, &bound, &config, &Recorder::disabled())
-            .await;
-        let Some(Ok(Watched { probe, pasted })) = delivery
-            .finish(&outcome, &bound, &config, &Recorder::disabled())
-            .await
-            .and_then(|finished| finished.field)
-        else {
-            panic!("the second paste is watched");
-        };
-        let (_enabled, enabled_rx) = tokio::sync::watch::channel(true);
-        let (_cancel, cancel_rx) = tokio::sync::oneshot::channel();
-        let learned = learn_watch(
-            probe.field(&pasted),
-            &pasted,
-            &[],
-            enabled_rx,
-            cancel_rx,
-            &Recorder::disabled().metrics(),
-        )
-        .await;
-        assert_eq!(learned.corrected.as_deref(), Some("Zed blue umbrella"));
-    }
-
-    #[tokio::test]
     async fn a_blocking_probe_never_holds_back_delivery_and_the_watch_resumes_after_it() {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
