@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Check the fixture's Plain colours come from the app's palette sources, its build strips compiler
-wrappers so a cache cannot replay one version's object for the other, and its Windows stages hand over state."""
+"""Check the fixture's Plain colours come from the app's palette sources, its build turns compiler
+wrappers off so a cache cannot replay one version's object for the other, and its Windows stages hand over state."""
 
 import importlib.util
 import json
@@ -50,7 +50,7 @@ class BuildEnvironment(unittest.TestCase):
     """The fixture builds both packages without a compiler wrapper: a cache does not count the
     version Tauri's config sets as an input, so the second build would return the first's object."""
 
-    def test_build_strips_compiler_wrappers_from_the_environment(self):
+    def test_build_turns_compiler_wrappers_off(self):
         captured = {}
 
         def fake_stage(_what, _command, _seconds, **kwargs):
@@ -77,8 +77,9 @@ class BuildEnvironment(unittest.TestCase):
             with patch.dict(os.environ, wrappers), patch.object(update, "stage", fake_stage):
                 update.build(app, work, "http://feed", "public-key", "1.0.0")
             env = captured["env"]
-            for name in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
-                self.assertNotIn(name, env, f"{name} reached the build environment")
+            # Empty, not absent: only that also overrides a wrapper set in cargo config.
+            for name in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"):
+                self.assertEqual(env.get(name), "", name)
 
 
 class WindowsStages(unittest.TestCase):
