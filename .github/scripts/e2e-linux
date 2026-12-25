@@ -19,8 +19,12 @@
 #   interrupts (e2e/hyprland/interrupts) pause, a sound server restart, cancel mid-capture and while the final is awaited,
 #             and recognizers that drop the connection, refuse the key or never answer, each
 #             followed by a normal dictation.
-#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that`, `submit` with
-#             its pause, `submit` withdrawn by more speech, and a clean `ctl quit`.
+#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that` (with text on the
+#             clipboard, with an empty clipboard, and with a classless window in the client list),
+#             `submit` with its pause, `submit` withdrawn by more speech, and a clean `ctl quit`.
+#             paste_that, submit, cancel_capture and pause also check that the pointer, the active
+#             window and the clipboard are left as they were (e2e/hyprland/side-effects; #884, #889,
+#             #908, #927).
 #
 # Speech for the last two groups is generated with Piper (e2e/speech: PIPER, THALVI_VOICE_CACHE).
 # The fakes run in the compositor's offline network namespace: realtime recognizers (e2e/fake-asr)
@@ -45,6 +49,7 @@ fake_asr=$root/.github/scripts/e2e/fake-asr
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 source "$root/.github/scripts/e2e/hyprland/interrupts"
 source "$root/.github/scripts/e2e/hyprland/endings"
+source "$root/.github/scripts/e2e/hyprland/side-effects"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
 expected=${expected%$'\n'}
@@ -592,7 +597,19 @@ start_app sixth "$endings_config"
 submit_pause=2.5
 await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
 await 20 "the victim terminal to take focus" victim_focused
-for name in write-key write-that-out paste-that submit submit-more quit; do
+# A window with no application ID, so Hyprland lists an empty class (#927): its
+# presence in the client list must not break a paste into the victim.
+cp "$root/.github/scripts/e2e/hyprland/classless-field.py" "$run/home/e2e/"
+hypr_exec start-classless "exec python3 /home/rig/e2e/classless-field.py /tmp/out/classless-field.jsonl"
+classless_mapped() {
+  "$rig" hypr "$run" clients -j 2>/dev/null | jq -e \
+    'first(.[] | select(.mapped and .title == "classless-field") | .address)' > /dev/null
+}
+await 20 "the classless field to map" classless_mapped
+"$rig" hypr "$run" clients -j | jq -e \
+  'first(.[] | select(.title == "classless-field") | .class == "")' > /dev/null \
+  || { echo "the classless field has a non-empty class" >&2; exit 1; }
+for name in write-key write-that-out paste-that paste-that-classless submit submit-more quit; do
   run_case "$name"
 done
 if (( ${#failed_cases[@]} )); then

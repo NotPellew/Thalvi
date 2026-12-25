@@ -2,7 +2,9 @@
 # The write key, the spoken endings Hyprland delivers differently from GNOME, and a clean quit:
 # case functions that .github/scripts/e2e-linux runs through run_case once its on-device app listens
 # for its wake word, the loopback writing model listens and the speech clips exist. Wake captures
-# are fed with `ctl feed`. Quit goes last.
+# are fed with `ctl feed`. Quit goes last. paste_that (twice: text and empty clipboard, plus a
+# classless window in the list) and submit also check that the pointer, the active window and the
+# clipboard are left as they were (side-effects; #884, #889, #908, #927).
 
 writing_requests() {
   [[ -s $run/out/openai.jsonl ]] || { echo 0; return; }
@@ -114,25 +116,60 @@ case_write_that_out() {
   expect_writing_requests "$before" 1 write-that-out
 }
 
-# paste that: the words themselves, and no writing request.
+# paste that: the words themselves, and no writing request. Runs once with text
+# on the clipboard and once with an empty clipboard; both must leave the pointer,
+# the active window and the clipboard as they were (#884, #889, #908).
 case_paste_that() {
   local before
   before=$(writing_requests)
+  set_clipboard "paste-that marker"
   : > "$run/out/typed.txt"
+  record_side_effects
   feed_clip paste-that paste-that
   await 30 "the words to be pasted" typed_any
   await 10 "the whole sentence" typed_is "Please call me back"
   cp "$run/out/typed.txt" "$out/typed-paste-that.txt"
-  expect_writing_requests "$before" 0 paste-that
+  check_side_effects paste-that-text
+  expect_writing_requests "$before" 0 paste-that-text
+  before=$(writing_requests)
+  set_clipboard ""
+  : > "$run/out/typed.txt"
+  record_side_effects
+  feed_clip paste-that paste-that-empty
+  await 30 "the words to be pasted (empty clipboard)" typed_any
+  await 10 "the whole sentence (empty clipboard)" typed_is "Please call me back"
+  cp "$run/out/typed.txt" "$out/typed-paste-that-empty.txt"
+  check_side_effects paste-that-empty
+  expect_writing_requests "$before" 0 paste-that-empty
+}
+
+# paste that with a classless window in the client list (#927): the empty class
+# must not break the list, and the paste lands in the victim.
+case_paste_that_classless() {
+  local before
+  before=$(writing_requests)
+  set_clipboard "classless marker"
+  : > "$run/out/typed.txt"
+  record_side_effects
+  feed_clip paste-that paste-that-classless
+  await 30 "the words to be pasted (classless)" typed_any
+  await 10 "the whole sentence (classless)" typed_is "Please call me back"
+  cp "$run/out/typed.txt" "$out/typed-paste-that-classless.txt"
+  check_side_effects paste-that-classless
+  expect_writing_requests "$before" 0 paste-that-classless
 }
 
 # submit: the countdown shows the words with nothing typed; the words, then one Enter, arrive only
-# once the submit pause has passed.
+# once the submit pause has passed. The pointer, the active window and the clipboard are left as
+# they were.
 case_submit() {
   local before
   before=$(writing_requests)
+  set_clipboard "submit marker"
   : > "$run/out/typed.txt"
+  record_side_effects
   trace_submit submit submit entered
+  check_side_effects submit
   expect_writing_requests "$before" 0 submit
   python3 - "$out/states-submit.tsv" "$out/typed-submit.tsv" "$submit_pause" <<'EOF'
 import json
