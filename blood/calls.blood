@@ -129,15 +129,18 @@ priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { htt
         let me = TrackReader.open(if echoed { folder.clean_track() } else { folder.track(.Me) })?
         defer TrackReader.close(move me)
         let (theirs, mine) = (cut_pieces(them.listen()?), cut_pieces(me.listen()?))
-        let total = theirs.len() + mine.len()
+        let total = theirs.len() + mine.len() + windows_of(theirs).len() + windows_of(mine).len()
+        let done: u64 = 0
         let lines: Vec<SpokenLine> = []
-        say("Transcribing: 0 of $total pieces")
-        for n in 0..total {
-            let (side, piece): (Side, SpeechPiece) = if n < theirs.len() { (.Them, theirs[n]) } else { (.Me, mine[n - theirs.len()]) }
-            let pcm = if side == .Them { them.frames(piece.start, piece.end)? } else { me.frames(piece.start, piece.end)? }
-            let text = uploads.transcribe(pcm)?
-            if !text.is_empty() { lines.push(SpokenLine { side, start: track_moment(piece.speech_start * TRACK_FRAME), end: track_moment(piece.speech_end * TRACK_FRAME), text }) }
-            say("Transcribing: ${n + 1} of $total pieces")
+        say("Transcribing: 0 of $total parts")
+        for side in [Side.Them, Side.Me] {
+            let texts = if side == .Them { track_texts(them, theirs, uploads, total, mut done)? } else { track_texts(me, mine, uploads, total, mut done)? }
+            for i in 0..texts.len() {
+                if texts[i].is_empty() { continue }
+                let piece = if side == .Them { theirs[i] } else { mine[i] }
+                let (start, end) = (track_moment(piece.speech_start * TRACK_FRAME), track_moment(piece.speech_end * TRACK_FRAME))
+                lines.push(SpokenLine { side, start, end, text: texts[i].clone() })
+            }
         }
         render_transcript(recording, length, lines)
     } catch {
@@ -145,6 +148,30 @@ priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { htt
         std.sys.IoError { kind, path } => fail TranscriptFailed { reason: "the recording could not be read: ${file_trouble(std.sys.IoError { kind, path })}." }
         _ => fail TranscriptFailed { reason: "the recording's own notes are damaged." }
     }
+}
+
+/// What is said in each piece of a track.
+priv fn track_texts(track: TrackReader, pieces: [SpeechPiece], uploads: Uploads, total: u64, mut done: u64) -> Vec<str>
+    needs { http.Client, std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed, std.sys.IoError } {
+    let texts: Vec<str> = []
+    for piece in pieces {
+        texts.push(uploads.transcribe(track.frames(piece.start, piece.end)?)?)
+        done += 1
+        say("Transcribing: $done of $total parts")
+    }
+    let out = texts.clone()
+    for w in windows_of(pieces) {
+        let pcm: Vec<i16> = []
+        for i in w.first..w.end {
+            if i > w.first { for _ in 0..BETWEEN_FRAMES * TRACK_FRAME { pcm.push(0) } }
+            for s in track.frames(pieces[i].start, pieces[i].end)? { pcm.push(s) }
+        }
+        let shares = share_out(texts[w.first..w.end], uploads.transcribe(pcm)?)
+        for i in w.fresh..w.end { out[i] = shares[i - w.first].clone() }
+        done += 1
+        say("Transcribing: $done of $total parts")
+    }
+    out
 }
 
 priv fn transcript_stop(places: CallPlaces) needs { TapeSys, std.sys.Fs } fails { TranscriptFailed } {

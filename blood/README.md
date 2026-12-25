@@ -76,9 +76,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Transcripts of calls:** `thalvi transcript start` records what the computer plays ("Them") and the microphone ("Me") until
   Ctrl+C or `thalvi transcript stop`, has the active speech server transcribe both, and saves a Markdown file in
   `Documents/Thalvi/Transcripts`. The sound is deleted then, unless `--keep-audio` was given, and is kept when anything goes wrong: `retry`
-  finishes it later (`calls.blood`, `recordings.blood`). What the user dictates to Thalvi or Blood meanwhile stays out. Where the
-  speakers leak into the microphone, `echo.blood` silences them. It is a port of the private lab's Rust program with the same folders and
-  files, so that either finishes the other's recordings; on the same three synthetic calls both wrote the same transcripts.
+  finishes it later (`calls.blood`, `recordings.blood`). Speech models mishear pieces of a second or two, such as a word said into the
+  other's sentence, so pieces are also sent together with their neighbours on the same side, and `neighbours.blood` gives each its words
+  of the longer text. What the user dictates to Thalvi or Blood meanwhile stays out. Where the speakers leak into the microphone,
+  `echo.blood` silences them. It is a port of the private lab's Rust program with the same folders and files, so that either finishes
+  the other's recordings; on the same three synthetic calls both wrote the same transcripts.
 - **Installer:** a per-user one for Windows, and an archive with an install script for Linux, beside a released Thalvi. See
   [Packages](#packages).
 - **Start at login:** `thalvi login on` in an installed copy, off by default. The choice is Blood's own (`blood.json` beside the
