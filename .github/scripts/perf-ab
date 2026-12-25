@@ -103,11 +103,11 @@ metrics_reach() { jq -se "map(select($2)) | length >= $3" "$1" > /dev/null 2>&1;
 hold() {
   local metrics=$1 number=$2 typed played
   typed=$(stat -c %s "$run/out/typed.txt")
-  "$rig" ctl "$run" hold-start > /dev/null
+  "$rig" ctl "$run" hold-start >&2
   await 20 "hold $number to record" metrics_reach "$metrics" '.event == "desktop_transcription_ready"' "$number"
   played=$("$rig" say "$run" "$fixture")
   await 30 "the recording of hold $number to play" grep -q "played ${played#QUEUED=}" "$run/out/mic.log"
-  "$rig" ctl "$run" hold-end > /dev/null
+  "$rig" ctl "$run" hold-end >&2
   await 30 "hold $number to paste" metrics_reach "$metrics" '.event == "desktop_host_call" and .call == "deliver"' "$number"
   await 10 "the recognizer's metrics of hold $number" metrics_reach "$metrics" '.event == "desktop_local_stt"' "$number"
   (($(stat -c %s "$run/out/typed.txt") > typed)) || die "hold $number pasted nothing"
