@@ -149,10 +149,12 @@ measure() {
   ticks=$(cpu_ticks "$pid")
   sleep "$idle_seconds"
   ticks=$(($(cpu_ticks "$pid") - ticks))
+  # Memory counts what the kernel swapped out too: under other jobs' load RSS alone fell by up to 80 % in one build.
   awk -v build="$build" -v ticks="$ticks" -v hz="$hz" -v seconds="$idle_seconds" \
     -v listening="$listening" -v started="$(stat_field "$pid" 22)" '
     BEGIN { print "start", build, listening - started / hz; print "cpu", build, 100 * ticks / hz / seconds }
-    $1 == "VmRSS:" { print "rss", build, $2 / 1024 }' "/proc/$pid/status" | tee -a "$samples" >&2
+    $1 == "VmRSS:" || $1 == "VmSwap:" { kib += $2 }
+    END { print "memory", build, kib / 1024 }' "/proc/$pid/status" | tee -a "$samples" >&2
   "$rig" victim "$run" >&2
   await 20 "the terminal to take focus" victim_focused "$run"
   for ((number = 1; number <= holds; number++)); do
@@ -190,7 +192,7 @@ report() {
       "$(cell "$digits" "$unit" "${stats[@]:2:2}")" "${change/-/−}"
   done << CASES
 cpu,idle CPU over $idle_seconds s listening,%,1
-rss,RSS while listening,MiB,0
+memory,RSS + swap while listening,MiB,0
 start,start → listening,s,2
 paste,release → pasted (the user's wait),ms,0
 model,recognizer compute per hold (the model),ms,0

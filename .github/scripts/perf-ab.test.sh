@@ -43,8 +43,8 @@ samples() {
 {
   samples cpu base 1.8 1.7 2.2
   samples cpu head 1.7 1.6 1.8
-  samples rss base 412 410 414
-  samples rss head 418 418 418
+  samples memory base 412 410 414
+  samples memory head 418 418 418
   samples start base 2.31 2.30 2.34
   samples start head 2.29 2.29 2.30
   samples paste base 312 300 320 340
@@ -58,13 +58,13 @@ check 'table' "Release builds in the Hyprland rig, median ± interquartile range
 | case | base (abc123) | head (def456 + edits) | change |
 | --- | ---: | ---: | ---: |
 | idle CPU over 10 s listening | 1.8 % ±0.2 | 1.7 % ±0.1 | −0.1 |
-| RSS while listening | 412 MiB ±2 | 418 MiB ±0 | +6 |
+| RSS + swap while listening | 412 MiB ±2 | 418 MiB ±0 | +6 |
 | start → listening | 2.31 s ±0.02 | 2.29 s ±0.00 | −0.02 |
 | release → pasted (the user's wait) | 316 ms ±16 | 299 ms ±7 | −17 |
 | recognizer compute per hold (the model) | 1500 ms ±0 | 1500 ms ±0 | 0 |" "$table"
 
 # One round has one start, so there is no spread to show.
-for name in cpu rss start paste model; do samples "$name" base 2; samples "$name" head 3; done > "$scratch/samples"
+for name in cpu memory start paste model; do samples "$name" base 2; samples "$name" head 3; done > "$scratch/samples"
 check 'single sample' '| start → listening | 2.00 s | 3.00 s | +1.00 |' \
   "$(report "$scratch/samples" a b 1 | grep start)"
 
