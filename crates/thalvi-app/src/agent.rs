@@ -2294,6 +2294,20 @@ mod tests {
             "There is no key row 9; Settings → Listening & keys → Keys has 2 rows, numbered from 0."
         );
         assert!(lock(&rig.fake.presses).take().is_none());
+
+        let keys = r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "F8"}]}"#;
+        let rig = Rig::new("key-row-paste-last", keys);
+        for (status, error) in [
+            (Status::Listening, None),
+            (Status::Paused, Some("Thalvi is paused. Resume it first.")),
+        ] {
+            for down in [true, false] {
+                rig.fake.set_status(status.clone());
+                let reply = rig.ask(&Request::Key { row: 0, down });
+                assert_eq!(reply["took_effect"], error.is_none(), "{down}");
+                assert_eq!(reply["error"].as_str(), error, "{down}");
+            }
+        }
     }
 
     #[test]

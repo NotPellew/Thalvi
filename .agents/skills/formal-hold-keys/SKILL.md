@@ -59,7 +59,7 @@ Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 | `Engine::scan`'s biased `self.key.changed()` branch | Eager mode: a look after every arrival, up to 8 events. |
 | A watch whose changes are seen late (coalesced, or a cursor not polled) | Late mode: a look after any subset of arrivals, up to 7 events; only `EachPressCountedOnce` is judged there. |
 
-Not covered: `ListHook` (the open list's keys on Windows, which its own test in `hold.rs` covers), `HoldHook` and `HoldHooks` (the Windows hook, which the
+Not covered: `ListHook` (the open list's keys on Windows, which the test in `hold/list.rs` covers), `HoldHook` and `HoldHooks` (the Windows hook, which the
 `any_key_order_leaves_one_hold_at_a_time…` property test and the AltGr tests in `hold.rs` cover), the 200 ms timer thread in `apply`, the engine's pre-roll of the frames heard since the press (`engine/listen.rs` `begin_capture`; `tests/engine/hold.rs` covers it),
 `Presses::skip` and the hand-offs between the engine's and the runner's cursors
 in `crates/thalvi-app/src/runner.rs` (`pressed`) and its `runner/run.rs`, `runner/apply.rs`,

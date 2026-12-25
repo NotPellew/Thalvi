@@ -186,7 +186,7 @@ impl Module {
             .as_ref()
             .is_none_or(|(drawn, _)| *drawn != rows.len())
         {
-            let hangs = [left, width, list::height(rows.len())];
+            let hangs = [left, width, list::height(rows)];
             self.list = background(self.finish, &self.theme, canvas.scale_of(), hangs)
                 .map(|panel| (rows.len(), Box::new(panel)));
         }

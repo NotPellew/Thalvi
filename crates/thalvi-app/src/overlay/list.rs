@@ -22,14 +22,9 @@ pub(super) struct Colors {
     pub(super) accent: Rgba,
 }
 
-/// The height of the list with `rows` lines.
-pub(super) fn height(rows: usize) -> f32 {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "the list holds at most eight lines"
-    )]
-    let rows = rows as f32;
-    2.0 * PAD + TITLE_H + rows * ROW_H
+/// The height of the list of `rows`.
+pub(super) fn height(rows: &[PickRow]) -> f32 {
+    2.0 * PAD + TITLE_H + rows.iter().map(|_| ROW_H).sum::<f32>()
 }
 
 /// Draws the list with its top-left corner at `(left, top)`, `width` points wide.

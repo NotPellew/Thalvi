@@ -64,12 +64,7 @@ impl Neon {
     fn list(&self, canvas: &mut Canvas, text: &mut Text, rows: &[PickRow], selected: usize) {
         let theme = &self.theme;
         let left = art::SIDE;
-        let rect = (
-            left,
-            art::LIST_TOP,
-            WIDTH - 2.0 * left,
-            list::height(rows.len()),
-        );
+        let rect = (left, art::LIST_TOP, WIDTH - 2.0 * left, list::height(rows));
         shadow(canvas, rect, art::CARD_RADIUS, theme);
         canvas.rect(rect, art::CARD_RADIUS, &Fill::Solid(theme.card));
         canvas.outline(rect, art::CARD_RADIUS, theme.line, theme.measures.border);
