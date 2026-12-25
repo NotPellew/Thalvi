@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # perf-ab's table from fixture samples, its latencies from a fixture metrics log, and its block in a PR
-# description: added, replaced alone, and refused once edited by hand. Needs no rig; a fake gh holds the PR.
+# description: added, replaced alone, and refused once edited by hand. Also what a run survives: a sandbox that fails
+# to start once, and an app that does not say it listens after a paste. Needs no rig; fakes stand in for it and gh.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/perf-ab
@@ -66,6 +67,44 @@ check 'table' "Release builds in the Hyprland rig, median ± interquartile range
 for name in cpu rss start paste model; do samples "$name" base 2; samples "$name" head 3; done > "$scratch/samples"
 check 'single sample' '| start → listening | 2.00 s | 3.00 s | +1.00 |' \
   "$(report "$scratch/samples" a b 1 | grep start)"
+
+# A rig whose sandbox fails to start as often as asked, and whose app pastes each hold but answers no question
+# about its state, which also reads `failed` after a harmless notice.
+run=$scratch/run
+mkdir -p "$run/out"
+: > "$run/out/typed.txt"
+: > "$run/out/mic.log"
+# shellcheck disable=SC2329 # perf-ab calls it as its rig
+fake_rig() {
+  case $1 in
+    up)
+      echo up >> "$scratch/starts"
+      (($(wc -l < "$scratch/starts") > failures)) || return 1
+      echo "RUN_DIR=$run"
+      ;;
+    say) echo 'played clip' >> "$run/out/mic.log" && echo QUEUED=clip ;;
+    ctl)
+      case $3 in
+        hold-start) echo '{"event":"desktop_transcription_ready"}' ;;
+        hold-end)
+          echo '{"event":"desktop_host_call","call":"deliver"}{"event":"desktop_local_stt"}'
+          echo 'The blue umbrella.' >> "$run/out/typed.txt"
+          ;;
+        *) return 1 ;;
+      esac >> "$scratch/holds.jsonl"
+      ;;
+  esac
+}
+rig=fake_rig
+for failures in 0 1; do
+  rm -f "$scratch/starts"
+  check "sandbox after $failures failed starts" "$run" "$(start_sandbox)"
+done
+failures=2
+rm -f "$scratch/starts"
+if (start_sandbox) > /dev/null; then check 'two failed starts' 'a failure' 'exit 0'; fi
+hold "$scratch/holds.jsonl" 1
+hold "$scratch/holds.jsonl" 2
 
 # A gh that keeps the description in a file.
 gh() {

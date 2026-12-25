@@ -8,8 +8,8 @@
 # (.agents/skills/verify-thalvi/desktop.md), whose model store must hold the default on-device model.
 # --update-pr also writes the table into the PR's description, in a block of its own.
 #
-# The samples go to stderr. Other work on the machine widens the spread, and with few rounds two identical builds
-# can differ by slightly more than it: repeat a small change with more rounds before believing it.
+# Samples go to stderr as they are measured. Other work on the machine widens the spread, and with few rounds two
+# identical builds can differ by slightly more than it: repeat a small change with more rounds before believing it.
 set -euo pipefail
 export LC_ALL=C.UTF-8
 
@@ -111,7 +111,6 @@ hold() {
   await 30 "hold $number to paste" metrics_reach "$metrics" '.event == "desktop_host_call" and .call == "deliver"' "$number"
   await 10 "the recognizer's metrics of hold $number" metrics_reach "$metrics" '.event == "desktop_local_stt"' "$number"
   (($(stat -c %s "$run/out/typed.txt") > typed)) || die "hold $number pasted nothing"
-  listening_at "$run" > /dev/null
 }
 
 # Reads a metrics log and prints `paste MS` for each hold, the user's wait from release to pasted text, and
@@ -128,12 +127,19 @@ hold_samples() {
     .out // empty)' "$1"
 }
 
+# Starts a sandbox and prints its folder. The nested Hyprland sometimes hangs while it starts, so it gets a second try.
+start_sandbox() {
+  local up=("$rig" up --mic --offline --models "$models") started
+  started=$("${up[@]}") || started=$("${up[@]}") || return
+  sed -n 's/^RUN_DIR=//p' <<< "$started"
+}
+
 run=
-# Starts BUILD in a fresh sandbox and appends its samples, lines of `case build value`, to SAMPLES.
+# Starts BUILD in a fresh sandbox and appends its samples, lines of `case build value`, to SAMPLES and stderr.
 measure() {
   local build=$1 bin=$2 samples=$3 metrics listening pid ticks hz number
   # The rig's null sound device hands out silence far faster than real time, which would keep the wake word busy.
-  run=$("$rig" up --mic --offline --models "$models" | sed -n 's/^RUN_DIR=//p')
+  run=$(start_sandbox)
   metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
   echo '{"recordings": {"metrics": true}}' > "$scratch/desktop.json"
   "$rig" app-start "$run" "$bin" --hosted --config "$scratch/desktop.json" --tag "$build" >&2
@@ -146,13 +152,13 @@ measure() {
   awk -v build="$build" -v ticks="$ticks" -v hz="$hz" -v seconds="$idle_seconds" \
     -v listening="$listening" -v started="$(stat_field "$pid" 22)" '
     BEGIN { print "start", build, listening - started / hz; print "cpu", build, 100 * ticks / hz / seconds }
-    $1 == "VmRSS:" { print "rss", build, $2 / 1024 }' "/proc/$pid/status" >> "$samples"
+    $1 == "VmRSS:" { print "rss", build, $2 / 1024 }' "/proc/$pid/status" | tee -a "$samples" >&2
   "$rig" victim "$run" >&2
   await 20 "the terminal to take focus" victim_focused "$run"
   for ((number = 1; number <= holds; number++)); do
     hold "$metrics" "$number"
   done
-  hold_samples "$metrics" | sed "s/ / $build /" >> "$samples"
+  hold_samples "$metrics" | sed "s/ / $build /" | tee -a "$samples" >&2
   "$rig" down "$run" >&2
   rm -rf "$run"
   run=
@@ -283,7 +289,6 @@ main() {
     done
   done
 
-  cat "$scratch/samples" >&2
   table=$(report "$scratch/samples" "$base" "$head" "$rounds")
   printf '%s\n' "$table"
   [[ -z $pr ]] || update_pr "$pr" "$table"
