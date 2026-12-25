@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::frame::FRAME_SAMPLES;
-use crate::wake::tests::{FLOATS, attribute_ints, model_onnx, node, value_info};
+use crate::wake::tests::{
+    FLOATS, attribute_ints, bytes_field, graph_onnx, node, str_field, value_info,
+};
 
 /// ONNX's numbers for the other element types the models take and give.
 const INT32S: i64 = 6;
@@ -20,8 +22,11 @@ fn cutting(
     count: usize,
     metadata: &[(&str, usize)],
 ) -> Vec<u8> {
-    let mut nodes = Vec::new();
-    let mut declared = Vec::new();
+    let mut graph = Vec::new();
+    str_field(2, "cutting", &mut graph);
+    for (name, elements, dims) in inputs {
+        bytes_field(11, &value_info(name, *elements, dims), &mut graph);
+    }
     for (n, (from, dims)) in outputs.iter().enumerate() {
         let (input, elements, _) = inputs[*from];
         let name = format!("output_{n}");
@@ -29,14 +34,19 @@ fn cutting(
             attribute_ints("starts", &vec![0; dims.len()]),
             attribute_ints("ends", dims),
         ];
-        nodes.push(node("Slice", input, &name, &cut));
-        declared.push(value_info(&name, elements, dims));
+        bytes_field(1, &node("Slice", input, &name, &cut), &mut graph);
+        if n < count {
+            bytes_field(12, &value_info(&name, elements, dims), &mut graph);
+        }
     }
-    let inputs: Vec<_> = inputs
-        .iter()
-        .map(|(name, elements, dims)| value_info(name, *elements, dims))
-        .collect();
-    model_onnx(&nodes, &inputs, &declared[..count], metadata)
+    let mut model = graph_onnx(&graph);
+    for (key, value) in metadata {
+        let mut entry = Vec::new();
+        str_field(1, key, &mut entry);
+        str_field(2, &value.to_string(), &mut entry);
+        bytes_field(14, &entry, &mut model);
+    }
+    model
 }
 
 /// Loads a model of `kind` from `dir`, its files declaring `counts` outputs, and has it hear a second.
@@ -49,9 +59,9 @@ fn hear(
 ) -> Result<(), String> {
     let (cache, state) = ([1, 1, 1, CHANNELS], [1, 1, 2]);
     let audio = [1, i64::try_from(MEL_BINS).unwrap(), 24];
-    let encoded = [1, channels, 3];
+    let frames = [1, channels, 3];
     let mut inputs: Vec<Input<'_>> = vec![("features", FLOATS, &audio), ("length", INT64S, &[1])];
-    let mut outputs: Vec<(usize, &[i64])> = vec![(0, &encoded), (1, &[1])];
+    let mut outputs: Vec<(usize, &[i64])> = vec![(0, &frames), (1, &[1])];
     if *kind == EncoderKind::CacheAware {
         inputs.push(("channel", FLOATS, &cache));
         inputs.push(("time", FLOATS, &[1, 1, 1, 1]));

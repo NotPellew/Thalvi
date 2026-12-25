@@ -695,13 +695,13 @@ pub(crate) mod tests {
         }
     }
 
-    fn bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+    pub(crate) fn bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
         varint(u64::from(field) << 3 | 2, out);
         varint(bytes.len() as u64, out);
         out.extend_from_slice(bytes);
     }
 
-    fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
+    pub(crate) fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
         bytes_field(field, value.as_bytes(), out);
     }
 
@@ -772,54 +772,33 @@ pub(crate) mod tests {
             ],
         );
         let unsqueeze = node("Unsqueeze", "r", "y", &[attribute_ints("axes", &[1])]);
-        model_onnx(
-            &[reduce, unsqueeze],
-            &[value_info("x", FLOATS, input)],
-            &[value_info("y", FLOATS, &[1, 1])],
-            &[],
-        )
+        model_onnx(&[reduce, unsqueeze], input, &[1, 1])
     }
 
     /// A model ONNX that answers its `[1, len]` input unchanged.
     fn identity_onnx(len: usize) -> Vec<u8> {
         let dims = [1, i64::try_from(len).unwrap_or_default()];
-        model_onnx(
-            &[node("Identity", "x", "y", &[])],
-            &[value_info("x", FLOATS, &dims)],
-            &[value_info("y", FLOATS, &dims)],
-            &[],
-        )
+        model_onnx(&[node("Identity", "x", "y", &[])], &dims, &dims)
     }
 
-    pub(crate) fn model_onnx(
-        nodes: &[Vec<u8>],
-        inputs: &[Vec<u8>],
-        outputs: &[Vec<u8>],
-        metadata: &[(&str, usize)],
-    ) -> Vec<u8> {
+    fn model_onnx(nodes: &[Vec<u8>], input: &[i64], output: &[i64]) -> Vec<u8> {
         let mut graph = Vec::new();
         for node in nodes {
             bytes_field(1, node, &mut graph);
         }
         str_field(2, "head", &mut graph);
-        for input in inputs {
-            bytes_field(11, input, &mut graph);
-        }
-        for output in outputs {
-            bytes_field(12, output, &mut graph);
-        }
+        bytes_field(11, &value_info("x", FLOATS, input), &mut graph);
+        bytes_field(12, &value_info("y", FLOATS, output), &mut graph);
+        graph_onnx(&graph)
+    }
+
+    pub(crate) fn graph_onnx(graph: &[u8]) -> Vec<u8> {
         let mut opset = Vec::new();
         int_field(2, 7, &mut opset);
         let mut model = Vec::new();
         int_field(1, 7, &mut model);
-        bytes_field(7, &graph, &mut model);
+        bytes_field(7, graph, &mut model);
         bytes_field(8, &opset, &mut model);
-        for (key, value) in metadata {
-            let mut entry = Vec::new();
-            str_field(1, key, &mut entry);
-            str_field(2, &value.to_string(), &mut entry);
-            bytes_field(14, &entry, &mut model);
-        }
         model
     }
 
