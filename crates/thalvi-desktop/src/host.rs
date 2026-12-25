@@ -173,6 +173,11 @@ pub fn overlay_failure(reason: &str) -> (&'static str, String) {
     )
 }
 
+/// `text` with line endings of any style as `\n`.
+fn plain_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Text to paste: line breaks (as `\n`) and tabs, but no other control character, so pasting a
 /// single line can only insert text and never act in a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,7 +199,7 @@ impl PasteText {
                     .to_owned(),
             ));
         }
-        Ok(Self(text.replace("\r\n", "\n").replace('\r', "\n")))
+        Ok(Self(plain_breaks(text)))
     }
 
     /// The checked text.
