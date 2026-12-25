@@ -17,8 +17,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use ::windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -57,6 +57,12 @@ const MAX_DRAIN: u64 = 16 * 1024 * 1024;
 
 /// How many requests are answered at once; a client past it is told to try again.
 const MAX_CONNECTIONS: usize = 8;
+
+/// The pause after the first failure to take a client; it doubles with each further one.
+const FIRST_PAUSE: Duration = Duration::from_millis(10);
+
+/// The longest pause between two attempts to take a client.
+const LAST_PAUSE: Duration = Duration::from_secs(1);
 
 const BUFFER: u32 = 64 * 1024;
 
@@ -230,6 +236,15 @@ fn serve_at(instance: &str, handler: Handler) -> Result<RequestServer, HostError
             "The pipe could not be made, or another Thalvi is already running: {error}"
         ))
     })?;
+    serve_on(first, name, sid, handler)
+}
+
+fn serve_on(
+    first: File,
+    name: Vec<u16>,
+    sid: String,
+    handler: Handler,
+) -> Result<RequestServer, HostError> {
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
     let woken = name.clone();
@@ -247,35 +262,47 @@ fn serve_at(instance: &str, handler: Handler) -> Result<RequestServer, HostError
 fn accept(first: File, name: &[u16], sid: &str, stopped: &AtomicBool, handler: &Handler) {
     let busy = Arc::new(AtomicUsize::new(0));
     let mut waiting = first;
-    loop {
+    let mut pause = FIRST_PAUSE;
+    while !stopped.load(Ordering::SeqCst) {
         // SAFETY: `waiting` is a live pipe handle opened without overlapped I/O.
         let connected = unsafe { ConnectNamedPipe(raw(&waiting), None) };
         if stopped.load(Ordering::SeqCst) {
             break;
         }
-        // A client that connected before this call is a client all the same.
-        if let Err(error) = connected
-            && error.code() != HRESULT::from_win32(ERROR_PIPE_CONNECTED.0)
-        {
-            tracing::warn!("The pipe stopped answering: {error}");
-            break;
-        }
-        let next = match create_instance(name, sid, false) {
-            Ok(next) => next,
-            Err(error) => {
-                tracing::warn!("The pipe stopped answering: {error}");
-                break;
+        let failure = match connected {
+            // A client that connected before this call is a client all the same, also one that
+            // has already closed its end.
+            Err(error)
+                if ![ERROR_PIPE_CONNECTED, ERROR_NO_DATA]
+                    .map(|code| HRESULT::from_win32(code.0))
+                    .contains(&error.code()) =>
+            {
+                // The instance may be unusable, so a new one takes its place.
+                if let Ok(fresh) = create_instance(name, sid, false) {
+                    waiting = fresh;
+                }
+                error.to_string()
             }
+            _ => match create_instance(name, sid, false) {
+                Ok(next) => {
+                    let connection = std::mem::replace(&mut waiting, next);
+                    let handler = Arc::clone(handler);
+                    let slot = Slot::take(&busy);
+                    let spawned = std::thread::Builder::new()
+                        .name("thalvi-request".to_owned())
+                        .spawn(move || answer(&connection, slot, &handler));
+                    if spawned.is_err() {
+                        tracing::warn!("A request could not be answered: no thread to run it");
+                    }
+                    pause = FIRST_PAUSE;
+                    continue;
+                }
+                Err(error) => error,
+            },
         };
-        let connection = std::mem::replace(&mut waiting, next);
-        let handler = Arc::clone(handler);
-        let slot = Slot::take(&busy);
-        let spawned = std::thread::Builder::new()
-            .name("thalvi-request".to_owned())
-            .spawn(move || answer(&connection, slot, &handler));
-        if spawned.is_err() {
-            tracing::warn!("A request could not be answered: no thread to run it");
-        }
+        tracing::warn!("The pipe could not take a client, and will try again: {failure}");
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(LAST_PAUSE);
     }
 }
 
@@ -552,6 +579,25 @@ mod tests {
         assert!(second.is_err(), "the pipe is already served");
         drop(server);
         assert_eq!(ask_at(&instance, "state", SHORT), Ok(None));
+    }
+
+    #[test]
+    fn a_client_gone_before_the_pipe_waits_for_it_does_not_stop_the_serving() {
+        let sid = own_sid().unwrap();
+        let name = wide(&pipe_name(&sid, &instance("gone")));
+        let first = create_instance(&name, &sid, true).unwrap();
+        drop(open(&name).unwrap());
+        let _server = serve_on(
+            first,
+            name,
+            sid,
+            Arc::new(|request| format!("heard {request}")),
+        )
+        .unwrap();
+        assert_eq!(
+            ask_at(&instance("gone"), "state", SHORT).unwrap(),
+            Some("heard state".to_owned())
+        );
     }
 
     #[test]
