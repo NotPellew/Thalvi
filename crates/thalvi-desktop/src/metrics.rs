@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display};
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,6 +22,9 @@ pub const QUEUE_CAPACITY: usize = 256;
 
 /// The size at which `metrics.jsonl` rotates; with two backups it holds at most 15 MiB.
 const LOG_LIMIT: u64 = 5 * 1024 * 1024;
+
+/// Held to append to `metrics.jsonl` or rotate it, since one process has several recorders.
+static METRICS_LOG: Mutex<()> = Mutex::new(());
 
 const RECORDING_RATE: u32 = 16_000;
 
@@ -477,7 +479,6 @@ fn finish_line(mut line: Value, fields: Value) -> String {
 
 struct Writer {
     root: PathBuf,
-    metrics: Option<(File, u64)>,
     failed: bool,
 }
 
@@ -485,7 +486,6 @@ impl Writer {
     fn new(root: PathBuf) -> Self {
         Self {
             root,
-            metrics: None,
             failed: false,
         }
     }
@@ -494,7 +494,7 @@ impl Writer {
         for message in receiver {
             let result = match message {
                 Message::Shutdown => break,
-                Message::Metric(line) => self.metric(&line),
+                Message::Metric(line) => self.metric(line),
                 Message::Text { dictation, line } => self.text(&dictation, &line),
                 Message::Audio {
                     dictation,
@@ -511,18 +511,13 @@ impl Writer {
         }
     }
 
-    fn metric(&mut self, line: &str) -> io::Result<()> {
+    fn metric(&self, mut line: String) -> io::Result<()> {
+        line.push('\n');
         let path = self.root.join("metrics.jsonl");
-        let bytes = u64::try_from(line.len() + 1).unwrap_or(u64::MAX);
-        let (mut file, mut size) = if let Some(open) = self.metrics.take() {
-            open
-        } else {
-            private::create_dir(&self.root)?;
-            let file = private::open_append(&path)?;
-            let size = file.metadata()?.len();
-            (file, size)
-        };
-        if size + bytes > LOG_LIMIT {
+        let _log = METRICS_LOG.lock().unwrap_or_else(PoisonError::into_inner);
+        private::create_dir(&self.root)?;
+        let mut file = private::open_append(&path)?;
+        if file.metadata()?.len() + line.len() as u64 > LOG_LIMIT {
             drop(file);
             let first = backup(&path, 1);
             if first.exists() {
@@ -530,11 +525,8 @@ impl Writer {
             }
             std::fs::rename(&path, first)?;
             file = private::open_append(&path)?;
-            size = 0;
         }
-        writeln!(file, "{line}")?;
-        self.metrics = Some((file, size + bytes));
-        Ok(())
+        file.write_all(line.as_bytes())
     }
 
     fn text(&self, dictation: &Dictation, line: &str) -> io::Result<()> {
@@ -1099,6 +1091,41 @@ mod tests {
             assert_eq!(written[0]["n"], n, "{}", path.display());
         }
         assert!(!backup(&log, 3).exists());
+    }
+
+    #[tokio::test]
+    async fn several_recorders_write_whole_lines_to_the_current_log_also_after_one_rotates_it() {
+        let dir = TempDir::new("several");
+        let log = dir.root().join("metrics.jsonl");
+        let recorders: Vec<_> = (0..4)
+            .map(|_| Recorder::in_dir(METRICS, dir.root()).unwrap())
+            .collect();
+        for _ in 0..200 {
+            for recorder in &recorders {
+                recorder.metric(Event::CaptureFlow, "before", None, Value::Null);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::fs::read_to_string(&log).map_or(0, |text| text.matches('\n').count()) < 800 {
+            assert!(std::time::Instant::now() < deadline, "events are missing");
+            std::thread::yield_now();
+        }
+        assert_eq!(lines(&log).len(), 800);
+
+        let room = LOG_LIMIT - std::fs::metadata(&log).unwrap().len();
+        let padding = "x".repeat(usize::try_from(room).unwrap() - 32);
+        let mut file = private::open_append(&log).unwrap();
+        writeln!(file, "{}", json!({ "padding": padding })).unwrap();
+        for recorder in recorders {
+            recorder.metric(Event::CaptureFlow, "after", None, Value::Null);
+            recorder.finish().await;
+        }
+
+        let current = lines(&log);
+        assert_eq!(current.len(), 4);
+        assert!(current.iter().all(|line| line["outcome"] == "after"));
+        assert_eq!(lines(&backup(&log, 1)).len(), 801);
+        assert!(std::fs::metadata(backup(&log, 1)).unwrap().len() <= LOG_LIMIT);
     }
 
     #[tokio::test]

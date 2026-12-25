@@ -1,4 +1,5 @@
-//! Whether a Linux install can replace itself: only the `AppImage` it runs from, in a folder its user can write.
+//! Whether a Linux install can replace itself: only the `AppImage` it runs from, while that file is
+//! still there and in a folder its user can write.
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,11 @@ impl Install {
             Self::Loose => Some(format!(
                 "Thalvi can update itself only when it runs as the AppImage. Download the newest AppImage from {RELEASES_PAGE} and run that instead."
             )),
+            // A restart opens this path again, so without the file an update would close Thalvi for good.
+            Self::AppImage(path) if !path.is_file() => Some(format!(
+                "Thalvi cannot update itself because {} was moved, renamed or deleted. Quit Thalvi and open the AppImage from where it is now, or download the newest one from {RELEASES_PAGE}.",
+                path.display()
+            )),
             Self::AppImage(path) => {
                 let folder = path.parent().filter(|folder| can_write(folder));
                 folder.is_none().then(|| {
@@ -63,7 +69,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_install_is_the_appimage_it_runs_from_and_only_one_in_a_writable_folder_updates_itself() {
+    fn only_the_appimage_it_runs_from_still_there_in_a_writable_folder_updates_itself() {
         let from = Some(PathBuf::from("/home/me/Thalvi.AppImage"));
         assert_eq!(
             Install::of(from),
@@ -71,11 +77,13 @@ mod tests {
         );
         assert_eq!(Install::of(None), Install::Loose);
 
-        let image = || Install::AppImage(PathBuf::from("/opt/thalvi/Thalvi.AppImage"));
-        assert_eq!(
-            image().unsupported(|folder| folder == Path::new("/opt/thalvi")),
-            None
-        );
+        let dir = std::env::temp_dir().join(format!("thalvi-updater-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Thalvi.AppImage");
+        std::fs::write(&path, "image").unwrap();
+        let image = Install::AppImage(path.clone());
+        assert_eq!(image.unsupported(|folder| folder == dir), None);
 
         let loose = Install::Loose.unsupported(|_| true).unwrap();
         assert!(
@@ -84,10 +92,19 @@ mod tests {
         );
         assert!(loose.contains(RELEASES_PAGE), "{loose}");
 
-        let locked = image().unsupported(|_| false).unwrap();
-        assert!(locked.contains("/opt/thalvi/Thalvi.AppImage"), "{locked}");
+        let named = path.display().to_string();
+        let locked = image.unsupported(|_| false).unwrap();
+        assert!(locked.contains(&named), "{locked}");
         assert!(locked.contains("cannot write to its folder"), "{locked}");
         assert!(locked.contains(RELEASES_PAGE), "{locked}");
+
+        std::fs::rename(&path, dir.join("Thalvi-old.AppImage")).unwrap();
+        let missing = image.unsupported(|_| true);
+        let _ = std::fs::remove_dir_all(&dir);
+        let missing = missing.expect("a missing AppImage cannot update itself");
+        assert!(missing.contains(&named), "{missing}");
+        assert!(missing.contains("moved, renamed or deleted"), "{missing}");
+        assert!(missing.contains(RELEASES_PAGE), "{missing}");
     }
 
     #[test]

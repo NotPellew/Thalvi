@@ -977,6 +977,7 @@ mod tests {
                     formatting: spoken_formatting,
                     symbols: false,
                 },
+                &crate::numbers::Grammar::new(None, &[], true),
             );
             let (finished, seen) =
                 finish(FakeHost::default().terminal(), accepted(route, &text)).await;

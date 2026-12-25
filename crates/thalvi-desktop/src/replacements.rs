@@ -180,11 +180,11 @@ pub(crate) fn format_final(
     language: Option<Language>,
     words: &[String],
 ) -> numbers::Formatted {
-    let source_is_ascii = digits && language.is_none() && text.is_ascii();
+    let numbers = numbers::Grammar::new(language, words, text.is_ascii());
     let (text, protected) = rules.apply(text);
-    let (text, protected) = spoken::format(text, protected, spoken);
+    let (text, protected) = spoken::format(text, protected, spoken, &numbers);
     if digits {
-        numbers::format_protected(&text, language, words, &protected, source_is_ascii)
+        numbers.format(&text, &protected)
     } else {
         numbers::Formatted { text, rewritten: 0 }
     }
@@ -325,6 +325,201 @@ mod tests {
         ),
         ("get hub and GitHub", &NAMES, true, None, "GitHub and Never"),
     ];
+
+    /// (said, language, both switches off, only numbers as digits on, both switches on).
+    type HashCase = (
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    const HASH_CASES: &[HashCase] = &[
+        (
+            "see hashtag 1195 please",
+            None,
+            "see #1195 please",
+            "see #1195 please",
+            "see #1195 please",
+        ),
+        ("Hashtag, 1195.", None, "#1195.", "#1195.", "#1195."),
+        (
+            "hashtag eleven ninety five",
+            None,
+            "#1195",
+            "#1195",
+            "#1195",
+        ),
+        ("hashtag one", None, "#1", "#1", "#1"),
+        (
+            "hashtag twelve thousand five hundred",
+            None,
+            "#12500",
+            "#12500",
+            "#12500",
+        ),
+        (
+            "look at PR hash sign 7",
+            None,
+            "look at PR #7",
+            "look at PR #7",
+            "look at PR #7",
+        ),
+        (
+            "Hashtag elfhundertfünfundneunzig",
+            Some("de"),
+            "#1195",
+            "#1195",
+            "#1195",
+        ),
+        (
+            "see hashtag topic",
+            None,
+            "see hashtag topic",
+            "see hashtag topic",
+            "see #topic",
+        ),
+        (
+            "two hashtags",
+            None,
+            "two hashtags",
+            "2 hashtags",
+            "2 hashtags",
+        ),
+        // Never a time, a year range or a grouped number, spoken or already written.
+        ("hashtag three thirty", None, "#330", "#330", "#330"),
+        ("hashtag twelve oh five", None, "#1205", "#1205", "#1205"),
+        ("hashtag thirty five fifty", None, "#3550", "#3550", "#3550"),
+        ("hashtag twelve hundred", None, "#1200", "#1200", "#1200"),
+        ("hashtag 12,500", None, "#12500", "#12500", "#12500"),
+        ("Hashtag 12.500", Some("de"), "#12500", "#12500", "#12500"),
+        ("hashtag 3:30", None, "#330", "#330", "#330"),
+        (
+            "Hashtag zwölftausendfünfhundert",
+            Some("de"),
+            "#12500",
+            "#12500",
+            "#12500",
+        ),
+        (
+            "Hashtag elf fünfundneunzig",
+            Some("de"),
+            "#1195",
+            "#1195",
+            "#1195",
+        ),
+        ("Hashtag eins", Some("de"), "#1", "#1", "#1"),
+        ("Hashtag drei Uhr", Some("de"), "#3 Uhr", "#3 Uhr", "#3 Uhr"),
+        ("hashtag 1195", Some("es"), "#1195", "#1195", "#1195"),
+        // The words around the number keep their own rules and punctuation.
+        (
+            "hashtag five, hashtag six and seven",
+            None,
+            "#5, #6 and seven",
+            "#5, #6 and 7",
+            "#5, #6 and 7",
+        ),
+        (
+            "hashtag five point out two bugs",
+            None,
+            "#5 point out two bugs",
+            "#5 point out 2 bugs",
+            "#5 point out 2 bugs",
+        ),
+        (
+            "hashtag five first",
+            None,
+            "#5 first",
+            "#5 first",
+            "#5 first",
+        ),
+        ("hashtag two point five", None, "#2.5", "#2.5", "#2.5"),
+        (
+            "Hashtag fünf Komma zwei",
+            Some("de"),
+            "#5 Komma zwei",
+            "#5 Komma 2",
+            "#5, 2",
+        ),
+        // Not directly followed by a number.
+        ("hashtag 5G", None, "hashtag 5G", "hashtag 5G", "#5G"),
+        (
+            "hashtag a topic",
+            None,
+            "hashtag a topic",
+            "hashtag a topic",
+            "#a topic",
+        ),
+        (
+            "hashtag twenty second",
+            None,
+            "hashtag twenty second",
+            "hashtag twenty second",
+            "#twenty second",
+        ),
+        (
+            "Hashtag ein Thema",
+            Some("de"),
+            "Hashtag ein Thema",
+            "Hashtag ein Thema",
+            "#ein Thema",
+        ),
+        (
+            "Is it a hashtag? 5 people asked",
+            None,
+            "Is it a hashtag? 5 people asked",
+            "Is it a hashtag? 5 people asked",
+            "Is it a #5 people asked",
+        ),
+        // A replacement's own text is never read as the command or its number.
+        (
+            "hashtag alias, my tag 5",
+            None,
+            "hashtag two, hashtag 5",
+            "hashtag two, hashtag 5",
+            "#two, hashtag 5",
+        ),
+        // The other symbols stay opt-in.
+        (
+            "hashtag five comma slash",
+            None,
+            "#5 comma slash",
+            "#5 comma slash",
+            "#5,/",
+        ),
+    ];
+
+    #[test]
+    fn a_hashtag_before_a_number_is_written_as_plain_digits_whatever_the_switches() {
+        let rules: Replacements = serde_json::from_value(json!([
+            {"heard": "alias", "written": "two"},
+            {"heard": "my tag", "written": "hashtag"},
+        ]))
+        .unwrap();
+        let mut mismatches = Vec::new();
+        for &(said, language, off, digits_only, on) in HASH_CASES {
+            let language = language.and_then(|code| Language::parse(code).unwrap());
+            for (digits, symbols, expected) in [
+                (false, false, off),
+                (true, false, digits_only),
+                (true, true, on),
+            ] {
+                let spoken = spoken::Options {
+                    formatting: false,
+                    symbols,
+                };
+                let actual =
+                    format_final(said.to_owned(), &rules, digits, spoken, language, &[]).text;
+                if actual != expected {
+                    mismatches.push((said, digits, symbols, expected, actual));
+                }
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "(said, digits, symbols, expected, actual): {mismatches:#?}"
+        );
+    }
 
     #[test]
     fn final_text_replaces_whole_words_once_and_formats_only_unprotected_numbers() {

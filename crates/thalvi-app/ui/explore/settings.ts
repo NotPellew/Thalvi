@@ -23,7 +23,9 @@ type WakeStatus = "Downloading…" | "Ready" | "Unknown";
 type Action =
   | { kind: "click"; n: number }
   | { kind: "click"; name: string }
-  | { kind: "focus"; name: string; atBottom?: true }
+  | { kind: "clickFocused" }
+  | { kind: "plant"; how: "hidden" | "disabled" }
+  | { kind: "focus"; name: string; row?: string; atBottom?: true }
   | { kind: "selectWake"; model: string }
   | { kind: "type"; text: string }
   | { kind: "key"; key: Key }
@@ -35,6 +37,9 @@ type Step = Action & {
     focusedRowInView?: true;
     wake?: { model: string; status: WakeStatus };
     refusal?: string;
+    /** A visible button, or a switch that is on, with this accessible name. */
+    present?: string;
+    absent?: string;
   };
 };
 
@@ -47,6 +52,8 @@ interface Target {
 interface Observation {
   focus: string;
   onBody: boolean;
+  /** Focus is on something shown and enabled. */
+  usable: boolean;
   progress: string[];
   silent: string[];
   unnamed: string[];
@@ -120,9 +127,12 @@ async function settleAndObserve(): Promise<{ landed: { what: string; control: bo
   const visible = (el: Element): boolean => el.checkVisibility() && el.getClientRects().length > 0;
   const active = doc.activeElement;
   const onBody = active === null || active === doc.body || active === doc.documentElement;
+  const usable = !onBody && active.checkVisibility({ visibilityProperty: true }) && active.getClientRects().length > 0 && !active.matches(":disabled");
   const nameOf = (el: Element): string => {
     const labelled = attr(el, "aria-label");
-    return labelled === "" ? textOf(el).slice(0, 40) : labelled;
+    if (labelled !== "") return labelled;
+    const label = el instanceof HTMLInputElement ? (el.labels?.item(0) ?? null) : null;
+    return textOf(label ?? el).slice(0, 40);
   };
   const focus = onBody
     ? "body"
@@ -172,7 +182,7 @@ async function settleAndObserve(): Promise<{ landed: { what: string; control: bo
   }
   const rawRunning: unknown = Reflect.get(window, "__fakeRunning");
   const running = typeof rawRunning === "number" ? rawRunning : 0;
-  return { landed, observation: { focus, onBody, progress, silent, unnamed, wake, running, now: Date.now() } };
+  return { landed, observation: { focus, onBody, usable, progress, silent, unnamed, wake, running, now: Date.now() } };
 }
 
 /** Scrolls the n-th visible control into view. Runs in the page. */
@@ -218,8 +228,12 @@ function describe(step: Action, what: string): string {
   switch (step.kind) {
     case "click":
       return `click ${what === "" ? "(nothing)" : what}`;
+    case "clickFocused":
+      return "click the focused control";
+    case "plant":
+      return `plant a control that becomes ${step.how}`;
     case "focus":
-      return `focus ${step.name}`;
+      return step.row === undefined ? `focus ${step.name}` : `focus ${step.name} in ${step.row}`;
     case "selectWake":
       return `select wake model ${step.model}`;
     case "type":
@@ -322,8 +336,21 @@ async function play(session: Session, steps: readonly Step[], query: string, log
         } else if ("name" in step) {
           throw new Violation(`no visible control named ${step.name}`);
         }
+      } else if (step.kind === "clickFocused") {
+        await page.locator(":focus").click();
+        clickedWhat = "the focused control";
+      } else if (step.kind === "plant") {
+        await page.evaluate((how) => {
+          const planted = document.createElement("button");
+          planted.textContent = "Planted control";
+          planted.addEventListener("click", () => { planted[how] = true; });
+          document.querySelector("main")?.prepend(planted);
+        }, step.how);
       } else if (step.kind === "focus") {
-        const field = page.getByLabel(step.name, { exact: true });
+        const scope = step.row === undefined ? page.locator("body") : page.locator(`.row[data-label="${step.row}"]`);
+        const exact = { name: step.name, exact: true };
+        const labelled = scope.locator("input, select, textarea").and(page.getByLabel(step.name, { exact: true }));
+        const field = labelled.or(scope.getByRole("button", exact)).filter({ visible: true });
         await field.focus();
         if (step.atBottom) await field.evaluate((node) => node.closest(".row")?.scrollIntoView({ block: "end" }));
       } else if (step.kind === "selectWake") {
@@ -350,7 +377,10 @@ async function play(session: Session, steps: readonly Step[], query: string, log
       const tabbed = step.kind === "key" && step.key.endsWith("Tab");
       const userMoved = pressedPlain || tabbed;
       if (errors.length > 0) throw new Violation(`errors: ${errors.join("; ")}`);
-      if (!before.onBody && after.onBody && !userMoved) throw new Violation(`focusNotDropped: ${before.focus} -> body after ${describe(step, what)}`);
+      if (!before.onBody && !after.usable && !userMoved) {
+        const where = after.onBody ? after.focus : `${after.focus}, which is hidden or disabled,`;
+        throw new Violation(`focusNotDropped: ${before.focus} -> ${where} after ${describe(step, what)}`);
+      }
       if (step.expect?.downloadFocused && !after.wake?.downloadFocused) {
         throw new Violation(`focusNotDropped: expected focus on Download after ${describe(step, what)}, saw ${after.focus}`);
       }
@@ -375,6 +405,12 @@ async function play(session: Session, steps: readonly Step[], query: string, log
       const refusal = step.expect?.refusal;
       if (refusal !== undefined && await page.getByRole("alert").filter({ hasText: refusal, visible: true }).count() === 0) {
         throw new Violation(`refusalsSayWhy: no visible alert containing "${refusal}"`);
+      }
+      for (const [name, wanted] of [[step.expect?.present, 1], [step.expect?.absent, 0]] as const) {
+        if (name === undefined) continue;
+        const exact = { name, exact: true };
+        const found = await page.getByRole("button", exact).or(page.getByRole("switch", { ...exact, checked: true })).filter({ visible: true }).count();
+        if (found !== wanted) throw new Violation(`actionTookEffect: ${String(found)} of "${name}" after ${describe(step, what)}`);
       }
       if (after.unnamed.length > 0) throw new Violation(`controlsHaveNames: ${after.unnamed.join(", ")}`);
       before = after;
@@ -612,6 +648,80 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
   },
 ];
 
+const ACTIVATIONS = ["click", "Enter", "Space"] as const;
+type Activation = (typeof ACTIVATIONS)[number];
+
+/** Focuses the control, then activates it, so the rule sees it focused before the press. */
+type Press = (name: string, row?: string) => Step[];
+
+function pressBy(how: Activation): Press {
+  return (name, row) => [
+    { kind: "focus", name, ...(row === undefined ? {} : { row }) },
+    how === "click" ? { kind: "clickFocused" } : { kind: "key", key: how },
+  ];
+}
+
+const fill = (name: string, text: string): Step[] => [{ kind: "focus", name }, { kind: "type", text }];
+
+/** Add and Remove for every Settings list, on `?lists&suggestions`. */
+const LIST_CASES: readonly { title: string; page: string; steps: (press: Press) => Step[]; expect: NonNullable<Step["expect"]> }[] = [
+  { title: "Ending phrases: Add", page: "Paste & actions", steps: (press) => [...fill("New ending phrase", "wrap up"), ...press("Add", "ending phrases")], expect: { present: "Remove “wrap up”" } },
+  { title: "Ending phrases: Remove", page: "Paste & actions", steps: (press) => press("Remove “paste that”"), expect: { absent: "Remove “paste that”" } },
+  { title: "Apps: Add", page: "Paste & actions", steps: (press) => [...fill("New app name", "kitty"), ...press("Add app")], expect: { present: "Remove kitty" } },
+  { title: "Apps: Remove", page: "Paste & actions", steps: (press) => press("Remove slack"), expect: { absent: "Remove slack" } },
+  { title: "Scripts: Add", page: "Paste & actions", steps: (press) => [...fill("New script phrase", "do thing"), ...fill("New script destination", "slack"), ...press("Add script")], expect: { present: "Remove script 3" } },
+  { title: "Scripts: Remove", page: "Paste & actions", steps: (press) => press("Remove script 1"), expect: { absent: "Remove script 2" } },
+  { title: "Word list: Add", page: "Speech & spelling", steps: (press) => [...fill("New word", "Neon"), ...press("Add the word")], expect: { present: "Remove Neon" } },
+  { title: "Word list: Remove", page: "Speech & spelling", steps: (press) => press("Remove Cybrex2"), expect: { absent: "Remove Cybrex2" } },
+  { title: "Replacements: Add", page: "Speech & spelling", steps: (press) => [...fill("Heard phrase", "new thing"), ...fill("Written replacement", "Thing"), ...press("Add", "replacements")], expect: { present: "Remove replacement for new thing" } },
+  { title: "Replacements: Remove", page: "Speech & spelling", steps: (press) => press("Remove replacement for get hub"), expect: { absent: "Remove replacement for get hub" } },
+  { title: "Suggested names: Add", page: "Speech & spelling", steps: (press) => press("Add HarborMark7"), expect: { present: "Remove HarborMark7" } },
+  { title: "Suggested names: Dismiss", page: "Speech & spelling", steps: (press) => press("Dismiss HarborMark7"), expect: { absent: "Dismiss HarborMark7" } },
+  { title: "Keybinds: Add", page: "Listening & keys", steps: (press) => [...press("+ Add keybind"), { kind: "type", text: "q" }], expect: { present: "Edit Key 3" } },
+  { title: "Keybinds: Remove", page: "Listening & keys", steps: (press) => [...press("Edit Key 1"), ...press("Remove", "key 1")], expect: { absent: "Edit Key 2" } },
+  { title: "Don't paste in: Add", page: "Listening & keys", steps: (press) => [...press("Add by name"), ...fill("App that gets no paste", "Signal.exe"), ...press("Add", "don't paste in")], expect: { present: "Remove “Signal.exe”" } },
+  { title: "Don't paste in: Remove", page: "Listening & keys", steps: (press) => press("Remove “Slack.exe”"), expect: { absent: "Remove “Slack.exe”" } },
+  { title: "Opening phrase prompts: Add", page: "Writing & formatting", steps: (press) => [...fill("New opening phrase", "write note"), ...press("Add", "opening phrase prompts")], expect: { present: "Remove “write note”" } },
+  { title: "Opening phrase prompts: Remove", page: "Writing & formatting", steps: (press) => press("Remove “write one”"), expect: { absent: "Remove “write one”" } },
+  { title: "App styles: Add", page: "Writing & formatting", steps: (press) => [...press("Add by name"), ...fill("New app", "zed"), ...press("Add", "app styles")], expect: { present: "Remove app style for “zed”" } },
+  { title: "App styles: Remove", page: "Writing & formatting", steps: (press) => press("Remove app style for “firefox”"), expect: { absent: "Remove app style for “firefox”" } },
+  { title: "Speech servers: Add", page: "Providers", steps: (press) => [...press("Add a speech server"), ...fill("Address", "ws://h:1"), ...fill("Model", "m"), ...press("Save")], expect: { present: "Edit Realtime transcription (WebSocket) 2" } },
+  { title: "Speech servers: Remove", page: "Providers", steps: (press) => [...press("Edit LLM Gateway"), ...press("Remove LLM Gateway"), ...press("Yes, remove")], expect: { absent: "Edit LLM Gateway" } },
+  { title: "History: Delete", page: "History & privacy", steps: (press) => [...press("Delete the entry from Nov 17, 2026, 11:59 AM"), ...press("Yes, delete")], expect: { absent: "Delete the entry from Nov 17, 2026, 11:59 AM" } },
+];
+
+const SWITCH_ROWS = ["Start Thalvi when I log in", "Show Thalvi in the app menu"] as const;
+
+interface FixedCase {
+  title: string;
+  query: string;
+  steps: readonly Step[];
+}
+
+const FIXED: readonly FixedCase[] = [
+  ...REGRESSIONS.map(({ issue, title, query, steps }) => ({ title: `#${String(issue)} (${title})`, query: query ?? PINNED, steps })),
+  ...LIST_CASES.flatMap(({ title, page, steps, expect }) => ACTIVATIONS.map((how): FixedCase => ({
+    title: `${title} by ${how}`,
+    query: `${PINNED}&lists&suggestions`,
+    steps: [{ kind: "click", name: page }, ...steps(pressBy(how)), { kind: "wait", ms: 100, expect }],
+  }))),
+  // The answer is held past real frames, so a switch that turns itself off while saving is seen doing it.
+  ...SWITCH_ROWS.map((name): FixedCase => ({
+    title: `${name}: a delayed save`,
+    query: `${PINNED}&slow=switch`,
+    steps: [{ kind: "click", name: "App updates" }, { kind: "focus", name }, { kind: "key", key: "Space" }, { kind: "wait", ms: 2200, expect: { present: name } }],
+  })),
+];
+
+/** The focus rule has to catch a control that hides or disables itself while focused, and name it and the step. */
+async function plantedControl(session: Session, how: "hidden" | "disabled"): Promise<void> {
+  const steps: Step[] = [{ kind: "plant", how }, { kind: "focus", name: "Planted control" }, { kind: "key", key: "Enter" }];
+  const caught = await play(session, steps, PINNED).then(() => "nothing", thrownMessage);
+  if (!/^focusNotDropped: button "Planted control" -> .* after press Enter$/.test(caught)) {
+    throw new Error(`a planted control that becomes ${how} was not reported: ${caught}`);
+  }
+}
+
 function replayLine(seed: number, path: string | undefined): string {
   const seedPart = `EXPLORE_SEED=${String(seed)}`;
   const pathPart = path === undefined ? "" : ` EXPLORE_PATH=${path}`;
@@ -728,15 +838,17 @@ async function runPool(
 
 async function regressions(session: Session): Promise<void> {
   const tasks: (() => Promise<void>)[] = [
-    ...REGRESSIONS.map((regression) => async () => {
+    ...FIXED.map(({ title, query, steps }) => async () => {
       const log: string[] = [];
       try {
-        await play(session, regression.steps, regression.query ?? PINNED, log);
+        await play(session, steps, query, log);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`#${String(regression.issue)} (${regression.title}) failed: ${message}\n${log.map((line, index) => `  ${String(index + 1)}. ${line}`).join("\n")}`);
+        throw new Error(`${title} failed: ${message}\n${log.map((line, index) => `  ${String(index + 1)}. ${line}`).join("\n")}`);
       }
     }),
+    () => plantedControl(session, "hidden"),
+    () => plantedControl(session, "disabled"),
     () => offerLayout(session, { width: 613, height: 858 }),
   ];
   await runPool(tasks, CONCURRENCY);

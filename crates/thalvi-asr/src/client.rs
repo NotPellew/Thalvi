@@ -8,7 +8,8 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{self, Message};
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds the whole attempt: reaching the recognizer, the WebSocket upgrade and the session reply.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One event from the recognizer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +46,7 @@ pub enum Error {
     Retryable(String),
     /// The recognizer answered the handshake with an error of its own, in its words.
     Refused(String),
-    /// The recognizer did not answer the handshake before the deadline.
+    /// The recognizer did not finish the handshake before the deadline.
     Timeout,
     /// The recognizer sent something that is not the protocol.
     Protocol(String),
@@ -95,9 +96,15 @@ impl Connection {
     /// Connects, sends the session request and waits for the recognizer to accept it.
     ///
     /// # Errors
-    /// Fails when the recognizer cannot be reached, refuses the session, or answers the
-    /// handshake with anything else.
+    /// Fails when the recognizer cannot be reached, refuses the session, answers the
+    /// handshake with anything else, or takes longer than 10 seconds over all of it.
     pub async fn open(handshake: Handshake<'_>) -> Result<Self, Error> {
+        tokio::time::timeout(OPEN_TIMEOUT, Self::shake_hands(handshake))
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    async fn shake_hands(handshake: Handshake<'_>) -> Result<Self, Error> {
         let (mut socket, _response) = tokio_tungstenite::connect_async(handshake.url)
             .await
             .map_err(Error::Connect)?;
@@ -111,10 +118,7 @@ impl Connection {
             .send(Message::Text(init.to_string().into()))
             .await
             .map_err(|error| Error::retryable(format!("recognizer handshake failed: {error}")))?;
-        let ack = tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.next())
-            .await
-            .map_err(|_| Error::Timeout)?;
-        match ack {
+        match socket.next().await {
             Some(Ok(Message::Text(text))) => {
                 let value: Value = serde_json::from_str(&text).map_err(|error| {
                     Error::Protocol(format!("recognizer handshake was not JSON: {error}"))
