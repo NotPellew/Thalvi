@@ -175,6 +175,80 @@ async fn a_hold_with_no_speech_or_under_the_minimum_pastes_nothing_and_says_why(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_press_right_after_a_hold_that_heard_nothing_dictates() {
+    // (recognizer ready, first release, second press, when the first capture's error cue starts,
+    // what the first hold is told)
+    type Case = (bool, u64, u64, Option<u64>, CaptureError);
+    let cases: [Case; 6] = [
+        // The key bounced: down again before anyone looked.
+        (false, 100, 100, None, CaptureError::HoldTooShort),
+        // While the caller settles the first capture, before it listens again.
+        (false, 100, 110, Some(100), CaptureError::HoldTooShort),
+        // While the error cue plays.
+        (true, 100, 170, Some(100), CaptureError::HoldTooShort),
+        (false, 400, 470, Some(400), CaptureError::NothingHeard),
+        // While the recognizer still has its time to answer a silent hold.
+        (true, 1000, 1100, None, CaptureError::NothingHeard),
+        // Once that time is over.
+        (true, 1000, 1300, Some(1250), CaptureError::NothingHeard),
+    ];
+    LocalSet::new()
+        .run_until(async {
+            for (case, (ready, release, press, cue, error)) in cases.into_iter().enumerate() {
+                let label = format!("case {case}");
+                let (mut rig, mut engine, mut frames) = Rig::new("{}");
+                rig.cues.mutes(&rig.gate);
+                let task = tokio::task::spawn_local(async move {
+                    assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
+                    let first = engine.capture(&mut frames, None).await;
+                    tokio::time::sleep(ms(20)).await;
+                    assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
+                    let second = engine.capture(&mut frames, None).await;
+                    engine.finish().await;
+                    (first, second)
+                });
+                rig.press().await;
+                if ready {
+                    rig.server.ready();
+                    settle().await;
+                }
+                rig.at(release).await;
+                rig.key.set(false);
+                for at in (release..=press).step_by(10).skip(1) {
+                    settle().await;
+                    rig.at(at).await;
+                }
+                rig.server.connect_again();
+                rig.key.set(true);
+                settle().await;
+                rig.at(press + 30).await;
+                assert_eq!(
+                    rig.started(Cue::Error),
+                    cue.into_iter().collect::<Vec<_>>(),
+                    "{label}"
+                );
+                assert!(rig.gate.is_enabled(), "{label}: the microphone is open");
+                let before = rig.sent().len();
+                rig.server.ready();
+                settle().await;
+                rig.feed_until(press + 1000, Kind::Voice).await;
+                assert!(
+                    rig.sent().len() >= before + 11,
+                    "{label}: the speech reached the recognizer"
+                );
+                rig.finals("hello").await;
+                rig.release(press + 1010).await;
+                rig.at(press + 2000).await;
+                let (first, second) = finished(task).await;
+                assert_eq!(first, failed(error), "{label}");
+                assert_eq!(second, accepted(CaptureRoute::Paste, "hello"), "{label}");
+                assert_eq!(rig.notices(), Vec::<String>::new(), "{label}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelling_a_hold_from_outside_ends_it_cancelled_and_the_release_does_nothing_more() {
     LocalSet::new()
         .run_until(async {
