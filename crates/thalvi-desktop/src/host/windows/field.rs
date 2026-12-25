@@ -26,6 +26,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindow};
 use ::windows::core::{BOOL, IUnknown, Interface};
 
 use super::{Hwnd, Win32};
+use crate::host::plain_breaks;
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
 /// The wait for a focused element after the paste, kept off the paste path.
@@ -45,6 +46,11 @@ const HINT: &str =
 /// One probed element, held for the whole watch; no text is read until asked.
 trait Element: Send + Sync + 'static {
     fn text(&self, until: Instant) -> Result<String, FieldEnd>;
+}
+
+/// The element's text with the line breaks pasted text has: fields answer with CRLF or CR.
+fn plain_text(element: &dyn Element, until: Instant) -> Result<String, FieldEnd> {
+    element.text(until).map(|text| plain_breaks(&text))
 }
 
 /// The focused element, checked before any of its text is requested.
@@ -513,7 +519,7 @@ impl FieldProbe for Armed {
         }
         if !focused.protected
             && !matches!(
-                focused.element.text(until),
+                plain_text(focused.element.as_ref(), until),
                 Ok(text) if text.contains(pasted)
             )
         {
@@ -555,7 +561,7 @@ impl Field for FieldAt {
         if self.protected {
             return Err(FieldEnd::Protected);
         }
-        let text = self.element.text(Instant::now() + REPLY)?;
+        let text = plain_text(self.element.as_ref(), Instant::now() + REPLY)?;
         if text.chars().count() > usize::from(MAX_CHARS) {
             return Err(FieldEnd::Unreadable);
         }
@@ -575,6 +581,7 @@ pub(super) fn probe<A: Win32 + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::learn::{Spans, Suggestion, suggestions};
 
     #[test]
     fn a_menu_read_gets_its_own_apartment_on_a_thread_that_played_a_cue() {
@@ -757,7 +764,8 @@ mod tests {
         }
     }
 
-    fn check(row: Row, pasted: &str) {
+    /// Runs one row and returns what the watched field read.
+    fn check(row: Row, pasted: &str) -> Vec<Result<String, FieldEnd>> {
         let fake = Arc::new(Fake::new(&row.elements));
         {
             let mut state = fake.0.lock().expect("no poison");
@@ -782,8 +790,9 @@ mod tests {
         if let Some(index) = row.shift {
             fake.shift_focus(index);
         }
+        let mut actual = Vec::new();
         if let Some(mut field) = resolved {
-            let actual: Vec<_> = row
+            actual = row
                 .reads
                 .iter()
                 .map(|_| {
@@ -791,7 +800,7 @@ mod tests {
                     focus.set(Some(TARGET));
                     read
                 })
-                .collect();
+                .collect::<Vec<_>>();
             assert_eq!(actual, row.reads, "{}", row.name);
         }
         let counts = fake.reads();
@@ -806,6 +815,7 @@ mod tests {
             "{}: text was requested from a different control",
             row.name
         );
+        actual
     }
 
     fn not_shared(name: &'static str, element: ElementCase) -> Row {
@@ -922,6 +932,38 @@ mod tests {
         for row in cases {
             check(row, pasted);
         }
+
+        let pasted = "Hello team,\nask cyber x2";
+        for (name, line_break) in [("CRLF breaks", "\r\n"), ("CR breaks", "\r")] {
+            let shared = format!("Hello team,{line_break}ask cyber x2");
+            let edited = format!("Hello team,{line_break}ask Cybrex2");
+            let reads = vec![
+                Ok(pasted.to_owned()),
+                Ok("Hello team,\nask Cybrex2".to_owned()),
+            ];
+            let row = Row {
+                name,
+                elements: vec![ElementCase::editable(vec![
+                    Ok(shared.clone()),
+                    Ok(shared),
+                    Ok(edited),
+                ])],
+                reads,
+                ..ordinary()
+            };
+            let mut spans = Spans::new(pasted);
+            for text in check(row, pasted).into_iter().flatten() {
+                assert!(spans.observe(&text).is_continue(), "{name}");
+            }
+            assert_eq!(
+                spans.kept().map(|kept| suggestions(pasted, kept, &[])),
+                Some(vec![Suggestion {
+                    word: "Cybrex2".to_owned(),
+                    heard: "cyber x2".to_owned(),
+                }]),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -935,10 +977,11 @@ mod live {
     use ::windows::Win32::System::Threading::GetCurrentThreadId;
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_PASSWORD,
-        GetForegroundWindow, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-        RegisterClassW, SW_SHOW, SetForegroundWindow, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_APP, WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_MULTILINE,
+        ES_PASSWORD, GetForegroundWindow, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW,
+        PostThreadMessageW, RegisterClassW, SW_SHOW, SetForegroundWindow, SetWindowTextW,
+        ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_QUIT, WNDCLASSW, WS_CHILD,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use ::windows::core::{HSTRING, w};
 
@@ -1071,7 +1114,7 @@ mod live {
             }
         };
         let (plain, password) = match (
-            edit(WINDOW_STYLE(0), top),
+            edit(WINDOW_STYLE(ES_MULTILINE as u32), top),
             edit(WINDOW_STYLE(ES_PASSWORD as u32), top),
         ) {
             (Ok(plain), Ok(password)) => (plain, password),
@@ -1147,7 +1190,7 @@ mod live {
         unsafe {
             SetWindowTextW(
                 HWND(window.parts.plain as *mut c_void),
-                &HSTRING::from("before cyber x2 after"),
+                &HSTRING::from("before\r\ncyber x2 after"),
             )
             .expect("the plain edit took its text");
             SetWindowTextW(
@@ -1178,10 +1221,12 @@ mod live {
             window.parts.top,
             "notepad.exe".to_owned(),
         );
-        let mut field = probe.field("cyber x2").expect("the plain edit was found");
+        let mut field = probe
+            .field("before\ncyber x2")
+            .expect("the plain edit was found");
         assert_eq!(
             field.text().expect("the plain edit's text was read"),
-            "before cyber x2 after"
+            "before\ncyber x2 after"
         );
 
         window.focus(window.parts.password);
