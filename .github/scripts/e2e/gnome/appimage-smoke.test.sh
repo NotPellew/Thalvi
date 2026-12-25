@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercises the GNOME AppImage teardown shared by both entry points.
+# Exercises the GNOME AppImage teardown and the shared models-ready check used by both entry points.
 set -euo pipefail
 
 dir=$(dirname "$0")
@@ -71,15 +71,24 @@ for entry in appimage-smoke spoken-endings; do
     echo "$entry does not use shared unmount teardown" >&2
     exit 1
   fi
+  if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/models-ready"' "$dir/$entry"; then
+    echo "$entry does not use the shared models-ready check" >&2
+    exit 1
+  fi
+  if grep -q '^models_ready()' "$dir/$entry"; then
+    echo "$entry still defines its own models_ready" >&2
+    exit 1
+  fi
 done
 
 out=$(mktemp -d)
+models_dir=$(mktemp -d)
 case_pid=
 cleanup_driver() {
   if [[ -n $case_pid ]]; then
     kill -KILL -- "-$case_pid" 2>/dev/null || true
   fi
-  rm -rf "$out"
+  rm -rf "$out" "$models_dir"
 }
 trap cleanup_driver EXIT
 
@@ -105,3 +114,53 @@ busy_first_attempt 0 detached-after-wait yes target is busy
 detached_during_error 0 failed yes detached while the call failed
 still_mounted 1 still-mounted no target is busy
 CASES
+
+# The shared models-ready check: every pinned file at its pinned size, and nothing less.
+source "$dir/models-ready"
+
+write_pinned_models() {
+  local dir=$1
+  mkdir -p "$dir"
+  # Sizes pinned in crates/thalvi-desktop/src/models.rs; truncate makes sparse files.
+  truncate -s 8952 "$dir/nemotron_160ms.tokens.txt"
+  truncate -s 652916849 "$dir/nemotron_160ms.encoder.int8.onnx"
+  truncate -s 7257753 "$dir/nemotron_160ms.decoder.int8.onnx"
+  truncate -s 1735862 "$dir/nemotron_160ms.joiner.int8.onnx"
+  truncate -s 1087958 "$dir/melspectrogram.onnx"
+  truncate -s 1326578 "$dir/embedding_model.onnx"
+  truncate -s 395406 "$dir/hey_thalvi_v0.0.14.onnx"
+}
+
+# Every pinned file at its pinned size counts as ready.
+write_pinned_models "$models_dir/ready"
+if ! models_ready "$models_dir/ready"; then
+  echo "models_ready rejected a complete pinned model directory" >&2
+  exit 1
+fi
+
+# An old wake model file (a version that is not pinned) does not count as ready.
+write_pinned_models "$models_dir/old-wake"
+rm "$models_dir/old-wake/hey_thalvi_v0.0.14.onnx"
+truncate -s 395406 "$models_dir/old-wake/hey_thalvi_v0.0.13.onnx"
+if models_ready "$models_dir/old-wake"; then
+  echo "models_ready accepted an old wake model file" >&2
+  exit 1
+fi
+
+# A cut-off file (right name, wrong size) does not count as ready.
+write_pinned_models "$models_dir/cut-off"
+truncate -s 1000 "$models_dir/cut-off/nemotron_160ms.encoder.int8.onnx"
+if models_ready "$models_dir/cut-off"; then
+  echo "models_ready accepted a cut-off model file" >&2
+  exit 1
+fi
+
+# A missing file does not count as ready.
+write_pinned_models "$models_dir/missing"
+rm "$models_dir/missing/melspectrogram.onnx"
+if models_ready "$models_dir/missing"; then
+  echo "models_ready accepted a directory with a missing file" >&2
+  exit 1
+fi
+
+echo "models-ready tests passed"

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Whether a model directory holds every pinned file at its pinned size
+# (crates/thalvi-desktop/src/models.rs). The app keeps a stored file when its
+# size matches, so a stale or cut-off file must not count as ready.
+models_ready() {
+  local dir=$1 file size
+  while read -r file size; do
+    [[ -f $dir/$file && $(stat -c%s "$dir/$file") -eq $size ]] || return 1
+  done <<'PINNED'
+nemotron_160ms.tokens.txt 8952
+nemotron_160ms.encoder.int8.onnx 652916849
+nemotron_160ms.decoder.int8.onnx 7257753
+nemotron_160ms.joiner.int8.onnx 1735862
+melspectrogram.onnx 1087958
+embedding_model.onnx 1326578
+hey_thalvi_v0.0.14.onnx 395406
+PINNED
+}
