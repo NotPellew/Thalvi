@@ -41,6 +41,9 @@ say R WAV                  runs with a microphone: play WAV into it, in real tim
                            prints QUEUED=NAME, and R/out/mic.log gets `played NAME` when it has played
 sound-restart R [SECONDS]  `up --mic` runs: stop the run's own PipeWire, keep it away for SECONDS (default 1) and
                            start it again, as after a crash or an update; returns once the microphone is back
+play R WAV                 `up --mic` runs: play WAV into the run's speaker, in real time; returns when it has played
+leak R on DB | off         `up --mic` runs: let the microphone hear the speaker at DB (such as -20), 50 ms late;
+                           on makes rig-room the default microphone, off makes it rig-mic again
 gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | clip | clip-set TEXT | victim LOG |
                            portal-introspect | portal-flow TOKEN (the portal-* verbs run in the compositor's own
                            sandbox and drive the real org.freedesktop.portal.RemoteDesktop; portal-flow does
@@ -525,6 +528,9 @@ if [ -d /home/rig/mic-queue ]; then
   keep pipewire > /tmp/out/pipewire.log 2>&1 &
   for _ in $(seq 50); do [ -S "$RUN/rig-pipewire" ] && [ -p /home/rig/mic.fifo ] && break; sleep 0.1; done
   keep wireplumber > /tmp/out/wireplumber.log 2>&1 &
+  keep pipewire-pulse > /tmp/out/pipewire-pulse.log 2>&1 &
+  # Else the default source is the speaker's monitor.
+  for _ in $(seq 50); do pactl set-default-source rig-mic 2>/dev/null && break; sleep 0.1; done
   /tmp/thalvi-gnome-rig.py mic /home/rig/mic.fifo /home/rig/mic-queue > /tmp/out/mic.log 2>&1 &
   unset PIPEWIRE_CORE PIPEWIRE_REMOTE DBUS_SYSTEM_BUS_ADDRESS
 fi
@@ -698,7 +704,7 @@ cmd_proof() {
     echo "--- /dev/dri: $(ls /dev/dri | tr "\n" " ")"
     echo "--- /run/user entries (own private dir only):"; ls -A /run/user/*
     echo "--- real sockets that must be absent:"
-    for p in /run/user/'"$UID_NUM"'/pipewire-0 /run/user/'"$UID_NUM"'/pulse/native /run/user/'"$UID_NUM"'/discord-ipc-0 /run/user/'"$UID_NUM"'/gnupg $([ -d /tmp/.X11-unix ] && echo /run/dbus/system_bus_socket || echo /tmp/.X11-unix); do
+    for p in /run/user/'"$UID_NUM"'/pipewire-0 $([ -S "/run/user/'"$UID_NUM"'/rig-pipewire" ] || echo "/run/user/'"$UID_NUM"'/pulse/native") /run/user/'"$UID_NUM"'/discord-ipc-0 /run/user/'"$UID_NUM"'/gnupg $([ -d /tmp/.X11-unix ] && echo /run/dbus/system_bus_socket || echo /tmp/.X11-unix); do
       [ -e "$p" ] && echo "PRESENT $p" || echo "absent  $p"
     done
     echo "--- visible wayland sockets (must be the rig'"'"'s one or two): $(ls /run/user/*/ | grep -E "^(wayland-[0-9]+|rig-gnome)$" | tr "\n" " ")"
@@ -709,6 +715,7 @@ cmd_proof() {
     echo "--- audio: $(cat "$ALSA_CONFIG_PATH" | tr "\n" ";")"
     echo "--- network namespace: $(readlink /proc/self/ns/net) here, '"$(readlink /proc/self/ns/net)"' on the host (they differ in an --offline run); interfaces: $(awk -F: "NR>2{gsub(/ /,\"\",\$1); printf \"%s \", \$1}" /proc/net/dev)"
     if [ -S "/run/user/'"$UID_NUM"'/rig-pipewire" ]; then
+      echo "--- microphone run: the pulse/native socket is the rig server: $(timeout 5 pactl info 2>&1 | grep -m1 "^Server Name")"
       echo "--- microphone run: the only audio nodes are: $(PIPEWIRE_REMOTE=rig-pipewire pw-cli ls Node | sed -n "s/.*node.name = //p" | tr "\n" " ")"
     fi
     if [ -d /tmp/.X11-unix ]; then
@@ -721,6 +728,36 @@ cmd_proof() {
       echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; X11 is off (no DISPLAY, xwayland disabled)"
     fi
   ' | tee "$r/out/isolation.txt"
+}
+
+# rig-mic can't be played into, so rig-room mixes it with the speaker's delayed sound.
+cmd_leak() {
+  local r=$1 state=$2 db=${3:-}
+  [ -e "$r/mic" ] || die "leak: this run has no microphone (up --mic)"
+  case $state in
+    on) [[ $db =~ ^-?[0-9]+$ ]] || die "leak: on needs a level in dB, such as -20" ;;
+    off) ;;
+    *) die "leak: usage: leak R on DB | off" ;;
+  esac
+  run_inner "$r" bash -c '
+    set -e
+    pactl set-default-source rig-mic
+    pactl list short modules | sed -n "s/^\([0-9]*\)\t.*rig-\(mix\|room\).*/\1/p" | tac | xargs -r -n1 pactl unload-module
+    [ "$1" = on ] || exit 0
+    pactl load-module module-null-sink sink_name=rig-mix rate=48000 channels=1 channel_map=mono
+    pactl load-module module-loopback source=rig-mic sink=rig-mix latency_msec=20
+    leak=$(pactl load-module module-loopback source=rig-speaker.monitor sink=rig-mix latency_msec=50)
+    input=
+    for _ in $(seq 50); do
+      input=$(pactl -f json list sink-inputs | jq -r --arg m "$leak" "first(.[] | select((.owner_module | tostring) == \$m) | .index) // empty")
+      [ -z "$input" ] || break
+      sleep 0.1
+    done
+    [ -n "$input" ]
+    pactl set-sink-input-volume "$input" "$2dB"
+    pactl load-module module-remap-source master=rig-mix.monitor source_name=rig-room
+    pactl set-default-source rig-room
+  ' _ "$state" "$db" > /dev/null || die "leak: the speaker could not be routed into the microphone"
 }
 
 not_gnome() { [ ! -e "$1/gnome" ] || die "$2 is for Hyprland runs; a --gnome run has no $2 (use gnome, shot, sh)"; }
@@ -779,6 +816,11 @@ main() {
       echo "$r/out/$2.png" ;;
     say) cmd_say "$@" ;;
     sound-restart) cmd_sound_restart "$@" ;;
+    leak) [ $# -ge 2 ] || die "leak: usage: leak R on DB | off"; cmd_leak "$@" ;;
+    play) local r=$1; [ -e "$r/mic" ] || die "play: this run has no speaker (up --mic)"
+      # The sandbox hides the home folders, so the file goes in on standard input.
+      ffmpeg -loglevel error -i "$2" -ar 48000 -ac 2 -f s16le - |
+        run_inner "$r" pw-cat --playback --raw --target rig-speaker --rate 48000 --channels 2 --format s16 - ;;
     gnome) local r=$1; shift; [ -e "$r/gnome" ] || die "gnome: this run is not --gnome"
       case ${1:-} in
         # The portal-* verbs run in the compositor's own sandbox: xdg-desktop-portal refuses callers whose

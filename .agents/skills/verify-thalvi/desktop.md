@@ -299,6 +299,10 @@ only loopback, so nothing leaves the machine and abstract unix sockets are the r
   The queue empties when a file starts, not when it ends.
 - `sound-restart R SECONDS` stops the run's own PipeWire, keeps it away and starts it again. The
   app reopens the microphone within about 5 s: wait for a new `desktop_microphone_open` line.
+- `play R WAV` plays a host file into the run's speaker, as a call or a video would, and returns when it has
+  played. The run's own `pipewire-pulse` (`$H sh $R pactl info`) offers `rig-speaker.monitor` and `rig-mic`.
+- `leak R on -20` lets the microphone hear the speaker 20 dB quieter and 50 ms late, as without headphones;
+  `leak R off` ends it.
 - Pad each dictation clip with trailing silence (`ffmpeg ... -af apad=pad_dur=1s`). A hold
   released at the very last sample lost the last word (`on Tuesday` became `onto`); with
   300 ms or 1 s of silence the whole sentence arrived in 4 of 4 holds.
