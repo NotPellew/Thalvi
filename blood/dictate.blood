@@ -717,6 +717,10 @@ pub fn Settings.due(s: Settings, text: str) -> Due {
     if s.tasks.decide(s.endings.corrected(text)) is .Some(task) { .Whole(task) } else { .Nothing }
 }
 
+/// Whether the key that was tapped, pressed again, is held to dictate as if the tap had not been: nothing was said since, so the
+/// tap was a slip, or the user changed their mind.
+priv fn retakes(tapped: bool, words: str) -> bool { tapped && !has_words(words) }
+
 /// One dictation: streams audio while the key is down, or after a tap, another key or the wake word until it is ended, then does
 /// what its ending says.
 priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: LocalChat, start: Start, keys: Keys, mut capture: Capture, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
@@ -744,6 +748,8 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let quiet = Quiet.new(source.rate())
     let pcm: Vec<i16> = []
     let hands_free = !holds
+    // When the key went down last, and whether that was again after a tap.
+    let (down_at, again) = (pressed, false)
     let first_look = true
     let asked = false
     let announced = false
@@ -767,7 +773,15 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 released = true
                 let_go_at = event.at
                 // Without its time, a key that came up while the server was connecting could have been down for all of that.
-                tapped = if first_look && !event.exact { opened < UNSEEN_TAP_MS } else { event.since(pressed) < TAP_MS * 1_000_000 }
+                tapped = if first_look && !event.exact && !again { opened < UNSEEN_TAP_MS } else { event.since(down_at) < TAP_MS * 1_000_000 }
+            }
+            if event.down && holds && event.row == row && retakes(hands_free || released && tapped, transcript.text()) {
+                hands_free = false
+                released = false
+                again = true
+                down_at = event.at
+                overlay.show(.Listening, transcript)
+                continue
             }
             if event.down && hands_free && event.action != .PasteLast && event.mode.ends() {
                 ends = true
@@ -776,7 +790,8 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             } else if event.down && event.action != .PasteLast { refused_key("capturing", .None) }
         }
         if !hands_free && released {
-            if !tapped {
+            // A second tap ends what the first one started.
+            if !tapped || again {
                 capture.let_go("released", let_go_at)
                 ended = std.sys.Clock.now()
                 catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)?

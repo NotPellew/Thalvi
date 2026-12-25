@@ -19,8 +19,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   user's own on the same key works beside Blood's and is never removed; Thalvi itself refuses such a key since #1227.
 - **Hands-free:** a tap on a Hold key, or any other key, starts a dictation that goes on without the key. It ends with another press, or with an ending
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
-  the sentence before it. Without new words it stops after a minute, and only copies the text. The pause and limits come
-  from the settings too.
+  the sentence before it. Until something was said, holding the tapped key again dictates as usual, so a slip costs nothing.
+  Without new words it stops after a minute, and only copies the text. The pause and limits come from the settings too.
 - **Submit and tasks:** "submit" pastes and presses Enter, and "do that" runs one of the tasks in Thalvi's settings or opens a
   spoken web address. Both wait for 2.5 s of quiet and count down in the overlay. A whole dictation that names a task needs no
   ending. Words before "do that" that name no task are pasted, "do that" included.

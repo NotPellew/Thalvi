@@ -38,3 +38,8 @@ test "what a hands-free dictation waits for" {
     assert waits(s, "Bad one. Scratch that. Open example.com.") == "whole"
     assert waits(s, "Hello. Scratch that.") == "no" && waits(s, "Hello") == "no" && waits(s, "") == "no"
 }
+
+test "a key held again after a tap dictates, unless something was said since" {
+    assert retakes(true, "") && retakes(true, " ") && retakes(true, "...")
+    assert !retakes(true, "Hello") && !retakes(false, "")
+}
