@@ -76,8 +76,16 @@ else
   "${@:2}"
 fi
 DEVJOB
-printf '#!/usr/bin/env bash\n' > "$dir/bin/sleep"
-cp "$dir/bin/sleep" "$dir/bin/gitleaks"
+# Time passes only here, and a run on GitHub ends once $STATE/ends-after seconds have.
+cat > "$dir/bin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+slept=$(($(cat "$STATE/slept") + $1))
+echo "$slept" > "$STATE/slept"
+if [[ -e $STATE/ends-after ]] && (( slept >= $(cat "$STATE/ends-after") )); then echo 5 > "$STATE/active"; fi
+SLEEP
+printf '#!/usr/bin/env bash\n' > "$dir/bin/gitleaks"
+printf '#!/usr/bin/env bash\nls\n' > "$dir/bin/npm"
+cp "$dir/bin/npm" "$dir/bin/cargo"
 chmod +x "$dir/bin/"*
 export PATH=$dir/bin:$PATH ORIGIN=$origin
 
@@ -106,10 +114,11 @@ flunk() {
 # Each case starts with a taken build slot, no active run and a job that ends well.
 start() {
   name=$1
-  rm -rf "$STATE"/{machine,local,command,cancelled,listed,queued,lose-origin,edit-the-script,kill-at-*}
+  rm -rf "$STATE"/{machine,local,command,cancelled,listed,queued,ends-after,lose-origin,edit-the-script,kill-at-*}
   cp "$root/.github/scripts/try" "$SCRIPT"
   echo 'build slot 0: held by someone' > "$STATE/slots"
   echo 0 > "$STATE/active"
+  echo 0 > "$STATE/slept"
   echo success > "$STATE/conclusion"
   : > "$STATE/notes"
 }
@@ -137,8 +146,7 @@ try 0 -- printf '<%s>\n' "${args[@]}"
 first=$(head -n 1 "$STATE/output") last=$(tail -n 1 "$STATE/output")
 [[ $first == ::stop-commands::?* && $last == "::${first#::stop-commands::}::" ]] || flunk 'the runner would act on the output'
 start 'arguments arrive unchanged here too'
-echo 'build slot 0: free' > "$STATE/slots"
-try 0 -- printf '<%s>\n' "${args[@]}"
+try 0 --local -- printf '<%s>\n' "${args[@]}"
 [[ $out == "$(printf '<%s>\n' "${args[@]}")" ]] || flunk "got $out"
 ran_on here
 start 'the runner files are out of reach'
@@ -158,9 +166,9 @@ try 0 -- printf '\033[1mred\033[0m ^[[31mtoo^[[0m\n'
 start 'the command runs in the folder of the call'
 cd sub && try 0 -- ls && cd ..
 [[ $out == file ]] || flunk "got $out"
-start 'also when five active runs keep it here'
-echo 5 > "$STATE/active"
-cd sub && try 0 -- ls && cd ..
+start 'also when six active runs keep it here'
+echo 6 > "$STATE/active"
+cd sub && try 0 -- npm test && cd ..
 [[ $out == file ]] || flunk "got $out"
 ran_on here
 
@@ -209,26 +217,72 @@ where() {
   try "$3" "${@:5}"
   ran_on "$4"
 }
-where free 0 0 here -- true
-where 'held by x' 0 0 "$here" -- true
 where 'held by x' 0 0 here --local -- true
 where free 0 0 "$here" --github -- true
 where free 0 0 "$there" --os "$there" -- true
 where free 0 2 nowhere --os "$there" --local -- true
+where free 5 0 "$here" --github -- true
+where 'held by x' 0 0 "$here" -- npm test
+where 'held by x' 6 0 here -- npm test
+
+while read -r command; do
+  # shellcheck disable=SC2086 # words of the command
+  where free 0 0 here -- $command
+done <<'SHORT'
+cargo fmt --all --check
+npm test
+npm test --prefix crates/thalvi-app/ui -- settings
+npm --prefix crates/thalvi-app/ui run build
+npm run typecheck
+npm run lint
+SHORT
+if [[ $here == linux ]]; then short_on_linux=here; else short_on_linux=windows; fi
+while read -r command; do
+  # shellcheck disable=SC2086 # words of the command
+  where free 0 0 "$short_on_linux" -- $command
+done <<'SHORT_ON_LINUX'
+cargo test -p thalvi-desktop engine::
+cargo test --locked --package=thalvi-desktop --lib engine:: -- --nocapture
+cargo test -p thalvi-desktop -- engine::
+cargo lint
+cargo clippy -p thalvi-app
+cargo check
+SHORT_ON_LINUX
+while read -r command; do
+  # shellcheck disable=SC2086 # words of the command
+  where free 0 0 "$here" -- $command
+done <<'LONG'
+cargo test
+cargo test --workspace
+cargo test --workspace engine::
+cargo test engine::
+cargo test -p thalvi-app
+cargo test -p thalvi-app --test whole_file
+cargo test -p thalvi-app -- --nocapture
+cargo test -p thalvi-app -p thalvi-desktop engine::
+cargo test --release -p thalvi-desktop engine::
+cargo build --release
+npm run layout
+true
+LONG
 where free 0 127 "$here" -- .github/scripts/gates docs
-where free 0 127 "$here" -- env TESTS=none .github/scripts/gates desktop-linux
-where free 4 0 "$here" --github -- true
-where free 5 120 nowhere --github -- true
-where free 5 120 nowhere -- .github/scripts/gates docs
-where 'held by x' 5 0 here -- true
-printf '#!/usr/bin/env bash\n' > "$dir/bin/npm"
-chmod +x "$dir/bin/npm"
-where free 0 0 "$here" -- npm run layout
-where free 0 0 here -- npm run typecheck
 start 'the Linux dev-job names its slots differently'
 echo 'slot 1/1: free' > "$STATE/slots"
-try 0 -- true
+try 0 -- npm test
 ran_on here
+
+start 'at the limit it waits for a place'
+echo 6 > "$STATE/active"
+echo 45 > "$STATE/ends-after"
+try 0 -- cargo build --release
+says 'waiting up to 10 minutes for a place'
+ran_on "$here"
+start 'without a place in 10 minutes it stops'
+echo 6 > "$STATE/active"
+try 120 -- cargo build --release
+says 'no run on GitHub ended within 10 minutes'
+ran_on nowhere
+[[ $(cat "$STATE/slept") == 600 ]] || flunk "waited $(cat "$STATE/slept") s"
 
 start 'a branch it could not delete is named'
 touch "$STATE/lose-origin"

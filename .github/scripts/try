@@ -9,14 +9,16 @@ usage() {
   cat >&2 <<'USAGE'
 usage: try [--os linux|windows] [--local|--github] -- COMMAND...
 
-Without --os it means this system. Gates and browser tests run on GitHub; anything else runs here through
-dev-job when this is the right system and a build slot is free, else on GitHub.
+Without --os it means this system. Only short checks run here, through dev-job, while a build slot is free:
+  Linux:           cargo test with one -p and a test filter, cargo lint, cargo clippy, cargo check
+  Linux, Windows:  cargo fmt, npm test, npm run typecheck, npm run lint, npm run build
+Everything else runs on GitHub, also with a free slot. So does a cargo test with an option try does not know.
 GitHub gets the tracked files with your edits and the staged new files. That upload and the log are public.
-Its output comes without colors.
+Its output comes without colors, and files the command writes there are lost: use --local for a build you need here.
 
 Exit codes of try itself, when the command gave none:
   2    wrong usage
-  120  not started: untracked files, five active runs, no upload or no dev-job
+  120  not started: untracked files, six active runs for 10 minutes, no upload or no dev-job
   121  no GitHub machine within 10 minutes
   122  the run was cancelled
   123  the run failed outside the command
@@ -52,12 +54,48 @@ while (( $# > 0 )); do
 done
 [[ $# -gt 0 && $os != other ]] || usage
 
-on_github_only() {
-  local arg
-  for arg in "$@"; do
-    [[ ${arg##*/} != gates ]] || return 0
+# Options that are not listed, such as --workspace and --release, may mean a long build.
+is_filtered_test() {
+  local packages=0 filter=false
+  while (( $# > 0 )); do
+    case $1 in
+      --)
+        [[ ${2:--} == -* ]] || filter=true
+        break
+        ;;
+      -p | --package) packages=$((packages + 1)); shift ;;
+      -p* | --package=*) packages=$((packages + 1)) ;;
+      --test | --bin | --features | -F) shift ;;
+      --test=* | --bin=* | --features=* | --lib | --bins | --tests | --locked | --offline | --frozen) ;;
+      --all-features | --no-default-features | --no-fail-fast | -q | --quiet | -v | --verbose) ;;
+      -*) return 1 ;;
+      *) filter=true ;;
+    esac
+    shift
   done
-  [[ " $* " =~ \ npm\ .*\ (layout|accessibility|explore)\  || " $* " == *' explore/settings'* ]]
+  [[ $packages == 1 && $filter == true ]]
+}
+
+is_short() {
+  local words=()
+  case "$1 ${2:-}" in
+    'cargo fmt') ;;
+    'cargo lint' | 'cargo clippy' | 'cargo check') [[ $here == linux ]] ;;
+    'cargo test') [[ $here == linux ]] && is_filtered_test "${@:3}" ;;
+    'npm '*)
+      shift
+      while (( $# > 0 )); do
+        case $1 in
+          --prefix) shift ;;
+          -*) ;;
+          *) words+=("$1") ;;
+        esac
+        shift
+      done
+      [[ "${words[*]} " =~ ^(test|run\ (test|typecheck|lint|build))\  ]]
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 has_dev_job() { command -v dev-job > /dev/null 2>&1; }
@@ -82,15 +120,15 @@ if [[ $where == local ]]; then
 elif [[ $where == github ]]; then
   why='as --github asks'
 elif [[ $os != "$here" ]]; then
-  why="this is not $os"
-elif on_github_only "$@"; then
-  why='where gates and browser tests always run'
+  why="because this is not $os"
+elif ! is_short "$@"; then
+  why='because only short checks run here'
 elif ! has_dev_job; then
-  why='dev-job is not installed here'
+  why='because dev-job is not installed here'
 elif [[ $'\n'$(dev-job slots) =~ $free_slot ]]; then
   run_here 'a build slot is free' "$@"
 else
-  why='no build slot is free here'
+  why='because no build slot is free here'
   may_run_here=true
 fi
 
@@ -101,13 +139,14 @@ export GH_REPO=${BASH_REMATCH[1]%.git}
 runs='repos/{owner}/{repo}/actions/runs'
 workflow='repos/{owner}/{repo}/actions/workflows/try.yml'
 
-active=$(gh api "$workflow/runs?per_page=50" --jq '[.workflow_runs[] | select(.status != "completed")] | length') ||
-  fail 120 'could not read the active runs from GitHub'
-if (( active >= 5 )); then
-  if [[ $may_run_here == true ]]; then
-    run_here "in the queue for a build slot: $active runs are active on GitHub" "$@"
-  fi
-  fail 120 "$active runs are active on GitHub, and more would take machines from pull requests; try again when one ends"
+# More would take machines from pull requests.
+limit=6
+active_runs() {
+  gh api "$workflow/runs?per_page=50" --jq '[.workflow_runs[] | select(.status != "completed")] | length'
+}
+active=$(active_runs) || fail 120 'could not read the active runs from GitHub'
+if [[ $active -ge $limit && $may_run_here == true ]]; then
+  run_here "in the queue for a build slot: $active runs are active on GitHub" "$@"
 fi
 
 folder=$(git rev-parse --show-prefix)
@@ -192,6 +231,16 @@ done < <(git ls-remote origin 'refs/heads/try/*')
 if (( ${#stale[@]} > 0 )); then
   git push --quiet origin --delete "${stale[@]}" || say "could not delete old branches: ${stale[*]}"
 fi
+
+if (( active >= limit )); then
+  say "$active runs are active on GitHub, and $limit is the limit; waiting up to 10 minutes for a place"
+fi
+for (( waited = 0; active >= limit; waited += 15 )); do
+  (( waited < 600 )) || fail 120 'no run on GitHub ended within 10 minutes; try again later'
+  sleep 15 &
+  wait $!
+  active=$(active_runs) || active=$limit
+done
 
 say "on GitHub ($os), $why"
 command=${*@Q}
