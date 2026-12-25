@@ -9,9 +9,15 @@ use serde_json::{Value, json};
 
 use crate::{frame::Frame, recognizer::Upsampler};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// What a request is given besides one second per second of audio.
+const BASE_TIMEOUT: Duration = Duration::from_secs(10);
 const SAMPLE_RATE: u32 = 24_000;
 const BOUNDARY: &str = "thalvi-capture-boundary-7d1f0c2a9b3e";
+
+/// What a request for a capture of `frames` frames is given: ten seconds and a second per second of audio.
+pub(crate) fn request_timeout(frames: usize) -> Duration {
+    BASE_TIMEOUT + crate::frame::audio_time(frames)
+}
 
 /// `url` as an endpoint's base address without a trailing slash, when it is an `http` or `https`
 /// URL with a host and no credentials, query or fragment.
@@ -397,7 +403,7 @@ async fn transcribe_stream(
         }
         read_transcription(response, emit).await
     };
-    tokio::time::timeout(TIMEOUT, upload)
+    tokio::time::timeout(request_timeout(frames.len()), upload)
         .await
         .map_err(|_| SecondaryError::Timeout)?
 }
@@ -541,7 +547,7 @@ async fn transcribe_chat(
             language: detected_language(&answer),
         })
     };
-    tokio::time::timeout(TIMEOUT, exchange)
+    tokio::time::timeout(request_timeout(frames.len()), exchange)
         .await
         .map_err(|_| SecondaryError::Timeout)?
 }
