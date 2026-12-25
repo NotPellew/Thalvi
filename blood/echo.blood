@@ -1,0 +1,409 @@
+/// Silences the microphone's track wherever it only holds what the speakers played.
+///
+/// The recording has exactly what the speakers played, so an echo shows as the microphone's frequency bands rising and falling
+/// with it after a fixed delay. Only levels are compared, never waveforms: the clocks of speakers and microphone drift apart too
+/// far for that. A hop is the 8 ms between two spectra.
+namespace thalvi
+
+priv const ECHO_HOP: u64 = 128
+/// The frames of 80 ms treated alike, 2 min: an echo changes with the volume, the room and the device.
+priv const SECTION: u64 = 1_500
+/// The frames around a section that its own ones need: an echo's delay and its tail.
+priv const SECTION_CONTEXT: u64 = 13
+/// The delays searched. The tracks are aligned to about 100 ms, and wireless speakers lag by up to 400 ms more.
+priv const FIRST_LAG: i64 = -12
+priv const LAGS: u64 = 76
+/// How far the best delay must stand out from the others, in standard deviations. Measured: 8.8 and more with an echo, 2.5 and
+/// less without, also when both sides talk at once.
+priv const STANDS_OUT: f32 = 5.0
+/// The hops in which the speakers must play to tell whether a section has an echo: 4 s.
+priv const ENOUGH: u64 = 500
+/// How long an echo stays at its full level, and until it has died away.
+priv const ECHO_HELD: u64 = 7
+priv const ECHO_TAIL: u64 = 48
+/// The hops in which an echo's tail falls by 30 dB: 0.35 s.
+priv const DECAY: f32 = 43.75
+/// How much louder than its usual level an echo may be.
+priv const MARGIN: f32 = 1.5
+/// The share of the microphone's sound that must be left without the echo for it to be the user.
+priv const OWN_SHARE: f32 = 0.35
+/// The bins compared, 125 Hz to 3.5 kHz, where speech is, and how they form bands.
+priv const FIRST_BIN: u64 = 4
+priv const LAST_BIN: u64 = 112
+priv const ECHO_BAND: u64 = 6
+priv const ECHO_BANDS: u64 = 18
+/// The hops smoothed over on each side, the shortest stretch kept, and what is kept around one.
+priv const SMOOTH: u64 = 4
+priv const SHORTEST: u64 = 15
+priv const AROUND: u64 = 8
+/// The power of a bin that is inaudible, and of a spectrum in which something is heard, in squared 16-bit samples.
+priv const FAINT: f32 = 1_000.0
+priv const LOUD: f32 = 1_000_000.0
+
+/// How the speakers reach the microphone.
+priv struct EchoPath {
+    /// The hops from the speakers' track to the echo; negative when the tracks are misaligned.
+    lag: i64
+    /// For each bin, the echo's power for the speakers' power, and the microphone's usual power while the speakers play.
+    gain: Vec<f32>
+    usual: Vec<f32>
+}
+
+priv enum Finding {
+    Echo(EchoPath)
+    NoEcho
+    /// The speakers played too little to tell.
+    Unknown
+}
+
+/// Writes a copy of the microphone's track `me` without the echo of `them` to `clean`. Without an echo it writes nothing and
+/// returns false.
+pub fn remove_echo(them: TrackReader, me: TrackReader, clean: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tables = MelTables.new()
+    let findings: Vec<Finding> = []
+    let echoes = false
+    while true {
+        let section = read_section(tables, them, me, findings.len())?
+        if section.frames == 0 { break }
+        let finding = section.find_echo()
+        if finding is .Echo(_) { echoes = true }
+        findings.push(move finding)
+    }
+    if !echoes { return false }
+    if std.sys.Fs.exists(clean)? { std.sys.Fs.remove(clean)? }
+    let out = TrackWriter.create(clean)?
+    defer TrackWriter.close(move out)
+    let written: u64 = 0
+    for index in 0..findings.len() {
+        let section = read_section(tables, them, me, index)?
+        let near = nearest_finding(findings, index)
+        let pcm = if findings[near] is .Echo(path) { section.without_echo(tables, path) } else { section.me[section.first()..section.last()].to_vec() }
+        out.write(track_moment(written), pcm)?
+        written += pcm.len()
+    }
+    out.finish(track_moment(written))?
+    true
+}
+
+/// The section nearest to `index` of which something is known, or `index` itself.
+priv fn nearest_finding(findings: [Finding], index: u64) -> u64 {
+    for away in 0..findings.len() {
+        if away <= index && !(findings[index - away] is .Unknown) { return index - away }
+        if index + away < findings.len() && !(findings[index + away] is .Unknown) { return index + away }
+    }
+    index
+}
+
+/// A part of both tracks with the context around it. The spectra hold `SPECTRUM` powers for each hop.
+priv struct Section {
+    /// The frames of its own, and those of context before them.
+    frames: u64
+    before: u64
+    me: Vec<i16>
+    them_power: Vec<f32>
+    me_power: Vec<f32>
+}
+
+priv fn read_section(tables: MelTables, them: TrackReader, me: TrackReader, index: u64) -> Section needs { std.sys.Fs } fails { std.sys.IoError } {
+    let start = index * SECTION
+    let from = if start > SECTION_CONTEXT { start - SECTION_CONTEXT } else { 0 }
+    let mine = me.frames(from, start + SECTION + SECTION_CONTEXT)?
+    let theirs = them.frames(from, start + SECTION + SECTION_CONTEXT)?
+    let count = mine.len() / TRACK_FRAME
+    let before = start - from
+    if count <= before { return Section { frames: 0, before, me: [], them_power: [], me_power: [] } }
+    // A crash can leave one track a moment longer.
+    while theirs.len() < mine.len() { theirs.push(0) }
+    let (them_power, me_power) = both_powers(tables, theirs, mine)
+    Section { frames: std.num.min(count - before, SECTION), before, me: mine, them_power, me_power }
+}
+
+/// Where the samples of its own begin and end in `me`.
+priv fn Section.first(s: Section) -> u64 { s.before * TRACK_FRAME }
+
+priv fn Section.last(s: Section) -> u64 { (s.before + s.frames) * TRACK_FRAME }
+
+priv fn Section.hops(s: Section) -> u64 { s.me_power.len() / SPECTRUM }
+
+priv fn Section.find_echo(s: Section) -> Finding {
+    let hops = s.hops()
+    let loud: Vec<f32> = []
+    let playing: u64 = 0
+    for at in 0..hops {
+        let level = level_at(s.them_power, at)
+        if level > LOUD { playing += 1 }
+        loud.push(level)
+    }
+    if playing < ENOUGH { return .Unknown }
+    let .Some(lag) = find_lag(s.them_power, s.me_power) else { return .NoEcho }
+    let reached = echo_reach(s.them_power, lag)
+    let noise = s.noise()
+    let sorted = loud.clone()
+    let usual_level = quantile(mut sorted, 70)
+    // The hops at or just after the loudest sound, where the echo is clearest.
+    let active: Vec<u64> = []
+    let since: u64 = 1_000_000
+    for at in 0..hops {
+        let source = at.to_i64() - lag
+        let strikes = source >= 0 && source < hops.to_i64() && loud[source.to_u64()] > usual_level
+        since = if strikes { 0 } else { since + 1 }
+        if since <= 2 * SMOOTH && level_at(reached, at) > LOUD { active.push(at) }
+    }
+    if active.is_empty() { return .Unknown }
+    let raw: Vec<f32> = []
+    let usual: Vec<f32> = []
+    let values: Vec<f32> = Vec.filled(active.len(), 0.0f32)
+    for bin in 0..SPECTRUM {
+        for i in 0..active.len() {
+            let at = active[i] * SPECTRUM + bin
+            values[i] = std.f32.max(s.me_power[at] - noise[bin], 0.0) / (reached[at] + FAINT)
+        }
+        raw.push(quantile(mut values, 80))
+        for i in 0..active.len() { values[i] = s.me_power[active[i] * SPECTRUM + bin] }
+        usual.push(quantile(mut values, 70))
+    }
+    let gain: Vec<f32> = []
+    for bin in 0..SPECTRUM {
+        let (from, to) = (if bin > 2 { bin - 2 } else { 0 }, std.num.min(bin + 3, SPECTRUM))
+        let sum: f32 = 0.0
+        for near in from..to { sum += raw[near] }
+        gain.push(sum / (to - from).to_f32())
+    }
+    .Echo(EchoPath { lag, gain, usual })
+}
+
+/// The microphone's power in each bin when it is quiet.
+priv fn Section.noise(s: Section) -> Vec<f32> {
+    let values: Vec<f32> = Vec.filled(s.hops(), 0.0f32)
+    let out: Vec<f32> = []
+    for bin in 0..SPECTRUM {
+        for at in 0..values.len() { values[at] = s.me_power[at * SPECTRUM + bin] }
+        out.push(quantile(mut values, 10) + 1.0)
+    }
+    out
+}
+
+/// The microphone's samples of its own, silent where only the echo was heard.
+priv fn Section.without_echo(s: Section, tables: MelTables, path: EchoPath) -> Vec<i16> {
+    let noise = s.noise()
+    let echo = echo_reach(s.them_power, path.lag)
+    let hops = s.hops()
+    // The sums over the bins of what was heard, what is left without the echo, the echo expected, and quiet.
+    let (heard, left, expected, hush): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [])
+    for at in 0..hops {
+        let (h, l, e, q): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+        for bin in 0..SPECTRUM { echo[at * SPECTRUM + bin] *= path.gain[bin] * MARGIN }
+        for bin in FIRST_BIN..LAST_BIN {
+            let (sound, back) = (s.me_power[at * SPECTRUM + bin], echo[at * SPECTRUM + bin])
+            // Every bin counts by how loud it usually is, so that the low ones do not decide alone.
+            let weight = 1.0 / (noise[bin] + path.usual[bin])
+            h += sound * weight
+            l += std.f32.max(sound - back - 2.0 * noise[bin], 0.0) * weight
+            e += back * weight
+            q += noise[bin] * weight
+        }
+        heard.push(h)
+        left.push(l)
+        expected.push(e)
+        hush.push(q)
+    }
+    let own: Vec<bool> = []
+    for at in 0..hops { own.push(smoothed(left, at) > OWN_SHARE * smoothed(heard, at) || smoothed(expected, at) < smoothed(hush, at)) }
+    let kept = kept_hops(own)
+    let gains: Vec<f32> = Vec.filled(hops * SPECTRUM, 0.0f32)
+    for at in 0..hops {
+        if !kept[at] { continue }
+        for i in at * SPECTRUM..(at + 1) * SPECTRUM { gains[i] = std.f32.max(1.0 - 0.5 * echo[i] / std.f32.max(s.me_power[i], 0.000000001), 0.01).sqrt() }
+    }
+    filtered(tables, s.me, gains)[s.first()..s.last()].to_vec()
+}
+
+/// How loud hop `at` is, without the rumble below speech.
+priv fn level_at(power: [f32], at: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in at * SPECTRUM + FIRST_BIN..(at + 1) * SPECTRUM { sum += power[i] }
+    sum
+}
+
+/// The power that may still echo at each hop: the loudest recent sound, less its decay.
+priv fn echo_reach(them: [f32], lag: i64) -> Vec<f32> {
+    let hops = them.len() / SPECTRUM
+    let out: Vec<f32> = Vec.filled(them.len(), 0.0f32)
+    for age in 0..ECHO_TAIL {
+        let decay: f32 = if age < ECHO_HELD { 1.0 } else { std.f32.pow(10.0, -3.0 * age.to_f32() / DECAY) }
+        // The delay is found to a hop or two, so the echo is expected a little earlier.
+        let shift = age.to_i64() + lag - 3
+        for at in age..hops {
+            let from = at.to_i64() - shift
+            if from < 0 || from >= hops.to_i64() { continue }
+            let source = them[from.to_u64() * SPECTRUM..(from.to_u64() + 1) * SPECTRUM]
+            let row = out.slice_mut(at * SPECTRUM, (at + 1) * SPECTRUM)
+            for bin in 0..SPECTRUM {
+                let power = source[bin] * decay
+                if power > row[bin] { row[bin] = power }
+            }
+        }
+    }
+    out
+}
+
+/// The delay after which the microphone's bands rise and fall with the speakers', if one stands out.
+priv fn find_lag(them: [f32], me: [f32]) -> Option<i64> {
+    let (theirs, mine) = (band_changes(them), band_changes(me))
+    let hops = (mine.len() / ECHO_BANDS).to_i64()
+    let scores: Vec<f32> = []
+    let best: u64 = 0
+    for n in 0..LAGS {
+        let lag = FIRST_LAG + n.to_i64()
+        let (both, one, other): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for at in std.num.max(lag, 0)..std.num.min(hops, hops + lag) {
+            let (a, b) = ((at - lag).to_u64() * ECHO_BANDS, at.to_u64() * ECHO_BANDS)
+            for band in 0..ECHO_BANDS {
+                both += theirs[a + band] * mine[b + band]
+                one += theirs[a + band] * theirs[a + band]
+                other += mine[b + band] * mine[b + band]
+            }
+        }
+        scores.push(both / (one * other + 0.000000001).sqrt())
+        if scores[n] > scores[best] { best = n }
+    }
+    let others: Vec<f32> = []
+    for n in 0..LAGS { if n + 6 < best || n > best + 6 { others.push(scores[n]) } }
+    let count = others.len().to_f32()
+    let sum: f32 = 0.0
+    for score in others { sum += score }
+    let mean = sum / count
+    let squares: f32 = 0.0
+    for score in others { squares += (score - mean) * (score - mean) }
+    let spread = std.f32.max((squares / count).sqrt(), 0.000001)
+    if scores[best] - quantile(mut others, 50) > STANDS_OUT * spread { .Some(FIRST_LAG + best.to_i64()) } else { .None }
+}
+
+/// How much louder each band is than a hop before, limited so that no single jump decides.
+priv fn band_changes(power: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let before: [f32; 18] = [0.0; 18]
+    for at in 0..power.len() / SPECTRUM {
+        for band in 0..ECHO_BANDS {
+            let first = at * SPECTRUM + FIRST_BIN + band * ECHO_BAND
+            let sum: f32 = 30_000.0
+            for i in first..first + ECHO_BAND { sum += power[i] }
+            let now = sum.ln()
+            out.push(if at == 0 { 0.0 } else { (now - before[band]).clamp(-1.5, 1.5) })
+            before[band] = now
+        }
+    }
+    out
+}
+
+/// Drops stretches too short to be a word and keeps a little around the others.
+priv fn kept_hops(own: [bool]) -> Vec<bool> {
+    let kept: Vec<bool> = Vec.filled(own.len(), false)
+    let start: u64 = 0
+    for at in 0..own.len() {
+        if !own[at] { start = at + 1; continue }
+        let ends = at + 1 == own.len() || !own[at + 1]
+        if !ends || at + 1 - start < SHORTEST { continue }
+        for i in (if start > AROUND { start - AROUND } else { 0 })..std.num.min(at + 1 + AROUND, own.len()) { kept[i] = true }
+    }
+    kept
+}
+
+/// The sum of the values around `at`.
+priv fn smoothed(values: [f32], at: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in (if at > SMOOTH { at - SMOOTH } else { 0 })..std.num.min(at + SMOOTH + 1, values.len()) { sum += values[i] }
+    sum
+}
+
+/// The value below which `percent` of `values` lie. It reorders them.
+priv fn quantile(mut values: [f32], percent: u64) -> f32 {
+    if values.len() == 0 { return 0.0 }
+    let wanted = ((values.len() - 1) * percent / 100).to_i64()
+    let (low, high): (i64, i64) = (0, values.len().to_i64() - 1)
+    while low < high {
+        let pivot = values[((low + high) / 2).to_u64()]
+        let (i, j) = (low, high)
+        while i <= j {
+            while values[i.to_u64()] < pivot { i += 1 }
+            while values[j.to_u64()] > pivot { j -= 1 }
+            if i <= j {
+                let swapped = values[i.to_u64()]
+                values[i.to_u64()] = values[j.to_u64()]
+                values[j.to_u64()] = swapped
+                i += 1
+                j -= 1
+            }
+        }
+        if wanted <= j { high = j } else if wanted >= i { low = i } else { break }
+    }
+    values[wanted.to_u64()]
+}
+
+/// The square root of a Hann window: applied before and after a transform, four overlapping ones add up to 2.
+priv fn root_window() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..FFT { out.push(sin32(std.f32.PI * i.to_f32() / FFT.to_f32())) }
+    out
+}
+
+/// The spectra of `samples`: enough for every sample to lie in four.
+priv fn hop_count(samples: u64) -> u64 { samples / ECHO_HOP + 3 }
+
+/// The windowed samples of hop `at`, silent outside of the sound.
+priv fn fill_hop(pcm: [i16], at: u64, window: [f32], mut out: [f32]) {
+    for n in 0..FFT {
+        let place = at * ECHO_HOP + n
+        let inside = place >= FFT - ECHO_HOP && place - (FFT - ECHO_HOP) < pcm.len()
+        out[n] = if inside { pcm[place - (FFT - ECHO_HOP)].to_f32() * window[n] } else { 0.0 }
+    }
+}
+
+/// The power spectra of two equally long sounds, transformed together as one complex signal.
+priv fn both_powers(tables: MelTables, a: [i16], b: [i16]) -> (Vec<f32>, Vec<f32>) {
+    let window = root_window()
+    let hops = hop_count(a.len())
+    let (first, second): (Vec<f32>, Vec<f32>) = (Vec.with_capacity(hops * SPECTRUM), Vec.with_capacity(hops * SPECTRUM))
+    let re: [f32; 512] = [0.0; 512]
+    let im: [f32; 512] = [0.0; 512]
+    for at in 0..hops {
+        fill_hop(a, at, window, mut re)
+        fill_hop(b, at, window, mut im)
+        tables.transform(mut re, mut im)
+        for bin in 0..SPECTRUM {
+            let mirror = (FFT - bin) % FFT
+            let (sum_re, sum_im) = (re[bin] + re[mirror], im[bin] + im[mirror])
+            let (gap_re, gap_im) = (re[bin] - re[mirror], im[bin] - im[mirror])
+            first.push((sum_re * sum_re + gap_im * gap_im) / 4.0)
+            second.push((gap_re * gap_re + sum_im * sum_im) / 4.0)
+        }
+    }
+    (first, second)
+}
+
+/// `pcm` with every bin of every hop scaled by its gain.
+priv fn filtered(tables: MelTables, pcm: [i16], gains: [f32]) -> Vec<i16> {
+    let window = root_window()
+    let sum: Vec<f32> = Vec.filled(pcm.len(), 0.0f32)
+    for at in 0..hop_count(pcm.len()) {
+        let re: [f32; 512] = [0.0; 512]
+        let im: [f32; 512] = [0.0; 512]
+        fill_hop(pcm, at, window, mut re)
+        tables.transform(mut re, mut im)
+        for bin in 0..FFT {
+            let gain = gains[at * SPECTRUM + std.num.min(bin, FFT - bin)]
+            re[bin] *= gain
+            im[bin] *= gain
+        }
+        // With the parts swapped, the transform goes back.
+        tables.transform(mut im, mut re)
+        for n in 0..FFT {
+            let place = at * ECHO_HOP + n
+            if place < FFT - ECHO_HOP || place - (FFT - ECHO_HOP) >= sum.len() { continue }
+            sum[place - (FFT - ECHO_HOP)] += re[n] * window[n] / (2.0 * FFT.to_f32())
+        }
+    }
+    let out: Vec<i16> = Vec.with_capacity(sum.len())
+    for s in sum { out.push(s.to_i16()) }
+    out
+}

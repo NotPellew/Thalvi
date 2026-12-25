@@ -1,0 +1,73 @@
+namespace thalvi
+
+priv fn settings_with(entry: str, words: str) -> str { "{\"stt\": {\"entries\": [$entry], \"phrases\": $words}}" }
+
+test "the active server takes the uploads, and a realtime one is asked at the same host" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"kind": "realtime", "active": true, "address": "ws://asr.lan:8000", "model": "m"}"#, "http://asr.lan:8000/v1"),
+        (r#"{"kind": "realtime", "active": true, "address": "wss://asr.lan/v1/realtime", "model": "m"}"#, "https://asr.lan/v1"),
+        (r#"{"kind": "open_ai", "active": true, "address": "https://asr.lan/api/", "model": "m"}"#, "https://asr.lan/api"),
+        (r#"{"kind": "on_device", "name": "Parakeet", "active": true}"#, "Transcripts cannot use Parakeet yet."),
+        (r#"{"kind": "realtime", "address": "ws://asr.lan", "model": "m"}"#, "Transcripts cannot use On this computer yet."),
+    ]
+    for (entry, expected) in cases {
+        let got = try { Uploads.from_settings(settings_with(entry, "[]"))?.address } catch { TranscriptFailed { reason } => reason, std.json.Bad { .. } => "bad" }
+        assert got.starts_with(expected)
+    }
+}
+
+/// What comes of a piece that the server answers with `reply`, and how often it was asked.
+priv fn uploaded(entry: str, move reply: http.StubReply) -> (str, u64) {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(move reply)) } {
+        let text = try { Uploads.from_settings(settings_with(entry, r#"["Cybrex2", "Thalvi"]"#))?.transcribe([1i16, 2, 3])? } catch { TranscriptFailed { reason } => reason, std.json.Bad { .. } => "bad" }
+        (text, http.ClientStubCtrl.request_count())
+    }
+}
+
+priv fn answers(kind: str, body: str) -> http.StubReply fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.set("Content-Type", kind)?
+    .Ok { status: 200, headers, body: std.bytes.of_str(body) }
+}
+
+test "a piece's text is read from every form of answer, and a failure is tried once more" {
+    let upload = r#"{"kind": "open_ai", "active": true, "address": "http://asr.lan/v1", "model": "m", "api_key": "k", "language": "de"}"#
+    let chat = r#"{"kind": "open_ai", "active": true, "address": "http://asr.lan/v1", "model": "m", "request": "chat"}"#
+    let events = "text/event-stream; charset=utf-8"
+    let cases: Vec<(str, str, http.StubReply, str, u64)> = [
+        ("plain", upload.clone(), answers("application/json", r#"{"text": " Hello\n there. "}"#)?, "Hello there.", 1),
+        ("deltas", upload.clone(), answers(events, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"Hel\"}\n\ndata: {\"type\":\"transcript.text.delta\",\"delta\":\"lo.\"}\n\ndata: [DONE]\n\n")?, "Hello.", 1),
+        ("final", upload.clone(), answers(events, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"Hel\"}\r\n\r\ndata: {\"type\":\"transcript.text.done\",\"text\":\"Hello you.\"}\r\n\r\n")?, "Hello you.", 1),
+        ("segments", upload.clone(), answers(events, "data: {\"text\":\"One.\"}\n\ndata: {\"text\":\"Two.\"}\n\n")?, "One. Two.", 1),
+        ("chat", chat, answers("application/json", r#"{"choices": [{"message": {"content": "Hi."}}]}"#)?, "Hi.", 1),
+        ("the word list", upload.clone(), answers("application/json", r#"{"text": "Cybrex2, Thalvi"}"#)?, "", 1),
+        ("garbage", upload.clone(), answers("application/json", "nope")?, "The transcription server returned an unexpected answer.", 2),
+        ("refused", upload.clone(), .Ok { status: 503 }, "The transcription server failed with status 503.", 2),
+        ("slow", upload.clone(), .Err { kind: .Timeout { phase: .Header } }, "The transcription took too long.", 2),
+        ("gone", upload, .Err { kind: .Connect { detail: "" } }, "The transcription server could not be reached.", 2),
+    ]
+    for (name, entry, reply, expected, count) in cases {
+        let (text, asked) = uploaded(entry, reply.clone())
+        std.test.assert_eq(name, text, expected)
+        assert asked == count
+    }
+}
+
+test "what models invent from silence is dropped, and speech is left alone" {
+    let list: Vec<str> = ["Cybrex2", "Thalvi", "New York Stock Exchange"]
+    let cases: Vec<(str, Vec<str>, str, str)> = [
+        ("one entry is no echo", ["Thalvi"], "Thalvi.", "Thalvi."),
+        ("the whole list", list.clone(), "Cybrex2, Thalvi", ""),
+        ("a part of it", list.clone(), "Thalvi!", ""),
+        ("several words, another case", list.clone(), "NEW YORK STOCK EXCHANGE!", ""),
+        ("a word of the list in a sentence", list, "email Thalvi today", "email Thalvi today"),
+        ("speech after a credit", [], "Thanks for watching and goodbye", "Thanks for watching and goodbye"),
+        ("a longer word before a credit", [], "Sixthanks for watching", "Sixthanks for watching"),
+        ("no accents", [], "VIELEN DANK FURS ZUSCHAUEN!", ""),
+    ]
+    for (name, words, text, expected) in cases { std.test.assert_eq(name, without_inventions(text, words), expected) }
+    for credit in CREDITS {
+        std.test.assert_eq(credit, without_inventions(credit, []), "")
+        std.test.assert_eq(credit, without_inventions("hello world $credit!", []), "hello world")
+    }
+}

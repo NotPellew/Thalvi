@@ -1,0 +1,82 @@
+namespace thalvi
+
+/// Lends `body` the folder and closes it.
+priv fn using(move folder: CallFolder, body: CallFolder -> () fails E) needs { std.sys.Fs } fails E {
+    defer CallFolder.close(move folder)
+    body(folder)?
+}
+
+test "a recording is found until it is deleted, and no transcript is overwritten" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("thalvi-calls")?
+        defer std.test.TempDir.close_quiet(move root)
+        let store = CallStore.open(root.join("data")?, root.join("documents")?)?
+        let started = CallStart.parse("2026-12-05T14:03:09+01:00[Europe/Berlin]")?
+        let recording = CallRecording { started, keeping: .Delete }
+
+        using(store.create(started)?) { folder =>
+            folder.save(recording)?
+            std.test.assert_eq("name", folder.id, "2026-12-05 14-03")
+            let refused = try { CallFolder.close(store.folder("2026-12-05 14-03")?); "" } catch { TranscriptFailed { reason } => reason }
+            std.test.assert_eq("held", refused, "The recording “2026-12-05 14-03” is in use.")
+            using(store.create(started)?) { second => std.test.assert_eq("same minute", second.id, "2026-12-05 14-03 (2)") }
+        }?
+        // As when the process ends: the lock is gone, and the recording is still there.
+        using(store.folder("2026-12-05 14-03")?) { folder =>
+            assert folder.load()? == recording
+            let (one, two) = (store.write_transcript(folder.id, "one")?, store.write_transcript(folder.id, "two")?)
+            assert std.sys.Fs.read_text(one)? == "one" && std.sys.Fs.read_text(two)? == "two"
+            assert !folder.transcribed()?
+        }?
+        assert store.ids() == ["2026-12-05 14-03 (2)"]
+
+        // Sound that the user keeps stays, but waits for no transcript any more.
+        using(store.folder("2026-12-05 14-03 (2)")?) { kept =>
+            kept.save(CallRecording { started, keeping: .Keep })?
+            assert kept.waiting()
+            assert kept.transcribed()?
+            assert !kept.waiting()
+            kept.delete()?
+        }?
+        assert store.ids().is_empty()
+    }
+}
+
+test "only one recorder runs, and others learn its process" {
+    let (before, during, refused, after) = provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("thalvi-recorder")?
+        defer std.test.TempDir.close_quiet(move root)
+        let store = CallStore.open(root.path(), root.join("documents")?)?
+        let before = store.recorder()
+        let lock = store.recorder_lock()?
+        let during = store.recorder() == .Some(std.sys.Process.pid().to_u64())
+        let refused = try { std.sys.Fs.close_quiet(store.recorder_lock()?); false } catch { TranscriptFailed { .. } => true }
+        std.sys.Fs.close_quiet(move lock)
+        (before, during, refused, store.recorder())
+    }
+    assert before is .None && during && refused && after is .None
+}
+
+test "the lab's program and this one read each other's recordings" {
+    // Written by the lab's program.
+    let lab = r#"{"started": "2026-12-22T12:00:00.5+01:00[Europe/Berlin]", "ending": null, "interruptions": [
+        {"side": "me", "from": {"secs": 90, "nanos": 500000000}, "to": null, "reason": "unplugged"}], "audio": "keep"}"#
+    let recording = CallRecording.parse(lab)?
+    assert recording.started.later(61_000_000, "%H:%M:%S") == "12:01:01"
+    assert recording.interruptions == [Interruption { side: .Me, from: 90_500_000, to: .None, reason: "unplugged" }]
+    assert recording.keeping == .Keep
+    std.test.assert_eq("written", recording.to_json(), r#"{"started":"2026-12-22T12:00:00.500+01:00[+01:00]","ending":null,"interruptions":[{"side":"me","from":{"secs":90,"nanos":500000000},"to":null,"reason":"unplugged"}],"audio":"keep"}"#)
+    assert CallRecording.parse(recording.to_json())? == recording
+    // Older ones do not say what becomes of the sound.
+    assert CallRecording.parse(r#"{"started": "2026-12-22T12:00:00-03:30[America/St_Johns]", "ending": "x", "interruptions": []}"#)?.keeping == .Delete
+}
+
+test "transcripts go to the user's Documents folder" {
+    let cases: Vec<(str, str)> = [
+        ("# comment\nXDG_DOCUMENTS_DIR=\"$$HOME/Dokumente\"\n", "/home/a/Dokumente"),
+        ("XDG_DOCUMENTS_DIR=\"/data/papers\"", "/data/papers"),
+        ("XDG_DOCUMENTS_DIR=\"$$HOME/\"", "/home/a/Documents"),
+        ("", "/home/a/Documents"),
+    ]
+    for (text, expected) in cases { std.test.assert_eq(text, documents_folder(text, "/home/a"), expected) }
+}

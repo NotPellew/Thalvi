@@ -1,0 +1,232 @@
+/// Has a speech server transcribe finished sound: the pieces of a recorded call. Dictations stream theirs (`session.blood`).
+namespace thalvi
+
+/// How long one piece may take, also while a dictation uses the same server.
+priv const UPLOAD_MS: u64 = 60_000
+/// How long a server that is there may take to answer at all.
+priv const THERE_MS: u64 = 3_000
+/// More than any answer to 30 s of speech.
+priv const ANSWER_BYTES: u64 = 1_048_576
+priv const BOUNDARY: str = "thalvi-capture-boundary-7d1f0c2a9b3e"
+
+/// An OpenAI-compatible speech server.
+pub struct Uploads {
+    /// Without a slash at the end.
+    address: str
+    model: str
+    priv key: str
+    /// Asked as a chat model that hears, not at the address for transcriptions.
+    priv chat: bool = false
+    priv language: str = ""
+    priv words: Vec<str> = []
+}
+
+/// The active recognizer of Thalvi's settings, as a server that takes uploads. A realtime server is asked at the same host for
+/// those it may offer beside its live protocol.
+pub fn Uploads.from_settings(json: str) -> Uploads fails { std.json.Bad, TranscriptFailed } {
+    if std.json.Cursor.new(json).opt_field("stt")? is .Some(stt) && stt.opt_field("entries")? is .Some(entries) {
+        let rest = entries
+        while rest.next_elem()? is .Some(entry) { if entry.bool_or("active", false)? { return uploads_to(entry, word_list(json)?)? } }
+    }
+    fail no_uploads("On this computer")
+}
+
+priv fn uploads_to(entry: std.json.Cursor, words: Vec<str>) -> Uploads fails { std.json.Bad, TranscriptFailed } {
+    let kind = entry.str_or("kind", "")?
+    if kind != "open_ai" && kind != "realtime" { fail no_uploads(entry.str_or("name", "")?) }
+    let address = entry.field("address")?.as_str()?
+    let base = try { base_url(if kind == "realtime" { uploads_beside(address) } else { address })? } catch { _ =>
+        fail TranscriptFailed { reason: "The speech server's address must be an http or https URL with a host, no credentials, query or fragment." }
+    }
+    Uploads {
+        address: base
+        model: entry.field("model")?.as_str()?.trim()
+        key: entry.str_or("api_key", "")?
+        chat: kind == "open_ai" && entry.str_or("request", "")? == "chat"
+        language: if kind == "open_ai" { std.text.ascii_lower_str(entry.str_or("language", "")?.trim()) } else { "" }
+        words: words.clone()
+    }
+}
+
+priv fn no_uploads(name: str) -> TranscriptFailed {
+    TranscriptFailed { reason: "Transcripts cannot use $name yet. Make a speech server the active entry in Settings → Speech & spelling." }
+}
+
+/// `wss://host/v1/realtime` as `https://host/v1`.
+priv fn uploads_beside(address: str) -> str {
+    let url = if address.starts_with("ws") { "http${address[2..address.len()]}" } else { address.clone() }
+    let host = (url.find("://") ?? 0) + 3
+    let end = url.find_from("/", std.num.min(host, url.len())) ?? url.len()
+    "${url[0..end]}/v1"
+}
+
+/// A client that also reaches servers in the user's own network.
+pub fn upload_client() -> http.ClientReactorConfig { client_config() }
+
+priv fn Uploads.asked(u: Uploads, move request: http.ClientRequest, limit_ms: u64) -> http.ClientResponse needs { http.Client } fails { WritingError } {
+    let limits = http.ClientTimeout { connect_ms: std.num.min(limit_ms, 10_000), headers_ms: limit_ms, total_ms: limit_ms, idle_ms: limit_ms }
+    let r = request.with_timeout(limits).with_max_response_bytes(ANSWER_BYTES)
+    if !u.key.is_empty() { r = try { r.with_bearer(u.key)? } catch { _ => fail .Unreachable } }
+    try { http.Client.execute(r)? } catch { err => fail (if err is .Request { kind: .Timeout { .. }, .. } { WritingError.Timeout } else { failure(err) }) }
+}
+
+/// Whether the server answers at all now.
+pub fn Uploads.reachable(u: Uploads) -> bool needs { http.Client } {
+    try { let _ = u.asked(http.ClientRequest.get("${u.address}/models"), THERE_MS)?; true } catch { _ => false }
+}
+
+/// What is said in `pcm`, 16 kHz mono, in one line. A failure is tried once more.
+pub fn Uploads.transcribe(u: Uploads, pcm: [i16]) -> str needs { http.Client } fails { TranscriptFailed } {
+    let wav = try { audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)? } catch { _ => fail TranscriptFailed { reason: "The sound could not be encoded." } }
+    let text = try { u.send(wav)? } catch { _ =>
+        try { u.send(wav)? } catch { e => fail TranscriptFailed { reason: upload_trouble(e) } }
+    }
+    std.text.join(std.text.split_whitespace(without_inventions(text, u.words)), " ")
+}
+
+priv fn upload_trouble(e: WritingError) -> str {
+    match e {
+        .Certificate(problem) => "The transcription server's secure connection failed. ${problem.message()}"
+        .Timeout => "The transcription took too long."
+        .Status(code) => "The transcription server failed with status $code."
+        .Unreachable => "The transcription server could not be reached."
+        _ => "The transcription server returned an unexpected answer."
+    }
+}
+
+priv fn Uploads.send(u: Uploads, wav: Vec<u8>) -> str needs { http.Client } fails { WritingError } {
+    let request = if u.chat { http.ClientRequest.post("${u.address}/chat/completions").with_json_body(u.chat_body(wav)) } else {
+        try {
+            http.ClientRequest.post("${u.address}/audio/transcriptions")
+                .with_header("Content-Type", "multipart/form-data; boundary=$BOUNDARY")?
+                .with_header("Accept", "text/event-stream, application/json")?
+                .with_bytes_body(u.form(wav))
+        } catch { _ => fail .Unreachable }
+    }
+    let answer = u.asked(move request, UPLOAD_MS)?
+    if !answer.is_ok() { fail .Status(answer.status) }
+    try {
+        let text = answer.text()?
+        if u.chat { chat_answer(text)? } else if (answer.header("Content-Type") ?? "").contains("text/event-stream") { streamed_answer(text)? } else { std.json.Cursor.new(text).field("text")?.as_str()? }
+    } catch { _ => fail .BadResponse }
+}
+
+priv fn Uploads.form(u: Uploads, wav: Vec<u8>) -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(wav.len() + 1_024)
+    for (name, value) in [("model", u.model.clone()), ("stream", "true"), ("language", u.language.clone()), ("prompt", std.text.join(u.words, ", "))] {
+        if !value.is_empty() { body.push_str("--$BOUNDARY\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n") }
+    }
+    body.push_str("--$BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"capture.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
+    body.push_bytes(wav)
+    body.push_str("\r\n--$BOUNDARY--\r\n")
+    std.bytes.Bytes.into_vec(move body)
+}
+
+priv fn Uploads.chat_body(u: Uploads, wav: Vec<u8>) -> str {
+    let system = if u.words.is_empty() { "" } else { "{\"role\":\"system\",\"content\":${std.json.encode(std.text.join(u.words, ", "))}}," }
+    let language = if u.language.is_empty() { "" } else { ",\"language\":${std.json.encode(u.language)}" }
+    "{\"model\":${std.json.encode(u.model)},\"messages\":[$system{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"${std.enc.base64_str(wav, .Standard)}\",\"format\":\"wav\"}}]}]$language}"
+}
+
+priv fn chat_answer(json: str) -> str fails { std.json.Bad } {
+    let choices = std.json.Cursor.new(json).field("choices")?
+    let .Some(first) = choices.next_elem()? else { return "" }
+    first.field("message")?.field("content")?.as_str()?
+}
+
+/// The text of a transcription that came as events: the final one, or else all the parts.
+priv fn streamed_answer(body: str) -> str fails { std.json.Bad } {
+    let out = ""
+    for line in body.lines() {
+        if !line.starts_with("data:") { continue }
+        let data = line[5..line.len()].trim()
+        if data.is_empty() { continue }
+        if data == "[DONE]" { break }
+        let event = std.json.Cursor.new(data)
+        let kind = event.str_or("type", "")?
+        if kind == "transcript.text.delta" { out.push(event.str_or("delta", "")?) }
+        if kind == "transcript.text.done" { if event.opt_str("text")? is .Some(text) { return text } }
+        if !kind.is_empty() { continue }
+        if event.opt_str("text")? is .Some(part) {
+            let apart = out.is_empty() || part.is_empty() || trimmed(out).len() < out.len() || trimmed(part).len() < part.len()
+            if !apart { out.push(" ") }
+            out.push(part)
+        }
+    }
+    out
+}
+
+/// Subtitle credits that such models say at the end of silence.
+priv const CREDITS: [str; 8] = [
+    "Thank you for watching",
+    "Thanks for watching",
+    "Subtitles by the Amara.org community",
+    "Please subscribe",
+    "Untertitel im Auftrag des ZDF",
+    "Untertitelung des ZDF",
+    "Vielen Dank fürs Zuschauen",
+    "Untertitel der Amara.org-Community",
+]
+
+/// `text` without what models invent from silence: the word list they were given, or a credit at the end.
+pub fn without_inventions(text: str, words: Vec<str>) -> str {
+    if is_word_list(text, words) { return "" }
+    let .Some(start) = credit_start(text) else { return text.clone() }
+    let kept = trimmed(text[0..start])
+    if has_words(kept) { kept } else { "" }
+}
+
+/// Whether all of `text` is entries of the word list. With one entry it could be a word that the user said.
+priv fn is_word_list(text: str, words: Vec<str>) -> bool {
+    let said = folded(text)
+    if words.len() < 2 || said.is_empty() { return false }
+    let reached: Vec<bool> = Vec.filled(said.len() + 1, false)
+    reached[0] = true
+    for at in 0..said.len() {
+        if !reached[at] { continue }
+        for word in words {
+            let entry = folded(word)
+            if !entry.is_empty() && said[at..said.len()].starts_with(entry) { reached[at + entry.len()] = true }
+        }
+    }
+    reached[said.len()]
+}
+
+/// Where a credit starts that ends `text`.
+priv fn credit_start(text: str) -> Option<u64> {
+    for credit in CREDITS {
+        let target = folded(credit)
+        let at = text.len()
+        while at > 0 {
+            at = text.char_start_before(at)
+            let tail = folded(text[at..text.len()])
+            if tail.len() < target.len() { continue }
+            let begins_word = at == 0 || !std.text.is_alphanumeric(text.decode_char(text.char_start_before(at)).c)
+            if tail == target && begins_word { return .Some(at) }
+            break
+        }
+    }
+    .None
+}
+
+/// The letters and digits of `text` in lower case and without accents, for comparisons.
+priv fn folded(text: str) -> str {
+    let out = ""
+    for lower in lower_case(text).chars() {
+        if lower >= 0x300 && lower <= 0x36F { continue }
+        if plain_letter(lower) is .Some(letter) { out.push(letter) } else if std.text.is_alphanumeric(std.text.Char(lower)) { out.push_scalar(lower) }
+    }
+    out
+}
+
+/// The letters with accents that count as each plain one.
+priv const ACCENTS: [(str, str); 13] = [
+    ("a", "àáâãäåąăā"), ("c", "çćčĉċ"), ("d", "ďđ"), ("e", "èéêëęėĕē"), ("i", "ìíîïįĩī"), ("n", "ñńňņ"), ("o", "òóôõöøőōŏ"), ("r", "ŕř"),
+    ("s", "śšşș"), ("t", "ťțţ"), ("u", "ùúûüűůūŭ"), ("y", "ýÿ"), ("z", "źżž"),
+]
+
+priv fn plain_letter(c: u32) -> Option<str> {
+    if c < 0xC0 { return .None }
+    for (letter, accented) in ACCENTS { if is_one_of(accented.clone(), std.text.Char(c)) { return .Some(letter.clone()) } }
+    .None
+}

@@ -74,7 +74,7 @@ pub fn WritingError.message(e: WritingError) -> str {
     }
 }
 
-priv fn CertificateProblem.message(p: CertificateProblem) -> str {
+pub fn CertificateProblem.message(p: CertificateProblem) -> str {
     match p {
         .UntrustedIssuer => "The server's certificate issuer is not trusted. Ask your IT team or server administrator to check the certificate chain and install the approved company CA in this computer's certificate store, then restart Thalvi."
         .Expired => "The server's certificate has expired or is not valid yet. Check this computer's date and time, or ask the server administrator to renew the certificate."

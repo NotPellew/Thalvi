@@ -72,6 +72,12 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   in Thalvi's files and form, so that its own summary reads Blood's lines too; `"app":"blood"` marks them. A task of its own
   writes them (`record.blood`), so that dictating never waits. `capture.blood` follows one dictation, and `wake_stats.blood` the
   wake word's scores.
+- **Transcripts of calls,** on Linux: `thalvi transcript start` records what the computer plays ("Them") and the microphone ("Me") until
+  Ctrl+C or `thalvi transcript stop`, has the active speech server transcribe both, and saves a Markdown file in
+  `Documents/Thalvi/Transcripts`. The sound is deleted then, unless `--keep-audio` was given, and is kept when anything goes wrong: `retry`
+  finishes it later (`calls.blood`, `recordings.blood`). What the user dictates to Thalvi or Blood meanwhile stays out. Where the
+  speakers leak into the microphone, `echo.blood` silences them. It is a port of the private lab's Rust program with the same folders and
+  files, so that either finishes the other's recordings; on the same three synthetic calls both wrote the same transcripts.
 - **Installer:** a per-user one for Windows, and an archive with an install script for Linux, beside a released Thalvi. See
   [Packages](#packages).
 - **Start at login:** `thalvi login on` in an installed copy, off by default. The choice is Blood's own (`blood.json` beside the
@@ -90,7 +96,9 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
 (`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
-`linux/start_linux.c`), and the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`).
+`linux/start_linux.c`), the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`), and recording calls
+(`linux/tape_linux.c`; `win/tape_win.c` only says that it cannot). That one loads PulseAudio's library when a recording starts and declares what it needs of it
+itself (`linux/pulse.h`), so neither building nor dictating needs it.
 
 `linux/host_linux.c` chooses the desktop when `thalvi` starts and passes every call to its functions, all listed in
 `linux/desktop.h`: `hyprland_*` in the files above, `gnome_*` in `linux/*_gnome.c`. As in Thalvi itself, GNOME gives an app no
@@ -126,6 +134,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 ## Missing
 
 - Updates: the code is there and switched off. See [Packages](#packages).
+- Transcripts of calls on Windows, and with the speech models on this computer.
 - Whisper Turbo, and the graphics card for speech models.
 - The settings `desktop_control` and `control_key`: Blood has no Control key.
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,

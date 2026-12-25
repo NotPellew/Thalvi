@@ -1,0 +1,30 @@
+namespace thalvi
+
+/// A track of runs of frames that are voiced or not.
+priv fn voiced_runs(runs: [(bool, u64)]) -> Vec<HeardFrame> {
+    let out: Vec<HeardFrame> = []
+    for (voiced, frames) in runs { for _ in 0..frames { out.push(HeardFrame { voiced, energy: if voiced { 100.0 } else { 0.0 } }) } }
+    out
+}
+
+priv fn piece_spans(heard: [HeardFrame]) -> str { std.text.join(cut_pieces(heard).map { p => "${p.start}-${p.end}" }, " ") }
+
+test "speech is cut at pauses, and silence is never sent" {
+    let cases: Vec<(str, Vec<(bool, u64)>, str)> = [
+        ("silence", [(false, 500)], ""),
+        ("a click", [(false, 50), (true, 2), (false, 50)], ""),
+        ("a second of quiet ends a piece, less does not", [(false, 50), (true, 10), (false, 11), (true, 10), (false, 12), (true, 10)], "47-86 90-103"),
+        ("a long stretch is cut inside its longest late pause", [(true, 260), (false, 4), (true, 50), (false, 8), (true, 200)], "0-318 318-522"),
+    ]
+    for (name, runs, expected) in cases { std.test.assert_eq(name, piece_spans(voiced_runs(runs)), expected) }
+}
+
+test "speech without a pause is cut at its quietest moment, and nothing is lost" {
+    let heard = voiced_runs([(true, 1_000)])
+    heard[300].energy = 1.0
+    let pieces = cut_pieces(heard)
+    assert pieces[0].start == 0 && pieces[0].end == 300
+    for i in 1..pieces.len() { assert pieces[i].start == pieces[i - 1].end }
+    for p in pieces { assert p.end - p.start <= 375 }
+    assert pieces[pieces.len() - 1].end == 1_000
+}

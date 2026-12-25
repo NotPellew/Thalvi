@@ -9,12 +9,18 @@ test "another program sees what the running one shows, and its wishes arrive onc
         live.show(LiveStatus { open: true, microphone: "Desk “mic”", names: [LiveName { word: "Yana", heard: "jana" }] })
         LastDictation { text: "ask Yana", heard: "ask jana", target: "notes" }.tell()
         LiveSys.live_level(0.5)
+        assert Running.hearing(folder) == .Some(false)
+        tell_hearing(true)
+        assert Running.hearing(folder) == .Some(true)
+        tell_hearing(false)
+        assert Running.hearing(folder) == .Some(false)
         let shown = Running.look(folder)
         // The later of two opposite wishes counts.
         for w in [Wish.Pause, Wish.Forget, Wish.Listen] { w.make(folder) }
         let wished = wishes()
         let again = wishes()
         LiveSys.live_close()
+        assert Running.hearing(folder) == .Some(false)
         (before, shown, wished, again, Running.look(folder) is .Some(_))
     }
     assert !before && !after

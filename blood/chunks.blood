@@ -1,0 +1,112 @@
+/// Finds the speech in a recorded track and cuts it into pieces that a speech server takes. Everything counts in frames of 80 ms.
+namespace thalvi
+
+/// The longest piece: 30 s.
+priv const PIECE_FRAMES: u64 = 375
+/// Quiet that always ends a piece: 0.96 s. The server tells no times, so a line's time, and its order against the other track,
+/// come from where its piece starts.
+priv const PIECE_PAUSE: u64 = 12
+/// Quiet at which a piece that is too long may be cut: 320 ms.
+priv const SHORT_PAUSE: u64 = 4
+/// Where the cut of a piece that is too long is looked for: its last 10 s.
+priv const CUT_SEARCH: u64 = 125
+/// Voiced frames in a row that make a sound speech: 240 ms.
+priv const MIN_VOICED: u64 = 3
+/// What is sent before the first and after the last voiced frame. Together shorter than a pause.
+priv const PIECE_LEAD: u64 = 3
+priv const PIECE_TAIL: u64 = 5
+
+/// One frame of a track.
+@derive(Copy)
+pub struct HeardFrame { voiced: bool, energy: f64 }
+
+/// Speech to transcribe. The ends are exclusive.
+@derive(Copy, Eq, Show)
+pub struct SpeechPiece {
+    /// The sound to send.
+    start: u64
+    end: u64
+    /// From the first to the last voiced frame.
+    speech_start: u64
+    speech_end: u64
+}
+
+/// Listens to whole frames of sound.
+pub fn hear_frames(mut voice: Voice, pcm: [i16], mut out: Vec<HeardFrame>) requires pcm.len() % TRACK_FRAME == 0 {
+    for f in 0..pcm.len() / TRACK_FRAME {
+        let frame = pcm[f * TRACK_FRAME..(f + 1) * TRACK_FRAME]
+        let voiced = false
+        // The detector learns from every part, also once the answer is known.
+        for p in 0..TRACK_FRAME / VOICE_PART { if voice.hears(frame[p * VOICE_PART..(p + 1) * VOICE_PART]) { voiced = true } }
+        let energy: f64 = 0.0
+        for s in frame { energy += s.to_f64() * s.to_f64() }
+        out.push(HeardFrame { voiced, energy })
+    }
+}
+
+pub fn TrackReader.listen(t: TrackReader) -> Vec<HeardFrame> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let voice = Voice.eager()
+    let out: Vec<HeardFrame> = []
+    while true {
+        // A minute at a time.
+        let pcm = t.frames(out.len(), out.len() + 750)?
+        if pcm.is_empty() { break }
+        hear_frames(mut voice, pcm, mut out)
+    }
+    out
+}
+
+/// The pieces of a track, in order and never overlapping.
+pub fn cut_pieces(heard: [HeardFrame]) -> Vec<SpeechPiece> {
+    let out: Vec<SpeechPiece> = []
+    for (first, last) in speech_regions(heard) {
+        let start = if first > PIECE_LEAD { first - PIECE_LEAD } else { 0 }
+        let end = std.num.min(last + PIECE_TAIL, heard.len())
+        while end - start > PIECE_FRAMES {
+            let cut = cut_place(heard, start)
+            out.push(piece_of(heard, start, cut))
+            start = cut
+        }
+        out.push(piece_of(heard, start, end))
+    }
+    out
+}
+
+priv fn piece_of(heard: [HeardFrame], start: u64, end: u64) -> SpeechPiece {
+    let (first, last) = (start, end)
+    while first < end && !heard[first].voiced { first += 1 }
+    if first == end { return SpeechPiece { start, end, speech_start: start, speech_end: end } }
+    while !heard[last - 1].voiced { last -= 1 }
+    SpeechPiece { start, end, speech_start: first, speech_end: last }
+}
+
+/// Stretches of speech without a pause inside, except clicks too short to be a word.
+priv fn speech_regions(heard: [HeardFrame]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (start, end, run, longest): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for at in 0..heard.len() {
+        if !heard[at].voiced { run = 0; continue }
+        if longest > 0 && at - end >= PIECE_PAUSE {
+            if longest >= MIN_VOICED { out.push((start, end)) }
+            longest = 0
+        }
+        if longest == 0 { start = at }
+        run += 1
+        longest = std.num.max(longest, run)
+        end = at + 1
+    }
+    if longest >= MIN_VOICED { out.push((start, end)) }
+    out
+}
+
+/// Where to end a piece that starts at `start` and is too long: in the middle of the longest pause of its last 10 s, or else at
+/// the quietest moment there.
+priv fn cut_place(heard: [HeardFrame], start: u64) -> u64 {
+    let (from, to) = (start + PIECE_FRAMES - CUT_SEARCH, start + PIECE_FRAMES)
+    let (best, best_end, run, quietest) = (from, from, from, from)
+    for at in from..to {
+        if heard[at].energy < heard[quietest].energy { quietest = at }
+        if heard[at].voiced { run = at + 1 } else if at + 1 - run > best_end - best { best = run; best_end = at + 1 }
+    }
+    if best_end - best >= SHORT_PAUSE { (best + best_end) / 2 } else { quietest }
+}

@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { SLOTS = 2, ROOM = 1 << 18 };
+enum { SLOTS = 3, ROOM = 1 << 18 };
 
 typedef struct {
     // Odd while the text is being written.

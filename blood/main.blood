@@ -22,6 +22,7 @@ const USAGE: str = """
     thalvi chat install             download the chat model that writes and cleans up on this computer, 2.5 GB
     thalvi speech install           download the speech model that the settings choose on this computer, 0.8 GB
     thalvi wake FILE.wav            print how sure the wake word model is, for every 80 ms
+    thalvi transcript start         record a call and save what was said; `thalvi transcript` lists the other commands
     thalvi login [on | off]         show or change whether an installed copy starts at login
     thalvi quit                     have the copy that runs from the same folder quit
     thalvi running                  succeed when Thalvi in Blood runs and has its keys
@@ -52,6 +53,12 @@ priv fn data_folder() -> str needs { std.sys.Env } {
     std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? data, "thalvi")
 }
 
+/// The user's own documents.
+priv fn documents() -> str needs { std.sys.Env, std.sys.Fs } {
+    let config = std.path.parent(std.path.parent(settings_path()) ?? "") ?? ""
+    documents_folder(std.sys.Fs.read_text(std.path.join(config, "user-dirs.dirs")) ?? "", std.sys.Env.var("HOME") ?? "")
+}
+
 /// Records what the settings say. Without usable ones, nothing.
 priv fn choose_recordings() needs { Recording, std.sys.Env, std.sys.Fs } {
     Recording.choose(RecordKinds.from_settings(std.sys.Fs.read_text(settings_path()) ?? "{}") ?? RecordKinds {})
@@ -74,7 +81,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.os.Libc, http.DnsLookup, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, LiveSys, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.os.Libc, http.DnsLookup, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, LiveSys, TapeSys, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)
@@ -131,6 +138,10 @@ pub fn main() -> u8 {
             if args.len() > 1 && args[0] == "window" {
                 choose_recordings()
                 return provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live } { help_window(args[1..], data_folder(), settings_path()) }
+            }
+            if args.len() > 0 && args[0] == "transcript" {
+                let places = CallPlaces { settings: settings_path(), data: data_folder(), documents: documents() }
+                return provide { std.tasks.PoolTasks, http.Client.Reactor(upload_client()) } { transcript_command(args[1..], places) }
             }
             if args.len() == 1 && args[0] == "running" { return if Running.look(data_folder()) is .Some(_) { 0 } else { 1 } }
             if args.len() != 0 && !login && !(args.len() == 2 && args[0] == "--from") { fail Usage {} }

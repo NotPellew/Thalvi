@@ -7,7 +7,7 @@ pub extern service LiveSys {
     fn live_open(folder: [u8]) -> i32 = "thalvi_live_open"
     fn live_close() = "thalvi_live_close"
     fn live_level(level: f32) = "thalvi_live_level"
-    /// Puts a text into slot 0 or 1; nonzero when it does not fit.
+    /// Puts a text into slot 0, 1 or 2; nonzero when it does not fit.
     fn live_tell(slot: u32, text: [u8]) -> i32 = "thalvi_live_tell"
     /// What was wished for since the last call, a bit each.
     fn live_wishes() -> u32 = "thalvi_live_wishes"
@@ -71,12 +71,17 @@ pub struct LastDictation {
 priv const LAST_BYTES: u64 = 100_000
 priv const STATUS_SLOT: u32 = 0
 priv const LAST_SLOT: u32 = 1
+/// Holds something while the user speaks to Thalvi.
+priv const HEARING_SLOT: u32 = 2
 
 pub fn LastDictation.tell(d: LastDictation) needs { LiveSys } {
     if d.text.is_empty() { return }
     let short = LastDictation { text: d.text[0..d.text.floor_char_boundary(std.num.min(d.text.len(), LAST_BYTES))].clone(), ..d.clone() }
     let _ = LiveSys.live_tell(LAST_SLOT, std.json.encode(short))
 }
+
+/// Tells whether the user speaks to Thalvi now, so that a recording of a call can leave that out.
+pub fn tell_hearing(on: bool) needs { LiveSys } { let _ = LiveSys.live_tell(HEARING_SLOT, if on { "1" } else { "" }) }
 
 pub fn forget_last() needs { LiveSys } { let _ = LiveSys.live_tell(LAST_SLOT, "") }
 
@@ -119,6 +124,14 @@ pub fn Running.look(folder: str) -> Option<Running> needs { LiveSys } {
     let m = LiveSys.live_look(folder, LAST_SLOT, mut level, mut bytes)
     let last: Option<LastDictation> = if m > 0 { try { .Some(std.json.decode<LastDictation>(std.text.from_utf8(bytes[0..m.to_u64()].to_vec())?)?) } catch { _ => .None } } else { .None }
     .Some(Running { status, last, level })
+}
+
+/// Whether the user speaks to the program that runs with the data folder `folder`; `.None` when that cannot be told this time.
+pub fn Running.hearing(folder: str) -> Option<bool> needs { LiveSys } {
+    let bytes: [u8; 8] = [0; 8]
+    let level: f32 = 0.0
+    let n = LiveSys.live_look(folder, HEARING_SLOT, mut level, mut bytes)
+    if n == -2 { .None } else { .Some(n > 0) }
 }
 
 pub fn Wish.make(w: Wish, folder: str) needs { LiveSys } { let _ = LiveSys.live_wish(folder, w.bit(), w.opposite()) }

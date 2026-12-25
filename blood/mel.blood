@@ -74,7 +74,7 @@ pub fn MelTables.new() -> MelTables {
 }
 
 /// A radix-2 FFT of `FFT` complex samples in place.
-priv fn MelTables.transform(t: MelTables, mut re: [f32], mut im: [f32]) {
+pub fn MelTables.transform(t: MelTables, mut re: [f32], mut im: [f32]) {
     let j: u64 = 0
     for i in 1..FFT {
         let bit = FFT / 2

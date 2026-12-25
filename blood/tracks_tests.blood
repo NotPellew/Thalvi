@@ -1,0 +1,54 @@
+namespace thalvi
+
+/// Lends `body` a new track at `path` and closes it.
+priv fn with_track(path: str, body: (mut TrackWriter) -> () fails E) needs { std.sys.Fs } fails { std.sys.IoError, E } {
+    let track = TrackWriter.create(path)?
+    defer TrackWriter.close(move track)
+    body(mut track)?
+}
+
+test "sound lands at its time, and a file that was cut off still reads" {
+    let (length, firsts, late) = provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("thalvi-tracks")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.join("them.wav")?
+        // Never finished, as after a crash: the header still says that the track is empty.
+        with_track(path) { mut writer =>
+            writer.write(0, Vec.filled(1_280, 1i16))?
+            // 100 ms late is timing noise; a second late is a gap.
+            writer.write(180_000, Vec.filled(1_280, 2i16))?
+            writer.write(1_160_000, Vec.filled(1_280, 3i16))?
+        }?
+        let reader = TrackReader.open(path)?
+        defer TrackReader.close(move reader)
+        let all = reader.frames(0, 100)?
+        (reader.samples()?, [all[0], all[1_280], all[2_560]], reader.frames(14, 15)?[640])
+    }
+    assert track_moment(length) == 1_240_000
+    assert firsts == [1i16, 2, 0]
+    assert late == 3
+}
+
+test "what the user dictates is silent in the track" {
+    let pcm = provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("thalvi-dictated")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.join("me.wav")?
+        with_track(path) { mut writer =>
+            let dictated = Dictated {}
+            for step in 0..40u64 {
+                // Noticed when the sound since the key press is already written, and over before the last of it arrives.
+                if step == 10 { dictated.begin(500_000, mut writer)? }
+                if step == 19 { dictated.end(1_600_000) }
+                let sound: Vec<i16> = Vec.filled(1_280, if dictated.has(step * 80_000, 1_280) { 0i16 } else { 1 })
+                writer.write(step * 80_000, sound)?
+            }
+            writer.finish(3_200_000)?
+        }?
+        let reader = TrackReader.open(path)?
+        defer TrackReader.close(move reader)
+        reader.frames(0, 100)?
+    }
+    assert pcm.len() == 40 * TRACK_FRAME
+    for i in 0..pcm.len() { assert (pcm[i] == 0) == (i >= 8_000 && i < 25_600) }
+}

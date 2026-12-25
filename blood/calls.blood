@@ -1,0 +1,189 @@
+/// `thalvi transcript`: records a call and saves what was said as a Markdown file.
+namespace thalvi
+
+pub const TRANSCRIPT_USAGE: str = """
+    thalvi-blood transcript start [--keep-audio] | stop | list | retry [RECORDING] | delete RECORDING
+
+      start   Record what this computer plays (Them) and the microphone (Me) until Ctrl+C or
+              `thalvi-blood transcript stop`, then transcribe both and save a Markdown file.
+              The audio is deleted then; --keep-audio keeps it until you delete it.
+      stop    End the running recording from another terminal or a key.
+      list    Show recordings whose audio is still on this computer.
+      retry   Transcribe a recording; the newest one without a transcript when none is named.
+      delete  Delete a recording's audio. Its transcript stays.
+    """
+
+/// Where the commands find things: Thalvi's settings file and data folder, and the user's documents.
+pub struct CallPlaces { settings: str, data: str, documents: str }
+
+pub bundle CallTools = { TapeSys, LiveSys, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+
+/// Runs the command in `args` and returns the exit status.
+pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallTools } {
+    let name = if args.len() > 0 { args[0] } else { "" }
+    let more = if args.len() > 0 { args.len() - 1 } else { 0 }
+    try {
+        if std.os.target() is .Windows { fail TranscriptFailed { reason: "Transcripts of calls work only on Linux so far." } }
+        if name == "start" && (more == 0 || more == 1 && args[1] == "--keep-audio") {
+            try { transcript_start(places, if more == 1 { .Keep } else { .Delete })? } catch { TranscriptFailed { reason } => {
+                // A key may have started it, and then nobody sees the terminal.
+                TapeSys.tape_notify("Transcript problem", reason)
+                fail TranscriptFailed { reason }
+            } }
+        } else if name == "stop" && more == 0 { transcript_stop(places)? }
+        else if name == "list" && more == 0 { transcript_list(places)? }
+        else if name == "retry" && more <= 1 { transcript_retry(places, if more == 1 { args[1] } else { "" })? }
+        else if name == "delete" && more == 1 { transcript_delete(places, args[1])? }
+        else {
+            std.sys.Stdio.eprintln(TRANSCRIPT_USAGE)
+            return 2
+        }
+        0
+    } catch { TranscriptFailed { reason } => {
+        std.sys.Stdio.eprintln(reason)
+        1
+    } }
+}
+
+/// Printing is a courtesy: a terminal that went away must not end a recording.
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+priv fn CallPlaces.store(p: CallPlaces) -> CallStore needs { std.sys.Fs } fails { TranscriptFailed } { CallStore.open(p.data, p.documents)? }
+
+priv fn CallPlaces.uploads(p: CallPlaces) -> Uploads needs { std.sys.Fs } fails { TranscriptFailed } {
+    try { Uploads.from_settings(std.sys.Fs.read_text(p.settings) ?? "{}")? } catch {
+        std.json.Bad { .. } => fail TranscriptFailed { reason: "Thalvi's settings could not be read." }
+        TranscriptFailed { reason } => fail TranscriptFailed { reason }
+    }
+}
+
+priv fn transcript_start(places: CallPlaces, keeping: Keeping) needs { CallTools } fails { TranscriptFailed } {
+    let uploads = places.uploads()?
+    let store = places.store()?
+    let recorder = store.recorder_lock()?
+    let (folder, end) = try {
+        if !uploads.reachable() { say("The speech server does not answer now. Recording anyway; it is needed at the end.") }
+        record_new(store, uploads, places.data, keeping)?
+    } catch { TranscriptFailed { reason } => {
+        std.sys.Fs.close_quiet(move recorder)
+        fail TranscriptFailed { reason }
+    } }
+    // Another call can be recorded while this one is transcribed.
+    std.sys.Fs.close_quiet(move recorder)
+    defer CallFolder.close(move folder)
+    if end is .Closing { fail TranscriptFailed { reason: "The recording is kept. ${folder.hint()}" } }
+    transcript_finish(store, folder, uploads)?
+}
+
+/// Records a call into a new folder. Without any sound, nothing stays.
+priv fn record_new(store: CallStore, uploads: Uploads, data: str, keeping: Keeping) -> (CallFolder, TapeEnd) needs { CallTools } fails { TranscriptFailed } {
+    let started = CallStart.now()
+    let folder = store.create(started)?
+    let recording = CallRecording { started, keeping }
+    let end = try {
+        record_call(folder, mut recording, data) { =>
+            say("Recording what this computer plays (Them) and the microphone (Me).")
+            say("The audio stays in ${folder.path} until ${if keeping == .Delete { "its transcript is saved" } else { "you delete it" }}. It is transcribed by ${uploads.address}.")
+            say("What you dictate to Thalvi meanwhile stays out of the recording.")
+            say("Stop with Ctrl+C or: thalvi-blood transcript stop")
+            TapeSys.tape_notify("Recording for a transcript", "Your computer's sound and microphone are recorded.")
+        }?
+    } catch { TranscriptFailed { reason } => {
+        folder.delete() ?? ()
+        CallFolder.close(move folder)
+        fail TranscriptFailed { reason }
+    } }
+    (folder, end)
+}
+
+priv fn CallFolder.hint(f: CallFolder) -> str { "Transcribe it with: thalvi-blood transcript retry \"${f.id}\"" }
+
+/// Transcribes the recording, writes the transcript, and only then deletes the sound.
+priv fn transcript_finish(store: CallStore, folder: CallFolder, uploads: Uploads) needs { CallTools } fails { TranscriptFailed } {
+    let begun = std.sys.Clock.now()
+    let kept = "The recording is kept. ${folder.hint()}"
+    TapeSys.tape_attend()
+    TapeSys.tape_farewell("\nCancelled.\n$kept\n")
+    let text = try { transcribe_call(folder, uploads)? } catch { TranscriptFailed { reason } => fail TranscriptFailed { reason: "Transcription failed: $reason\n$kept" } }
+    let path = try { store.write_transcript(folder.id, text)? } catch { e => fail TranscriptFailed { reason: "The transcript could not be written: ${file_trouble(e)}.\n$kept" } }
+    let stays = try { folder.transcribed()? } catch { _ => fail TranscriptFailed { reason: "Saved $path, but the audio in ${folder.path} could not be put away." } }
+    let tenths = (std.sys.Clock.now() - begun) / 100_000_000
+    say("Saved $path in ${tenths / 10}.${tenths % 10} s.")
+    if stays { say("The audio is kept in ${folder.path}. Delete it with: thalvi-blood transcript delete \"${folder.id}\"") }
+    TapeSys.tape_notify("Transcript saved", path)
+}
+
+/// The text of the transcript file.
+priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { http.Client, std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
+    try {
+        let recording = folder.load()?
+        let them = TrackReader.open(folder.track(.Them))?
+        defer TrackReader.close(move them)
+        let raw = TrackReader.open(folder.track(.Me))?
+        defer TrackReader.close(move raw)
+        let length = track_moment(std.num.max(them.samples()?, raw.samples()?))
+        let echoed = remove_echo(them, raw, folder.clean_track())?
+        if echoed { say("Your speakers' sound was removed from the microphone track.") }
+        let me = TrackReader.open(if echoed { folder.clean_track() } else { folder.track(.Me) })?
+        defer TrackReader.close(move me)
+        let (theirs, mine) = (cut_pieces(them.listen()?), cut_pieces(me.listen()?))
+        let total = theirs.len() + mine.len()
+        let lines: Vec<SpokenLine> = []
+        say("Transcribing: 0 of $total pieces")
+        for n in 0..total {
+            let (side, piece): (Side, SpeechPiece) = if n < theirs.len() { (.Them, theirs[n]) } else { (.Me, mine[n - theirs.len()]) }
+            let pcm = if side == .Them { them.frames(piece.start, piece.end)? } else { me.frames(piece.start, piece.end)? }
+            let text = uploads.transcribe(pcm)?
+            if !text.is_empty() { lines.push(SpokenLine { side, start: track_moment(piece.speech_start * TRACK_FRAME), end: track_moment(piece.speech_end * TRACK_FRAME), text }) }
+            say("Transcribing: ${n + 1} of $total pieces")
+        }
+        render_transcript(recording, length, lines)
+    } catch {
+        TranscriptFailed { reason } => fail TranscriptFailed { reason }
+        std.sys.IoError { kind, path } => fail TranscriptFailed { reason: "the recording could not be read: ${file_trouble(std.sys.IoError { kind, path })}." }
+        _ => fail TranscriptFailed { reason: "the recording's own notes are damaged." }
+    }
+}
+
+priv fn transcript_stop(places: CallPlaces) needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
+    let .Some(pid) = places.store()?.recorder() else { fail TranscriptFailed { reason: "Nothing is recording." } }
+    // As Ctrl+C does.
+    try { std.sys.Process.kill(pid, 2)? } catch { _ => fail TranscriptFailed { reason: "The recording could not be stopped." } }
+}
+
+priv fn transcript_list(places: CallPlaces) needs { std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
+    let store = places.store()?
+    for id in store.ids() {
+        try {
+            let folder = store.folder(id)?
+            say("$id  ${if folder.waiting() { "no transcript yet" } else { "transcribed, audio kept" }}  ${folder.path}")
+            CallFolder.close(move folder)
+        } catch { _ => say("$id  in use") }
+    }
+}
+
+priv fn transcript_delete(places: CallPlaces, id: str) needs { std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {
+    let folder = places.store()?.folder(id)?
+    defer CallFolder.close(move folder)
+    try { folder.delete()? } catch { e => fail TranscriptFailed { reason: "The recording could not be deleted: ${file_trouble(e)}." } }
+    say("Deleted the audio of $id.")
+}
+
+priv fn transcript_retry(places: CallPlaces, id: str) needs { CallTools } fails { TranscriptFailed } {
+    let store = places.store()?
+    let uploads = places.uploads()?
+    let folder = if id.is_empty() { store.newest_waiting()? } else { store.folder(id)? }
+    defer CallFolder.close(move folder)
+    transcript_finish(store, folder, uploads)?
+}
+
+/// The newest recording without a transcript that nobody uses.
+priv fn CallStore.newest_waiting(s: CallStore) -> CallFolder needs { std.sys.Fs } fails { TranscriptFailed } {
+    let ids = s.ids()
+    for i in 0..ids.len() {
+        let folder = try { s.folder(ids[ids.len() - 1 - i])? } catch { _ => continue }
+        if folder.waiting() { return folder }
+        CallFolder.close(move folder)
+    }
+    fail TranscriptFailed { reason: "No recording is waiting for a transcript." }
+}

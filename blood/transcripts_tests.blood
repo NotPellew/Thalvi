@@ -1,0 +1,34 @@
+namespace thalvi
+
+test "both sides are told in the order of time, with their names" {
+    let recording = CallRecording {
+        started: CallStart.parse("2026-12-05T14:03:00+01:00[Europe/Berlin]")?
+        interruptions: [Interruption { side: .Me, from: 90_000_000, to: .None, reason: "unplugged" }]
+        keeping: .Delete
+    }
+    let lines: Vec<SpokenLine> = []
+    for (side, start, end, text) in [
+        (Side.Them, 1u64, 3u64, "One."),
+        (.Them, 4, 5, "Same breath."),
+        (.Them, 12, 14, "After a pause."),
+        (.Them, 15, 73, "Long."),
+        (.Them, 74, 80, "Over a minute."),
+        (.Me, 6, 9, "Two."),
+    ] { lines.push(SpokenLine { side, start: start * 1_000_000, end: end * 1_000_000, text: text.clone() }) }
+    std.test.assert_eq("file", render_transcript(recording, 100_000_000, lines), """
+        # Transcript 2026-12-05 14:03
+
+        **14:03:01 Them:** One. Same breath.
+
+        **14:03:06 Me:** Two.
+
+        **14:03:12 Them:** After a pause. Long.
+
+        **14:04:14 Them:** Over a minute.
+
+        _My microphone was not recorded from 14:04:30 to the end: unplugged._
+
+        _Stopped at 14:04:40._
+
+        """)
+}

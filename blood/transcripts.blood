@@ -1,0 +1,38 @@
+/// The file of a transcript: what was said, in the order of time, with the side that said it.
+namespace thalvi
+
+/// Quiet of one side that starts a new paragraph, and how old a paragraph may be when more is added to it.
+priv const PARAGRAPH_PAUSE_US: u64 = 2_000_000
+priv const PARAGRAPH_AGE_US: u64 = 60_000_000
+
+/// What was said in one piece of a track, or a paragraph of them, in microseconds since the recording started.
+pub struct SpokenLine { side: Side, start: u64, end: u64, text: str }
+
+/// The whole file. `length` is how much was recorded, which is where a recording that was cut off ended.
+pub fn render_transcript(recording: CallRecording, length: u64, lines: Vec<SpokenLine>) -> str {
+    let started = recording.started
+    let out = "# Transcript ${started.later(0, "%Y-%m-%d %H:%M")}\n\n"
+    for p in paragraphs(lines) { out.push("**${started.later(p.start, "%H:%M:%S")} ${p.side.label()}:** ${p.text}\n\n") }
+    for gap in recording.interruptions {
+        let until = if gap.to is .Some(to) { started.later(to, "%H:%M:%S") } else { "the end" }
+        out.push("_${gap.side.subject()} was not recorded from ${started.later(gap.from, "%H:%M:%S")} to $until: ${gap.reason}._\n\n")
+    }
+    out.push("_Stopped at ${started.later(length, "%H:%M:%S")}")
+    if recording.ending is .Some(why) { out.push(": $why") }
+    out.push("._\n")
+    out
+}
+
+priv fn paragraphs(lines: Vec<SpokenLine>) -> Vec<SpokenLine> {
+    let sorted = lines.clone()
+    sorted.sort_by_key() { line => line.start }
+    let out: Vec<SpokenLine> = []
+    for line in sorted {
+        let n = out.len()
+        if n > 0 && out[n - 1].side == line.side && line.start < out[n - 1].end + PARAGRAPH_PAUSE_US && line.start < out[n - 1].start + PARAGRAPH_AGE_US {
+            out[n - 1].text.push(" ${line.text}")
+            out[n - 1].end = line.end
+        } else { out.push(line.clone()) }
+    }
+    out
+}

@@ -449,6 +449,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             }
             if event.action == .Audio {
                 stats.summarize()
+                tell_hearing(true)
+                defer tell_hearing(false)
                 record_clip(settings, start, event, file, keys, mut source, mut packet, mut overlay)?
                 source.forget()
                 framer = Framer.new(source.rate(), SAMPLE_RATE)
@@ -462,6 +464,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         let capture = Capture.start(start.key, if uses_mic { "microphone" } else { "file" }, settings.entry, source.rate())
         if called { stats.save(capture.folder) }
         let transcript = Transcript {}
+        tell_hearing(true)
         try {
             match take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
                 .Nowhere | .Copied => ()
@@ -474,6 +477,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut capture, mut overlay)
             _ => ?
         }
+        tell_hearing(false)
         Capture.save(move capture)
         // What was dictated must count neither toward the wake word nor as the start of the next one.
         source.forget()
@@ -884,6 +888,8 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             last_words = std.sys.Clock.now()
         }
     }
+    // What follows is no speech, and may take a while.
+    tell_hearing(false)
     capture.read_rest(transcript)
     if !(due is .Phrase(.Cancel)) && !transcript.text().is_empty() { session.accept() }
     let timing = "(connected in $opened ms).${if complete { "" } else { " The end may be missing." }}"
