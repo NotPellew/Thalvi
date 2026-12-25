@@ -9,6 +9,7 @@
   "format-icons": {
     "paused": "",
     "listening": "",
+    "keyboard": "\uf11c",
     "capturing": "",
     "pending": "",
     "working": "",
