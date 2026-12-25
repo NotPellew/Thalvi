@@ -646,6 +646,17 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
       { kind: "click", name: "Listening & keys", expect: { wake: { model: "hey_thalvi", status: "Unknown" }, refusal: "Thalvi could not read the wake models: the connection timed out." } },
     ],
   },
+  {
+    issue: 1183,
+    title: "failed wake-model download while the open picker highlights Custom model",
+    query: `${PINNED}&${WAKE_FAULT}`,
+    steps: [
+      ...WAKE_START,
+      { kind: "clickFocused" },
+      { kind: "type", text: "c" },
+      { kind: "wait", ms: 5000 },
+    ],
+  },
 ];
 
 const ACTIVATIONS = ["click", "Enter", "Space"] as const;

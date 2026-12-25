@@ -1,12 +1,12 @@
 # Wake and capture
 
-Starting and ending a capture: wake words, hold keys, cues and silence.
+How a capture starts and ends.
 
 - **One wake head, endings select the capture route.** Whole-text `open_url` and `focus_app` phrases and `open <host>` run as tasks without an ending.
   Why: conversations and Discord left Thalvi, and a complete command needs no ending.
   Rejected: keeping a saved conversation head unused.
-- **Wake context.** Every wake head takes 16 embedding frames. Why: this
-  supports first-frame inference with upstream startup and reset history.
+- **Wake context.** Every wake head takes 16 embedding frames. Why: allows
+  first-frame inference with upstream startup and reset history.
   Rejected: longer contexts that need additional warm-up history.
 - **Quiet wake floor.** A wake whose last 1.28 s (the head's 16 frames) peaked below 1,500 as a
   sample magnitude starts nothing and is recorded as `desktop_wake_refused`. Why: heads score speech
@@ -31,18 +31,19 @@ Starting and ending a capture: wake words, hold keys, cues and silence.
   Hyprland gets binds by `hyprctl` (`bindrti` for Hold release, else press), until quit, also after reloads. Beside a user's bind they respell the key (`code:75`, `F9`, `f9`); another Thalvi's bind refuses it. Windows consumes matched keys, except AltGr below.
   Why: plain release binds get lost with other keys held, `RegisterHotKey` sees no release, `unbind` takes all binds of one spelling, and user-config binds go stale when Thalvi moves.
   Rejected: one mode per action, spoken endings, start-only rows without a stop key, Ctrl+Z/Y, generated or hand-written user binds, a modifier checklist.
+- **A slip never costs the next press.** After a hold that heard nothing, holding again cuts the error cue and dictates.
+  Why: the cue muted the mic and refused the key. Rejected: no cue after a tap.
 - **Record audio is a default Hold key.** The defaults are Dictate and Record audio (F9 and F10, Alt+Z and Alt+X); Write has none. Keep only microphone frames published during the hold. Release copies a temporary WAV and [pastes it](delivery.md). Cancel discards it. A loaded on-device stream may preview words in the overlay only. Skip dictation history and recording logs.
   Why: recording is wanted by default; opting out is a switch or removing the key. Rejected: no default audio key, pre-roll that includes private speech, submitting on release.
 - **Audio-only preview.** With a Record audio key, overlay and draft enabled, reuse the active local transducer. For server or Whisper, warm the first configured catalog transducer with complete CPU files in the background. Overlay/draft toggles start or drop it as a retune, no rebuild.
   Preview only if ready at key-down; drop on release, cancellation, failure or lag. Only original PCM reaches the clipboard.
   Why: recording must work offline without waiting for a model; preview text is screen-only. Rejected: connecting to a speech server, downloading a preview model or waiting for a final transcription.
-- **Wake words are a switch apart from listening.** `wake.enabled` (stored only when off) turns spoken activation off while listening stays on: the engine skips the wake model and the hold keys work, the switch applies as a retune with no rebuild, and keyboard-only is its own status (`keyboardOnly`, tray icon and `state` word `keyboard`). Why: pausing also refuses the hold keys, and a user who wants only the keyboard has no other way to stop wake words from starting captures. Rejected: pausing as the way to turn wake words off, unloading the wake model.
+- **Wake words are a switch apart from listening.** `wake.enabled` (stored only when off) turns spoken activation off while listening stays on: the engine skips the wake model and the hold keys work, the switch applies as a retune with no rebuild, and keyboard-only is its own status (`keyboardOnly`, tray icon and `state` word `keyboard`). Why: pausing also refuses the hold keys, so keyboard-only users need another way. Rejected: pausing instead, unloading the wake model.
 - **AltGr alone may be a keybind key on Windows.** `AltRight` bound alone in any mode works; AltGr with another key is a chord that types, so the hook starts the keybind only after 0.2 s alone, keeping the audio from the press. Why: a swallowed AltGr would break typing on layouts that have it. Reversible: a capture started by AltGr and a second key stays a capture.
   Rejected: swallowing AltGr, starting the hold at the press and cancelling on a chord (cue and overlay would flash on every `@`).
-- **Hold release flush.** At release a hold sends 800 ms of generated silence (kept out of the recording) to streaming servers that have no end-of-input message, while local sessions skip those frames and flush their right-context tail in one pass on `input_ended`; the hold pastes on the next final or after a session-reported wait: 250 ms, or 400 ms only for a decoder whose final re-hears the end of the stretch (Parakeet's); a tentative decoding stuck without a token replays its whole stretch (see Recognition). The session is told where the hold's audio ends, so only audio sent before the
-  release is owed a result: a session is behind only while one of those frames has none, and a final ends the wait only once none is left.
+- **Hold release flush.** At release a hold sends 800 ms of generated silence (kept out of the recording) to streaming servers that have no end-of-input message, while local sessions skip those frames and flush their right-context tail in one pass on `input_ended`; the hold pastes on the next final or after a session-reported wait: 250 ms, or 400 ms only for a decoder whose final re-hears the end of the stretch (Parakeet's); a tentative decoding stuck without a token replays its whole stretch (see Recognition). Only audio sent before the release is owed a result: a session is behind while one of those frames has none, and a final ends the wait once none is left.
   A decoder whose last words come out only after the silence past them (Nemotron Unified's) stays behind until the end of input is answered; one whose partials
-  already carry them is caught up at release. Only a session still behind past that wait shows "Finishing…"; it keeps the hold waiting up to 15 s, then the hold pastes what it has and says the end may be missing. Why: a
+  already carry them is caught up at release. Only a session still behind past that wait shows "Finishing…", for up to 15 s; then the hold pastes what it has and says the end may be missing. Why: a
   streaming recognizer emits a word only after audio past it, so an early final used to cut a lagging hold short;
   feeding Nemotron Unified release silence forced several full GPU passes instead of one right-context lookahead. Rejected: one longer wait for every recognizer; a fixed tail; an end-of-stream message
   (a protocol change); pasting at the wait and only warning; more left context or a global mel; counting the flush as owed for every decoder.

@@ -536,6 +536,15 @@ impl Presses {
         taken
     }
 
+    /// Whether a Hold press not taken yet still has its key down.
+    #[must_use]
+    pub fn hold_waits(&self) -> bool {
+        self.state
+            .borrow()
+            .hold
+            .is_some_and(|press| press > self.seen)
+    }
+
     /// How many presses [`take`](Self::take) passed over since this was last asked.
     pub fn take_lost(&mut self) -> u64 {
         std::mem::take(&mut self.lost)

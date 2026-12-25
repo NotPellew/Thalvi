@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Check the fixture's Plain colours come from the app's palette sources, and its Windows stages hand over state."""
+"""Check the fixture's Plain colours come from the app's palette sources, its build turns compiler
+wrappers off so a cache cannot replay one version's object for the other, and its Windows stages hand over state."""
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -42,6 +44,42 @@ class PlainBackground(unittest.TestCase):
                     palette = {"plain": {"dark": {"background": dark}, "light": {"background": light}}}
                     (home / "palette.json").write_text(json.dumps(palette), encoding="utf-8")
                     self.assertEqual(update.plain_background(update.palette_source()), [light, dark])
+
+
+class BuildEnvironment(unittest.TestCase):
+    """The fixture builds both packages without a compiler wrapper: a cache does not count the
+    version Tauri's config sets as an input, so the second build would return the first's object."""
+
+    def test_build_turns_compiler_wrappers_off(self):
+        captured = {}
+
+        def fake_stage(_what, _command, _seconds, **kwargs):
+            captured.update(kwargs)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            app = root / "crates/thalvi-app"
+            app.mkdir(parents=True)
+            work = root / "work"
+            work.mkdir()
+            target = root / "target"
+            bundle = "nsis" if update.WINDOWS else "appimage"
+            suffix = "x64-setup.exe" if update.WINDOWS else "amd64.AppImage"
+            package = target / "release/bundle" / bundle / f"Thalvi_1.0.0_{suffix}"
+            package.parent.mkdir(parents=True)
+            package.write_text("fake package", encoding="utf-8")
+            wrappers = {
+                "RUSTC_WRAPPER": "sccache",
+                "RUSTC_WORKSPACE_WRAPPER": "sccache",
+                "CARGO_BUILD_RUSTC_WRAPPER": "sccache",
+                "CARGO_TARGET_DIR": str(target),
+            }
+            with patch.dict(os.environ, wrappers), patch.object(update, "stage", fake_stage):
+                update.build(app, work, "http://feed", "public-key", "1.0.0")
+            env = captured["env"]
+            # Empty, not absent: only that also overrides a wrapper set in cargo config.
+            for name in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"):
+                self.assertEqual(env.get(name), "", name)
 
 
 class WindowsStages(unittest.TestCase):
