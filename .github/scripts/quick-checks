@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs the quick code checks shared by .githooks/pre-push and .github/scripts/before-push:
+# format, formal source map, Rust layout, lint exceptions, test hygiene.
+# Runs all of them, prints each failure, and exits 1 if any failed.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+status=0
+if command -v cargo >/dev/null 2>&1; then
+  if ! cargo fmt --all -- --check; then
+    echo "quick-checks: Rust code is not formatted; run cargo fmt --all and commit the result" >&2
+    status=1
+  fi
+else
+  echo "quick-checks: cargo is not installed, so formatting was not checked" >&2
+fi
+if command -v python3 >/dev/null 2>&1; then
+  for check in formal-source-hashes.py rust-layout lint-exceptions test-hygiene; do
+    python3 ".github/scripts/$check" || status=1
+  done
+else
+  echo "quick-checks: python3 is not installed, so formal source maps, Rust layout, lint exceptions and test hygiene were not checked" >&2
+fi
+exit "$status"

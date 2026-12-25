@@ -20,10 +20,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CHECKS_FILE = ROOT / ".github" / "scripts" / "ci-checks.txt"
 
+# The @-commands ci-checks.txt can use, and what each runs.
+SPECIAL_COMMANDS = frozenset({"@title", "@commits", "@changed-tests", "@guard-changes", "@quick-checks"})
+
 
 def git(*args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", *args], cwd=ROOT, check=True, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
     ).stdout.strip()
 
 
@@ -44,18 +48,11 @@ def read_checks() -> list[tuple[str, str, str, str]]:
 def run_command(cmd: str) -> tuple[bool, str]:
     """Run a shell command from the repo root; return (ok, combined output)."""
     result = subprocess.run(
-        ["sh", "-c", cmd],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
+        ["sh", "-c", cmd], cwd=ROOT, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
     )
     output = result.stdout + result.stderr
     return result.returncode == 0, output
-
-
-def check_title(title_file: str) -> tuple[bool, str]:
-    """Run .githooks/commit-msg on the PR title file."""
-    return run_command(f".githooks/commit-msg {title_file!r}")
 
 
 def check_commits(base_sha: str, head_sha: str) -> tuple[bool, str]:
@@ -64,7 +61,9 @@ def check_commits(base_sha: str, head_sha: str) -> tuple[bool, str]:
     failures = []
     for sha in shas:
         msg = git("log", "-1", "--format=%B", sha)
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".msg", delete=False) as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".msg", delete=False, encoding="utf-8"
+        ) as f:
             f.write(msg)
             msg_file = f.name
         try:
@@ -75,20 +74,6 @@ def check_commits(base_sha: str, head_sha: str) -> tuple[bool, str]:
             short = git("log", "-1", "--format=%h %s", sha)
             failures.append(f"commit {short}:\n{output}")
     return not failures, "\n".join(failures)
-
-
-def check_changed_tests(body_file: str, base_sha: str, head_sha: str) -> tuple[bool, str]:
-    """Run changed-tests --body on the PR description."""
-    return run_command(
-        f"python3 .github/scripts/changed-tests --body {body_file!r} {base_sha} {head_sha}"
-    )
-
-
-def check_guard_changes(body_file: str, base_sha: str, head_sha: str) -> tuple[bool, str]:
-    """Run guard-changes --body on the PR description."""
-    return run_command(
-        f"python3 .github/scripts/guard-changes --body {body_file!r} {base_sha} {head_sha}"
-    )
 
 
 def resolve_shas() -> tuple[str, str]:
@@ -103,26 +88,28 @@ def resolve_shas() -> tuple[str, str]:
 
 
 def run_special(cmd: str, base_sha: str, head_sha: str) -> tuple[bool, str] | None:
-    """Run a @-command; return None when cmd is not a @-command."""
+    """Run a @-command; return None when cmd is not a known @-command."""
+    if cmd not in SPECIAL_COMMANDS:
+        return None
     title_file = os.environ.get("PR_TITLE_FILE", "")
     body_file = os.environ.get("PR_BODY_FILE", "")
     if cmd == "@title":
         if not title_file:
             print("before-push: PR_TITLE_FILE is not set, skipping the title check", file=sys.stderr)
             return True, ""
-        return check_title(title_file)
+        return run_command(f".githooks/commit-msg {title_file!r}")
     if cmd == "@commits":
         return check_commits(base_sha, head_sha)
-    if cmd == "@changed-tests":
+    if cmd in ("@changed-tests", "@guard-changes"):
         if not body_file:
-            print("before-push: PR_BODY_FILE is not set, skipping the changed-tests check", file=sys.stderr)
+            print(f"before-push: PR_BODY_FILE is not set, skipping the {cmd[1:]} check", file=sys.stderr)
             return True, ""
-        return check_changed_tests(body_file, base_sha, head_sha)
-    if cmd == "@guard-changes":
-        if not body_file:
-            print("before-push: PR_BODY_FILE is not set, skipping the guard-changes check", file=sys.stderr)
-            return True, ""
-        return check_guard_changes(body_file, base_sha, head_sha)
+        script = cmd[1:]
+        return run_command(
+            f"python3 .github/scripts/{script} --body {body_file!r} {base_sha} {head_sha}"
+        )
+    if cmd == "@quick-checks":
+        return run_command(".github/scripts/quick-checks")
     return None
 
 

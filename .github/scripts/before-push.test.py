@@ -3,8 +3,9 @@
 
 The coverage test extracts check names from the pull_request workflows and from
 the step lines of .github/scripts/gates, and fails when a check has no entry in
-ci-checks.txt, an entry names a check that no longer exists, or an entry marked
-"before push" does not appear in before-push --list.
+ci-checks.txt, an entry names a check that no longer exists, a "before push"
+entry has an unknown @-command or an empty command, or a "before push" entry
+does not appear in before-push --list.
 
 The behavior tests run before-push against a throwaway repository.
 """
@@ -78,11 +79,7 @@ def normalize_step(cmd: str) -> str:
     if m:
         sub = m.group(1)
         if sub == "exec":
-            if "playwright" in cmd:
-                return "playwright-install"
-            if "tauri" in cmd:
-                return "tauri-build"
-            return "npm-exec"
+            return "playwright-install"
         return f"npm-{sub}"
     m = re.match(r"^uv\s+run\s+--frozen\s+(\S+)(?:\s+(\S+))?", cmd)
     if m:
@@ -109,7 +106,7 @@ def gates_steps(path: Path) -> set[str]:
             r'^[A-Z_]+="[^"]*"\s+step\s+(.+)$',
         ):
             m = re.match(pattern, line)
-            if m and not line.startswith("step()"):
+            if m:
                 cmd = m.group(1).rstrip("\\").strip()
                 if cmd:
                     names.add(normalize_step(cmd))
@@ -132,6 +129,15 @@ def read_checks() -> dict[str, tuple[str, str, str]]:
     return checks
 
 
+def special_commands() -> set[str]:
+    """The @-commands before-push knows, parsed from its SPECIAL_COMMANDS set."""
+    text = BEFORE_PUSH.read_text(encoding="utf-8")
+    m = re.search(r"SPECIAL_COMMANDS\s*=\s*frozenset\(\{([^}]*)\}\)", text)
+    if not m:
+        raise ValueError("before-push: cannot parse SPECIAL_COMMANDS")
+    return set(re.findall(r'"([^"]+)"', m.group(1)))
+
+
 def all_ci_checks() -> set[str]:
     """Every check name extracted from the PR workflows and gates."""
     names = set()
@@ -151,8 +157,30 @@ class Coverage(unittest.TestCase):
 
     def test_every_entry_names_an_existing_check(self) -> None:
         checks = read_checks()
-        stale = set(checks) - all_ci_checks()
+        known_special = special_commands()
+        extracted = all_ci_checks()
+        stale = set()
+        for name, (_when, _reason, command) in checks.items():
+            if name in extracted:
+                continue
+            # An entry whose command is a known @-command is run by before-push
+            # even when no workflow job or gates step carries its name.
+            if command in known_special:
+                continue
+            stale.add(name)
         self.assertEqual(stale, set(), f"entries for checks that no longer exist: {sorted(stale)}")
+
+    def test_every_before_push_entry_has_a_runnable_command(self) -> None:
+        """A "before push" entry must name a known @-command or a non-empty command."""
+        known_special = special_commands()
+        for name, (when, _reason, command) in read_checks().items():
+            if when != "before push":
+                continue
+            with self.subTest(check=name):
+                if command.startswith("@"):
+                    self.assertIn(command, known_special, f"{name}: unknown @-command {command!r}")
+                else:
+                    self.assertTrue(command.strip(), f"{name}: empty command")
 
     def test_every_before_push_entry_is_listed_by_the_script(self) -> None:
         checks = read_checks()
@@ -161,6 +189,8 @@ class Coverage(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = set()
@@ -197,6 +227,16 @@ class Behavior(unittest.TestCase):
         dst = self.root / ".githooks" / "commit-msg"
         dst.write_text(hook.read_text(encoding="utf-8"))
         dst.chmod(0o755)
+        # Stub quick-checks: fails when "quick-checks" is in the "failing" file.
+        (self.root / ".github" / "scripts" / "quick-checks").write_text(
+            "#!/bin/sh\n"
+            "if [ -f failing ] && grep -qw quick-checks failing; then\n"
+            "  echo 'quick-checks: stub failure' >&2\n"
+            "  exit 1\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        (self.root / ".github" / "scripts" / "quick-checks").chmod(0o755)
         # Stub scripts: fail when their basename is in the "failing" file.
         py_stub = (
             "import pathlib, sys\n"
@@ -207,36 +247,17 @@ class Behavior(unittest.TestCase):
             "    sys.exit(1)\n"
             "sys.exit(0)\n"
         )
-        sh_stub = (
-            "#!/bin/sh\n"
-            "name=$(basename \"$0\")\n"
-            "if [ -f failing ] && grep -qw \"$name\" failing; then\n"
-            "  echo \"$name: stub failure\" >&2\n"
-            "  exit 1\n"
-            "fi\n"
-            "exit 0\n"
-        )
-        for name, text, executable in (
-            ("rust-layout", py_stub, False),
-            ("test-hygiene", py_stub, False),
-            ("changed-tests", py_stub, False),
-            ("guard-changes", py_stub, False),
-            ("agent-docs", py_stub, False),
-        ):
-            path = self.root / ".github" / "scripts" / name
-            path.write_text(text)
-            if executable:
-                path.chmod(0o755)
+        for name in ("changed-tests", "guard-changes", "agent-docs", "settings-pages"):
+            (self.root / ".github" / "scripts" / name).write_text(py_stub)
         # A minimal ci-checks.txt with only the checks under test.
         checks = "\n".join([
             "semantic-title|before push||@title",
             "commit-messages|before push||@commits",
             "tests-explained|before push||@changed-tests",
             "guards-explained|before push||@guard-changes",
-            "cargo-fmt|before push||true",
-            "rust-layout|before push||python3 .github/scripts/rust-layout",
-            "test-hygiene|before push||python3 .github/scripts/test-hygiene",
+            "quick-checks|before push||@quick-checks",
             "agent-docs|before push||python3 .github/scripts/agent-docs",
+            "settings-pages|before push||python3 .github/scripts/settings-pages",
             "desktop-linux|CI only|needs a build|",
         ])
         (self.root / ".github" / "scripts" / "ci-checks.txt").write_text(checks + "\n")
@@ -254,7 +275,8 @@ class Behavior(unittest.TestCase):
 
     def git(self, *args: str) -> str:
         return subprocess.run(
-            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         ).stdout.strip()
 
     def commit(self, message: str) -> str:
@@ -273,11 +295,11 @@ class Behavior(unittest.TestCase):
             env.pop(key, None)
         if title is not None:
             f = self.root / "title.txt"
-            f.write_text(title + "\n")
+            f.write_text(title + "\n", encoding="utf-8")
             env["PR_TITLE_FILE"] = str(f)
         if body is not None:
             f = self.root / "body.md"
-            f.write_text(body)
+            f.write_text(body, encoding="utf-8")
             env["PR_BODY_FILE"] = str(f)
         if base_sha:
             env["BASE_SHA"] = base_sha
@@ -289,6 +311,8 @@ class Behavior(unittest.TestCase):
             cwd=self.root,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
 
@@ -325,9 +349,19 @@ class Behavior(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("commit-messages", result.stderr)
 
+    def test_non_ascii_commit_message_is_handled(self) -> None:
+        head = self.commit("fix(desktop): handle \u201d quote")
+        result = self.run_before_push(
+            title="fix(desktop): correct title",
+            body="## Changed tests\n\nn/a\n\n## Guard changes\n\nn/a\n",
+            base_sha=self.base_sha,
+            head_sha=head,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_two_failures_are_reported_together(self) -> None:
         head = self.commit("bad commit message")
-        (self.root / "failing").write_text("rust-layout test-hygiene")
+        (self.root / "failing").write_text("quick-checks agent-docs")
         result = self.run_before_push(
             title="Bad Title",
             body="## Changed tests\n\nn/a\n\n## Guard changes\n\nn/a\n",
@@ -337,8 +371,8 @@ class Behavior(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("semantic-title", result.stderr)
         self.assertIn("commit-messages", result.stderr)
-        self.assertIn("rust-layout", result.stderr)
-        self.assertIn("test-hygiene", result.stderr)
+        self.assertIn("quick-checks", result.stderr)
+        self.assertIn("agent-docs", result.stderr)
 
     def test_missing_title_file_skips_title_check(self) -> None:
         head = self.commit("fix(desktop): correct title")
@@ -376,6 +410,8 @@ class Behavior(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(result.returncode, 0)
         self.assertIn("before push:", result.stdout)
