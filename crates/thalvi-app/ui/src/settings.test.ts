@@ -3266,6 +3266,14 @@ describe("writing", () => {
       await settle();
       expect(notice()).toBe("writing.openings has a blank prompt for “write me an email”.");
       expect(promptOf("write me an email").value).toBe("  ");
+      const prompt = promptOf("write me an email");
+      expect(rows().textContent).not.toContain("Applied.");
+      prompt.dispatchEvent(new Event("blur"));
+      await settle();
+      expect(withEndpoint.backend.saveSettings).toHaveBeenCalledTimes(2);
+      prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(prompt.value).toBe("Email.");
+      expect(notice()).toBe("");
     });
 
     it("keeps the prompt field in the page when a blur saves an edit", async () => {
