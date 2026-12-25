@@ -369,7 +369,7 @@ async fn an_interrupted_listener_keeps_a_hold_or_reports_a_tap_before_it_resumes
             rig.server.ready();
             assert_eq!(
                 engine.capture_control(&mut frames, input).await,
-                CommandCapture::Settled(String::new())
+                CommandCapture::Failed(CaptureError::NothingHeard, None)
             );
         }
         let result = tokio::time::timeout(ms(5), engine.listen(&mut frames)).await;
