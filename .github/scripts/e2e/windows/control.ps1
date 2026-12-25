@@ -69,6 +69,24 @@ try {
     if ((Focus-NotepadEditor) -cne $before) { throw 'Control changed the Notepad text' }
   }
   Write-StepNote 'Injected Alt+C stopped a held Control final. Only the unstopped request focused the fixture. Notepad and clipboard unchanged.'
+
+  # A spoken phrase switches to Notepad while its only window is minimized.
+  $change = '{"wake":{"enabled":true},"apps":{"notepad":{"executables":["notepad.exe"]}},"scripts":[{"phrase":"switch to notepad","action":"focus_app","destination":"notepad"}]}'
+  $saved = Read-Thalvi settings set $change
+  if (!$saved.ok) { throw "Script settings refused: $($saved.error)" }
+  Wait-Until {
+    $state = Read-Thalvi state
+    $state.ok -and $state.recognizer.status -eq 'ready' -and $state.state -in 'listening', 'failed'
+  } 'the wake listener'
+  $script:owned.Refresh()
+  $notepad = $script:owned.MainWindowHandle
+  [void][Windows]::ShowWindow($notepad, 6)
+  Wait-Until { [Windows]::IsIconic($notepad) -and [Windows]::Foreground() -ne $notepad } 'Notepad to be minimized'
+  Set-Content -LiteralPath $reply -Value 'switch to notepad do that' -Encoding ascii
+  $fed = Read-Thalvi feed $wav
+  if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
+  Wait-Until { ![Windows]::IsIconic($notepad) -and [Windows]::Foreground() -eq $notepad } 'the spoken switch to restore the minimized Notepad'
+  Write-StepNote 'A spoken phrase restored the minimized Notepad and brought it to the front.'
 } finally {
   if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
   Stop-Process -Id $player.Id -Force -ErrorAction SilentlyContinue

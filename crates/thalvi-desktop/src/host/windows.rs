@@ -851,15 +851,17 @@ impl<A: Win32> Host for Windows<A> {
             .transpose()?;
         let (window, process) = self
             .api
-            .top_level_windows()
+            .app_windows()
             .into_iter()
-            .find_map(|window| {
+            .filter_map(|window| {
                 let process = self.api.process(window)?;
                 app.executables
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(&process.identity.executable))
                     .then_some((window, process))
             })
+            // The first of the most recent ones that are open, else of the minimized ones.
+            .min_by_key(|(window, _)| self.api.minimized(*window))
             .ok_or_else(|| {
                 nothing_typed("That app is not open, so Thalvi could not switch to it.")
             })?;
@@ -1030,6 +1032,7 @@ mod tests {
         foreground_reads: usize,
         processes: HashMap<Hwnd, Process>,
         stack: Vec<Hwnd>,
+        minimized: Vec<Hwnd>,
         /// Window that `focus` brings to the front; `None` when Windows refuses.
         focus_grants: Option<Hwnd>,
         /// Durations of the foreground polls; the fake clock never actually waits.
@@ -1143,10 +1146,12 @@ mod tests {
         fn app_windows(&self) -> Vec<Hwnd> {
             self.read(|state| state.stack.clone())
         }
-        fn minimized(&self, _window: Hwnd) -> bool {
-            false
+        fn minimized(&self, window: Hwnd) -> bool {
+            self.read(|state| state.minimized.contains(&window))
         }
-        fn restore(&self, _window: Hwnd) {}
+        fn restore(&self, window: Hwnd) {
+            self.with(|state| state.minimized.retain(|other| *other != window));
+        }
         fn foreground_window(&self, window: Hwnd) {
             self.with(|state| {
                 state.focused.push(window);
@@ -1825,30 +1830,54 @@ mod tests {
 
     #[test]
     fn switching_to_an_app_takes_its_most_recent_window_and_presses_the_shortcut() {
-        let desktop = windows(Fake::desktop());
-        desktop.api.with(|state| state.focus_grants = Some(OTHER));
-        let shortcut = Shortcut {
-            modifiers: vec![Modifier::Ctrl, Modifier::Shift],
-            key: "k".to_owned(),
-        };
+        for (case, minimized, chosen) in [
+            ("none minimized", vec![], OTHER),
+            ("only window minimized", vec![OTHER], OTHER),
+            ("open before minimized", vec![OTHER], EDITOR),
+        ] {
+            let desktop = windows(Fake::desktop());
+            desktop.api.with(|state| {
+                state.focus_grants = Some(chosen);
+                state.minimized = minimized;
+                if case == "only window minimized" {
+                    state.stack.retain(|window| *window != EDITOR);
+                }
+            });
+            let shortcut = Shortcut {
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                key: "k".to_owned(),
+            };
 
-        let target = desktop
-            .focus_app(&app(&["t3 code.EXE"], Some(shortcut)))
-            .unwrap();
+            let target = desktop
+                .focus_app(&app(&["t3 code.EXE"], Some(shortcut)))
+                .unwrap();
 
-        assert_eq!(desktop.api.read(|state| state.focused.clone()), [OTHER]);
-        assert_eq!(target.window(), Some(OTHER));
-        assert_eq!(target.identity(), Some(&identity(3, "T3 Code.exe")));
-        let expected: Vec<KeyEvent> = [
-            tap(0x11)[0],
-            tap(0x10)[0],
-            virtual_tap(0x4B)[0],
-            virtual_tap(0x4B)[1],
-            tap(0x10)[1],
-            tap(0x11)[1],
-        ]
-        .to_vec();
-        assert_eq!(desktop.api.read(|state| state.sent.clone()), [expected]);
+            desktop.api.read(|state| {
+                assert_eq!(state.focused, [chosen], "{case}");
+                assert!(!state.minimized.contains(&chosen), "{case}");
+            });
+            assert_eq!(target.window(), Some(chosen), "{case}");
+            let pid = if chosen == OTHER { 3 } else { 2 };
+            assert_eq!(
+                target.identity(),
+                Some(&identity(pid, "T3 Code.exe")),
+                "{case}"
+            );
+            let expected: Vec<KeyEvent> = [
+                tap(0x11)[0],
+                tap(0x10)[0],
+                virtual_tap(0x4B)[0],
+                virtual_tap(0x4B)[1],
+                tap(0x10)[1],
+                tap(0x11)[1],
+            ]
+            .to_vec();
+            assert_eq!(
+                desktop.api.read(|state| state.sent.clone()),
+                [expected],
+                "{case}"
+            );
+        }
     }
 
     #[test]
