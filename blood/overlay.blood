@@ -220,9 +220,12 @@ pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock
         .Failed(_) => FAILED_MS
         _ => return
     }
-    if since_ms(o.changed) < shown { return }
+    if since_ms(o.changed) >= shown { o.clear() }
+}
+
+/// Goes back to rest, with nothing shown. A failure is over with its message.
+pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys } {
     if o.visible { o.hide() }
-    // A failure is over with its message.
     o.stage = .Done("")
     o.tray.show(o.rest, o.can_copy)
 }
