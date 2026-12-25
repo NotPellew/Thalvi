@@ -600,8 +600,7 @@ function Invoke-FileDelivery {
     $afterPaste = [Windows]::ForegroundClass()
     if ($learningOn.error) {
       $null = [Windows]::StopForegroundLog()
-      Write-StepNote "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
-      Write-StepNote "Delivery timing comparison: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
+      throw "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
     } else {
       $injectError = ''
       $focusLost = ''
@@ -614,6 +613,9 @@ function Invoke-FileDelivery {
         if ($beforeEdit -ne 'Notepad') { $focusLost = $beforeEdit; throw 'focus left Notepad' }
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
+        # A paste that continues another starts with a space, which is not part of the first word.
+        $lead = $original.Length - $original.TrimStart().Length
+        if ($lead) { [System.Windows.Forms.SendKeys]::SendWait("{RIGHT $lead}") }
         [System.Windows.Forms.SendKeys]::SendWait('^+{RIGHT}')
         [System.Windows.Forms.SendKeys]::SendWait('Zed ')
         Add-Step 'keys sent'
@@ -642,7 +644,11 @@ function Invoke-FileDelivery {
         throw "Focus left Notepad between the paste and the edit, which ends the field watch. Foreground after the paste: $afterPaste; before the edit: $focusLost. Last field watch (outcome/end): $(Get-LearnOutcome $metrics)."
       }
       if ($injectError) {
-        Write-StepNote "Correction check: not run. The session could not edit the field and move focus. $injectError"
+        $skipped = "Correction check: not run. The session could not edit the field and move focus. $injectError"
+        # The only reasons that leave the job green: Windows decides who may take the foreground.
+        $mayNotRun = @('The taskbar could not be brought to the front.')
+        if (-not ($mayNotRun | Where-Object { $injectError.StartsWith($_) })) { throw $skipped }
+        Write-StepNote $skipped
       } else {
         try {
           Wait-Until {
@@ -664,7 +670,7 @@ function Invoke-FileDelivery {
             throw "A watched field reached $name"
           }
         }
-        Write-StepNote "Correction check: passed. History's newest entry has the edited text and the watch recorded corrected."
+        Write-StepNote "Correction check: passed. History's newest entry has the edited text and the watch recorded corrected. Neither app log holds the watched field."
       }
 
       Set-CorrectionLearning $false
