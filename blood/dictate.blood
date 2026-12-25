@@ -450,11 +450,13 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             if event.action == .Audio {
                 stats.summarize()
                 record_clip(settings, start, event, file, keys, mut source, mut packet, mut overlay)?
+                source.forget()
                 framer = Framer.new(source.rate(), SAMPLE_RATE)
                 listen_afresh(mut detector, mut stats)
                 continue
             }
             start.key = .Some(event)
+            source.rewind()
         }
         stats.summarize()
         let capture = Capture.start(start.key, if uses_mic { "microphone" } else { "file" }, settings.entry, source.rate())
@@ -473,7 +475,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             _ => ?
         }
         Capture.save(move capture)
-        // What was dictated must not count toward the wake word.
+        // What was dictated must count neither toward the wake word nor as the start of the next one.
+        source.forget()
         framer = Framer.new(source.rate(), SAMPLE_RATE)
         listen_afresh(mut detector, mut stats)
     }
@@ -768,6 +771,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             }
             if event.down && hands_free && event.action != .PasteLast && event.mode.ends() {
                 ends = true
+                let_go_at = event.at
                 capture.let_go(if event.mode == .Stop { "stopped" } else { "toggled" }, event.at)
             } else if event.down && event.action != .PasteLast { refused_key("capturing", .None) }
         }
@@ -775,6 +779,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             if !tapped {
                 capture.let_go("released", let_go_at)
                 ended = std.sys.Clock.now()
+                catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)?
                 complete = finish(mut session, mut framer, mut transcript, mut capture, mut overlay, ended)?
                 break
             }
@@ -786,6 +791,8 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             give_back(mut pasted)
             if ends {
                 ended = std.sys.Clock.now()
+                // While it is deaf, the rest holds the sound that answers the wake word.
+                if !deaf { catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)? }
                 complete = finish(mut session, mut framer, mut transcript, mut capture, mut overlay, ended)?
                 if endings.find(transcript.text()) is .Some((ending, _)) { due = .Phrase(ending) }
                 break
@@ -1129,6 +1136,14 @@ priv fn stop_forgotten(limit: str, endings: Endings, transcript: Transcript, mut
     let note = if copied { "Stopped after $limit. The text is copied." } else { "Stopped after $limit." }
     overlay.show(.Failed(note.clone()), transcript)
     std.sys.Stdio.write_out("$note\n")?
+}
+
+/// Takes in what was said before the end and not read yet: connecting can take longer than the whole dictation.
+priv fn catch_up(mut session: Hearing, mut framer: Framer, mut capture: Capture, samples: [f32]) needs { Network } fails { SpeechError } {
+    let pcm: Vec<i16> = []
+    capture.hear(samples)
+    framer.push(samples) { frame => for s in frame { pcm.push(s) } }
+    session.send(pcm)?
 }
 
 /// Waits for the text of everything said before `released`; false when the server never finished it.

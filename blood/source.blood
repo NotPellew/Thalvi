@@ -5,6 +5,9 @@ pub const MAX_PACKET: u64 = 192_000
 
 priv const PACKET_TIMEOUT_MS: u32 = 500
 
+/// How much from before a press belongs to the dictation, as with Thalvi: people start to speak as the key goes down.
+priv const LEAD_MS: u64 = 480
+
 /// The microphone is open but has stopped delivering audio.
 @derive(Copy)
 pub struct MicStalled {}
@@ -15,6 +18,24 @@ pub linear struct Source {
     /// Samples already played from a recording, and when it started.
     priv at: u64 = 0
     priv started: u64
+    priv past: Past = Past {}
+    /// What the next reads return before anything new.
+    priv again: Vec<f32> = []
+}
+
+/// The last samples that were read: a ring once it is full.
+priv struct Past {
+    samples: Vec<f32> = []
+    oldest: u64 = 0
+}
+
+priv fn Past.add(mut p: Past, samples: [f32], room: u64) {
+    for s in samples {
+        if p.samples.len() < room { p.samples.push(s) } else {
+            p.samples[p.oldest] = s
+            p.oldest = (p.oldest + 1) % room
+        }
+    }
 }
 
 linear enum Input {
@@ -51,8 +72,59 @@ pub fn Source.rate(s: Source) -> u32 {
     }
 }
 
+/// Has the next reads return the last `LEAD_MS` again.
+pub fn Source.rewind(mut s: Source) {
+    let past = std.mem.replace(mut s.past, Past {})
+    s.again = owned(past.samples[past.oldest..past.samples.len()])
+    append(mut s.again, past.samples[0..past.oldest])
+}
+
+/// Has the next dictation begin no earlier than now.
+pub fn Source.forget(mut s: Source) {
+    s.past = Past {}
+    s.again.clear()
+}
+
+/// Copies the next samples to be read again into `out` and returns how many there were.
+priv fn Source.repeat(mut s: Source, mut out: Vec<f32>) -> u64 {
+    let n = std.num.min(s.again.len(), out.len())
+    for i in 0..n { out[i] = s.again[i] }
+    s.again = owned(s.again[n..s.again.len()])
+    n
+}
+
+/// Everything heard until `until` that was not read yet, without waiting.
+pub fn Source.rest(mut s: Source, mut packet: Vec<f32>, until: u64) -> Vec<f32> needs { MicSys, std.sys.Clock } fails { MicError } {
+    let out: Vec<f32> = []
+    while true {
+        let got = s.repeat(mut packet)
+        if got == 0 {
+            got = match s.input {
+                .Live(mic) => mic.read(mut packet, 0)?
+                .Recording(clip) => played(clip, s.at, s.started, mut packet)
+                .Closed => 0
+            }
+            s.at += got
+        }
+        if got == 0 { break }
+        append(mut out, packet[0..got])
+    }
+    let late = (std.sys.Clock.now() - until) / 1_000_000 * s.rate().to_u64() / 1_000
+    owned(out[0..out.len() - std.num.min(late, out.len())])
+}
+
+/// What is due of a recording by now. Goes by the clock, because Windows can sleep half as long again as asked.
+priv fn played(clip: audio.WavClip, at: u64, started: u64, mut out: Vec<f32>) -> u64 needs { std.sys.Clock } {
+    let due = (std.sys.Clock.now() - started) / 1_000_000 * clip.sample_rate.to_u64() / 1_000
+    let n = std.num.min(due - at, out.len())
+    for i in 0..n { out[i] = if at + i < clip.samples.len() { clip.samples[at + i] } else { 0.0 } }
+    n
+}
+
 /// Waits for the next packet, copies it into `out` and returns its length.
 pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, Recording, std.sys.Clock } fails { MicError, MicStalled } {
+    let repeated = s.repeat(mut out)
+    if repeated > 0 { return repeated }
     let got = match s.input {
         .Live(mic) => {
             let n = mic.read(mut out, PACKET_TIMEOUT_MS)?
@@ -65,22 +137,17 @@ pub fn Source.read(mut s: Source, mut out: Vec<f32>) -> u64 needs { MicSys, Reco
         }
         .Recording(clip) => {
             std.sys.Clock.sleep(std.time.millis(10))
-            // By the clock: Windows can sleep half as long again as asked.
-            let due = (std.sys.Clock.now() - s.started) / 1_000_000 * clip.sample_rate.to_u64() / 1_000
-            let n = std.num.min(due - s.at, out.len())
-            for i in 0..n {
-                out[i] = if s.at + i < clip.samples.len() { clip.samples[s.at + i] } else { 0.0 }
-            }
-            n
+            played(clip, s.at, s.started, mut out)
         }
         .Closed => { std.sys.Clock.sleep(std.time.millis(20)); 0 }
     }
     s.at += got
+    s.past.add(out[0..got], s.rate().to_u64() * LEAD_MS / 1_000)
     got
 }
 
 pub fn Source.close(move s: Source) needs { MicSys } {
-    let Source { input, at: _, started: _ } = move s
+    let Source { input, at: _, started: _, past: _, again: _ } = move s
     match move input {
         .Live(mic) => Mic.close(move mic)
         .Recording(_) => ()

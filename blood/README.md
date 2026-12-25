@@ -6,7 +6,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 ## Works
 
 - **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while the key is held,
-  then pastes the text if the same window is still in front, and otherwise only copies it.
+  then pastes the text if the same window is still in front, and otherwise only copies it. As with Thalvi, the 480 ms before the
+  press belong to it (`source.blood`); a recording to be pasted as a file begins at the press.
 - **Wake word:** "Hey Thalvi" starts a hands-free dictation. `wake.blood` runs openWakeWord's three models in pure Blood
   (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. "Hey Mycroft" and "Hey Jarvis" work too. It
   shares Thalvi's models and downloads missing ones in the background (`models.blood`). It takes the wake word, the
@@ -126,8 +127,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Updates: the code is there and switched off. See [Packages](#packages).
 - Whisper Turbo, and the graphics card for speech models.
 - The settings `desktop_control` and `control_key`: Blood has no Control key.
-- In the recordings: the 480 ms before a key was pressed, which Blood does not keep; the device's part of a sound's delay and the
-  stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
+- In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
   `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.
 - In the overlay: kerning, scripts that need shaping, Chinese, Japanese and Korean, and coloured emoji.

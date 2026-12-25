@@ -1,0 +1,62 @@
+namespace thalvi
+
+/// Waits, then reads all that is due.
+priv fn hear(mut s: Source, ms: i64) -> Vec<f32> needs { MicSys, Recording, std.sys.Clock, std.sys.Clock.TestControl } fails { MicError, MicStalled } {
+    let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
+    std.sys.Clock.Test.advance(std.time.millis(ms))
+    let got = s.read(mut packet)?
+    owned(packet[0..got])
+}
+
+/// A recording whose samples count up, one each millisecond.
+priv fn counting() -> Source needs { std.sys.Clock } {
+    let samples: Vec<f32> = []
+    for i in 0..10_000u64 { samples.push(i.to_f32()) }
+    Source.recording(audio.WavClip { samples, sample_rate: 1_000, source_channels: 1, bits_per_sample: 16 })
+}
+
+test "a press hears the 480 ms before it once, and then goes on without a gap" {
+    // How long was listened before the press, and how much of that counts.
+    for (before, lead) in [(100i64, 100u64), (2_000, 480)] {
+        provide { std.sys.Clock.Test, MicSys, Recording.Off } {
+            let source = counting()
+            defer Source.close(move source)
+            let heard: u64 = 0
+            for _ in 0..4 { heard += hear(mut source, before / 4)?.len() }
+            source.rewind()
+            let first = hear(mut source, 0)?
+            let second = hear(mut source, 50)?
+            assert first.len() >= lead && first.len() <= 480
+            assert first[first.len() - 1] == (heard - 1).to_f32() && first[0] == (heard - first.len()).to_f32()
+            assert second[0] == heard.to_f32()
+        }
+    }
+}
+
+test "the next dictation has nothing of the one before" {
+    provide { std.sys.Clock.Test, MicSys, Recording.Off } {
+        let source = counting()
+        defer Source.close(move source)
+        let heard = hear(mut source, 1_000)?.len()
+        source.forget()
+        heard += hear(mut source, 20)?.len()
+        source.rewind()
+        assert hear(mut source, 0)?[0] >= 1_000.0
+    }
+}
+
+test "a key let go while connecting leaves what was said until then" {
+    provide { std.sys.Clock.Test, MicSys, Recording.Off } {
+        let source = counting()
+        defer Source.close(move source)
+        let heard = hear(mut source, 1_000)?.len()
+        source.rewind()
+        std.sys.Clock.Test.advance(std.time.millis(300))
+        let released = std.sys.Clock.now()
+        std.sys.Clock.Test.advance(std.time.millis(700))
+        let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
+        let rest = source.rest(mut packet, released)?
+        // The lead and the 300 ms, without the 700 ms after the release. Reading takes 10 ms of the test's clock.
+        assert rest[0] == (heard - 480).to_f32() && rest.len() >= 770 && rest.len() <= 780
+    }
+}
