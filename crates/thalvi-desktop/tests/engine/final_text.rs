@@ -110,6 +110,15 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
         None,
     ),
     (
+        "a hashtag before a number by default",
+        "{}",
+        CaptureRoute::Paste,
+        "paste that",
+        "see hashtag 1195 please",
+        "see #1195 please",
+        None,
+    ),
+    (
         "spoken commands between replacements and numbers",
         r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"alias","written":"two comma"}]},"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
         CaptureRoute::Paste,
@@ -143,6 +152,15 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
         "do that",
         "open tab three",
         "open tab three",
+        None,
+    ),
+    (
+        "a task keeps its hashtag",
+        r#"{"scripts":[{"phrase":"open hashtag 3","action":"open_url","destination":"https://example.com/"}]}"#,
+        CaptureRoute::Task,
+        "do that",
+        "open hashtag 3",
+        "open hashtag 3",
         None,
     ),
     (
@@ -232,6 +250,13 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
                 ),
                 (
                     None,
+                    false,
+                    None,
+                    "see hashtag eleven ninety five",
+                    "see #1195",
+                ),
+                (
+                    None,
                     true,
                     None,
                     "I have fifteen issues new line Thanks",
@@ -285,6 +310,7 @@ async fn a_submit_confirms_the_formatted_text_that_is_then_accepted() {
         .run_until(async {
             for (config, said, expected) in [
                 ("{}", "I have fifteen open issues submit", "I have 15 open issues"),
+                ("{}", "look at PR hashtag eleven ninety five submit", "look at PR #1195"),
                 (
                     r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"GitHub","written":"Changed twice"}]}}"#,
                     "push two fixes to get hub submit",
