@@ -1,6 +1,8 @@
 //! Writes samples of every message Settings receives to `ui/src/contract.samples.ts`, where
 //! `npm run typecheck` compares them with the handwritten `contract.ts`.
 
+mod optional;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -257,7 +259,7 @@ fn read<T: DeserializeOwned>(file: Value) -> T {
 
 values! {
     WakeConfig: [read(json!({})), read(json!({"enabled": false}))],
-    EndingPauses: [read(json!({}))],
+    EndingPauses: [read(json!({})), read(json!({"paste": 0, "submit": 0, "task": 0}))],
     CaptureLimits: [read(json!({}))],
     Endings: [read(Ending::samples().into_iter().map(|ending| (format!("{ending:?}"), json!(ending))).collect())],
     HistoryConfig: [read(json!({})), read(json!({"enabled": false, "limit": 1}))],
@@ -338,68 +340,87 @@ fn scripts(app: &App) -> Vec<Script> {
     .into()
 }
 
-/// What `get_settings` sends.
-fn settings() -> Vec<Value> {
-    rows(|row| {
-        let app: App = row.pick();
-        let config = DesktopConfig {
-            wake: row.pick(),
-            cues: row.pick(),
-            ending_pause: row.pick(),
-            capture_limits: row.pick(),
-            endings: row.pick(),
-            stt: row.pick(),
-            scripts: scripts(&app),
-            apps: BTreeMap::from([("app".to_owned(), app)]),
-            overlay: row.pick(),
-            microphone: row.pick(),
-            look: row.pick(),
-            color_scheme: row.pick(),
-            update_channel: row.pick(),
-            recordings: row.pick(),
-            history: row.pick(),
-            start_at_login: row.pick(),
-            show_in_menu: row.pick(),
-            keys: row.pick(),
-            desktop_control: row.pick(),
-            control_key: row.pick(),
-            audio: row.pick(),
-            writing: row.pick(),
-            gnome_paste: row.pick(),
-        };
-        settings_json(&config).unwrap()
-    })
+impl Sample for DesktopConfig {
+    fn samples() -> Vec<Self> {
+        rows(|row| {
+            let app: App = row.pick();
+            Self {
+                wake: row.pick(),
+                cues: row.pick(),
+                ending_pause: row.pick(),
+                capture_limits: row.pick(),
+                endings: row.pick(),
+                stt: row.pick(),
+                scripts: scripts(&app),
+                apps: BTreeMap::from([("app".to_owned(), app)]),
+                overlay: row.pick(),
+                microphone: row.pick(),
+                look: row.pick(),
+                color_scheme: row.pick(),
+                update_channel: row.pick(),
+                recordings: row.pick(),
+                history: row.pick(),
+                start_at_login: row.pick(),
+                show_in_menu: row.pick(),
+                keys: row.pick(),
+                desktop_control: row.pick(),
+                control_key: row.pick(),
+                audio: row.pick(),
+                writing: row.pick(),
+                gnome_paste: row.pick(),
+            }
+        })
+    }
 }
 
-fn messages<T: Sample + Serialize>() -> Vec<Value> {
-    T::samples()
-        .into_iter()
-        .map(|sample| json!(sample))
-        .collect()
+/// The samples of one message as it is sent, and its optional fields they do not show both ways.
+struct Message {
+    samples: Vec<Value>,
+    one_sided: Vec<String>,
+}
+
+impl Message {
+    fn new<T: Sample + Serialize>(sent: impl Fn(&T) -> Value) -> Self {
+        let samples = T::samples();
+        Self {
+            one_sided: optional::one_sided(&samples),
+            samples: samples.iter().map(sent).collect(),
+        }
+    }
+
+    fn of<T: Sample + Serialize>() -> Self {
+        Self::new(|sample: &T| json!(sample))
+    }
 }
 
 /// The samples of each message, under its name in `contract.ts`.
-fn samples() -> BTreeMap<&'static str, Vec<Value>> {
+fn messages() -> BTreeMap<&'static str, Message> {
     BTreeMap::from([
-        ("AudioStatus", messages::<AudioStatus>()),
-        ("BuildInfo", messages::<BuildInfo>()),
-        ("ChatModelInfo", messages::<chat::Info>()),
-        ("CurrentApp", messages::<CurrentApp>()),
-        ("DownloadRejection", messages::<DownloadFailed>()),
-        ("Draft", messages::<DraftView>()),
-        ("HistoryEntry", messages::<Entry>()),
-        ("KeyDefaults", messages::<KeyDefaults>()),
-        ("Learning", messages::<LearningView>()),
-        ("Level", messages::<Level>()),
-        ("PasteKeysState", messages::<PasteKeys>()),
-        ("PendingModel", messages::<PendingModel>()),
-        ("Settings", settings()),
-        ("SpeechModelInfo", messages::<SpeechModelInfo>()),
-        ("SpeechModelProgress", messages::<SpeechModelProgress<'_>>()),
-        ("Status", messages::<Status>()),
-        ("SwitchState", messages::<SwitchState>()),
-        ("UpdateState", messages::<Snapshot>()),
-        ("WakeModelInfo", messages::<WakeModelInfo>()),
+        ("AudioStatus", Message::of::<AudioStatus>()),
+        ("BuildInfo", Message::of::<BuildInfo>()),
+        ("ChatModelInfo", Message::of::<chat::Info>()),
+        ("CurrentApp", Message::of::<CurrentApp>()),
+        ("DownloadRejection", Message::of::<DownloadFailed>()),
+        ("Draft", Message::of::<DraftView>()),
+        ("HistoryEntry", Message::of::<Entry>()),
+        ("KeyDefaults", Message::of::<KeyDefaults>()),
+        ("Learning", Message::of::<LearningView>()),
+        ("Level", Message::of::<Level>()),
+        ("PasteKeysState", Message::of::<PasteKeys>()),
+        ("PendingModel", Message::of::<PendingModel>()),
+        (
+            "Settings",
+            Message::new(|config| settings_json(config).unwrap()),
+        ),
+        ("SpeechModelInfo", Message::of::<SpeechModelInfo>()),
+        (
+            "SpeechModelProgress",
+            Message::of::<SpeechModelProgress<'_>>(),
+        ),
+        ("Status", Message::of::<Status>()),
+        ("SwitchState", Message::of::<SwitchState>()),
+        ("UpdateState", Message::of::<Snapshot>()),
+        ("WakeModelInfo", Message::of::<WakeModelInfo>()),
     ])
 }
 
@@ -436,9 +457,9 @@ fn ui(file: &str) -> PathBuf {
 #[test]
 fn the_samples_settings_is_checked_against_are_what_the_app_sends() {
     let path = ui("contract.samples.ts");
-    let sections: Vec<(&str, String)> = samples()
+    let sections: Vec<(&str, String)> = messages()
         .into_iter()
-        .map(|(name, samples)| (name, typescript(name, samples)))
+        .map(|(name, message)| (name, typescript(name, message.samples)))
         .collect();
     let current = sections
         .iter()
@@ -472,7 +493,25 @@ fn every_message_type_the_settings_window_reads_has_samples() {
         .filter(|name| name.starts_with(char::is_uppercase) && *name != "ArrayBuffer")
         .collect();
     assert!(!read.is_empty());
-    let sampled = samples().into_keys().collect();
+    let sampled = messages().into_keys().collect();
     let missing: Vec<_> = read.difference(&sampled).collect();
-    assert!(missing.is_empty(), "{missing:?} need samples in samples()");
+    assert!(missing.is_empty(), "{missing:?} need samples in messages()");
+}
+
+#[test]
+fn every_optional_field_is_sampled_left_out_and_filled_in() {
+    // Settings always shows the keys; only the file leaves out the desktop's defaults.
+    let shown = ["FileForm.keys", "FileForm.control_key"];
+    let one_sided: Vec<String> = messages()
+        .into_iter()
+        .flat_map(|(name, message)| {
+            message
+                .one_sided
+                .into_iter()
+                .map(move |field| (name, field))
+        })
+        .filter(|(_, field)| !shown.iter().any(|shown| field.starts_with(shown)))
+        .map(|(name, field)| format!("{name}: {field}"))
+        .collect();
+    assert!(one_sided.is_empty(), "add samples: {one_sided:#?}");
 }
