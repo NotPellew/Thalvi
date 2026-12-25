@@ -11,8 +11,14 @@ export const AudioStatus = [
     "selected": null
   },
   {
-    "active": "text",
+    "active": "",
     "paused": true,
+    "problem": "",
+    "selected": ""
+  },
+  {
+    "active": "text",
+    "paused": false,
     "problem": "text",
     "selected": "text"
   }
@@ -31,6 +37,15 @@ export const BuildInfo = [
   {
     "kind": "test",
     "test": {
+      "badge": "Test build · PR #0 · ",
+      "commit": "",
+      "pr": 0,
+      "prUrl": "https://github.com/NotPellew/Thalvi/pull/0"
+    }
+  },
+  {
+    "kind": "test",
+    "test": {
       "badge": "Test build · PR #1 · text",
       "commit": "text",
       "pr": 1,
@@ -43,15 +58,15 @@ export type BuildInfoMatches = Matches<Mismatch<"BuildInfo", Contract.BuildInfo,
 export const ChatModelInfo = [
   {
     "build": "vulkan",
-    "build_label": "text",
+    "build_label": "",
     "languages": [
       "en"
     ],
-    "license": "text",
+    "license": "",
     "model_installed": false,
     "runtime_installed": false,
-    "size": 1,
-    "title": "text"
+    "size": 0,
+    "title": ""
   },
   {
     "build": "cpu",
@@ -70,6 +85,10 @@ export type ChatModelInfoMatches = Matches<Mismatch<"ChatModelInfo", Contract.Ch
 
 export const CurrentApp = [
   {
+    "app": "",
+    "title": ""
+  },
+  {
     "app": "text",
     "title": "text"
   }
@@ -79,10 +98,11 @@ export type CurrentAppMatches = Matches<Mismatch<"CurrentApp", Contract.CurrentA
 export const DownloadRejection = [
   {
     "causes": [],
-    "message": "text"
+    "message": ""
   },
   {
     "causes": [
+      "",
       "text"
     ],
     "message": "text"
@@ -93,42 +113,42 @@ export type DownloadRejectionMatches = Matches<Mismatch<"DownloadRejection", Con
 export const Draft = [
   {
     "corrected": null,
-    "id": 1,
+    "id": 0,
     "newerWaiting": false,
-    "original": "text",
+    "original": "",
     "outcome": "delivered",
     "raw": null,
     "target": null,
-    "text": "text"
+    "text": ""
   },
   {
-    "corrected": "text",
+    "corrected": "",
     "id": 1,
     "newerWaiting": true,
     "original": "text",
     "outcome": "cancelled",
-    "raw": "text",
-    "target": "text",
-    "text": "text"
-  },
-  {
-    "corrected": null,
-    "id": 1,
-    "newerWaiting": false,
-    "original": "text",
-    "outcome": "failed",
-    "raw": null,
-    "target": null,
+    "raw": "",
+    "target": "",
     "text": "text"
   },
   {
     "corrected": "text",
+    "id": 0,
+    "newerWaiting": false,
+    "original": "",
+    "outcome": "failed",
+    "raw": "text",
+    "target": "text",
+    "text": ""
+  },
+  {
+    "corrected": null,
     "id": 1,
     "newerWaiting": true,
     "original": "text",
     "outcome": "maybePartial",
-    "raw": "text",
-    "target": "text",
+    "raw": null,
+    "target": null,
     "text": "text"
   }
 ] satisfies Contract.Draft[];
@@ -136,47 +156,49 @@ export type DraftMatches = Matches<Mismatch<"Draft", Contract.Draft, (typeof Dra
 
 export const HistoryEntry = [
   {
-    "id": 1,
+    "id": 0,
     "outcome": "accepted",
     "target": null,
-    "text": "text",
-    "timestamp_ms": 1
+    "text": "",
+    "timestamp_ms": 0
   },
   {
-    "cleanup": "text",
-    "corrected": "text",
+    "cleanup": "",
+    "corrected": "",
     "id": 1,
     "outcome": "cancelled",
     "route": "paste",
-    "target": "text",
-    "text": "text",
-    "timestamp_ms": 1
-  },
-  {
-    "id": 1,
-    "outcome": "failed",
-    "route": "write",
-    "target": null,
+    "target": "",
     "text": "text",
     "timestamp_ms": 1
   },
   {
     "cleanup": "text",
     "corrected": "text",
+    "id": 0,
+    "outcome": "failed",
+    "route": "write",
+    "target": "text",
+    "text": "",
+    "timestamp_ms": 0
+  },
+  {
     "id": 1,
     "outcome": "accepted",
     "route": "submit",
-    "target": "text",
+    "target": null,
     "text": "text",
     "timestamp_ms": 1
   },
   {
-    "id": 1,
+    "cleanup": "",
+    "corrected": "",
+    "id": 0,
     "outcome": "cancelled",
     "route": "task",
-    "target": null,
-    "text": "text",
-    "timestamp_ms": 1
+    "target": "",
+    "text": "",
+    "timestamp_ms": 0
   },
   {
     "cleanup": "text",
@@ -258,18 +280,29 @@ export const Learning = [
     "suggestions": []
   },
   {
-    "limit": "text",
+    "limit": "",
     "suggestions": [
+      {
+        "heard": "",
+        "word": ""
+      },
       {
         "heard": "text",
         "word": "text"
       }
     ]
+  },
+  {
+    "limit": "text",
+    "suggestions": []
   }
 ] satisfies Contract.Learning[];
 export type LearningMatches = Matches<Mismatch<"Learning", Contract.Learning, (typeof Learning)[number]>>;
 
 export const Level = [
+  {
+    "level": 0.0
+  },
   {
     "level": 0.5
   }
@@ -286,12 +319,20 @@ export const PasteKeysState = [
   },
   {
     "kind": "offered",
+    "problem": ""
+  },
+  {
+    "kind": "offered",
     "problem": "text"
   }
 ] satisfies Contract.PasteKeysState[];
 export type PasteKeysStateMatches = Matches<Mismatch<"PasteKeysState", Contract.PasteKeysState, (typeof PasteKeysState)[number]>>;
 
 export const PendingModel = [
+  {
+    "id": "",
+    "name": ""
+  },
   {
     "id": "text",
     "name": "text"
@@ -397,9 +438,11 @@ export const Settings = [
     "apps": {
       "app": {
         "classes": [
+          "",
           "text"
         ],
         "executables": [
+          "",
           "text"
         ],
         "input_keys": [
@@ -499,7 +542,7 @@ export const Settings = [
       }
     ],
     "look": "neon",
-    "microphone": "text",
+    "microphone": "",
     "overlay": {
       "draft": true,
       "show": true
@@ -637,7 +680,7 @@ export const Settings = [
     },
     "keys": [],
     "look": "holo",
-    "microphone": null,
+    "microphone": "text",
     "overlay": {
       "draft": false,
       "show": false
@@ -716,9 +759,11 @@ export const Settings = [
     "apps": {
       "app": {
         "classes": [
+          "",
           "text"
         ],
         "executables": [
+          "",
           "text"
         ],
         "input_keys": [
@@ -818,7 +863,7 @@ export const Settings = [
       }
     ],
     "look": "gunmetal",
-    "microphone": "text",
+    "microphone": null,
     "overlay": {
       "draft": true,
       "show": true
@@ -980,7 +1025,7 @@ export const Settings = [
     },
     "keys": [],
     "look": "plain",
-    "microphone": null,
+    "microphone": "",
     "overlay": {
       "draft": false,
       "show": false
@@ -1060,9 +1105,11 @@ export const Settings = [
     "apps": {
       "app": {
         "classes": [
+          "",
           "text"
         ],
         "executables": [
+          "",
           "text"
         ],
         "input_keys": [
@@ -1284,17 +1331,17 @@ export type SettingsMatches = Matches<Mismatch<"Settings", Contract.Settings, (t
 export const SpeechModelInfo = [
   {
     "cached": false,
-    "description": "text",
+    "description": "",
     "fit": "keeps_up",
     "languages": [
       "en"
     ],
-    "license": "text",
-    "name": "text",
+    "license": "",
+    "name": "",
     "on_gpu": false,
-    "size": 1,
-    "source": "text",
-    "title": "text"
+    "size": 0,
+    "source": "",
+    "title": ""
   },
   {
     "cached": true,
@@ -1325,7 +1372,14 @@ export const SpeechModelProgress = [
     "causes": [],
     "message": null,
     "name": "text",
-    "percent": 40,
+    "percent": 0,
+    "status": "downloading"
+  },
+  {
+    "causes": [],
+    "message": null,
+    "name": "text",
+    "percent": 1,
     "status": "downloading"
   },
   {
@@ -1337,13 +1391,14 @@ export const SpeechModelProgress = [
   },
   {
     "causes": [],
-    "message": "text",
+    "message": "",
     "name": "text",
     "percent": 0,
     "status": "failed"
   },
   {
     "causes": [
+      "",
       "text"
     ],
     "message": "text",
@@ -1370,13 +1425,17 @@ export const Status = [
   },
   {
     "state": "starting",
+    "target": ""
+  },
+  {
+    "state": "starting",
     "target": "text"
   },
   {
     "state": "recordingAudio"
   },
   {
-    "committed": "text",
+    "committed": "",
     "notice": null,
     "partial": null,
     "state": "capturing",
@@ -1384,6 +1443,13 @@ export const Status = [
   },
   {
     "committed": "text",
+    "notice": "",
+    "partial": "",
+    "state": "capturing",
+    "target": ""
+  },
+  {
+    "committed": "",
     "notice": "text",
     "partial": "text",
     "state": "capturing",
@@ -1391,11 +1457,11 @@ export const Status = [
   },
   {
     "copies": false,
-    "pauseMs": 1,
+    "pauseMs": 0,
     "route": "paste",
     "state": "pending",
     "target": null,
-    "text": "text",
+    "text": "",
     "waitingForQuiet": false
   },
   {
@@ -1403,17 +1469,17 @@ export const Status = [
     "pauseMs": 1,
     "route": "write",
     "state": "pending",
-    "target": "text",
+    "target": "",
     "text": "text",
     "waitingForQuiet": true
   },
   {
     "copies": false,
-    "pauseMs": 1,
+    "pauseMs": 0,
     "route": "submit",
     "state": "pending",
-    "target": null,
-    "text": "text",
+    "target": "text",
+    "text": "",
     "waitingForQuiet": false
   },
   {
@@ -1421,32 +1487,41 @@ export const Status = [
     "pauseMs": 1,
     "route": "task",
     "state": "pending",
-    "target": "text",
+    "target": null,
     "text": "text",
     "waitingForQuiet": true
   },
   {
     "copies": false,
-    "pauseMs": 1,
+    "pauseMs": 0,
     "route": "control",
     "state": "pending",
-    "target": null,
-    "text": "text",
+    "target": "",
+    "text": "",
     "waitingForQuiet": false
   },
   {
     "state": "writing",
     "target": null,
+    "text": ""
+  },
+  {
+    "state": "writing",
+    "target": "",
     "text": "text"
   },
   {
     "state": "writing",
     "target": "text",
-    "text": "text"
+    "text": ""
   },
   {
     "state": "thinking",
     "target": null
+  },
+  {
+    "state": "thinking",
+    "target": ""
   },
   {
     "state": "thinking",
@@ -1460,6 +1535,11 @@ export const Status = [
   {
     "again": true,
     "state": "startingChat",
+    "target": ""
+  },
+  {
+    "again": false,
+    "state": "startingChat",
     "target": "text"
   },
   {
@@ -1470,22 +1550,22 @@ export const Status = [
   {
     "route": "write",
     "state": "working",
-    "target": "text"
+    "target": ""
   },
   {
     "route": "submit",
     "state": "working",
-    "target": null
+    "target": "text"
   },
   {
     "route": "task",
     "state": "working",
-    "target": "text"
+    "target": null
   },
   {
     "route": "control",
     "state": "working",
-    "target": null
+    "target": ""
   },
   {
     "route": "paste",
@@ -1495,22 +1575,22 @@ export const Status = [
   {
     "route": "write",
     "state": "transcribing",
-    "target": "text"
+    "target": ""
   },
   {
     "route": "submit",
     "state": "transcribing",
-    "target": null
+    "target": "text"
   },
   {
     "route": "task",
     "state": "transcribing",
-    "target": "text"
+    "target": null
   },
   {
     "route": "control",
     "state": "transcribing",
-    "target": null
+    "target": ""
   },
   {
     "route": "paste",
@@ -1520,22 +1600,22 @@ export const Status = [
   {
     "route": "write",
     "state": "finishing",
-    "target": "text"
+    "target": ""
   },
   {
     "route": "submit",
     "state": "finishing",
-    "target": null
+    "target": "text"
   },
   {
     "route": "task",
     "state": "finishing",
-    "target": "text"
+    "target": null
   },
   {
     "route": "control",
     "state": "finishing",
-    "target": null
+    "target": ""
   },
   {
     "state": "cleaningUp",
@@ -1543,10 +1623,14 @@ export const Status = [
   },
   {
     "state": "cleaningUp",
+    "target": ""
+  },
+  {
+    "state": "cleaningUp",
     "target": "text"
   },
   {
-    "notice": "text",
+    "notice": "",
     "route": "paste",
     "state": "done",
     "target": null
@@ -1555,41 +1639,53 @@ export const Status = [
     "notice": "text",
     "route": "write",
     "state": "done",
-    "target": "text"
+    "target": ""
   },
   {
-    "notice": "text",
+    "notice": "",
     "route": "submit",
     "state": "done",
-    "target": null
+    "target": "text"
   },
   {
     "notice": "text",
     "route": "task",
     "state": "done",
-    "target": "text"
+    "target": null
   },
   {
-    "notice": "text",
+    "notice": "",
     "route": "control",
     "state": "done",
-    "target": null
+    "target": ""
   },
   {
     "causes": [],
-    "headline": "text",
+    "headline": "",
     "kind": "delivery",
-    "notice": "text",
+    "notice": "",
     "offer": null,
     "state": "failed"
   },
   {
     "causes": [
+      "",
       "text"
     ],
     "headline": "text",
     "kind": "recognizer",
     "notice": "text",
+    "offer": {
+      "name": "",
+      "title": ""
+    },
+    "state": "failed"
+  },
+  {
+    "causes": [],
+    "headline": "",
+    "kind": "other",
+    "notice": "",
     "offer": {
       "name": "text",
       "title": "text"
@@ -1597,12 +1693,8 @@ export const Status = [
     "state": "failed"
   },
   {
-    "causes": [],
-    "headline": "text",
-    "kind": "other",
-    "notice": "text",
-    "offer": null,
-    "state": "failed"
+    "notice": "",
+    "state": "loading"
   },
   {
     "notice": "text",
@@ -1620,17 +1712,27 @@ export const SwitchState = [
   {
     "kind": "available",
     "on": true,
+    "problem": ""
+  },
+  {
+    "kind": "available",
+    "on": false,
     "problem": "text"
   },
   {
     "kind": "unavailable",
     "line": null,
+    "reason": ""
+  },
+  {
+    "kind": "unavailable",
+    "line": "",
     "reason": "text"
   },
   {
     "kind": "unavailable",
     "line": "text",
-    "reason": "text"
+    "reason": ""
   }
 ] satisfies Contract.SwitchState[];
 export type SwitchStateMatches = Matches<Mismatch<"SwitchState", Contract.SwitchState, (typeof SwitchState)[number]>>;
@@ -1644,34 +1746,59 @@ export const UpdateState = [
     }
   },
   {
-    "notes": "text",
-    "notice": "text",
+    "notes": "",
+    "notice": "",
     "phase": {
       "state": "checking"
     }
   },
   {
-    "notes": null,
-    "notice": null,
+    "notes": "text",
+    "notice": "text",
     "phase": {
       "state": "upToDate"
     }
   },
   {
-    "notes": "text",
-    "notice": "text",
+    "notes": null,
+    "notice": null,
     "phase": {
       "percent": null,
       "state": "downloading",
+      "version": ""
+    }
+  },
+  {
+    "notes": "",
+    "notice": "",
+    "phase": {
+      "percent": 0,
+      "state": "downloading",
       "version": "text"
+    }
+  },
+  {
+    "notes": "text",
+    "notice": "text",
+    "phase": {
+      "percent": 1,
+      "state": "downloading",
+      "version": ""
     }
   },
   {
     "notes": null,
     "notice": null,
     "phase": {
-      "percent": 40,
-      "state": "downloading",
+      "state": "ready",
+      "version": ""
+    }
+  },
+  {
+    "notes": "",
+    "notice": "",
+    "phase": {
+      "state": "ready",
       "version": "text"
     }
   },
@@ -1679,8 +1806,8 @@ export const UpdateState = [
     "notes": "text",
     "notice": "text",
     "phase": {
-      "state": "ready",
-      "version": "text"
+      "state": "installing",
+      "version": ""
     }
   },
   {
@@ -1689,6 +1816,14 @@ export const UpdateState = [
     "phase": {
       "state": "installing",
       "version": "text"
+    }
+  },
+  {
+    "notes": "",
+    "notice": "",
+    "phase": {
+      "message": "",
+      "state": "failed"
     }
   },
   {
@@ -1703,6 +1838,14 @@ export const UpdateState = [
     "notes": null,
     "notice": null,
     "phase": {
+      "message": "",
+      "state": "unsupported"
+    }
+  },
+  {
+    "notes": "",
+    "notice": "",
+    "phase": {
       "message": "text",
       "state": "unsupported"
     }
@@ -1713,10 +1856,10 @@ export type UpdateStateMatches = Matches<Mismatch<"UpdateState", Contract.Update
 export const WakeModelInfo = [
   {
     "cached": false,
-    "name": "text",
-    "size": 1,
-    "threshold": 0.5,
-    "title": "text"
+    "name": "",
+    "size": 0,
+    "threshold": 0.0,
+    "title": ""
   },
   {
     "cached": true,

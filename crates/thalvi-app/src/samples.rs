@@ -104,14 +104,15 @@ macro_rules! values {
     };
 }
 
+// Each starts with its empty value, which a field's `skip_serializing_if` may leave out.
 values! {
     bool: [false, true],
-    u8: [40],
-    u32: [1],
-    u64: [1],
-    f32: [0.5],
-    String: ["text".to_owned()],
-    &'static str: ["text"],
+    u8: [0, 1],
+    u32: [0, 1],
+    u64: [0, 1],
+    f32: [0.0, 0.5],
+    String: [String::new(), "text".to_owned()],
+    &'static str: ["", "text"],
     &'static [&'static str]: [&["en"]],
     KeyName: [KeyName::f11()],
     Shortcut: [Shortcut { modifiers: Vec::new(), key: "k".to_owned() }],
