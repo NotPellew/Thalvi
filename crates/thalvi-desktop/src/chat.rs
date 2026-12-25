@@ -19,6 +19,14 @@ pub mod fakes;
 /// How often a starting server is asked whether it is ready.
 const POLL: Duration = Duration::from_millis(100);
 
+/// A client that reaches this computer's own server directly, ignoring any proxy a user set.
+fn local_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("a client without a proxy")
+}
+
 /// How long after a broken connection the server is given to show that it exited.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -442,7 +450,7 @@ impl Launch for Spawn {
         Ok(Box::new(Child {
             process: command.spawn()?,
             health: format!("http://127.0.0.1:{port}/health"),
-            client: reqwest::Client::new(),
+            client: local_client(),
         }))
     }
 }
@@ -493,6 +501,8 @@ pub struct Ready {
     pub endpoint: Endpoint,
     /// How long it took from spawn to its first healthy answer, when this call saw that.
     pub started: Option<Duration>,
+    /// The client that reaches this server, ignoring any proxy.
+    pub client: reqwest::Client,
 }
 
 /// Why no server answers.
@@ -627,6 +637,7 @@ impl Chat {
             return Ok(Ready {
                 endpoint,
                 started: None,
+                client: local_client(),
             });
         }
         starting(server.again);
@@ -636,6 +647,7 @@ impl Chat {
                 return Ok(Ready {
                     endpoint,
                     started: Some(server.spawned.elapsed()),
+                    client: local_client(),
                 });
             }
             if server.process.exited() || server.spawned.elapsed() >= Duration::from_secs(60) {
@@ -1023,6 +1035,86 @@ mod tests {
             );
             assert_eq!(files.runtime.sha256.len(), 64);
         }
+    }
+
+    /// Child process entry point for the proxy test; the parent sets `HTTP_PROXY` to a dead
+    /// address and `THALVI_CHAT_PROXY_CHILD` to enter here.
+    #[test]
+    #[ignore = "child process for the proxy test; needs THALVI_CHAT_PROXY_CHILD"]
+    fn proxy_child() {
+        use std::net::Ipv4Addr;
+
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+
+        if std::env::var_os("THALVI_CHAT_PROXY_CHILD").is_none() {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            let app = Router::new()
+                .route("/health", get(|| async { StatusCode::OK }))
+                .route(
+                    "/v1/chat/completions",
+                    post(|| async { "data: [DONE]\n\n" }),
+                );
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let client = local_client();
+            let health = client
+                .get(format!("http://127.0.0.1:{port}/health"))
+                .send()
+                .await;
+            assert!(
+                health.as_ref().is_ok_and(|response| response.status().is_success()),
+                "the health check reaches the local server despite the proxy: {health:?}"
+            );
+            let chat = client
+                .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .send()
+                .await;
+            assert!(
+                chat.as_ref().is_ok_and(|response| response.status().is_success()),
+                "a chat request reaches the local server despite the proxy: {chat:?}"
+            );
+
+            let default = reqwest::Client::new()
+                .get(format!("http://127.0.0.1:{port}/health"))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await;
+            assert!(
+                default.is_err(),
+                "a default client goes through the dead proxy and fails: {default:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn requests_to_the_local_server_ignore_the_proxy() {
+        let status = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "chat::tests::proxy_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env("THALVI_CHAT_PROXY_CHILD", "1")
+            .env("http_proxy", "http://127.0.0.1:9")
+            .env("all_proxy", "http://127.0.0.1:9")
+            .stdin(Stdio::null())
+            .status()
+            .expect("child process");
+        assert!(status.success(), "the child failed: {status}");
     }
 }
 

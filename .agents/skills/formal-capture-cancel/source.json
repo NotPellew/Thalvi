@@ -103,8 +103,8 @@
     },
     "crates/thalvi-desktop/src/engine/write.rs": {
       "items": {
-        "Engine::write": "271c787a35d574b35d283a9ccb754a630ee60049f33ff1f3f84367c1b69924ee",
-        "Engine::clean": "54bf45be3304b6233dfac4fe14d0889a3758eaf0fbb9c3cad48e5f92ea6f44b2",
+        "Engine::write": "71039e4ac82771d8cf0e9f4bae075d728ea3fe765fcf863800bd6f2fb865123c",
+        "Engine::clean": "15f5a205b56f13063d4898717866dfda00defd9ae5ecfadc1dc6d4efdc0dbbd9",
         "bounded": "5f8e7b57415808be14a266a2d13b44a39926e4043b2d485d86f1efe571ed19b3"
       }
     },
