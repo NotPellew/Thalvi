@@ -590,6 +590,21 @@ impl Text {
         if let Some(mono) = mono {
             db.set_monospace_family(mono);
         }
+        Self::over(fonts)
+    }
+
+    /// Reads only the bundled test font, so frames match between machines.
+    #[cfg(test)]
+    pub(super) fn bundled() -> Self {
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("fixtures/Inter-Regular.ttf").to_vec());
+        db.load_font_data(include_bytes!("fixtures/Inter-Bold.ttf").to_vec());
+        db.set_sans_serif_family("Inter");
+        db.set_monospace_family("Inter");
+        Self::over(FontSystem::new_with_locale_and_db("en-US".to_owned(), db))
+    }
+
+    fn over(fonts: FontSystem) -> Self {
         Self {
             fonts,
             glyphs: SwashCache::new(),
