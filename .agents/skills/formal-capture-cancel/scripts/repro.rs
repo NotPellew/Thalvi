@@ -23,7 +23,7 @@ use thalvi_desktop::host::{
     App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
     Reference, WebUrl, WindowApp,
 };
-use thalvi_desktop::learn::{FieldLimit, Learning, watch};
+use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
