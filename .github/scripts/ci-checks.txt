@@ -6,26 +6,26 @@
 #   @commits       .githooks/commit-msg on each commit from BASE_SHA to HEAD_SHA
 #   @changed-tests changed-tests --body PR_BODY_FILE BASE_SHA HEAD_SHA
 #   @guard-changes guard-changes --body PR_BODY_FILE BASE_SHA HEAD_SHA
-#   @quick-checks  .github/scripts/quick-checks (shared with .githooks/pre-push)
+#   @quick-checks  .github/scripts/quick-checks (shared with .githooks/pre-push);
+#                  runs once per invocation even when several entries name it
 #
 # Pull request text (commits.yml jobs)
 semantic-title|before push||@title
 commit-messages|before push||@commits
 tests-explained|before push||@changed-tests
 guards-explained|before push||@guard-changes
-# Code checks shared with .githooks/pre-push via .github/scripts/quick-checks
-quick-checks|before push||@quick-checks
+# Code checks shared with .githooks/pre-push via .github/scripts/quick-checks.
+# Each names @quick-checks; before-push runs the script once for all of them.
+cargo-fmt|before push||@quick-checks
+formal-source-hashes.py|before push||@quick-checks
+rust-layout|before push||@quick-checks
+lint-exceptions|before push||@quick-checks
+test-hygiene|before push||@quick-checks
 # Documentation and Settings checks (gates docs components that need no build)
 agent-docs|before push||python3 .github/scripts/agent-docs
 settings-pages|before push||python3 .github/scripts/settings-pages
 # Self-test of the before-push script
 before-push.test.py|before push||python3 .github/scripts/before-push.test.py
-# The individual code checks inside quick-checks; CI runs them in gates
-cargo-fmt|CI only|runs within quick-checks before push; CI runs it in gates desktop-linux|cargo fmt --all -- --check
-formal-source-hashes.py|CI only|runs within quick-checks before push; CI runs it in gates formal|python3 .github/scripts/formal-source-hashes.py
-rust-layout|CI only|runs within quick-checks before push; CI runs it in gates desktop-linux|python3 .github/scripts/rust-layout
-lint-exceptions|CI only|runs within quick-checks before push; CI runs it in gates desktop-linux|python3 .github/scripts/lint-exceptions
-test-hygiene|CI only|runs within quick-checks before push; CI runs it in gates desktop-linux and docs|python3 .github/scripts/test-hygiene
 # Tests of the check scripts; CI runs them in gates issue-sync and docs. They are
 # meta-tests of the check scripts, not rules a pull request must pass, and several
 # need tools beyond a checkout (npm, jq, minisign) or are slow.
@@ -37,9 +37,12 @@ capped.test.sh|CI only|Linux-only: uses ulimit -v|.github/scripts/capped.test.sh
 changed-tests.test.py|CI only|meta-test; CI runs it in gates issue-sync|python3 .github/scripts/changed-tests.test.py
 changed.test.sh|CI only|meta-test; slow, CI runs it in gates issue-sync|.github/scripts/changed.test.sh
 commit-msg.test.sh|CI only|meta-test; CI runs it in gates issue-sync|.github/scripts/commit-msg.test.sh
+dev-build.test.sh|CI only|meta-test; CI runs it in gates release|.github/scripts/dev-build.test.sh
 formal-checks.test.py|CI only|meta-test; CI runs it in gates formal|python3 .github/scripts/formal-checks.test.py
 formal-source-hashes.test.py|CI only|meta-test; CI runs it in gates formal|python3 .github/scripts/formal-source-hashes.test.py
+gates.test.sh|CI only|meta-test; CI runs it in gates issue-sync|.github/scripts/gates.test.sh
 guard-changes.test.py|CI only|meta-test; CI runs it in gates issue-sync|python3 .github/scripts/guard-changes.test.py
+heavy-range.test.py|CI only|meta-test; CI runs it in gates issue-sync|python3 .github/scripts/heavy-range.test.py
 issue-hold.test.py|CI only|meta-test; CI runs it in gates issue-sync|python3 .github/scripts/issue-hold.test.py
 issue-refs.test.sh|CI only|meta-test; CI runs it in gates issue-sync|.github/scripts/issue-refs.test.sh
 lint-exceptions.test.py|CI only|meta-test; CI runs it in gates desktop-linux|python3 .github/scripts/lint-exceptions.test.py
@@ -56,6 +59,7 @@ rust-layout.test.sh|CI only|meta-test; CI runs it in gates desktop-linux|.github
 settings-pages.test.py|CI only|meta-test; CI runs it in gates docs|python3 .github/scripts/settings-pages.test.py
 test-builds.test.py|CI only|meta-test; CI runs it in gates release|python3 -B .github/scripts/test-builds.test.py
 test-hygiene.test.py|CI only|meta-test; CI runs it in gates desktop-linux and docs|python3 .github/scripts/test-hygiene.test.py
+try.test.sh|CI only|meta-test; CI runs it in gates issue-sync|.github/scripts/try.test.sh
 update-fixture.test.py|CI only|meta-test; CI runs it in gates release|python3 -B .github/scripts/e2e/update-fixture.test.py
 updater-feed.test.sh|CI only|needs npm ci, jq and minisign; CI runs it in gates release|.github/scripts/updater-feed.test.sh
 upgrade-from-release.test.py|CI only|meta-test; CI runs it in gates release|python3 -B .github/scripts/e2e/upgrade-from-release.test.py
@@ -79,6 +83,7 @@ gnome-appimage|CI only|needs a packaged AppImage and a GNOME desktop|
 issues|CI only|CI job wrapper; its quick test scripts run in CI|.github/scripts/gates issue-sync
 mutants|CI only|builds the workspace and runs cargo-mutants|
 mutants-plan|CI only|builds the workspace to list mutants|
+node|CI only|launches Playwright browsers; needs the UI build|.github/scripts/gates desktop-ui
 npm-accessibility|CI only|needs the UI build|.github/scripts/gates desktop-ui
 npm-build|CI only|builds the UI|.github/scripts/gates desktop-ui
 npm-ci|CI only|installs UI dependencies|.github/scripts/gates desktop-ui

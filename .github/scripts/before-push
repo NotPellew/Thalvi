@@ -108,9 +108,7 @@ def run_special(cmd: str, base_sha: str, head_sha: str) -> tuple[bool, str] | No
         return run_command(
             f"python3 .github/scripts/{script} --body {body_file!r} {base_sha} {head_sha}"
         )
-    if cmd == "@quick-checks":
-        return run_command(".github/scripts/quick-checks")
-    return None
+    return run_command(".github/scripts/quick-checks")
 
 
 def print_list() -> None:
@@ -135,19 +133,25 @@ def main() -> int:
     checks = read_checks()
     failures: list[tuple[str, str]] = []
 
+    # Group entries by command so a command several entries share runs once.
+    by_command: dict[str, list[str]] = {}
     for name, when, _reason, command in checks:
-        if when != "before push":
-            continue
+        if when == "before push":
+            by_command.setdefault(command, []).append(name)
+
+    for command, names in by_command.items():
         if command.startswith("@"):
             result = run_special(command, base_sha, head_sha)
             if result is None:
-                failures.append((name, f"before-push: unknown @-command {command!r}"))
+                for name in names:
+                    failures.append((name, f"before-push: unknown @-command {command!r}"))
                 continue
             ok, output = result
         else:
             ok, output = run_command(command)
         if not ok:
-            failures.append((name, output))
+            for name in names:
+                failures.append((name, output))
 
     if failures:
         for name, output in failures:

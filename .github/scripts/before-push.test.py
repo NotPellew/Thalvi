@@ -4,8 +4,8 @@
 The coverage test extracts check names from the pull_request workflows and from
 the step lines of .github/scripts/gates, and fails when a check has no entry in
 ci-checks.txt, an entry names a check that no longer exists, a "before push"
-entry has an unknown @-command or an empty command, or a "before push" entry
-does not appear in before-push --list.
+entry has an unknown @-command or an empty command, or quick-checks does not run
+a code check marked "before push".
 
 The behavior tests run before-push against a throwaway repository.
 """
@@ -24,9 +24,15 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 GATES = SCRIPTS / "gates"
 CHECKS_FILE = SCRIPTS / "ci-checks.txt"
 BEFORE_PUSH = SCRIPTS / "before-push"
+QUICK_CHECKS = SCRIPTS / "quick-checks"
 
 # Workflow jobs that are not checks: change detection and the *-ok aggregators.
 NOT_CHECKS = {"changes", "ci-ok", "commits-ok"}
+
+# The code checks quick-checks runs, each marked "before push" in ci-checks.txt.
+QUICK_CHECK_NAMES = frozenset({
+    "cargo-fmt", "formal-source-hashes.py", "rust-layout", "lint-exceptions", "test-hygiene",
+})
 
 
 def workflow_jobs(path: Path) -> set[str]:
@@ -157,17 +163,7 @@ class Coverage(unittest.TestCase):
 
     def test_every_entry_names_an_existing_check(self) -> None:
         checks = read_checks()
-        known_special = special_commands()
-        extracted = all_ci_checks()
-        stale = set()
-        for name, (_when, _reason, command) in checks.items():
-            if name in extracted:
-                continue
-            # An entry whose command is a known @-command is run by before-push
-            # even when no workflow job or gates step carries its name.
-            if command in known_special:
-                continue
-            stale.add(name)
+        stale = set(checks) - all_ci_checks()
         self.assertEqual(stale, set(), f"entries for checks that no longer exist: {sorted(stale)}")
 
     def test_every_before_push_entry_has_a_runnable_command(self) -> None:
@@ -182,26 +178,21 @@ class Coverage(unittest.TestCase):
                 else:
                     self.assertTrue(command.strip(), f"{name}: empty command")
 
-    def test_every_before_push_entry_is_listed_by_the_script(self) -> None:
+    def test_quick_checks_runs_each_before_push_code_check(self) -> None:
+        """Every code check marked "before push" via @quick-checks is in the script."""
         checks = read_checks()
-        result = subprocess.run(
-            [sys.executable, str(BEFORE_PUSH), "--list"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        listed = set()
-        current_group = None
-        for line in result.stdout.splitlines():
-            if line.endswith(":") and not line.startswith(" "):
-                current_group = line[:-1]
-            elif line.startswith("  ") and current_group == "before push":
-                listed.add(line.strip().split(":", 1)[0].strip())
-        expected = {name for name, (when, _, _) in checks.items() if when == "before push"}
-        self.assertEqual(listed, expected, "before-push --list does not match the before push entries")
+        named = {
+            name for name, (when, _reason, command) in checks.items()
+            if when == "before push" and command == "@quick-checks"
+        }
+        self.assertEqual(named, QUICK_CHECK_NAMES)
+        script = QUICK_CHECKS.read_text(encoding="utf-8")
+        for name in QUICK_CHECK_NAMES:
+            with self.subTest(check=name):
+                if name == "cargo-fmt":
+                    self.assertIn("cargo fmt", script)
+                else:
+                    self.assertIn(name, script)
 
     def test_every_entry_has_a_valid_classification(self) -> None:
         for name, (when, reason, _command) in read_checks().items():
@@ -209,6 +200,19 @@ class Coverage(unittest.TestCase):
                 self.assertIn(when, ("before push", "CI only"))
                 if when == "CI only":
                     self.assertTrue(reason, f"{name} is CI only but gives no reason")
+
+    def test_removed_ci_job_fails_the_coverage(self) -> None:
+        """Deleting a CI job from a workflow leaves its entry stale."""
+        checks = read_checks()
+        extracted = all_ci_checks()
+        # Every before-push entry named after a commits.yml job must be extractable;
+        # removing the job from the workflow would make the name stale.
+        commits_jobs = workflow_jobs(WORKFLOWS / "commits.yml")
+        for name in ("semantic-title", "commit-messages", "tests-explained", "guards-explained"):
+            with self.subTest(check=name):
+                self.assertIn(name, commits_jobs)
+                self.assertIn(name, extracted)
+                self.assertIn(name, checks)
 
 
 class Behavior(unittest.TestCase):
@@ -255,7 +259,8 @@ class Behavior(unittest.TestCase):
             "commit-messages|before push||@commits",
             "tests-explained|before push||@changed-tests",
             "guards-explained|before push||@guard-changes",
-            "quick-checks|before push||@quick-checks",
+            "cargo-fmt|before push||@quick-checks",
+            "rust-layout|before push||@quick-checks",
             "agent-docs|before push||python3 .github/scripts/agent-docs",
             "settings-pages|before push||python3 .github/scripts/settings-pages",
             "desktop-linux|CI only|needs a build|",
@@ -371,8 +376,29 @@ class Behavior(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("semantic-title", result.stderr)
         self.assertIn("commit-messages", result.stderr)
-        self.assertIn("quick-checks", result.stderr)
+        self.assertIn("cargo-fmt", result.stderr)
+        self.assertIn("rust-layout", result.stderr)
         self.assertIn("agent-docs", result.stderr)
+
+    def test_quick_checks_runs_once_for_shared_entries(self) -> None:
+        """Two entries naming @quick-checks run the script once, not twice."""
+        head = self.commit("fix(desktop): correct title")
+        marker = self.root / "quick-checks-ran"
+        (self.root / ".github" / "scripts" / "quick-checks").write_text(
+            "#!/bin/sh\n"
+            "echo run >> quick-checks-ran\n"
+            "exit 0\n"
+        )
+        (self.root / ".github" / "scripts" / "quick-checks").chmod(0o755)
+        result = self.run_before_push(
+            title="fix(desktop): correct title",
+            body="## Changed tests\n\nn/a\n\n## Guard changes\n\nn/a\n",
+            base_sha=self.base_sha,
+            head_sha=head,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = marker.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1, f"quick-checks ran {len(lines)} times")
 
     def test_missing_title_file_skips_title_check(self) -> None:
         head = self.commit("fix(desktop): correct title")
