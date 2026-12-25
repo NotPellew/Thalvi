@@ -1,0 +1,118 @@
+/// Short pieces of a call are often misheard alone: "Really?" becomes "Relay". So each one is also transcribed together with
+/// its neighbours of the same side. That text has the better words, and what was heard alone tells which of them belong to
+/// which piece, because the server tells no times.
+namespace thalvi
+
+/// The longest sound sent at once, in frames: 24 s. The speech server cuts longer ones itself.
+priv const WINDOW_FRAMES: u64 = 300
+/// How much of what was sent before is sent again, so that the first new piece has something before it: 8 s.
+priv const AGAIN_FRAMES: u64 = 100
+/// The quiet between two pieces, 0.64 s.
+pub const BETWEEN_FRAMES: u64 = 8
+
+/// Pieces to send together. The ends are exclusive.
+@derive(Copy, Eq)
+pub struct PieceWindow {
+    first: u64
+    /// Those before it are only there for the others.
+    fresh: u64
+    end: u64
+}
+
+/// The windows of a track. A piece that is in none has no neighbour that fits beside it.
+pub fn windows_of(pieces: [SpeechPiece]) -> Vec<PieceWindow> {
+    let out: Vec<PieceWindow> = []
+    let fresh: u64 = 0
+    while fresh < pieces.len() {
+        let length = pieces[fresh].end - pieces[fresh].start
+        let (first, end) = (fresh, fresh + 1)
+        let again: u64 = 0
+        while first > 0 {
+            let more = pieces[first - 1].end - pieces[first - 1].start + BETWEEN_FRAMES
+            if again + more > AGAIN_FRAMES || length + more > WINDOW_FRAMES { break }
+            again += more
+            length += more
+            first -= 1
+        }
+        while end < pieces.len() {
+            let more = pieces[end].end - pieces[end].start + BETWEEN_FRAMES
+            if length + more > WINDOW_FRAMES { break }
+            length += more
+            end += 1
+        }
+        if end - first > 1 { out.push(PieceWindow { first, fresh, end }) }
+        fresh = end
+    }
+    out
+}
+
+/// What each piece says: `alone` are the texts of the pieces by themselves, `together` is that of all of them.
+pub fn share_out(alone: [str], together: str) -> Vec<str> {
+    let (spoken, owners): (Vec<str>, Vec<u64>) = ([], [])
+    for i in 0..alone.len() { for word in std.text.split_whitespace(alone[i]) { spoken.push(word.clone()); owners.push(i) } }
+    let words = std.text.split_whitespace(together)
+    let shares: Vec<Vec<str>> = []
+    for _ in 0..alone.len() { shares.push([]) }
+    let places = matched_words(spoken, words)
+    // A word that nothing matches goes with the next one that does, or at the end with the last.
+    let owner: u64 = if owners.is_empty() { 0 } else { owners[owners.len() - 1] }
+    let chosen: Vec<u64> = Vec.filled(words.len(), 0u64)
+    for back in 0..words.len() {
+        let at = words.len() - 1 - back
+        if places[at] is .Some(place) { owner = owners[place] }
+        chosen[at] = owner
+    }
+    for at in 0..words.len() { if chosen[at] < shares.len() { shares[chosen[at]].push(words[at].clone()) } }
+    let out: Vec<str> = []
+    for i in 0..alone.len() { out.push(better_text(alone[i], shares[i])) }
+    out
+}
+
+/// The share of a piece, unless too much is missing from it or came with it.
+priv fn better_text(alone: str, share: Vec<str>) -> str {
+    let (had, has) = (std.text.split_whitespace(alone).len(), share.len())
+    if has == 0 { return if names_sound(alone) { "" } else { alone.clone() } }
+    if had >= 3 && has * 2 < had || has > had * 2 + 4 { return alone.clone() }
+    std.text.join(share, " ")
+}
+
+/// What models write for a noise. Someone may say such a word, but then it is also heard beside its neighbours.
+priv const SOUND_NAMES: [str; 10] = ["cough", "coughs", "coughing", "laughter", "laughs", "sigh", "sighs", "music", "applause", "husten"]
+
+priv fn names_sound(text: str) -> bool {
+    let word = folded(text)
+    for name in SOUND_NAMES { if word == name { return true } }
+    false
+}
+
+/// For each of `words`, the place in `spoken` that it stands for, by the fewest changes from one to the other.
+priv fn matched_words(spoken: [str], words: [str]) -> Vec<Option<u64>> {
+    let (a, b): (Vec<str>, Vec<str>) = ([], [])
+    for word in spoken { a.push(folded(word)) }
+    for word in words { b.push(folded(word)) }
+    let width = b.len() + 1
+    // The changes needed for the first `i` spoken words and the first `j` of the others.
+    let cost: Vec<u64> = Vec.filled((a.len() + 1) * width, 0u64)
+    for i in 0..a.len() + 1 {
+        for j in 0..width {
+            if i == 0 || j == 0 { cost[i * width + j] = i + j; continue }
+            let swapped = cost[(i - 1) * width + j - 1] + (if a[i - 1] == b[j - 1] { 0 } else { 1 })
+            cost[i * width + j] = std.num.min(swapped, std.num.min(cost[(i - 1) * width + j], cost[i * width + j - 1]) + 1)
+        }
+    }
+    let out: Vec<Option<u64>> = Vec.filled(words.len(), Option<u64>.None)
+    let (i, j) = (a.len(), b.len())
+    while i > 0 && j > 0 {
+        let now = cost[i * width + j]
+        let same = a[i - 1] == b[j - 1]
+        if !(same && now == cost[(i - 1) * width + j - 1]) {
+            // Of two changes as good as each other, the added word comes last, so that it stays inside its piece.
+            if now == cost[i * width + j - 1] + 1 { j -= 1; continue }
+            if now == cost[(i - 1) * width + j] + 1 { i -= 1; continue }
+        }
+        out[j - 1] = .Some(i - 1)
+        i -= 1
+        j -= 1
+    }
+    out
+}
