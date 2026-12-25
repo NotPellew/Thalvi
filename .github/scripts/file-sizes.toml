@@ -26,6 +26,6 @@
 "crates/thalvi-desktop/src/host/windows/field.rs" = 1216
 "crates/thalvi-desktop/src/metrics.rs" = 1402
 "crates/thalvi-desktop/src/models.rs" = 1783
-"crates/thalvi-desktop/src/transducer.rs" = 3000
+"crates/thalvi-desktop/src/transducer.rs" = 2996
 "crates/thalvi-desktop/src/whisper.rs" = 3707
 "crates/thalvi-desktop/src/writing.rs" = 1095

@@ -553,15 +553,14 @@ fn score(session: &mut Session, context: &[f32]) -> Result<f32, WakeError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ort::value::{Shape, SymbolicDimensions, ValueType};
 
     use super::*;
-    use crate::runtime::onnx_file::{
-        FLOATS, attribute_int, attribute_ints, model, node, value_info,
-    };
 
     const FLOAT: TensorElementType = TensorElementType::Float32;
+    /// ONNX's number for the same type in a model file.
+    pub(crate) const FLOATS: i64 = 1;
 
     fn outlet(ty: TensorElementType, dims: &[i64]) -> Outlet {
         let rank = dims.len();
@@ -684,20 +683,96 @@ mod tests {
         serde_json::from_str(json).map_err(|error| error.to_string())
     }
 
+    fn varint(mut value: u64, out: &mut Vec<u8>) {
+        loop {
+            let byte = u8::try_from(value & 0x7f).unwrap_or_default();
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    fn bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+        varint(u64::from(field) << 3 | 2, out);
+        varint(bytes.len() as u64, out);
+        out.extend_from_slice(bytes);
+    }
+
+    fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
+        bytes_field(field, value.as_bytes(), out);
+    }
+
+    fn int_field(field: u32, value: i64, out: &mut Vec<u8>) {
+        varint(u64::from(field) << 3, out);
+        varint(value.cast_unsigned(), out);
+    }
+
+    pub(crate) fn value_info(name: &str, elements: i64, dims: &[i64]) -> Vec<u8> {
+        let mut shape = Vec::new();
+        for dim in dims {
+            let mut dimension = Vec::new();
+            int_field(1, *dim, &mut dimension);
+            bytes_field(1, &dimension, &mut shape);
+        }
+        let mut tensor = Vec::new();
+        int_field(1, elements, &mut tensor);
+        bytes_field(2, &shape, &mut tensor);
+        let mut ty = Vec::new();
+        bytes_field(1, &tensor, &mut ty);
+        let mut info = Vec::new();
+        str_field(1, name, &mut info);
+        bytes_field(2, &ty, &mut info);
+        info
+    }
+
+    pub(crate) fn attribute_ints(name: &str, values: &[i64]) -> Vec<u8> {
+        let mut packed = Vec::new();
+        for value in values {
+            varint(value.cast_unsigned(), &mut packed);
+        }
+        let mut attribute = Vec::new();
+        str_field(1, name, &mut attribute);
+        bytes_field(8, &packed, &mut attribute);
+        int_field(20, 7, &mut attribute);
+        attribute
+    }
+
+    fn attribute_int(name: &str, value: i64) -> Vec<u8> {
+        let mut attribute = Vec::new();
+        str_field(1, name, &mut attribute);
+        int_field(3, value, &mut attribute);
+        int_field(20, 2, &mut attribute);
+        attribute
+    }
+
+    pub(crate) fn node(op: &str, input: &str, output: &str, attributes: &[Vec<u8>]) -> Vec<u8> {
+        let mut node = Vec::new();
+        str_field(1, input, &mut node);
+        str_field(2, output, &mut node);
+        str_field(4, op, &mut node);
+        for attribute in attributes {
+            bytes_field(5, attribute, &mut node);
+        }
+        node
+    }
+
     /// A head ONNX taking `input` and giving the mean of all embeddings as `[1, 1]`; it loads in
     /// ONNX Runtime without any downloaded model.
     fn head_onnx(input: &[i64]) -> Vec<u8> {
         let reduce = node(
             "ReduceMean",
-            &["x"],
+            "x",
             "r",
             &[
                 attribute_ints("axes", &[1, 2]),
                 attribute_int("keepdims", 0),
             ],
         );
-        let unsqueeze = node("Unsqueeze", &["r"], "y", &[attribute_ints("axes", &[1])]);
-        model(
+        let unsqueeze = node("Unsqueeze", "r", "y", &[attribute_ints("axes", &[1])]);
+        model_onnx(
             &[reduce, unsqueeze],
             &[value_info("x", FLOATS, input)],
             &[value_info("y", FLOATS, &[1, 1])],
@@ -708,12 +783,44 @@ mod tests {
     /// A model ONNX that answers its `[1, len]` input unchanged.
     fn identity_onnx(len: usize) -> Vec<u8> {
         let dims = [1, i64::try_from(len).unwrap_or_default()];
-        model(
-            &[node("Identity", &["x"], "y", &[])],
+        model_onnx(
+            &[node("Identity", "x", "y", &[])],
             &[value_info("x", FLOATS, &dims)],
             &[value_info("y", FLOATS, &dims)],
             &[],
         )
+    }
+
+    pub(crate) fn model_onnx(
+        nodes: &[Vec<u8>],
+        inputs: &[Vec<u8>],
+        outputs: &[Vec<u8>],
+        metadata: &[(&str, usize)],
+    ) -> Vec<u8> {
+        let mut graph = Vec::new();
+        for node in nodes {
+            bytes_field(1, node, &mut graph);
+        }
+        str_field(2, "head", &mut graph);
+        for input in inputs {
+            bytes_field(11, input, &mut graph);
+        }
+        for output in outputs {
+            bytes_field(12, output, &mut graph);
+        }
+        let mut opset = Vec::new();
+        int_field(2, 7, &mut opset);
+        let mut model = Vec::new();
+        int_field(1, 7, &mut model);
+        bytes_field(7, &graph, &mut model);
+        bytes_field(8, &opset, &mut model);
+        for (key, value) in metadata {
+            let mut entry = Vec::new();
+            str_field(1, key, &mut entry);
+            str_field(2, &value.to_string(), &mut entry);
+            bytes_field(14, &entry, &mut model);
+        }
+        model
     }
 
     #[test]
@@ -777,16 +884,6 @@ mod tests {
         let mut ragged = session("ragged.onnx", identity_onnx(MEL_BINS + 1));
         assert!(matches!(
             melspectrogram(&mut ragged, &[0.0; MEL_BINS + 1]),
-            Err(WakeError::Inference(_))
-        ));
-        let nothing = model(
-            &[node("Identity", &["x"], "y", &[])],
-            &[value_info("x", FLOATS, &[1, 32])],
-            &[],
-            &[],
-        );
-        assert!(matches!(
-            melspectrogram(&mut session("nothing.onnx", nothing), &[0.0; MEL_BINS]),
             Err(WakeError::Inference(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);

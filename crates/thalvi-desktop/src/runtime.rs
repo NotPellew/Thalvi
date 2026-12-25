@@ -15,6 +15,3 @@ pub fn environment() -> Result<&'static Environment, String> {
         .as_ref()
         .map_err(Clone::clone)
 }
-
-#[cfg(test)]
-pub(crate) mod onnx_file;

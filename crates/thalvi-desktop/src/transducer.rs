@@ -207,14 +207,6 @@ impl EncoderKind {
             _ => None,
         }
     }
-
-    /// The outputs read from an encoder of this kind, counted from its first.
-    fn outputs(&self) -> usize {
-        match self {
-            Self::CacheAware => 5,
-            Self::Buffered | Self::Tdt => 2,
-        }
-    }
 }
 
 fn tdt_dimension(
@@ -365,16 +357,20 @@ impl Transducer {
         let kind = EncoderKind::of(&names).filter(|_| {
             sessions.decoder.inputs().len() == 4 && sessions.joiner.inputs().len() == 2
         });
-        let Some(kind) = kind else {
-            return Err(unsupported(path, &"it is not a streaming NeMo transducer"));
+        let not_nemo = |path| unsupported(path, &"it is not a streaming NeMo transducer");
+        let kind = kind.ok_or_else(|| not_nemo(path))?;
+        let encoded = if kind == EncoderKind::CacheAware {
+            5
+        } else {
+            2
         };
         for (path, session, outputs) in [
-            (path, &sessions.encoder, kind.outputs()),
+            (path, &sessions.encoder, encoded),
             (&files.decoder, &sessions.decoder, 4),
             (&files.joiner, &sessions.joiner, 1),
         ] {
             if session.outputs().len() < outputs {
-                return Err(unsupported(path, &"it is not a streaming NeMo transducer"));
+                return Err(not_nemo(path));
             }
         }
         let tokens: Vec<String> = std::fs::read_to_string(&files.tokens)

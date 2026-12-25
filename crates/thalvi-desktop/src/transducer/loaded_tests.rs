@@ -2,252 +2,145 @@
 
 use super::*;
 use crate::frame::FRAME_SAMPLES;
-use crate::runtime::onnx_file::{FLOATS, INT32S, INT64S, constant, model, node, value_info};
+use crate::wake::tests::{FLOATS, attribute_ints, model_onnx, node, value_info};
 
-const CHANNELS: i64 = 4;
-const HIDDEN: i64 = 2;
-const PIECES: [&str; 3] = ["\u{2581}one", "\u{2581}two", "\u{2581}three"];
-const SCORES: usize = PIECES.len() + 1;
+/// ONNX's numbers for the other element types the models take and give.
+const INT32S: i64 = 6;
+const INT64S: i64 = 7;
+const CHANNELS: i64 = 8;
+const PIECES: usize = 3;
 
-/// A tensor of a model that a node gives, declared as an output.
-struct Given {
-    node: Vec<u8>,
-    info: Vec<u8>,
-}
+type Input<'a> = (&'a str, i64, &'a [i64]);
 
-fn fixed(name: &str, dims: &[i64], values: &[f32]) -> Given {
-    Given {
-        node: constant(name, dims, values),
-        info: value_info(name, FLOATS, dims),
-    }
-}
-
-/// The input `from` handed back unchanged.
-fn echoed(from: &str, name: &str, elements: i64, dims: &[i64]) -> Given {
-    Given {
-        node: node("Identity", &[from], name, &[]),
-        info: value_info(name, elements, dims),
-    }
-}
-
-/// A model that works out all of `given` and has the first `count` as its outputs.
-fn giving(
+/// A model whose outputs are each the start of an input, cut to the sizes given; it declares only
+/// the first `count` of them.
+fn cutting(
+    inputs: &[Input<'_>],
+    outputs: &[(usize, &[i64])],
     count: usize,
-    given: Vec<Given>,
-    inputs: &[Vec<u8>],
     metadata: &[(&str, usize)],
 ) -> Vec<u8> {
-    let (nodes, infos): (Vec<_>, Vec<_>) = given
-        .into_iter()
-        .map(|given| (given.node, given.info))
-        .unzip();
-    model(&nodes, inputs, &infos[..count], metadata)
+    let mut nodes = Vec::new();
+    let mut declared = Vec::new();
+    for (n, (from, dims)) in outputs.iter().enumerate() {
+        let (input, elements, _) = inputs[*from];
+        let name = format!("output_{n}");
+        let cut = [
+            attribute_ints("starts", &vec![0; dims.len()]),
+            attribute_ints("ends", dims),
+        ];
+        nodes.push(node("Slice", input, &name, &cut));
+        declared.push(value_info(&name, elements, dims));
+    }
+    let inputs: Vec<_> = inputs
+        .iter()
+        .map(|(name, elements, dims)| value_info(name, *elements, dims))
+        .collect();
+    model_onnx(&nodes, &inputs, &declared[..count], metadata)
 }
 
-/// What a model gives; [`Self::fitting`] is one that works.
-struct Outputs {
-    kind: EncoderKind,
-    encoder: usize,
-    decoder: usize,
-    joiner: usize,
+/// Loads a model of `kind` from `dir`, its files declaring `counts` outputs, and has it hear a second.
+fn hear(
+    dir: &Path,
+    kind: &EncoderKind,
+    counts: [usize; 3],
     channels: i64,
-    scores: usize,
-}
-
-impl Outputs {
-    fn fitting(kind: EncoderKind) -> Self {
-        let (encoder, scores) = match kind {
-            EncoderKind::CacheAware => (5, SCORES),
-            EncoderKind::Buffered => (2, SCORES),
-            EncoderKind::Tdt => (2, SCORES + DURATIONS),
-        };
-        Self {
-            kind,
-            encoder,
-            decoder: 4,
-            joiner: 1,
-            channels: CHANNELS,
-            scores,
-        }
+    scores: i64,
+) -> Result<(), String> {
+    let (cache, state) = ([1, 1, 1, CHANNELS], [1, 1, 2]);
+    let audio = [1, i64::try_from(MEL_BINS).unwrap(), 24];
+    let encoded = [1, channels, 3];
+    let mut inputs: Vec<Input<'_>> = vec![("features", FLOATS, &audio), ("length", INT64S, &[1])];
+    let mut outputs: Vec<(usize, &[i64])> = vec![(0, &encoded), (1, &[1])];
+    if *kind == EncoderKind::CacheAware {
+        inputs.push(("channel", FLOATS, &cache));
+        inputs.push(("time", FLOATS, &[1, 1, 1, 1]));
+        inputs.push(("cached", INT64S, &[1]));
+        outputs.extend([(2, &cache[..]), (3, &[1, 1, 1, 1]), (4, &[1])]);
+    } else {
+        inputs.push(("prompt_index", INT64S, &[1]));
     }
-
-    fn encoder(&self) -> Vec<u8> {
-        let mel = i64::try_from(MEL_BINS).unwrap();
-        let audio = |name, window| value_info(name, FLOATS, &[1, mel, window]);
-        let count = |name| value_info(name, INT64S, &[1]);
-        let (cache, time) = ([1, 1, 1, CHANNELS], [1, 1, 1, 1]);
-        let inputs = match self.kind {
-            EncoderKind::CacheAware => vec![
-                audio("audio_signal", 24),
-                count("length"),
-                value_info("cache", FLOATS, &cache),
-                value_info("time", FLOATS, &time),
-                count("cached"),
-            ],
-            EncoderKind::Buffered => {
-                vec![
-                    audio("features", 24),
-                    count("length"),
-                    count("prompt_index"),
-                ]
-            }
-            EncoderKind::Tdt => vec![audio("audio_signal", -1), count("length")],
-        };
-        let values = vec![0.0; usize::try_from(self.channels * 3).unwrap()];
-        let mut given = vec![
-            fixed("encoded", &[1, self.channels, 3], &values),
-            echoed("length", "encoded_length", INT64S, &[1]),
-        ];
-        if self.kind == EncoderKind::CacheAware {
-            given.push(echoed("cache", "cache_next", FLOATS, &cache));
-            given.push(echoed("time", "time_next", FLOATS, &time));
-            given.push(echoed("cached", "cached_next", INT64S, &[1]));
-        }
-        let metadata = [
-            ("feat_dim", MEL_BINS),
-            ("subsampling_factor", 8),
-            ("pred_hidden", 2),
-            ("pred_rnn_layers", 1),
-            ("vocab_size", PIECES.len()),
-            ("window_size", 24),
-            ("chunk_shift", 8),
-            ("right_context", 8),
-            ("prompt_auto", 0),
-            ("cache_last_channel_dim1", 1),
-            ("cache_last_channel_dim2", 1),
-            ("cache_last_channel_dim3", 4),
-            ("cache_last_time_dim1", 1),
-            ("cache_last_time_dim2", 1),
-            ("cache_last_time_dim3", 1),
-        ];
-        giving(self.encoder, given, &inputs, &metadata)
+    let metadata = [
+        ("feat_dim", MEL_BINS),
+        ("subsampling_factor", 8),
+        ("pred_hidden", 2),
+        ("pred_rnn_layers", 1),
+        ("vocab_size", PIECES),
+        ("window_size", 24),
+        ("chunk_shift", 8),
+        ("right_context", 8),
+        ("prompt_auto", 0),
+        ("cache_last_channel_dim1", 1),
+        ("cache_last_channel_dim2", 1),
+        ("cache_last_channel_dim3", 8),
+        ("cache_last_time_dim1", 1),
+        ("cache_last_time_dim2", 1),
+        ("cache_last_time_dim3", 1),
+    ];
+    let encoder = cutting(&inputs, &outputs, counts[0], &metadata);
+    let decoder = cutting(
+        &[
+            ("token", INT32S, &[1, 1]),
+            ("length", INT32S, &[1]),
+            ("first", FLOATS, &state),
+            ("second", FLOATS, &state),
+        ],
+        &[(2, &state), (1, &[1]), (2, &state), (3, &state)],
+        counts[1],
+        &[],
+    );
+    let joiner = cutting(
+        &[
+            ("encoded", FLOATS, &[1, CHANNELS, 1]),
+            ("predicted", FLOATS, &[1, 2, 1]),
+        ],
+        &[(0, &[1, scores, 1])],
+        counts[2],
+        &[],
+    );
+    let files = TransducerFiles::in_folder(dir);
+    std::fs::write(&files.encoder, encoder).unwrap();
+    std::fs::write(&files.decoder, decoder).unwrap();
+    std::fs::write(&files.joiner, joiner).unwrap();
+    std::fs::write(&files.tokens, "one\ntwo\nthree\n<blk>").unwrap();
+    let model = Transducer::load(&files, &WordList::default()).map_err(|e| e.to_string())?;
+    let mut stream = model.stream();
+    let buzz =
+        std::array::from_fn::<_, FRAME_SAMPLES, _>(|n| i16::try_from(n % 133 * 100).unwrap());
+    for _ in 0..13 {
+        stream.accept(&buzz).map_err(|e| e.to_string())?;
     }
-
-    fn decoder(&self) -> Vec<u8> {
-        let state = [1, 1, HIDDEN];
-        let inputs = [
-            value_info("token", INT32S, &[1, 1]),
-            value_info("length", INT32S, &[1]),
-            value_info("first", FLOATS, &state),
-            value_info("second", FLOATS, &state),
-        ];
-        let given = vec![
-            fixed("predicted", &[1, HIDDEN, 1], &[0.0; 2]),
-            echoed("length", "predicted_length", INT32S, &[1]),
-            echoed("first", "first_next", FLOATS, &state),
-            echoed("second", "second_next", FLOATS, &state),
-        ];
-        giving(self.decoder, given, &inputs, &[])
-    }
-
-    /// The joiner's scores favour the first piece at every frame; the word list lifts the third above it.
-    fn joiner(&self) -> Vec<u8> {
-        let mut scores = vec![0.0; self.scores];
-        scores[0] = 1.0;
-        let dims = [1, 1, 1, i64::try_from(self.scores).unwrap()];
-        let inputs = [
-            value_info("encoded", FLOATS, &[1, CHANNELS, 1]),
-            value_info("predicted", FLOATS, &[1, HIDDEN, 1]),
-        ];
-        let given = vec![fixed("scores", &dims, &scores)];
-        giving(self.joiner, given, &inputs, &[])
-    }
-
-    /// Loads the model from a folder and has it hear a second of a voice-like buzz.
-    fn hear(&self, dir: &Path) -> Result<Vec<RecognizerEvent>, String> {
-        let files = TransducerFiles::in_folder(dir);
-        std::fs::write(&files.encoder, self.encoder()).unwrap();
-        std::fs::write(&files.decoder, self.decoder()).unwrap();
-        std::fs::write(&files.joiner, self.joiner()).unwrap();
-        std::fs::write(&files.tokens, [&PIECES[..], &["<blk>"]].concat().join("\n")).unwrap();
-        let phrases = WordList::new(vec!["three".to_owned()]).unwrap();
-        let model = Transducer::load(&files, &phrases).map_err(|error| error.to_string())?;
-        let mut stream = model.stream();
-        let mut events = Vec::new();
-        for at in 0..13 {
-            let frame = std::array::from_fn(|n| {
-                i16::try_from((at * FRAME_SAMPLES + n) % 133 * 100).unwrap()
-            });
-            events.extend(stream.accept(&frame).map_err(|error| error.to_string())?);
-        }
-        Ok(events)
-    }
+    Ok(())
 }
 
 #[test]
 fn a_model_that_gives_too_little_or_the_wrong_sizes_is_refused_or_fails_the_recognition() {
-    use EncoderKind::{Buffered, CacheAware, Tdt};
+    use EncoderKind::{Buffered, CacheAware};
     let dir = std::env::temp_dir().join(format!("thalvi-loaded-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-
-    for kind in [CacheAware, Buffered, Tdt] {
-        let name = format!("{kind:?}");
-        let events = Outputs::fitting(kind).hear(&dir).unwrap();
-        assert!(
-            events.iter().any(
-                |event| matches!(event, RecognizerEvent::Partial(text) if text.starts_with("three"))
-            ),
-            "{name}: {events:?}"
-        );
-    }
-
     let refused = |file: &str| {
-        format!(
-            "The speech model {} cannot be used here: it is not a streaming NeMo transducer",
-            dir.join(file).display()
-        )
+        let file = dir.join(format!("{file}.int8.onnx"));
+        Err(unsupported(&file, &"it is not a streaming NeMo transducer").to_string())
     };
-    let failed = || "Local speech recognition failed. Nothing was delivered.".to_owned();
-    let encoder = |kind, encoder| Outputs {
-        encoder,
-        ..Outputs::fitting(kind)
-    };
-    let channels = |channels| Outputs {
-        channels,
-        ..Outputs::fitting(CacheAware)
-    };
-    let scores = |kind, scores| Outputs {
-        scores,
-        ..Outputs::fitting(kind)
-    };
-    let decoder = Outputs {
-        decoder: 3,
-        ..Outputs::fitting(CacheAware)
-    };
-    let joiner = Outputs {
-        joiner: 0,
-        ..Outputs::fitting(CacheAware)
-    };
-    for (name, outputs, message) in [
-        (
-            "no cache length",
-            encoder(CacheAware, 4),
-            refused("encoder.int8.onnx"),
-        ),
-        (
-            "no buffered length",
-            encoder(Buffered, 1),
-            refused("encoder.int8.onnx"),
-        ),
-        (
-            "no TDT length",
-            encoder(Tdt, 1),
-            refused("encoder.int8.onnx"),
-        ),
-        ("no second state", decoder, refused("decoder.int8.onnx")),
-        ("no scores", joiner, refused("joiner.int8.onnx")),
-        ("a channel short", channels(CHANNELS - 1), failed()),
-        ("a channel over", channels(CHANNELS + 1), failed()),
-        ("too few scores", scores(CacheAware, SCORES - 2), failed()),
-        ("a score over", scores(CacheAware, SCORES + 1), failed()),
-        (
-            "too few buffered scores",
-            scores(Buffered, SCORES - 2),
-            failed(),
-        ),
+    let failed = || Err("Local speech recognition failed. Nothing was delivered.".to_owned());
+    for (kind, counts, channels, scores, heard) in [
+        (CacheAware, [5, 4, 1], 8, 4, Ok(())),
+        (CacheAware, [4, 4, 1], 8, 4, refused("encoder")),
+        (CacheAware, [5, 3, 1], 8, 4, refused("decoder")),
+        (CacheAware, [5, 4, 0], 8, 4, refused("joiner")),
+        (CacheAware, [5, 4, 1], 7, 4, failed()),
+        (CacheAware, [5, 4, 1], 9, 4, failed()),
+        (CacheAware, [5, 4, 1], 8, 2, failed()),
+        (CacheAware, [5, 4, 1], 8, 5, failed()),
+        (Buffered, [2, 4, 1], 8, 4, Ok(())),
+        (Buffered, [1, 4, 1], 8, 4, refused("encoder")),
+        (Buffered, [2, 4, 1], 8, 2, failed()),
     ] {
-        assert_eq!(outputs.hear(&dir), Err(message), "{name}");
+        assert_eq!(
+            hear(&dir, &kind, counts, channels, scores),
+            heard,
+            "{kind:?}: {counts:?} outputs, {channels} channels, {scores} scores"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

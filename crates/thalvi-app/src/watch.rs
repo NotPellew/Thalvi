@@ -122,9 +122,7 @@ fn asked(reply: Result<Option<String>, HostError>) -> Asked {
         Ok(None) => Asked::Absent,
         Ok(Some(line)) => match serde_json::from_str(&line) {
             Ok(value @ Value::Object(_)) => Asked::Reply(value),
-            Ok(_) | Err(_) => {
-                Asked::Failed("Thalvi answered with something that is not a reply.".into())
-            }
+            _ => Asked::Failed("Thalvi answered with something that is not a reply.".into()),
         },
         Err(
             HostError::Unsupported(error)
@@ -743,38 +741,25 @@ Metrics: off",
             "a watch line never carries dictated text"
         );
 
+        let mut out = Memory {
+            terminal: false,
+            text: String::new(),
+        };
+        let mut watch = Watch::new(false, true);
         for line in ["false", "null", "[]", "\"ok\"", "not json"] {
             let Asked::Failed(error) = asked(Ok(Some(line.to_owned()))) else {
                 panic!("{line} is not a reply");
             };
-            let mut out = Memory {
-                terminal: false,
-                text: String::new(),
-            };
-            let mut watch = Watch::new(false, true);
-            for poll in [
-                Poll::Failed(error),
-                Poll::Running {
-                    state: state("listening"),
-                    metrics: None,
-                },
-            ] {
-                watch.step(poll, &mut out).unwrap();
-            }
-            let lines: Vec<Value> = out
-                .text
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(
-                lines,
-                [
-                    json!({"ok": false, "error": "Thalvi answered with something that is not a reply."}),
-                    state("listening"),
-                ],
-                "{line}"
-            );
+            watch.step(Poll::Failed(error), &mut out).unwrap();
         }
+        let up = Poll::Running {
+            state: state("listening"),
+            metrics: None,
+        };
+        watch.step(up, &mut out).unwrap();
+        let error = "Thalvi answered with something that is not a reply.";
+        let failed = json!({"ok": false, "error": error});
+        assert_eq!(out.text, format!("{failed}\n{}\n", state("listening")));
     }
 
     #[test]
