@@ -43,3 +43,8 @@ test "a key held again after a tap dictates, unless something was said since" {
     assert retakes(true, "") && retakes(true, " ") && retakes(true, "...")
     assert !retakes(true, "Hello") && !retakes(false, "")
 }
+
+test "a tap ends by itself only when nothing was said for a while" {
+    assert slipped("", 5_000) && slipped("...", 9_000)
+    assert !slipped("", 4_999) && !slipped("Hello", 60_000)
+}
