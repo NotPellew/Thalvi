@@ -585,7 +585,10 @@ check `kill -0` fails for each saved PID and confirm screenshots and logs still
 exist. Both stop by recorded PID (the holder shell of each sandbox). The one name
 match is a `--hosted` app, which `app-stop` ends with `pkill -x app-bin` inside
 the run's own compositor PID namespace. Stop proxies you started by their recorded
-PID. Never run `thalvi-desktop` outside the sandbox: even `--help` starts the
+PID. Stop a run with `down` only: a `pkill` or `killall` by name also matches the developer's own
+compositor and ends the desktop session. `down` and `app-stop` skip a recorded PID that is no longer the
+run's holder. A developer whose account must not start runs writes `~/.config/thalvi-rig/refuse`, saying
+where they go instead; `up` then fails with that text. Never run `thalvi-desktop` outside the sandbox: even `--help` starts the
 app against the real session.
 
 ## Why it is built this way

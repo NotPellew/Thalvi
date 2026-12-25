@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Holds a development build's TAG on SHA from its start until the build is published or given up.
+# GitHub refuses a workflow's token a new tag on a commit whose workflow files differ from main's, so the
+# tag is made while SHA is still main's newest commit. Naming SHA as the release's target meets the same refusal.
+set -euo pipefail
+
+repo=repos/$GITHUB_REPOSITORY
+
+workflows() {
+  gh api "$repo/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows") | .sha'
+}
+
+case ${1:-} in
+  tag)
+    gh api "$repo/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null || {
+      echo "::error::GitHub refused the tag $TAG. If main has changed its workflows since this run started, start a new development build."
+      exit 1
+    }
+    ;;
+  check)
+    built=$(workflows "$SHA")
+    current=$(workflows main)
+    [[ $built == "$current" ]] ||
+      echo "::warning::main has changed its workflows since this build started. If GitHub refuses the release with HTTP 403, a new development build is needed."
+    ;;
+  publish)
+    gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+      --title "Thalvi Desktop $VERSION (development build)" --generate-notes
+    ;;
+  untag)
+    # A job rerun after its build was published fails, and must not take the published build's tag.
+    published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft \
+      --jq '.[] | select(.isDraft | not) | .tagName')
+    if grep -qxF "$TAG" <<<"$published"; then
+      echo "$TAG is published; its tag stays."
+      exit 0
+    fi
+    # The endpoint matches by prefix, so dev.23 also lists dev.235.
+    refs=$(gh api "$repo/git/matching-refs/tags/$TAG" --jq '.[].ref')
+    if grep -qxF "refs/tags/$TAG" <<<"$refs"; then
+      gh api --method DELETE "$repo/git/refs/tags/$TAG"
+      echo "Removed $TAG."
+    fi
+    ;;
+  *)
+    echo "usage: dev-build tag|check|publish|untag" >&2
+    exit 2
+    ;;
+esac
