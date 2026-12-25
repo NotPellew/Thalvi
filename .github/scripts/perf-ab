@@ -7,6 +7,9 @@
 # `dev-job`, then every round starts each build in a fresh sandbox of the verify-thalvi Hyprland rig
 # (.agents/skills/verify-thalvi/desktop.md), whose model store must hold the default on-device model.
 # --update-pr also writes the table into the PR's description, in a block of its own.
+#
+# The samples go to stderr. Other work on the machine widens the spread, and with few rounds two identical builds
+# can differ by slightly more than it: repeat a small change with more rounds before believing it.
 set -euo pipefail
 export LC_ALL=C.UTF-8
 
@@ -239,7 +242,7 @@ cleanup() {
 }
 
 main() {
-  local base=origin/main head='' rounds=5 pr='' head_source=$root round side table
+  local base=origin/main head='' rounds=5 pr='' head_source=$root round side sides table
   while (($# > 0)); do
     (($# > 1)) || usage
     case $1 in
@@ -271,12 +274,16 @@ main() {
   # Without this only the first start would wait for the disk.
   cat "${THALVI_RIG_BASE:-/var/tmp/thalvi-rig}"/models/nemotron_160ms.* > /dev/null
   for ((round = 1; round <= rounds; round++)); do
-    for side in base head; do
+    # Each build goes first in turn, so a machine that gets busier or quieter favours neither.
+    sides=(base head)
+    ((round % 2)) || sides=(head base)
+    for side in "${sides[@]}"; do
       echo "perf-ab: round $round of $rounds, $side" >&2
       measure "$side" "$scratch/$side/thalvi-desktop" "$scratch/samples"
     done
   done
 
+  cat "$scratch/samples" >&2
   table=$(report "$scratch/samples" "$base" "$head" "$rounds")
   printf '%s\n' "$table"
   [[ -z $pr ]] || update_pr "$pr" "$table"
