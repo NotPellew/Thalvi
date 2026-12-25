@@ -3,8 +3,8 @@
 Branches, CI, checks and releases.
 
 - **Merge commits; only `main` is fixed.** PRs land as merge commits, and PR
-  branches may be rewritten before merge. Why: the commits show the work being
-  iterated, which is enough; no full audit trail. Rejected: squash merge (hides
+  branches may be rewritten before merge. Why: the commits show the iteration; no full
+  audit trail is needed. Rejected: squash merge (hides
   the iteration), a force-push block on all branches (more friction).
 - **Work lands on `main`; a tag releases it.** PRs target `main`, the only long-lived branch, and only a tag on `main`
   publishes a release. Run by hand on `main` and approved, the release workflow publishes an `X.Y.Z-dev.N` prerelease, never
@@ -13,16 +13,14 @@ Branches, CI, checks and releases.
   Why: GitHub closes issues natively, and few dev builds get tested. Rejected: a
   second integration branch (a workflow faked issue closing for it), a version commit per dev build, a build per push.
 - **No review gate.** PRs merge on the required checks alone; one that changes a guard file names it
-  under Guard changes (`guards-explained`). Why: agents open PRs as the owner, who can't approve their
-  own PR. The owner judges work by trying it in a build and by the `ready` mark on issues. Rejected:
+  under Guard changes (`guards-explained`). Why: agents open PRs as the owner, who can't approve them. The owner judges work by trying it in a build and by the `ready` mark on issues. Rejected:
   code-owner review (`.github/CODEOWNERS`, removed 2026-12-05) and a lock on guard files.
 - **One required check per workflow.** The ruleset requires only `ci-ok` and `commits-ok`, which wait
   for every other job of their workflow; a test fails when a job is missing from their `needs`. Why: each
   renamed or added job needed an owner edit of the ruleset. A branch from before a new job can merge
   without it; heavy.yml's run on `main` then runs it and keeps one open ci-regression issue per failing job.
   Rejected: naming every job in the ruleset (Vardli's list missed six gates); a glob (rulesets have none).
-- **Issues are optional.** Why: in a 9-day solo build, PRs and the commit
-  history are record enough. Rejected: an issue for every change.
+- **Issues are optional.** Why: PRs and the commit history are record enough. Rejected: an issue for every change.
 - **`unsafe` only at native FFI boundaries.** The workspace denies `unsafe`; Windows host modules and
   Linux WebGPU/ONNX integration opt out narrowly, each block with `// SAFETY:`.
   Why: desktop control and GPU discovery/placement need raw native calls.
@@ -42,16 +40,16 @@ Branches, CI, checks and releases.
   history in CI and staged changes in a hook. Why: nothing else watched Rust advisories, the binaries link
   every crate, and on a public repo a pushed secret has leaked. Rejected: bans (nothing to ban), flagging
   unmaintained transitive crates (no upgrade exists), a hook that refuses when gitleaks is missing.
-- **Save Rust caches on main only.** Why: per-PR copies drove out shared caches.
-  Rejected: saving on every PR.
-- **Scope PR checks by paths using one shared mapping.** Why: routine changes can run fewer checks locally and in CI.
+- **Full checks without a PR run on GitHub.** `.github/scripts/try` runs one command there, saves no cache
+  and leaves machines for PRs. Why: checks queued for local slots. Rejected: all gates before each push (PR CI repeats them).
+- **Save Rust caches on main only.** Why: per-PR copies drove out shared caches. Rejected: saving on every PR.
+- **Scope PR checks by paths using one shared mapping.** Why: routine changes run fewer checks.
   Rejected: a second local mapping and skipping package verification in CI.
 - **Package beside lint and tests.** Why: serial packaging delayed merge.
   Rejected: one job per OS. Installed-app smoke follows packaging and gates merge.
 - **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
-  Why: overlay rendering and audio work in dependencies dominated the test run: at 4 threads the workspace tests ran
-  34 s to 14 s, for a cold build 145 s to 167 s at 4 jobs, paid only on a cache miss. Rejected: a list of chosen
-  crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
+  Why: rendering and audio dependencies dominated the tests: 34 s became 14 s, for a cold build of 167 s instead of 145 s.
+  Rejected: a list of chosen crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
 - **Mutation testing gates six high-risk desktop modules.** PR and Heavy CI fail on survivors and timeouts in `examine_globs`.
   PR CI shards its diff, Heavy the diff since `verified`; a mutant gets 120 s (`mutants-timeout`).
   Why: a curated scope covers desktop state, capture, delivery and settings; one limit makes both agree.
@@ -62,7 +60,7 @@ Branches, CI, checks and releases.
   handwritten tests. Rejected: properties everywhere.
 - **Settings exploration uses fast-check and Playwright.** `explore/settings.ts` drives Settings in headless Chromium against `?fake`,
   under a paused page clock, with a fixed seed in `gates desktop-ui` and a random one in the heavy run.
-  Why: the prototype found #454, #531 and #533–#536 on its own at about 22 actions a second, and every shrunk trace replayed 3 of 3.
+  Why: the prototype found #454, #531 and #533–#536, and every shrunk trace replayed 3 of 3.
   Rejected: Bombadil 0.7.10, which takes no seed and whose shrinker replayed #454 in 0 of 3 tries.
 - **Fuzz targets for outside input.** `fuzz/` uses a pinned nightly and line-based text seeds for spoken commands, spoken numbers,
   settings and recognizer frames. Desktop or full PR CI builds the targets on Linux. Heavy runs each for 60 s.
@@ -70,8 +68,8 @@ Branches, CI, checks and releases.
   `arbitrary` structs (unreadable seeds).
 - **Pre-release break-it run on a rented sandbox.** `break-it cloud` runs the long stages (1,000,000 property cases, every fuzz
   target, optionally all mutants) on a Docker cloud sandbox, 16 vCPU at about $1.12/h, started by hand.
-  Why: hours of fuzzing on the main PC competed with training and interactive work. Rejected: CI (no paid services), the
-  main PC, a long-lived cloud machine (a TTL and a trap delete each sandbox).
+  Why: long fuzzing on the main PC blocked other work. Rejected: CI (no paid services), the main PC,
+  a long-lived cloud machine (a TTL and a trap delete each sandbox).
 - **Repeatable property cases, separate exploration.** Cargo defaults to 256 ChaCha cases with a fixed seed;
   exploratory runs override and record the seed, and failures become minimized regressions.
   Why: required checks need replayable inputs while exploration needs new ones. Rejected: fixed seeds alone.
