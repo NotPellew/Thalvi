@@ -184,6 +184,8 @@ gate_docs() {
   step python3 .github/scripts/agent-docs.test.py
   step python3 .github/scripts/settings-pages
   step python3 .github/scripts/settings-pages.test.py
+  step python3 .github/scripts/test-hygiene
+  step python3 .github/scripts/test-hygiene.test.py
 }
 
 # Needs Node pinned in .node-version, Python, minisign, jq and pipx.
