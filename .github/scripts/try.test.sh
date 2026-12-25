@@ -294,6 +294,12 @@ try 0 -- cargo build --release
 says 'waiting up to 10 minutes for a place'
 ran_on "$here"
 (( $(cat "$STATE/slept") >= 45 )) || flunk 'took an error for a place'
+start 'a place that another call takes first is not used'
+echo 6 > "$STATE/active"
+printf '15 5\n16 6\n60 5\n' > "$STATE/later"
+try 0 -- cargo build --release
+ran_on "$here"
+(( $(cat "$STATE/slept") >= 60 )) || flunk 'took the place of another call'
 start 'it stops when GitHub stops answering during the wait'
 echo 6 > "$STATE/active"
 echo '15 down' > "$STATE/later"

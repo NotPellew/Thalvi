@@ -15,7 +15,8 @@ Without --os it means this system. Only short checks run here, through dev-job, 
 Everything else runs on GitHub, also with a free slot. So does a cargo test with an option try does not know.
 GitHub gets the tracked files with your edits and the staged new files. That upload and the log are public.
 Its output comes without colors. Set variables in the command: try -- env NAME=value cargo test ...
-Files a command writes on GitHub are lost, so run cargo fmt and npm ci directly. For a build you need here:
+Files a command writes on GitHub are lost, so run cargo fmt, npm ci and npm run build directly for their files.
+For a Rust build you need here:
   try --local -- cargo build --target-dir target ...    (dev-job deletes its own target folder)
 
 Exit codes of try itself, when the command gave none:
@@ -146,15 +147,6 @@ export GH_REPO=${BASH_REMATCH[1]%.git}
 runs='repos/{owner}/{repo}/actions/runs'
 workflow='repos/{owner}/{repo}/actions/workflows/try.yml'
 
-# More would take machines from pull requests.
-limit=6
-active_runs() {
-  gh api "$workflow/runs?per_page=50" --jq '[.workflow_runs[] | select(.status != "completed")] | length'
-}
-if [[ $may_run_here == true ]] && active=$(active_runs) && (( active >= limit )); then
-  run_here "in the queue for a build slot: $active runs are active on GitHub" "$@"
-fi
-
 folder=$(git rev-parse --show-prefix)
 cd "$(git rev-parse --show-toplevel)"
 untracked=$(git ls-files --others --exclude-standard)
@@ -238,21 +230,33 @@ if (( ${#stale[@]} > 0 )); then
   git push --quiet origin --delete "${stale[@]}" || say "could not delete old branches: ${stale[*]}"
 fi
 
+# More would take machines from pull requests.
+limit=6
+active_runs() {
+  gh api "$workflow/runs?per_page=50" --jq '[.workflow_runs[] | select(.status != "completed")] | length'
+}
 active=$(active_runs) || fail 120 'could not read the active runs from GitHub'
 if (( active >= limit )); then
+  if [[ $may_run_here == true ]]; then
+    rm -rf "$work"
+    cd "./$folder"
+    run_here "in the queue for a build slot: $active runs are active on GitHub" "$@"
+  fi
   say "$active runs are active on GitHub, and $limit is the limit; waiting up to 10 minutes for a place"
 fi
+waited=0
 # In the background, so that a signal ends the wait at once, and without the caller's output, which it would hold open.
 pause() {
   sleep "$1" > /dev/null 2>&1 &
   wait $!
+  waited=$((waited + $1))
 }
 misses=0
-for (( waited = 0; active >= limit; waited += 15 )); do
+while (( active >= limit )); do
   (( waited < 600 )) || fail 120 'no run on GitHub ended within 10 minutes; try again later'
   pause 15
   # Calls that wait together see a free place together, so each looks again after a time of its own.
-  if active=$(active_runs) && { (( active >= limit )) || { pause $((RANDOM % 15)) && active=$(active_runs); }; }; then
+  if active=$(active_runs) && { (( active >= limit )) || { pause $((RANDOM % 15 + 1)) && active=$(active_runs); }; }; then
     misses=0
   else
     misses=$((misses + 1))
