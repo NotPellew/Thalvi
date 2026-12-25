@@ -2,16 +2,19 @@
 namespace thalvi
 
 pub const TRANSCRIPT_USAGE: str = """
-    thalvi-blood transcript start [--keep-audio] | stop | list | retry [RECORDING] | delete RECORDING
+    transcript start [--keep-audio] | stop | list | retry [RECORDING] | delete RECORDING
 
       start   Record what this computer plays (Them) and the microphone (Me) until Ctrl+C or
-              `thalvi-blood transcript stop`, then transcribe both and save a Markdown file.
+              `transcript stop`, then transcribe both and save a Markdown file.
               The audio is deleted then; --keep-audio keeps it until you delete it.
       stop    End the running recording from another terminal or a key.
       list    Show recordings whose audio is still on this computer.
       retry   Transcribe a recording; the newest one without a transcript when none is named.
       delete  Delete a recording's audio. Its transcript stays.
     """
+
+/// What the user types to run this program.
+pub fn program() -> str { if std.os.target() is .Windows { "thalvi" } else { "thalvi-blood" } }
 
 /// Where the commands find things: Thalvi's settings file and data folder, and the user's documents.
 pub struct CallPlaces { settings: str, data: str, documents: str }
@@ -23,7 +26,6 @@ pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallToo
     let name = if args.len() > 0 { args[0] } else { "" }
     let more = if args.len() > 0 { args.len() - 1 } else { 0 }
     try {
-        if std.os.target() is .Windows { fail TranscriptFailed { reason: "Transcripts of calls work only on Linux so far." } }
         if name == "start" && (more == 0 || more == 1 && args[1] == "--keep-audio") {
             try { transcript_start(places, if more == 1 { .Keep } else { .Delete })? } catch { TranscriptFailed { reason } => {
                 // A key may have started it, and then nobody sees the terminal.
@@ -85,7 +87,7 @@ priv fn record_new(store: CallStore, uploads: Uploads, data: str, keeping: Keepi
             say("Recording what this computer plays (Them) and the microphone (Me).")
             say("The audio stays in ${folder.path} until ${if keeping == .Delete { "its transcript is saved" } else { "you delete it" }}. It is transcribed by ${uploads.address}.")
             say("What you dictate to Thalvi meanwhile stays out of the recording.")
-            say("Stop with Ctrl+C or: thalvi-blood transcript stop")
+            say("Stop with Ctrl+C or: ${program()} transcript stop")
             TapeSys.tape_notify("Recording for a transcript", "Your computer's sound and microphone are recorded.")
         }?
     } catch { TranscriptFailed { reason } => {
@@ -96,7 +98,7 @@ priv fn record_new(store: CallStore, uploads: Uploads, data: str, keeping: Keepi
     (folder, end)
 }
 
-priv fn CallFolder.hint(f: CallFolder) -> str { "Transcribe it with: thalvi-blood transcript retry \"${f.id}\"" }
+priv fn CallFolder.hint(f: CallFolder) -> str { "Transcribe it with: ${program()} transcript retry \"${f.id}\"" }
 
 /// Transcribes the recording, writes the transcript, and only then deletes the sound.
 priv fn transcript_finish(store: CallStore, folder: CallFolder, uploads: Uploads) needs { CallTools } fails { TranscriptFailed } {
@@ -109,7 +111,7 @@ priv fn transcript_finish(store: CallStore, folder: CallFolder, uploads: Uploads
     let stays = try { folder.transcribed()? } catch { _ => fail TranscriptFailed { reason: "Saved $path, but the audio in ${folder.path} could not be put away." } }
     let tenths = (std.sys.Clock.now() - begun) / 100_000_000
     say("Saved $path in ${tenths / 10}.${tenths % 10} s.")
-    if stays { say("The audio is kept in ${folder.path}. Delete it with: thalvi-blood transcript delete \"${folder.id}\"") }
+    if stays { say("The audio is kept in ${folder.path}. Delete it with: ${program()} transcript delete \"${folder.id}\"") }
     TapeSys.tape_notify("Transcript saved", path)
 }
 
@@ -145,10 +147,9 @@ priv fn transcribe_call(folder: CallFolder, uploads: Uploads) -> str needs { htt
     }
 }
 
-priv fn transcript_stop(places: CallPlaces) needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
+priv fn transcript_stop(places: CallPlaces) needs { TapeSys, std.sys.Fs } fails { TranscriptFailed } {
     let .Some(pid) = places.store()?.recorder() else { fail TranscriptFailed { reason: "Nothing is recording." } }
-    // As Ctrl+C does.
-    try { std.sys.Process.kill(pid, 2)? } catch { _ => fail TranscriptFailed { reason: "The recording could not be stopped." } }
+    if TapeSys.tape_tell(pid) != 0 { fail TranscriptFailed { reason: "The recording could not be stopped." } }
 }
 
 priv fn transcript_list(places: CallPlaces) needs { std.sys.Fs, std.sys.Stdio } fails { TranscriptFailed } {

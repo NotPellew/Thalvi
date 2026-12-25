@@ -223,7 +223,7 @@ pub fn CallStore.open(data: str, documents: str) -> CallStore needs { std.sys.Fs
 pub fn CallStore.recorder_lock(s: CallStore) -> std.os.Fd needs { std.sys.Fs, std.sys.Process } fails { TranscriptFailed } {
     let path = std.path.join(s.recordings, "recorder.lock")
     let held = try { lock_file(path)? } catch { e => fail TranscriptFailed { reason: "$path could not be opened: ${file_trouble(e)}." } }
-    let .Some(file) = move held else { fail TranscriptFailed { reason: "A transcript is already recording. Stop it with: thalvi-blood transcript stop" } }
+    let .Some(file) = move held else { fail TranscriptFailed { reason: "A transcript is already recording. Stop it with: ${program()} transcript stop" } }
     try {
         std.sys.Fs.truncate(file, 0)?
         std.sys.Fs.write_all(file, "${std.sys.Process.pid()}")?
