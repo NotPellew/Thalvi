@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use thalvi_desktop::capture::CaptureRoute;
+use thalvi_desktop::control::{CommandCapture, command_input};
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::{CaptureError, CaptureOutcome, EngineState, WakeTrigger};
 use thalvi_desktop::frame::Frame;
@@ -328,15 +329,17 @@ async fn key_auto_repeat_during_a_hold_starts_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn an_interrupted_listener_keeps_a_hold_or_reports_a_tap_before_it_resumes() {
-    for (tapped, stopped, resumed) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (true, true, false),
-        (false, true, true),
-        (true, true, true),
+    for (tapped, stopped, resumed, commanded) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (true, true, false, false),
+        (false, true, true, false),
+        (true, true, true, false),
+        (true, false, false, true),
+        (true, true, false, true),
     ] {
-        let (rig, mut engine, mut frames) = Rig::new("{}");
+        let (mut rig, mut engine, mut frames) = Rig::new("{}");
         let mut first = Box::pin(engine.listen(&mut frames));
         tokio::select! {
             biased;
@@ -359,6 +362,15 @@ async fn an_interrupted_listener_keeps_a_hold_or_reports_a_tap_before_it_resumes
             if resumed {
                 engine.resume_listening(presses);
             }
+        }
+        if commanded {
+            let (end, input) = command_input();
+            end.set(false);
+            rig.server.ready();
+            assert_eq!(
+                engine.capture_control(&mut frames, input).await,
+                CommandCapture::Failed(CaptureError::NothingHeard, None)
+            );
         }
         let result = tokio::time::timeout(ms(5), engine.listen(&mut frames)).await;
         if tapped || stopped {

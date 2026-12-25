@@ -1330,6 +1330,33 @@ describe("the word list", () => {
     expect(sent(stub).stt.phrases).toEqual(["Cybrex2", "Thalvi"]);
   });
 
+  it.each(["saved", "still saving"] as const)("keeps a word added during a slow reload, %s when the reload ends", async (save) => {
+    const stub = await openWordList(["Alpha"]);
+    stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(stub.applied().at(-1) ?? { ...SETTINGS, stt: { ...stt([device()]), phrases: ["Alpha"] } })));
+    const listing = deferred();
+    stub.backend.listMicrophones.mockImplementationOnce(() => listing.promise.then(() => []));
+    const saving = deferred();
+    const accept = stub.backend.saveSettings.getMockImplementation();
+    if (save === "still saving") {
+      stub.backend.saveSettings.mockImplementationOnce(async (patch) => {
+        await saving.promise;
+        await accept?.(patch);
+      });
+    }
+
+    stub.changedElsewhere();
+    await settle();
+    await add("Beta");
+    listing.resolve();
+    await settle();
+    saving.resolve();
+    await settle();
+    expect(chips()).toEqual(["Alpha", "Beta"]);
+
+    await add("Gamma");
+    expect(sent(stub).stt.phrases).toEqual(["Alpha", "Beta", "Gamma"]);
+  });
+
   it("shows saved terms and removes them", async () => {
     const stub = await openWordList(["Cybrex2", "Thalvi"]);
     expect(chips()).toEqual(["Cybrex2", "Thalvi"]);
@@ -3726,10 +3753,21 @@ describe("live controls", () => {
     expect(toggle.checked).toBe(false);
     expect(stub.backend.getStartAtLogin).toHaveBeenCalledTimes(1);
 
-    flip(toggle);
+    let saved = (): void => undefined;
+    stub.backend.setStartAtLogin.mockImplementationOnce(() => new Promise<void>((resolve) => { saved = resolve; }));
+    goTo("app");
+    toggle.focus();
+    toggle.click();
+    // While the save runs the switch keeps focus and ignores another press.
+    toggle.click();
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    saved();
     await settle();
-    expect(stub.backend.setStartAtLogin).toHaveBeenLastCalledWith(true);
+    expect(stub.backend.setStartAtLogin.mock.calls).toEqual([[true]]);
     expect(toggle.checked).toBe(true);
+    expect(toggle.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(toggle);
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
 
     stub.backend.getStartAtLogin.mockResolvedValue({ kind: "available", on: true, problem: null });
@@ -3745,10 +3783,10 @@ describe("live controls", () => {
     const toggle = control("Start Thalvi when I log in", "input");
     stub.backend.setStartAtLogin.mockRejectedValue("Thalvi could not be set to start at login: permission denied");
     flip(toggle);
-    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
     await settle();
     expect(toggle.checked).toBe(false);
-    expect(toggle.disabled).toBe(false);
+    expect(toggle.hasAttribute("aria-disabled")).toBe(false);
     expect(rowOf("Start Thalvi when I log in").querySelector(".note")?.textContent).toBe(
       "Thalvi could not be set to start at login: permission denied",
     );
@@ -4197,6 +4235,28 @@ describe("live controls", () => {
     const output = rowOf("Active microphone").querySelector("output");
     expect(output?.textContent).toBe(shown);
     expect(output?.dataset["state"]).toBe(state);
+  });
+
+  it.each(["the settings are read", "a save is pending"] as const)("keeps an audio change that arrives during a reload while %s", async (when) => {
+    const stub = await open();
+    goTo("listening");
+    const listing = deferred();
+    const held = deferred();
+    stub.backend.listMicrophones.mockImplementationOnce(() => listing.promise.then(() => ["USB Microphone", "Built-in"]));
+    if (when === "a save is pending") stub.backend.saveSettings.mockImplementationOnce(() => held.promise);
+    else stub.backend.getSettings.mockImplementationOnce(() => held.promise.then(() => structuredClone(SETTINGS)));
+
+    stub.changedElsewhere();
+    await settle();
+    if (when === "a save is pending") choose(control("Microphone", "select"), "USB Microphone");
+    listing.resolve();
+    await settle();
+    stub.audio({ selected: null, active: null, paused: true, problem: null });
+    held.resolve();
+    await settle();
+
+    expect(control("Listening", "input").checked).toBe(false);
+    expect(rowOf("Active microphone").querySelector("output")?.textContent).toBe("None — no microphone is open");
   });
 
   it("lays the microphone picker out like the wake model row", async () => {

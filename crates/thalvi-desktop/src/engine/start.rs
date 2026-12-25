@@ -109,6 +109,11 @@ where
         input: crate::control::CommandInput,
     ) -> crate::control::CommandCapture {
         use crate::control::CommandCapture;
+        if self.listening == super::ListenState::Active {
+            // The next `listen` skips every press so far, and with it a tap nobody was told of.
+            while self.key.take().is_some() {}
+            self.ignore_lost();
+        }
         self.listening = super::ListenState::Stopped;
         self.finish_ending_cues(true).await;
         self.woke = None;

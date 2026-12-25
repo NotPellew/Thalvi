@@ -362,13 +362,13 @@ def main() -> int:
     root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
     problems: list[str] = check_manifests(root)
     files = sorted(root.glob('crates/*/src/**/*.rs'))
-    masked = {file: mask(file.read_text()) for file in files}
+    masked = {file: mask(file.read_text(encoding='utf-8')) for file in files}
     test_only = test_only_files(files, masked)
     problems += check_sizes(root, files, test_only)
     for file in files:
         rel = file.relative_to(root)
         name = rel.as_posix()
-        if not file.read_text().startswith('//!'):
+        if not file.read_text(encoding='utf-8').startswith('//!'):
             problems.append(f'{name}:1: {DOC_LINE_FIX}')
         if file.name == 'lib.rs':
             problems += [f'{name}:{n}: {LIB_FIX}' for n in check_lib(masked[file])]

@@ -251,8 +251,8 @@ function button(label: string, onClick: () => void, className = ""): HTMLButtonE
   return node;
 }
 
-/** Marks a `button` busy: unlike `disabled`, it keeps keyboard focus, and its presses are ignored. */
-function busy(node: HTMLButtonElement, on: boolean): void {
+/** Marks a control busy: unlike `disabled`, it keeps keyboard focus. A `button` and `switchRow`'s switch ignore presses meanwhile. */
+function busy(node: HTMLButtonElement | HTMLInputElement, on: boolean): void {
   if (on) node.setAttribute("aria-disabled", "true");
   else node.removeAttribute("aria-disabled");
 }
@@ -3156,11 +3156,15 @@ function switchRow(label: string, hint: string, shown: SwitchRead, controls: Con
   } else {
     say(problem, shown.problem ?? "");
   }
+  // Cancelling the click also puts the checkedness back, so no `change` follows.
+  input.addEventListener("click", (event) => {
+    if (input.getAttribute("aria-disabled") === "true") event.preventDefault();
+  });
   input.addEventListener("change", () => {
     say(problem, "");
     applied.textContent = "";
     const wanted = input.checked;
-    input.disabled = true;
+    busy(input, true);
     ops
       .set(wanted)
       .then(() => {
@@ -3174,7 +3178,7 @@ function switchRow(label: string, hint: string, shown: SwitchRead, controls: Con
           .catch(() => !wanted);
       })
       .finally(() => {
-        input.disabled = false;
+        busy(input, false);
       });
   });
   return row(label, hint, { node: el("span", { class: "stack" }, toggle.node, applied, problem), field: input });

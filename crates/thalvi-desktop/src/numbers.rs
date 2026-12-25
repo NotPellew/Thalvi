@@ -9,7 +9,7 @@ mod german;
 
 use german::{
     german_clock_word, german_continues, german_digits, german_estimate, german_follows_minute,
-    german_hyphen_digits, german_replacement, german_value,
+    german_hundreds, german_hyphen_digits, german_replacement, german_value,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -73,52 +73,101 @@ const ENGLISH_TENS: [(&str, u64); 8] = [
     ("ninety", 90),
 ];
 
+/// How a number phrase is read: as prose, or as the reference after a spoken `#`, which is never
+/// a time, a year or grouped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Prose,
+    Reference,
+}
+
 /// `text` with the number words in `language` written as digits, leaving every token of `words`
 /// (the word list) as it was said. `None` formats only plain English: ASCII text.
 #[must_use]
 pub fn format(text: &str, language: Option<Language>, words: &[String]) -> Formatted {
-    format_protected(
-        text,
-        language,
-        words,
-        &[],
-        language.is_none() && text.is_ascii(),
-    )
+    Grammar::new(language, words, text.is_ascii()).format(text, &[])
 }
 
-/// Formats the source spans between corrections. An inserted span is opaque to the grammar.
-pub(crate) fn format_protected(
-    text: &str,
-    language: Option<Language>,
-    words: &[String],
-    spans: &[Range<usize>],
-    source_is_ascii: bool,
-) -> Formatted {
-    let tongue = match language.map(Language::code) {
-        Some("en") => Tongue::English,
-        Some("de") => Tongue::German,
-        None if source_is_ascii => Tongue::English,
-        Some(_) | None => Tongue::Other,
-    };
-    if matches!(tongue, Tongue::Other) {
-        return Formatted {
-            text: text.to_owned(),
-            rewritten: 0,
-        };
+/// The number rules for one dictation.
+pub(crate) struct Grammar {
+    tongue: Tongue,
+    protected: BTreeSet<String>,
+}
+
+impl Grammar {
+    /// `source_is_ascii` is whether the text was plain ASCII before any correction.
+    pub(crate) fn new(language: Option<Language>, words: &[String], source_is_ascii: bool) -> Self {
+        Self {
+            tongue: match language.map(Language::code) {
+                Some("en") => Tongue::English,
+                Some("de") => Tongue::German,
+                None if source_is_ascii => Tongue::English,
+                Some(_) | None => Tongue::Other,
+            },
+            protected: protected_words(words),
+        }
     }
-    let protected = protected_words(words);
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    let mut rewritten = 0;
-    for span in spans {
-        rewritten += write_numbers(&text[copied..span.start], tongue, &protected, &mut out);
-        out.push_str(&text[span.start..span.end]);
-        copied = span.end;
+
+    /// Formats the source spans between corrections. An inserted span is opaque to the grammar.
+    pub(crate) fn format(&self, text: &str, spans: &[Range<usize>]) -> Formatted {
+        if matches!(self.tongue, Tongue::Other) {
+            return Formatted {
+                text: text.to_owned(),
+                rewritten: 0,
+            };
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut rewritten = 0;
+        for span in spans {
+            rewritten += write_numbers(
+                &text[copied..span.start],
+                self.tongue,
+                &self.protected,
+                &mut out,
+            );
+            out.push_str(&text[span.start..span.end]);
+            copied = span.end;
+        }
+        rewritten += write_numbers(&text[copied..], self.tongue, &self.protected, &mut out);
+        Formatted {
+            text: out,
+            rewritten,
+        }
     }
-    rewritten += write_numbers(&text[copied..], tongue, &protected, &mut out);
-    Formatted {
-        text: out,
-        rewritten,
+
+    /// The number `text` starts with as a reference such as an issue number, and where it ends.
+    /// Digits the recognizer wrote count in every language.
+    pub(crate) fn reference(&self, text: &str) -> Option<(usize, String)> {
+        // The German tokens include runs of digits.
+        let tokens = tokenize(text, Tongue::German);
+        let first = tokens.first().filter(|word| word.start == 0)?;
+        if let Some((end, digits)) = replacement(
+            text,
+            &tokens,
+            0,
+            self.tongue,
+            &self.protected,
+            Form::Reference,
+        ) {
+            return Some((tokens[end - 1].end, digits));
+        }
+        (first
+            .lower
+            .starts_with(|character: char| character.is_ascii_digit())
+            && stands_alone(text, first))
+        .then(|| (first.end, ungrouped(&first.lower)))
+    }
+}
+
+/// Written digits without thousands separators or the colon of a time. Other points and commas
+/// stay: "2.5".
+fn ungrouped(digits: &str) -> String {
+    let mut groups = digits.split([',', '.']);
+    if groups.next().is_some_and(|first| first.len() <= 3) && groups.all(|group| group.len() == 3) {
+        digits.replace([',', '.', ':'], "")
+    } else {
+        digits.replace(':', "")
     }
 }
 
@@ -133,7 +182,7 @@ fn write_numbers(
     let mut rewritten = 0;
     let mut at = 0;
     while at < tokens.len() {
-        match replacement(text, &tokens, at, tongue, protected) {
+        match replacement(text, &tokens, at, tongue, protected, Form::Prose) {
             Some((end, digits)) => {
                 out.push_str(&text[copied..tokens[at].start]);
                 out.push_str(&digits);
@@ -221,6 +270,7 @@ fn replacement(
     at: usize,
     tongue: Tongue,
     protected: &BTreeSet<String>,
+    form: Form,
 ) -> Option<(usize, String)> {
     let first = tokens.get(at)?;
     if !stands_alone(text, first) || protected.contains(&first.lower) {
@@ -245,12 +295,12 @@ fn replacement(
         .map(|word| word.lower.as_str())
         .collect();
     let (used, digits) = match tongue {
-        Tongue::English => english_replacement(&lower)?,
-        Tongue::German => german_replacement(&lower)?,
+        Tongue::English => english_replacement(&lower, form)?,
+        Tongue::German => german_replacement(&lower, form)?,
         Tongue::Other => return None,
     };
     let last = at + used.checked_sub(1)?;
-    if kept_in_context(tongue, text, tokens, at, last, protected) {
+    if form == Form::Prose && kept_in_context(tongue, text, tokens, at, last, protected) {
         return None;
     }
     if !stands_alone(text, &tokens[last]) {
@@ -262,8 +312,16 @@ fn replacement(
     {
         return None;
     }
-    // "twenty second" is an ordinal, so its first word stays; "twenty seconds" is a unit.
+    // "twenty second" is an ordinal, so its first word stays; "twenty seconds" is a unit. After a
+    // reference only a ten, hundred or scale joins an ordinal: "#5 first" is two things.
+    let joins_ordinal = |word: &str| {
+        form == Form::Prose
+            || english_ten(word).is_some()
+            || word == "hundred"
+            || english_scale(word).is_some()
+    };
     if matches!(tongue, Tongue::English)
+        && joins_ordinal(&tokens[last].lower)
         && tokens.get(last + 1).is_some_and(|word| {
             english_ordinal(&word.lower) && whitespace_between(text, &tokens[last], word)
         })
@@ -402,6 +460,7 @@ fn starts_number(tongue: Tongue, word: &str) -> bool {
             german_value(word).is_some()
                 || german_hyphen_digits(word).is_some()
                 || german_digits(word).is_some()
+                || german_hundreds(word).is_some()
         }
         Tongue::Other => false,
     }
@@ -624,36 +683,82 @@ fn english_time(words: &[&str]) -> Option<(usize, String)> {
     Some((1 + used, format!("{hour}:{minute:02}")))
 }
 
-fn english_replacement(words: &[&str]) -> Option<(usize, String)> {
+fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
     let first = *words.first()?;
-    if let Some(time) = english_time(words) {
+    if form == Form::Prose
+        && let Some(time) = english_time(words)
+    {
         return Some(time);
     }
-    if let Some((value, used)) = english_prefix(words) {
-        if words.get(used) == Some(&"percent") {
-            return Some((used + 1, format!("{}%", grouped(value, ','))));
-        }
-        if words.get(used) == Some(&"point") {
-            let fraction = digit_run(&words[used + 1..], english_unit)?;
-            return Some((
-                used + 1 + fraction.1,
-                format!("{}.{}", grouped(value, ','), fraction.0),
-            ));
-        }
-        if let Some(decade) = english_decade(first)
-            && let Some((second, rest)) = english_two_digit(&words[1..])
-            && !english_number_word(words.get(1 + rest).copied())
-        {
-            return Some((1 + rest, (decade * 100 + second).to_string()));
-        }
-        if let Some((digits, used)) = digit_run(words, english_unit)
-            && used >= 2
-        {
-            return Some((used, digits));
-        }
-        return Some((used, grouped(value, ',')));
+    let (value, used) = english_prefix(words)?;
+    let written = match form {
+        Form::Prose => grouped(value, ','),
+        Form::Reference => value.to_string(),
+    };
+    if words.get(used) == Some(&"percent") {
+        return Some((used + 1, format!("{written}%")));
     }
-    None
+    if words.get(used) == Some(&"point") {
+        match digit_run(&words[used + 1..], english_unit) {
+            Some((fraction, digits)) => {
+                return Some((used + 1 + digits, format!("{written}.{fraction}")));
+            }
+            None if form == Form::Prose => return None,
+            // "hashtag five point out": the reference ends before "point".
+            None => {}
+        }
+    }
+    if form == Form::Reference {
+        let one_value = words[..used]
+            .iter()
+            .any(|word| *word == "hundred" || english_scale(word).is_some());
+        return if one_value {
+            Some((used, written))
+        } else {
+            english_hundreds(words).or_else(|| english_joined(words))
+        };
+    }
+    if let Some(decade) = english_decade(first)
+        && let Some((second, rest)) = english_two_digit(&words[1..])
+        && !english_number_word(words.get(1 + rest).copied())
+    {
+        return Some((1 + rest, (decade * 100 + second).to_string()));
+    }
+    if let Some((digits, used)) = digit_run(words, english_unit)
+        && used >= 2
+    {
+        return Some((used, digits));
+    }
+    Some((used, written))
+}
+
+/// A number said in hundreds from ten up: "twelve hundred and five" is 1205.
+fn english_hundreds(words: &[&str]) -> Option<(usize, String)> {
+    let (hundreds, used) = english_two_digit(words)?;
+    let rest = words[used..].strip_prefix(&["hundred"])?;
+    let and = usize::from(rest.first() == Some(&"and"));
+    let (value, used) = match english_under_100(&rest[and..]) {
+        Some((value, more)) => (value, used + 1 + and + more),
+        None => (0, used + 1),
+    };
+    Some((used, (hundreds * 100 + value).to_string()))
+}
+
+/// The digits of numbers under a hundred said in a row: "eleven ninety five" is 1195 and
+/// "three oh five" is 305.
+fn english_joined(words: &[&str]) -> Option<(usize, String)> {
+    let mut digits = String::new();
+    let mut at = 0;
+    loop {
+        let zeros = words[at..].iter().take_while(|word| **word == "oh").count();
+        let Some((value, used)) = english_under_100(&words[at + zeros..]) else {
+            break;
+        };
+        digits.push_str(&"0".repeat(zeros));
+        digits.push_str(&value.to_string());
+        at += zeros + used;
+    }
+    (at > 0).then_some((at, digits))
 }
 
 /// Whether a word continues an English number phrase.

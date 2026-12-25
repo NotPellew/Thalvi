@@ -517,15 +517,23 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
         }
     }
 
+    /// Drops the waiting update and says why when this install cannot update itself.
+    fn stop_unsupported(&mut self) -> bool {
+        let Some(message) = self.source.unsupported() else {
+            return false;
+        };
+        self.pending = None;
+        self.show(Phase::Unsupported { message });
+        true
+    }
+
     /// Asks the feed for an update and downloads it; then offers it to the engine. A manual check
     /// retries a version whose install failed; an automatic one keeps the install failure visible.
     async fn cycle(&mut self, manual: bool) -> Flow {
         self.skipped = false;
         let failed = self.out.borrow().failed.clone().filter(|_| !manual);
         let channel = (self.config)().update_channel;
-        if let Some(message) = self.source.unsupported() {
-            self.pending = None;
-            self.show(Phase::Unsupported { message });
+        if self.stop_unsupported() {
             return Flow::Continue;
         }
         if let Some(pending) = &self.pending {
@@ -653,6 +661,10 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
             return Flow::Continue;
         }
         let version = pending.found.version.clone();
+        // The AppImage can go missing during the download or the wait; stopping then ends Thalvi.
+        if self.stop_unsupported() {
+            return Flow::Continue;
+        }
         match self.host.stop_if_idle(&self.current, &version).await {
             Stop::Busy => Flow::Continue,
             Stop::Refused(message) => {
