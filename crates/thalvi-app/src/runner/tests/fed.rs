@@ -220,7 +220,10 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
                     if notice.contains(thalvi_desktop::hold::Refusal::Capturing.notice())));
                 assert_eq!(
                     spoken.said(),
-                    ["Finishing", "Sent to Editor"],
+                    [
+                        "Finishing",
+                        "Delivered. A dictation is already running, so pressing the key started nothing.",
+                    ],
                     "buffered: {buffered}"
                 );
                 script.stop().await;
