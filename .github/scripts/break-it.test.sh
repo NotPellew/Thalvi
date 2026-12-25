@@ -166,10 +166,10 @@ grep -q -- '--timeout 600' "$idir/mutants.args" || {
   printf 'FAIL inside --mutants: no report summary\n' >&2
   status=1
 }
-grep -q '^| property tests | FAILED (1 finding) .*stopped at its time limit' "$idir/report/summary.md" &&
-  grep -Fxq 'test fails ... FAILED' "$idir/report/summary.md" || {
+if ! grep -q '^| property tests | FAILED (1 finding) .*stopped at its time limit' "$idir/report/summary.md" ||
+  ! grep -Fxq 'test fails ... FAILED' "$idir/report/summary.md"; then
   printf 'FAIL inside: a test that failed before the time limit is not reported\n' >&2
   status=1
-}
+fi
 
 exit "$status"
