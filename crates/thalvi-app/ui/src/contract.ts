@@ -249,6 +249,8 @@ export interface HistoryEntry {
   target: string | null;
   route?: Route;
   outcome: HistoryOutcome;
+  /** How a dictation cleanup ended, `cleaned` or `raw: <reason>`; absent when none ran. */
+  cleanup?: string;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;
 }
@@ -343,6 +345,9 @@ export class DownloadFailure extends Error {
     super(message);
   }
 }
+
+/** What the app rejects a speech model download with, which `DownloadFailure` is built from. */
+export type DownloadRejection = Pick<DownloadFailure, "message" | "causes">;
 
 /** What the update is doing; mirrors `Phase` in crates/thalvi-app/src/update.rs. */
 export type UpdatePhase =

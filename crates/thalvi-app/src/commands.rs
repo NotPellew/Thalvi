@@ -18,6 +18,7 @@ use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::draft::DraftView;
 use thalvi_desktop::entries::{self, Realtime};
 use thalvi_desktop::history::{Entry, HistoryError, Store as History};
+use thalvi_desktop::hold::{Action, KeyBind, KeyMode};
 use thalvi_desktop::host::{AppMatchLimit, Desktop, Host, WebUrl, WindowApp};
 use thalvi_desktop::learn::LearningView;
 use thalvi_desktop::metrics::{Event, Recorder};
@@ -154,24 +155,30 @@ pub struct TestBuildInfo {
 
 #[tauri::command]
 pub fn build_info(app: AppHandle) -> BuildInfo {
-    match build::kind(&app.package_info().version) {
-        BuildKind::Test(test @ TestBuild { pr, commit }) => BuildInfo {
-            kind: "test",
-            test: Some(TestBuildInfo {
-                pr,
-                commit,
-                badge: test.badge(),
-                pr_url: test.pr_url(),
-            }),
-        },
-        BuildKind::Release => BuildInfo {
-            kind: "release",
-            test: None,
-        },
-        BuildKind::Development => BuildInfo {
-            kind: "development",
-            test: None,
-        },
+    build::kind(&app.package_info().version).into()
+}
+
+impl From<BuildKind> for BuildInfo {
+    fn from(kind: BuildKind) -> Self {
+        match kind {
+            BuildKind::Test(test @ TestBuild { pr, commit }) => Self {
+                kind: "test",
+                test: Some(TestBuildInfo {
+                    pr,
+                    commit,
+                    badge: test.badge(),
+                    pr_url: test.pr_url(),
+                }),
+            },
+            BuildKind::Release => Self {
+                kind: "release",
+                test: None,
+            },
+            BuildKind::Development => Self {
+                kind: "development",
+                test: None,
+            },
+        }
     }
 }
 
@@ -555,7 +562,7 @@ pub async fn speech_device_line(state: &AppState, name: &str) -> Result<String, 
 
 /// What `thalvi://speech-model-progress` carries.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-struct SpeechModelProgress<'a> {
+pub(crate) struct SpeechModelProgress<'a> {
     name: &'a str,
     percent: u8,
     status: &'static str,
@@ -591,7 +598,7 @@ impl From<&ModelError> for DownloadFailed {
 }
 
 impl<'a> SpeechModelProgress<'a> {
-    fn of(name: &'a str, progress: SpeechProgress) -> Self {
+    pub(crate) fn of(name: &'a str, progress: SpeechProgress) -> Self {
         let (percent, status) = match progress {
             SpeechProgress::Verifying => (0, "verifying"),
             SpeechProgress::Downloading { percent } => (percent, "downloading"),
@@ -606,7 +613,7 @@ impl<'a> SpeechModelProgress<'a> {
         }
     }
 
-    fn failed(name: &'a str, failed: DownloadFailed) -> Self {
+    pub(crate) fn failed(name: &'a str, failed: DownloadFailed) -> Self {
         Self {
             name,
             percent: 0,
@@ -1010,8 +1017,8 @@ pub fn get_app_styles_unavailable(state: State<'_, AppState>) -> Option<&'static
 /// An app offered only to the local Settings window.
 #[derive(Serialize)]
 pub struct CurrentApp {
-    app: String,
-    title: String,
+    pub(crate) app: String,
+    pub(crate) title: String,
 }
 
 impl CurrentApp {
@@ -1035,14 +1042,21 @@ pub fn get_current_app(state: State<'_, AppState>) -> Option<CurrentApp> {
     CurrentApp::of(state.host().recent_app(), &state.link.last_writing_window)
 }
 
-/// The key rows this desktop starts with, as the settings name them.
+/// The key rows a desktop starts with, as the settings name them.
+#[derive(Serialize)]
+pub struct KeyDefaults {
+    pub(crate) keys: Vec<KeyBind>,
+}
+
 #[tauri::command]
-pub fn get_key_defaults() -> Value {
+pub fn get_key_defaults() -> KeyDefaults {
     let (dictate, audio) = Desktop::default_hold_keys();
-    json!({"keys": [
-        {"action": "dictate", "mode": "hold", "key": dictate.to_string()},
-        {"action": "audio", "mode": "hold", "key": audio.to_string()},
-    ]})
+    KeyDefaults {
+        keys: vec![
+            KeyBind::new(Action::Dictate, KeyMode::Hold, dictate),
+            KeyBind::new(Action::Audio, KeyMode::Hold, audio),
+        ],
+    }
 }
 
 #[tauri::command]
@@ -1165,7 +1179,7 @@ mod tests {
     fn the_defaults_the_ui_restores_are_this_desktops_keys_as_the_settings_name_them() {
         let (dictate, audio) = Desktop::default_hold_keys();
         assert_eq!(
-            get_key_defaults(),
+            serde_json::to_value(get_key_defaults()).unwrap(),
             json!({"keys": [
                 {"action": "dictate", "mode": "hold", "key": dictate.to_string()},
                 {"action": "audio", "mode": "hold", "key": audio.to_string()},
@@ -1251,41 +1265,5 @@ mod tests {
             )
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn progress_reaches_the_ui_as_name_percent_and_status() {
-        for (progress, expected) in [
-            (
-                SpeechProgress::Verifying,
-                json!({"name": "m", "percent": 0, "status": "verifying", "message": null, "causes": []}),
-            ),
-            (
-                SpeechProgress::Downloading { percent: 42 },
-                json!({"name": "m", "percent": 42, "status": "downloading", "message": null, "causes": []}),
-            ),
-            (
-                SpeechProgress::Done,
-                json!({"name": "m", "percent": 100, "status": "done", "message": null, "causes": []}),
-            ),
-        ] {
-            assert_eq!(
-                serde_json::to_value(SpeechModelProgress::of("m", progress)).ok(),
-                Some(expected)
-            );
-        }
-        assert_eq!(
-            serde_json::to_value(SpeechModelProgress::failed(
-                "m",
-                DownloadFailed {
-                    message: "No network.".to_owned(),
-                    causes: vec!["dns error".to_owned()],
-                }
-            ))
-            .ok(),
-            Some(
-                json!({"name": "m", "percent": 0, "status": "failed", "message": "No network.", "causes": ["dns error"]})
-            )
-        );
     }
 }

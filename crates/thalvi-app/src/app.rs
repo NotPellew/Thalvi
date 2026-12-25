@@ -750,8 +750,8 @@ fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
 }
 
 #[derive(Serialize, Clone)]
-struct Level {
-    level: f32,
+pub(crate) struct Level {
+    pub(crate) level: f32,
 }
 
 pub fn run() -> ExitCode {

@@ -10,7 +10,7 @@ use crate::secondary::Language;
 /// How delivered dictation is shaped before it is pasted or submitted.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Style {
+pub enum Style {
     #[default]
     AsSaid,
     Polished,
