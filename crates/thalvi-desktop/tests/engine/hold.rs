@@ -7,7 +7,7 @@ use thalvi_desktop::control::{CommandCapture, command_input};
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::{CaptureError, CaptureOutcome, EngineState, WakeTrigger};
 use thalvi_desktop::frame::Frame;
-use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName, Refusal};
+use thalvi_desktop::hold::{Action, HoldInput, KeyBind, KeyMode, KeyName, Presses, Refusal};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::FakeCall;
 use thalvi_desktop::wake::WakeEvent;
@@ -172,6 +172,22 @@ async fn a_hold_with_no_speech_or_under_the_minimum_pastes_nothing_and_says_why(
             }
         })
         .await;
+}
+
+#[test]
+fn a_held_press_waits_only_until_it_is_taken_or_its_key_is_up() {
+    let (key, state) = HoldInput::new();
+    let mut presses = Presses::new(state);
+    assert!(!presses.hold_waits(), "no press");
+    key.set(true);
+    assert!(presses.hold_waits(), "held and not taken");
+    assert!(presses.take().is_some());
+    assert!(!presses.hold_waits(), "held and taken");
+    key.set(false);
+    key.set(true);
+    assert!(presses.hold_waits(), "held again");
+    key.set(false);
+    assert!(!presses.hold_waits(), "up again");
 }
 
 #[tokio::test(start_paused = true)]
