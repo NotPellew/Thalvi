@@ -270,11 +270,10 @@ pub(crate) mod tests {
         spoken.said()
     }
 
-    #[test]
-    fn the_status_sequence_announces_each_post_release_change_once_and_never_the_dictated_text() {
-        let spoken = Spoken::default();
-        let announcements = Announcements::new(Some(Arc::new(spoken.clone())));
-        let statuses = [
+    /// The statuses of a full run: captures delivered to a window, kept on the clipboard, or
+    /// failed, and the recognizer's own failures.
+    fn statuses() -> Vec<Status> {
+        vec![
             loading(),
             Status::Listening,
             starting(),
@@ -343,8 +342,14 @@ pub(crate) mod tests {
             Status::Paused,
             loading(),
             Status::Listening,
-        ];
-        let said = spoken_turnaround(&announcements, &spoken, &statuses);
+        ]
+    }
+
+    #[test]
+    fn the_status_sequence_announces_each_post_release_change_once_and_never_the_dictated_text() {
+        let spoken = Spoken::default();
+        let announcements = Announcements::new(Some(Arc::new(spoken.clone())));
+        let said = spoken_turnaround(&announcements, &spoken, &statuses());
         assert_eq!(
             said,
             [
