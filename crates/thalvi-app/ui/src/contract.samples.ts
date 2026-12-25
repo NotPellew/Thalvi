@@ -472,9 +472,9 @@ export const Settings = [
     },
     "desktop_control": true,
     "ending_pause": {
-      "paste": 0.7,
-      "submit": 2.5,
-      "task": 2.5
+      "paste": 0.0,
+      "submit": 0.0,
+      "task": 0.0
     },
     "endings": {
       "cancel": "cancel",
@@ -793,9 +793,9 @@ export const Settings = [
     },
     "desktop_control": true,
     "ending_pause": {
-      "paste": 0.7,
-      "submit": 2.5,
-      "task": 2.5
+      "paste": 0.0,
+      "submit": 0.0,
+      "task": 0.0
     },
     "endings": {
       "cancel": "cancel",
@@ -1139,9 +1139,9 @@ export const Settings = [
     },
     "desktop_control": true,
     "ending_pause": {
-      "paste": 0.7,
-      "submit": 2.5,
-      "task": 2.5
+      "paste": 0.0,
+      "submit": 0.0,
+      "task": 0.0
     },
     "endings": {
       "cancel": "cancel",
