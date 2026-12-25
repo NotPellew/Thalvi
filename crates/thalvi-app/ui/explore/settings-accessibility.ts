@@ -72,18 +72,17 @@ try {
         next += 1;
         if (task === undefined) return;
         const { look, scheme, viewport } = task;
-        const size = `${String(viewport.width)}×${String(viewport.height)}`;
+        const where = `look=${look} scheme=${scheme} size=${String(viewport.width)}×${String(viewport.height)}`;
         const page = await browser.newPage({ viewport, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
         page.setDefaultTimeout(5000);
         try {
-          const where = `look=${look} scheme=${scheme} size=${size}`;
           await open(page, `${base}settings.html?fake&at=0&look=${look}`);
           failures.push(...await scanPage(page, where));
           await open(page, `${base}settings.html?fake&at=${String(FAILED_STATUS)}&look=${look}`);
           await page.getByRole("alert", { name: "Error message" }).waitFor();
           failures.push(...await scan(page, `${where} error bar`));
         } catch (error) {
-          failures.push(`look=${look} scheme=${scheme} size=${size}: ${error instanceof Error ? error.message : String(error)}`);
+          failures.push(`${where}: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
           await page.close();
         }
