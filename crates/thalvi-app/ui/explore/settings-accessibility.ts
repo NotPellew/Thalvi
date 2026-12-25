@@ -1,4 +1,5 @@
-// Runs axe-core's default rules over every Settings page in every look and scheme at both window sizes.
+// Runs axe-core's default rules over every Settings page, and once with the error bar open, in every look and scheme
+// at both window sizes.
 
 import { createServer } from "vite";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -11,6 +12,8 @@ const viewports = [
   { width: 1280, height: 900 },
 ] as const;
 const PINNED_TIME = new Date("2026-11-17T12:00:00Z");
+/** The fake backend's "can't reach speech server" status, which opens the error bar. */
+const FAILED_STATUS = 17;
 
 async function open(page: Page, url: string): Promise<void> {
   await page.clock.setFixedTime(PINNED_TIME);
@@ -73,9 +76,12 @@ try {
         const page = await browser.newPage({ viewport, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
         page.setDefaultTimeout(5000);
         try {
+          const where = `look=${look} scheme=${scheme} size=${size}`;
           await open(page, `${base}settings.html?fake&at=0&look=${look}`);
-          const problems = await scanPage(page, `look=${look} scheme=${scheme} size=${size}`);
-          failures.push(...problems);
+          failures.push(...await scanPage(page, where));
+          await open(page, `${base}settings.html?fake&at=${String(FAILED_STATUS)}&look=${look}`);
+          await page.getByRole("alert", { name: "Error message" }).waitFor();
+          failures.push(...await scan(page, `${where} error bar`));
         } catch (error) {
           failures.push(`look=${look} scheme=${scheme} size=${size}: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
@@ -88,7 +94,7 @@ try {
       for (const failure of failures) console.error(failure);
       throw new Error(`Settings accessibility scan found ${String(failures.length)} problems`);
     }
-    console.log(`Settings passes axe-core's default rules on every page in ${String(looks.length)} looks, ${String(schemes.length)} schemes and ${String(viewports.length)} window sizes.`);
+    console.log(`Settings passes axe-core's default rules on every page, and with the error bar open, in ${String(looks.length)} looks, ${String(schemes.length)} schemes and ${String(viewports.length)} window sizes.`);
   } finally {
     await browser.close();
   }
