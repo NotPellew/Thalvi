@@ -897,6 +897,32 @@ async fn an_install_that_cannot_update_itself_says_so_without_asking_the_network
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_waiting_update_is_dropped_without_stopping_the_app_once_the_install_cannot_update() {
+    let rig = Rig::start("0.1.0");
+    rig.fake.script().answers.push_back(Answer::Offer("0.2.0"));
+    rig.host.log().stops.extend([Stop::Busy, Stop::Stopped]);
+    rig.updates.check_now();
+    rig.until(|phase| matches!(phase, Phase::Ready { .. }))
+        .await;
+    Rig::pass(1).await;
+    assert_eq!(rig.host.log().asked.len(), 1, "busy, so the update waits");
+
+    rig.fake.script().unsupported = Some("The AppImage was moved.");
+    rig.updates.quiet();
+    Rig::pass(INSTALL_RETRY.as_secs() * 2).await;
+    assert_eq!(
+        rig.phase(),
+        Phase::Unsupported {
+            message: "The AppImage was moved.".to_owned()
+        }
+    );
+    assert_eq!(rig.host.log().asked.len(), 1, "the app is not stopped");
+    assert!(rig.fake.script().installs.is_empty());
+    assert!(rig.host.log().relaunches.is_empty());
+    assert!(!rig.task.is_finished(), "the app keeps running");
+}
+
+#[tokio::test(start_paused = true)]
 async fn switching_channels_drops_a_waiting_update_of_the_other_one_and_checks_again() {
     let quiet = Rig::start_with("0.1.0", Snapshot::start(None), UpdateChannel::Development);
     quiet
