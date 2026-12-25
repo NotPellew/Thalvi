@@ -2560,7 +2560,7 @@ function speech(context: PageContext): SpeechRows {
     appStylesList.replaceChildren(...(settings.writing?.apps ?? []).map((style, index) => {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
-        prompt.value = style.prompt;
+        prompt.defaultValue = style.prompt;
         return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
       const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
