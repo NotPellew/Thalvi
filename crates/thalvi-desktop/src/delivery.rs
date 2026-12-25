@@ -828,12 +828,16 @@ mod tests {
             ),
             "the reason reaches the runner"
         );
+    }
 
-        // A second paste into the window is set off with a space, and its watch learns the edit.
+    #[tokio::test]
+    async fn the_watch_of_a_paste_set_off_with_a_space_learns_the_edit() {
         let source = FakeFieldSource::default();
         source.text(" the blue umbrella");
         source.text(" Zed blue umbrella");
         source.end(FieldEnd::FocusLeft);
+        let config =
+            DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
         let delivery = Delivery::new(FakeHost::default().watching(FakeProbe::new(source)));
         let bound = delivery.bind(&Recorder::disabled()).await;
         let outcome = accepted(CaptureRoute::Paste, "the blue umbrella");
