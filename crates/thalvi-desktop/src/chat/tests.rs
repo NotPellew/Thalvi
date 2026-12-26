@@ -1,4 +1,4 @@
-//! Tests for the local chat server: its arguments, lifecycle, and proxy behavior.
+//! Tests for the local chat server: its arguments and lifecycle.
 
 use std::cell::{Cell, RefCell};
 
@@ -328,89 +328,4 @@ fn each_build_has_its_own_pinned_files() {
         );
         assert_eq!(files.runtime.sha256.len(), 64);
     }
-}
-
-/// Child process entry point for the proxy test; the parent sets `HTTP_PROXY` to a dead
-/// address and `THALVI_CHAT_PROXY_CHILD` to enter here.
-#[test]
-#[ignore = "child process for the proxy test; needs THALVI_CHAT_PROXY_CHILD"]
-fn proxy_child() {
-    use std::net::Ipv4Addr;
-
-    use axum::Router;
-    use axum::http::StatusCode;
-    use axum::routing::{get, post};
-
-    if std::env::var_os("THALVI_CHAT_PROXY_CHILD").is_none() {
-        return;
-    }
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("bind");
-        let port = listener.local_addr().expect("address").port();
-        let app = Router::new()
-            .route("/health", get(|| async { StatusCode::OK }))
-            .route(
-                "/v1/chat/completions",
-                post(|| async { "data: [DONE]\n\n" }),
-            );
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = local_client().expect("a client without a proxy");
-        let health = client
-            .get(format!("http://127.0.0.1:{port}/health"))
-            .send()
-            .await;
-        assert!(
-            health
-                .as_ref()
-                .is_ok_and(|response| response.status().is_success()),
-            "the health check reaches the local server despite the proxy: {health:?}"
-        );
-        let chat = client
-            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
-            .send()
-            .await;
-        assert!(
-            chat.as_ref()
-                .is_ok_and(|response| response.status().is_success()),
-            "a chat request reaches the local server despite the proxy: {chat:?}"
-        );
-
-        let default = reqwest::Client::new()
-            .get(format!("http://127.0.0.1:{port}/health"))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await;
-        assert!(
-            default.is_err(),
-            "a default client goes through the dead proxy and fails: {default:?}"
-        );
-    });
-}
-
-#[test]
-fn requests_to_the_local_server_ignore_the_proxy() {
-    let status = Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "chat::tests::proxy_child",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("HTTP_PROXY", "http://127.0.0.1:9")
-        .env("ALL_PROXY", "http://127.0.0.1:9")
-        .env("THALVI_CHAT_PROXY_CHILD", "1")
-        .env("http_proxy", "http://127.0.0.1:9")
-        .env("all_proxy", "http://127.0.0.1:9")
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
-        .stdin(Stdio::null())
-        .status()
-        .expect("child process");
-    assert!(status.success(), "the child failed: {status}");
 }

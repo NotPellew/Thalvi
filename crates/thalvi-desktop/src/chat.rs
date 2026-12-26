@@ -447,10 +447,11 @@ impl Launch for Spawn {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         no_window(&mut command);
+        let client = local_client()?;
         Ok(Box::new(Child {
             process: command.spawn()?,
             health: format!("http://127.0.0.1:{port}/health"),
-            client: local_client()?,
+            client,
         }))
     }
 }
