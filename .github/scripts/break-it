@@ -207,11 +207,11 @@ stage_proptest() {
     wait "${pids[$i]}"
     status=$?
     { echo; echo "===== ${logs[$i]##*/proptest-}"; cat "${logs[$i]}"; } >> "$log"
-    if grep -q '^test result: FAILED' "${logs[$i]}"; then
-      failed=$((failed + $(grep -c '^---- .* stdout ----$' "${logs[$i]}")))
-    elif ((status == 124 || status == 137)); then
-      timed_out=1
-    elif ((status != 0)); then
+    ((status == 124 || status == 137)) && timed_out=1
+    # The time limit can end a program before its summary, so each test's own line decides.
+    if grep -q '^test .* \.\.\. FAILED$' "${logs[$i]}"; then
+      failed=$((failed + $(grep -c '^test .* \.\.\. FAILED$' "${logs[$i]}")))
+    elif ((status != 0 && status != 124 && status != 137)); then
       broke proptest "cargo test exited with $status without a failing test; see proptest.log"
       return
     fi
@@ -371,7 +371,8 @@ write_summary() {
       echo
       echo '```text'
       # Each failing test with its last panic, the minimal input proptest shrank to and its case count.
-      awk '/^---- .* stdout ----$/ { print; next }
+      # A program the time limit ended printed only the line naming the test.
+      awk '/^test .* \.\.\. FAILED$/ || /^---- .* stdout ----$/ { print; next }
         /panicked at/ { panic = $0; next }
         /^Test failed/ { print panic; block = 1 }
         block { print }

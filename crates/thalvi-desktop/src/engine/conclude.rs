@@ -53,6 +53,7 @@ where
         decided: Instant,
         live: Option<Live<R::Session>>,
         dictation: &Dictation,
+        route: Option<CaptureRoute>,
     ) -> CaptureOutcome {
         let (session, sent, recoverable_text) = match live {
             // Dropping the rest stops any cue still playing.
@@ -78,12 +79,25 @@ where
                 CaptureOutcome::Cancelled { dictated }
             }
             Done::Failed(error) => {
-                self.gate.set_enabled(false);
-                self.end_with(Cue::Error, decided, session, false).await;
-                CaptureOutcome::Failed {
+                let outcome = CaptureOutcome::Failed {
                     error,
                     recoverable_text,
+                };
+                if route != Some(CaptureRoute::Control) && outcome.heard_nothing() {
+                    // The user may press again at once, so the cue holds nothing up, and a press
+                    // already waiting keeps the microphone open.
+                    if !self.key.hold_waits() {
+                        self.gate.set_enabled(false);
+                        self.play_ending_cue(Cue::Error, decided);
+                    }
+                    if let Some(session) = session {
+                        session.cancel().await;
+                    }
+                } else {
+                    self.gate.set_enabled(false);
+                    self.end_with(Cue::Error, decided, session, false).await;
                 }
+                outcome
             }
             Done::Accepted(request) => {
                 self.gate.set_enabled(false);
@@ -168,6 +182,21 @@ where
             let (completed, ()) = tokio::join!(self.end_cue(cue, decided), release);
             return completed;
         }
+        self.play_ending_cue(cue, decided);
+        tokio::pin!(release);
+        tokio::select! {
+            biased;
+            _ = self.cancel.changed() => {
+                release.await;
+                false
+            }
+            () = &mut release => true,
+        }
+    }
+
+    /// Plays `cue` on its own until it ends or the next capture cuts it short, then opens the
+    /// microphone if the engine is listening.
+    fn play_ending_cue(&mut self, cue: Cue, decided: Instant) {
         while self.ending_cues.try_join_next().is_some() {}
         let played = self.cue(cue, Mic::Muted, decided);
         let metrics = self.recorder.metrics();
@@ -206,15 +235,6 @@ where
                 gate.set_enabled(true);
             }
         });
-        tokio::pin!(release);
-        tokio::select! {
-            biased;
-            _ = self.cancel.changed() => {
-                release.await;
-                false
-            }
-            () = &mut release => true,
-        }
     }
 
     /// Whether there are words to send through the configured cleanup model.

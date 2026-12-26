@@ -1,12 +1,14 @@
 #!/bin/sh
 # Refuses a push of the checked-out commit whose Rust code is unformatted or that fails the formal
 # source map, Rust layout, lint exception or test hygiene check. Each takes seconds; lint and tests
-# compile, so they stay with `gates changed` and CI.
+# compile, so they stay with `gates changed` and CI. Snapshots that .github/scripts/try pushes to try/* may be
+# unfinished, so they pass.
 zero=0000000000000000000000000000000000000000
 head=$(git rev-parse HEAD)
 pushes_head=false
 pushes_commit=false
-while read -r _ local_oid _ _; do
+while read -r _ local_oid remote_ref _; do
+  case $remote_ref in refs/heads/try/*) continue ;; esac
   [ "$local_oid" = "$zero" ] || pushes_commit=true
   [ "$local_oid" = "$head" ] && pushes_head=true
 done
