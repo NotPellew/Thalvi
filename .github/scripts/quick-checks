@@ -1,22 +1,52 @@
 #!/bin/sh
 # Runs the quick code checks shared by .githooks/pre-push and .github/scripts/before-push:
 # format, formal source map, Rust layout, lint exceptions, test hygiene.
-# Runs all of them, prints each failure, and exits 1 if any failed.
+# With no argument, runs all of them (the pre-push hook). With one argument, runs
+# only that check (before-push gives each entry its own command so a failure is
+# reported under the right name). Prints each failure and any skip notice, and
+# exits 1 if a check failed.
 cd "$(git rev-parse --show-toplevel)" || exit 1
-status=0
-if command -v cargo >/dev/null 2>&1; then
-  if ! cargo fmt --all -- --check; then
-    echo "quick-checks: Rust code is not formatted; run cargo fmt --all and commit the result" >&2
-    status=1
+
+run_check() {
+  case $1 in
+    cargo-fmt)
+      if command -v cargo >/dev/null 2>&1; then
+        if ! cargo fmt --all -- --check; then
+          echo "quick-checks: Rust code is not formatted; run cargo fmt --all and commit the result" >&2
+          return 1
+        fi
+      else
+        echo "quick-checks: cargo is not installed, so formatting was not checked" >&2
+      fi
+      ;;
+    formal-source-hashes.py|rust-layout|lint-exceptions|test-hygiene)
+      if command -v python3 >/dev/null 2>&1; then
+        python3 ".github/scripts/$1"
+      else
+        echo "quick-checks: python3 is not installed, so $1 was not checked" >&2
+      fi
+      ;;
+    *)
+      echo "quick-checks: unknown check $1" >&2
+      return 2
+      ;;
+  esac
+}
+
+if [ $# -eq 0 ]; then
+  status=0
+  if command -v cargo >/dev/null 2>&1; then
+    run_check cargo-fmt || status=1
+  else
+    echo "quick-checks: cargo is not installed, so formatting was not checked" >&2
   fi
-else
-  echo "quick-checks: cargo is not installed, so formatting was not checked" >&2
+  if command -v python3 >/dev/null 2>&1; then
+    for check in formal-source-hashes.py rust-layout lint-exceptions test-hygiene; do
+      run_check "$check" || status=1
+    done
+  else
+    echo "quick-checks: python3 is not installed, so formal source maps, Rust layout, lint exceptions and test hygiene were not checked" >&2
+  fi
+  exit "$status"
 fi
-if command -v python3 >/dev/null 2>&1; then
-  for check in formal-source-hashes.py rust-layout lint-exceptions test-hygiene; do
-    python3 ".github/scripts/$check" || status=1
-  done
-else
-  echo "quick-checks: python3 is not installed, so formal source maps, Rust layout, lint exceptions and test hygiene were not checked" >&2
-fi
-exit "$status"
+run_check "$1"

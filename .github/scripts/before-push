@@ -7,6 +7,8 @@ Without the two SHAs, uses the merge base with origin/main and HEAD.
 
 Runs each "before push" check from ci-checks.txt, doesn't stop at the first
 failure, prints each failed check's own output, and exits 1 if any failed.
+A passing check's stderr is shown too: it carries skip notices such as a
+missing tool, and "all checks passed" must not hide that a check did not run.
 
 Usage: .github/scripts/before-push [--list]
 """
@@ -21,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHECKS_FILE = ROOT / ".github" / "scripts" / "ci-checks.txt"
 
 # The @-commands ci-checks.txt can use, and what each runs.
-SPECIAL_COMMANDS = frozenset({"@title", "@commits", "@changed-tests", "@guard-changes", "@quick-checks"})
+SPECIAL_COMMANDS = frozenset({"@title", "@commits", "@changed-tests", "@guard-changes"})
 
 
 def git(*args: str) -> str:
@@ -45,20 +47,20 @@ def read_checks() -> list[tuple[str, str, str, str]]:
     return checks
 
 
-def run_command(cmd: str) -> tuple[bool, str]:
-    """Run a shell command from the repo root; return (ok, combined output)."""
+def run_command(cmd: str) -> tuple[bool, str, str]:
+    """Run a shell command from the repo root; return (ok, stdout, stderr)."""
     result = subprocess.run(
         ["sh", "-c", cmd], cwd=ROOT, capture_output=True,
         text=True, encoding="utf-8", errors="replace",
     )
-    output = result.stdout + result.stderr
-    return result.returncode == 0, output
+    return result.returncode == 0, result.stdout, result.stderr
 
 
-def check_commits(base_sha: str, head_sha: str) -> tuple[bool, str]:
+def check_commits(base_sha: str, head_sha: str) -> tuple[bool, str, str]:
     """Run .githooks/commit-msg on every non-merge commit from base to head."""
     shas = git("rev-list", "--no-merges", f"{base_sha}..{head_sha}").splitlines()
     failures = []
+    all_stderr = ""
     for sha in shas:
         msg = git("log", "-1", "--format=%B", sha)
         with tempfile.NamedTemporaryFile(
@@ -67,13 +69,14 @@ def check_commits(base_sha: str, head_sha: str) -> tuple[bool, str]:
             f.write(msg)
             msg_file = f.name
         try:
-            ok, output = run_command(f".githooks/commit-msg {msg_file!r}")
+            ok, stdout, stderr = run_command(f".githooks/commit-msg {msg_file!r}")
         finally:
             os.unlink(msg_file)
+        all_stderr += stderr
         if not ok:
             short = git("log", "-1", "--format=%h %s", sha)
-            failures.append(f"commit {short}:\n{output}")
-    return not failures, "\n".join(failures)
+            failures.append(f"commit {short}:\n{stdout}{stderr}")
+    return not failures, "\n".join(failures), all_stderr
 
 
 def resolve_shas() -> tuple[str, str]:
@@ -87,7 +90,7 @@ def resolve_shas() -> tuple[str, str]:
     return base, head
 
 
-def run_special(cmd: str, base_sha: str, head_sha: str) -> tuple[bool, str] | None:
+def run_special(cmd: str, base_sha: str, head_sha: str) -> tuple[bool, str, str] | None:
     """Run a @-command; return None when cmd is not a known @-command."""
     if cmd not in SPECIAL_COMMANDS:
         return None
@@ -96,19 +99,18 @@ def run_special(cmd: str, base_sha: str, head_sha: str) -> tuple[bool, str] | No
     if cmd == "@title":
         if not title_file:
             print("before-push: PR_TITLE_FILE is not set, skipping the title check", file=sys.stderr)
-            return True, ""
+            return True, "", ""
         return run_command(f".githooks/commit-msg {title_file!r}")
     if cmd == "@commits":
         return check_commits(base_sha, head_sha)
-    if cmd in ("@changed-tests", "@guard-changes"):
-        if not body_file:
-            print(f"before-push: PR_BODY_FILE is not set, skipping the {cmd[1:]} check", file=sys.stderr)
-            return True, ""
-        script = cmd[1:]
-        return run_command(
-            f"python3 .github/scripts/{script} --body {body_file!r} {base_sha} {head_sha}"
-        )
-    return run_command(".github/scripts/quick-checks")
+    # @changed-tests and @guard-changes
+    if not body_file:
+        print(f"before-push: PR_BODY_FILE is not set, skipping the {cmd[1:]} check", file=sys.stderr)
+        return True, "", ""
+    script = cmd[1:]
+    return run_command(
+        f"python3 .github/scripts/{script} --body {body_file!r} {base_sha} {head_sha}"
+    )
 
 
 def print_list() -> None:
@@ -132,26 +134,26 @@ def main() -> int:
     base_sha, head_sha = resolve_shas()
     checks = read_checks()
     failures: list[tuple[str, str]] = []
+    skipped = False
 
-    # Group entries by command so a command several entries share runs once.
-    by_command: dict[str, list[str]] = {}
     for name, when, _reason, command in checks:
-        if when == "before push":
-            by_command.setdefault(command, []).append(name)
-
-    for command, names in by_command.items():
+        if when != "before push":
+            continue
         if command.startswith("@"):
             result = run_special(command, base_sha, head_sha)
             if result is None:
-                for name in names:
-                    failures.append((name, f"before-push: unknown @-command {command!r}"))
+                failures.append((name, f"before-push: unknown @-command {command!r}"))
                 continue
-            ok, output = result
+            ok, stdout, stderr = result
         else:
-            ok, output = run_command(command)
+            ok, stdout, stderr = run_command(command)
+        # Show stderr even on success: it carries skip notices (missing tools).
+        if stderr:
+            print(stderr, file=sys.stderr, end="")
+            if ok:
+                skipped = True
         if not ok:
-            for name in names:
-                failures.append((name, output))
+            failures.append((name, stdout + stderr))
 
     if failures:
         for name, output in failures:
@@ -159,6 +161,9 @@ def main() -> int:
             print(output, file=sys.stderr)
         print(f"\nbefore-push: {len(failures)} check(s) failed", file=sys.stderr)
         return 1
+    if skipped:
+        print("before-push: done; some checks were skipped (see notices above)", file=sys.stderr)
+        return 0
     print("before-push: all checks passed")
     return 0
 

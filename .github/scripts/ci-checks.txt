@@ -6,8 +6,6 @@
 #   @commits       .githooks/commit-msg on each commit from BASE_SHA to HEAD_SHA
 #   @changed-tests changed-tests --body PR_BODY_FILE BASE_SHA HEAD_SHA
 #   @guard-changes guard-changes --body PR_BODY_FILE BASE_SHA HEAD_SHA
-#   @quick-checks  .github/scripts/quick-checks (shared with .githooks/pre-push);
-#                  runs once per invocation even when several entries name it
 #
 # Pull request text (commits.yml jobs)
 semantic-title|before push||@title
@@ -15,22 +13,27 @@ commit-messages|before push||@commits
 tests-explained|before push||@changed-tests
 guards-explained|before push||@guard-changes
 # Code checks shared with .githooks/pre-push via .github/scripts/quick-checks.
-# Each names @quick-checks; before-push runs the script once for all of them.
-cargo-fmt|before push||@quick-checks
-formal-source-hashes.py|before push||@quick-checks
-rust-layout|before push||@quick-checks
-lint-exceptions|before push||@quick-checks
-test-hygiene|before push||@quick-checks
+# Each names its own check so a failure is reported under the right name;
+# the pre-push hook runs all of them with no argument.
+cargo-fmt|before push||.github/scripts/quick-checks cargo-fmt
+formal-source-hashes.py|before push||.github/scripts/quick-checks formal-source-hashes.py
+rust-layout|before push||.github/scripts/quick-checks rust-layout
+lint-exceptions|before push||.github/scripts/quick-checks lint-exceptions
+test-hygiene|before push||.github/scripts/quick-checks test-hygiene
 # Documentation and Settings checks (gates docs components that need no build)
 agent-docs|before push||python3 .github/scripts/agent-docs
 settings-pages|before push||python3 .github/scripts/settings-pages
 # Self-test of the before-push script
 before-push.test.py|before push||python3 .github/scripts/before-push.test.py
+# Workflow rules: ci-ok and commits-ok must wait for every job of their workflow
+required-checks.test.py|before push||python3 .github/scripts/required-checks.test.py
+# Release workflow rules: no update-fixture feature, THALVI_RELEASE_BUILD set
+release-no-update-fixture|before push||.github/scripts/release-no-update-fixture .github/workflows/release.yml
 # Tests of the check scripts; CI runs them in gates issue-sync and docs. They are
 # meta-tests of the check scripts, not rules a pull request must pass, and several
 # need tools beyond a checkout (npm, jq, minisign) or are slow.
 agent-docs.test.py|CI only|meta-test; CI runs it in gates docs|python3 .github/scripts/agent-docs.test.py
-appimage-smoke.test.sh|CI only|needs a packaged AppImage and a GNOME desktop|
+appimage-smoke.test.sh|CI only|Linux-only: exercises GNOME teardown with fusermount3 mocks|.github/scripts/e2e/gnome/appimage-smoke.test.sh
 apt-install.test.sh|CI only|Linux-only: exercises the apt installer|.github/scripts/apt-install.test.sh
 break-it.test.sh|CI only|meta-test; CI runs it in gates issue-sync|.github/scripts/break-it.test.sh
 capped.test.sh|CI only|Linux-only: uses ulimit -v|.github/scripts/capped.test.sh
@@ -54,7 +57,6 @@ release-gate.test.sh|CI only|needs jq; CI runs it in gates release|.github/scrip
 release-no-update-fixture.test.sh|CI only|meta-test; CI runs it in gates release|.github/scripts/release-no-update-fixture.test.sh
 release-version.test.sh|CI only|meta-test; CI runs it in gates release|.github/scripts/release-version.test.sh
 report-regressions.test.py|CI only|meta-test; CI runs it in gates issue-sync|python3 .github/scripts/report-regressions.test.py
-required-checks.test.py|CI only|meta-test; CI runs it in gates issue-sync|python3 .github/scripts/required-checks.test.py
 rust-layout.test.sh|CI only|meta-test; CI runs it in gates desktop-linux|.github/scripts/rust-layout.test.sh
 settings-pages.test.py|CI only|meta-test; CI runs it in gates docs|python3 .github/scripts/settings-pages.test.py
 test-builds.test.py|CI only|meta-test; CI runs it in gates release|python3 -B .github/scripts/test-builds.test.py
@@ -96,7 +98,6 @@ package-linux|CI only|builds the AppImage|.github/scripts/gates package-linux
 package-windows|CI only|runs on Windows and builds the installer|
 playwright-install|CI only|downloads browser builds|.github/scripts/gates desktop-ui
 release|CI only|builds release artifacts|.github/scripts/gates release
-release-no-update-fixture|CI only|builds a fixture app|.github/scripts/gates release
 secrets|CI only|downloads gitleaks|gitleaks git --redact --no-banner --verbose --log-opts=HEAD .
 shellcheck|CI only|needs pipx to install shellcheck|.github/scripts/gates issue-sync
 speech|CI only|needs uv and the speech venv|.github/scripts/gates speech
