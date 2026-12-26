@@ -54,11 +54,15 @@ impl Adapter for Whisper {
         "WhisperSession".to_owned()
     }
 
+    fn detected_language() -> Option<&'static str> {
+        Some("de")
+    }
+
     async fn open(&self, plan: Plan) -> Opened<WhisperSession<Fake>> {
         let held = plan.hold == Hold::Answer;
         let scripted = Scripted::new(
             plan.preview.then_some(PREVIEW),
-            (plan.says == Says::Words).then_some("one two three"),
+            (plan.says == Says::Words).then_some(("one two three", "german")),
             held,
         );
         let session = scripted.session().await.expect("the helper starts");
