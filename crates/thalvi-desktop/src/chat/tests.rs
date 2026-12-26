@@ -407,6 +407,8 @@ fn requests_to_the_local_server_ignore_the_proxy() {
         .env("THALVI_CHAT_PROXY_CHILD", "1")
         .env("http_proxy", "http://127.0.0.1:9")
         .env("all_proxy", "http://127.0.0.1:9")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
         .stdin(Stdio::null())
         .status()
         .expect("child process");

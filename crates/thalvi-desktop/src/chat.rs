@@ -493,6 +493,8 @@ struct Server {
     ready: bool,
     /// A server was started before this one.
     again: bool,
+    /// The client that reaches this server, ignoring any proxy.
+    client: reqwest::Client,
 }
 
 /// A server that answers, and what starting it took.
@@ -634,28 +636,20 @@ impl Chat {
             key: server.key.clone(),
         };
         if server.ready {
-            let client = local_client().map_err(|_| Failed {
-                error: WritingError::StartFailed,
-                after: None,
-            })?;
             return Ok(Ready {
                 endpoint,
                 started: None,
-                client,
+                client: server.client.clone(),
             });
         }
         starting(server.again);
         loop {
             if server.process.healthy().await {
                 server.ready = true;
-                let client = local_client().map_err(|_| Failed {
-                    error: WritingError::StartFailed,
-                    after: Some(server.spawned.elapsed()),
-                })?;
                 return Ok(Ready {
                     endpoint,
                     started: Some(server.spawned.elapsed()),
-                    client,
+                    client: server.client.clone(),
                 });
             }
             if server.process.exited() || server.spawned.elapsed() >= Duration::from_secs(60) {
@@ -682,6 +676,7 @@ impl Chat {
             spawned: Instant::now(),
             ready: false,
             again,
+            client: local_client()?,
         })
     }
 
