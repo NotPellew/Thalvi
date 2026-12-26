@@ -1,7 +1,7 @@
 //! Model catalogs (wake heads, speech recognition) and their checksum-verified download into the per-user data directory.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -874,7 +874,7 @@ impl ModelStore {
     /// known model files so a new folder is included by itself.
     pub fn cleanup_stale_parts(&self) {
         for relative in download_dirs() {
-            let dir = self.dir.join(&relative);
+            let dir = self.dir.join(relative);
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -1313,40 +1313,26 @@ fn part_pid(name: &str) -> Option<u32> {
 
 /// Every folder a download can write to, relative to the store root, derived from the known
 /// model files so a new folder is included by itself.
-fn download_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut add = |file_name: &str| {
-        let parent = Path::new(file_name)
-            .parent()
-            .map_or_else(PathBuf::new, Path::to_path_buf);
-        if !dirs.contains(&parent) {
-            dirs.push(parent);
-        }
-    };
-    for head in CatalogHead::ALL {
-        add(head.asset().file_name);
-    }
-    add(MELSPECTROGRAM.file_name);
-    add(EMBEDDING.file_name);
+fn download_dirs() -> HashSet<&'static Path> {
+    let mut files = vec![
+        MELSPECTROGRAM,
+        EMBEDDING,
+        WHISPER_TURBO.model,
+        WHISPER_TURBO.vad,
+    ];
+    files.extend(CatalogHead::ALL.map(CatalogHead::asset));
     for speech in CatalogSpeech::ALL {
-        for asset in speech.assets().files() {
-            add(asset.file_name);
-        }
-        if let Some(gpu) = speech.gpu_assets() {
-            for asset in gpu.files() {
-                add(asset.file_name);
-            }
-        }
-    }
-    for asset in WHISPER_TURBO.files() {
-        add(asset.file_name);
+        files.extend(speech.assets_of(Export::Cpu).all());
+        files.extend(speech.assets_of(Export::Gpu).all());
     }
     for build in [crate::chat::Build::Vulkan, crate::chat::Build::Cpu] {
-        let files = build.files();
-        add(files.runtime.file_name);
-        add(files.model.file_name);
+        let chat = build.files();
+        files.extend([chat.runtime, chat.model]);
     }
-    dirs
+    files
+        .iter()
+        .filter_map(|asset| Path::new(asset.file_name).parent())
+        .collect()
 }
 
 /// What is on disk under a pinned name.
