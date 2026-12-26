@@ -357,7 +357,11 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
           failedDownload = wanted;
           const onRow = field.node.contains(document.activeElement);
           state.render();
-          if (onRow) download.focus();
+          if (onRow && !download.hidden) {
+            download.focus();
+            // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
+            if (document.activeElement !== download) picker.focus();
+          }
         },
       );
     }
@@ -921,7 +925,7 @@ function recordKey(
     }
   };
   for (const notice of others) say(notice, "");
-  prompt.textContent = "Press the new key. Escape cancels.";
+  say(prompt, "Press the new key. Escape cancels.");
   busy(start, true);
   start.focus();
   window.addEventListener("keydown", record, true);
@@ -978,7 +982,7 @@ function keybindRow(
     mode.field.disabled = fixed;
   };
   const clear = (): void => {
-    applied.textContent = "";
+    say(applied, "");
     say(problem, "");
   };
   const change = (edit: (row: KeyBind) => KeyBind, explain?: (reason: string) => string): Promise<void> => {
@@ -988,7 +992,7 @@ function keybindRow(
       if (row === undefined) return;
       next.keys[index] = edit(row);
     }, explain === undefined ? {} : { explain }).then(() => {
-      applied.textContent = APPLIED_TEXT;
+      say(applied, APPLIED_TEXT);
       describe(settings.keys[index] ?? bind);
     });
   };
@@ -1101,7 +1105,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
       applied,
       [problem],
       (name) => {
-        applied.textContent = "";
+        say(applied, "");
         apply((next) => {
           next.keys.push({ action: "dictate", mode: "hold", key: name });
         }, { explain: (reason) => keyNotice(reason, name) }).then(
@@ -1114,7 +1118,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
         );
       },
       () => {
-        applied.textContent = "";
+        say(applied, "");
       },
     );
   });
@@ -1167,7 +1171,7 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
         void apply((next) => {
           next.control_key = name;
         }, { explain: (reason) => keyNotice(reason, name) }).then(() => {
-          applied.textContent = APPLIED_TEXT;
+          say(applied, APPLIED_TEXT);
           describe();
         }, (error: unknown) => {
           say(problem, errorText(error));
@@ -2488,8 +2492,6 @@ function speech(context: PageContext): SpeechRows {
       else delete next.writing.openings;
     }).then(() => {
       if (rebuild) renderOpenings();
-    }, (error: unknown) => {
-      say(openingProblem, errorText(error));
     });
   }
 
@@ -2502,7 +2504,9 @@ function speech(context: PageContext): SpeechRows {
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other)), false),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch((error: unknown) => {
+            say(openingProblem, errorText(error));
+          });
         }, "destructive");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
@@ -2529,6 +2533,8 @@ function speech(context: PageContext): SpeechRows {
       if (!(settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) return;
       input.value = "";
       input.focus();
+    }, (error: unknown) => {
+      say(openingProblem, errorText(error));
     });
   });
   const openingsField = el(
