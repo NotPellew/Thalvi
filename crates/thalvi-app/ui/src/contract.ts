@@ -249,6 +249,8 @@ export interface HistoryEntry {
   target: string | null;
   route?: Route;
   outcome: HistoryOutcome;
+  /** How a dictation cleanup ended, `cleaned` or `raw: <reason>`; absent when none ran. */
+  cleanup?: string;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;
 }
