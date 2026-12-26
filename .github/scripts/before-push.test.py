@@ -95,6 +95,8 @@ def normalize_step(cmd: str) -> str:
     cmd = re.sub(r'^[A-Z_]+="[^"]*"\s+', "", cmd)
     if "SHELLCHECK" in cmd:
         return "shellcheck"
+    if "RUFF" in cmd:
+        return "ruff"
     m = re.match(r"^python3\s+(?:-B\s+)?(\S+)", cmd)
     if m:
         return Path(m.group(1)).name

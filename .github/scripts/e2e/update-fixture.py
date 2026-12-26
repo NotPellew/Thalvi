@@ -2,23 +2,22 @@
 """Build, serve and exercise signed fixture updates on a private desktop."""
 
 import argparse
-from contextlib import contextmanager
 import csv
 import faulthandler
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import signal
 import subprocess
 import tempfile
-from threading import Thread, Timer
 import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread, Timer
 from urllib.request import Request, urlopen
-
 
 WINDOWS = os.name == "nt"
 VERSION_A = "91.0.0"
@@ -442,7 +441,7 @@ class Desktop:
             else:
                 subprocess.run(["/tmp/thalvi-gnome-rig.py", "shot", path], stdout=subprocess.DEVNULL, check=True)
             with Image.open(path) as shot:
-                counts = dict((color, count) for count, color in shot.convert("RGB").getcolors(shot.width * shot.height))
+                counts = {color: count for count, color in shot.convert("RGB").getcolors(shot.width * shot.height)}
             return any(counts.get(color, 0) >= least for color in expected)
 
         wait_for(f"{name} Settings pixels in one of {', '.join(colors)}", rendered, 30)
@@ -470,7 +469,7 @@ def drive(package, out, origin):
         baseline = sha256(desktop.config)
         for case, step, outcome in [("signature", "download", "signature"), ("install", "install", "not_applied")]:
             desktop.start(case)
-            event = wait_for(case, lambda: desktop.metric(step, outcome, VERSION_A), 120)
+            event = wait_for(case, lambda s=step, o=outcome: desktop.metric(s, o, VERSION_A), 120)
             desktop.publish("empty")
             wait_for("A to answer after the failure", lambda: desktop.cli("settings", "get"))
             require(case != "signature" or desktop.app.poll() is None, "A exited after rejecting the signature")
