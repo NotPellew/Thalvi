@@ -62,6 +62,10 @@ pub trait FieldProbe: Send {
     fn field(self: Box<Self>, pasted: &str) -> Result<Box<dyn Field>, FieldLimit>;
 }
 
+/// The space that sets a paste off from an earlier one. Browsers show it as a non-breaking space
+/// at the start of a line.
+const SPACES: [char; 2] = [' ', '\u{a0}'];
+
 /// The anchors around the pasted span, taken from the first read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -85,17 +89,17 @@ impl Span {
             end += 1;
         }
         Some(Self {
-            before: text[start..at].to_owned(),
+            before: text[start..at].trim_start_matches(SPACES).to_owned(),
             after: text[paste_end..end].to_owned(),
         })
     }
 
-    /// The text between the anchors when each is found once; empty anchors mean the field's start
-    /// or end.
+    /// The text between the anchors when each is found once; empty anchors mean the field's start,
+    /// after any spaces, or its end.
     #[must_use]
     pub fn between(&self, text: &str) -> Option<String> {
         let start = if self.before.is_empty() {
-            0
+            text.len() - text.trim_start_matches(SPACES).len()
         } else {
             once(text, &self.before)? + self.before.len()
         };
@@ -156,7 +160,7 @@ impl Spans {
     }
 
     /// The latest cleaned-up version, when it differs from what was pasted. Text added on an open
-    /// side of the paste is not a correction, nor is the space that set the paste off.
+    /// side of the paste is not a correction.
     #[must_use]
     pub fn kept(&self) -> Option<&str> {
         let kept = self.kept.as_deref()?;
@@ -166,9 +170,7 @@ impl Spans {
             (anchor.before.is_empty() && trimmed.ends_with(pasted))
                 || (anchor.after.is_empty() && trimmed.starts_with(pasted))
         });
-        let kept = kept.strip_prefix(' ').unwrap_or(kept);
-        let written = self.pasted.strip_prefix(' ').unwrap_or(&self.pasted);
-        if kept == written || added_outside {
+        if kept == self.pasted || added_outside {
             None
         } else {
             Some(kept)

@@ -87,14 +87,7 @@ pub struct Finished {
     /// The probe armed before a pasted capture, or why none could be armed. Only on the paste
     /// route with learning on and a paste that reached a window. Resolving it belongs to the
     /// watch, never to delivery.
-    pub field: Option<Result<Watched, FieldLimit>>,
-}
-
-/// A paste to watch for corrections.
-pub struct Watched {
-    pub probe: Box<dyn FieldProbe>,
-    /// The text as it was pasted, with the space that sets it off from an earlier one.
-    pub pasted: String,
+    pub field: Option<Result<Box<dyn FieldProbe>, FieldLimit>>,
 }
 
 impl Finished {
@@ -294,8 +287,7 @@ where
         let _clipboard = self.clipboard.lock().await;
         let mut armed = None;
         let mut unlinked = None;
-        let spaced = self.spaced(bound, text);
-        let result = match (&bound.result, PasteText::new(&spaced)) {
+        let result = match (&bound.result, PasteText::new(&self.spaced(bound, text))) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
                     return self.keep(recorder, text, &TerminalLines).await;
@@ -317,10 +309,7 @@ where
                         }
                         let target = target.clone();
                         if learn {
-                            armed = Some(self.host.watch_field(&target).map(|probe| Watched {
-                                probe,
-                                pasted: pasted.as_str().to_owned(),
-                            }));
+                            armed = Some(self.host.watch_field(&target));
                         }
                         self.deliver_piece(recorder, &target, pasted, enter).await
                     }
@@ -367,8 +356,8 @@ where
                 };
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
-                    (Some(Ok(watched)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
-                        Some(Ok(watched))
+                    (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
+                        Some(Ok(probe))
                     }
                     _ => None,
                 };
@@ -860,7 +849,7 @@ mod tests {
         .expect("delivery did not wait for the field")
         .expect("an accepted capture is settled");
         assert!(finished.delivered, "the paste was admitted");
-        let Some(Ok(Watched { probe, .. })) = finished.field else {
+        let Some(Ok(probe)) = finished.field else {
             panic!("a probe was handed on");
         };
         assert!(
