@@ -96,6 +96,7 @@ package-linux|CI only|builds the AppImage|.github/scripts/gates package-linux
 package-windows|CI only|runs on Windows and builds the installer|
 playwright-install|CI only|downloads browser builds|.github/scripts/gates desktop-ui
 release|CI only|builds release artifacts|.github/scripts/gates release
+ruff|CI only|needs uv to download Ruff|.github/scripts/gates issue-sync
 secrets|CI only|downloads gitleaks|gitleaks git --redact --no-banner --verbose --log-opts=HEAD .
 shellcheck|CI only|needs pipx to install shellcheck|.github/scripts/gates issue-sync
 speech|CI only|needs uv and the speech venv|.github/scripts/gates speech

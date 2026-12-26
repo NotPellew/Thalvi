@@ -18,6 +18,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 
 HEADER = re.compile(
     r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+\"[^\"]*\")\s+)*"
@@ -343,10 +344,11 @@ def tests_at(revision: str) -> tuple[dict[str, str], dict[str, FileTests], dict[
 
 def other_tests(merge_base: str, head: str, renamed: dict[str, str]) -> list[tuple[str, str]]:
     """The non-Rust test files that existed at the merge base and whose content differs at HEAD."""
-    listed = []
-    for path in git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=MD", merge_base, head).split("\0"):
-        if TEST_FILE.search(path) and path not in renamed:
-            listed.append((path, posixpath.basename(path)))
+    listed = [
+        (path, posixpath.basename(path))
+        for path in git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=MD", merge_base, head).split("\0")
+        if TEST_FILE.search(path) and path not in renamed
+    ]
     for old, new in renamed.items():
         moved_out = not TEST_FILE.search(new)
         if TEST_FILE.search(old) and (moved_out or git("rev-parse", f"{merge_base}:{old}") != git("rev-parse", f"{head}:{new}")):
@@ -431,7 +433,7 @@ def main(args: list[str]) -> int:
         print(f"{path}: {name}")
     if body_file is None:
         return 0
-    with open(body_file, encoding="utf-8") as file:
+    with Path(body_file).open(encoding="utf-8") as file:
         missing = unexplained(listed, file.read())
     if missing:
         print(

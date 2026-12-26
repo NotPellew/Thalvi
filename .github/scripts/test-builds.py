@@ -276,7 +276,7 @@ def main():
     if sys.argv[1:] == ["resolve"]:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         result = resolve(github, os.environ["GITHUB_EVENT_NAME"], event)
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             for key, value in result.items():
                 print(f"{key}={value}", file=output)
     elif sys.argv[1:] == ["apply"]:
