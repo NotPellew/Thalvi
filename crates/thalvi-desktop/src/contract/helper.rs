@@ -62,9 +62,8 @@ impl Adapter for Whisper {
         let held = plan.hold == Hold::Answer;
         let scripted = Scripted::new(
             plan.preview.then_some(PREVIEW),
-            (plan.says == Says::Words).then_some("one two three"),
+            (plan.says == Says::Words).then_some(("one two three", "german")),
             held,
-            (plan.says == Says::Words).then_some("german"),
         );
         let session = scripted.session().await.expect("the helper starts");
         let helper = Arc::new(Helper {

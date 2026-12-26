@@ -991,14 +991,10 @@ impl<L: Launcher> WhisperSession<L> {
         let running = Arc::clone(&self.running);
         let shared = Arc::clone(&self.shared);
         let prompt = (!self.shared.words.is_empty()).then(|| self.shared.words.hint());
-        let (format, lang) = match reading {
-            Reading::Preview => ("verbose_json", "auto".to_owned()),
-            Reading::Final => (
-                "json",
-                self.language.as_deref().unwrap_or("auto").to_owned(),
-            ),
+        let known_language = match reading {
+            Reading::Preview => None,
+            Reading::Final => self.language.clone(),
         };
-        let reused_language = reading == Reading::Final && self.language.is_some();
         let at = Instant::now();
         let task = tokio::spawn(async move {
             let seconds = audio_seconds(frames.len());
@@ -1009,7 +1005,16 @@ impl<L: Launcher> WhisperSession<L> {
                 })
             } else {
                 let audio = wav(frames.as_flattened());
-                let mut fields = vec![("response_format", format), ("language", lang.as_str())];
+                let mut fields = match &known_language {
+                    Some(language) => vec![("response_format", "json"), ("language", language)],
+                    // Only `verbose_json` names the detected language. Its token timestamps would
+                    // break the text every 60 characters, also inside words.
+                    None => vec![
+                        ("response_format", "verbose_json"),
+                        ("language", "auto"),
+                        ("token_timestamps", "false"),
+                    ],
+                };
                 if let Some(prompt) = &prompt {
                     // VAD keeps the prompt out of a capture with no speech, which whisper would echo.
                     fields.push(("vad", "true"));
@@ -1023,7 +1028,7 @@ impl<L: Launcher> WhisperSession<L> {
                 if result.is_ok() { "ok" } else { "error" },
                 at,
                 reading,
-                reused_language,
+                known_language.is_some(),
                 Some(seconds),
             );
             let _ = sender.send(result.map_err(|failure| failure.error()));

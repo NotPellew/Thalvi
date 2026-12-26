@@ -351,6 +351,7 @@ impl Seen {
 /// How the fake helper answers a capture's request.
 enum Reply {
     Text(&'static str),
+    /// Text and the detected language, which the helper names only in `verbose_json`.
     WithLanguage(&'static str, &'static str),
     Status(u16),
     Garbage,
@@ -390,6 +391,7 @@ async fn health(State(server): State<Arc<Server>>) -> StatusCode {
 async fn inference(State(server): State<Arc<Server>>, body: Bytes) -> axum::response::Response {
     let seen = Seen::parse(&body);
     let warm_up = seen.field("vad") == Some("false");
+    let verbose = seen.field("response_format") == Some("verbose_json");
     locked(&server.seen).push(seen);
     server.seen_count.send_modify(|count| *count += 1);
     let reply = if warm_up {
@@ -399,38 +401,29 @@ async fn inference(State(server): State<Arc<Server>>, body: Bytes) -> axum::resp
             .pop_front()
             .unwrap_or(Reply::Text(""))
     };
-    let ok = |text: &str| (StatusCode::OK, json!({"text": text}).to_string());
+    if matches!(reply, Reply::Held(_) | Reply::HeldWithLanguage(..)) {
+        server.release.notified().await;
+        if server.killed.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+    let ok = |answer: Value| (StatusCode::OK, answer.to_string()).into_response();
     match reply {
-        Reply::Text(text) => ok(text).into_response(),
-        Reply::WithLanguage(text, language) => (
-            StatusCode::OK,
-            json!({"text": text, "language": language}).to_string(),
-        )
-            .into_response(),
+        Reply::WithLanguage(text, language) | Reply::HeldWithLanguage(text, language)
+            if verbose =>
+        {
+            ok(json!({"text": text, "language": language}))
+        }
+        Reply::Text(text)
+        | Reply::Held(text)
+        | Reply::WithLanguage(text, _)
+        | Reply::HeldWithLanguage(text, _) => ok(json!({"text": text})),
         Reply::Status(code) => (StatusCode::from_u16(code).unwrap(), String::new()).into_response(),
         Reply::Garbage => (StatusCode::OK, "not json".to_owned()).into_response(),
         Reply::Dropped => axum::body::Body::from_stream(futures_util::stream::once(async {
             Err::<Bytes, _>(std::io::Error::other("connection reset"))
         }))
         .into_response(),
-        Reply::Held(text) => {
-            server.release.notified().await;
-            if server.killed.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
-            ok(text).into_response()
-        }
-        Reply::HeldWithLanguage(text, language) => {
-            server.release.notified().await;
-            if server.killed.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
-            (
-                StatusCode::OK,
-                json!({"text": text, "language": language}).to_string(),
-            )
-                .into_response()
-        }
     }
 }
 
@@ -653,26 +646,24 @@ fn frame(value: i16) -> Frame {
 pub(crate) struct Scripted {
     fake: Fake,
     recognizer: WhisperRecognizer<Fake>,
+    previews: usize,
     _scratch: Scratch,
 }
 
 impl Scripted {
-    /// A helper that answers the capture's one request with `text` and the detected `language`,
-    /// or with an HTTP error when `text` is none, only once released when `held`; a GPU helper
-    /// reads `preview` while the capture lasts.
+    /// A helper that answers the capture's one request with the text and detected language in
+    /// `answer`, only once released when `held`, or with an HTTP error when it is none; a GPU
+    /// helper reads `preview` while the capture lasts.
     pub(crate) fn new(
         preview: Option<&'static str>,
-        text: Option<&'static str>,
+        answer: Option<(&'static str, &'static str)>,
         held: bool,
-        language: Option<&'static str>,
     ) -> Self {
         let scratch = Scratch::with_files("contract");
-        let answer = match (text, language) {
-            (Some(text), Some(language)) if held => Reply::HeldWithLanguage(text, language),
-            (Some(text), Some(language)) => Reply::WithLanguage(text, language),
-            (Some(text), None) if held => Reply::Held(text),
-            (Some(text), None) => Reply::Text(text),
-            (None, _) => Reply::Status(500),
+        let answer = match answer {
+            Some((text, language)) if held => Reply::HeldWithLanguage(text, language),
+            Some((text, language)) => Reply::WithLanguage(text, language),
+            None => Reply::Status(500),
         };
         let backend = if preview.is_some() {
             WhisperBackend::Vulkan
@@ -697,6 +688,7 @@ impl Scripted {
         Self {
             fake,
             recognizer,
+            previews: usize::from(preview.is_some()),
             _scratch: scratch,
         }
     }
@@ -705,16 +697,16 @@ impl Scripted {
         within(self.recognizer.connect()).await
     }
 
-    /// How many requests for a capture's final text the helper has received.
+    /// How many requests for a capture's final text the helper has received: all but the warm-up
+    /// and the one scripted preview.
     pub(crate) fn final_requests(&self) -> usize {
         self.fake
             .helper(0)
             .seen()
             .iter()
-            .filter(|seen| {
-                seen.field("response_format") == Some("json") && seen.field("vad") != Some("false")
-            })
+            .filter(|seen| seen.field("vad") != Some("false"))
             .count()
+            .saturating_sub(self.previews)
     }
 
     /// Lets the helper answer a held request.
@@ -1324,8 +1316,9 @@ async fn a_capture_is_sent_as_one_16_khz_wav_with_automatic_language_and_no_prom
     assert_eq!(
         capture.fields,
         [
-            ("response_format".to_owned(), "json".to_owned()),
-            ("language".to_owned(), "auto".to_owned())
+            ("response_format".to_owned(), "verbose_json".to_owned()),
+            ("language".to_owned(), "auto".to_owned()),
+            ("token_timestamps".to_owned(), "false".to_owned())
         ]
     );
     assert_eq!(&capture.wav[..4], b"RIFF");
@@ -1404,16 +1397,17 @@ async fn the_word_list_is_the_finals_and_a_previews_prompt_and_an_empty_list_sen
         );
         assert_eq!(seen[0].field("vad"), Some("false"), "{case}");
         assert_eq!(seen[0].field("prompt"), None, "{case}: the warm-up");
-        for (capture, format) in [(&seen[1], "verbose_json"), (&seen[2], "json")] {
+        for (capture, reading) in [(&seen[1], "the preview"), (&seen[2], "the final")] {
             let mut expected = vec![
-                ("response_format".to_owned(), format.to_owned()),
+                ("response_format".to_owned(), "verbose_json".to_owned()),
                 ("language".to_owned(), "auto".to_owned()),
+                ("token_timestamps".to_owned(), "false".to_owned()),
             ];
             if let Some(prompt) = prompt {
                 expected.push(("vad".to_owned(), "true".to_owned()));
                 expected.push(("prompt".to_owned(), prompt.to_owned()));
             }
-            assert_eq!(capture.fields, expected, "{case} ({format})");
+            assert_eq!(capture.fields, expected, "{case}: {reading}");
         }
     }
 }
@@ -1796,17 +1790,13 @@ async fn a_vulkan_capture_previews_everything_said_so_far_once_a_second_and_ever
         [13, 23, 33, 43, 53, 53].map(|count| count * FRAME_SAMPLES),
         "the first preview waits for a second of audio, then one starts per 800 ms of new audio, one at a time, and the final comes last"
     );
-    for (index, seen) in capture.iter().enumerate() {
-        let format = if index + 1 == capture.len() {
-            "json"
-        } else {
-            "verbose_json"
-        };
+    for seen in &capture {
         assert_eq!(
             seen.fields,
             [
-                ("response_format".to_owned(), format.to_owned()),
-                ("language".to_owned(), "auto".to_owned())
+                ("response_format".to_owned(), "verbose_json".to_owned()),
+                ("language".to_owned(), "auto".to_owned()),
+                ("token_timestamps".to_owned(), "false".to_owned())
             ]
         );
         assert_eq!(
@@ -1894,11 +1884,11 @@ async fn every_preview_detects_the_language_and_the_final_reuses_the_latest_one_
             (Some("verbose_json"), Some("auto")),
             (Some("json"), Some("german")),
             (Some("verbose_json"), Some("auto")),
-            (Some("json"), Some("auto")),
+            (Some("verbose_json"), Some("auto")),
             (Some("verbose_json"), Some("auto")),
             (Some("json"), Some("english")),
         ],
-        "previews always detect; a later language replaces an earlier one, an empty or auto answer keeps it, and the next capture starts with none"
+        "previews always detect; a later language replaces an earlier one, an empty or auto answer keeps it, the next capture starts with none, and its final detects one itself"
     );
 
     let written =
