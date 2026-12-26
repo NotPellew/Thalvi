@@ -35,22 +35,44 @@ fn entry() -> Result<AutoLaunch, String> {
 /// Either hive's entry starts Thalvi. `auto-launch` would also let the machine's off toggle hide the
 /// user's own entry.
 pub fn is_enabled<A>(_: &A) -> Result<bool, String> {
-    starts(CURRENT_USER)
-        .and_then(|user| Ok(user || starts(LOCAL_MACHINE)?))
+    user_entry_exists()
+        .map(|user| user && !toggled_off(CURRENT_USER) || starts_for_every_user())
         .map_err(|error| error.to_string())
 }
 
-/// An unreadable entry counts as none here; [`is_enabled`] then says why it cannot be read.
 pub fn starts_for_every_user() -> bool {
-    matches!(starts(LOCAL_MACHINE), Ok(true))
+    machine_entry_exists() && !toggled_off(LOCAL_MACHINE)
 }
 
-fn starts(hive: &Key) -> windows_registry::Result<bool> {
-    match hive.open(RUN_KEY).and_then(|key| key.get_type(APP_NAME)) {
-        Ok(_) => Ok(!toggled_off(hive)),
+fn user_entry_exists() -> windows_registry::Result<bool> {
+    match CURRENT_USER
+        .open(RUN_KEY)
+        .and_then(|key| key.get_type(APP_NAME))
+    {
+        Ok(_) => Ok(true),
         Err(error) if error.code().0 == NOT_FOUND => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+/// Whether the machine's `Run` key starts this installation with a command an earlier version wrote:
+/// the path bare (`auto-launch` 0.6.0) or quoted (0.6.1). Any other entry of that name is left alone.
+fn machine_entry_exists() -> bool {
+    let (Ok(exe), Ok(command)) = (
+        std::env::current_exe(),
+        LOCAL_MACHINE
+            .open(RUN_KEY)
+            .and_then(|key| key.get_string(APP_NAME)),
+    ) else {
+        return false;
+    };
+    let exe = exe.display();
+    [
+        format!("{exe} {LOGIN_ARG}"),
+        format!("\"{exe}\" {LOGIN_ARG}"),
+    ]
+    .iter()
+    .any(|written| written.eq_ignore_ascii_case(&command))
 }
 
 fn toggled_off(hive: &Key) -> bool {
@@ -63,9 +85,18 @@ pub fn enable<A>(_: &A) -> Result<(), String> {
     entry()?.enable().map_err(|error| error.to_string())
 }
 
-/// `auto-launch` also removes the machine's entry where it may.
+/// `auto-launch`'s own `disable` would remove any machine-wide entry of this name.
 pub fn disable<A>(_: &A) -> Result<(), String> {
-    entry()?.disable().map_err(|error| error.to_string())
+    remove_machine_entry();
+    match CURRENT_USER
+        .options()
+        .write()
+        .open(RUN_KEY)
+        .and_then(|key| key.remove_value(APP_NAME))
+    {
+        Err(error) if error.code().0 != NOT_FOUND => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// Without administrator rights the machine's keys cannot be opened for writing, and the entry
@@ -74,7 +105,7 @@ pub fn remove_machine_entry() {
     let Ok(run) = LOCAL_MACHINE.options().read().write().open(RUN_KEY) else {
         return;
     };
-    if run.get_type(APP_NAME).is_err() {
+    if !machine_entry_exists() {
         return;
     }
     if let Ok(toggles) = LOCAL_MACHINE.options().read().write().open(KEY)
@@ -97,9 +128,13 @@ pub fn remove_machine_entry() {
     }
 }
 
-/// Whether the user turned Thalvi off in the system's own startup list.
+/// Whether the user turned Thalvi off in the system's own startup list. An off toggle of the
+/// machine-wide entry counts while the user has no entry of their own.
 pub fn turned_off_by_user() -> bool {
     toggled_off(CURRENT_USER)
+        || matches!(user_entry_exists(), Ok(false))
+            && machine_entry_exists()
+            && toggled_off(LOCAL_MACHINE)
 }
 
 /// The `Run` key is the OS's own startup list on Windows, so every session runs an entry.
@@ -126,7 +161,6 @@ mod tests {
     use crate::build::BuildKind;
     use crate::startup::{Registration, StartupError, restore, set};
 
-    const LOGIN_TEST: &str = "startup::windows::tests::login_writes_only_the_users_entry_and_clears_an_old_machine_wide_one";
     const ON: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const OFF: [u8; 12] = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -203,8 +237,14 @@ mod tests {
         (registered(LOCAL_MACHINE), registered(CURRENT_USER))
     }
 
-    /// What an earlier version wrote when run as administrator, on a clean user.
-    fn old_machine_entry(toggle: [u8; 12]) {
+    /// The command lines earlier versions wrote for this program.
+    fn earlier_commands() -> [String; 2] {
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        [format!("{exe} --login"), format!("\"{exe}\" --login")]
+    }
+
+    /// A machine-wide entry as a run as administrator leaves it, on a clean user.
+    fn old_machine_entry(command: &str, toggle: [u8; 12]) {
         let _ = CURRENT_USER
             .create(RUN_KEY)
             .and_then(|key| key.remove_value(APP_NAME));
@@ -213,7 +253,7 @@ mod tests {
             .and_then(|key| key.remove_value(APP_NAME));
         LOCAL_MACHINE
             .create(RUN_KEY)
-            .and_then(|key| key.set_string(APP_NAME, "old"))
+            .and_then(|key| key.set_string(APP_NAME, command))
             .unwrap();
         LOCAL_MACHINE
             .create(KEY)
@@ -221,80 +261,152 @@ mod tests {
             .unwrap();
     }
 
-    /// The hives are redirected for a whole process, so the cases run in a child of their own.
+    fn switch(on: bool) -> Result<(), StartupError> {
+        set(&Login, on, BuildKind::Release, || Ok(()))
+    }
+
+    /// The hives are redirected for a whole process, so each test runs its cases in a child of its
+    /// own, on keys made for it.
+    fn on_redirected_hives(test: &str, cases: impl FnOnce(&str)) {
+        if let Ok(root) = std::env::var("THALVI_LOGIN_TEST_KEY") {
+            let machine = CURRENT_USER.create(format!(r"{root}\machine")).unwrap();
+            let user = CURRENT_USER.create(format!(r"{root}\user")).unwrap();
+            redirect(HKEY_LOCAL_MACHINE, &machine);
+            redirect(HKEY_CURRENT_USER, &user);
+            cases(&root);
+            return;
+        }
+        let root = format!(r"Software\ThalviTests\{test}-{}", std::process::id());
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("startup::windows::tests::{test}"),
+                "--nocapture",
+            ])
+            .env("THALVI_LOGIN_TEST_KEY", &root)
+            .output()
+            .unwrap();
+        // A failed case may have left its deny rule, which would keep the keys from being removed.
+        if !child.status.success()
+            && CURRENT_USER
+                .open(format!(r"{root}\machine\{RUN_KEY}"))
+                .is_ok()
+        {
+            deny_machine_writes(&root, "RemoveAccessRule");
+        }
+        CURRENT_USER.remove_tree(&root).unwrap();
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+
     #[test]
     fn login_writes_only_the_users_entry_and_clears_an_old_machine_wide_one() {
-        let Ok(root) = std::env::var("THALVI_LOGIN_TEST_KEY") else {
-            let root = format!(r"Software\ThalviTests\login-{}", std::process::id());
-            let child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", LOGIN_TEST, "--nocapture"])
-                .env("THALVI_LOGIN_TEST_KEY", &root)
-                .output()
-                .unwrap();
-            if !child.status.success() {
-                deny_machine_writes(&root, "RemoveAccessRule");
-            }
-            CURRENT_USER.remove_tree(&root).unwrap();
-            assert!(
-                child.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&child.stdout),
-                String::from_utf8_lossy(&child.stderr)
-            );
-            return;
-        };
-        let machine = CURRENT_USER.create(format!(r"{root}\machine")).unwrap();
-        let user = CURRENT_USER.create(format!(r"{root}\user")).unwrap();
-        redirect(HKEY_LOCAL_MACHINE, &machine);
-        redirect(HKEY_CURRENT_USER, &user);
-        let switch = |on| set(&Login, on, BuildKind::Release, || Ok(()));
+        on_redirected_hives(
+            "login_writes_only_the_users_entry_and_clears_an_old_machine_wide_one",
+            |root| {
+                assert_eq!(switch(true), Ok(()));
+                assert_eq!(entries(), (false, true), "only the user's entry is written");
+                assert_eq!(switch(false), Ok(()));
+                assert_eq!(entries(), (false, false));
 
-        assert_eq!(switch(true), Ok(()));
-        assert_eq!(entries(), (false, true), "only the user's entry is written");
-        assert_eq!(switch(false), Ok(()));
-        assert_eq!(entries(), (false, false));
+                // An elevated process may write the machine's keys.
+                let [bare, quoted] = earlier_commands();
+                for (preferred, command) in [(true, &bare), (false, &quoted)] {
+                    old_machine_entry(command, ON);
+                    assert_eq!(restore(&Login, preferred, BuildKind::Release), Ok(()));
+                    assert_eq!(entries(), (false, preferred), "elevated, {preferred}");
+                }
+                old_machine_entry(&bare, ON);
+                assert_eq!(switch(false), Ok(()));
+                assert_eq!(entries(), (false, false), "elevated, switched off");
+                old_machine_entry(&bare, OFF);
+                assert_eq!(
+                    restore(&Login, true, BuildKind::Release),
+                    Err(StartupError::TurnedOff),
+                    "turned off for everyone stays off"
+                );
+                assert_eq!(entries(), (false, false));
 
-        // An elevated process may write the machine's keys.
-        for preferred in [true, false] {
-            old_machine_entry(ON);
-            assert_eq!(restore(&Login, preferred, BuildKind::Release), Ok(()));
-            assert_eq!(entries(), (false, preferred), "elevated, {preferred}");
-        }
-        old_machine_entry(ON);
-        assert_eq!(switch(false), Ok(()));
-        assert_eq!(entries(), (false, false), "elevated, switched off");
-        old_machine_entry(OFF);
-        assert_eq!(
-            restore(&Login, true, BuildKind::Release),
-            Err(StartupError::TurnedOff),
-            "turned off for everyone stays off"
+                // An ordinary process may not.
+                old_machine_entry(&bare, ON);
+                deny_machine_writes(root, "AddAccessRule");
+                assert_eq!(restore(&Login, true, BuildKind::Release), Ok(()));
+                assert_eq!(entries(), (true, true), "ordinary, on start");
+                let preferred = std::cell::Cell::new(true);
+                assert_eq!(
+                    set(&Login, false, BuildKind::Release, || {
+                        preferred.set(false);
+                        Ok(())
+                    }),
+                    Err(StartupError::EveryUser)
+                );
+                assert_eq!(restore(&Login, preferred.get(), BuildKind::Release), Ok(()));
+                assert_eq!(entries(), (true, false), "ordinary, switched off");
+                deny_machine_writes(root, "RemoveAccessRule");
+
+                // An entry turned off for everyone neither hides the user's own nor needs an administrator.
+                old_machine_entry(&bare, OFF);
+                deny_machine_writes(root, "AddAccessRule");
+                assert_eq!(switch(true), Ok(()));
+                assert_eq!(switch(false), Ok(()));
+                assert_eq!(entries(), (true, false), "ordinary, off for everyone");
+                deny_machine_writes(root, "RemoveAccessRule");
+            },
         );
-        assert_eq!(entries(), (false, false));
+    }
 
-        // An ordinary process may not.
-        old_machine_entry(ON);
-        deny_machine_writes(&root, "AddAccessRule");
-        assert_eq!(restore(&Login, true, BuildKind::Release), Ok(()));
-        assert_eq!(entries(), (true, true), "ordinary, on start");
-        let preferred = std::cell::Cell::new(true);
-        assert_eq!(
-            set(&Login, false, BuildKind::Release, || {
-                preferred.set(false);
-                Ok(())
-            }),
-            Err(StartupError::EveryUser)
+    #[test]
+    fn a_machine_entry_turned_off_in_windows_is_not_restored_for_an_ordinary_user() {
+        on_redirected_hives(
+            "a_machine_entry_turned_off_in_windows_is_not_restored_for_an_ordinary_user",
+            |root| {
+                let [bare, _] = earlier_commands();
+                old_machine_entry(&bare, OFF);
+                deny_machine_writes(root, "AddAccessRule");
+                assert_eq!(
+                    restore(&Login, true, BuildKind::Release),
+                    Err(StartupError::TurnedOff)
+                );
+                assert_eq!(entries(), (true, false), "no user entry is added");
+
+                assert_eq!(switch(true), Ok(()), "switching it on in Thalvi works");
+                assert_eq!(entries(), (true, true));
+                assert_eq!(restore(&Login, true, BuildKind::Release), Ok(()));
+                deny_machine_writes(root, "RemoveAccessRule");
+            },
         );
-        assert_eq!(restore(&Login, preferred.get(), BuildKind::Release), Ok(()));
-        assert_eq!(entries(), (true, false), "ordinary, switched off");
-        deny_machine_writes(&root, "RemoveAccessRule");
+    }
 
-        // An entry turned off for everyone neither hides the user's own nor needs an administrator.
-        old_machine_entry(OFF);
-        deny_machine_writes(&root, "AddAccessRule");
-        assert_eq!(switch(true), Ok(()));
-        assert_eq!(switch(false), Ok(()));
-        assert_eq!(entries(), (true, false), "ordinary, off for everyone");
-        deny_machine_writes(&root, "RemoveAccessRule");
+    #[test]
+    fn a_machine_entry_this_installation_did_not_write_is_left_alone() {
+        on_redirected_hives(
+            "a_machine_entry_this_installation_did_not_write_is_left_alone",
+            |_| {
+                let [bare, _] = earlier_commands();
+                for command in [
+                    r#""C:\Other\thalvi-desktop.exe" --login"#.to_owned(),
+                    bare.replace("--login", "--other"),
+                ] {
+                    old_machine_entry(&command, ON);
+                    // The process may write the machine's keys, as when run as administrator.
+                    assert_eq!(restore(&Login, false, BuildKind::Release), Ok(()));
+                    assert_eq!(switch(true), Ok(()));
+                    assert_eq!(switch(false), Ok(()), "{command}");
+                    assert_eq!(entries(), (true, false), "{command}");
+                    assert_eq!(
+                        LOCAL_MACHINE
+                            .open(RUN_KEY)
+                            .and_then(|key| key.get_string(APP_NAME))
+                            .unwrap(),
+                        command
+                    );
+                }
+            },
+        );
     }
 
     #[test]
