@@ -1369,7 +1369,7 @@ describe("recognition replacements", () => {
     goTo("recognition");
     const removes = rowOf("Replacements").querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove replacement"]');
     expect(removes).toHaveLength(2);
-    removes[0].click();
+    removes[0]?.click();
     await settle();
     expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
       stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },

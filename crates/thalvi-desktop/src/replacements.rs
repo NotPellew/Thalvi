@@ -14,6 +14,68 @@ use crate::{numbers, secondary::Language, spoken};
 const MAX_REPLACEMENTS: usize = 100;
 const MAX_REPLACEMENT_CHARS: usize = 60;
 
+/// Number words recognised when comparing a written name with what was said.
+/// Maps the lower-case word to its digits, so comparison is exact string equality.
+const NUMBER_WORDS: &[(&str, &str)] = &[
+    ("zero", "0"),
+    ("one", "1"),
+    ("two", "2"),
+    ("three", "3"),
+    ("four", "4"),
+    ("five", "5"),
+    ("six", "6"),
+    ("seven", "7"),
+    ("eight", "8"),
+    ("nine", "9"),
+    ("ten", "10"),
+    ("eleven", "11"),
+    ("twelve", "12"),
+    ("thirteen", "13"),
+    ("fourteen", "14"),
+    ("fifteen", "15"),
+    ("sixteen", "16"),
+    ("seventeen", "17"),
+    ("eighteen", "18"),
+    ("nineteen", "19"),
+    ("twenty", "20"),
+    ("thirty", "30"),
+    ("forty", "40"),
+    ("fifty", "50"),
+    ("sixty", "60"),
+    ("seventy", "70"),
+    ("eighty", "80"),
+    ("ninety", "90"),
+    ("null", "0"),
+    ("eins", "1"),
+    ("ein", "1"),
+    ("zwei", "2"),
+    ("drei", "3"),
+    ("vier", "4"),
+    ("fünf", "5"),
+    ("sechs", "6"),
+    ("sieben", "7"),
+    ("acht", "8"),
+    ("neun", "9"),
+    ("zehn", "10"),
+    ("elf", "11"),
+    ("zwölf", "12"),
+    ("dreizehn", "13"),
+    ("vierzehn", "14"),
+    ("fünfzehn", "15"),
+    ("sechzehn", "16"),
+    ("siebzehn", "17"),
+    ("achtzehn", "18"),
+    ("neunzehn", "19"),
+    ("zwanzig", "20"),
+    ("dreißig", "30"),
+    ("vierzig", "40"),
+    ("fünfzig", "50"),
+    ("sechzig", "60"),
+    ("siebzig", "70"),
+    ("achtzig", "80"),
+    ("neunzig", "90"),
+];
+
 /// Validated whole-word corrections to final dictation text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<FileReplacement>")]
@@ -61,6 +123,12 @@ enum ReplacementError {
     Duplicate,
 }
 
+/// The window bound at wake and the configured apps, for choosing which replacements apply.
+pub(crate) struct AppContext<'a> {
+    pub window: Option<&'a WindowApp>,
+    pub apps: &'a BTreeMap<String, App>,
+}
+
 impl Replacements {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -73,14 +141,10 @@ impl Replacements {
 
     /// Applies matches selected from the source and marks their byte ranges in the output.
     ///
-    /// A rule applies when it has no `app`, or when its app owns `window`. With no bound window,
-    /// only rules without an app apply. For the same `heard`, an app's rule beats the global one.
-    fn apply(
-        &self,
-        source: String,
-        window: Option<&WindowApp>,
-        apps: &BTreeMap<String, App>,
-    ) -> (String, Vec<Range<usize>>) {
+    /// A rule applies when it has no `app`, or when its app owns the bound window. With no bound
+    /// window, only rules without an app apply. For the same `heard`, an app's rule beats the
+    /// global one.
+    fn apply(&self, source: String, context: &AppContext) -> (String, Vec<Range<usize>>) {
         if self.is_empty() {
             return (source, Vec::new());
         }
@@ -90,14 +154,29 @@ impl Replacements {
             .iter()
             .filter(|rule| match &rule.app {
                 None => true,
-                Some(name) => window.is_some_and(|window| {
-                    apps.get(name).is_some_and(|app| app.owns(window))
+                Some(name) => context.window.is_some_and(|window| {
+                    context.apps.get(name).is_some_and(|app| app.owns(window))
                 }),
             })
             .collect();
         if applicable.is_empty() {
             return (source, Vec::new());
         }
+
+        // For the same folded heard, an applicable app rule replaces the global one, so the
+        // global rule cannot win by expanding further after matching.
+        let mut by_heard: BTreeMap<&str, &Replacement> = BTreeMap::new();
+        for rule in &applicable {
+            by_heard
+                .entry(&rule.folded)
+                .and_modify(|known| {
+                    if rule.app.is_some() && known.app.is_none() {
+                        *known = rule;
+                    }
+                })
+                .or_insert(rule);
+        }
+        let applicable: Vec<&Replacement> = by_heard.into_values().collect();
 
         let mut folded = String::with_capacity(source.len());
         let mut boundaries: Vec<_> = source
@@ -132,14 +211,8 @@ impl Replacements {
         // Expand each match to take in the words of its own written name said beside it.
         let mut matches = expand_matches(matches, &source);
 
-        // Longest heard wins; for the same heard and start, an app's rule beats the global one.
-        matches.sort_unstable_by_key(|found| {
-            (
-                Reverse(found.rule.length),
-                found.start,
-                found.rule.app.is_none(),
-            )
-        });
+        // Longest heard wins, then the earliest.
+        matches.sort_unstable_by_key(|found| (Reverse(found.rule.length), found.start));
 
         let mut selected: BTreeMap<usize, Match<'_>> = BTreeMap::new();
         for found in matches {
@@ -225,6 +298,11 @@ fn fold_case(character: char) -> char {
         .map_or(character, ClassUnicodeRange::start)
 }
 
+/// Whether two words are equal ignoring case, using the same fold as matching.
+fn words_equal(a: &str, b: &str) -> bool {
+    a.chars().map(fold_case).eq(b.chars().map(fold_case))
+}
+
 /// Splits text into words on spaces and hyphens, for comparing a written name with what was said.
 fn words_of(text: &str) -> Vec<&str> {
     text.split([' ', '-'])
@@ -232,90 +310,63 @@ fn words_of(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The numeric value of one word, for comparing a written number with what was said.
+/// The digits a word names, for comparing a written number with what was said.
 /// Handles digits, English and German number words, and "for"=4, "to"/"too"=2.
-fn number_word_value(word: &str) -> Option<f64> {
+/// Returns the canonical digit string so comparison is exact.
+fn number_word_digits(word: &str) -> Option<String> {
     let lower = word.to_lowercase();
-    if let Ok(value) = lower.parse::<f64>() {
-        return Some(value);
+    // Already digits, possibly with a decimal point.
+    if lower.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && lower.chars().any(|c| c.is_ascii_digit())
+    {
+        return Some(lower);
     }
     match lower.as_str() {
-        "for" => return Some(4.0),
-        "to" | "too" => return Some(2.0),
+        "for" => return Some("4".to_string()),
+        "to" | "too" => return Some("2".to_string()),
         _ => {}
     }
-    const WORDS: &[(&str, f64)] = &[
-        ("zero", 0.0),
-        ("one", 1.0),
-        ("two", 2.0),
-        ("three", 3.0),
-        ("four", 4.0),
-        ("five", 5.0),
-        ("six", 6.0),
-        ("seven", 7.0),
-        ("eight", 8.0),
-        ("nine", 9.0),
-        ("ten", 10.0),
-        ("eleven", 11.0),
-        ("twelve", 12.0),
-        ("thirteen", 13.0),
-        ("fourteen", 14.0),
-        ("fifteen", 15.0),
-        ("sixteen", 16.0),
-        ("seventeen", 17.0),
-        ("eighteen", 18.0),
-        ("nineteen", 19.0),
-        ("twenty", 20.0),
-        ("null", 0.0),
-        ("eins", 1.0),
-        ("ein", 1.0),
-        ("zwei", 2.0),
-        ("drei", 3.0),
-        ("vier", 4.0),
-        ("fünf", 5.0),
-        ("sechs", 6.0),
-        ("sieben", 7.0),
-        ("acht", 8.0),
-        ("neun", 9.0),
-        ("zehn", 10.0),
-        ("elf", 11.0),
-        ("zwölf", 12.0),
-    ];
-    WORDS
+    NUMBER_WORDS
         .iter()
-        .find_map(|(known, value)| (lower == *known).then_some(*value))
+        .find_map(|(known, digits)| (lower == *known).then_some(digits.to_string()))
+}
+
+/// Which side of the match the source words are on, for reading a spoken decimal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// Words before the match, closest first: the source is reversed, so a decimal reads
+    /// fraction, "point", integer.
+    Before,
+    /// Words after the match, in order: a decimal reads integer, "point", fraction.
+    After,
 }
 
 /// Tries to match the written word against the source words starting at `at`.
 /// Returns the number of source words consumed, or `None` when they differ.
 /// A written number also matches the same number said as words, with "point" or "Punkt"
-/// for a decimal point, in either word order (the source words may be reversed for the
-/// "before" context).
-fn match_written_word(written: &str, source: &[&str], at: usize) -> Option<usize> {
+/// for a decimal point, read in the order of `side`.
+fn match_written_word(written: &str, source: &[&str], at: usize, side: Side) -> Option<usize> {
     let first = *source.get(at)?;
-    if written.eq_ignore_ascii_case(first) {
+    if words_equal(written, first) {
         return Some(1);
     }
-    let written_value = number_word_value(written)?;
-    if let Some(source_value) = number_word_value(first)
-        && written_value == source_value
+    let written_digits = number_word_digits(written)?;
+    if let Some(source_digits) = number_word_digits(first)
+        && written_digits == source_digits
     {
         return Some(1);
     }
     // A decimal: a number word, "point" or "Punkt", then another number word.
-    // The integer and fraction may appear in either order (the source is reversed
-    // for the "before" context), so try both.
     let separator = source.get(at + 1)?.to_lowercase();
     if separator == "point" || separator == "punkt" {
-        let a = number_word_value(first)?;
-        let b = number_word_value(source.get(at + 2)?)?;
-        for (integer, fraction) in [(a, b), (b, a)] {
-            let combined = format!("{}.{}", integer as i64, fraction as i64)
-                .parse::<f64>()
-                .ok()?;
-            if written_value == combined {
-                return Some(3);
-            }
+        let a = number_word_digits(first)?;
+        let b = number_word_digits(source.get(at + 2)?)?;
+        let (integer, fraction) = match side {
+            Side::Before => (b.as_str(), a.as_str()),
+            Side::After => (a.as_str(), b.as_str()),
+        };
+        if written_digits == format!("{integer}.{fraction}") {
+            return Some(3);
         }
     }
     None
@@ -323,20 +374,26 @@ fn match_written_word(written: &str, source: &[&str], at: usize) -> Option<usize
 
 /// Tries to match every written word against the source words, closest to the match first.
 /// Returns the number of source words consumed, or `None` when any word differs.
-fn match_context(written: &[&str], source: &[&str]) -> Option<usize> {
+fn match_context(written: &[&str], source: &[&str], side: Side) -> Option<usize> {
     let mut written_at = 0;
     let mut source_at = 0;
     while written_at < written.len() {
-        let consumed = match_written_word(written[written_at], source, source_at)?;
+        let consumed = match_written_word(written[written_at], source, source_at, side)?;
         written_at += 1;
         source_at += consumed;
     }
     Some(source_at)
 }
 
+/// Whether the text between two byte offsets is only spaces or hyphens, so the words they
+/// separate stand directly beside each other.
+fn only_spaces_or_hyphens(text: &str) -> bool {
+    text.chars().all(|c| c == ' ' || c == '-')
+}
+
 /// Expands each match to also consume the words of its own written name said directly beside it,
 /// so a name said in full is written once. Each side is decided on its own; words that do not
-/// match stay as ordinary text.
+/// match, or that are separated from the match by punctuation, stay as ordinary text.
 fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
     // Word spans of the source, as (byte start, byte end, word).
     let words: Vec<(usize, usize, &str)> = source
@@ -363,16 +420,26 @@ fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
                 return found;
             };
 
-            // The source words directly before and after the match, closest first.
-            let before: Vec<&str> = words[..first_word]
-                .iter()
-                .rev()
-                .map(|(_, _, word)| *word)
-                .collect();
-            let after: Vec<&str> = words[end_word + 1..]
-                .iter()
-                .map(|(_, _, word)| *word)
-                .collect();
+            // The source words directly before and after the match, closest first, but only
+            // while spaces or hyphens alone separate them from the match and from each other.
+            let mut before: Vec<&str> = Vec::new();
+            let mut before_start = found.start;
+            for &(start, end, word) in words[..first_word].iter().rev() {
+                if !only_spaces_or_hyphens(&source[end..before_start]) {
+                    break;
+                }
+                before.push(word);
+                before_start = start;
+            }
+            let mut after: Vec<&str> = Vec::new();
+            let mut after_end = found.end;
+            for &(start, end, word) in words.iter().skip(end_word + 1) {
+                if !only_spaces_or_hyphens(&source[after_end..start]) {
+                    break;
+                }
+                after.push(word);
+                after_end = end;
+            }
 
             // Find the occurrence of the heard words inside the written words that takes in
             // the most surrounding words said in the dictation.
@@ -381,16 +448,16 @@ fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
                 if !written_words[at..at + heard_words.len()]
                     .iter()
                     .zip(&heard_words)
-                    .all(|(written, heard)| written.eq_ignore_ascii_case(heard))
+                    .all(|(written, heard)| words_equal(written, heard))
                 {
                     continue;
                 }
-                let written_before: Vec<&str> =
-                    written_words[..at].iter().rev().copied().collect();
+                let written_before: Vec<&str> = written_words[..at].iter().rev().copied().collect();
                 let written_after = &written_words[at + heard_words.len()..];
 
-                let before_taken = match_context(&written_before, &before).unwrap_or(0);
-                let after_taken = match_context(written_after, &after).unwrap_or(0);
+                let before_taken =
+                    match_context(&written_before, &before, Side::Before).unwrap_or(0);
+                let after_taken = match_context(written_after, &after, Side::After).unwrap_or(0);
                 let taken = before_taken + after_taken;
                 if best.is_none_or(|(best_before, best_after)| taken > best_before + best_after) {
                     best = Some((before_taken, after_taken));
@@ -427,11 +494,10 @@ pub(crate) fn format_final(
     spoken: spoken::Options,
     language: Option<Language>,
     words: &[String],
-    window: Option<&WindowApp>,
-    apps: &BTreeMap<String, App>,
+    context: &AppContext,
 ) -> numbers::Formatted {
     let numbers = numbers::Grammar::new(language, words, text.is_ascii());
-    let (text, protected) = rules.apply(text, window, apps);
+    let (text, protected) = rules.apply(text, context);
     let (text, protected) = spoken::format(text, protected, spoken, &numbers);
     if digits {
         numbers.format(&text, &protected)
@@ -465,6 +531,13 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn context<'a>(
+        window: Option<&'a WindowApp>,
+        apps: &'a BTreeMap<String, App>,
+    ) -> AppContext<'a> {
+        AppContext { window, apps }
     }
 
     const NAMES: [(&str, &str); 6] = [
@@ -768,6 +841,7 @@ mod tests {
             {"heard": "my tag", "written": "hashtag"},
         ]))
         .unwrap();
+        let apps = no_apps();
         let mut mismatches = Vec::new();
         for &(said, language, off, digits_only, on) in HASH_CASES {
             let language = language.and_then(|code| Language::parse(code).unwrap());
@@ -787,8 +861,7 @@ mod tests {
                     spoken,
                     language,
                     &[],
-                    None,
-                    &no_apps(),
+                    &context(None, &apps),
                 )
                 .text;
                 if actual != expected {
@@ -804,6 +877,7 @@ mod tests {
 
     #[test]
     fn final_text_replaces_whole_words_once_and_formats_only_unprotected_numbers() {
+        let apps = no_apps();
         let mut mismatches = Vec::new();
         for &(said, rules, digits, language, expected) in CASES {
             let rules: Replacements = serde_json::from_value(json!(
@@ -821,8 +895,7 @@ mod tests {
                 spoken::Options::default(),
                 language,
                 &[],
-                None,
-                &no_apps(),
+                &context(None, &apps),
             )
             .text;
             if actual != expected {
@@ -841,8 +914,11 @@ mod tests {
         let rules: Replacements = serde_json::from_value(json!([
             {"heard": "Neon", "written": "Gemini 4 Neon in Antigravity"},
             {"heard": "Terra", "written": "GPT-6.1 Terra in Codex"},
+            {"heard": "code", "written": "Visual Studio Code"},
+            {"heard": "Xbox", "written": "Gemini 13 Xbox"},
         ]))
         .unwrap();
+        let apps = no_apps();
         let cases = [
             ("use neon", "use Gemini 4 Neon in Antigravity"),
             (
@@ -860,6 +936,19 @@ mod tests {
                 "Neon in the evening",
                 "Gemini 4 Neon in Antigravity in the evening",
             ),
+            // Punctuation between the name's words and the match stops the expansion.
+            (
+                "We tried Neon. In Antigravity it works",
+                "We tried Gemini 4 Neon in Antigravity. In Antigravity it works",
+            ),
+            (
+                "open Visual Studio. Code is next",
+                "open Visual Studio. Visual Studio Code is next",
+            ),
+            // A decimal said in the wrong order does not match; number formatting still applies.
+            ("GPT one point six Terra", "GPT 1.6 GPT-6.1 Terra in Codex"),
+            // A German teen matching the written number is consumed.
+            ("Gemini dreizehn Xbox", "Gemini 13 Xbox"),
         ];
         let mut mismatches = Vec::new();
         for (said, expected) in cases {
@@ -870,8 +959,7 @@ mod tests {
                 spoken::Options::default(),
                 None,
                 &[],
-                None,
-                &no_apps(),
+                &context(None, &apps),
             )
             .text;
             if actual != expected {
@@ -907,6 +995,9 @@ mod tests {
             ("say neon", other.as_ref(), "say Other Neon"),
             // With no bound window, only entries without an app apply.
             ("say neon", None, "say Global Neon"),
+            // The app entry wins even when the global one would expand further; the app
+            // entry's own written name has no "Gemini 4" before it, so those words stay.
+            ("use Gemini 4 neon", t3.as_ref(), "use Gemini 4 T3 Neon"),
         ];
         let mut mismatches = Vec::new();
         for (said, window, expected) in cases {
@@ -917,8 +1008,7 @@ mod tests {
                 spoken::Options::default(),
                 None,
                 &[],
-                window,
-                &apps,
+                &context(window, &apps),
             )
             .text;
             if actual != expected {
@@ -958,8 +1048,7 @@ mod tests {
             spoken::Options::default(),
             None,
             &[],
-            window.as_ref(),
-            &apps,
+            &context(window.as_ref(), &apps),
         )
         .text;
         assert_eq!(actual, "say T3 Neon");
@@ -972,10 +1061,30 @@ mod tests {
             spoken::Options::default(),
             None,
             &[],
-            other.as_ref(),
-            &apps,
+            &context(other.as_ref(), &apps),
         )
         .text;
         assert_eq!(actual, "say Global Neon");
+    }
+
+    /// Words are compared ignoring case with the same Unicode fold as matching.
+    #[test]
+    fn a_non_ascii_name_said_in_full_is_written_once() {
+        let rules: Replacements = serde_json::from_value(json!([
+            {"heard": "post", "written": "Österreich Post"},
+        ]))
+        .unwrap();
+        let apps = no_apps();
+        let actual = format_final(
+            "österreich post".to_owned(),
+            &rules,
+            false,
+            spoken::Options::default(),
+            None,
+            &[],
+            &context(None, &apps),
+        )
+        .text;
+        assert_eq!(actual, "Österreich Post");
     }
 }

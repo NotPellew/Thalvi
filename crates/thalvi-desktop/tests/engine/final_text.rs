@@ -242,8 +242,16 @@ async fn an_app_replacement_applies_on_paste_submit_and_write_only_in_its_app() 
             }"#;
             // (window, said, expected paste)
             let cases = [
-                (Some(WindowApp::new("t3code", "title")), "say neon", "say T3 Neon"),
-                (Some(WindowApp::new("other", "title")), "say neon", "say Global Neon"),
+                (
+                    Some(WindowApp::new("t3code", "title")),
+                    "say neon",
+                    "say T3 Neon",
+                ),
+                (
+                    Some(WindowApp::new("other", "title")),
+                    "say neon",
+                    "say Global Neon",
+                ),
                 (None, "say neon", "say Global Neon"),
             ];
             for (window, said, expected) in cases {

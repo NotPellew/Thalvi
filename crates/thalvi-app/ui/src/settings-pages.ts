@@ -698,7 +698,18 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
   const written = el("input", { type: "text", "aria-label": "Written replacement", placeholder: "Written", spellcheck: "false", autocomplete: "off" });
-  const app = el("select", { "aria-label": "App for this replacement" },
+  const app = el("select", { "aria-label": "App for this replacement" });
+  // The apps table can change the configured apps after this page was built; refill the choice
+  // from the current settings each time the select is opened, keeping the current choice.
+  app.addEventListener("focus", () => {
+    const current = app.value;
+    app.replaceChildren(
+      el("option", { value: "" }, "Everywhere"),
+      ...Object.keys(settings.apps).map((name) => el("option", { value: name }, name)),
+    );
+    if (current === "" || current in settings.apps) app.value = current;
+  });
+  app.replaceChildren(
     el("option", { value: "" }, "Everywhere"),
     ...Object.keys(settings.apps).map((name) => el("option", { value: name }, name)),
   );
