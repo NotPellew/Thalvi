@@ -4,9 +4,9 @@
 The coverage test extracts check names from the pull_request workflows and from
 the step lines of .github/scripts/gates, and fails when a check has no entry in
 ci-checks.txt, an entry names a check that no longer exists, a "before push"
-entry has an unknown @-command or an empty command, two different gates commands
-normalize to the same entry name, or quick-checks does not run a code check
-marked "before push".
+entry has an unknown @-command or an empty command, two different checks share an
+entry name without being in SHARED_NAMES, or quick-checks does not run a code
+check marked "before push".
 
 The behavior tests run before-push against a throwaway repository.
 """
@@ -31,6 +31,23 @@ QUICK_CHECKS = SCRIPTS / "quick-checks"
 
 # Workflow jobs that are not checks: change detection and the *-ok aggregators.
 NOT_CHECKS = {"changes", "ci-ok", "commits-ok"}
+
+# The entries that stand for more than one gates command, with each of those commands.
+SHARED_NAMES = {
+    "npm-build": {
+        "npm run build --prefix crates/thalvi-app/ui",
+        "(in crates/thalvi-app/ui) npm run build",
+    },
+    "npm-ci": {
+        "npm ci --prefix crates/thalvi-app/ui",
+        "npm ci --ignore-scripts --prefix crates/thalvi-app/ui",
+        "(in crates/thalvi-app/ui) npm ci",
+    },
+    "playwright-install": {
+        "(in crates/thalvi-app/ui) npm exec -- playwright-core install --only-shell chromium",
+        "(in crates/thalvi-app/ui) npm exec -- playwright-core install webkit",
+    },
+}
 
 # The code checks quick-checks runs, each marked "before push" in ci-checks.txt.
 QUICK_CHECK_NAMES = frozenset({
@@ -95,12 +112,12 @@ def normalize_step(cmd: str) -> str:
         if sub == "xwin" and m.group(2):
             return f"cargo-xwin-{m.group(2)}"
         return f"cargo-{sub}"
+    m = re.match(r"^npm\s+exec\s+--\s+(\S+)", cmd)
+    if m:
+        return "playwright-install" if m.group(1) == "playwright-core" else f"npm-exec-{m.group(1)}"
     m = re.match(r"^npm\s+(?:run\s+)?(\S+)", cmd)
     if m:
-        sub = m.group(1)
-        if sub == "exec":
-            return "playwright-install"
-        return f"npm-{sub}"
+        return f"npm-{m.group(1)}"
     m = re.match(r"^uv\s+run\s+--frozen\s+(\S+)(?:\s+(\S+))?", cmd)
     if m:
         tool = m.group(1)
@@ -112,37 +129,26 @@ def normalize_step(cmd: str) -> str:
     return cmd.split()[0] if cmd else ""
 
 
-def gates_steps(path: Path) -> set[str]:
-    """Normalized check names from the step and in_dir lines of gates.
+def gates_steps(gates: str) -> dict[str, set[str]]:
+    """The commands of the step and in_dir lines of gates, by normalized check name.
 
     Finds step and in_dir calls anywhere on a line, not only at its start, so a
     conditional step is not missed.
     """
-    text = path.read_text(encoding="utf-8")
-    names = set()
-    for line in text.splitlines():
+    steps: dict[str, set[str]] = {}
+    for line in gates.splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
+        m = re.search(r"(?:^|[^A-Za-z0-9_])(step|in_dir)\s+(.+)", line)
+        if line.startswith("#") or not m:
             continue
-        # Find step or in_dir anywhere on the line, not only at its start.
-        m = re.search(r"(?:^|[^A-Za-z0-9_])(?:step|in_dir)\s+", line)
-        if not m:
-            continue
-        rest = line[m.end():]
-        if rest.startswith("("):  # the function definition, not a call
-            continue
-        # in_dir takes a directory argument before the command.
-        if line[m.start():].lstrip().startswith("in_dir"):
-            parts = rest.split(None, 1)
-            if len(parts) < 2:
-                continue
-            rest = parts[1]
-        cmd = rest.rstrip("\\").strip()
-        # Strip a leading env assignment: RUSTDOCFLAGS="..." step cargo docs
-        cmd = re.sub(r'^[A-Z_]+="[^"]*"\s+', "", cmd)
-        if cmd:
-            names.add(normalize_step(cmd))
-    return names
+        cmd, folder = m.group(2).rstrip("\\").strip(), ""
+        if m.group(1) == "in_dir":
+            folder, cmd = cmd.split(None, 1)
+        name = normalize_step(cmd)
+        if name == "shellcheck":  # one check, whichever files it is given
+            cmd = name
+        steps.setdefault(name, set()).add(f"(in {folder}) {cmd}" if folder else cmd)
+    return steps
 
 
 def read_checks() -> dict[str, tuple[str, str, str]]:
@@ -150,27 +156,66 @@ def read_checks() -> dict[str, tuple[str, str, str]]:
     return {name: (when, reason, command) for name, when, reason, command in BP.read_checks()}
 
 
-def all_ci_checks() -> set[str]:
-    """Every check name extracted from the PR workflows and gates."""
-    names = set()
+def ci_checks(gates: str) -> dict[str, set[str]]:
+    """Every check of the PR workflows and of gates by name, with the jobs and commands behind it."""
+    checks = gates_steps(gates)
     for workflow in pr_workflows():
-        names.update(workflow_jobs(workflow))
-    names.update(gates_steps(GATES))
-    return names
+        for job in workflow_jobs(workflow):
+            checks.setdefault(job, set()).add(f"job of {workflow.name}")
+    return checks
+
+
+def coverage_problems(entries: set[str], checks: dict[str, set[str]]) -> list[str]:
+    """What keeps the entries of ci-checks.txt from standing for exactly these checks."""
+    problems = [f"no entry in ci-checks.txt: {name}" for name in sorted(set(checks) - entries)]
+    problems += [f"entry for a check that no longer exists: {name}" for name in sorted(entries - set(checks))]
+    shared = {name: behind for name, behind in checks.items() if len(behind) > 1}
+    for name in sorted(set(shared) | set(SHARED_NAMES)):
+        if shared.get(name) != SHARED_NAMES.get(name):
+            problems.append(
+                f"different checks share the entry {name}: {sorted(checks.get(name, ()))}; "
+                "give each its own name in normalize_step or update SHARED_NAMES"
+            )
+    return problems
 
 
 class Coverage(unittest.TestCase):
     """ci-checks.txt lists every CI check and nothing that no longer exists."""
 
-    def test_every_ci_check_has_an_entry(self) -> None:
-        checks = read_checks()
-        missing = all_ci_checks() - set(checks)
-        self.assertEqual(missing, set(), f"checks without an entry in ci-checks.txt: {sorted(missing)}")
+    def test_entries_and_ci_checks_match(self) -> None:
+        self.assertEqual(coverage_problems(set(read_checks()), ci_checks(GATES.read_text(encoding="utf-8"))), [])
 
-    def test_every_entry_names_an_existing_check(self) -> None:
-        checks = read_checks()
-        stale = set(checks) - all_ci_checks()
-        self.assertEqual(stale, set(), f"entries for checks that no longer exist: {sorted(stale)}")
+    def test_a_new_step_in_gates_is_reported(self) -> None:
+        gates = GATES.read_text(encoding="utf-8")
+        cases = [
+            ("step brandnew-tool check", "no entry in ci-checks.txt: brandnew-tool"),
+            ("[[ -f x ]] && step brandnew-tool check", "no entry in ci-checks.txt: brandnew-tool"),
+            ("step python3 .github/scripts/new-rule", "no entry in ci-checks.txt: new-rule"),
+            ("step npm exec -- newlinter", "no entry in ci-checks.txt: npm-exec-newlinter"),
+            ("step node .github/scripts/new-check.mjs", "different checks share the entry node"),
+            ("step cargo test --doc --workspace", "different checks share the entry cargo-test"),
+            ("in_dir speech/asr npm run lint", "different checks share the entry npm-lint"),
+            ("step npm ci --prefix other", "different checks share the entry npm-ci"),
+            ("step .github/scripts/docs", "different checks share the entry docs"),
+        ]
+        for line, want in cases:
+            with self.subTest(line=line):
+                changed = gates.replace("gate_docs() {\n", f"gate_docs() {{\n  {line}\n")
+                problems = coverage_problems(set(read_checks()), ci_checks(changed))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(want, problems[0])
+
+    def test_a_new_job_and_a_stale_entry_are_reported(self) -> None:
+        checks = ci_checks(GATES.read_text(encoding="utf-8"))
+        entries = set(read_checks())
+        self.assertEqual(
+            coverage_problems(entries, checks | {"new-job": {"job of ci.yml"}}),
+            ["no entry in ci-checks.txt: new-job"],
+        )
+        self.assertEqual(
+            coverage_problems(entries | {"gone"}, checks),
+            ["entry for a check that no longer exists: gone"],
+        )
 
     def test_every_before_push_entry_has_a_runnable_command(self) -> None:
         """A "before push" entry must name a known @-command or a non-empty command."""
@@ -350,6 +395,7 @@ class Behavior(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("commit-messages", result.stderr)
+        self.assertEqual(result.stderr.count("subject must be"), 1, result.stderr)
 
     def test_non_ascii_commit_message_is_handled(self) -> None:
         head = self.commit("fix(desktop): handle \u201d quote")
@@ -375,6 +421,7 @@ class Behavior(unittest.TestCase):
         self.assertIn("=== rust-layout ===", result.stderr)
         self.assertNotIn("=== cargo-fmt ===", result.stderr)
         self.assertIn("1 check(s) failed", result.stderr)
+        self.assertEqual(result.stderr.count("rust-layout stub failure"), 1, result.stderr)
 
     def test_two_failures_are_reported_together(self) -> None:
         head = self.commit("bad commit message")
@@ -392,48 +439,29 @@ class Behavior(unittest.TestCase):
         self.assertIn("=== agent-docs ===", result.stderr)
         self.assertNotIn("=== cargo-fmt ===", result.stderr)
 
-    def test_skip_notice_is_shown_and_not_all_passed(self) -> None:
-        """A passing check's stderr (skip notice) is shown; not 'all checks passed'."""
+    def test_a_run_with_a_skipped_check_does_not_end_with_all_passed(self) -> None:
         head = self.commit("fix(desktop): correct title")
-        # Stub quick-checks to print a skip notice on stderr but exit 0.
-        (self.root / ".github" / "scripts" / "quick-checks").write_text(
-            "#!/bin/sh\n"
-            "echo 'quick-checks: cargo is not installed, so formatting was not checked' >&2\n"
-            "exit 0\n"
-        )
-        (self.root / ".github" / "scripts" / "quick-checks").chmod(0o755)
-        result = self.run_before_push(
-            title="fix(desktop): correct title",
-            body="## Changed tests\n\nn/a\n\n## Guard changes\n\nn/a\n",
-            base_sha=self.base_sha,
-            head_sha=head,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("cargo is not installed", result.stderr)
-        self.assertNotIn("all checks passed", result.stderr)
-        self.assertIn("skipped", result.stderr)
-
-    def test_missing_title_file_skips_title_check(self) -> None:
-        head = self.commit("fix(desktop): correct title")
-        result = self.run_before_push(
-            title=None,
-            body="## Changed tests\n\nn/a\n\n## Guard changes\n\nn/a\n",
-            base_sha=self.base_sha,
-            head_sha=head,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PR_TITLE_FILE is not set", result.stderr)
-
-    def test_missing_body_file_skips_description_checks(self) -> None:
-        head = self.commit("fix(desktop): correct title")
-        result = self.run_before_push(
-            title="fix(desktop): correct title",
-            body=None,
-            base_sha=self.base_sha,
-            head_sha=head,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PR_BODY_FILE is not set", result.stderr)
+        title, body = "fix(desktop): correct title", "## Changed tests\n\nn/a\n\n## Guard changes\n\nn/a\n"
+        no_cargo = "echo 'quick-checks: cargo is not installed' >&2\nexit 77\n"
+        passing_with_stderr = "echo 'Ran 3 tests' >&2\nexit 0\n"
+        cases = [
+            ("a passing check that writes to stderr", title, body, passing_with_stderr, None),
+            ("a missing tool", title, body, no_cargo, "cargo is not installed"),
+            ("no title file", None, body, "exit 0\n", "PR_TITLE_FILE is not set"),
+            ("no body file", title, None, "exit 0\n", "PR_BODY_FILE is not set"),
+        ]
+        for name, title_text, body_text, quick_checks, notice in cases:
+            with self.subTest(name):
+                (self.root / ".github" / "scripts" / "quick-checks").write_text(f"#!/bin/sh\n{quick_checks}")
+                result = self.run_before_push(title_text, body_text, self.base_sha, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if notice is None:
+                    self.assertIn("all checks passed", result.stdout)
+                    self.assertEqual(result.stderr, "")
+                else:
+                    self.assertIn(notice, result.stderr)
+                    self.assertIn("some checks were skipped", result.stderr)
+                    self.assertNotIn("all checks passed", result.stdout)
 
     def test_uses_merge_base_without_shas(self) -> None:
         self.commit("fix(desktop): correct title")
