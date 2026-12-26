@@ -366,6 +366,10 @@ impl Host for FakeHost {
         self.record("paste_keys", format!("paste_keys:{on}"))
     }
 
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        self.record("list_keys", format!("list_keys:{on}"))
+    }
+
     fn paste_keys_switch(&self) -> PasteKeys {
         PasteKeys::NotOffered
     }

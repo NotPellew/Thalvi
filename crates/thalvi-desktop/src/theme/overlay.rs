@@ -295,6 +295,7 @@ pub mod module {
 
     use super::{BLACK, Rgba, WHITE};
 
+    pub const LIST_SIDE: f32 = 12.0;
     pub const SHOULDER: f32 = 16.0;
     pub const SLANT: f32 = 13.0;
     pub const SLOT_X: f32 = 14.0;
@@ -382,6 +383,7 @@ pub mod neon {
     //! The pill, draft card and microphone marks at the built-in scale.
 
     pub const TOP: f32 = 26.0;
+    pub const LIST_TOP: f32 = 2.0;
     pub const SIDE: f32 = 12.0;
     pub const GAP: f32 = 6.0;
     pub const PART_GAP: f32 = 10.0;

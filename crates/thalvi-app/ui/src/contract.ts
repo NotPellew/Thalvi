@@ -9,6 +9,7 @@ export type FailureKind = "delivery" | "recognizer" | "other";
 
 export type Status =
   | { state: "recordingAudio" }
+  | { state: "picking" } // the held paste-last key lists the recent dictations
   | { state: "paused" }
   | { state: "listening" }
   | { state: "keyboardOnly" } // listening with wake words off: only the hold keys start a capture
@@ -493,7 +494,7 @@ export interface KeyDefaults {
 /** How a keybind works: held, pressed to start or end, or only starting or only ending. */
 export type KeyMode = "hold" | "toggle" | "start" | "stop";
 
-/** One row of Settings → Listening & keys → Keys. Audio is recorded only while the key is held; the last dictation is pasted on a press. */
+/** One row of Settings → Listening & keys → Keys. Audio is recorded only while the key is held; a tap pastes the last dictation, a hold lists the recent ones. */
 export type KeyBind = {
   /** The physical key, such as `Alt+KeyZ` or `F9`. */
   key: string;

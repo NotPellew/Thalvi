@@ -9,12 +9,18 @@ use thalvi_desktop::theme::overlay::{
     module as art,
 };
 
+use super::list;
 use super::paint::{Canvas, Fill, Layout, Rgba, Style, Text, TextBounds};
 use super::view::{
     CANCEL, FRAME, HEIGHT, Line, MODULE_H, MODULE_W, MODULE_X, SLOT, SLOT_H, SLOT_W,
     SUBMIT_DRAFT_SURFACE, SUBMIT_DRAFT_TEXT, Tone, View, WIDTH, done_message, spaced,
 };
-use crate::status::Status;
+use crate::status::{PickRow, Status};
+
+/// Where the module hangs: its left edge, width and height.
+const MODULE: [f32; 3] = [MODULE_X, MODULE_W, MODULE_H];
+/// The left edge and width of the panel behind the list of recent dictations.
+const LIST: (f32, f32) = (art::LIST_SIDE, WIDTH - 2.0 * art::LIST_SIDE);
 
 /// Which of the two module looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +46,8 @@ fn color(theme: &Theme, tone: Tone) -> Rgba {
 pub(super) struct Module {
     finish: Finish,
     background: Canvas,
+    /// The panel behind the list, for the number of lines it was last drawn with.
+    list: Option<(usize, Box<Canvas>)>,
     theme: Theme,
     glows: Vec<(Tone, Canvas)>,
 }
@@ -48,7 +56,8 @@ impl Module {
     pub(super) fn new(finish: Finish, theme: Theme, scale: f32) -> Option<Self> {
         Some(Self {
             finish,
-            background: background(finish, &theme, scale)?,
+            background: background(finish, &theme, scale, MODULE)?,
+            list: None,
             theme,
             glows: Vec::new(),
         })
@@ -74,6 +83,10 @@ impl Module {
         view: &View,
         clock: f64,
     ) -> bool {
+        if let Status::Picking { rows, selected } = &view.status {
+            self.list(canvas, text, rows, *selected);
+            return true;
+        }
         canvas.copy(&self.background);
         let theme = &self.theme;
         if theme.shine {
@@ -165,6 +178,38 @@ impl Module {
         line_strip(canvas, view, tone_color, self.finish);
         complete
     }
+
+    fn list(&mut self, canvas: &mut Canvas, text: &mut Text, rows: &[PickRow], selected: usize) {
+        let (left, width) = LIST;
+        if self
+            .list
+            .as_ref()
+            .is_none_or(|(drawn, _)| *drawn != rows.len())
+        {
+            let hangs = [left, width, list::height(rows)];
+            self.list = background(self.finish, &self.theme, canvas.scale_of(), hangs)
+                .map(|panel| (rows.len(), Box::new(panel)));
+        }
+        canvas.clear();
+        if let Some((_, panel)) = &self.list {
+            canvas.copy(panel);
+        }
+        let theme = &self.theme;
+        // The panel narrows towards its foot.
+        let inset = art::SHOULDER + art::SLOT_X;
+        list::draw(
+            canvas,
+            text,
+            theme.measures,
+            &list::Colors {
+                text: theme.text,
+                muted: theme.muted,
+                accent: theme.accent,
+            },
+            (rows, selected),
+            (left + inset, 0.0, width - 2.0 * inset),
+        );
+    }
 }
 
 /// The longest prefix of `message` that fits whole lines in `height`, with an ellipsis when cut.
@@ -240,26 +285,34 @@ fn rule(canvas: &mut Canvas, theme: &Theme) {
     );
 }
 
-/// The module's shadow and frame, with the finish's own panel, bezel and slot.
-fn background(finish: Finish, theme: &Theme, scale: f32) -> Option<Canvas> {
+/// The shadow and frame of what hangs at `[x, width, height]`, with the finish's own panel, bezel
+/// and slot.
+fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Option<Canvas> {
+    let [x, across, down] = hangs;
+    let slot = [
+        x + art::SLOT_X,
+        art::SLOT_TOP,
+        across - 2.0 * art::SLOT_X,
+        down - art::SLOT_TOP - art::SLOT_BOTTOM,
+    ];
     let mut canvas = Canvas::new(WIDTH, HEIGHT, scale)?;
     let mut shadow = Canvas::new(WIDTH, HEIGHT, scale)?;
     let shoulder = art::SHOULDER;
     let slant = art::SLANT;
     let radius = 0.0;
     shadow.rounded_polygon(
-        &trapezoid([MODULE_X, art::SHADOW_OFFSET, MODULE_W, MODULE_H], shoulder),
+        &trapezoid([x, art::SHADOW_OFFSET, across, down], shoulder),
         radius,
         &Fill::Solid(theme.shadow),
     );
     shadow.blur(art::SHADOW_BLUR);
     canvas.draw(&shadow, (0.0, 0.0), 1.0);
-    let outer = [MODULE_X, 0.0, MODULE_W, MODULE_H];
+    let outer = [x, 0.0, across, down];
     let width = match finish {
         Finish::Gunmetal => art::FRAME_EDGE,
         Finish::Holo => theme.measures.border,
     };
-    let panel = panel(width)?;
+    let panel = panel(width, hangs)?;
     match finish {
         Finish::Gunmetal => {
             shade(&mut canvas, outer, shoulder, radius, &theme.metal);
@@ -268,26 +321,25 @@ fn background(finish: Finish, theme: &Theme, scale: f32) -> Option<Canvas> {
             let bezel = art::FRAME_EDGE;
             shade(
                 &mut canvas,
-                [SLOT.0 - bezel, SLOT.1, SLOT_W + 2.0 * bezel, SLOT_H + bezel],
+                [
+                    slot[0] - bezel,
+                    slot[1],
+                    slot[2] + 2.0 * bezel,
+                    slot[3] + bezel,
+                ],
                 slant,
                 radius,
                 &theme.bezel,
             );
-            shade(
-                &mut canvas,
-                [SLOT.0, SLOT.1, SLOT_W, SLOT_H],
-                slant,
-                radius,
-                &theme.glass,
-            );
+            shade(&mut canvas, slot, slant, radius, &theme.glass);
             let inset = [(0.0, art::SLOT_SHADE), (1.0, TRANSPARENT)];
-            canvas.clip(Some((SLOT.0, SLOT.1, SLOT_W, SLOT_H)));
+            canvas.clip(Some((slot[0], slot[1], slot[2], slot[3])));
             canvas.rect(
-                (SLOT.0, SLOT.1, SLOT_W, art::INSET_SHADE_HEIGHT),
+                (slot[0], slot[1], slot[2], art::INSET_SHADE_HEIGHT),
                 0.0,
                 &Fill::Linear {
-                    from: (0.0, SLOT.1),
-                    to: (0.0, SLOT.1 + art::INSET_SHADE_HEIGHT),
+                    from: (0.0, slot[1]),
+                    to: (0.0, slot[1] + art::INSET_SHADE_HEIGHT),
                     stops: &inset,
                 },
             );
@@ -327,7 +379,7 @@ fn background(finish: Finish, theme: &Theme, scale: f32) -> Option<Canvas> {
             canvas.draw(&vignette, (0.0, 0.0), 1.0);
             canvas.clip(None);
             if theme.corners {
-                accents(&mut canvas, scale, shoulder, theme)?;
+                accents(&mut canvas, scale, theme, hangs)?;
             }
         }
     }
@@ -335,37 +387,43 @@ fn background(finish: Finish, theme: &Theme, scale: f32) -> Option<Canvas> {
 }
 
 /// Holo's corner pieces and slanted end caps, glowing.
-fn accents(canvas: &mut Canvas, scale: f32, shoulder: f32, theme: &Theme) -> Option<()> {
+fn accents(
+    canvas: &mut Canvas,
+    scale: f32,
+    theme: &Theme,
+    [left, across, down]: [f32; 3],
+) -> Option<()> {
+    let shoulder = art::SHOULDER;
     let reach = art::BRACKET_REACH;
-    let lean = (shoulder / MODULE_H).atan();
+    let lean = (shoulder / down).atan();
     let (dx, dy) = (lean.sin() * reach, lean.cos() * reach);
     let mut pieces: Vec<Vec<(f32, f32)>> = Vec::new();
     for side in [1.0f32, -1.0] {
         let edge = if side > 0.0 {
             shoulder
         } else {
-            MODULE_W - shoulder
+            across - shoulder
         };
         pieces.push(vec![
-            (edge + side * dx, MODULE_H - dy),
-            (edge, MODULE_H),
-            (edge + side * reach, MODULE_H),
+            (edge + side * dx, down - dy),
+            (edge, down),
+            (edge + side * reach, down),
         ]);
         let x = |share: f32| {
             if side > 0.0 {
                 shoulder * share + art::BRACKET_OFFSET
             } else {
-                MODULE_W - shoulder * share - art::BRACKET_OFFSET
+                across - shoulder * share - art::BRACKET_OFFSET
             }
         };
         pieces.push(vec![
-            (x(art::BRACKET_SLOPE.0), MODULE_H * art::BRACKET_SPAN.0),
-            (x(art::BRACKET_SLOPE.1), MODULE_H * art::BRACKET_SPAN.1),
+            (x(art::BRACKET_SLOPE.0), down * art::BRACKET_SPAN.0),
+            (x(art::BRACKET_SLOPE.1), down * art::BRACKET_SPAN.1),
         ]);
     }
     let pieces: Vec<Vec<(f32, f32)>> = pieces
         .into_iter()
-        .map(|piece| piece.into_iter().map(|(x, y)| (MODULE_X + x, y)).collect())
+        .map(|piece| piece.into_iter().map(|(x, y)| (left + x, y)).collect())
         .collect();
     let mut glow = Canvas::new(WIDTH, HEIGHT, scale)?;
     for piece in &pieces {
@@ -391,7 +449,7 @@ fn shine(canvas: &mut Canvas, theme: &Theme, clock: f64) {
     }
     #[expect(clippy::cast_possible_truncation, reason = "a share of one cycle")]
     let travel = ((at - art::SHINE_FROM) / (art::SHINE_CYCLE - art::SHINE_FROM)) as f32;
-    let Some(panel) = panel(theme.measures.border) else {
+    let Some(panel) = panel(theme.measures.border, MODULE) else {
         return;
     };
     let (offscreen, distance, width) = art::SHINE_RANGE;
@@ -414,15 +472,12 @@ fn shine(canvas: &mut Canvas, theme: &Theme, clock: f64) {
     canvas.clip(None);
 }
 
-fn panel(border: f32) -> Option<[f32; 4]> {
-    let height = MODULE_H - border;
-    // The mesh and scanline loops walk the panel, so it must be a height the module holds.
-    (0.0..=MODULE_H).contains(&height).then_some([
-        MODULE_X + border,
-        0.0,
-        MODULE_W - 2.0 * border,
-        height,
-    ])
+fn panel(border: f32, [x, across, down]: [f32; 3]) -> Option<[f32; 4]> {
+    let height = down - border;
+    // The mesh and scanline loops walk the panel, so it must be a height the frame holds.
+    (0.0..=down)
+        .contains(&height)
+        .then_some([x + border, 0.0, across - 2.0 * border, height])
 }
 
 /// The corners of a trapezoid `[x, y, width, height]` whose bottom edge is `inset` in from each side.

@@ -1,5 +1,7 @@
 //! What the UI is told: the engine's state, the pause switch and the delivery outcome as one typed status.
 
+mod pick_row;
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -8,6 +10,8 @@ use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::device::{Export, Step};
 use thalvi_desktop::engine::{EngineState, SubmitPreview};
 use thalvi_desktop::report::{UserError, causes};
+
+pub use pick_row::PickRow;
 
 pub const STARTING_NOTICE: &str = "Starting listening. The microphone is not ready yet.";
 pub const WAKE_DOWNLOAD_NOTICE: &str = "Downloading the wake word model.";
@@ -47,6 +51,14 @@ pub enum Status {
         /// Overlay only. Settings and control clients receive no transcript.
         #[serde(skip)]
         preview: Option<String>,
+    },
+    /// The held paste-last key lists the recent dictations.
+    Picking {
+        /// Overlay only, newest first. Settings and control clients receive no transcript.
+        #[serde(skip)]
+        rows: Vec<PickRow>,
+        #[serde(skip)]
+        selected: usize,
     },
     Capturing {
         target: Option<String>,
@@ -159,6 +171,11 @@ impl Status {
     /// Whether the overlay must show these exact words before they are sent.
     pub(crate) const fn requires_final_preview(&self) -> bool {
         self.final_preview().is_some()
+    }
+
+    /// Whether the overlay shows this even when it is switched off: the user answers what it shows.
+    pub(crate) const fn needs_overlay(&self) -> bool {
+        self.requires_final_preview() || matches!(self, Self::Picking { .. })
     }
 
     /// The lighter model this failure offers, if any.
@@ -316,6 +333,8 @@ pub enum Mode {
     WakeDownload,
     /// The microphone is closed.
     Paused,
+    /// The held paste-last key lists the recent dictations, newest first.
+    Picking { rows: Vec<PickRow>, selected: usize },
     /// An accepted capture is being delivered.
     Delivering(CaptureRoute),
     /// The last capture was delivered, until the next one starts.
@@ -350,7 +369,7 @@ impl View {
             && matches!(self.engine, EngineState::Listening)
             && !matches!(
                 self.mode,
-                Mode::Paused | Mode::WakeDownload | Mode::Delivering(_)
+                Mode::Paused | Mode::WakeDownload | Mode::Picking { .. } | Mode::Delivering(_)
             )
         {
             return Some(Status::Loading {
@@ -385,6 +404,10 @@ impl View {
                 downloading: true,
             },
             (Mode::Paused, _) => Status::Paused,
+            (Mode::Picking { rows, selected }, _) => Status::Picking {
+                rows: rows.clone(),
+                selected: *selected,
+            },
             (Mode::Delivering(route), _) => Status::Working {
                 target,
                 route: *route,
@@ -962,6 +985,16 @@ mod tests {
                 },
                 json!({"state": "recordingAudio"}),
             ),
+            (
+                Status::Picking {
+                    rows: vec![PickRow {
+                        text: "secret words".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                json!({"state": "picking"}),
+            ),
             (Status::Paused, json!({"state": "paused"})),
             (Status::Listening, json!({"state": "listening"})),
             (Status::KeyboardOnly, json!({"state": "keyboardOnly"})),
@@ -1130,6 +1163,7 @@ mod tests {
                 | Status::Starting { .. }
                 | Status::Capturing { .. }
                 | Status::RecordingAudio { .. }
+                | Status::Picking { .. }
                 | Status::Pending { .. }
                 | Status::Writing { .. }
                 | Status::Thinking { .. }

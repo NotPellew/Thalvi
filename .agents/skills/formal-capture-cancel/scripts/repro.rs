@@ -18,7 +18,7 @@ use thalvi_desktop::models::ListedSpeech;
 use thalvi_desktop::feed::Feed;
 use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
-use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
+use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
     App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
     Reference, WebUrl, WindowApp,
@@ -92,6 +92,10 @@ impl Host for RecordingHost {
         self.called("copy");
         Ok(())
     }
+    fn list_keys(&self, _: bool) -> Result<(), HostError> {
+        unreachable!()
+    }
+
     fn paste_keys(&self, _: bool) -> Result<(), HostError> {
         Err(HostError::Unsupported("The replay opens no input session.".to_owned()))
     }

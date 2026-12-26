@@ -331,7 +331,9 @@ impl<S: Rig> Runner<S> {
                 Flow::Continue
             }
             Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => Box::pin(self.audio_hold(hold)).await,
-            Woke::Trigger(Ok(WakeTrigger::PasteLast)) => self.paste_last().await,
+            Woke::Trigger(Ok(WakeTrigger::PasteLast(release))) => {
+                Box::pin(self.paste_last(release)).await
+            }
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
                 Box::pin(self.capture()).await
             }
@@ -395,6 +397,8 @@ impl<S: Rig> Runner<S> {
                     session.feeder.cancel();
                 }
             }
+            // The list closed before its key arrived.
+            Control::ListKey(_) => {}
             Control::Feed(feed) => match self.session.as_mut() {
                 // A missing microphone still takes the file. The device stays closed.
                 Some(session) if !self.paused => {

@@ -18,7 +18,7 @@ use super::{
     MAYBE_PASTED, Modifier, PasteText, Reference, RequestServer, Restored, ShellCheck, WebUrl,
     WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
@@ -98,6 +98,8 @@ pub trait Win32: Send + Sync + 'static {
     /// The name of the selected item in the list named `list` inside `window`, read through UI
     /// Automation; `None` when there is no such list or item, or the app shares none.
     fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String>;
+    /// Whether the keyboard hook takes the open list's keys from now on.
+    fn list_keys(&self, on: bool);
 }
 
 /// A clipboard format: a standard or registered format's ID, or a marker registered by name.
@@ -370,17 +372,20 @@ impl Windows {
         Ok(())
     }
 
-    /// Reports each press and release of `keys` to `on_change` until the guard is dropped, and
-    /// keeps them from the focused app. `on_change` runs inside the keyboard hook: it must not block.
+    /// Reports each press and release of `keys` to `on_change`, and of the open list's keys to
+    /// `on_list_key`, until the guard is dropped, and keeps them from the focused app. Both run
+    /// inside the keyboard hook: they must not block.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when Windows refuses the keyboard hook.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
-        win32::watch_hold_keys(keys.to_vec(), Box::new(on_change)).map(HoldSource::Watching)
+        win32::watch_hold_keys(keys.to_vec(), Box::new(on_change), Box::new(on_list_key))
+            .map(HoldSource::Watching)
     }
 
     /// Reports each press of the Control key `key` to `on_press` until the returned watch is
@@ -741,6 +746,11 @@ impl<A: Win32> Host for Windows<A> {
         ))
     }
 
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        self.api.list_keys(on);
+        Ok(())
+    }
+
     fn paste_keys_switch(&self) -> super::PasteKeys {
         super::PasteKeys::NotOffered
     }
@@ -1052,6 +1062,8 @@ mod tests {
         classes: HashMap<Hwnd, String>,
         /// This window's pull request menu selects this item.
         menu: Option<(Hwnd, &'static str)>,
+        /// Whether the hook takes the open list's keys.
+        list_keys: bool,
     }
 
     struct Fake(Mutex<State>);
@@ -1194,6 +1206,9 @@ mod tests {
             }
             Self::write(&mut state, clips).map(|_| true)
         }
+        fn list_keys(&self, on: bool) {
+            self.0.lock().unwrap().list_keys = on;
+        }
         fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
             let state = self.0.lock().unwrap();
             state
@@ -1274,6 +1289,15 @@ mod tests {
         assert_eq!(desktop.recent_app(), Ok(None));
         desktop.api.with(|state| state.stack.clear());
         assert_eq!(desktop.recent_app(), Ok(None));
+    }
+
+    #[test]
+    fn the_hook_takes_the_list_keys_only_while_the_list_is_open() {
+        let desktop = windows(Fake::desktop());
+        for on in [true, false] {
+            assert_eq!(desktop.list_keys(on), Ok(()));
+            assert_eq!(desktop.api.0.lock().unwrap().list_keys, on);
+        }
     }
 
     #[test]
@@ -1418,6 +1442,9 @@ mod tests {
             }
             fn open_url(&self, url: &str) -> bool {
                 self.0.open_url(url)
+            }
+            fn list_keys(&self, on: bool) {
+                self.0.list_keys(on);
             }
             fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
                 self.0.selected_in_list(window, list)

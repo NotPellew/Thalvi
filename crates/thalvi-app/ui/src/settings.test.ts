@@ -4106,7 +4106,7 @@ describe("live controls", () => {
       expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Paste last dictation");
       expect(mode?.value).toBe("start");
       expect(mode?.disabled).toBe(true);
-      expect(row.textContent).toContain("Press to paste the last dictation where you are typing.");
+      expect(row.textContent).toContain("Tap to paste the last one. Hold to pick.");
       choose(control("Key 1", "select"), "write");
       await settle();
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({

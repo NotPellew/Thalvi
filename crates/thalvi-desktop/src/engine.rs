@@ -34,7 +34,7 @@ use crate::config::{DesktopConfig, Script};
 use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
-use crate::hold::{KeyState, Presses, Refusal};
+use crate::hold::{Cutoff, KeyState, Presses, Refusal};
 use crate::metrics::{RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
 use crate::recognizer::{Recognizer, SpeechSource};
@@ -237,8 +237,9 @@ pub enum WakeTrigger {
     Key,
     /// Record only this press, optionally binding T3 for a paste on release.
     Audio(AudioHold),
-    /// The paste-last key went down: the caller pastes the last dictation again; nothing is captured.
-    PasteLast,
+    /// The paste-last key went down: the caller pastes a dictation again, by what the key does until
+    /// its release; nothing is captured.
+    PasteLast(Cutoff),
 }
 
 /// What the engine is doing right now.

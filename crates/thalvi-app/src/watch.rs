@@ -297,6 +297,7 @@ fn phase_word(phase: &str) -> &'static str {
         "pending" => "Ending",
         "transcribing" => "Transcribing",
         "cleaning" => "Cleaning up",
+        "picking" => "Choosing a dictation to paste",
         "delivering" => "Delivering",
         "writing" => "Writing",
         "failed" => "Failed",

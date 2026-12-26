@@ -195,6 +195,22 @@ where
         Bound { result }
     }
 
+    /// Whether the window in front is still the one `bound` names, or still none.
+    pub async fn in_front(&self, bound: &Bound<H::Target>) -> bool {
+        let host = Arc::clone(&self.host);
+        let front = tokio::task::spawn_blocking(move || host.capture_target().ok()).await;
+        front.is_ok_and(|front| front.as_ref() == bound.result.as_ref().ok())
+    }
+
+    /// Gives the open list of recent dictations its keys, or gives them back to the focused app.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    pub async fn list_keys(&self, recorder: &Recorder, on: bool) -> Result<(), HostError> {
+        self.call(recorder, "list_keys", move |host| host.list_keys(on))
+            .await
+    }
+
     /// The bound app and its title, when this desktop can name them.
     #[must_use]
     pub fn writing_target(&self, bound: &Bound<H::Target>) -> Option<WindowApp> {

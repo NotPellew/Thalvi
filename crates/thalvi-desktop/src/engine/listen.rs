@@ -181,13 +181,13 @@ where
     }
 
     /// Starts the capture, leaving the microphone open: the user talks from the press on. A
-    /// paste-last press starts none and is handed on.
+    /// paste-last press starts none and is handed on with its release.
     pub(super) fn begin_capture(&mut self, press: Press) -> WakeTrigger {
         let route = match press.action {
             Action::Audio => {
                 return WakeTrigger::Audio(super::AudioHold::new(press));
             }
-            Action::PasteLast => return WakeTrigger::PasteLast,
+            Action::PasteLast => return WakeTrigger::PasteLast(press.release),
             Action::Dictate => crate::capture::CaptureRoute::Paste,
             Action::Write => crate::capture::CaptureRoute::Write,
         };

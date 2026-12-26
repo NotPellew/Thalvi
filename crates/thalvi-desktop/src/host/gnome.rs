@@ -17,7 +17,7 @@ use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
     InputCall, Linking, NO_APP_KNOWN, PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind};
+use crate::hold::{HoldChange, KeyBind, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 
 /// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
@@ -109,6 +109,7 @@ impl Gnome {
     pub fn watch_hold_keys(
         _keys: &[KeyBind],
         _on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        _on_list_key: impl Fn(ListKey) + Send + 'static,
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         Ok(HoldSource::Unavailable(
@@ -533,6 +534,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         Ok(())
     }
 
+    fn list_keys(&self, _on: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported(
+            "GNOME gives Thalvi no keys, so it has no list of recent dictations.".to_owned(),
+        ))
+    }
+
     fn paste_keys_switch(&self) -> PasteKeys {
         PasteKeys::Offered {
             problem: self.switch().problem.clone(),
@@ -840,6 +847,7 @@ mod tests {
                 KeyName::alt_z(),
             )],
             |_, _| {},
+            drop,
             drop,
         );
         assert!(matches!(source, Ok(HoldSource::Unavailable(reason)) if reason.contains("let go")));

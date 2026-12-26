@@ -375,7 +375,10 @@ pub(super) async fn load_showing(local: &(impl Preload + ?Sized), publisher: &Pu
     publisher.update(|view| {
         view.loading = None;
         if let Some(failure) = failure
-            && !matches!(view.mode, Mode::Paused | Mode::Delivering(_))
+            && !matches!(
+                view.mode,
+                Mode::Paused | Mode::Picking { .. } | Mode::Delivering(_)
+            )
         {
             view.mode = Mode::Failed(failure);
             view.offer = None;

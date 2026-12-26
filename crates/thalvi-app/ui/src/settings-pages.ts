@@ -51,7 +51,7 @@ export const APPLIED_TEXT = "Applied.";
 export const APPLIED_LATER_TEXT = "Applied. From the next dictation.";
 
 /** While one of these runs, a change is held until the capture is over. */
-export const DURING_CAPTURE: readonly Status["state"][] = ["starting", "capturing", "recordingAudio", "pending", "writing", "thinking", "startingChat", "working", "transcribing", "finishing", "cleaningUp"];
+export const DURING_CAPTURE: readonly Status["state"][] = ["starting", "capturing", "recordingAudio", "picking", "pending", "writing", "thinking", "startingChat", "working", "transcribing", "finishing", "cleaningUp"];
 
 /** The settings as the desktop holds them: pages read them and change them only through `apply`. */
 type DeepReadonly<T> = T extends (infer U)[] ? readonly DeepReadonly<U>[] : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
@@ -939,7 +939,7 @@ const KEY_MODES = (["hold", "toggle", "start", "stop"] as const).map((mode) => [
 /** The actions that fix their row's mode, with the hint each shows. */
 const FIXED_HINTS = {
   audio: "Hold to record. Let go to paste the WAV.",
-  paste_last: "Press to paste the last dictation where you are typing.",
+  paste_last: "Tap to paste the last one. Hold to pick.",
 } as const;
 type FixedAction = keyof typeof FIXED_HINTS;
 const fixedMode = (action: KeyBind["action"]): action is FixedAction => action in FIXED_HINTS;
@@ -1594,6 +1594,7 @@ function speech(context: PageContext): SpeechRows {
         return "Ready";
       case "starting":
       case "recordingAudio":
+      case "picking":
       case "capturing":
       case "pending":
       case "writing":
