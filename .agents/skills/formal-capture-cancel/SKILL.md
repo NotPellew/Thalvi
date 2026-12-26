@@ -22,7 +22,7 @@ or copy a recording after the user cancels or pauses.
 
 ## Covers
 
-The mapped items and their hashes are recorded in `source.json`.
+The mapped items are listed in `source.json`.
 
 Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/command.rs crates/thalvi-desktop/src/engine/listen.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs crates/thalvi-desktop/src/engine/audio_hold.rs '.agents/skills/formal-capture-cancel/**'
 
@@ -44,9 +44,9 @@ The two checked invariants have these exact meanings:
 - `AcceptedOnlyAfterLoad`: a capture cannot enter its cleanup, accepted ending,
   preview, confirmation or writing stage while its recognizer is still loading.
 
-All paths below are repository-relative. [source.json](source.json) records
-item hashes so a changed implementation cannot silently reuse this model.
-Matching hashes establish synchronization only, not correctness of the model.
+All paths below are repository-relative. [source.json](source.json) lists
+the mapped items. A PR that changes one runs this check; whether the model still
+describes the changed item is for its author to judge.
 
 | Code | Model actions and boundary |
 | --- | --- |
@@ -55,7 +55,7 @@ Matching hashes establish synchronization only, not correctness of the model.
 | `crates/thalvi-app/src/runner/settle.rs`: `Runner::capture`, `Settling::settle` | `FinishEmpty` admits an Accepted result only if `ended` is clear. This is delivery admission at the last empty receive, not an atomic physical host effect. An ended capture skips `Delivery::finish` and is kept as cancelled. |
 | `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording. Local preview events and the concurrent window lookup neither read controls nor change the result, so they leave the model state unchanged. `Receive` can interrupt it. `AudioReturns` sends release, cancellation, or failure to the final drain; a failure may carry a kept clip (`"kept"`). `FinishEmpty` admits an accepted result or a failed result with a kept clip only if `ended` is clear; a failed result without a clip delivers nothing. Only an accepted result can also request a paste. |
 | `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`; `engine/start.rs`: `Engine::capture`; `engine/drive.rs`: `Engine::drive`, `Engine::on_event`, `Engine::on_quiet`; `engine/frames.rs`: `Engine::on_frame` | `cancelPending` represents the watch version change. Capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work and pauses for routes other than Submit. The upload final leaves the pending review inside the cancel-first capture loop. |
-| `engine/conclude.rs`: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release and never admit delivery. |
+| `engine/conclude.rs`: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release, except a capture that heard nothing, whose cue also runs independently (`Engine::play_ending_cue`); none of them admits delivery. |
 | `engine/start.rs`: `Engine::start`, `download_started`; `recognizer.rs`: `Recognizer::loading`; `local.rs`: `LocalRecognizer::connect`, `loading` | `starting`, `Loaded`, `LoadFailed`; the wait for an on-device model is unbounded and polls cancellation first. `Accept` is enabled only after `Loaded`. A download or load failure is `LoadFailed`, a failed capture that delivers nothing. Frames read during that wait, including after a hold is released, are not a delivery or cancellation step. |
 | `engine/start.rs`: `Engine::start`; `engine/drive.rs`: `Engine::drive`; `engine/release.rs`: `Engine::on_release`; `engine/conclude.rs`: `Engine::prepare_submit`; `engine/interrupt.rs`: `Engine::drain_interrupted`; `engine/frames.rs`: `Engine::end_input` | `AudioFault` leaves the live ending path, including any Submit preview or pause. `FaultConnected` waits under the startup deadline. `FaultAudioSent` and `FaultInputEnded` represent distinct cancellation-first waits; repeated frame sends stutter in the former. An already released capture starts in the final wait. `FaultReturns` keeps an interruption as failed or cancelled. The final timeout and behind ceiling are abstracted as ways that the wait can complete. |
 | `engine/write.rs`: `Engine::write`, `Engine::clean`, `bounded`; `engine/conclude.rs`: `Engine::prepare_submit` | `writing`, `cleaning`, `Prepare`, `WritingReturns`, `CleanupReturns`. Awaited stages poll cancellation first. Cleanup is opt-in for Paste and Submit. Submit cleanup finishes before the preview. Paste cleanup follows acceptance. |
@@ -93,10 +93,10 @@ submit cleanup, preview, confirmation and the separate audio hold. Each TLC invo
 State counts are receipts for this model, not acceptance criteria for a changed model.
 
 A passing run deletes its `/var/tmp/thalvi-formal-...` folder. A counterexample, a
-run blocked once the folder exists (not source drift), and `--self-test` keep it and print `EVIDENCE=/var/tmp/thalvi-formal-...`
+run blocked once the folder exists, and `--self-test` keep it and print `EVIDENCE=/var/tmp/thalvi-formal-...`
 (TLC output, trace, copied model/config and generated states). Exit 0 prints `PASS`;
-exit 1 prints `COUNTEREXAMPLE` and `FAIL`; exit 2 prints `BLOCKED` for source
-drift, a tool error, or timeout. The current faithful result is exit 0.
+exit 1 prints `COUNTEREXAMPLE` and `FAIL`; exit 2 prints `BLOCKED` for a tool
+error or timeout. The current faithful result is exit 0.
 Never turn a failure into a success verdict.
 
 Check the negative controls after changing the verification:
@@ -256,12 +256,12 @@ what was wrong. If every step is possible, report the bug and its harm.
 
 ## When the covered code changes
 
-1. Run `python3 .github/scripts/formal-source-hashes.py`; it names each mapped item
-   that changed. Read those items and their diff since the last commit that changed
-   `source.json` (`git log -1 --format=%H -- .agents/skills/formal-capture-cancel/source.json`),
-   following moved functions and new writes to cancellation or delivery state; map a new
-   function that reads or writes that state by adding its name with an empty hash. Read the
-   items even if a hash change looks cosmetic.
+1. Commit, then run `EVENT=pull_request BASE=origin/main HEAD=HEAD python3 .github/scripts/formal-checks.py --plan`;
+   it names each listed item that changed, as the job summary of the PR's `formal` job does.
+   Read those items and their diff, following moved functions and new writes to cancellation
+   or delivery state; map a new function that reads or writes that state by adding its name to
+   `source.json`. The command fails on a renamed or deleted item until `source.json` follows. Read the
+   items even if a change looks cosmetic.
 2. Update actions from the code **before** running TLC. Preserve separate await
    boundaries and queue iterations. Do not model `end_with` as one indivisible
    operation. Do not assume that invoking the cancellation callback guarantees
@@ -269,18 +269,15 @@ what was wrong. If every step is possible, report the bug and its harm.
 3. Change the property only if the product promise deliberately changed, with
    evidence from a decision, contract, test or commit. Preserve bounds; report
    any necessary reduction. Never tune the model to hide a counterexample.
-4. Only after confirming the model describes the changed items, run
-   `python3 .github/scripts/formal-source-hashes.py --update formal-capture-cancel` and
-   commit `source.json` with the code change. Hash updates are not a substitute for step 2.
-5. Run the full check and negative controls. Replay any new counterexample;
+4. Run the full check and negative controls. Replay any new counterexample;
    preserve a real failure. The known failure may be resolved only with code
    evidence and a faithful full-model pass, plus the real-code replay.
 
 To prove the recipe in a throwaway worktree, change `Requests::take` in
 `crates/thalvi-app/src/runner/requests.rs` from `self.ended |= ends;` to
-`self.ended = ends;`. The check must first report `SOURCE DRIFT`. Read that
-diff, set `ForgetEarlierStop = TRUE` in the scratch config and run the `--update`
-command; the full check must report `COUNTEREXAMPLE NoDeliveryAfterStop`.
+`self.ended = ends;` and commit. The command in step 1 must name `Requests::take`. Read that
+diff and set `ForgetEarlierStop = TRUE` in the scratch config; the full check
+must report `COUNTEREXAMPLE NoDeliveryAfterStop`.
 The local `read_queued` accumulator still ORs its decisions; mutating only that
 local accumulator no longer reproduces the fixed delivery bug. Remove the
 scratch worktree and rerun the faithful check. Product files in the working
