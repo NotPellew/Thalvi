@@ -52,7 +52,7 @@ capped.test.sh|CI only|allocates 1 GiB and takes up to 9 s on Linux|.github/scri
 changed-tests.test.py|CI only|takes up to 6 s on Linux and 43 s in Git Bash on Windows|python3 .github/scripts/changed-tests.test.py
 changed.test.sh|CI only|takes 26 to 42 s on Linux|.github/scripts/changed.test.sh
 dev-build.test.sh|CI only|needs jq|.github/scripts/dev-build.test.sh
-formal-checks.test.py|CI only|takes 23 s on Linux and fails on Windows|python3 .github/scripts/formal-checks.test.py
+formal-checks.test.py|CI only|takes 40 s on Linux and fails on Windows|python3 .github/scripts/formal-checks.test.py
 guard-changes.test.py|CI only|takes up to 8 s on Linux and 49 s in Git Bash on Windows|python3 .github/scripts/guard-changes.test.py
 mutants-local.test.sh|CI only|runs only on Linux, like mutants-local|.github/scripts/mutants-local.test.sh
 perf-ab.test.sh|CI only|needs jq|.github/scripts/perf-ab.test.sh
