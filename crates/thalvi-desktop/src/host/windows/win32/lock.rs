@@ -175,7 +175,7 @@ mod tests {
     use ::windows::Win32::UI::Accessibility::{NotifyWinEvent, UnhookWinEvent};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, GetDesktopWindow, GetWindowThreadProcessId, PM_REMOVE, PeekMessageW,
-        PostMessageW, SendMessageW, WM_QUIT, WTS_CONSOLE_CONNECT,
+        PostMessageW, SendMessageW, WM_NULL, WM_QUIT, WTS_CONSOLE_CONNECT,
     };
 
     use super::super::Rules;
@@ -249,8 +249,8 @@ mod tests {
         assert!(changes.recv().is_err());
     }
 
-    #[test]
-    fn a_hold_whose_release_went_to_another_desktop_ends_when_the_users_desktop_is_back() {
+    /// Gives this thread's keyboard rules one Hold key, F9, and returns what they report.
+    fn watch_f9() -> mpsc::Receiver<(usize, HoldChange)> {
         let (told, changes) = mpsc::channel();
         let key = KeyName::parse("F9").unwrap();
         let keys = [KeyBind::new(Action::Dictate, KeyMode::Hold, key)];
@@ -261,35 +261,47 @@ mod tests {
                 on_change: Box::new(move |row, change| told.send((row, change)).unwrap()),
             });
         });
-        let press = || {
-            let key = KeyEvent {
-                vk: 0x78,
-                scan_code: 0x43,
-                extended: false,
-                down: true,
-                injected: false,
-                time: 0,
-            };
-            RULES.with(|rules| {
-                rules
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .hooks
-                    .on_event(key, |_| false)
-            })
+        changes
+    }
+
+    fn press_f9() -> (Verdict, Vec<(usize, HoldChange)>) {
+        let key = KeyEvent {
+            vk: 0x78,
+            scan_code: 0x43,
+            extended: false,
+            down: true,
+            injected: false,
+            time: 0,
         };
+        RULES.with(|rules| {
+            rules
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .hooks
+                .on_event(key, |_| false)
+        })
+    }
+
+    /// Runs this thread's hooks for the events that wait for them.
+    fn run_hooks() {
+        let mut message = MSG::default();
+        // SAFETY: `message` is a valid MSG; the hooks run inside this call.
+        let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) };
+    }
+
+    #[test]
+    fn a_hold_whose_release_went_to_another_desktop_ends_when_the_users_desktop_is_back() {
+        let changes = watch_f9();
         let down = (Verdict::Swallow, vec![(0, HoldChange::Down)]);
-        assert_eq!(press(), down);
+        assert_eq!(press_f9(), down);
         let switches = watch_desktop_switches();
 
         // SAFETY: plain values; the event is the one Windows sends at a switch of desktops.
         unsafe { NotifyWinEvent(EVENT_SYSTEM_DESKTOPSWITCH, GetDesktopWindow(), 0, 0) };
         let deadline = Instant::now() + LIMIT;
         let ended = loop {
-            let mut message = MSG::default();
-            // SAFETY: `message` is a valid MSG; the hook runs inside this call.
-            let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) };
+            run_hooks();
             if let Ok(change) = changes.try_recv() {
                 break change;
             }
@@ -298,7 +310,55 @@ mod tests {
         };
 
         assert_eq!(ended, (0, HoldChange::Up));
-        assert_eq!(press(), down);
+        assert_eq!(press_f9(), down);
+        // SAFETY: `switches` came from this thread's call above and is removed once.
+        assert!(unsafe { UnhookWinEvent(switches) }.as_bool());
+    }
+
+    #[test]
+    #[ignore = "locks the session for good; the desktop-windows gate runs it last, in CI only"]
+    fn a_real_lock_is_reported_and_leaves_a_hold_open() {
+        assert!(
+            std::env::var_os("CI").is_some(),
+            "this locks the screen, so it runs in CI only"
+        );
+        let (told, locks) = mpsc::channel();
+        std::thread::spawn(move || {
+            let on_change: OnLock = Rc::new(move |locked| told.send(locked).unwrap());
+            Windows::watch_screen_lock(&on_change)
+        });
+        // SAFETY: plain values; the listener answers once it is registered and reads messages.
+        unsafe { SendMessageW(listener(), WM_NULL, None, None) };
+        let changes = watch_f9();
+        assert_eq!(press_f9(), (Verdict::Swallow, vec![(0, HoldChange::Down)]));
+        let switches = watch_desktop_switches();
+        assert!(!on_secure_desktop());
+
+        std::process::Command::new("rundll32.exe")
+            .arg("user32.dll,LockWorkStation")
+            .status()
+            .unwrap();
+        let deadline = Instant::now() + LIMIT;
+        let mut locked = None;
+        while locked.is_none() || !on_secure_desktop() {
+            run_hooks();
+            locked = locked.or(locks.try_recv().ok());
+            assert!(
+                Instant::now() < deadline,
+                "reported {locked:?}, secure desktop {}",
+                on_secure_desktop()
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(locked, Some(true));
+
+        // Windows may tell of the switch a little later, and that must not end the hold.
+        let settled = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < settled {
+            run_hooks();
+            assert_eq!(changes.try_recv(), Err(mpsc::TryRecvError::Empty));
+            std::thread::yield_now();
+        }
         // SAFETY: `switches` came from this thread's call above and is removed once.
         assert!(unsafe { UnhookWinEvent(switches) }.as_bool());
     }
