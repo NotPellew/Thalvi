@@ -2,7 +2,11 @@
 # The write key, the spoken endings Hyprland delivers differently from GNOME, and a clean quit:
 # case functions that .github/scripts/e2e-linux runs through run_case once its on-device app listens
 # for its wake word, the loopback writing model listens and the speech clips exist. Wake captures
-# are fed with `ctl feed`. Quit goes last.
+# are fed with `ctl feed`. Quit goes last. paste_that (twice: text and empty
+# clipboard) and submit also check that the pointer, the active window and the
+# clipboard are left as they were (side-effects; #884, #889, #908), and
+# paste-that-classless focuses the classless window mid-capture so delivery
+# refocuses the victim through the whole client list (#927, #884, #889).
 
 writing_requests() {
   [[ -s $run/out/openai.jsonl ]] || { echo 0; return; }
@@ -114,25 +118,72 @@ case_write_that_out() {
   expect_writing_requests "$before" 1 write-that-out
 }
 
-# paste that: the words themselves, and no writing request.
+# paste that: the words themselves, and no writing request. Runs once with text
+# on the clipboard and once with an empty clipboard; both must leave the pointer,
+# the active window and the clipboard as they were (#884, #889, #908). The
+# pointer is parked over the floating classless window by record_side_effects,
+# so a focus jump when the overlay closes (#889) lands somewhere the window
+# check sees.
 case_paste_that() {
-  local before
+  local before marker tag
+  for marker in "paste-that marker" ""; do
+    if [[ -n $marker ]]; then tag=paste-that-text; else tag=paste-that-empty; fi
+    before=$(writing_requests)
+    set_clipboard "$marker"
+    : > "$run/out/typed.txt"
+    record_side_effects
+    feed_clip paste-that "$tag"
+    await 30 "the words to be pasted ($tag)" typed_any
+    await 10 "the whole sentence ($tag)" typed_is "Please call me back"
+    cp "$run/out/typed.txt" "$out/typed-$tag.txt"
+    check_side_effects "$tag"
+    expect_writing_requests "$before" 0 "$tag"
+  done
+}
+
+# paste that with the classless window focused mid-capture (#927): the capture
+# binds the victim, the classless window takes focus while the words are read,
+# and delivery must refocus the victim through the whole client list — which
+# the empty class must not break — and paste there. The refocus must not warp
+# the parked pointer (#884), and the overlay closing must not jump focus back
+# to the floating classless window under it (#889). If the paste somehow landed
+# before the focus change, the classless window stays focused and the window
+# check fails.
+case_paste_that_classless() {
+  local before feed classless
   before=$(writing_requests)
+  classless=$(classless_address)
+  set_clipboard "classless marker"
   : > "$run/out/typed.txt"
-  feed_clip paste-that paste-that
-  await 30 "the words to be pasted" typed_any
-  await 10 "the whole sentence" typed_is "Please call me back"
-  cp "$run/out/typed.txt" "$out/typed-paste-that.txt"
-  expect_writing_requests "$before" 0 paste-that
+  record_side_effects
+  cp "$probe/clips/paste-that.wav" "$run/home/e2e/paste-that.wav"
+  timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/paste-that.wav" > "$out/feed-paste-that-classless.json" &
+  feed=$!
+  await 15 "the capture to start (classless)" capturing
+  # Take the focus mid-capture without moving the pointer, so delivery takes
+  # the refocus path through the whole client list.
+  focus_without_warp "$classless"
+  await 5 "the classless window to take focus" classless_focused
+  wait "$feed" || true
+  jq -e '.ok == true' "$out/feed-paste-that-classless.json" > /dev/null
+  await 30 "the words to be pasted (classless)" typed_any
+  await 10 "the whole sentence (classless)" typed_is "Please call me back"
+  cp "$run/out/typed.txt" "$out/typed-paste-that-classless.txt"
+  check_side_effects paste-that-classless
+  expect_writing_requests "$before" 0 paste-that-classless
 }
 
 # submit: the countdown shows the words with nothing typed; the words, then one Enter, arrive only
-# once the submit pause has passed.
+# once the submit pause has passed. The pointer, the active window and the clipboard are left as
+# they were.
 case_submit() {
   local before
   before=$(writing_requests)
+  set_clipboard "submit marker"
   : > "$run/out/typed.txt"
+  record_side_effects
   trace_submit submit submit entered
+  check_side_effects submit
   expect_writing_requests "$before" 0 submit
   python3 - "$out/states-submit.tsv" "$out/typed-submit.tsv" "$submit_pause" <<'EOF'
 import json

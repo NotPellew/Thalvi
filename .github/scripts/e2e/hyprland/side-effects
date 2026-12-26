@@ -1,0 +1,118 @@
+# shellcheck shell=bash disable=SC2154  # the variables and helpers of e2e-linux
+# A capture must leave the pointer, the focused window and the clipboard as they
+# were (#884, #889, #908, #927). Record them before a capture and compare once
+# the app is idle again and the clipboard restore is done.
+
+# The clipboard holds TEXT (empty means no selection owner).
+clipboard_is() {
+  [[ $("$rig" sh "$run" wl-paste -n 2>/dev/null) == "$1" ]]
+}
+
+# Sets the clipboard to TEXT, or clears it when TEXT is empty. The copy runs in
+# the compositor's namespace so the owner stays alive after the command exits.
+# Clearing takes the selection with an empty offer and kills the owner in the
+# same shell, so it works whoever owned the selection before — wl-copy, or
+# Thalvi itself, which keeps serving a restored snapshot from an in-process
+# data source (#908) — and the kill cannot race the take.
+set_clipboard() {
+  local text=$1 quoted
+  if [[ -n $text ]]; then
+    printf -v quoted '%q' "$text"
+    "$rig" hypr "$run" dispatch exec "printf '%s' $quoted | wl-copy" > /dev/null
+    await 5 "the clipboard to hold the seeded text" clipboard_is "$text"
+  else
+    "$rig" hypr "$run" dispatch exec "printf '' | wl-copy; pkill -x wl-copy" > /dev/null 2>&1 || true
+    await 5 "the clipboard to be empty" clipboard_is ""
+  fi
+}
+
+# The address of the window with an empty class and title "classless-field"
+# (the classless tool, classless.c), or of the victim terminal.
+classless_address() {
+  "$rig" hypr "$run" clients -j | jq -er \
+    'first(.[] | select(.class == "" and .title == "classless-field") | .address)'
+}
+
+victim_address() {
+  "$rig" hypr "$run" clients -j | jq -er \
+    'first(.[] | select(.class == "foot" and .title == "victim") | .address)'
+}
+
+classless_focused() {
+  "$rig" hypr "$run" activewindow -j 2>/dev/null | jq -e \
+    '.class == "" and .title == "classless-field"' > /dev/null
+}
+
+# Focuses the window at ADDRESS without moving the pointer: the cursor:no_warps
+# batch, the same suppression the app itself uses for its refocus (#884).
+focus_without_warp() {
+  "$rig" hypr "$run" --batch \
+    "keyword cursor:no_warps 1; dispatch focuswindow address:$1; keyword cursor:no_warps 0" > /dev/null
+}
+
+# The overlay layer is closed: no "Thalvi overlay" layer wider than 1 point.
+# The app reports idle before the overlay closes (DONE_FOR in overlay.rs keeps
+# the done message up for a second), and a reverted #889 moves focus only when
+# the overlay closes, so the window comparison must wait for this. The fixed
+# app keeps a hidden 1x1 surface mapped; a reverted one destroys it. The
+# .overlay.state field of ctl state lags and must not be used here.
+overlay_closed() {
+  [[ $("$rig" hypr "$run" layers -j 2>/dev/null | jq '[.. | objects | select(.namespace? == "Thalvi overlay" and .w > 1)] | length') == 0 ]]
+}
+
+# Records the pointer position, the active window's address and the clipboard
+# text into side_pointer, side_window, side_clipboard and side_clipboard_set
+# (whether a selection exists at all: a clipboard emptied by its owner exiting
+# must stay without one after a paste, not gain empty offers, #908).
+#
+# When the classless window exists (the endings group), the pointer is parked
+# over it first: a plain focuswindow warps to its center even when it already
+# has focus, then the victim is focused without a warp. Every checked case thus
+# starts from the same pointer position, so a refocus that warps (#884
+# reverted) moves it away and an overlay-close focus jump (#889 reverted) lands
+# on the floating classless window. The interrupts group has no classless
+# window and skips the parking.
+record_side_effects() {
+  local classless victim
+  if classless=$(classless_address 2>/dev/null); then
+    victim=$(victim_address)
+    "$rig" hypr "$run" dispatch focuswindow "address:$classless" > /dev/null
+    focus_without_warp "$victim"
+    await 20 "the victim terminal to take focus" victim_focused
+  fi
+  side_pointer=$("$rig" hypr "$run" cursorpos -j 2>/dev/null | jq -c '{x, y}')
+  side_window=$("$rig" hypr "$run" activewindow -j 2>/dev/null | jq -r '.address // empty')
+  side_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) && side_clipboard_set=yes || side_clipboard_set=no
+}
+
+# Waits for the app to be idle and the clipboard to hold the recorded text
+# again (the restore after a paste), then compares all three. A failure names
+# what changed, with both values.
+check_side_effects() {
+  local tag=$1 now_pointer now_window now_clipboard now_set deadline
+  await 30 "the app to be idle ($tag)" state_has \
+    '.state == "listening" or .state == "failed" or .state == "paused"'
+  await 10 "the overlay to close ($tag)" overlay_closed
+  deadline=$((SECONDS + 10))
+  while (( SECONDS < deadline )); do
+    now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) || true
+    [[ $now_clipboard == "$side_clipboard" ]] && break
+    sleep 0.2
+  done
+  # Read pointer and window before the clipboard: wl-paste takes focus briefly.
+  now_pointer=$("$rig" hypr "$run" cursorpos -j 2>/dev/null | jq -c '{x, y}')
+  now_window=$("$rig" hypr "$run" activewindow -j 2>/dev/null | jq -r '.address // empty')
+  now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) && now_set=yes || now_set=no
+  [[ $now_pointer == "$side_pointer" ]] || {
+    echo "$tag: pointer moved from $side_pointer to $now_pointer" >&2
+    return 1
+  }
+  [[ $now_window == "$side_window" ]] || {
+    echo "$tag: active window changed from $side_window to $now_window" >&2
+    return 1
+  }
+  [[ $now_clipboard == "$side_clipboard" && $now_set == "$side_clipboard_set" ]] || {
+    echo "$tag: clipboard changed from $(printf '%q' "$side_clipboard") (selection: $side_clipboard_set) to $(printf '%q' "$now_clipboard") (selection: $now_set)" >&2
+    return 1
+  }
+}

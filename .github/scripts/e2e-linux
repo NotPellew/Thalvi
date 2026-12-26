@@ -19,8 +19,15 @@
 #   interrupts (e2e/hyprland/interrupts) pause, a sound server restart, cancel mid-capture and while the final is awaited,
 #             and recognizers that drop the connection, refuse the key or never answer, each
 #             followed by a normal dictation.
-#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that`, `submit` with
-#             its pause, `submit` withdrawn by more speech, and a clean `ctl quit`.
+#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that` (with text on the
+#             clipboard and with an empty clipboard), `paste that` with the classless window focused
+#             mid-capture, `submit` with its pause, `submit` withdrawn by more speech, and a clean
+#             `ctl quit`. paste_that, paste-that-classless, submit, cancel_capture and pause also
+#             check that the pointer, the active window and the clipboard are left as they were
+#             (e2e/hyprland/side-effects; #884, #889, #908, #927). Before the loop a classless
+#             window (e2e/hyprland/classless.c, built at run time with wayland-scanner, cc and the
+#             wayland-client dev files, as held-modifier builds its tools) is mapped floating;
+#             record_side_effects parks the pointer over it before each recording.
 #
 # Speech for the last two groups is generated with Piper (e2e/speech: PIPER, THALVI_VOICE_CACHE).
 # The fakes run in the compositor's offline network namespace: realtime recognizers (e2e/fake-asr)
@@ -48,6 +55,7 @@ source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 source "$root/.github/scripts/e2e/hyprland/interrupts"
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/endings"
+source "$root/.github/scripts/e2e/hyprland/side-effects"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
 expected=${expected%$'\n'}
@@ -70,6 +78,26 @@ mount_pid=
 mount_dir=
 mount_at=
 cur_tag=
+
+# The classless window tool for the #927 case: a raw Wayland client that maps a
+# window without an app ID, so Hyprland lists an empty class. Built at run time
+# like e2e/hyprland/held-modifier builds its tools; the Heavy job installs the
+# toolchain (gcc, libwayland-dev, pkg-config). Built before the rig comes up so a
+# missing toolchain fails fast.
+build_classless() {
+  local xml=$root/.github/scripts/e2e/hyprland/xdg-shell.xml out=$probe/classless-build
+  command -v wayland-scanner > /dev/null && command -v cc > /dev/null \
+    && pkg-config --exists wayland-client \
+    || { echo "the classless tool needs wayland-scanner, cc and the wayland-client dev files" >&2; exit 1; }
+  mkdir -p "$out"
+  wayland-scanner client-header "$xml" "$out/xdg-shell-protocol.h"
+  wayland-scanner private-code "$xml" "$out/xdg-shell-protocol.c"
+  local -a pkg_flags
+  read -ra pkg_flags <<< "$(pkg-config --cflags --libs wayland-client)"
+  cc -O2 -Wall -I"$out" -o "$out/classless" \
+    "$root/.github/scripts/e2e/hyprland/classless.c" "$out/xdg-shell-protocol.c" "${pkg_flags[@]}"
+}
+build_classless
 
 mkdir -p "$out" "$appimages"
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
@@ -596,7 +624,20 @@ start_app sixth "$endings_config"
 submit_pause=2.5
 await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
 await 20 "the victim terminal to take focus" victim_focused
-for name in write-key write-that-out paste-that submit submit-more quit; do
+# The classless window (classless.c, built above): no app ID, so Hyprland lists
+# an empty class (#927). Mapped floating before the case loop; record_side_effects
+# parks the pointer over it before each recording, so a refocus warp (#884) or an
+# overlay-close focus jump (#889) moves what the checks compare. A newly mapped
+# window takes focus, so the victim is focused last for the cases that do not
+# record (write-key, write-that-out).
+cp "$probe/classless-build/classless" "$run/home/e2e/classless"
+"$rig" hypr "$run" dispatch exec "/home/rig/e2e/classless classless-field" > /dev/null
+await 20 "the classless window to map" classless_address > /dev/null
+classless=$(classless_address)
+"$rig" hypr "$run" dispatch setfloating "address:$classless" > /dev/null
+"$rig" hypr "$run" dispatch focuswindow "address:$(victim_address)" > /dev/null
+await 20 "the victim terminal to take focus" victim_focused
+for name in write-key write-that-out paste-that paste-that-classless submit submit-more quit; do
   run_case "$name"
 done
 if (( ${#failed_cases[@]} )); then
