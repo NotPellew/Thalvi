@@ -165,7 +165,7 @@ test "a folder sync merges and skips bad files, and ignores a folder that is no 
         std.sys.Fs.write(std.path.join(f, "thalvi-words-cccccccccccccccccccccccccccccccc.json"), std.bytes.of_str("{\"version\":2}"))?
         let ignored = sync_folder_guarded(local_path, f, desktop_path)
         assert !ignored.changed && ignored.problem.is_empty() && !std.sys.Fs.read_text(local_path)?.contains("Other")
-        std.sys.Fs.write(desktop_path, std.bytes.of_str("{\"stt\":{\"words_folder\":\"$f\"}}"))?
+        std.sys.Fs.write(desktop_path, std.bytes.of_str("{\"stt\":{\"words_folder\":${w_text_value(f).encode()}}}"))?
         let report = sync_once(desktop_path)
         assert report.changed && report.problem.is_empty() && report.skipped.len() == 1
         assert std.sys.Fs.read_text(local_path)?.contains("Other")
