@@ -198,12 +198,8 @@ export function row(label: string, hint: string | readonly string[] | null, cont
 /** Open disclosures, for the life of this window. Keyed by page, group and entry, not by the node a rebuild replaces. */
 const disclosed = disclosureMemory();
 
-/** The writing source the user picked but has not saved yet: "manual" while no server address and model are saved. */
-const writingSourceDraft = ((): { current: "manual" | null } => {
-  const holder = globalThis as { __thalviWritingSourceDraft?: { current: "manual" | null } };
-  holder.__thalviWritingSourceDraft ??= { current: null };
-  return holder.__thalviWritingSourceDraft;
-})();
+/** While true, the user chose "On a server" but has not saved an address and model yet. */
+let serverDraft = false;
 
 /**
  * Secondary controls behind the existing native Details pattern.
@@ -2342,25 +2338,16 @@ function speech(context: PageContext): SpeechRows {
   const chatProblem = note();
   /** The source as shown: the draft choice until a server is saved, then what the config holds. */
   const shownSource = (): "manual" | "local" =>
-    writingSourceDraft.current === "manual" ? "manual" : settings.writing?.local === true ? "local" : "manual";
+    serverDraft ? "manual" : settings.writing?.local === true ? "local" : "manual";
   const sourceNote = el("p", { class: "note ok", role: "status", hidden: true }, "The model on this computer is still in use. Save a server address and model to switch to it.");
   const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], shownSource(), (value) => {
-    if (value === "local") {
-      writingSourceDraft.current = null;
-      return apply((next) => {
-        next.writing = { ...next.writing, local: true };
-      }).then(syncChatSource);
-    }
-    if (settings.writing?.url && settings.writing.model) {
-      writingSourceDraft.current = null;
-      return apply((next) => {
-        if (next.writing !== null) next.writing.local = false;
-      }).then(syncChatSource);
-    }
-    // No server saved yet: show the server fields and change nothing in the config.
-    writingSourceDraft.current = "manual";
-    syncChatSource();
-    return Promise.resolve();
+    serverDraft = value === "manual" && !(settings.writing?.url && settings.writing.model);
+    const applied = serverDraft
+      ? Promise.resolve()
+      : apply((next) => {
+          next.writing = { ...next.writing, local: value === "local" };
+        });
+    return applied.then(syncChatSource);
   });
   let chosenBuild: ChatBuild = writing?.chat_build ?? "vulkan";
   const chatBuild = controls.select([["vulkan", "Vulkan GPU, with CPU fallback"], ["cpu", "CPU"]], chosenBuild, (value) => {
@@ -2421,13 +2408,13 @@ function speech(context: PageContext): SpeechRows {
   const localRows = [localRuntime, localModel];
   const manualRows: HTMLElement[] = [];
   function syncChatSource(): void {
-    const local = shownSource() === "local";
+    const local = !serverDraft && settings.writing?.local === true;
     for (const item of localRows) item.classList.toggle("off", !local);
     for (const item of manualRows) {
       item.classList.toggle("off", local);
       for (const row of item.querySelectorAll<HTMLElement>(".row")) row.classList.toggle("off", local);
     }
-    sourceNote.hidden = !(writingSourceDraft.current === "manual" && settings.writing?.local === true);
+    sourceNote.hidden = !serverDraft;
   }
   const writingUrl = controls.text(writing?.url ?? "", () => applyWriting(), { placeholder: "http://127.0.0.1:8000/v1" });
   const writingModel = controls.text(writing?.model ?? "", () => applyWriting());
@@ -2481,21 +2468,29 @@ function speech(context: PageContext): SpeechRows {
     if (!removeEndpoint && !local && (url.trim() === "" || model.trim() === "")) {
       return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
     }
+    // While the server choice is unsaved, the page acts as manual for validation.
+    if (serverDraft) {
+      if (replaceKey && url.trim() === "" && model.trim() === "") {
+        return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
+      }
+      if ((url.trim() === "") !== (model.trim() === "")) {
+        return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
+      }
+    }
     return apply((next) => {
       if (removeEndpoint) {
         if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
         return;
       }
       const endpoint: WritingSettings = { ...next.writing, ...(url.trim() !== "" || model.trim() !== "" ? { url, model } : {}), ...(replaceKey ? { api_key: key } : {}) };
-      // Saving a server after choosing "On a server" switches to it.
-      if (writingSourceDraft.current === "manual" && url.trim() !== "" && model.trim() !== "") endpoint.local = false;
+      if (serverDraft && url.trim() !== "" && model.trim() !== "") endpoint.local = false;
       if (custom) endpoint.prompt = promptArea.value;
       else delete endpoint.prompt;
       next.writing = endpoint;
     }).then(() => {
       writingUrl.acknowledge(settings.writing?.url ?? "");
       writingModel.acknowledge(settings.writing?.model ?? "");
-      if (settings.writing?.url && settings.writing.model && settings.writing.local === false) writingSourceDraft.current = null;
+      if (settings.writing?.url) serverDraft = false;
       syncCleanup();
       syncChatSource();
     });
