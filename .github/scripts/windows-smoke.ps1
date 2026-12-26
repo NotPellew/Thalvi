@@ -724,6 +724,9 @@ try {
   Wait-Until { (Get-Content $log -Raw -ErrorAction SilentlyContinue) -match 'Transcribing through' } 'the app to finish starting'
   Get-Content $log
 
+  python (Join-Path $PSScriptRoot 'e2e/windows/terminal.py') $exe $app.Id $OutDir
+  if ($LASTEXITCODE -ne 0) { throw "the terminal check exited with $LASTEXITCODE" }
+
   Invoke-FileDelivery
   Wait-Until {
     if ($app.HasExited) { throw "the app exited with $($app.ExitCode)" }

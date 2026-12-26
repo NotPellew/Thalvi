@@ -7,7 +7,9 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::io;
 use std::mem::size_of;
+use std::os::windows::io::AsRawHandle;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -20,6 +22,11 @@ use ::windows::Win32::Graphics::Gdi::{
 use ::windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
+};
+use ::windows::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+use ::windows::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, CONSOLE_MODE, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, SetConsoleMode,
 };
 use ::windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -52,10 +59,46 @@ use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::{
     Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
-    SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
+    SNAPSHOT_LIMIT, Unsnapshottable, Win32, Windows, copied_as,
 };
 use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
 use crate::host::{HoldWatch, HostError, Modifier};
+
+impl Windows<Real> {
+    /// Connects a command to the terminal that started it, which Windows does not do for a GUI program
+    /// such as a release build. `false` when its output goes nowhere.
+    pub fn attach_terminal() -> bool {
+        let output = HANDLE(io::stdout().as_raw_handle());
+        // Attaching would replace a file or pipe that cmd gave as the output. The handle can also be one
+        // of the parent's that this process never got.
+        // SAFETY: `GetFileType` reports an invalid handle as unknown and takes no pointer.
+        if unsafe { GetFileType(output) } != FILE_TYPE_UNKNOWN {
+            return true;
+        }
+        // SAFETY: takes a process ID and no pointer.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+    }
+
+    /// Lets the terminal end this process on Ctrl+C and draw its escape sequences.
+    ///
+    /// Shells don't wait for a GUI program. Their prompt sets the terminal up for itself again, and
+    /// `PowerShell`'s reads Ctrl+C as a key, so a command that keeps running calls this repeatedly.
+    pub fn keep_terminal() {
+        add_console_mode(&io::stdin(), ENABLE_PROCESSED_INPUT);
+        add_console_mode(&io::stdout(), ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+}
+
+/// Does nothing when `stream` is no console, such as redirected input.
+fn add_console_mode(stream: &impl AsRawHandle, wanted: CONSOLE_MODE) {
+    let console = HANDLE(stream.as_raw_handle());
+    let mut mode = CONSOLE_MODE::default();
+    // SAFETY: a standard handle stays open for the process's life, and `mode` outlives the call.
+    if unsafe { GetConsoleMode(console, &raw mut mode) }.is_ok() && !mode.contains(wanted) {
+        // SAFETY: as above.
+        let _ = unsafe { SetConsoleMode(console, mode | wanted) };
+    }
+}
 
 /// The live Windows desktop.
 pub struct Real;
