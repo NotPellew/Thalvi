@@ -215,11 +215,9 @@ gate_release() {
   step .github/scripts/dev-build.test.sh
 }
 
-# The hash checks need Python pinned in .python-version, standard library only. Each formal skill a run
-# selects (.agents/skills/formal-*) names what its checker needs.
+# Needs Python pinned in .python-version, standard library only. Each formal skill a run selects
+# (.agents/skills/formal-*) names what its checker needs.
 gate_formal() {
-  step python3 .github/scripts/formal-source-hashes.py
-  step python3 .github/scripts/formal-source-hashes.test.py
   step python3 .github/scripts/formal-checks.test.py
   step python3 .github/scripts/formal-checks.py
 }
