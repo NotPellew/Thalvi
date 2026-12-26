@@ -10,6 +10,7 @@ mod client;
 mod commands;
 mod control;
 mod exit;
+mod key_watch;
 mod launch;
 mod menu_entry;
 mod model_switch;
