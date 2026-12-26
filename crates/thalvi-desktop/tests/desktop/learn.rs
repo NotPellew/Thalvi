@@ -196,13 +196,13 @@ fn set_off_span_cases() -> Vec<SpanCase> {
             "an edit to a paste set off with a space at the field's start",
             " cyber x2 is up",
             &[" Cybrex2 is up"],
-            Some("Cybrex2 is up"),
+            Some("Cybrex2"),
         ),
         case(
             "an edit to a paste set off with a non-breaking space at the field's start",
             "\u{a0}cyber x2 is up",
             &["\u{a0}Cybrex2 is up"],
-            Some("Cybrex2 is up"),
+            Some("Cybrex2"),
         ),
         case(
             "an edit to a paste set off with a non-breaking space on a new line",
