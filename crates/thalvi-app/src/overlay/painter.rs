@@ -50,7 +50,15 @@ pub(super) struct Painter {
 impl Painter {
     /// Reads the system's fonts and draws the look's still parts at `scale` pixels per point.
     pub(super) fn new(scale: f32, style: Arc<Style>, dark: bool) -> Option<Self> {
-        let mut text = Text::new();
+        Self::with_text(Text::new(), scale, style, dark)
+    }
+
+    pub(super) fn with_text(
+        mut text: Text,
+        scale: f32,
+        style: Arc<Style>,
+        dark: bool,
+    ) -> Option<Self> {
         let scheme = style.scheme(dark);
         text.set_families(&scheme.font_family, &scheme.mono_family);
         Some(Self {

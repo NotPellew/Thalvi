@@ -155,6 +155,10 @@ def build(app, work, feed, public_key, version):
     env = os.environ | {"CARGO_TARGET_DIR": str(target), "THALVI_UPDATE_FIXTURE_FEED": feed}
     for name in ("TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PATH", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
         env.pop(name, None)
+    # A compiler cache does not count the version Tauri's config sets as an input, so the second
+    # build would return the first one's object. Empty, not unset: cargo then ignores the wrappers
+    # of its config files and CARGO_BUILD_* too.
+    env["RUSTC_WRAPPER"] = env["RUSTC_WORKSPACE_WRAPPER"] = ""
     config = work / "tauri.fixture.json"
     write_json(config, {"version": version, "plugins": {"updater": {
         "pubkey": public_key, "dangerousInsecureTransportProtocol": True,

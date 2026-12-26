@@ -78,6 +78,12 @@ class Listing(unittest.TestCase):
                 [".github/scripts/file-sizes.toml"],
             ),
             ("a new workflow", {".github/workflows/new.yml": "name: n\n"}, None, [".github/workflows/new.yml"]),
+            (
+                "a shared action",
+                {".github/actions/setup/action.yml": "name: s\n"},
+                None,
+                [".github/actions/setup/action.yml"],
+            ),
             ("a hook", {".githooks/pre-push": "#!/bin/sh\nexit 0\n"}, None, [".githooks/pre-push"]),
             ("a checker script", {".github/scripts/gates": "#!/bin/bash\nset -e\n"}, None, [".github/scripts/gates"]),
             (

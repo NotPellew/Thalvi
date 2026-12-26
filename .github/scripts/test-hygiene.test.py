@@ -131,6 +131,20 @@ class TestHygiene(unittest.TestCase):
               'it("inherits the clock", () => { setTimeout(run, 100); }); });\n'
               'describe("real clock", () => { it("uses real time", () => { setTimeout(run, 250); }); });\n'}, "fixed setTimeout(250ms)"),
             ({f"{UI}/a.test.ts": 'it("c", async () => { /* setTimeout(r, 500) */ run(); });\n'}, None),
+            *(({f"{UI}/a.test.ts": f'it("a", () => {{ {line} setTimeout(run, 500); }});\n'},
+               "fixed setTimeout(500ms)") for line in (
+                "expect(text).toMatch(/doesn't/g);",
+                r"expect(text).toMatch(/[/']/);",
+                r"expect(text).toMatch(/\/'/);",
+                r"expect(text).toMatch(/[\]/']/);",
+                "return /`/.test(text);",
+                "if (ready) /'/.test(text);\n",
+                'const x = width / 2 + "/".length;',
+                'const x = (a) / 2 + "/".length;',
+                'const x = b[0] / 2 + "/".length;',
+                'const x = c! / 2 + "/".length;',
+                'const x = d++ / 2 + "/".length;',
+            )),
         ):
             with self.subTest(files=files):
                 result = run_check(files)
@@ -149,6 +163,8 @@ class TestHygiene(unittest.TestCase):
             ({"logs/run.log": "fake"}, "forbidden tracked artifact (.log)"),
             ({"caps/clip.webm": "fake"}, "forbidden tracked artifact (.webm)"),
             ({"crates/thalvi-app/icons/icon.png": "fake"}, None),
+            ({"crates/thalvi-app/tests/goldens/plain-dark-done.png": "fake"}, None),
+            ({"crates/thalvi-app/tests/shot.png": "fake"}, "forbidden tracked artifact (.png)"),
             ({".github/scripts/e2e/fixtures/dictation-feed.wav": "fake"}, None),
             ({"crates/a.rs": rust(f'let _ = "{OPENAI}/v1/audio";')}, "embeds a paid API URL"),
             ({"crates/a.rs": rust(f'let _ = "{ANTHROPIC}/v1/messages";')}, "embeds a paid API URL"),
