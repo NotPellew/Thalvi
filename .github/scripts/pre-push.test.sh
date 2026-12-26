@@ -14,6 +14,7 @@ git config user.email test@example.com
 git config user.name test
 cp "$root/rust-toolchain.toml" .
 mkdir -p src .github/scripts
+cp "$root/.github/scripts/quick-checks" .github/scripts/
 printf '[package]\nname = "demo"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n' > Cargo.toml
 for script in rust-layout lint-exceptions test-hygiene; do
   cat > ".github/scripts/$script" <<'PY'

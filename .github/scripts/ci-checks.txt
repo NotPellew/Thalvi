@@ -1,0 +1,107 @@
+# Every check a pull request's CI runs, one per line: name|when|reason|command
+# when is "before push" (no build, no service, ends within seconds) or "CI only".
+# reason says why a check is CI only; command runs it locally (empty when none).
+# Commands starting with @ are handled by .github/scripts/before-push directly:
+#   @title         .githooks/commit-msg on PR_TITLE_FILE
+#   @commits       .githooks/commit-msg on each commit from BASE_SHA to HEAD_SHA
+#   @changed-tests changed-tests --body PR_BODY_FILE BASE_SHA HEAD_SHA
+#   @guard-changes guard-changes --body PR_BODY_FILE BASE_SHA HEAD_SHA
+#
+# Pull request text (commits.yml jobs)
+semantic-title|before push||@title
+commit-messages|before push||@commits
+tests-explained|before push||@changed-tests
+guards-explained|before push||@guard-changes
+# Code checks shared with .githooks/pre-push via .github/scripts/quick-checks.
+# Each names its own check so a failure is reported under the right name;
+# the pre-push hook runs all of them with no argument.
+cargo-fmt|before push||.github/scripts/quick-checks cargo-fmt
+rust-layout|before push||.github/scripts/quick-checks rust-layout
+lint-exceptions|before push||.github/scripts/quick-checks lint-exceptions
+test-hygiene|before push||.github/scripts/quick-checks test-hygiene
+# Documentation and Settings checks (gates docs components that need no build)
+agent-docs|before push||python3 .github/scripts/agent-docs
+settings-pages|before push||python3 .github/scripts/settings-pages
+# Self-test of the before-push script
+before-push.test.py|before push||python3 .github/scripts/before-push.test.py
+# Workflow rules: ci-ok and commits-ok must wait for every job of their workflow
+required-checks.test.py|before push||python3 .github/scripts/required-checks.test.py
+# Release workflow rules: no update-fixture feature, THALVI_RELEASE_BUILD set
+release-no-update-fixture|before push||.github/scripts/release-no-update-fixture .github/workflows/release.yml
+# Tests of the check scripts that end within seconds on Linux and in Git Bash on Windows
+agent-docs.test.py|before push||python3 .github/scripts/agent-docs.test.py
+commit-msg.test.sh|before push||.github/scripts/commit-msg.test.sh
+gates.test.sh|before push||.github/scripts/gates.test.sh
+heavy-range.test.py|before push||python3 .github/scripts/heavy-range.test.py
+issue-hold.test.py|before push||python3 .github/scripts/issue-hold.test.py
+issue-refs.test.sh|before push||.github/scripts/issue-refs.test.sh
+lint-exceptions.test.py|before push||python3 .github/scripts/lint-exceptions.test.py
+mutants-timeout.test.py|before push||python3 .github/scripts/mutants-timeout.test.py
+newer-version.test.sh|before push||.github/scripts/newer-version.test.sh
+release-no-update-fixture.test.sh|before push||.github/scripts/release-no-update-fixture.test.sh
+release-version.test.sh|before push||.github/scripts/release-version.test.sh
+settings-pages.test.py|before push||python3 .github/scripts/settings-pages.test.py
+test-builds.test.py|before push||python3 -B .github/scripts/test-builds.test.py
+update-fixture.test.py|before push||python3 -B .github/scripts/e2e/update-fixture.test.py
+upgrade-from-release.test.py|before push||python3 -B .github/scripts/e2e/upgrade-from-release.test.py
+# Tests of the check scripts that are slow, need a tool beyond git, python3 and cargo, or fail on Windows
+appimage-smoke.test.sh|CI only|runs only on Linux: it mocks the GNOME teardown of an AppImage|.github/scripts/e2e/gnome/appimage-smoke.test.sh
+apt-install.test.sh|CI only|takes 7 s on Linux and 19 s in Git Bash on Windows|.github/scripts/apt-install.test.sh
+break-it.test.sh|CI only|runs only on Linux, like the stages it tests|.github/scripts/break-it.test.sh
+capped.test.sh|CI only|allocates 1 GiB and takes up to 9 s on Linux|.github/scripts/capped.test.sh
+changed-tests.test.py|CI only|takes up to 6 s on Linux and 43 s in Git Bash on Windows|python3 .github/scripts/changed-tests.test.py
+changed.test.sh|CI only|takes 26 to 42 s on Linux|.github/scripts/changed.test.sh
+dev-build.test.sh|CI only|needs jq|.github/scripts/dev-build.test.sh
+formal-checks.test.py|CI only|takes 40 s on Linux and fails on Windows|python3 .github/scripts/formal-checks.test.py
+guard-changes.test.py|CI only|takes up to 8 s on Linux and 49 s in Git Bash on Windows|python3 .github/scripts/guard-changes.test.py
+mutants-local.test.sh|CI only|runs only on Linux, like mutants-local|.github/scripts/mutants-local.test.sh
+perf-ab.test.sh|CI only|needs jq|.github/scripts/perf-ab.test.sh
+pre-push.test.sh|CI only|takes 3 s on Linux and 25 s in Git Bash on Windows|.github/scripts/pre-push.test.sh
+release-gate.test.sh|CI only|needs jq|.github/scripts/release-gate.test.sh
+report-regressions.test.py|CI only|takes 4 s on Linux and fails on Windows|python3 .github/scripts/report-regressions.test.py
+rust-layout.test.sh|CI only|takes 18 s on Linux and over a minute in Git Bash on Windows|.github/scripts/rust-layout.test.sh
+test-hygiene.test.py|CI only|takes 21 s on Linux and a minute on Windows|python3 .github/scripts/test-hygiene.test.py
+try.test.sh|CI only|takes 27 to 30 s on Linux|.github/scripts/try.test.sh
+updater-feed.test.sh|CI only|needs npm ci, jq and minisign|.github/scripts/updater-feed.test.sh
+# CI workflow jobs and gate steps that need a build, a service, a network download or a specific OS
+cargo-build|CI only|compiles the workspace|.github/scripts/gates package-linux
+cargo-docs|CI only|compiles the workspace|.github/scripts/gates desktop-linux
+cargo-fuzz-build|CI only|needs the nightly toolchain and cargo-fuzz|.github/scripts/gates fuzz-build
+cargo-lint|CI only|compiles the workspace|.github/scripts/gates desktop-linux
+cargo-test|CI only|compiles the workspace|.github/scripts/gates desktop-linux
+cargo-xwin-clippy|CI only|needs cargo-xwin and the Windows target|.github/scripts/gates windows-lint
+dependencies|CI only|cargo deny downloads the advisory database|cargo deny --workspace --locked check advisories licenses sources
+desktop-linux|CI only|builds the Rust workspace and the UI|.github/scripts/gates desktop-linux
+desktop-ui|CI only|builds the UI and downloads Playwright browsers|.github/scripts/gates desktop-ui
+desktop-windows|CI only|runs on Windows and builds the Rust workspace|
+desktop-windows-smoke|CI only|installs the packaged app on Windows|
+docs|CI only|CI job; all its checks but test-hygiene.test.py run before push|.github/scripts/gates docs
+formal|CI only|some formal skills build the Rust workspace|.github/scripts/gates formal
+formal-checks.py|CI only|runs formal skills that may build the Rust workspace|.github/scripts/gates formal
+fuzz-build|CI only|needs the nightly toolchain and cargo-fuzz|.github/scripts/gates fuzz-build
+gnome-appimage|CI only|needs a packaged AppImage and a GNOME desktop|
+issues|CI only|CI job; ci-checks.txt lists each of its checks|.github/scripts/gates issue-sync
+mutants|CI only|builds the workspace and runs cargo-mutants|
+mutants-plan|CI only|builds the workspace to list mutants|
+node|CI only|launches Playwright browsers; needs the UI build|.github/scripts/gates desktop-ui
+npm-accessibility|CI only|needs the UI build|.github/scripts/gates desktop-ui
+npm-build|CI only|builds the UI|.github/scripts/gates desktop-ui
+npm-ci|CI only|installs UI dependencies|.github/scripts/gates desktop-ui
+npm-explore|CI only|needs the UI build|.github/scripts/gates desktop-ui
+npm-layout|CI only|needs the UI build|.github/scripts/gates desktop-ui
+npm-lint|CI only|needs the UI dependencies from npm ci|.github/scripts/gates desktop-ui
+npm-test|CI only|needs the UI dependencies from npm ci|.github/scripts/gates desktop-ui
+npm-typecheck|CI only|needs the UI dependencies from npm ci|.github/scripts/gates desktop-ui
+package-linux|CI only|builds the AppImage|.github/scripts/gates package-linux
+package-windows|CI only|runs on Windows and builds the installer|
+playwright-install|CI only|downloads browser builds|.github/scripts/gates desktop-ui
+release|CI only|builds release artifacts|.github/scripts/gates release
+secrets|CI only|downloads gitleaks|gitleaks git --redact --no-banner --verbose --log-opts=HEAD .
+shellcheck|CI only|needs pipx to install shellcheck|.github/scripts/gates issue-sync
+speech|CI only|needs uv and the speech venv|.github/scripts/gates speech
+tauri-build|CI only|builds the desktop bundle|.github/scripts/gates package-linux
+thalvi-desktop-rig.test.sh|CI only|takes 54 s on Linux and fails on Windows|bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig.test.sh
+uv-pytest|CI only|needs the speech venv|.github/scripts/gates speech
+uv-ruff-check|CI only|needs the speech venv|.github/scripts/gates speech
+uv-ruff-format|CI only|needs the speech venv|.github/scripts/gates speech
+whisper-helper|CI only|builds the whisper helper|.github/scripts/gates package-linux
