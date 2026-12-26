@@ -813,7 +813,7 @@ async fn paste_last(running: &impl Running, wait: Duration) -> String {
         while status.changed().await.is_ok() {
             match &*status.borrow_and_update() {
                 Status::Done { notice, .. } => return Ok(notice.clone()),
-                Status::Failed { notice, .. } => return Err(notice.clone()),
+                Status::Failed { headline, .. } => return Err(headline.clone()),
                 _ => {}
             }
         }
@@ -1120,6 +1120,8 @@ mod tests {
         overlay: AtomicBool,
         copy_refused: AtomicBool,
         ignoring: AtomicBool,
+        /// The status a paste-last press ends in, instead of the delivered one, when set.
+        paste_failure: Mutex<Option<Status>>,
         /// Whether the engine takes a press while Thalvi is loading, rather than refusing it.
         loading_takes_press: AtomicBool,
         keys: HoldInput,
@@ -1173,6 +1175,7 @@ mod tests {
                 overlay: AtomicBool::new(true),
                 copy_refused: AtomicBool::new(false),
                 ignoring: AtomicBool::new(false),
+                paste_failure: Mutex::new(None),
                 loading_takes_press: AtomicBool::new(false),
                 keys,
                 presses: Mutex::new(Presses::new(state)),
@@ -1290,12 +1293,13 @@ mod tests {
             }
             match (down, self.current()) {
                 (true, Status::Listening) if kind == Action::PasteLast => {
-                    self.set_status(Status::Done {
+                    let failure = lock(&self.paste_failure).take();
+                    self.set_status(failure.unwrap_or(Status::Done {
                         target: Some("kitty".to_owned()),
                         route: CaptureRoute::Paste,
                         notice: "Delivered.".to_owned(),
                         wake_words: true,
-                    });
+                    }));
                 }
                 (true, Status::Listening) => self.set_status(Status::Capturing {
                     target: Some("kitty".to_owned()),
@@ -2300,6 +2304,26 @@ mod tests {
             lock(&rig.fake.presses).take().is_none(),
             "a refused paste presses nothing"
         );
+    }
+
+    #[test]
+    fn a_paste_last_that_fails_never_replies_with_the_dictated_text() {
+        let rig = Rig::new("paste-last-fails", "{}");
+        *lock(&rig.fake.paste_failure) = Some(Status::Failed {
+            notice: "Nothing was delivered. Clipboard recovery failed: No clipboard. Your text follows:\nmy password is hunter2".to_owned(),
+            headline: "Clipboard failed — text in Settings".to_owned(),
+            causes: Vec::new(),
+            kind: FailureKind::Delivery,
+            offer: None,
+        });
+        let reply = rig.ask(&Request::PasteLast);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["took_effect"], false);
+        assert_eq!(reply["error"], "Clipboard failed — text in Settings");
+        let text = reply.to_string();
+        for said in ["hunter2", "my password"] {
+            assert!(!text.contains(said), "{text}");
+        }
     }
 
     #[test]
