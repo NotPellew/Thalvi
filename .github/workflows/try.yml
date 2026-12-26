@@ -1,0 +1,127 @@
+name: Try
+
+# Runs one command on the snapshot that .github/scripts/try pushed to try/<id>, which reads the output and
+# the exit code between the two marker lines of the last step. No pull request starts or waits for it.
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: The machine the command runs on
+        type: choice
+        options: [linux, windows]
+        required: true
+      command:
+        description: A Bash command line, run in the repository's root
+        type: string
+        required: true
+      id:
+        description: Names the run
+        type: string
+        required: true
+
+run-name: Try ${{ inputs.id }} on ${{ inputs.os }}
+
+permissions:
+  contents: read
+
+# Restores what main saved and never saves: the repository is at GitHub's 10 GB limit.
+cache-mode: read
+
+jobs:
+  try:
+    name: try
+    runs-on: ${{ inputs.os == 'windows' && 'windows-2025-vs2026' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the machine
+        uses: ./.github/actions/desktop-setup
+      - name: Find what else the command needs
+        id: needs
+        env:
+          COMMAND: ${{ inputs.command }}
+        run: |
+          ui=true browsers=false fuzz=false package=false tools=false formal=false
+          # The script quotes each word.
+          words=${COMMAND//\'/}
+          case $words in
+            *'gates changed'* | *'gates all'*) browsers=true fuzz=true package=true tools=true formal=true ;;
+            *'gates desktop-ui'* | *'npm '*layout* | *'npm '*accessibility* | *explore*) browsers=true ;;
+            *fuzz*) fuzz=true ;;
+            *formal*) formal=true ;;
+            *'gates package-'* | *whisper-helper*) package=true ;;
+            *'gates speech'* | *'gates release'* | *'gates issue-sync'*) tools=true ;;
+          esac
+          # The gates install and build the UI themselves.
+          if [[ $words == *'gates '* && $browsers == false ]]; then ui=false; fi
+          printf '%s\n' "ui=$ui" "browsers=$browsers" "fuzz=$fuzz" "package=$package" "tools=$tools" "formal=$formal" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.needs.outputs.ui == 'true'
+        name: Build the UI, which the app crate embeds
+        run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
+      - if: steps.needs.outputs.browsers == 'true'
+        name: Install the test browsers
+        working-directory: crates/thalvi-app/ui
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            npm exec -- playwright-core install-deps chromium webkit
+            # The Playwright container of CI's desktop-ui job lacks these fonts, and text is wider in them.
+            sudo rm -rf /usr/share/fonts/truetype/{dejavu,lato}
+            fc-cache -f
+          fi
+          npm exec -- playwright-core install --only-shell chromium
+          npm exec -- playwright-core install webkit
+      - if: steps.needs.outputs.fuzz == 'true' && runner.os == 'Linux'
+        name: Install the fuzzing toolchain
+        run: |
+          (cd fuzz && rustup toolchain install)
+          sudo .github/scripts/apt-install libgtk-3-dev libxkbcommon-dev
+      - if: steps.needs.outputs.fuzz == 'true' && runner.os == 'Linux'
+        name: Install cargo-fuzz
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-fuzz@0.13.2
+      - if: steps.needs.outputs.tools == 'true' && runner.os == 'Linux'
+        name: Install minisign
+        run: sudo .github/scripts/apt-install minisign
+      - if: steps.needs.outputs.tools == 'true' && runner.os == 'Linux'
+        name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: steps.needs.outputs.formal == 'true' && runner.os == 'Linux'
+        name: Fetch the crates, which the formal checks use offline
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - if: steps.needs.outputs.package == 'true'
+        id: helpers
+        name: Restore the Whisper helpers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/thalvi-app/helpers/whisper
+          key: whisper-helpers-${{ runner.os }}-${{ runner.os == 'Windows' && hashFiles('.github/scripts/whisper-helper', '.github/scripts/whisper-helper.patch', '.github/scripts/vulkan-sdk.ps1') || hashFiles('.github/scripts/whisper-helper', '.github/scripts/whisper-helper.patch') }}
+      - if: steps.needs.outputs.package == 'true' && steps.helpers.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        name: Install what the Whisper helpers build with
+        run: sudo .github/scripts/apt-install libvulkan-dev glslc spirv-headers
+      - if: steps.needs.outputs.package == 'true' && steps.helpers.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        name: Install the Vulkan SDK
+        run: .github/scripts/vulkan-sdk.ps1
+        shell: pwsh
+      - name: Run the command
+        env:
+          COMMAND: ${{ inputs.command }}
+          ID: ${{ inputs.id }}
+        run: |
+          # Until the token returns, the runner takes no `::command::` from the output.
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          echo "try $ID begins"
+          status=0
+          env -u COMMAND -u ID -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
+            bash -c "$COMMAND" < /dev/null || status=$?
+          printf '\ntry %s ends with %s\n' "$ID" "$status"
+          echo "::$token::"
+          exit "$status"
