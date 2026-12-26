@@ -878,8 +878,8 @@ impl HoldInput {
             // Only the paste-last key acts on its release; no other of these modes looks at it.
             let pastes = action == Action::PasteLast;
             if !down {
-                let pressed = |press: &&Impulse| press.row == row && press.action == action;
-                let Some(press) = state.log.iter().rfind(pressed).filter(|_| pastes) else {
+                let pressed = state.log.iter().rfind(|press| press.row == row);
+                let Some(press) = pressed.filter(|_| pastes) else {
                     return false;
                 };
                 press.release.release();
@@ -2199,6 +2199,8 @@ mod tests {
         input.set_action(Action::PasteLast, false);
         let command = presses.take().expect("the command's press");
         assert!(command.release.passed(), "a command is a tap");
+        assert_eq!(command.release, command.release.clone());
+        assert_ne!(command.release, held.release, "each press has its own");
         assert!(presses.take().is_none(), "one command is one press");
     }
 

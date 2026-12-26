@@ -634,6 +634,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_bound_window_is_in_front_until_another_or_none_is() {
+        let refused = HostError::Unsupported("No window.".to_owned());
+        let editor = || Ok(FakeWindow("the editor"));
+        let nothing = || FakeHost::default().failing("capture_target", refused.clone());
+        for (label, host, bound, expected) in [
+            ("same", FakeHost::default(), editor(), true),
+            (
+                "another",
+                FakeHost::default(),
+                Ok(FakeWindow("the browser")),
+                false,
+            ),
+            ("none now", nothing(), editor(), false),
+            ("some now", FakeHost::default(), Err(refused.clone()), false),
+            ("still none", nothing(), Err(refused.clone()), true),
+        ] {
+            let bound = Bound { result: bound };
+            let in_front = Delivery::new(host).in_front(&bound).await;
+            assert_eq!(in_front, expected, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_keys_are_switched_by_the_host_which_can_refuse() {
+        let refused = HostError::Unsupported("No list keys.".to_owned());
+        for on in [true, false] {
+            for (host, expected) in [
+                (FakeHost::default(), Ok(())),
+                (
+                    FakeHost::default().failing("list_keys", refused.clone()),
+                    Err(refused.clone()),
+                ),
+            ] {
+                let delivery = Delivery::new(host.clone());
+                let switched = delivery.list_keys(&Recorder::disabled(), on).await;
+                assert_eq!(switched, expected);
+                assert_eq!(host.calls(), [format!("list_keys:{on}")]);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn copying_text_puts_it_on_the_clipboard_and_says_why_it_could_not() {
         let locked = HostError::Unsupported("The clipboard is locked.".to_owned());
         for (host, expected) in [
