@@ -21,8 +21,6 @@ cleanup() {
       kill -- "-$pid" 2>/dev/null || true
     fi
   done
-  # The GNOME fixture runs the supervisor on the host, which writes X lock files to the host's /tmp.
-  rm -f /tmp/.X{0..89}-lock 2>/dev/null || true
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -61,10 +59,11 @@ while [ "$1" != /tmp/supervisor.sh ]; do
   fi
   shift
 done
-mkdir -p "$run/sysbus"
-export RIG_TEST_RUN=$run
+mkdir -p "$run/sysbus" "$run/locks"
+export RIG_TEST_RUN=$run RIG_TEST_X_LOCKS=$run/locks
 sed -e "s|/home/rig|$run/home|g" -e "s|/tmp/out|$run/out|g" -e "s|/run/dbus|$run/sysbus|g" \
   -e "s|/tmp/thalvi-gnome-rig.py|${0%/*}/helper|g" -e "s|/usr/libexec/|${0%/*}/|g" \
+  -e "s|/tmp/.X\${n}-lock|$run/locks/.X\${n}-lock|g" \
   -e "s|^RUN=.*|export RUN=$run/rt|" "$run/supervisor.sh" > "$run/fixture-supervisor.sh"
 exec bash "$run/fixture-supervisor.sh"
 STUB
@@ -216,8 +215,11 @@ case ${0##*/} in
       exit) echo "gnome-shell log line crash"; exit 1 ;;
     esac
     touch "$RUN/.mutter-Xwaylandauth.fixture"
-    # The run claims displays 0-89 with lock files; a real mutter would skip them and pick 90+.
-    echo 'Using public X11 display :90, (using :91 for managed X11 display)'
+    # Walk the lock files for the first free display, as real mutter does. The stub
+    # redirects the supervisor's /tmp/.X*-lock into $RIG_TEST_X_LOCKS.
+    n=0
+    while [ -e "$RIG_TEST_X_LOCKS/.X${n}-lock" ]; do n=$((n+1)); done
+    echo "Using public X11 display :$n, (using :$((n+1)) for managed X11 display)"
     echo 'GNOME Shell started at fixture'
     hold ;;
 esac
@@ -420,13 +422,11 @@ test_up_refused() {
   fi
 }
 
-# A GNOME run claims X display numbers 0-89 with lock files holding the supervisor's live PID,
+# A GNOME run claims X display numbers 0-39 with lock files holding the supervisor's live PID,
 # so its Xwayland picks a display no desktop uses and its abstract socket (visible on the host
-# when the network namespace is shared) is on X90+, which no host program tries. The test
-# verifies the supervisor script carries the claiming loop and the run reads back a high
-# display number; the fixture stub reports :90 as a real mutter would behind the claimed locks.
-# The stub runs the supervisor on the host, so the lock files land in the host's /tmp; the
-# cleanup trap removes them.
+# when the network namespace is shared) is on X40+, which no host program tries. The fixture
+# gnome-shell walks the lock files for the first free display, as real mutter does, so the
+# display-number readback fails when the claiming loop is removed from the supervisor.
 test_gnome_x_display_claim() {
   local fixture stub rc=0 run display_number
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
@@ -462,7 +462,9 @@ case ${0##*/} in
     esac ;;
   gnome-shell)
     touch "$RUN/.mutter-Xwaylandauth.fixture"
-    echo 'Using public X11 display :90, (using :91 for managed X11 display)'
+    n=0
+    while [ -e "$RIG_TEST_X_LOCKS/.X${n}-lock" ]; do n=$((n+1)); done
+    echo "Using public X11 display :$n, (using :$((n+1)) for managed X11 display)"
     echo 'GNOME Shell started at fixture'
     hold ;;
 esac
@@ -477,20 +479,16 @@ STUB
     timeout --kill-after=1s 60s "$rig" up --gnome --software \
     > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
   run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
-  # The stub ran the supervisor on the host; remove the lock files it wrote to the host's /tmp.
-  rm -f /tmp/.X{0..89}-lock
   if [ "$rc" != 0 ] || [ -z "$run" ]; then
     cat "$THALVI_RIG_BASE/stderr" >&2
     fail "GNOME x display claim: up failed (exit $rc)"
     return
   fi
   read -r display_number < "$run/x11.number"
-  if grep -qF 'for n in $(seq 0 89)' "$run/supervisor.sh" &&
-      grep -qF '/tmp/.X${n}-lock' "$run/supervisor.sh" &&
-      [ "$display_number" = 90 ]; then
-    pass 'GNOME up claims X displays 0-89 with lock files and its Xwayland uses a display no desktop uses'
+  if [ "$display_number" = 40 ]; then
+    pass 'GNOME up claims X displays 0-39 with lock files and its Xwayland uses a display no desktop uses'
   else
-    fail "GNOME x display claim: display_number=$display_number (want 90), claiming loop in supervisor.sh: $(grep -cF '/tmp/.X${n}-lock' "$run/supervisor.sh")"
+    fail "GNOME x display claim: display_number=$display_number (want 40, the first free after the claimed 0-39)"
   fi
   "$rig" down "$run" > /dev/null 2>&1 || true
 }

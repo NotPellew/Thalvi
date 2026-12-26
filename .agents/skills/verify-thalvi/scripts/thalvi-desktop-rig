@@ -194,7 +194,7 @@ inner_env() {
   local r=$1
   if [ -e "$r/gnome" ]; then
     # DISPLAY names the socket file: plain :N would try the abstract socket first, which the host shares
-    # unless the run is --offline. The run claims displays 0-89, so its Xwayland uses 90+; the cookie is the run's own.
+    # unless the run is --offline. The run claims displays 0-39, so its Xwayland uses 40+; the cookie is the run's own.
     # No GDK_BACKEND, as in a real GNOME session: the app picks X11 itself there.
     printf '%s\0' --setenv WAYLAND_DISPLAY "$(inner_display "$r")" \
       --setenv XDG_CURRENT_DESKTOP GNOME --setenv XDG_SESSION_TYPE wayland --setenv PIPEWIRE_REMOTE rig-pipewire \
@@ -349,11 +349,15 @@ export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyf
 # /tmp/.X11-unix, so Xwayland would see :0 as free and take it, creating an abstract socket
 # @/tmp/.X11-unix/X0 in the shared network namespace that host X11 programs reach first (they
 # try the abstract socket before the socket file). Lock files holding this supervisor's live
-# PID claim 0-89, forcing a display number no desktop uses; the run's abstract socket is then
-# on X90+, which no host program tries. (The preferred fix, a private network namespace with
-# user-mode internet, needs slirp4netns or pasta, which the test machines and CI do not have.)
+# PID claim 0-39, forcing a display number no desktop uses; the run's abstract socket is then
+# on X40+, which no host program tries. The claim stops at 39 because mutter walks at most 50
+# display lock files before giving up ("Gave up after trying to lock different X11 display
+# lock file 50 times"), so the first free number must stay within that window; 0-39 leaves
+# :40 reachable and room for a few concurrent runs. (The preferred fix, a private network
+# namespace with user-mode internet, needs slirp4netns or pasta, which the test machines and
+# CI do not have.)
 stage 'claiming low X display numbers'
-for n in $(seq 0 89); do
+for n in $(seq 0 39); do
   printf '%10d' $$ > "/tmp/.X${n}-lock"
 done
 stage 'the GNOME Shell start-up message'
@@ -720,19 +724,19 @@ cmd_hosted() {
 cmd_proof() {
   local r=$1
   # Host-side check, run on the host before the sandbox proof: a GNOME run claims X display
-  # numbers 0-89 (lock files in its supervisor), so its Xwayland must use 90+. The run's
+  # numbers 0-39 (lock files in its supervisor), so its Xwayland must use 40+. The run's
   # abstract socket, visible on the host when the network namespace is shared, is then on
-  # X90+, which no host program tries; a display number below 90 means the claiming failed
+  # X40+, which no host program tries; a display number below 40 means the claiming failed
   # and the run's socket could collide with the host's :0.
   {
     if [ -e "$r/gnome" ] && [ -s "$r/x11.number" ]; then
       local n
       read -r n < "$r/x11.number"
       echo "--- host-side X isolation (checked on the host, not in the sandbox):"
-      if [ "$n" -ge 90 ]; then
-        echo "    ok: run's X display number is $n (0-89 claimed; no desktop uses $n)"
+      if [ "$n" -ge 40 ]; then
+        echo "    ok: run's X display number is $n (0-39 claimed; no desktop uses $n)"
       else
-        echo "    FAIL: run's X display number is $n, below 90; its abstract socket could collide with the host's :0"
+        echo "    FAIL: run's X display number is $n, below 40; its abstract socket could collide with the host's :0"
       fi
       if grep -qF "@/tmp/.X11-unix/X$n" /proc/net/unix; then
         echo "    note: the run's abstract socket @/tmp/.X11-unix/X$n is visible (shared network namespace); no desktop tries X$n"
@@ -763,7 +767,7 @@ cmd_proof() {
       echo "--- portal: $([ -e /tmp/out/portal.ready ] && echo run-local-xdg-desktop-portal-up || echo not-started-no-portal-binaries)"
       echo "--- X on the host'"'"'s abstract :0 without the run'"'"'s cookie: $(env -u XAUTHORITY DISPLAY=:0 timeout 5 xdpyinfo 2>&1 | head -1)"
       echo "--- X on the run'"'"'s socket $DISPLAY with its cookie: $(timeout 5 xdpyinfo 2>&1 | grep -m1 "^name of display")"
-      echo "--- the run claims X displays 0-89 (lock files in the supervisor), so its Xwayland uses 90+; unless the run is --offline, abstract unix sockets share the host network namespace, but no host program tries X90+"
+      echo "--- the run claims X displays 0-39 (lock files in the supervisor), so its Xwayland uses 40+; unless the run is --offline, abstract unix sockets share the host network namespace, but no host program tries X40+"
     else
       echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; X11 is off (no DISPLAY, xwayland disabled)"
     fi
