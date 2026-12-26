@@ -5275,6 +5275,72 @@ describe("local chat model", () => {
     expect(control("Writing endpoint address", "input").value).toBe(writing.url);
   });
 
+  it("keeps the prompt, openings, app styles and cleanup when switching to a server and saving one", async () => {
+    const writing: WritingSettings = {
+      local: true,
+      prompt: "Keep my words.",
+      openings: [{ phrase: "email me", prompt: "Write an email." }],
+      apps: [{ app: "slack", prompt: "Be casual." }],
+      clean_dictation: true,
+      chat_build: "vulkan",
+    };
+    const stub = await open({ ...SETTINGS, writing });
+    goTo("providers");
+
+    // Switching to "On a server" with no server saved changes nothing in the config.
+    choose(control("Local or server", "select"), "manual");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(rowOf("Writing endpoint address").classList.contains("off")).toBe(false);
+    expect(rowOf("Local chat model").classList.contains("off")).toBe(true);
+    const note = rowOf("Local or server").querySelector<HTMLElement>(".note.ok");
+    expect(note?.hidden).toBe(false);
+    expect(note?.textContent).toContain("still in use");
+
+    // Saving a server keeps every writing rule.
+    type(control("Writing endpoint address", "input"), "http://127.0.0.1:8000/v1");
+    type(control("Model on this server", "input"), "glimmer");
+    await settle();
+    expect(sent(stub).writing).toEqual({
+      ...writing,
+      local: false,
+      url: "http://127.0.0.1:8000/v1",
+      model: "glimmer",
+    });
+  });
+
+  it("refuses a key and a lone address while the server choice is unsaved", async () => {
+    const writing: WritingSettings = { local: true, prompt: "Keep my words." };
+    const stub = await open({ ...SETTINGS, writing });
+    goTo("providers");
+    const reason = (label: string): string => rowOf(label).querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
+
+    choose(control("Local or server", "select"), "manual");
+    await settle();
+
+    // A key before the address and model is refused, not silently dropped.
+    type(control("Writing API key", "input"), "secret");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(reason("Writing API key")).toBe("Set the address and the model of the writing endpoint first.");
+
+    // A lone address shows the plain sentence, not a raw config error.
+    type(control("Writing endpoint address", "input"), "http://127.0.0.1:8000/v1");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(reason("Writing endpoint address")).toBe("The address and the model of the writing endpoint go together: fill in both.");
+
+    // Both together save and keep the prompt.
+    type(control("Model on this server", "input"), "glimmer");
+    await settle();
+    expect(sent(stub).writing).toEqual({
+      ...writing,
+      local: false,
+      url: "http://127.0.0.1:8000/v1",
+      model: "glimmer",
+    });
+  });
+
   it("installs with checksum progress and asks before removing the file", async () => {
     const stub = await open({ ...SETTINGS, writing: { local: true } });
     goTo("providers");
