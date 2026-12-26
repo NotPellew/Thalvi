@@ -722,16 +722,19 @@ cmd_hosted() {
 }
 
 cmd_proof() {
-  local r=$1
+  local r=$1 n=""
   # Host-side check, run on the host before the sandbox proof: a GNOME run claims X display
   # numbers 0-39 (lock files in its supervisor), so its Xwayland must use 40+. The run's
   # abstract socket, visible on the host when the network namespace is shared, is then on
   # X40+, which no host program tries; a display number below 40 means the claiming failed
-  # and the run's socket could collide with the host's :0.
+  # and the run's socket could collide with the host's :0. The number is read before the
+  # piped block so the exit status can depend on it: proof fails in that case, as the
+  # acceptance criterion requires, and the evidence still lands in isolation.txt.
+  if [ -e "$r/gnome" ] && [ -s "$r/x11.number" ]; then
+    read -r n < "$r/x11.number"
+  fi
   {
-    if [ -e "$r/gnome" ] && [ -s "$r/x11.number" ]; then
-      local n
-      read -r n < "$r/x11.number"
+    if [ -n "$n" ]; then
       echo "--- host-side X isolation (checked on the host, not in the sandbox):"
       if [ "$n" -ge 40 ]; then
         echo "    ok: run's X display number is $n (0-39 claimed; no desktop uses $n)"
@@ -773,6 +776,9 @@ cmd_proof() {
     fi
   '
   } | tee "$r/out/isolation.txt"
+  if [ -n "$n" ] && [ "$n" -lt 40 ]; then
+    die "proof: run's X display number is $n, below 40; its abstract socket could collide with the host's :0 (see $r/out/isolation.txt)"
+  fi
 }
 
 not_gnome() { [ ! -e "$1/gnome" ] || die "$2 is for Hyprland runs; a --gnome run has no $2 (use gnome, shot, sh)"; }

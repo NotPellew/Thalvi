@@ -113,6 +113,63 @@ STUB
   chmod +x "$1/fixture"
 }
 
+# The GNOME fixture: stubs for the supervisor's daemons and tools. RIG_TEST_SHELL selects the
+# gnome-shell behavior (0 normal, 16 fake clock, never hangs, exit crashes); RIG_TEST_SHM=1 makes
+# xdpyinfo offer MIT-SHM. The gnome-shell stub walks $RIG_TEST_X_LOCKS for the first free display,
+# as real mutter walks the lock files; the stub bwrap redirects the supervisor's /tmp/.X*-lock there.
+write_gnome_fixture() {
+  cat > "$1/gnome-fixture" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+hold() { exec python3 -c 'import signal; signal.pause()'; }
+bind() {
+  cd "$(dirname "$1")"
+  exec python3 -c 'import signal,socket,sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+signal.pause()' "$(basename "$1")"
+}
+case ${0##*/} in
+  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
+  pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
+  wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
+  gdbus) echo '(true,)' ;;
+  xdpyinfo)
+    echo '    BIG-REQUESTS  (opcode: 133)'
+    [ "$RIG_TEST_SHM" = 0 ] || echo '    MIT-SHM  (opcode: 130, base event: 65, base error: 128)' ;;
+  grep)
+    if [[ $RIG_TEST_SHELL = 16 && ${2:-} = 'GNOME Shell started' ]]; then
+      probes=0
+      [ ! -e "$RUN/gnome-probes" ] || read -r probes < "$RUN/gnome-probes"
+      printf '%s\n' "$(( probes + 1 ))" > "$RUN/gnome-probes"
+      # The old limit was 150 probes and a final check, which must all miss.
+      (( probes >= 151 )) || exit 1
+      echo 1016.00 > "$RIG_TEST_CLOCK.new"
+      mv "$RIG_TEST_CLOCK.new" "$RIG_TEST_CLOCK"
+    fi
+    exec /bin/grep "$@" ;;
+  sleep) [ "$RIG_TEST_SHELL" = 16 ] || exec /bin/sleep "$@" ;;
+  helper)
+    case $1 in
+      input) bind "$RUN/rig-input.sock" ;;
+      execd) bind "$RUN/rig-exec.sock" ;;
+      *) hold ;;
+    esac ;;
+  gnome-shell)
+    case $RIG_TEST_SHELL in
+      never) for i in $(seq 25); do echo "gnome-shell log line $i"; done; hold ;;
+      exit) echo "gnome-shell log line crash"; exit 1 ;;
+    esac
+    touch "$RUN/.mutter-Xwaylandauth.fixture"
+    n=0
+    while [ -e "$RIG_TEST_X_LOCKS/.X${n}-lock" ]; do n=$((n+1)); done
+    echo "Using public X11 display :$n, (using :$((n+1)) for managed X11 display)"
+    echo 'GNOME Shell started at fixture'
+    hold ;;
+esac
+STUB
+  chmod +x "$1/gnome-fixture"
+}
+
 test_hyprland_startup() {
   local monitor_delay=$1 deadline=$2 pause=${3:-0} fixture stub start elapsed rc=0
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
@@ -173,58 +230,8 @@ test_gnome_startup() {
   mkdir "$THALVI_RIG_BASE"
   stubs+=("$stub")
   stub_bwrap "$stub"
-  cat > "$stub/gnome-fixture" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-hold() { exec python3 -c 'import signal; signal.pause()'; }
-bind() {
-  cd "$(dirname "$1")"
-  exec python3 -c 'import signal,socket,sys
-socket.socket(socket.AF_UNIX).bind(sys.argv[1])
-signal.pause()' "$(basename "$1")"
-}
-case ${0##*/} in
-  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
-  pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
-  wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
-  gdbus) echo '(true,)' ;;
-  xdpyinfo)
-    echo '    BIG-REQUESTS  (opcode: 133)'
-    [ "$RIG_TEST_SHM" = 0 ] || echo '    MIT-SHM  (opcode: 130, base event: 65, base error: 128)' ;;
-  grep)
-    if [[ $RIG_TEST_SHELL = 16 && ${2:-} = 'GNOME Shell started' ]]; then
-      probes=0
-      [ ! -e "$RUN/gnome-probes" ] || read -r probes < "$RUN/gnome-probes"
-      printf '%s\n' "$(( probes + 1 ))" > "$RUN/gnome-probes"
-      # The old limit was 150 probes and a final check, which must all miss.
-      (( probes >= 151 )) || exit 1
-      echo 1016.00 > "$RIG_TEST_CLOCK.new"
-      mv "$RIG_TEST_CLOCK.new" "$RIG_TEST_CLOCK"
-    fi
-    exec /bin/grep "$@" ;;
-  sleep) [ "$RIG_TEST_SHELL" = 16 ] || exec /bin/sleep "$@" ;;
-  helper)
-    case $1 in
-      input) bind "$RUN/rig-input.sock" ;;
-      execd) bind "$RUN/rig-exec.sock" ;;
-      *) hold ;;
-    esac ;;
-  gnome-shell)
-    case $RIG_TEST_SHELL in
-      never) for i in $(seq 25); do echo "gnome-shell log line $i"; done; hold ;;
-      exit) echo "gnome-shell log line crash"; exit 1 ;;
-    esac
-    touch "$RUN/.mutter-Xwaylandauth.fixture"
-    # Walk the lock files for the first free display, as real mutter does. The stub
-    # redirects the supervisor's /tmp/.X*-lock into $RIG_TEST_X_LOCKS.
-    n=0
-    while [ -e "$RIG_TEST_X_LOCKS/.X${n}-lock" ]; do n=$((n+1)); done
-    echo "Using public X11 display :$n, (using :$((n+1)) for managed X11 display)"
-    echo 'GNOME Shell started at fixture'
-    hold ;;
-esac
-STUB
-  chmod +x "$stub/bwrap" "$stub/gnome-fixture"
+  write_gnome_fixture "$stub"
+  chmod +x "$stub/bwrap"
   local command
   for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
     ln -s gnome-fixture "$stub/$command"
@@ -436,40 +443,8 @@ test_gnome_x_display_claim() {
   mkdir "$THALVI_RIG_BASE"
   stubs+=("$stub")
   stub_bwrap "$stub"
-  cat > "$stub/gnome-fixture" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-hold() { exec python3 -c 'import signal; signal.pause()'; }
-bind() {
-  cd "$(dirname "$1")"
-  exec python3 -c 'import signal,socket,sys
-socket.socket(socket.AF_UNIX).bind(sys.argv[1])
-signal.pause()' "$(basename "$1")"
-}
-case ${0##*/} in
-  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
-  pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
-  wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
-  gdbus) echo '(true,)' ;;
-  xdpyinfo) echo '    BIG-REQUESTS  (opcode: 133)' ;;
-  grep) exec /bin/grep "$@" ;;
-  sleep) exec /bin/sleep "$@" ;;
-  helper)
-    case $1 in
-      input) bind "$RUN/rig-input.sock" ;;
-      execd) bind "$RUN/rig-exec.sock" ;;
-      *) hold ;;
-    esac ;;
-  gnome-shell)
-    touch "$RUN/.mutter-Xwaylandauth.fixture"
-    n=0
-    while [ -e "$RIG_TEST_X_LOCKS/.X${n}-lock" ]; do n=$((n+1)); done
-    echo "Using public X11 display :$n, (using :$((n+1)) for managed X11 display)"
-    echo 'GNOME Shell started at fixture'
-    hold ;;
-esac
-STUB
-  chmod +x "$stub/bwrap" "$stub/gnome-fixture"
+  write_gnome_fixture "$stub"
+  chmod +x "$stub/bwrap"
   local command
   for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
     ln -s gnome-fixture "$stub/$command"
