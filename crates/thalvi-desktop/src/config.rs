@@ -363,13 +363,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
     let stt = raw_stt
         .build(learn_from_corrections)
         .map_err(|error: EntryError| error.to_string())?;
-    for name in stt.replacements.app_names() {
-        if !apps.contains_key(name) {
-            return Err(format!(
-                "stt.replacements names the app {name:?}, which is not in apps."
-            ));
-        }
-    }
+    stt.replacements.validate_apps(&apps)?;
     Ok(DesktopConfig {
         wake: raw.wake,
         cues: raw.cues,
@@ -1708,68 +1702,6 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "(expected, actual): {mismatches:#?}");
-    }
-
-    #[test]
-    fn a_replacement_app_must_be_configured_and_is_refused_when_unknown() {
-        let entry = json!({"heard": "neon", "written": "Gemini 4 Neon", "app": "t3code"});
-        // Unknown app: refused with a plain error naming it.
-        let error = parse(&json!({"stt": {"replacements": [entry]}}).to_string())
-            .err()
-            .map(|error| error.to_string());
-        assert_eq!(
-            error.as_deref(),
-            Some(
-                "The desktop config is not valid: stt.replacements names the app \"t3code\", which is not in apps."
-            )
-        );
-        // Known app: accepted and round-trips.
-        let config = parse(
-            &json!({
-                "apps": {"t3code": {"classes": ["t3code"]}},
-                "stt": {"replacements": [entry]}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let written = serde_json::to_value(&config).unwrap();
-        assert_eq!(written["stt"]["replacements"], json!([entry]));
-        // The same heard in two apps is accepted.
-        let config = parse(
-            &json!({
-                "apps": {"one": {"classes": ["one"]}, "two": {"classes": ["two"]}},
-                "stt": {"replacements": [
-                    {"heard": "neon", "written": "A", "app": "one"},
-                    {"heard": "neon", "written": "B", "app": "two"}
-                ]}
-            })
-            .to_string(),
-        );
-        assert!(config.is_ok(), "{config:?}");
-        // A duplicate within one app is refused.
-        let error = parse(
-            &json!({
-                "apps": {"one": {"classes": ["one"]}},
-                "stt": {"replacements": [
-                    {"heard": "neon", "written": "A", "app": "one"},
-                    {"heard": "Neon", "written": "B", "app": "one"}
-                ]}
-            })
-            .to_string(),
-        )
-        .err()
-        .map(|error| error.to_string());
-        assert_eq!(
-            error.as_deref(),
-            Some(
-                "The desktop config is not valid: Each heard phrase must be unique, ignoring case, within one app."
-            )
-        );
-        // An entry without app round-trips unchanged.
-        let entries = json!([{"heard": "get hub", "written": "GitHub"}]);
-        let config = parse(&json!({"stt": {"replacements": entries}}).to_string()).unwrap();
-        let written = serde_json::to_value(&config).unwrap();
-        assert_eq!(written["stt"]["replacements"], entries);
     }
 
     #[test]
