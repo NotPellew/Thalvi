@@ -42,12 +42,14 @@ cd <worktree>   # at the commit to verify
 ui=crates/thalvi-app/ui
 [ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json -newer $ui/dist/settings.html)" ] ||
   (cd $ui && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build -p thalvi-app --locked
-T=${CARGO_TARGET_DIR:-target}
+T=target
+.github/scripts/try --local -- cargo build -p thalvi-app --locked --target-dir target &&
 mkdir -p /var/tmp/thalvi-rig/bin/<name> &&
 cp $T/debug/thalvi-desktop /var/tmp/thalvi-rig/bin/<name>/ &&
 cp -L $T/debug/libwebgpu_dawn.so /var/tmp/thalvi-rig/bin/<name>/
 ```
+
+Without `dev-job`, run the `cargo build` after `--` directly.
 
 The UI is rebuilt only when a source is newer than the last build: Tauri embeds
 `ui/dist`, so rebuilding unchanged files would recompile the app.
