@@ -1230,13 +1230,14 @@ mod tests {
     fn the_portal_is_connected_lazily_only_when_a_paste_needs_it() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        #[expect(
-            clippy::unnecessary_wraps,
-            reason = "the connect seam takes a Result; this fake always succeeds"
-        )]
         fn counting() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
-            CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            Ok(std::sync::Arc::new(FakePortal::default()))
+            let n = CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
+            if n > 0 {
+                // The test expects one connect; a second means the cache was dropped.
+                Err(PortalFailure::Other("unexpected second connect".to_owned()))
+            } else {
+                Ok(std::sync::Arc::new(FakePortal::default()))
+            }
         }
         let host = lazy_host(counting);
         // Switch off: the clipboard target, the switch and a release touch no portal.
