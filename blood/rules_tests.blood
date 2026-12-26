@@ -3,7 +3,7 @@ namespace thalvi
 priv const NAMES: str = r#"[{"heard": "get hub", "written": "GitHub"}, {"heard": "GitHub", "written": "Never"}, {"heard": "Neon", "written": "Gemini 4 Neon in Antigravity"}, {"heard": "Terra", "written": "GPT-6.1 Terra in Codex"}, {"heard": "alias", "written": "two"}, {"heard": "gap", "written": " "}]"#
 
 /// What was said, the replacements, whether numbers become digits, the language, and what is written.
-priv const REPLACED: [(str, str, bool, str, str); 38] = [
+priv const REPLACED: [(str, str, bool, str, str); 45] = [
     ("push to (GET HUB), then githubish.", NAMES, true, "", "push to (GitHub), then githubish."),
     ("ask Neon to review it", NAMES, true, "", "ask Gemini 4 Neon in Antigravity to review it"),
     ("hand it to terra.", NAMES, true, "", "hand it to GPT-6.1 Terra in Codex."),
@@ -38,8 +38,15 @@ priv const REPLACED: [(str, str, bool, str, str); 38] = [
     ("Neon in Antigravityland", NAMES, true, "", "Gemini 4 Neon in Antigravity in Antigravityland"),
     ("Orion to Pro", r#"[{"heard": "Orion", "written": "Orion 2 Pro"}]"#, true, "", "Orion 2 Pro"),
     ("the apple pie", r#"[{"heard": "apple", "written": "apple or big apple pie"}]"#, true, "", "the apple or big apple pie"),
-    ("Neon in Antigravity", r#"[{"heard": "Neon", "written": "Neon in Antigravity"}, {"heard": "Antigravity", "written": "Google Antigravity"}]"#, true, "", "Neon in Antigravity"),
-    ("Gemini 4 Neon", r#"[{"heard": "Gemini", "written": "Google Gemini"}, {"heard": "Neon", "written": "Gemini 4 Neon"}]"#, true, "", "Gemini 4 Neon")
+    ("Neon in Antigravity", r#"[{"heard": "Neon", "written": "Neon in Antigravity"}, {"heard": "Antigravity", "written": "Google Antigravity"}]"#, true, "", "Neon in Google Antigravity"),
+    ("Gemini 4 Neon", r#"[{"heard": "Gemini", "written": "Google Gemini"}, {"heard": "Neon", "written": "Gemini 4 Neon"}]"#, true, "", "Google Gemini 4 Neon"),
+    ("my x box one", r#"[{"heard": "x box", "written": "My X-Box One"}]"#, true, "", "My X-Box One"),
+    ("Gemini dreizehn Xbox", r#"[{"heard": "Xbox", "written": "Gemini 13 Xbox"}]"#, true, "", "Gemini 13 Xbox"),
+    ("Gemini twenty two Xbox", r#"[{"heard": "Xbox", "written": "Gemini 22 Xbox"}]"#, true, "", "Gemini 22 Xbox"),
+    ("GPT one point six Terra", NAMES, true, "", "GPT 1.6 GPT-6.1 Terra in Codex"),
+    ("We tried Neon. In Antigravity it works", NAMES, true, "", "We tried Gemini 4 Neon in Antigravity. In Antigravity it works"),
+    ("open Visual Studio. Code is next", r#"[{"heard": "code", "written": "Visual Studio Code"}]"#, true, "", "open Visual Studio. Visual Studio Code is next"),
+    ("österreich post", r#"[{"heard": "post", "written": "Österreich Post"}]"#, true, "", "Österreich Post")
 ]
 
 
@@ -61,10 +68,12 @@ test "a replacement for an app applies only in that app and beats the one for ev
         {"heard": "NEON", "written": "NEON", "app": "Slack"}, {"heard": "terra", "written": "GPT-6.1 Terra", "app": "T3 Code"}, {"heard": "terra nova", "written": "Terra Nova"}]"#
     let rules = Rules.from_settings("{\"stt\": {\"replacements\": $entries}, \"apps\": $APPS}")?
     // The app in front by its window class on Linux or its program on Windows; empty when nobody can tell.
-    let cases: [(str, str, str); 7] = [
+    let cases: [(str, str, str); 8] = [
         ("t3code", "neon, terra", "Gemini 4 Neon, GPT-6.1 Terra"), ("T3 CODE.EXE", "neon, terra", "Gemini 4 Neon, GPT-6.1 Terra"),
         ("Slack.exe", "neon, terra", "NEON, terra"), ("firefox", "neon, terra", "Neon Lights, terra"), ("", "neon, terra", "Neon Lights, terra"),
         ("t3", "neon, terra", "Neon Lights, terra"), ("t3code", "terra nova", "Terra Nova"),
+        // Its own entry wins even where the other one could take in more of what was said.
+        ("t3code", "neon lights", "Gemini 4 Neon lights"),
     ]
     for (app, said, expected) in cases { std.test.assert_eq("$said in $app", rules.format(said, app), expected) }
 }

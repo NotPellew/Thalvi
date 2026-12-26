@@ -17,38 +17,39 @@ priv fn most_spoken(side: [str]) -> u64 {
 priv fn is_number(word: str) -> bool { skip_forward(word, 0, word.len(), "0123456789.") == word.len() }
 
 /// The start of the part of `text` that holds the `most` words before `at`.
-priv fn near_before(text: str, from: u64, at: u64, most: u64) -> u64 {
+priv fn near_before(text: str, at: u64, most: u64) -> u64 {
     let i = at
     let words: u64 = 0
-    while i > from {
+    while i > 0 {
         if is_gap(text.byte(i - 1)) && i < at && !is_gap(text.byte(i)) { words += 1; if words == most { return i } }
         i -= 1
     }
-    from
+    0
 }
 
 /// The end of the part that holds the `most` words after `at`.
-priv fn near_after(text: str, at: u64, to: u64, most: u64) -> u64 {
+priv fn near_after(text: str, at: u64, most: u64) -> u64 {
     let words: u64 = 0
-    for i in at + 1..to { if is_gap(text.byte(i)) && !is_gap(text.byte(i - 1)) { words += 1; if words == most { return i } } }
-    to
+    for i in at + 1..text.len() { if is_gap(text.byte(i)) && !is_gap(text.byte(i - 1)) { words += 1; if words == most { return i } } }
+    text.len()
 }
 
-/// `m` with the words of its name that stand beside it between `from` and `to`, and how many words of the name those are. A side
-/// counts only when all of its words are there. If the name holds what was heard more than once, the place with the most words counts.
-pub fn whole_name(source: str, rule: Replacement, m: Match, from: u64, to: u64) -> (u64, Match) {
-    let written = fold_case(rule.written)
+/// `m` with the words of its name that stand beside it. A side counts only when all of its words are there. If the name holds what was heard more than once, the place with the most words counts.
+pub fn whole_name(source: str, rule: Replacement, m: Match) -> Match {
+    // "X-Box" is what was heard as "x box".
+    let written = fold_case(rule.written).replace("-", " ")
+    let heard = rule.heard.replace("-", " ")
     let best = m
     let most: u64 = 0
-    if !written.contains(rule.heard) { return (most, best) }
+    if !written.contains(heard) { return best }
     let bounds: Set<u64> = Set.new()
     for (start, end) in segments(written) { bounds.insert(start); bounds.insert(end) }
     let most_near = most_spoken(texts_of(split_name(written, 0, written.len())))
-    let before: Vec<NameWord> = if m.start > from && is_gap(source.byte(m.start - 1)) { split_name(source, near_before(source, from, m.start, most_near), m.start) } else { [] }
-    let after: Vec<NameWord> = if m.end < to && is_gap(source.byte(m.end)) { split_name(source, m.end, near_after(source, m.end, to, most_near)) } else { [] }
+    let before: Vec<NameWord> = if m.start > 0 && is_gap(source.byte(m.start - 1)) { split_name(source, near_before(source, m.start, most_near), m.start) } else { [] }
+    let after: Vec<NameWord> = if m.end < source.len() && is_gap(source.byte(m.end)) { split_name(source, m.end, near_after(source, m.end, most_near)) } else { [] }
     for at in 0..written.len() {
-        let end = at + rule.heard.len()
-        if !written.matches_at(at, rule.heard) || !bounds.contains(at) || !bounds.contains(end) { continue }
+        let end = at + heard.len()
+        if !written.matches_at(at, heard) || !bounds.contains(at) || !bounds.contains(end) { continue }
         let found = m
         let words: u64 = 0
         if at > 0 && is_gap(written.byte(at - 1)) {
@@ -61,7 +62,7 @@ pub fn whole_name(source: str, rule: Replacement, m: Match, from: u64, to: u64) 
         }
         if words > most { most = words; best = found }
     }
-    (most, best)
+    best
 }
 
 priv fn is_gap(byte: u8) -> bool { byte == 0x20 || byte == 0x2d }

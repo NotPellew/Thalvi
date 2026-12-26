@@ -265,7 +265,7 @@ priv fn check_speech(v: std.json.Value, kept: std.json.Value) fails { Refused } 
         need(chars(to) >= 1 && chars(to) <= 60, "Written replacements must be 1 to 60 characters.")?
         let app = text(rule, "app", true)?
         let place = if app is .Some(name) { "app $name" } else { "" }
-        need(known.insert("$place\u{0}${folded(from)}"), if app is .Some(name) { "Each heard phrase must be unique within $name, ignoring case." } else { "Each heard phrase must be unique, ignoring case." })?
+        need(known.insert("$place\u{0}${folded(from)}"), "Each heard phrase must be unique, ignoring case, within one app.")?
         if app is .Some(name) && !apps.contains(name) { lost.push((from, name.clone())) }
     }
     if lost.is_empty() { return }

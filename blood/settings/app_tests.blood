@@ -177,7 +177,7 @@ test "a replacement is added for one app and shown there, and only the phrase wh
     }
     let astra = r#",{"heard":"astra","written":"GPT-6.3 Astra","app":"T3 Code"}]"#
     std.test.assert_eq("added", added, start.replace(r#""}]}}"#, "\"}$astra}}"))
-    assert twice.contains("must be unique within T3 Code")
+    assert twice.contains("must be unique, ignoring case, within one app")
     assert everywhere.contains(r#"{"heard":"astra","written":"GPT-6.3 Astra"}]"#)
     std.test.assert_eq("removed", first, start)
     std.test.assert_eq("only the phrase, and then the one that got the focus", last, start.replace(r#",{"heard":"Gemini Neon","written":"Gemini 4 Neon"}"#, "").replace(r#"{"heard":"Neon","written":"Gemini 4 Neon"},"#, ""))
