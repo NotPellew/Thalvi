@@ -218,7 +218,14 @@ priv fn draw_row(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, titled: bool) 
 priv fn row_words(mut v: ui.View<Msg>, f: Frame, row: Row, titled: bool, w: f32) {
     let hint = font(f.small, ui.FACE_REGULAR)
     v.col("what", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 1.0 }) { mut v =>
-        if titled && !row.title.is_empty() { paragraph(mut v, "title", row.title, f.p.text, font(14.0, ui.FACE_SEMIBOLD)) }
+        if titled && !row.title.is_empty() {
+            if row.count.is_empty() { paragraph(mut v, "title", row.title, f.p.text, font(14.0, ui.FACE_SEMIBOLD)) }
+            else { v.row("title row", ui.Box { h: .Hug }) { mut v =>
+                label(mut v, "title", row.title, f.p.text, font(14.0, ui.FACE_SEMIBOLD))
+                v.space()
+                label(mut v, "count", row.count, f.p.muted, hint)
+            } }
+        }
         for i in 0..row.hints.len() { paragraph(mut v, "hint $i", row.hints[i], f.p.muted, hint) }
         if !row.state.is_empty() { gap(mut v, "above state", 3.0); paragraph(mut v, "state", row.state, f.p.muted, hint) }
         if !row.warning.is_empty() { gap(mut v, "above warning", 6.0); banner(mut v, f, "warning", row.warning, .Warning) }
@@ -277,7 +284,7 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .Apps => apps(s, mut v, f, w)
         .Scripts => scripts(s, mut v, f, w)
         .Words => words(s, mut v, f, w)
-        .Replacements => replacements(s, mut v, f, w)
+        .Replacements { names_apps } => replacements(s, mut v, f, w, names_apps)
         .Recognizer => recognizers(s, mut v, f, w)
         .Servers => servers(s, mut v, f, w)
         .WritingKey => {

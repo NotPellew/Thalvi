@@ -18,6 +18,33 @@ priv fn saved(before: str, edits: Vec<Edit>) -> str fails { std.sys.IoError, std
     answer
 }
 
+/// The same phrase for everywhere and for one app.
+priv const NEON: str = r#"{"apps": {"T": {"classes": ["t"]}, "U": {"classes": ["u"]}}, "stt": {"replacements": [{"heard": "Neon", "written": "Neon Lights"}, {"heard": "neon", "written": "Gemini", "app": "T"}]}}"#
+
+priv fn neon_for(app: str) -> Edit {
+    set_to(at("stt.replacements.2"), known_json("{\"heard\": \"NEON\", \"written\": \"x\", \"app\": \"$app\"}"))
+}
+
+test "a phrase may be listed once for everywhere and once for each app" {
+    assert saved(NEON, [neon_for("U")])?.contains(r#""app":"U""#)
+}
+
+test "a thousand replacements fit and a hundred words" {
+    // The list, how many entries it has, and why one more is refused.
+    let cases: [(str, u64, str, str); 2] = [
+        ("replacements", 1_000, "{\"heard\": \"term N\", \"written\": \"x\"}", "Replacements can hold at most 1,000 entries."),
+        ("phrases", 100, "\"term N\"", "The word list can hold at most 100 entries."),
+    ]
+    for (list, most, entry, reason) in cases {
+        let entries: Vec<str> = []
+        for i in 0..most - 1 { entries.push(entry.replace("N", "$i")) }
+        let file = "{\"stt\": {\"$list\": [${std.text.join(entries, ",")}]}}"
+        let full = saved(file, [set_to(at("stt.$list.${most - 1}"), known_json(entry.replace("N", "last")))])?
+        assert full.contains("term last")
+        assert saved(full, [set_to(at("stt.$list.$most"), known_json(entry.replace("N", "over")))])? == "refused: $reason"
+    }
+}
+
 test "saving changes only what was edited" {
     let whole = std.json.Value.parse(FILE)?.encode()
     let cases: Vec<(str, Edit, str, str)> = [
@@ -50,6 +77,9 @@ test "nothing is written when Thalvi would refuse the result or the file is dama
         ("[]", wake.clone(), "does not hold a JSON object"),
         ("\u{feff}{}", wake.clone(), "is damaged"),
         ("{\"apps\": {\"T\": {\"classes\": [\"t\"]}}, \"scripts\": [{\"phrase\": \"p\", \"action\": \"focus_app\", \"destination\": \"T\"}]}", removal(at("apps.T")), "The script \"p\" still uses T."),
+        (NEON, removal(at("apps.T")), "The replacement \"neon\" still uses T."),
+        (NEON, neon_for("Gone"), "The replacement \"NEON\" still uses Gone."),
+        (NEON, neon_for("T"), "Each heard phrase must be unique"),
     ]
     for (file, edit, reason) in cases {
         let answer = saved(file, [edit.clone()])?

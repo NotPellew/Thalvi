@@ -22,7 +22,8 @@ pub enum Control {
     Apps
     Scripts
     Words
-    Replacements
+    /// Whether the desktop names the app in front, which replacements for one app need.
+    Replacements { names_apps: bool }
     Recognizer
     Servers
     WritingKey
@@ -47,6 +48,8 @@ pub struct Row {
     enabled: bool = true
     /// A line on what the setting does now.
     state: str = ""
+    /// What stands at the right of the title.
+    count: str = ""
     /// A box below the hints.
     warning: str = ""
     /// More words the search finds the row by.
@@ -109,7 +112,7 @@ pub fn page_ids() -> Vec<str> {
 pub fn build_page(s: App, id: str, gnome: bool) -> Page {
     let groups = match id {
         "listening" => listening(s, gnome)
-        "recognition" => recognition(s)
+        "recognition" => recognition(s, gnome)
         "commands" => commands(s, gnome)
         "providers" => providers(s)
         "chat" => chat(s)
@@ -271,11 +274,20 @@ pub fn key_hint(action: str, mode: str) -> str {
     }
 }
 
-priv fn recognition(s: App) -> Vec<Group> {
+/// Why replacements for one app do nothing on GNOME.
+pub const NO_APPS_ON_GNOME: str = "GNOME doesn't tell Thalvi which window is focused, so replacements for one app are not used here."
+
+priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
     let entries = items_at(s.store.used, at("stt.entries"))
     let asks = false
     let learns = flag_at(s.store.used, at("stt.learn_from_corrections"), false)
     for e in entries { if flag_at(e, ["active"], false) && text_at(e, ["kind"], "") == "open_ai" { asks = true } }
+    let entries_n = items_at(s.store.used, at("stt.replacements")).len()
+    let replacements = Row {
+        count: match entries_n { 0 => "", 1 => "1 entry", _ => "$entries_n entries" }
+        id: "stt.replacements", title: "Replacements", hints: ["Fix words after recognition, everywhere or in one app."], control: .Replacements { names_apps: !gnome }
+        wide: true, warning: if gnome { NO_APPS_ON_GNOME } else { "" }, words: "heard phrase written replacement app everywhere"
+    }
     let first: Vec<Item> = [
         wide("server", "Recognizer", "The one that turns your speech into text.", "speech model on this computer your own model folder", .Recognizer),
         .Jump { title: "Add a recognizer", page: "providers", fold: "", why: "" },
@@ -284,7 +296,7 @@ priv fn recognition(s: App) -> Vec<Group> {
         Group { title: "", items: first },
         Group { title: "Words & corrections", items: [
             wide("stt.phrases", "Word list", if asks { "This recognizer uses this word list." } else { "Names and terms, added one at a time." }, "new word", .Words),
-            wide("stt.replacements", "Replacements", "Fix words after recognition.", "heard phrase written replacement", .Replacements),
+            .Row { row: move replacements },
             .Row { row: Row {
                 id: "stt.learn_from_corrections", title: "Learn from my corrections", hints: ["Keeps your fixes to a paste and suggests names.", "Reads the field you pasted into, for 5 minutes."]
                 control: .Switch { on: learns }

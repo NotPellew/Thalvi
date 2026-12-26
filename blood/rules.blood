@@ -24,11 +24,43 @@ struct Replacement {
     /// The characters in it: the longest match wins.
     length: u64
     written: str
+    /// The app it is for; `.None` is everywhere.
+    app: Option<AppNames>
+}
+
+/// An app's window classes on Linux and its programs on Windows.
+priv struct AppNames { key: str, names: Vec<str> }
+
+/// Whether `app`, the name of the app in front, is this one, as in Thalvi.
+priv fn AppNames.owns(a: AppNames, app: str) -> bool {
+    for name in a.names { if std.text.eq_ignore_ascii_case(name, app) { return true } }
+    false
+}
+
+/// What tells its app from others and from everywhere.
+priv fn Replacement.place(r: Replacement) -> str { if r.app is .Some(a) { "app ${a.key}" } else { "" } }
+
+priv fn Replacement.applies(r: Replacement, app: str) -> bool { if r.app is .Some(a) { a.owns(app) } else { true } }
+
+/// The replacements, and where in the list each heard phrase is: a list may hold a thousand, and a text is short.
+struct Replacements {
+    entries: Vec<Replacement> = []
+    places: Map<str, Vec<u64>> = Map.new()
+    /// The length of the longest heard phrase.
+    longest: u64 = 0
+}
+
+priv fn Replacements.add(mut r: Replacements, move rule: Replacement) {
+    let places = r.places.get(rule.heard) ?? []
+    places.push(r.entries.len())
+    r.places.insert(rule.heard.clone(), places)
+    r.longest = std.num.max(r.longest, rule.heard.len())
+    r.entries.push(rule)
 }
 
 /// Thalvi's local rules for finished text, from its settings.
 pub struct Rules {
-    priv replacements: Vec<Replacement> = []
+    priv replacements: Replacements = Replacements {}
     /// The word list, whose words never become digits.
     priv words: Set<str>
     priv numbers: bool = true
@@ -39,7 +71,8 @@ pub struct Rules {
     pub language: Option<str> = .None
 }
 
-priv const MAX_ENTRIES: u64 = 100
+priv const MAX_LISTED: u64 = 100
+priv const MAX_REPLACEMENTS: u64 = 1_000
 priv const MAX_REPLACEMENT: u64 = 60
 priv const MAX_LISTED_WORD: u64 = 40
 
@@ -48,7 +81,7 @@ pub fn Rules.from_settings(json: str) -> Rules fails { std.json.Bad } {
     let settings = std.json.Cursor.new(json)
     let rules = Rules { words: Set.new() }
     if settings.opt_field("stt")? is .Some(stt) {
-        if stt.opt_field("replacements")? is .Some(entries) { rules.replacements = replacements(entries)? }
+        if stt.opt_field("replacements")? is .Some(entries) { rules.replacements = replacements(entries, settings.opt_field("apps")?)? }
         if stt.opt_field("phrases")? is .Some(phrases) { rules.words = listed_words(phrases.decode<Vec<str>>()?)? }
         if stt.opt_field("entries")? is .Some(entries) { rules.language = active_language(entries)? }
     }
@@ -83,7 +116,7 @@ priv fn active_language(entries: std.json.Cursor) -> Option<str> fails { std.jso
 
 /// The entries of the word list and the words in them, in lower case.
 priv fn listed_words(phrases: [str]) -> Set<str> fails { std.json.Bad } {
-    if phrases.len() > MAX_ENTRIES { fail bad_setting("phrases", "at most 100 entries") }
+    if phrases.len() > MAX_LISTED { fail bad_setting("phrases", "at most 100 entries") }
     let out: Set<str> = Set.new()
     for phrase in phrases {
         let entry = lower_case(trimmed(phrase))
@@ -100,8 +133,21 @@ priv fn listed_words(phrases: [str]) -> Set<str> fails { std.json.Bad } {
     out
 }
 
-priv fn replacements(entries: std.json.Cursor) -> Vec<Replacement> fails { std.json.Bad } {
-    let out: Vec<Replacement> = []
+/// The app called `key` in the settings.
+priv fn app_names(apps: Option<std.json.Cursor>, key: str) -> AppNames fails { std.json.Bad } {
+    if apps is .Some(known) {
+        if known.opt_field(key)? is .Some(app) {
+            let names = lines_of(app, "classes")?
+            names.push(lines_of(app, "executables")?)
+            return AppNames { key: key.clone(), names: std.text.split(names.trim(), "\n") }
+        }
+    }
+    fail bad_setting("app", "an app listed in apps, which “$key” is not")
+}
+
+priv fn replacements(entries: std.json.Cursor, apps: Option<std.json.Cursor>) -> Replacements fails { std.json.Bad } {
+    let out = Replacements {}
+    let known: Set<str> = Set.new()
     let rest = entries
     while rest.next_elem()? is .Some(entry) {
         let heard = entry.field("heard")?.as_str()?
@@ -110,25 +156,28 @@ priv fn replacements(entries: std.json.Cursor) -> Vec<Replacement> fails { std.j
         if length > MAX_REPLACEMENT || !has_alphanumeric(heard) { fail bad_setting("heard", "1 to 60 characters with a letter or digit") }
         if written.is_empty() || written.char_count() > MAX_REPLACEMENT { fail bad_setting("written", "1 to 60 characters") }
         let folded = fold_case(heard)
-        for known in out { if known.heard == folded { fail bad_setting("heard", "a phrase that is listed once, ignoring case") } }
-        out.push(Replacement { heard: folded, length, written })
+        let app: Option<AppNames> = if entry.opt_str("app")? is .Some(key) { .Some(app_names(apps, key)?) } else { .None }
+        let rule = Replacement { heard: folded, length, written, app }
+        if !known.insert("${rule.place()}\u{0}${rule.heard}") { fail bad_setting("heard", "a phrase that is listed once for an app or for everywhere, ignoring case") }
+        out.add(rule)
     }
-    if out.len() > MAX_ENTRIES { fail bad_setting("replacements", "at most 100 entries") }
+    if out.entries.len() > MAX_REPLACEMENTS { fail bad_setting("replacements", "at most 1,000 entries") }
     out
 }
 
 /// Corrects and formats finished text: phrase replacements, then spoken layout and symbols, then numbers.
 ///
+/// `app` is the name of the app the text is for, or empty when nobody can tell.
 /// Thalvi's optional cleanup by a language model comes after this and before `Rules.shape`.
-pub fn Rules.format(r: Rules, text: str) -> str {
-    let (out, _) = r.format_counting(text)
+pub fn Rules.format(r: Rules, text: str, app: str) -> str {
+    let (out, _) = r.format_counting(text, app)
     out
 }
 
 /// The same, with how many numbers it wrote as digits.
-pub fn Rules.format_counting(r: Rules, text: str) -> (str, u64) {
+pub fn Rules.format_counting(r: Rules, text: str, app: str) -> (str, u64) {
     let tongue = Tongue.of(r.language, text.is_ascii())
-    let marked = spoken_marks(replaced(text, r.replacements), r.layout, r.symbols, tongue, r.words)
+    let marked = spoken_marks(replaced(text, r.replacements, app), r.layout, r.symbols, tongue, r.words)
     if !r.numbers { return (marked.text.clone(), 0) }
     digits_written(marked, tongue, r.words)
 }
@@ -136,7 +185,7 @@ pub fn Rules.format_counting(r: Rules, text: str) -> (str, u64) {
 /// Shapes formatted text in the chosen dictation style: the last step before a paste.
 pub fn Rules.shape(r: Rules, text: str) -> str { styled(text, r.style, Tongue.of(r.language, text.is_ascii())) }
 
-priv fn fold_case(text: str) -> str {
+pub fn fold_case(text: str) -> str {
     let out = ""
     for c in text.chars() { out.push_char(std.text.fold_char(std.text.Char(c))) }
     out
@@ -145,10 +194,12 @@ priv fn fold_case(text: str) -> str {
 @derive(Copy)
 struct Match { start: u64, end: u64, rule: u64, length: u64 }
 
-/// `source` with every phrase replaced that starts and ends at a word boundary. The longest phrase wins,
-/// then the earliest, and what was written is not searched again.
-priv fn replaced(source: str, rules: [Replacement]) -> Marked {
-    if rules.len() == 0 { return Marked { text: source.clone() } }
+/// `source` with every phrase replaced that starts and ends at a word boundary, if it is for everywhere or for `app`. The longest
+/// phrase wins, then the earliest, then the one for the app. The rest of a name around it goes with it, as far as it was said,
+/// and what was written is not searched again.
+priv fn replaced(source: str, listed: Replacements, app: str) -> Marked {
+    let rules = listed.entries
+    if rules.is_empty() { return Marked { text: source.clone() } }
     let folded = ""
     // Where each segment starts in `folded` and in `source`, which can differ in length.
     let bounds: Vec<(u64, u64)> = []
@@ -160,24 +211,22 @@ priv fn replaced(source: str, rules: [Replacement]) -> Marked {
     let matches: Vec<Match> = []
     for i in 0..bounds.len() {
         let (at, start) = bounds[i]
-        for k in 0..rules.len() {
-            if !folded.matches_at(at, rules[k].heard) { continue }
-            for j in i..bounds.len() {
-                let (end, source_end) = bounds[j]
-                if end < at + rules[k].heard.len() { continue }
-                if end == at + rules[k].heard.len() { matches.push(Match { start, end: source_end, rule: k, length: rules[k].length }) }
-                break
-            }
+        for j in i + 1..bounds.len() {
+            let (end, source_end) = bounds[j]
+            if end - at > listed.longest { break }
+            let .Some(places) = listed.places.lookup(folded[at..end]) else { continue }
+            for k in places { if rules[k].applies(app) { matches.push(Match { start, end: source_end, rule: k, length: rules[k].length }) } }
         }
     }
-    matches.sort_by { (a: Match, b: Match) -> Ordering => if a.length != b.length { b.length.cmp(a.length) } else { a.start.cmp(b.start) } }
-    let chosen: Vec<Match> = []
-    for m in matches {
-        let free = true
-        for other in chosen { if m.start < other.end && other.start < m.end { free = false } }
-        if free { chosen.push(m) }
+    matches.sort_by { (a: Match, b: Match) -> Ordering =>
+        if a.length != b.length { b.length.cmp(a.length) }
+        else if a.start != b.start { a.start.cmp(b.start) }
+        else if rules[a.rule].app.is_some() != rules[b.rule].app.is_some() { if rules[a.rule].app.is_some() { .Less } else { .Greater } }
+        else { a.rule.cmp(b.rule) }
     }
-    chosen.sort_by { (a: Match, b: Match) -> Ordering => a.start.cmp(b.start) }
+    let heard: Vec<Match> = []
+    for m in matches { if is_free(heard, m) { heard.push(m) } }
+    let chosen = with_names(source, rules, heard)
     let out = Marked { text: "" }
     let copied: u64 = 0
     for m in chosen {
@@ -189,4 +238,36 @@ priv fn replaced(source: str, rules: [Replacement]) -> Marked {
     }
     out.text.push(source[copied..source.len()])
     out
+}
+
+priv fn is_free(taken: [Match], m: Match) -> bool {
+    for other in taken { if m.start < other.end && other.start < m.end { return false } }
+    true
+}
+
+/// The matches in the order of the text, each with the rest of its name. The name of which most was said comes first, and
+/// a match inside it goes.
+priv fn with_names(source: str, rules: [Replacement], heard: [Match]) -> Vec<Match> {
+    let named: Vec<(u64, Match)> = []
+    for m in heard {
+        let (words, _) = whole_name(source, rules[m.rule], m, 0, source.len())
+        named.push((words, m))
+    }
+    // The order of `heard` decides between names of which as much was said.
+    let order: Vec<u64> = []
+    for i in 0..named.len() { order.push(i) }
+    order.sort_by { (a: u64, b: u64) -> Ordering => if named[a].0 != named[b].0 { named[b].0.cmp(named[a].0) } else { a.cmp(b) } }
+    let chosen: Vec<Match> = []
+    for i in order {
+        let (_, m) = named[i]
+        if !is_free(chosen, m) { continue }
+        let (from, to): (u64, u64) = (0, source.len())
+        for other in chosen {
+            if other.end <= m.start { from = std.num.max(from, other.end) } else { to = std.num.min(to, other.start) }
+        }
+        let (_, whole) = whole_name(source, rules[m.rule], m, from, to)
+        chosen.push(whole)
+    }
+    chosen.sort_by { (a: Match, b: Match) -> Ordering => a.start.cmp(b.start) }
+    chosen
 }

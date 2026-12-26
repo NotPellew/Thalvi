@@ -838,7 +838,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 let raw = sendable(endings, transcript.text())
                 if ready is .None || (ready is .Some(p) && p.raw != raw) {
                     let cleans = settings.cleans(raw)
-                    ready = prepare(settings, chat, raw, std.sys.Clock.now(), keys, transcript, mut overlay)
+                    ready = prepare(settings, chat, start.name, raw, std.sys.Clock.now(), keys, transcript, mut overlay)
                     if ready is .None { return dropped(settings, start, raw, transcript, mut capture, mut overlay)? }
                     // The wait lets the user read the text, so it starts once they can.
                     ready_at = if cleans { std.sys.Clock.now() } else { pressed }
@@ -945,9 +945,9 @@ priv fn Settings.cleans(s: Settings, text: str) -> bool { if s.writer is .Some(w
 
 /// Applies the text rules, and the chat model's cleanup when the settings ask for it. `.None` when the user pressed a key
 /// meanwhile, which drops the text.
-priv fn prepare(settings: Settings, chat: LocalChat, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
+priv fn prepare(settings: Settings, chat: LocalChat, app: str, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
     needs { Network, KeySys, OverlaySys, TraySys, Recording, std.sys.Fs } {
-    let text = formatted(settings, raw)
+    let text = formatted(settings, app, raw)
     let note = ""
     if settings.cleans(text) && settings.writer is .Some(writer) {
         let ready = writer.ready(chat, text, .Some(ended)) { again => starting(again, keys, transcript, mut overlay) }
@@ -966,9 +966,9 @@ priv fn prepare(settings: Settings, chat: LocalChat, raw: str, ended: u64, keys:
     .Some(Prepared { raw: raw.clone(), text: settings.rules.shape(text), note })
 }
 
-/// Applies the text rules.
-priv fn formatted(settings: Settings, text: str) -> str needs { Recording, std.sys.Clock } {
-    let (out, numbers) = settings.rules.format_counting(text)
+/// Applies the text rules for a text meant for `app`.
+priv fn formatted(settings: Settings, app: str, text: str) -> str needs { Recording, std.sys.Clock } {
+    let (out, numbers) = settings.rules.format_counting(text, app)
     if numbers > 0 { metric(.Numbers, "ok", .None, [("count", .Count(numbers))]) }
     out
 }
@@ -1077,7 +1077,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
     }
     let note = ""
     if write {
-        let words = formatted(settings, text)
+        let words = formatted(settings, start.name, text)
         match compose(settings, chat, start, words, keys, transcript, mut overlay) {
             .Text(written) => text = written.clone()
             .Cancelled => return dropped(settings, start, words, transcript, mut capture, mut overlay)?
@@ -1093,7 +1093,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
         }
     } else {
         let waiting = ready.take()
-        if !(enter && waiting is .Some(p) && p.raw == text) { waiting = prepare(settings, chat, text, ended, keys, transcript, mut overlay) }
+        if !(enter && waiting is .Some(p) && p.raw == text) { waiting = prepare(settings, chat, start.name, text, ended, keys, transcript, mut overlay) }
         let .Some(p) = waiting else { return dropped(settings, start, text, transcript, mut capture, mut overlay)? }
         text = p.text.clone()
         note = p.note.clone()

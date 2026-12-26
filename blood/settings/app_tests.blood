@@ -44,10 +44,13 @@ priv fn on(mut s: App, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
     c
 }
 
-priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } fails { std.sys.IoError } {
+priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } fails { std.sys.IoError } { Rig.open_in(2000.0, file, page)? }
+
+/// The same in a window that is `height` tall.
+priv fn Rig.open_in(height: f32, file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/c")?
     std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(file))?
-    let r = Rig { s: App.open("/c/desktop.json", "/c"), w: ui.Scene.open<Msg>(1024, 780.0, 2000.0), shell: ui.FakeShell {} }
+    let r = Rig { s: App.open("/c/desktop.json", "/c"), w: ui.Scene.open<Msg>(1024, 780.0, height), shell: ui.FakeShell {} }
     r.s.page = page.clone()
     r.step()
     r
@@ -113,6 +116,157 @@ test "words are added with Enter, one after another, and removed" {
     assert added == r#"{"stt":{"phrases":["Zug","Büro"]}}"#
     assert twice.contains("Zug is already in the list.")
     assert removed == r#"{"stt":{"phrases":["Büro"]}}"#
+}
+
+/// The button that removes a phrase in the box of replacements.
+priv fn Rig.phrase(r: Rig, group: str, row: u64, heard: str) -> ui.Id { r.at(1, "stt.replacements/lines/replaced/groups/$group/#$row/chip $heard/remove") }
+
+/// The phrases of the box as they are kept, a group to a line.
+priv fn grouped(groups: [Written]) -> str {
+    let out: Vec<str> = []
+    for g in groups {
+        let heard: Vec<str> = []
+        for h in g.heard { heard.push("${h.heard} ${h.at}") }
+        out.push("${g.written} [${g.app}] ${std.text.join(heard, ", ")}")
+    }
+    std.text.join(out, "; ")
+}
+
+priv const NAMES: str = r#"{"mine":1,"apps":{"T3 Code":{"classes":["t3code"]},"Zed":{"classes":["zed"]}},"stt":{"replacements":[
+    {"heard":"Neon","written":"Gemini 4 Neon"},{"heard":"Terra","written":"GPT-6.1 Terra","app":"Zed"},{"heard":"Gemini Neon","written":"Gemini 4 Neon"},
+    {"heard":"Neon","written":"Gemini 4 Neon","app":"T3 Code"},{"heard":"Nean","written":"Gemini 4 Neon"}]}}"#
+
+test "replacements are grouped by what they write and where, and searched by both texts" {
+    let groups = grouped_replacements(std.json.Value.parse(NAMES)?)
+    let all = "Gemini 4 Neon [] Nean 4, Gemini Neon 2, Neon 0; Gemini 4 Neon [T3 Code] Neon 3; GPT-6.1 Terra [Zed] Terra 1"
+    let cases: [(str, str); 6] = [
+        ("", all.clone()), (" ", all), ("gemini neon", "Gemini 4 Neon [] Gemini Neon 2"), ("TERRA", "GPT-6.1 Terra [Zed] Terra 1"),
+        ("4 neon", "Gemini 4 Neon [] Nean 4, Gemini Neon 2, Neon 0; Gemini 4 Neon [T3 Code] Neon 3"), ("zed", ""),
+    ]
+    for (query, shown) in cases { std.test.assert_eq("search $query", grouped(matching(groups, query)), shown) }
+}
+
+test "a replacement is added for one app and shown there, and only the phrase whose button is pressed goes" {
+    let start = std.json.Value.parse(NAMES)?.encode()
+    let (added, twice, everywhere, first, last, focused) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let r = Rig.open(NAMES, "recognition")?
+        let lines = "stt.replacements/lines"
+        for _ in 0..2u64 {
+            r.click(r.at(1, "$lines/add/box new.heard/new.heard"))
+            r.write("astra")
+            r.click(r.at(1, "$lines/add/box new.written/new.written"))
+            r.write("GPT-6.3 Astra")
+            r.click(r.at(1, "$lines/add more/choice new.replacement.app/button"))
+            r.click(r.at(1, "$lines/add more/choice new.replacement.app/place/menu/#1/item"))
+            r.click(r.at(1, "$lines/add more/add"))
+        }
+        let added = file()?
+        let twice = r.w.a11y.speak(r.at(1, "$lines/note/words/text"))
+        r.click(r.at(1, "$lines/add more/choice new.replacement.app/button"))
+        r.click(r.at(1, "$lines/add more/choice new.replacement.app/place/menu/#0/item"))
+        r.press(.Enter)
+        r.click(r.at(1, "$lines/add more/add"))
+        let everywhere = file()?
+        r.click(r.phrase("T3 Code: GPT-6.3 Astra", 0, "astra"))
+        r.click(r.phrase(": GPT-6.3 Astra", 0, "astra"))
+        let first = file()?
+        r.click(r.phrase(": Gemini 4 Neon", 0, "Gemini Neon"))
+        let focused = r.w.focused() == r.phrase(": Gemini 4 Neon", 0, "Neon")
+        r.press(.Enter)
+        (added, twice, everywhere, first, file()?, focused)
+    }
+    let astra = r#",{"heard":"astra","written":"GPT-6.3 Astra","app":"T3 Code"}]"#
+    std.test.assert_eq("added", added, start.replace(r#""}]}}"#, "\"}$astra}}"))
+    assert twice.contains("must be unique within T3 Code")
+    assert everywhere.contains(r#"{"heard":"astra","written":"GPT-6.3 Astra"}]"#)
+    std.test.assert_eq("removed", first, start)
+    std.test.assert_eq("only the phrase, and then the one that got the focus", last, start.replace(r#",{"heard":"Gemini Neon","written":"Gemini 4 Neon"}"#, "").replace(r#"{"heard":"Neon","written":"Gemini 4 Neon"},"#, ""))
+    assert focused
+}
+
+/// A file with `n` replacements of names of their own, the newest last.
+priv fn many(n: u64) -> str {
+    let out: Vec<str> = []
+    for i in 0..n { out.push("{\"heard\":\"term $i\",\"written\":\"Term $i\"}") }
+    "{\"stt\":{\"replacements\":[${std.text.join(out, ",")}]}}"
+}
+
+test "the box scrolls by itself to its end and then the page, starts at the top after a search and shows what was added" {
+    let (inside, end, passed, tabbed, found, none, added, shown) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        // The page is taller than this window, and the box is in sight.
+        let r = Rig.open_in(1100.0, many(100), "recognition")?
+        let lines = "stt.replacements/lines"
+        let page = ui.key("window").child("body").child("main ${r.s.visit + 1}")
+        let place = r.w.rect_of(r.at(1, "$lines/replaced")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let (x, y) = (place.x + 60.0, place.y + 30.0)
+        r.input(.Wheel { x, y, dy: 100.0, dx: 0.0 })
+        let inside = r.s.replacements_at == 100.0 && r.w.scroll_of(page) == 0.0
+        r.input(.Wheel { x, y, dy: 1000000.0, dx: 0.0 })
+        let end = r.w.rect_of(r.phrase(": Term 0", 0, "term 0")).is_some()
+        let before = r.w.scroll_of(page)
+        r.input(.Wheel { x, y, dy: 50.0, dx: 0.0 })
+        let passed = r.w.scroll_of(page) > before
+        r.input(.Wheel { x, y, dy: -1000000.0, dx: 0.0 })
+        r.click(r.at(1, "$lines/box replacements.find/replacements.find"))
+        // Tab goes on past the edge of the box, which follows.
+        for _ in 0..12u64 { r.press(.Tab) }
+        let tabbed = r.w.focused() == r.phrase(": Term 89", 0, "term 89") && r.s.replacements_at > 0.0
+        for _ in 0..10u64 { r.input(.Key { key: .Tab, mods: ui.Mods { shift: true } }) }
+        tabbed = tabbed && r.w.focused() == r.phrase(": Term 99", 0, "term 99") && r.s.replacements_at == 0.0
+        r.click(r.at(1, "$lines/box replacements.find/replacements.find"))
+        r.write("term 42")
+        let found = r.s.replacements_at == 0.0 && r.w.rect_of(r.phrase(": Term 42", 0, "term 42")).is_some() && r.w.rect_of(r.phrase(": Term 99", 0, "term 99")).is_none()
+        r.write("x")
+        let none = r.w.a11y.speak(r.at(1, "$lines/none"))
+        r.click(r.at(1, "$lines/add/box new.heard/new.heard"))
+        r.write("neon")
+        r.click(r.at(1, "$lines/add/box new.written/new.written"))
+        r.write("Neon")
+        r.press(.Enter)
+        let chip = r.w.rect_of(r.phrase(": Neon", 0, "neon")) ?? ui.Rect { x: 0.0, y: -99.0, w: 0.0, h: 0.0 }
+        let area = r.w.rect_of(r.at(1, "$lines/replaced")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        (inside, end, passed, tabbed, found, none, r.w.focused() == r.at(1, "$lines/add/box new.heard/new.heard"), chip.y > area.y && chip.y < area.y + 60.0)
+    }
+    assert inside
+    assert end
+    assert passed
+    assert tabbed
+    assert found
+    assert none.contains("No matches")
+    assert added && shown
+}
+
+test "the bar of the box is dragged and moves with the keys" {
+    let (dragged, let_go, keyed, home) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let r = Rig.open(many(100), "recognition")?
+        let bar = r.w.rect_of(r.at(1, "stt.replacements/lines/replaced/bar")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let x = bar.x + 6.0
+        r.input(.Move { x, y: bar.y + 5.0 })
+        r.input(.Down { x, y: bar.y + 5.0 })
+        r.input(.Move { x, y: bar.y + 900.0 })
+        let dragged = r.w.rect_of(r.phrase(": Term 0", 0, "term 0")).is_some()
+        r.input(.Up { x, y: bar.y + 900.0 })
+        let end = r.s.replacements_at
+        r.input(.Move { x, y: bar.y + 5.0 })
+        let let_go = r.s.replacements_at == end
+        r.press(.PageUp)
+        let keyed = r.s.replacements_at < end
+        r.press(.Home)
+        (dragged, let_go, keyed, r.s.replacements_at == 0.0)
+    }
+    assert dragged && let_go && keyed && home
+}
+
+test "only a desktop that hides the app in front says that replacements for one app are not used" {
+    let warned = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let r = Rig.open("{}", "recognition")?
+        let out: Vec<bool> = []
+        for gnome in [false, true] {
+            for item in build_page(r.s, "recognition", gnome).groups[1].items { if item is .Row { row } && row.id == "stt.replacements" { out.push(row.warning.contains("GNOME")) } }
+        }
+        out
+    }
+    assert warned == [false, true]
 }
 
 test "a number is saved when its field is left, and a refused one stays to be put right" {

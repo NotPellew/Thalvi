@@ -1,0 +1,152 @@
+/// Names said in full: "Gemini four Neon" for "Neon", which is written "Gemini 4 Neon in Antigravity".
+namespace thalvi
+
+/// One word of a name or a dictation, and its place.
+priv struct NameWord { text: str, start: u64, end: u64 }
+
+/// The most words that say one number.
+priv const NUMBER_WORDS: u64 = 16
+
+/// The most words that a side of a name with `words` words can take up in a dictation.
+priv fn most_spoken(side: [str]) -> u64 {
+    let most: u64 = 0
+    for word in side { most += if is_number(word) { NUMBER_WORDS } else { 1 } }
+    most
+}
+
+priv fn is_number(word: str) -> bool { skip_forward(word, 0, word.len(), "0123456789.") == word.len() }
+
+/// The start of the part of `text` that holds the `most` words before `at`.
+priv fn near_before(text: str, from: u64, at: u64, most: u64) -> u64 {
+    let i = at
+    let words: u64 = 0
+    while i > from {
+        if is_gap(text.byte(i - 1)) && i < at && !is_gap(text.byte(i)) { words += 1; if words == most { return i } }
+        i -= 1
+    }
+    from
+}
+
+/// The end of the part that holds the `most` words after `at`.
+priv fn near_after(text: str, at: u64, to: u64, most: u64) -> u64 {
+    let words: u64 = 0
+    for i in at + 1..to { if is_gap(text.byte(i)) && !is_gap(text.byte(i - 1)) { words += 1; if words == most { return i } } }
+    to
+}
+
+/// `m` with the words of its name that stand beside it between `from` and `to`, and how many words of the name those are. A side
+/// counts only when all of its words are there. If the name holds what was heard more than once, the place with the most words counts.
+pub fn whole_name(source: str, rule: Replacement, m: Match, from: u64, to: u64) -> (u64, Match) {
+    let written = fold_case(rule.written)
+    let best = m
+    let most: u64 = 0
+    if !written.contains(rule.heard) { return (most, best) }
+    let bounds: Set<u64> = Set.new()
+    for (start, end) in segments(written) { bounds.insert(start); bounds.insert(end) }
+    let most_near = most_spoken(texts_of(split_name(written, 0, written.len())))
+    let before: Vec<NameWord> = if m.start > from && is_gap(source.byte(m.start - 1)) { split_name(source, near_before(source, from, m.start, most_near), m.start) } else { [] }
+    let after: Vec<NameWord> = if m.end < to && is_gap(source.byte(m.end)) { split_name(source, m.end, near_after(source, m.end, to, most_near)) } else { [] }
+    for at in 0..written.len() {
+        let end = at + rule.heard.len()
+        if !written.matches_at(at, rule.heard) || !bounds.contains(at) || !bounds.contains(end) { continue }
+        let found = m
+        let words: u64 = 0
+        if at > 0 && is_gap(written.byte(at - 1)) {
+            let side = texts_of(split_name(written, 0, at))
+            if said_before(side, before) is .Some(start) { found.start = start; words += side.len() }
+        }
+        if end < written.len() && is_gap(written.byte(end)) {
+            let side = texts_of(split_name(written, end, written.len()))
+            if said_after(side, after) is .Some(stop) { found.end = stop; words += side.len() }
+        }
+        if words > most { most = words; best = found }
+    }
+    (most, best)
+}
+
+priv fn is_gap(byte: u8) -> bool { byte == 0x20 || byte == 0x2d }
+
+priv fn texts_of(words: [NameWord]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words { out.push(w.text.clone()) }
+    out
+}
+
+/// What stands between the spaces and hyphens in a part of `text`.
+priv fn split_name(text: str, from: u64, to: u64) -> Vec<NameWord> {
+    let out: Vec<NameWord> = []
+    let start = from
+    for i in from..=to {
+        if i < to && !is_gap(text.byte(i)) { continue }
+        if i > start { out.push(NameWord { text: text[start..i].clone(), start, end: i }) }
+        start = i + 1
+    }
+    out
+}
+
+/// Where `side` starts when it is the end of `said`. Punctuation may touch its first word: "(Gemini 4".
+priv fn said_before(side: [str], said: [NameWord]) -> Option<u64> {
+    for n in side.len()..=std.num.min(said.len(), most_spoken(side)) {
+        let words = said[said.len() - n..said.len()]
+        let first = words[0]
+        for (from, _) in segments(first.text) {
+            let spoken: Vec<str> = [first.text[from..first.text.len()].clone()]
+            spoken.append_cloned(texts_of(words[1..n]))
+            if same_words(side, spoken) { return .Some(first.start + from) }
+        }
+    }
+    .None
+}
+
+/// Where `side` ends when it is the start of `said`. Punctuation may touch its last word: "in Antigravity."
+priv fn said_after(side: [str], said: [NameWord]) -> Option<u64> {
+    for n in side.len()..=std.num.min(said.len(), most_spoken(side)) {
+        let last = said[n - 1]
+        for (_, to) in segments(last.text) {
+            let spoken = texts_of(said[0..n - 1])
+            spoken.push(last.text[0..to].clone())
+            if same_words(side, spoken) { return .Some(last.start + to) }
+        }
+    }
+    .None
+}
+
+/// Whether `spoken` is `written` from the first word to the last.
+priv fn same_words(written: [str], spoken: [str]) -> bool {
+    if written.is_empty() || spoken.is_empty() { return written.is_empty() && spoken.is_empty() }
+    let rest = written[1..written.len()]
+    if fold_case(written[0]) == fold_case(spoken[0]) && same_words(rest, spoken[1..spoken.len()]) { return true }
+    if !is_number(written[0]) { return false }
+    for n in 1..=std.num.min(spoken.len(), NUMBER_WORDS) {
+        if same_number(written[0], spoken[0..n]) && same_words(rest, spoken[n..spoken.len()]) { return true }
+    }
+    false
+}
+
+/// Whether `spoken` says the number `written`, such as "6.1": "six point one" or "sechs Punkt eins".
+priv fn same_number(written: str, spoken: [str]) -> bool {
+    let parts: Vec<Vec<str>> = [[]]
+    for word in spoken {
+        let lower = lower_case(word)
+        if lower == "point" || lower == "punkt" { parts.push([]) } else {
+            let part = parts.pop() ?? []
+            part.push(lower)
+            parts.push(part)
+        }
+    }
+    let digits = written.split(".")
+    if digits.len() != parts.len() { return false }
+    for i in 0..digits.len() { if !same_digits(digits[i], parts[i]) { return false } }
+    true
+}
+
+priv fn same_digits(digits: str, spoken: [str]) -> bool {
+    if digits.is_empty() || spoken.is_empty() || skip_forward(digits, 0, digits.len(), "0123456789") < digits.len() { return false }
+    if spoken.len() == 1 {
+        if spoken[0] == digits || (digits == "4" && spoken[0] == "for") || (digits == "2" && (spoken[0] == "to" || spoken[0] == "too")) { return true }
+    }
+    for read in [english_reference(spoken), german_reference(spoken)] {
+        if read is .Some((used, value)) && used == spoken.len() && value == digits { return true }
+    }
+    false
+}

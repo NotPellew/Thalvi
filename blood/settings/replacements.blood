@@ -1,0 +1,303 @@
+namespace thalvi_settings
+
+/// One entry of the file: a heard phrase, and its place in the list.
+pub struct HeardAs { heard: str, at: u64 }
+
+/// What is written in one app or everywhere, with every phrase it is written for, the newest first.
+pub struct Written {
+    written: str
+    /// Empty for everywhere.
+    app: str
+    heard: Vec<HeardAs>
+}
+
+/// The replacements in `root` by what they write and where, those with the newest entries first.
+pub fn grouped_replacements(root: std.json.Value) -> Vec<Written> {
+    let entries = items_at(root, at("stt.replacements"))
+    let out: Vec<Written> = []
+    let places: Map<str, u64> = Map.new()
+    for k in 0..entries.len() {
+        let i = entries.len() - 1 - k
+        let (written, app) = (text_at(entries[i], ["written"], ""), text_at(entries[i], ["app"], ""))
+        let name = "$written\u{0}$app"
+        let place = places.get(name) ?? out.len()
+        if place == out.len() {
+            places.insert(name, place)
+            out.push(Written { written, app, heard: [] })
+        }
+        out[place].heard.push(HeardAs { heard: text_at(entries[i], ["heard"], ""), at: i })
+    }
+    out
+}
+
+/// The entries whose heard or written text has `query` in it, ignoring case.
+pub fn matching(groups: [Written], query: str) -> Vec<Written> {
+    let wanted = std.text.lower(query.trim())
+    let out: Vec<Written> = []
+    for g in groups {
+        if wanted.is_empty() || std.text.lower(g.written).contains(wanted) { out.push(g.clone()); continue }
+        let heard: Vec<HeardAs> = []
+        for h in g.heard { if std.text.lower(h.heard).contains(wanted) { heard.push(h.clone()) } }
+        if !heard.is_empty() { out.push(Written { written: g.written.clone(), app: g.app.clone(), heard }) }
+    }
+    out
+}
+
+/// The names of the fields for a new entry's app and for the search.
+pub const NEW_APP: str = "new.replacement.app"
+pub const FIND: str = "replacements.find"
+
+priv const EVERYWHERE: str = "Everywhere"
+priv const BOX_HEIGHT: f32 = 264.0
+/// Rows beyond both edges that Tab can reach before the box has scrolled to them.
+priv const BEYOND: f32 = 264.0
+priv const BAR: f32 = 12.0
+priv const APP_WIDTH: f32 = 96.0
+priv const TEXT_LINE: f32 = 20.0
+priv const CHIP: f32 = 26.0
+priv const CHIP_GAP: f32 = 6.0
+/// Above and below a group.
+priv const EDGE: f32 = 8.0
+
+/// The app chosen for a new entry; empty for everywhere, also once the app is gone.
+pub fn App.replacement_app(s: App) -> str {
+    let app = s.draft(NEW_APP, "")
+    if keys_at(s.store.used, ["apps"]).contains(app) { app } else { "" }
+}
+
+pub fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32, names_apps: bool) {
+    let one_line = w >= 520.0
+    v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        draft_field(s, mut v, f, "new.heard", "Heard phrase", "Heard", .Fill, .Act { act: .AddReplacement })
+        label(mut v, "arrow", "→", f.p.text, font(14.0, ui.FACE_REGULAR))
+        draft_field(s, mut v, f, "new.written", "Written replacement", "Written", .Fill, .Act { act: .AddReplacement })
+        if one_line { place_and_add(s, mut v, f, names_apps) }
+    }
+    if !one_line { v.row("add more", ui.Box { h: .Hug, gap: 8.0 }) { mut v => place_and_add(s, mut v, f, names_apps) } }
+    note(s, mut v, f, "stt.replacements", false)
+    if s.store.replacements.is_empty() { return }
+    let query = s.draft(FIND, "")
+    let st = v.style(field_style(f, false, false, query))
+    v.stack("box $FIND", ui.Box { h: .Fixed { pt: LINE } }) { mut v =>
+        v.field(FIND, "Search replacements", query, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move text => .Typed { id: FIND, text } }
+        v.on_key(.Escape, ui.Mods {}, .Typed { id: FIND, text: "" })
+    }
+    let shown = matching(s.store.replacements, query)
+    if shown.is_empty() { paragraph(mut v, "none", "No matches", f.p.muted, font(f.small, ui.FACE_REGULAR)); return }
+    written_box(s, mut v, f, shown, w)
+}
+
+/// Where a new entry applies, and the button that adds it.
+priv fn place_and_add(s: App, mut v: ui.View<Msg>, f: Frame, names_apps: bool) {
+    let places: Vec<(str, str)> = [("", EVERYWHERE)]
+    for name in keys_at(s.store.used, ["apps"]) { places.push((name.clone(), name.clone())) }
+    choice(s, mut v, f, NEW_APP, "App for the new replacement", places, if names_apps { s.replacement_app() } else { "" }, names_apps, 150.0) { value => .Keep { id: NEW_APP, value: value.clone() } }
+    button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddReplacement })
+}
+
+/// How a group is laid out: the lines of its name, and its phrases in rows.
+priv struct Laid { lines: Vec<(u64, u64)>, chips: Vec<Vec<u64>>, height: f32 }
+
+/// The width of `text`; `one` is that of an ASCII character, which all share in this face. The toolkit
+/// remembers too few texts to measure each of a thousand every time.
+priv fn mono_width(mut v: ui.View<Msg>, text: str, one: f32) -> f32 {
+    if text.is_ascii() { text.len().to_f32() * one } else { v.measure_text(text, font(13.0, ui.FACE_MONO)) }
+}
+
+priv fn lay_out(mut v: ui.View<Msg>, g: Written, w: f32, one: f32) -> Laid {
+    let room = w - APP_WIDTH - 8.0
+    let lines = if mono_width(mut v, g.written, one) <= room { [(0u64, g.written.len())].to_vec() } else {
+        // Characters that are not ASCII may be twice as wide.
+        wrap(g.written, room) { from, to => if to - from == 1 { one } else { one * 2.0 } }
+    }
+    let chips: Vec<Vec<u64>> = []
+    let x: f32 = 0.0
+    for i in 0..g.heard.len() {
+        let chip = std.num.min(mono_width(mut v, g.heard[i].heard, one) + 40.0, w)
+        if chips.is_empty() || x + chip > w { chips.push([]); x = 0.0 }
+        let row = chips.pop() ?? []
+        row.push(i)
+        chips.push(row)
+        x += chip + CHIP_GAP
+    }
+    let height = 2.0 * EDGE + lines.len().to_f32() * TEXT_LINE + chips.len().to_f32() * (CHIP + CHIP_GAP) + 1.0
+    Laid { lines, chips, height }
+}
+
+/// The groups in a box that scrolls by itself. Only those in sight are drawn, however many there are.
+priv fn written_box(s: App, mut v: ui.View<Msg>, f: Frame, groups: Vec<Written>, w: f32) {
+    let one = v.measure_text("0", font(13.0, ui.FACE_MONO))
+    let inner = w - 2.0 - 24.0 - BAR
+    let laid: Vec<Laid> = []
+    let tops: Vec<f32> = []
+    let total: f32 = 0.0
+    for g in groups {
+        let l = lay_out(mut v, g, inner, one)
+        tops.push(total)
+        total += l.height
+        laid.push(l)
+    }
+    let view = std.num.min(total, BOX_HEIGHT)
+    let most = total - view
+    let top = std.num.min(s.replacements_at, most)
+    let first: u64 = 0
+    while first + 1 < groups.len() && tops[first + 1] <= top - BEYOND { first += 1 }
+    let end = first
+    while end < groups.len() && tops[end] < top + view + BEYOND { end += 1 }
+    let edge = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(f.p.line_soft), clip_children: true, pad: ui.Insets.all(1.0) })
+    v.row("replaced", ui.Box { h: .Fixed { pt: view + 2.0 }, style: edge }) { mut v =>
+        // The list starts at the first group drawn, which is above the box's edge.
+        v.list("groups", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top: tops[first] - top, count: groups.len(), ..ui.ListAt.none() }) { mut v =>
+            let list = v.scope_id()
+            let before: Option<Place> = if first > 0 { .Some(place_of(list, groups[first - 1], laid[first - 1], tops[first - 1], groups[first - 1].heard.len() - 1)) } else { .None }
+            for i in first..end {
+                let g = groups[i]
+                let own: Vec<Place> = []
+                for k in 0..g.heard.len() { own.push(place_of(list, g, laid[i], tops[i], k)) }
+                let next: Option<Place> = if i + 1 < groups.len() { .Some(place_of(list, groups[i + 1], laid[i + 1], tops[i + 1], 0)) } else { .None }
+                let after: Vec<ui.Id> = []
+                for k in 0..g.heard.len() {
+                    after.push(if g.heard.len() > 1 {
+                        let left = g.clone()
+                        let _ = left.heard.try_remove(k)
+                        place_of(list, left, lay_out(mut v, left, inner, one), tops[i], std.num.min(k, left.heard.len() - 1)).id
+                    } else if next is .Some(p) { p.id } else if before is .Some(p) { p.id }
+                    else if s.draft(FIND, "").is_empty() { s.field_place(1, "stt.replacements", "add", "new.heard") }
+                    else { s.field_place(1, "stt.replacements", "", FIND) })
+                }
+                let last = own[own.len() - 1]
+                written(mut v, f, g, laid[i], i > 0, Around { before, own, next, after }, Sight { top, view })
+                before = .Some(last)
+            }
+        }
+        if most > 0.0 { scroll_bar(s, mut v, f, view, total, top) }
+    }
+    v.describe(0u8, "Replacements")
+    v.on_input { move e =>
+        let to = match e.kind {
+            .Wheel { dy, .. } => top + dy
+            .Key { key, .. } => scrolled(key, top, view, most)
+            _ => top
+        }
+        // At its end the page scrolls on.
+        if clamped(to, most) == top { .Pass } else { .Send(.ScrollReplacements { to: clamped(to, most) }) }
+    }
+}
+
+/// A button that removes a phrase, and how far down the list it is.
+@derive(Copy)
+priv struct Place { id: ui.Id, y: f32 }
+
+/// The buttons of a group and those beside it, and where the focus goes once each phrase is removed.
+priv struct Around { before: Option<Place>, own: Vec<Place>, next: Option<Place>, after: Vec<ui.Id> }
+
+/// The part of the list that shows.
+@derive(Copy)
+priv struct Sight { top: f32, view: f32 }
+
+/// Where the list has to be scrolled to for a button at `y` to show, with the name above it when the list moves up.
+priv fn Sight.with(s: Sight, y: f32) -> f32 {
+    let below = y + CHIP + 2.0 * EDGE - s.view
+    if y < s.top { std.num.max(0.0f32, y - TEXT_LINE - 2.0 * EDGE) } else { std.num.max(s.top, below) }
+}
+
+/// The button that removes the phrase `k` of a group in the box `list` that starts at `top`.
+priv fn place_of(list: ui.Id, g: Written, l: Laid, top: f32, k: u64) -> Place {
+    let row: u64 = 0
+    for n in 0..l.chips.len() { if l.chips[n].contains(k) { row = n } }
+    let y = top + 1.0 + EDGE + l.lines.len().to_f32() * TEXT_LINE + row.to_f32() * (CHIP + CHIP_GAP) + CHIP_GAP
+    Place { id: list.child(g.key()).index(row).child("chip ${g.heard[k].heard}").child("remove"), y }
+}
+
+/// The key of a group in the box.
+priv fn Written.key(g: Written) -> str { "${g.app}: ${g.written}" }
+
+priv fn written(mut v: ui.View<Msg>, f: Frame, g: Written, l: Laid, lined: bool, around: Around, sight: Sight) {
+    let face = font(13.0, ui.FACE_MONO)
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(f.p.border), clip_children: true })
+    let hit = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(f.p.danger_hover), color: .Some(f.p.danger), font: font(14.0, ui.FACE_REGULAR), text_align: .Some(.Center) })
+    let place = if g.app.is_empty() { "" } else { " in ${g.app}" }
+    v.col(g.key(), ui.Box { h: .Fixed { pt: l.height }, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        if lined { line(mut v, f, "line") } else { gap(mut v, "line", 1.0) }
+        gap(mut v, "above", EDGE)
+        v.row("name", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.col("lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for n in 0..l.lines.len() {
+                    let (from, to) = l.lines[n]
+                    v.row_ix(n, ui.Box { h: .Fixed { pt: TEXT_LINE }, align: .Center }) { mut v => label(mut v, "text", g.written[from..to], f.p.text, face) }
+                }
+            }
+            v.row("app", ui.Box { w: .Fixed { pt: APP_WIDTH }, h: .Fixed { pt: TEXT_LINE }, align: .Center }) { mut v =>
+                v.space()
+                label(mut v, "text", if g.app.is_empty() { EVERYWHERE } else { g.app }, f.p.muted, font(13.0, ui.FACE_REGULAR))
+            }
+        }
+        for n in 0..l.chips.len() {
+            gap(mut v, "above $n", CHIP_GAP)
+            v.row_ix(n, ui.Box { h: .Fixed { pt: CHIP }, gap: CHIP_GAP }) { mut v =>
+                for i in l.chips[n] {
+                    let heard = g.heard[i].heard
+                    v.row("chip $heard", ui.Box { w: .Hug, h: .Fixed { pt: CHIP }, gap: 4.0, align: .Center, style: st, pad: ui.Insets { left: 9.0, top: 1.0, right: 2.0, bottom: 1.0 } }) { mut v =>
+                        label(mut v, "heard", heard, f.p.text, face)
+                        v.button_box("remove", "×", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, hit, .Act { act: .RemoveReplacement { at: g.heard[i].at, then: around.after[i] } })
+                        v.describe(0u8, "Remove replacement for $heard$place")
+                        // The toolkit's own Tab skips what is out of sight.
+                        let back: Option<Place> = if i > 0 { .Some(around.own[i - 1]) } else { around.before }
+                        let on: Option<Place> = if i + 1 < around.own.len() { .Some(around.own[i + 1]) } else { around.next }
+                        let to = sight.with(around.own[i].y)
+                        v.on_input { move e => match e.kind {
+                            .Focus => if to == sight.top { .Pass } else { .Send(.ScrollReplacements { to }) }
+                            .Key { key: .Tab, .. } => match if e.mods.shift { back } else { on } {
+                                .Some(p) => .Send(.FocusReplacement { id: p.id, to: sight.with(p.y) })
+                                .None => .Pass
+                            }
+                            _ => .Pass
+                        } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The bar beside the groups. It is dragged, and moves with the arrow and page keys.
+priv fn scroll_bar(s: App, mut v: ui.View<Msg>, f: Frame, view: f32, total: f32, top: f32) {
+    let most = total - view
+    let thumb = std.num.max(28.0f32, view * view / total)
+    let y = (view - thumb) * top / most
+    let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let st = v.style(ui.Style { radius: 3.0, bg: .Some(f.p.field_edge), hover_bg: .Some(f.p.muted), focus_for: v.scope_id().child("bar") })
+    v.col("bar", ui.Box { w: .Fixed { pt: BAR }, h: .Fill, style: hit, pad: ui.Insets { left: 3.0, top: y, right: 3.0, bottom: 0.0 } }) { mut v =>
+        v.rect("thumb", ui.Box { w: .Fill, h: .Fixed { pt: thumb }, style: st })
+    }
+    v.describe(0u8, "Scroll the replacements")
+    let held = s.replacements_held
+    v.on_input { move e =>
+        let to = match e.kind {
+            .Down { .. } => {
+                let grip = if e.y >= y && e.y <= y + thumb { e.y - y } else { thumb / 2.0 }
+                return .Send(.HoldReplacements { grip, to: clamped((e.y - grip) * most / (view - thumb), most) })
+            }
+            .Move => { let .Some(grip) = held else { return .Pass }; (e.y - grip) * most / (view - thumb) }
+            .Up { .. } | .Cancel => return .Send(.LetGoReplacements)
+            .Key { key, .. } => scrolled(key, top, view, most)
+            _ => top
+        }
+        if clamped(to, most) == top { .Pass } else { .Send(.ScrollReplacements { to: clamped(to, most) }) }
+    }
+}
+
+/// Where a key scrolls the list to.
+priv fn scrolled(key: ui.KeyIn, top: f32, view: f32, most: f32) -> f32 {
+    match key {
+        .Up => top - 40.0
+        .Down => top + 40.0
+        .PageUp => top - view
+        .PageDown => top + view
+        .Home => 0.0
+        .End => most
+        _ => top
+    }
+}
+
+priv fn clamped(y: f32, most: f32) -> f32 { std.num.max(0.0f32, std.num.min(y, most)) }

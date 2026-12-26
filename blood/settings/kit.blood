@@ -23,7 +23,7 @@ pub fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
 /// Where the field `id` is drawn: in the row `row` of the group `group` of the open page, inside `within`.
 pub fn App.field_place(s: App, group: u64, row: str, within: str, id: str) -> ui.Id {
     let at = ui.key("window").child("body").child("main ${s.visit + 1}").child("column").child(s.page).child("card $group").child(row).child("lines")
-    for part in within.split(",") { at = at.child(part) }
+    if !within.is_empty() { for part in within.split(",") { at = at.child(part) } }
     at.child("box $id").child(id)
 }
 

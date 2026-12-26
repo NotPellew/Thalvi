@@ -72,7 +72,7 @@ priv const GERMAN_NUMBERS: [(str, str); 90] = [
 priv fn numbers_in(text: str, language: Option<str>, listed: [str]) -> str {
     let rules = Rules { words: Set.new(), language: language.clone() }
     rules.words = listed_words(listed) ?? Set.new()
-    rules.format(text)
+    rules.format(text, "")
 }
 
 /// The cases that come out wrong, as said and as written.

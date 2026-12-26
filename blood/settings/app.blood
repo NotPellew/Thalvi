@@ -54,6 +54,9 @@ pub struct App {
     login: LoginSwitch = LoginSwitch {}
     /// The startup entry is to be read, or changed first; the main loop does it.
     login_asked: Option<Option<bool>> = .None
+    /// How far the box of replacements is scrolled, and where its bar is held.
+    replacements_at: f32 = 0.0
+    replacements_held: Option<f32> = .None
     /// Scrolls the page to its top: a new page starts there.
     visit: u64 = 0
 }
@@ -65,7 +68,8 @@ pub enum Act {
     AddEnding
     RemoveWord { at: u64 }
     AddWord
-    RemoveReplacement { at: u64 }
+    /// `then` gets the focus.
+    RemoveReplacement { at: u64, then: ui.Id }
     AddReplacement
     RemoveSkipped { at: u64 }
     AddSkipped
@@ -116,6 +120,11 @@ pub enum Msg {
     Keep { id: str, value: str }
     Menu { id: str }
     Typed { id: str, text: str }
+    ScrollReplacements { to: f32 }
+    /// The bar beside the replacements is pressed `grip` below its top.
+    HoldReplacements { grip: f32, to: f32 }
+    LetGoReplacements
+    FocusReplacement { id: ui.Id, to: f32 }
     /// A draft that is saved when the field is left.
     TypedIn { field: Field, text: str }
     Done
@@ -285,7 +294,14 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             if id == "server.kind" { if s.server.take() is .Some(form) { s.edit_server(form.at, value) } }
         }
         .Menu { id } => s.menu = if s.menu == id { "" } else { id.clone() }
-        .Typed { id, text } => { s.drafts.insert(id.clone(), text.clone()) }
+        .Typed { id, text } => {
+            s.drafts.insert(id.clone(), text.clone())
+            if id == FIND { s.replacements_at = 0.0 }
+        }
+        .ScrollReplacements { to } => s.replacements_at = to
+        .HoldReplacements { grip, to } => { s.replacements_held = .Some(grip); s.replacements_at = to }
+        .LetGoReplacements => s.replacements_held = .None
+        .FocusReplacement { id, to } => { s.replacements_at = to; c.focus(id) }
         .TypedIn { field, text } => {
             s.drafts.insert(field.id.clone(), text.clone())
             s.typing = .Some(field.clone())
@@ -342,6 +358,7 @@ priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop
     s.page = page.clone()
     s.query = ""
     s.visit += 1
+    s.replacements_at = 0.0
     if page == "app" { s.login_asked = .Some(.None) }
     if page == "history" { s.load_history() }
     if page == "listening" { s.list_microphones() }
@@ -452,10 +469,19 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if texts_at(used, at("stt.phrases")).contains(word) { s.say("stt.phrases", false, "$word is already in the list."); return }
             if s.add("stt.phrases", text_value(word), "new.word") { c.focus(s.field_place(1, "stt.phrases", "add", "new.word")) }
         }
-        .RemoveReplacement { at: i } => s.remove_item("stt.replacements", i, true)
+        .RemoveReplacement { at: i, then } => {
+            let before = s.store.text.clone()
+            s.remove_item("stt.replacements", i, true)
+            if s.store.problem.is_empty() && s.store.text != before { c.focus(then) }
+        }
         .AddReplacement => {
             let rule = pair("heard", s.draft("new.heard", ""), "written", s.draft("new.written", ""))
-            if s.add("stt.replacements", (move rule).finish(), "new.heard new.written") { c.focus(s.field_place(1, "stt.replacements", "add", "new.heard")) }
+            let app = s.replacement_app()
+            if !app.is_empty() { rule.push("app", text_value(app)) }
+            if s.add("stt.replacements", (move rule).finish(), "new.heard new.written $FIND") {
+                s.replacements_at = 0.0
+                c.focus(s.field_place(1, "stt.replacements", "add", "new.heard"))
+            }
         }
         .RemoveSkipped { at: i } => s.remove_item("audio.skip", i, false)
         .SkipCurrentApp => {

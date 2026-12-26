@@ -7,8 +7,9 @@ pub struct Refused { reason: str }
 pub struct Ignored { key: str, reason: str }
 
 /// The settings Thalvi knows, in the order it reads them: a later one may depend on an earlier one.
-priv const KEYS: str = "wake cues ending_pause capture_limits endings stt apps scripts overlay microphone look color_scheme update_channel recordings history start_at_login show_in_menu keys desktop_control control_key audio writing gnome_paste"
+priv const KEYS: str = "wake cues ending_pause capture_limits endings apps stt scripts overlay microphone look color_scheme update_channel recordings history start_at_login show_in_menu keys desktop_control control_key audio writing gnome_paste"
 priv const MAX_LIST: u64 = 100
+priv const MAX_REPLACEMENTS: u64 = 1_000
 priv const LANGUAGES: str = " aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu "
 /// Digits, letters, Space, the function keys and AltGr: the keys Thalvi can bind.
 priv const FUNCTION_KEYS: str = " F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 "
@@ -156,7 +157,7 @@ priv fn check_key(key: str, v: std.json.Value, kept: std.json.Value) fails { Ref
             number(v, "limit", 1.0, 1000.0, true, "The history limit must be a whole number of entries from 1 to 1000.")?
         }
         "endings" => check_endings(v)?
-        "stt" => check_speech(v)?
+        "stt" => check_speech(v, kept)?
         "apps" => {
             need(v is .Object { .. }, "`apps` must be an object")?
             for name in keys_at(v, []) { check_app(name, member(v, name) ?? .Null)? }
@@ -230,7 +231,7 @@ priv fn check_endings(v: std.json.Value) fails { Refused } {
     need(actions.len() == 6, "Configure paste, write, submit, task, scratch, and cancel endings.")?
 }
 
-priv fn check_speech(v: std.json.Value) fails { Refused } {
+priv fn check_speech(v: std.json.Value, kept: std.json.Value) fails { Refused } {
     if v is .Null { return }
     object(v, "entries phrases replacements learn_from_corrections")?
     if !(member(v, "learn_from_corrections") is .Some(m) && m is .Null) { switches(v, "learn_from_corrections")? }
@@ -251,18 +252,35 @@ priv fn check_speech(v: std.json.Value) fails { Refused } {
     need(words.len() <= MAX_LIST, "The word list can hold at most 100 entries.")?
     for word in words { need(!blank(word) && chars(word.trim()) <= 40, "Each word list entry must be 1 to 40 characters.")? }
     let rules = list(v, "replacements")?
-    need(rules.len() <= MAX_LIST, "Replacements can hold at most 100 entries.")?
-    let heard: Vec<str> = []
+    need(rules.len() <= MAX_REPLACEMENTS, "Replacements can hold at most 1,000 entries.")?
+    let apps = keys_at(kept, ["apps"])
+    let known: Set<str> = Set.new()
+    let lost: Vec<(str, str)> = []
     for rule in rules {
-        object(rule, "heard written")?
+        object(rule, "heard written app")?
         let from = required_text(rule, "heard")?
         let to = required_text(rule, "written")?
         need(chars(from) >= 1 && chars(from) <= 60, "Heard phrases must be 1 to 60 characters.")?
         need(!opening_words(from).is_empty(), "A heard phrase must contain a letter or digit.")?
         need(chars(to) >= 1 && chars(to) <= 60, "Written replacements must be 1 to 60 characters.")?
-        for known in heard { need(!std.text.eq_fold(known, from), "Each heard phrase must be unique, ignoring case.")? }
-        heard.push(from)
+        let app = text(rule, "app", true)?
+        let place = if app is .Some(name) { "app $name" } else { "" }
+        need(known.insert("$place\u{0}${folded(from)}"), if app is .Some(name) { "Each heard phrase must be unique within $name, ignoring case." } else { "Each heard phrase must be unique, ignoring case." })?
+        if app is .Some(name) && !apps.contains(name) { lost.push((from, name.clone())) }
     }
+    if lost.is_empty() { return }
+    let (heard, gone) = lost[0].clone()
+    let others: u64 = 0
+    for (_, name) in lost[1..lost.len()] { if name == gone { others += 1 } }
+    if others == 0 { refuse("The replacement \"$heard\" still uses $gone. Remove that replacement or point it at another app first.")? }
+    refuse("The replacement \"$heard\" and $others more still use $gone. Remove those replacements or point them at another app first.")?
+}
+
+/// The same for texts that differ only in case.
+priv fn folded(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(std.text.fold_char(std.text.Char(c))) }
+    out
 }
 
 /// Checks one speech server as it is added or edited, whether or not it is in use.
