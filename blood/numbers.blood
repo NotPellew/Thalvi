@@ -262,7 +262,7 @@ priv fn english_number(words: [str]) -> Option<(u64, str)> {
 }
 
 /// The same for a reference.
-priv fn english_reference(words: [str]) -> Option<(u64, str)> {
+pub fn english_reference(words: [str]) -> Option<(u64, str)> {
     let .Some((value, used)) = english_prefix(words) else { return .None }
     let after = phrase_word(words, used)
     if after == "percent" { return .Some((used + 1, "$value%")) }

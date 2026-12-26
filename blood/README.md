@@ -37,7 +37,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
-  (`rules.blood`). Text with line breaks is only copied when a terminal is in front, unless it is submitted.
+  (`rules.blood`). A replacement with an `app`, the name of an entry in `apps`, applies only in that app, by its window class on
+  Linux and its program on Windows, and beats one for everywhere. The rest of a name that was said around it goes with it, so
+  "Gemini four Neon" is written once (`names.blood`). There can be 1,000 replacements. Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
   deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
 - **Sounds:** Thalvi's five, each with its own switch in the settings.
@@ -68,7 +70,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   words and order of Thalvi's settings in the Plain look, dark and light, and edits the same `desktop.json`. It changes only
   the settings that were edited, keeps what it does not know, refuses what Thalvi would refuse (`check.blood` repeats the rules of
   `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
-  copies and deletes saved dictations.
+  copies and deletes saved dictations. Replacements are grouped by what they write, in a box of their own with a search. It draws only
+  what is in sight, because the toolkit's scrolling column lays out every row, and its scroll bar is Blood's: the toolkit has none
+  (`settings/replacements.blood`). The file keeps one entry for each heard phrase.
 - **Recordings:** what the settings `recordings` (`metrics`, `text`, `audio`) switch on goes to `recordings` in Thalvi's data folder,
   in Thalvi's files and form, so that its own summary reads Blood's lines too; `"app":"blood"` marks them. A task of its own
   writes them (`record.blood`), so that dictating never waits. `capture.blood` follows one dictation, and `wake_stats.blood` the
@@ -113,7 +117,7 @@ itself (`linux/pulse.h`), so neither building nor dictating needs it.
 `linux/host_linux.c` chooses the desktop when `thalvi` starts and passes every call to its functions, all listed in
 `linux/desktop.h`: `hyprland_*` in the files above, `gnome_*` in `linux/*_gnome.c`. As in Thalvi itself, GNOME gives an app no
 keys and no name of the window in front. So the wake word starts a dictation, the text is copied, and corrections, pull requests,
-app styles and switching apps do not work. With `"gnome_paste": true` in the settings, GNOME asks once whether Thalvi may
+app styles, replacements for one app and switching apps do not work. With `"gnome_paste": true` in the settings, GNOME asks once whether Thalvi may
 press keys, and the text is then pasted into whatever has the focus. Overlay and clipboard go through XWayland, because a
 Wayland window would take the focus. Any other desktop gets a message, and `thalvi` ends.
 

@@ -26,21 +26,22 @@ pub fn set_to(move path: Vec<str>, move value: std.json.Value) -> Edit { Edit { 
 pub fn removal(move path: Vec<str>) -> Edit { Edit { path: move path, value: .None } }
 
 /// The value at `path`, if every step exists.
-pub fn lookup(root: std.json.Value, path: Vec<str>) -> Option<std.json.Value> {
-    let found = root.clone()
-    for step in path {
-        let next: Option<std.json.Value> = match found {
-            .Object { .. } => match found.get_view(step) { .Some(v) => .Some(v.to_owned()), .None => .None }
-            .List { items } => try {
-                let i = std.num.parse_u64(step)?
-                if i < items.len() { .Some(items[i].clone()) } else { .None }
-            } catch { std.Overflow { .. } | std.Malformed { .. } => .None }
-            _ => .None
+pub fn lookup(root: std.json.Value, path: Vec<str>) -> Option<std.json.Value> { lookup_from(root, path, 0) }
+
+/// Copies only what is found: the file may be long, and a page looks up many settings each time it is drawn.
+priv fn lookup_from(node: std.json.Value, path: Vec<str>, depth: u64) -> Option<std.json.Value> {
+    if depth == path.len() { return .Some(node.clone()) }
+    match node {
+        .Object { keys, values } => {
+            for k in 0..keys.len() { if keys[k] == path[depth] { return lookup_from(values[k], path, depth + 1) } }
+            .None
         }
-        let .Some(v) = next else { return .None }
-        found = v
+        .List { items } => {
+            let i = std.num.parse_u64(path[depth]) ?? return .None
+            if i < items.len() { lookup_from(items[i], path, depth + 1) } else { .None }
+        }
+        _ => .None
     }
-    .Some(found)
 }
 
 pub fn text_at(root: std.json.Value, path: Vec<str>, otherwise: str) -> str {

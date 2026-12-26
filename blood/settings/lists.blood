@@ -86,32 +86,6 @@ priv fn words(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     note(s, mut v, f, "stt.phrases", false)
 }
 
-priv fn arrow(mut v: ui.View<Msg>, f: Frame) { label(mut v, "arrow", "→", f.p.text, font(14.0, ui.FACE_REGULAR)) }
-
-priv fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
-    let rules = items_at(s.store.used, at("stt.replacements"))
-    if rules.len() > 0 {
-        v.col("list", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-            for i in 0..rules.len() {
-                let heard = text_at(rules[i], ["heard"], "")
-                v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    paragraph(mut v, "heard", heard, f.p.text, mono(13.0))
-                    arrow(mut v, f)
-                    paragraph(mut v, "written", text_at(rules[i], ["written"], ""), f.p.text, mono(13.0))
-                    icon_button(mut v, f, "remove", "Remove replacement for $heard", .Act { act: .RemoveReplacement { at: i } })
-                }
-            }
-        }
-    }
-    v.row("add", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        draft_field(s, mut v, f, "new.heard", "Heard phrase", "Heard", .Fill, .Act { act: .AddReplacement })
-        arrow(mut v, f)
-        draft_field(s, mut v, f, "new.written", "Written replacement", "Written", .Fill, .Act { act: .AddReplacement })
-        button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddReplacement })
-    }
-    note(s, mut v, f, "stt.replacements", false)
-}
-
 priv const CURRENT_APP: str = "Add the app you're in now"
 
 priv fn skipped(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {

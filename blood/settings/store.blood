@@ -10,6 +10,8 @@ pub struct Store {
     root: std.json.Value = .Null
     /// What Thalvi makes of it: without the settings it ignores, and with its lists of defaults filled in.
     used: std.json.Value = .Null
+    /// The replacements in it, grouped. A page draws them often, and they can be many.
+    replacements: Vec<Written> = []
     ignored: Vec<Ignored> = []
     /// Why the file cannot be read; empty when it can.
     problem: str = ""
@@ -69,6 +71,7 @@ priv fn Store.settle(mut s: Store) {
         while lookup(used, [i.key.clone()]) is .Some(_) { used = edited(used, removal([i.key.clone()])) }
     }
     for list in ["endings", "stt.entries", "keys", "wake.capture.model"] { used = with_defaults(used, list) }
+    s.replacements = grouped_replacements(used)
     s.used = move used
 }
 

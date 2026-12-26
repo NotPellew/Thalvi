@@ -33,7 +33,8 @@ priv struct Script {
 
 pub struct Tasks { priv scripts: Vec<Script> }
 
-priv fn lines_of(json: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+/// The names in a list of the settings, a line each.
+pub fn lines_of(json: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
     let out = ""
     if json.opt_field(key)? is .Some(names) {
         let rest = names
