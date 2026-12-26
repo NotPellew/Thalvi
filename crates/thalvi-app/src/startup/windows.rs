@@ -100,7 +100,8 @@ pub fn disable<A>(_: &A) -> Result<(), String> {
 }
 
 /// Without administrator rights the machine's keys cannot be opened for writing, and the entry
-/// stays. An off toggle for it moves to the user's, so that no restore overrides it.
+/// stays. While the user has no entry, its off toggle moves to theirs, so that no restore
+/// overrides it.
 pub fn remove_machine_entry() {
     let Ok(run) = LOCAL_MACHINE.options().read().write().open(RUN_KEY) else {
         return;
@@ -112,6 +113,7 @@ pub fn remove_machine_entry() {
         && let Ok(toggle) = toggles.get_value(APP_NAME)
     {
         if is_off(&toggle)
+            && matches!(user_entry_exists(), Ok(false))
             && let Err(error) = CURRENT_USER
                 .create(KEY)
                 .and_then(|key| key.set_value(APP_NAME, &toggle))
@@ -377,6 +379,11 @@ mod tests {
                 assert_eq!(entries(), (true, true));
                 assert_eq!(restore(&Login, true, BuildKind::Release), Ok(()));
                 deny_machine_writes(root, "RemoveAccessRule");
+
+                // As administrator, the old entry goes and the user's own stays on.
+                assert_eq!(restore(&Login, true, BuildKind::Release), Ok(()));
+                assert_eq!(entries(), (false, true));
+                assert_eq!(is_enabled(&Login), Ok(true));
             },
         );
     }
