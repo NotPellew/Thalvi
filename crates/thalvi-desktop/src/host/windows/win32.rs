@@ -687,7 +687,7 @@ impl Win32 for Real {
             return 0;
         };
         // SAFETY: `inputs` is a valid slice of INPUT structures and `size` is the size of one.
-        unsafe { SendInput(&inputs, size) as usize }
+        unsafe { SendInput(&inputs, size) as usize }.min(events.len())
     }
 
     fn clipboard_sequence(&self) -> u32 {
