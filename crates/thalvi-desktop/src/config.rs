@@ -1040,7 +1040,41 @@ fn load_with(
             ));
             ignored.sort_by_key(|(position, _)| *position);
             kept.remove("keys");
-            config = built(&kept)?;
+            // The default rows can conflict with the Control key; the dictation keys win, so
+            // the Control key setting is set aside with the usual notice.
+            loop {
+                match built(&kept) {
+                    Ok(built_config) => {
+                        config = built_config;
+                        break;
+                    }
+                    Err(error) => {
+                        let key = ["control_key", "desktop_control"]
+                            .into_iter()
+                            .find(|key| kept.contains_key(*key));
+                        let Some(key) = key else {
+                            return Err(error);
+                        };
+                        let reason = match &error {
+                            ConfigError::InvalidFile { source, .. } => source.to_string(),
+                            _ => error.to_string(),
+                        };
+                        let position = top
+                            .keys()
+                            .position(|name| name == key)
+                            .unwrap_or_default();
+                        ignored.push((
+                            position,
+                            IgnoredSetting {
+                                key: key.to_owned(),
+                                reason,
+                            },
+                        ));
+                        ignored.sort_by_key(|(position, _)| *position);
+                        kept.remove(key);
+                    }
+                }
+            }
             check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
                 path: path.to_owned(),
                 source,
@@ -2462,6 +2496,28 @@ mod tests {
         assert_eq!(ignored[0].key, "keys");
         assert!(
             ignored[0].reason.contains("F1 to F12"),
+            "{}",
+            ignored[0].reason
+        );
+
+        // The default rows restored after the fallback can conflict with the Control key; the
+        // dictation keys win, so the Control key setting is set aside and the app starts.
+        let json = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "Alt+KeyA"}], "control_key": "F9", "desktop_control": true}"#;
+        let LoadedConfig {
+            config,
+            unreadable: ignored,
+            ..
+        } = load_with(path, json, &HYPRLAND(), refuses_other)
+            .unwrap_or_else(|error| panic!("unbindable keys with a Control key conflict should start: {error}"));
+        assert_eq!(config.keys, default_keys(&HYPRLAND()));
+        assert!(config.desktop_control);
+        assert_eq!(config.control_key, KeyName::f11());
+        assert_eq!(ignored.len(), 2, "{ignored:?}");
+        // serde_json::Map sorts keys alphabetically, so control_key (position 0) precedes keys.
+        assert_eq!(ignored[0].key, "control_key");
+        assert_eq!(ignored[1].key, "keys");
+        assert!(
+            ignored[0].reason.contains("F9 is already assigned"),
             "{}",
             ignored[0].reason
         );
