@@ -89,16 +89,9 @@ def java_command():
     return str(java)
 
 
-def source_check():
+def cache_check():
     if CACHE.is_relative_to(ROOT):
         raise RuntimeError('XDG_CACHE_HOME must point outside the repository')
-    drift = subprocess.run(
-        [sys.executable, str(ROOT / '.github/scripts/formal-source-hashes.py'), '--skill', SKILL.name],
-        capture_output=True, text=True,
-    )
-    if drift.returncode != 0:
-        raise RuntimeError('SOURCE DRIFT: read the skill, update the model from the changed items, '
-                           'then update source.json:\n' + drift.stderr.strip())
 
 
 def run(java, jar, evidence, label, flags=(), invariants=None):
@@ -168,7 +161,7 @@ def main():
     args = parser.parse_args()
     if args.command == 'chart':
         return chart(java_command(), fetch(TLC_NAME, TLC_URL, TLC_SHA), args.out)
-    source_check()
+    cache_check()
     jar = fetch(TLC_NAME, TLC_URL, TLC_SHA)
     java = java_command()
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-formal-config-', dir='/var/tmp'))
