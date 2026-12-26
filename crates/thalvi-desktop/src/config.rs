@@ -1059,10 +1059,7 @@ fn load_with(
                             ConfigError::InvalidFile { source, .. } => source.to_string(),
                             _ => error.to_string(),
                         };
-                        let position = top
-                            .keys()
-                            .position(|name| name == key)
-                            .unwrap_or_default();
+                        let position = top.keys().position(|name| name == key).unwrap_or_default();
                         ignored.push((
                             position,
                             IgnoredSetting {
@@ -2507,8 +2504,9 @@ mod tests {
             config,
             unreadable: ignored,
             ..
-        } = load_with(path, json, &HYPRLAND(), refuses_other)
-            .unwrap_or_else(|error| panic!("unbindable keys with a Control key conflict should start: {error}"));
+        } = load_with(path, json, &HYPRLAND(), refuses_other).unwrap_or_else(|error| {
+            panic!("unbindable keys with a Control key conflict should start: {error}")
+        });
         assert_eq!(config.keys, default_keys(&HYPRLAND()));
         assert!(config.desktop_control);
         assert_eq!(config.control_key, KeyName::f11());
