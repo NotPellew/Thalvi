@@ -824,8 +824,8 @@ mod tests {
         assert_eq!(
             host_ok.run.commands(),
             [
-                "gio open https://github.com/NotPellew/Thalvi",
-                "gio open /home/me/My Notes"
+                "detached gio open https://github.com/NotPellew/Thalvi",
+                "detached gio open /home/me/My Notes"
             ]
         );
     }

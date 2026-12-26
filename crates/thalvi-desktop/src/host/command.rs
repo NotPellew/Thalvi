@@ -1,6 +1,7 @@
 //! Runs desktop tools as child processes with a time limit; the seam the Linux hosts are tested through.
 
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -131,8 +132,11 @@ fn kept_stderr(mut pipe: std::process::ChildStderr) -> mpsc::Receiver<Vec<u8>> {
 
 /// Starts `program` with `args` as a detached process Thalvi never ends.
 ///
-/// Returns the child once the program has started; dropping it leaves the process running.
-/// A program that cannot start, or exits within [`START_GRACE`] with an error, gives an error.
+/// The process leads its own process group, so a signal to Thalvi's group (such as Ctrl+C in a
+/// terminal) does not reach it, and its stdin, stdout and stderr go to the null device, so it
+/// never blocks on or is ended by a pipe Thalvi owns. Returns the child once the program has
+/// started; dropping it leaves the process running. A program that cannot start, or exits within
+/// [`START_GRACE`] with an error, gives an error.
 fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
     let failed = |reason| CommandError::Failed {
         program: program.to_owned(),
@@ -142,7 +146,8 @@ fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
@@ -151,12 +156,9 @@ fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
                 failed(None)
             }
         })?;
-    let stderr = child.stderr.take().map(kept_stderr);
     std::thread::sleep(START_GRACE);
     match child.try_wait() {
-        Ok(Some(status)) if !status.success() => {
-            Err(failed(stderr.and_then(|receiver| reason(&receiver))))
-        }
+        Ok(Some(status)) if !status.success() => Err(failed(None)),
         Ok(Some(_) | None) => Ok(child),
         Err(_) => Err(failed(None)),
     }
@@ -280,10 +282,23 @@ mod tests {
         );
     }
 
+    /// The process group of `pid`, read from /proc; field 5 after the command name.
+    fn process_group(pid: u32) -> Option<u32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_comm = stat.rfind(')')? + 2;
+        stat[after_comm..].split_whitespace().nth(2)?.parse().ok()
+    }
+
     #[test]
     fn a_detached_program_is_never_ended_and_one_that_fails_at_once_is_an_error() {
         // A program that stays open is still running after the old 8-second limit.
         let mut child = spawn_detached("sleep", &["60"]).expect("sleep starts");
+        // It leads its own process group, so a signal to Thalvi's group does not reach it.
+        assert_ne!(
+            process_group(child.id()),
+            process_group(std::process::id()),
+            "the detached program is not in Thalvi's process group"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(9);
         loop {
             assert!(

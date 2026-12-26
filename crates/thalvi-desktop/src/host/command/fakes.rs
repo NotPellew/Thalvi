@@ -61,7 +61,10 @@ impl CommandRunner for FakeRunner {
             .map(str::to_owned)
             .collect();
         let reply = (self.reply)(&command, None);
-        self.calls.lock().unwrap().push((command, None));
+        // Record detached starts with a marker, so a test can tell them apart from `run`.
+        let mut recorded = vec!["detached".to_owned()];
+        recorded.extend(command);
+        self.calls.lock().unwrap().push((recorded, None));
         reply.map(|_| ())
     }
 }
