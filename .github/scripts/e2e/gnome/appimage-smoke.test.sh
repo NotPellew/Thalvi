@@ -75,6 +75,7 @@ for entry in appimage-smoke spoken-endings; do
     echo "$entry does not use shared unmount teardown" >&2
     exit 1
   fi
+  # shellcheck disable=SC2016 # literal string being matched, not an expansion
   if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/models-ready"' "$dir/$entry"; then
     echo "$entry does not use the shared models-ready check" >&2
     exit 1
@@ -121,6 +122,7 @@ CASES
 
 # The shared models-ready check: every pinned file at its pinned size, and nothing less.
 # Sizes come from models_pinned, which reads models.rs — the same source models_ready uses.
+# shellcheck disable=SC1091 # sourced at runtime from the same directory
 source "$dir/models-ready"
 
 root=$(cd "$dir/../../../.." && pwd)
