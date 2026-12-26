@@ -3,8 +3,8 @@
 #
 #   .github/scripts/perf-ab [--base <rev>] [--head <rev>] [--rounds N] [--update-pr <number>]
 #
-# The base defaults to origin/main, the head to the working tree with its edits. Each is built in release under
-# `dev-job`, then every round starts each build in a fresh sandbox of the verify-thalvi Hyprland rig
+# The base defaults to origin/main, the head to the working tree with its edits. Each is built in release with
+# `try --local`, then every round starts each build in a fresh sandbox of the verify-thalvi Hyprland rig
 # (.agents/skills/verify-thalvi/desktop.md), whose model store must hold the default on-device model.
 # --update-pr also writes the table into the PR's description, in a block of its own.
 #
@@ -36,10 +36,10 @@ await() {
 
 # Builds the app in SOURCE into OUT, with the library it loads from its own folder.
 build() {
-  local name=$1 source=$2 out=$3
+  local source=$1 out=$2
   mkdir "$out"
   # shellcheck disable=SC2016 # expands inside the job
-  (cd "$source" && dev-job run --name "perf-ab-$name" -- bash -euc '
+  (cd "$source" && "$root/.github/scripts/try" --local -- bash -euc '
     npm ci --prefix crates/thalvi-app/ui
     npm run build --prefix crates/thalvi-app/ui
     cargo build --release --locked -p thalvi-app
@@ -282,8 +282,8 @@ main() {
     head=$(commit HEAD)
     [[ -z $(git -C "$root" status --porcelain) ]] || head+=' + edits'
   fi
-  build base "$scratch/base-source" "$scratch/base"
-  build head "$head_source" "$scratch/head"
+  build "$scratch/base-source" "$scratch/base"
+  build "$head_source" "$scratch/head"
 
   # Without this only the first start would wait for the disk.
   cat "${THALVI_RIG_BASE:-/var/tmp/thalvi-rig}"/models/nemotron_160ms.* > /dev/null
