@@ -25,6 +25,9 @@ mod update;
 mod updater;
 mod watch;
 
+#[cfg(test)]
+mod samples;
+
 pub use app::run;
 pub use overlay::{View, render_rgba};
 pub use status::{FailureKind, Status};

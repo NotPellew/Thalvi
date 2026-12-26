@@ -36,6 +36,7 @@ const NOT_RUNNING: &str =
 /// Asks the running app, prints one line and says whether the request was granted.
 #[must_use]
 pub fn run(request: &Request) -> ExitCode {
+    Desktop::attach_terminal();
     if *request == Request::Status {
         let reply = Desktop::send_request(&request.line(), BAR_WAIT);
         println!("{}", control::bar_json(reply));
