@@ -94,16 +94,22 @@ impl Style {
     /// The active scheme, falling back to the look's only scheme.
     #[must_use]
     pub fn scheme(&self, system_dark: bool) -> &Scheme {
+        if self.is_dark(system_dark) {
+            &self.dark
+        } else {
+            self.light.as_ref().unwrap_or(&self.dark)
+        }
+    }
+
+    /// Whether the active scheme is the dark one.
+    #[must_use]
+    pub fn is_dark(&self, system_dark: bool) -> bool {
         let dark = match self.color_scheme {
             ColorScheme::System => system_dark,
             ColorScheme::Light => false,
             ColorScheme::Dark => true,
         };
-        if dark {
-            &self.dark
-        } else {
-            self.light.as_ref().unwrap_or(&self.dark)
-        }
+        dark || self.light.is_none()
     }
 
     /// Applies a manual scheme to looks that offer both palettes.
@@ -334,6 +340,62 @@ mod tests {
             let dark = system.clone().with_color_scheme(ColorScheme::Dark);
             assert_eq!(light.scheme(true), system.scheme(false), "{look:?}");
             assert_eq!(dark.scheme(false), system.scheme(true), "{look:?}");
+        }
+    }
+
+    #[test]
+    fn a_manual_scheme_colours_the_whole_overlay_like_the_same_scheme_under_auto() {
+        for look in [Look::Plain, Look::Neon] {
+            let auto = Style::of(look);
+            for (manual, system_dark, auto_dark) in [
+                (ColorScheme::Dark, false, true),
+                (ColorScheme::Light, true, false),
+            ] {
+                let chosen = auto.clone().with_color_scheme(manual);
+                let got = overlay::Neon::resolve(&chosen, system_dark);
+                let want = overlay::Neon::resolve(&auto, auto_dark);
+                assert_eq!(
+                    got.recording, want.recording,
+                    "{look:?} {manual:?} recording"
+                );
+                assert_eq!(
+                    got.dictation, want.dictation,
+                    "{look:?} {manual:?} dictation"
+                );
+                assert_eq!(got.glass, want.glass, "{look:?} {manual:?} glass");
+                assert_eq!(got.card, want.card, "{look:?} {manual:?} card");
+                assert_eq!(got.line, want.line, "{look:?} {manual:?} line");
+                assert_eq!(got.fg, want.fg, "{look:?} {manual:?} fg");
+                assert_eq!(got.muted, want.muted, "{look:?} {manual:?} muted");
+                assert_eq!(got.accent, want.accent, "{look:?} {manual:?} accent");
+                assert_eq!(got.blue, want.blue, "{look:?} {manual:?} blue");
+                assert_eq!(got.shadow, want.shadow, "{look:?} {manual:?} shadow");
+                assert_eq!(got.effects, want.effects, "{look:?} {manual:?} effects");
+                assert_eq!(
+                    got.state.live, want.state.live,
+                    "{look:?} {manual:?} state.live"
+                );
+                assert_eq!(
+                    got.state.quiet, want.state.quiet,
+                    "{look:?} {manual:?} state.quiet"
+                );
+                assert_eq!(
+                    got.state.working, want.state.working,
+                    "{look:?} {manual:?} state.working"
+                );
+                assert_eq!(
+                    got.state.pending, want.state.pending,
+                    "{look:?} {manual:?} state.pending"
+                );
+                assert_eq!(
+                    got.state.done, want.state.done,
+                    "{look:?} {manual:?} state.done"
+                );
+                assert_eq!(
+                    got.state.failed, want.state.failed,
+                    "{look:?} {manual:?} state.failed"
+                );
+            }
         }
     }
 

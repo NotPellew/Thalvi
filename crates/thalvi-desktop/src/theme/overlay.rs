@@ -235,6 +235,7 @@ pub struct Neon {
 impl Neon {
     #[must_use]
     pub fn resolve(style: &Style, dark: bool) -> Self {
+        let dark = style.is_dark(dark);
         let scheme = style.scheme(dark);
         let line = Rgba::from(scheme.palette.border);
         let plain = style.look() == Look::Plain;

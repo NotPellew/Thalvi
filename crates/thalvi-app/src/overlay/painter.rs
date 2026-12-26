@@ -1029,6 +1029,54 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_scheme_draws_like_the_same_scheme_under_auto() {
+        use thalvi_desktop::config::ColorScheme;
+
+        for look in [Look::Plain, Look::Neon] {
+            let view = calm_view(capturing());
+            for (manual, system_dark, auto_dark) in [
+                (ColorScheme::Dark, false, true),
+                (ColorScheme::Light, true, false),
+            ] {
+                let auto = Arc::new(Style::of(look));
+                let chosen = Arc::new(Style::of(look).with_color_scheme(manual));
+                let mut manual_painter = Painter::new(1.0, chosen, system_dark).unwrap();
+                let mut auto_painter = Painter::new(1.0, auto, auto_dark).unwrap();
+                let got = manual_painter.draw(&view, view.clock).bgra.clone();
+                let want = auto_painter.draw(&view, view.clock).bgra.clone();
+                assert_eq!(
+                    got, want,
+                    "{look:?} {manual:?} on system dark={system_dark} differs from auto dark={auto_dark}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_manual_scheme_ignores_system_theme_changes() {
+        use thalvi_desktop::config::ColorScheme;
+
+        for look in [Look::Plain, Look::Neon] {
+            let view = calm_view(capturing());
+            for (manual, system_dark) in [(ColorScheme::Dark, false), (ColorScheme::Light, true)] {
+                let style = Arc::new(Style::of(look).with_color_scheme(manual));
+                let mut painter = Painter::new(1.0, Arc::clone(&style), system_dark).unwrap();
+                let before = painter.draw(&view, view.clock).bgra.clone();
+                assert!(painter.restyle(&style, !system_dark), "{look:?} {manual:?}");
+                assert_eq!(
+                    painter.restyles, 0,
+                    "{look:?} {manual:?}: system change rebuilt the skin"
+                );
+                let after = painter.draw(&view, view.clock).bgra.clone();
+                assert_eq!(
+                    before, after,
+                    "{look:?} {manual:?}: system change altered the frame"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_missing_family_falls_back_and_the_preview_uses_the_live_renderer() {
         let shown = calm_view(capturing());
         let look = Look::Holo;
