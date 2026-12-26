@@ -16,7 +16,7 @@
    a *.test.ts file must not pass a positive delay to setTimeout outside a clock-deadline poll
    or a fake clock installed by the test or its `beforeEach` hook. Comments and strings are ignored.
 5. A tracked file must not have a forbidden artifact extension (model weights, audio or video
-   captures, logs, screenshots) outside ALLOWED_ARTIFACTS.
+   captures, logs, screenshots) outside ALLOWED_ARTIFACTS and REFERENCE_IMAGE.
 6. Workflows, test files by name and Rust files under a tests/ directory must not embed a live
    paid-model API URL (http(s):// or ws(s):// on a known host, matched at an exact host boundary,
    so lookalike hosts do not hit); comments are ignored. A URL inside a Rust test body is reported
@@ -56,6 +56,12 @@ RUST_SLEEP_IMPORT = re.compile(
     r"\s*::\s*(?P<sleep>sleep(?:_until)?)\s*;"
 )
 RUST_LOOP_PREFIX = re.compile(r"(?:^|[;{}])\s*(?:'\w+\s*:\s*)?(?:loop|while\b[^{]*)\s*$")
+# A regular expression literal ends on its own line; a `/` in a character class or escaped does not end it.
+TS_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
+# Words, and the `!`, `++` and `--` that leave a value a value (or an operator an operator).
+TS_TOKEN = re.compile(r"[\w$]+|\+\+|--|!")
+# After these words, as after an operator, a `/` starts a regular expression instead of dividing.
+TS_BEFORE_REGEX = frozenset("await case delete do else in instanceof new of return throw typeof void yield".split())
 TS_TIMER_CALL = re.compile(r"\b(setTimeout|useFakeTimers|useRealTimers)\s*\(")
 TS_ARG_END = re.compile(r"[({\[,)]")
 TS_POSITIVE_DELAY = re.compile(r",\s*([1-9]\d*)\s*[,)]")
@@ -83,6 +89,8 @@ ALLOWED_ARTIFACTS = {
     "crates/thalvi-app/icons/icon.png",
     ".github/scripts/e2e/fixtures/dictation-feed.wav",
 }
+# The overlay's reference frames, which its goldens test compares against.
+REFERENCE_IMAGE = re.compile(r"crates/thalvi-app/tests/goldens/[^/]+\.png")
 
 HINT_UNRUN = "name it in a gate or workflow, or move it where a runner collects it"
 HINT_RETURN = 'mark it #[ignore = "<how to run it>"] and fail when its inputs are missing'
@@ -139,10 +147,11 @@ def rust_views(text: str) -> tuple[str, str]:
 
 
 def ts_views(text: str) -> tuple[str, str]:
-    """Same-length copies of text: comments blanked, and comments plus string and template literals blanked."""
+    """Same-length copies of text: comments blanked, and comments plus string, template and regex literals blanked."""
     code: list[str] = []
     masked: list[str] = []
     index = 0
+    regex_next = True
     while index < len(text):
         if text.startswith("//", index):
             end = text.find("\n", index)
@@ -157,15 +166,27 @@ def ts_views(text: str) -> tuple[str, str]:
         elif text[index] in "'\"`":
             quote = text[index]
             end = index + 1
-            while end < len(text) and text[end] != quote:
+            while end < len(text) and text[end] != quote and (quote == "`" or text[end] != "\n"):
                 end += 2 if text[end] == "\\" else 1
-            end = min(end + 1, len(text))
+            if end < len(text) and text[end] == quote:
+                end += 1
             code.append(text[index:end])
             masked.append(blank(text[index:end]))
+            regex_next = False
+        elif regex_next and (regex := TS_REGEX.match(text, index)):
+            end = regex.end()
+            code.append(text[index:end])
+            masked.append(blank(text[index:end]))
+            regex_next = False
         else:
-            end = index + 1
+            token = TS_TOKEN.match(text, index)
+            end = token.end() if token else index + 1
             code.append(text[index:end])
             masked.append(text[index:end])
+            if token and (token[0][0].isalnum() or token[0][0] in "_$"):
+                regex_next = token[0] in TS_BEFORE_REGEX
+            elif not token and not text[index].isspace():
+                regex_next = text[index] not in ")]"
         index = end
     return "".join(code), "".join(masked)
 
@@ -264,7 +285,7 @@ def code_view(name: str, text: str) -> str:
 def forbidden_artifacts(files: list[str]) -> list[str]:
     findings = []
     for name in files:
-        if name in ALLOWED_ARTIFACTS:
+        if name in ALLOWED_ARTIFACTS or REFERENCE_IMAGE.fullmatch(name):
             continue
         suffix = Path(name).suffix.lower()
         if suffix in FORBIDDEN_EXTENSIONS:
