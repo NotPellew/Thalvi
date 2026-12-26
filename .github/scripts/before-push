@@ -73,7 +73,7 @@ def check_commits(base_sha: str, head_sha: str) -> tuple[int, str]:
         try:
             code, output = run_command(f".githooks/commit-msg {msg_file!r}")
         finally:
-            os.unlink(msg_file)
+            Path(msg_file).unlink()
         if code:
             short = git("log", "-1", "--format=%h %s", sha)
             failures.append(f"commit {short}:\n{output}")

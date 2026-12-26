@@ -14,12 +14,12 @@ import importlib.machinery
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 # A caller can point Git at another checkout. Selection has to read this one.
 REDIRECTS = (
@@ -144,11 +144,11 @@ def discover(root):
     base = root / '.agents' / 'skills'
     if not base.is_dir():
         return []
-    skills = []
-    for skill in sorted(base.glob('formal-*')):
-        if skill.is_dir() and skill.name != 'formal-setup' and (skill / 'scripts' / 'check.py').is_file():
-            skills.append(skill)
-    return skills
+    return [
+        skill
+        for skill in sorted(base.glob('formal-*'))
+        if skill.is_dir() and skill.name != 'formal-setup' and (skill / 'scripts' / 'check.py').is_file()
+    ]
 
 
 def listed_items(root, skill):
@@ -191,7 +191,7 @@ def changed_blobs(root, base, head):
     fields = git(root, 'diff', '--raw', '--no-abbrev', '--no-renames', '-z', f'{base}...{head}', '--').split(b'\0')
     return {
         os.fsdecode(path): tuple(entry.decode().split()[2:4])
-        for entry, path in zip(fields[::2], fields[1::2])
+        for entry, path in zip(fields[::2], fields[1::2], strict=False)
     }
 
 
@@ -319,7 +319,7 @@ def main():
         print('skills=' + ','.join(skill.name for skill in chosen))
         return 0
     if summary and 'GITHUB_STEP_SUMMARY' in os.environ:
-        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as page:
+        with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as page:
             page.write(f'### Formal models\n\n{summary}\n')
     if not chosen:
         print('formal checks: no covered change; checkers not run')

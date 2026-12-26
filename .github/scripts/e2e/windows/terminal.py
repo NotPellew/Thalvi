@@ -6,15 +6,15 @@ Usage: terminal.py EXE APP_PID OUT_DIR, with EXE running normally as APP_PID.
 
 import csv
 import ctypes
-from ctypes import wintypes
 import msvcrt
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
-from threading import Thread
 import time
+from ctypes import wintypes
+from pathlib import Path
+from threading import Thread
 
 CTRL_C = "\x03"
 CREATE_NO_WINDOW = 0x08000000
