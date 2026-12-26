@@ -117,7 +117,7 @@
     "crates/thalvi-desktop/src/delivery.rs": {
       "items": {
         "Delivery::finish": "5d979655cc4a5a9799768ce6691ee09fe0f994f6d848f05c8a1c4fc45a3e0fab",
-        "Delivery::paste_in": "5c593c369cc5ec7f9cacc0798e3da7762f0b708b317e42177850fa6b278d7620",
+        "Delivery::paste_in": "8ed8a777a7f39ffac71e0223376f97b35292ccbb08c8f77fa89e6b4d5fe6eaed",
         "Delivery::call": "42f082e6ee63029ee179d4a9e5ce055b86b948d0077df4e8e77bcb1f2b0dbca3"
       }
     },
@@ -174,7 +174,7 @@
     },
     "crates/thalvi-app/src/runner/command.rs": {
       "items": {
-        "Runner::command": "bc0f4129ec3f33a33b5e7f0a7f2c8e1097909f5c694f3a8aeae0c9670c90f860",
+        "Runner::command": "1f2e04ad55beff88fa05a95e6fcb933d4114b20b35148bd565f81e5d8e330116",
         "Toggle::stop": "a7c9295313d99d2d6838881be6371821fcfa7daf4a1037f51082ce67b673fef7",
         "Toggle::revoke": "c466ca86dcee6ab0900b557df3f43ffd1dde58cf5425b992900ecb7a0f01d01b"
       }
