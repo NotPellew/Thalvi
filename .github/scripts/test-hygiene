@@ -408,10 +408,14 @@ def scan_rust(files: list[str]) -> tuple[list[str], dict[str, list[str]], set[st
             for left, right, binding in scoped_matches(masked, RUST_SLEEP_IMPORT)
         ]
         for test, line, start, end, paused in rust_tests(masked):
-            for index in early_returns(masked, start, end):
-                findings.append(f"{name}:{line_of(text, index)}: test {test} passes by returning early; {HINT_RETURN}")  # noqa: PERF401
-            for index in fixed_sleeps(masked, start, end, paused, imports):
-                findings.append(f"{name}:{line_of(text, index)}: test {test} sleeps for a fixed time; {HINT_SLEEP}")  # noqa: PERF401
+            findings.extend(
+                f"{name}:{line_of(text, index)}: test {test} passes by returning early; {HINT_RETURN}"
+                for index in early_returns(masked, start, end)
+            )
+            findings.extend(
+                f"{name}:{line_of(text, index)}: test {test} sleeps for a fixed time; {HINT_SLEEP}"
+                for index in fixed_sleeps(masked, start, end, paused, imports)
+            )
             for match in PAID_API_URL.finditer(code, start, end):
                 where = f"{name}:{line_of(text, match.start())}"
                 findings.append(f"{where}: test {test} embeds a paid API URL; {HINT_PAID_API}")
@@ -456,9 +460,8 @@ def ts_fixed_timeouts(masked: str, start: int, end: int, fake_clock: bool = Fals
     polls = []
     for loop in TS_WHILE.finditer(masked, start, end):
         condition_end = match_close(masked, loop.end() - 1)
-        if ts_deadline_guard(masked[loop.end():condition_end - 1]):  # noqa: SIM102
-            if block := BLOCK_START.match(masked, condition_end, end):
-                polls.append((block.end(), match_close(masked, block.end() - 1)))
+        if ts_deadline_guard(masked[loop.end():condition_end - 1]) and (block := BLOCK_START.match(masked, condition_end, end)):
+            polls.append((block.end(), match_close(masked, block.end() - 1)))
     for call in TS_TIMER_CALL.finditer(masked, start, end):
         if call[1] != "setTimeout":
             fake_clock = call[1] == "useFakeTimers"

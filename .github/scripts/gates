@@ -10,34 +10,19 @@ RUFF=(uv tool run ruff@0.17.3)
 components=(docs desktop-linux package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal windows-lint)
 
 # Prints every tracked shell script: by extension, a shell shebang on the first line, or a
-# `# shellcheck shell=` comment on the first line.
+# `# shellcheck shell=` comment on any line.
 shell_scripts() {
-  local file first
-  while IFS= read -r file; do
-    [[ -f $file ]] || continue
-    case $file in
-      *.sh|*.bash) printf '%s\n' "$file"; continue ;;
-    esac
-    first=$(head -1 "$file" 2>/dev/null | tr -d '\0')
-    case $first in
-      '#!'*sh*|*shellcheck\ shell=*) printf '%s\n' "$file" ;;
-    esac
-  done < <(git ls-files)
+  { git ls-files '*.sh' '*.bash'
+    git grep -nIE '^#!.*sh' | sed -n 's/:1:.*//p'
+    git grep -lIE '^# shellcheck shell='
+  } | sort -u
 }
 
 # Prints every tracked Python script under .github/scripts: by .py extension or a Python shebang.
 python_scripts() {
-  local file first
-  while IFS= read -r file; do
-    [[ -f $file ]] || continue
-    case $file in
-      *.py) printf '%s\n' "$file"; continue ;;
-    esac
-    first=$(head -1 "$file" 2>/dev/null | tr -d '\0')
-    case $first in
-      '#!'*python*) printf '%s\n' "$file" ;;
-    esac
-  done < <(git ls-files .github/scripts)
+  { git ls-files '.github/scripts/*.py'
+    git grep -nIE '^#!.*python' -- .github/scripts | sed -n 's/:1:.*//p'
+  } | sort -u
 }
 
 step() {

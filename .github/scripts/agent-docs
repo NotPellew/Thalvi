@@ -103,7 +103,7 @@ def check_routing(root: Path, errors: list[str]) -> None:
                 errors.append(f"routing row for {area!r} has a code entry that is not repo-relative: {entry!r}")
                 continue
             pattern = f"{entry}/**/*" if (root / entry).is_dir() else entry
-            matches = glob.iglob(pattern, root_dir=root, recursive=True, include_hidden=True)  # noqa: PTH207
+            matches = glob.iglob(pattern, root_dir=root, recursive=True, include_hidden=True)  # noqa: PTH207  # Path.glob lacks root_dir and include_hidden
             if not any((root / path).is_file() for path in matches):
                 errors.append(f"routing row for {area!r} names a path that matches no file: {entry}")
         link = DECISION_LINK.fullmatch(decisions)

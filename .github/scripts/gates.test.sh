@@ -107,6 +107,7 @@ cat > .github/scripts/by-shebang << 'EOF'
 ls "$1"
 EOF
 cat > .github/scripts/by-directive << 'EOF'
+# Helpers for the rig.
 # shellcheck shell=bash
 ls "$1"
 EOF
