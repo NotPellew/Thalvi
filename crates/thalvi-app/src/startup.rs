@@ -134,7 +134,7 @@ impl fmt::Display for StartupError {
             ),
             Self::EveryUser => write!(
                 f,
-                "An earlier version set Thalvi to start for every user of this computer, so an administrator has to turn that off. Run Thalvi as administrator once."
+                "An earlier version set Thalvi to start for every user of this computer, so an administrator has to turn that off. Quit Thalvi, then run it as administrator once."
             ),
             Self::Unavailable(reason) => f.write_str(reason),
             Self::NotKept { on: true } => write!(

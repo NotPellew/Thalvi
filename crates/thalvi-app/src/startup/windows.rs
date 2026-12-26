@@ -63,8 +63,8 @@ pub fn enable<A>(_: &A) -> Result<(), String> {
     entry()?.enable().map_err(|error| error.to_string())
 }
 
+/// `auto-launch` also removes the machine's entry where it may.
 pub fn disable<A>(_: &A) -> Result<(), String> {
-    remove_machine_entry();
     entry()?.disable().map_err(|error| error.to_string())
 }
 
