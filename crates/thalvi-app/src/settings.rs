@@ -1998,104 +1998,107 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn a_start_moves_every_plaintext_key_or_leaves_the_file_and_says_why() {
-        // High risk: a key that is in neither place is lost.
+    /// A start on a file with plaintext keys, with the key of `home` stored as `old` before.
+    struct Move {
+        case: &'static str,
+        file: String,
+        fault: Fault,
+        stored: &'static [(&'static str, &'static str)],
+        /// Why nothing moved.
+        refusal: Option<&'static str>,
+    }
+
+    fn moves() -> Vec<Move> {
+        const ALL: &[(&str, &str)] =
+            &[("home", "h-key"), ("office", "o-key"), ("writing", "w-key")];
+        const OLD: &[(&str, &str)] = &[("home", "old")];
         let plain = |key: &str| json!({"api_key": key});
+        let (stored, none) = (json!({"key": "keyring"}), json!({}));
         let all = keyed_file(&plain("h-key"), &plain("o-key"), &plain("w-key"));
-        let every: &[_] = &[("home", "h-key"), ("office", "o-key"), ("writing", "w-key")];
+        let changed = |pointer: &str, value: Value| {
+            let mut file = all.clone();
+            *file.pointer_mut(pointer).unwrap() = value;
+            file.to_string()
+        };
         let mut unreadable = all.clone();
         unreadable["ending_pause"] = json!({"paste": 9});
-        let mut broken_speech = all.clone();
-        broken_speech["stt"]["entries"][1]["address"] = json!("no address");
-        let mut same_id = all.clone();
-        same_id["stt"]["entries"][1]["id"] = json!("HOME");
-        let twice = all.to_string().replace(
-            r#""api_key":"h-key""#,
-            r#""api_key":"h-key","api_key":"other""#,
-        );
-        let half = keyed_file(&json!({"key": "keyring"}), &plain("o-key"), &json!({}));
-        let pasted = keyed_file(
-            &json!({"key": "keyring", "api_key": "h-key"}),
-            &json!({}),
-            &json!({}),
-        );
-        // (case, the file, what goes wrong, the keyring afterwards, why nothing moved)
-        type Case<'a> = (
-            &'a str,
-            String,
-            Fault,
-            &'a [(&'a str, &'a str)],
-            Option<&'a str>,
-        );
-        let old: &[_] = &[("home", "old")];
-        let cases: [Case; 10] = [
-            ("every key", all.to_string(), Fault::None, every, None),
-            (
-                "an unreadable setting",
-                unreadable.to_string(),
-                Fault::None,
-                every,
-                None,
-            ),
-            (
+        let pasted = json!({"key": "keyring", "api_key": "h-key"});
+        let twice = r#""api_key":"h-key","api_key":"other""#;
+        let moved = |case, file: String, stored| Move {
+            case,
+            file,
+            fault: Fault::None,
+            stored,
+            refusal: None,
+        };
+        let refused = |case, file: String, fault, reason| Move {
+            case,
+            file,
+            fault,
+            stored: OLD,
+            refusal: Some(reason),
+        };
+        vec![
+            moved("every key", all.to_string(), ALL),
+            moved("an unreadable setting", unreadable.to_string(), ALL),
+            moved(
                 "an unreadable server",
-                broken_speech.to_string(),
-                Fault::None,
-                every,
-                None,
+                changed("/stt/entries/1/address", json!("no address")),
+                ALL,
             ),
-            (
+            moved(
                 "one is stored already",
-                half.to_string(),
-                Fault::None,
+                keyed_file(&stored, &plain("o-key"), &none).to_string(),
                 &[("home", "old"), ("office", "o-key")],
-                None,
             ),
-            (
+            moved(
                 "a key pasted over a stored one",
-                pasted.to_string(),
-                Fault::None,
+                keyed_file(&pasted, &none, &none).to_string(),
                 &[("home", "h-key")],
-                None,
             ),
-            (
+            moved(
+                "nothing to move",
+                keyed_file(&stored, &none, &none).to_string(),
+                OLD,
+            ),
+            refused(
                 "the last write fails",
                 all.to_string(),
                 Fault::Write("writing"),
-                old,
-                Some("the disk is full"),
+                "the disk is full",
             ),
-            (
+            refused(
                 "a key is cut",
                 all.to_string(),
                 Fault::Cut("office"),
-                old,
-                Some("read back"),
+                "read back",
             ),
-            (
+            refused(
                 "two ids share an item",
-                same_id.to_string(),
+                changed("/stt/entries/1/id", json!("HOME")),
                 Fault::None,
-                old,
-                Some("one key would replace the other"),
+                "one key would replace the other",
             ),
-            (
+            refused(
                 "a repeated field",
-                twice,
+                all.to_string().replace(r#""api_key":"h-key""#, twice),
                 Fault::None,
-                old,
-                Some("“api_key” twice"),
+                "“api_key” twice",
             ),
-            (
-                "nothing to move",
-                keyed_file(&json!({"key": "keyring"}), &json!({}), &json!({})).to_string(),
-                Fault::None,
-                old,
-                None,
-            ),
-        ];
-        for (case, original, fault, expected, refusal) in cases {
+        ]
+    }
+
+    #[test]
+    fn a_start_moves_every_plaintext_key_or_leaves_the_file_and_says_why() {
+        // High risk: a key that is in neither place is lost.
+        for Move {
+            case,
+            file: original,
+            fault,
+            stored,
+            refusal,
+        } in moves()
+        {
             let keyring = FakeKeyring::default();
             let (store, dir) = store_with("moves", &keyring);
             keyring.set("home", "old").unwrap();
@@ -2112,7 +2115,7 @@ mod tests {
                 .map(|ignored| std::fs::read_to_string(ignored.backup).unwrap());
             let _ = std::fs::remove_dir_all(&dir);
 
-            assert_eq!(keyring.items(), items(expected), "{case}");
+            assert_eq!(keyring.items(), items(stored), "{case}");
             assert_eq!(kept, original, "{case}: an older copy is not rewritten");
             if let Some(reason) = refusal {
                 assert_eq!(file, original, "{case}");
@@ -2126,29 +2129,39 @@ mod tests {
                 assert!(!told.notice.contains("-key"), "{case}: {told:?}");
                 let shown = settings_json(&started.config).unwrap().to_string();
                 assert!(!shown.contains(Desktop::NO_KEYRING), "{case}: {shown}");
-                continue;
+            } else {
+                assert_moved(case, &original, &file, backup.as_deref(), &started.keys);
             }
-            for text in std::iter::once(&file).chain(&backup) {
-                assert!(!text.contains("-key\""), "{case}: {text}");
+        }
+    }
+
+    fn assert_moved(
+        case: &str,
+        original: &str,
+        file: &str,
+        backup: Option<&str>,
+        told: &[KeyNotice],
+    ) {
+        for text in std::iter::once(file).chain(backup) {
+            assert!(!text.contains("-key\""), "{case}: {text}");
+        }
+        let mut wanted: Value = serde_json::from_str(original).unwrap();
+        for (_, fields) in key_holders(&mut wanted) {
+            if fields.remove("api_key").is_some() {
+                fields.insert("key".to_owned(), json!("keyring"));
             }
-            let mut wanted: Value = serde_json::from_str(&original).unwrap();
-            for (_, fields) in key_holders(&mut wanted) {
-                if fields.remove("api_key").is_some() {
-                    fields.insert("key".to_owned(), json!("keyring"));
-                }
-            }
-            assert_eq!(
-                serde_json::from_str::<Value>(&file).unwrap(),
-                wanted,
-                "{case}"
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(file).unwrap(),
+            wanted,
+            "{case}: nothing else changes"
+        );
+        assert_eq!(told.len(), usize::from(file != original), "{case}");
+        for told in told {
+            assert!(
+                !told.failed && told.notice.contains("desktop.json.ignored-1"),
+                "{case}: {told:?}"
             );
-            assert_eq!(started.keys.len(), usize::from(file != original), "{case}");
-            for told in &started.keys {
-                assert!(
-                    !told.failed && told.notice.contains("desktop.json.ignored-1"),
-                    "{case}: {told:?}"
-                );
-            }
         }
     }
 

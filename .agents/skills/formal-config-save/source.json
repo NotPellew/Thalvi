@@ -4,6 +4,7 @@
       "Store::start",
       "Store::save",
       "Store::check",
+      "Store::replace",
       "Store::write",
       "Store::save_switches",
       "prepare",

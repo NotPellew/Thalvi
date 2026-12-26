@@ -15,7 +15,7 @@ Looks, settings, history, recordings, controls, errors and login.
   Without a store, keys stay in the file as `api_key` with a warning in Settings until a start finds a store.
   Why: backups and agents read the file. Rejected: an encrypted file, refusing keys without a store, moving keys on other saves (unlock prompts), rewriting old backups.
 - **Opt-in recordings.** Metrics, dictation text and mic audio (with ~2 s before each wake) are each
-  written locally by settings switches, applied between captures. Why: to judge changes on real use. Off by default: personal data.
+  written locally by settings switches, applied between captures. Why: to judge changes on real use. Off by default: private.
 - **Dictation history is on by default.** `history` keeps the text, time, target and outcome of the last 200
   captures (1 to 1000) in one file in the per-user data directory; switching it off stops writes and deletes nothing.
   Why: the user can recover what they dictated; the text stays on the computer. Rejected: opt-in, deleting entries when switched off.
@@ -24,7 +24,7 @@ Looks, settings, history, recordings, controls, errors and login.
   Windows refuses to bring the bound window to the front from Settings.
   Rejected: persisting drafts, replacing edits, Paste from Settings (a key pastes into the window in front), a self-retrying partial delivery.
 - **Desktop recordings by wake.** `recordings/` holds only recordings: `metrics.jsonl` and a
-  `<date>/<time>/` folder per wake (`wake.wav`, `speech.wav`, `text.txt`). Wake metrics: near misses
+  `<date>/<time>/` per wake (`wake.wav`, `speech.wav`, `text.txt`). Wake metrics: near misses
   and quiet refusals, empty captures and a summary each minute.
   Why: one dictation in one place. Rejected: day files linked by timestamp, a line per frame.
 - **Resident controls and private request socket.** Commands reach the running app over a request/reply
