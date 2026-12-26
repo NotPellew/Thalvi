@@ -360,7 +360,9 @@ a render node keeps using that render node.
 `$H up --gnome` starts a headless `gnome-shell` instead of kwin and Hyprland, in the
 same sandbox. Apps see `XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`,
 Wayland `rig-gnome` and Xwayland (`DISPLAY` names the socket file, with the run's
-`XAUTHORITY`). That Xwayland offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
+`XAUTHORITY`). The run claims X display numbers 0-39 with lock files, so Xwayland uses a
+display (40+) no desktop uses and its abstract socket does not collide with the host's `:0`.
+That Xwayland offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
 IPC, so a shared-memory attach would name another sandbox's segment and can kill the app (#1098). `proof`, `app-start`, `app-stop`, `ctl`, `sh`, `shot` and `down`
 work as above; `hypr` and `burst` do not exist.
 
@@ -561,8 +563,12 @@ and on a host with the portal packages its own `xdg-desktop-portal` and
 `xdg-desktop-portal-gnome` on the run's private session bus (the host's portal
 is never touched; `$R/out/portal.ready` marks a run that has them). The network
 namespace is shared on purpose unless the run is `--offline`, so downloads are real and local
-proxies work; it also means abstract unix sockets are shared with the host, which is why X11
-is off and the app is forced onto Wayland.
+proxies work; it also means abstract unix sockets are shared with the host. A GNOME run claims
+X display numbers 0-39 with lock files in its supervisor, so its Xwayland uses a display no
+desktop uses (40+) and its abstract socket, visible on the host, is on X40+ — no host program
+tries it. `proof` checks the host's `/proc/net/unix` for this. (The preferred fix, a private
+network namespace with user-mode internet, needs slirp4netns or pasta, not installed on the
+test machines or in CI.) For Hyprland runs X11 is off and the app is forced onto Wayland.
 
 ## Evidence
 
@@ -614,7 +620,8 @@ app against the real session.
 - ALSA's `file` and `null` plugins deliver audio at CPU speed and zero-fill a short
   read, so a FIFO does not pace them. The microphone is a PipeWire source on a pipe
   that a feeder writes in real time, and the ALSA default device is PipeWire's.
-- `DISPLAY=:0` tries the host's abstract X socket first; the run's cookie makes the
-  host refuse it (`proof` shows it), and the socket-file form avoids the attempt.
+- `DISPLAY=:0` tries the host's abstract X socket first; the run claims displays 0-39 with
+  lock files so its Xwayland uses 40+, and the socket-file form of `DISPLAY` avoids the
+  abstract socket entirely. The run's cookie makes the host refuse any attempt (`proof` shows it).
 - The private D-Bus runs without AppArmor mediation, which fails inside the
   sandbox and would stop the relaunch path (`ctl`) from working.
