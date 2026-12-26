@@ -100,8 +100,7 @@ where
             // The biased branches are polled in order; spending budget lets the later ones and the timers run even if one stays ready.
             tokio::task::consume_budget().await;
             let watchdog = live.mic_watchdog();
-            let tail = live.tail();
-            let limit = live.limit(self.limits.max());
+            let (tail, limit) = (live.tail(), live.limit(self.limits.max()));
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
             let quiet_at = live.quiet_at(self.pauses);
             // A settled upload has no further transcript to answer; its ending, if any, waits on
