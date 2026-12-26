@@ -731,7 +731,7 @@ fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
 }
 
 /// The number at the start of `words` in digits, said in English or German or already written, and
-/// how many words it used. "point" and "Punkt" are a decimal point.
+/// how many words it used. "point" and "Punkt" are a decimal point, and "oh five" is 05.
 pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
     let whole = |words: &[&str]| {
         let first = *words.first()?;
@@ -740,9 +740,14 @@ pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
         {
             return Some((first.to_owned(), 1));
         }
-        english_prefix(words)
-            .map(|(value, used)| (value.to_string(), used))
+        if first == "oh" {
+            return Some((format!("0{}", english_unit(words.get(1)?)?), 2));
+        }
+        english_hundreds(words)
+            .map(|(used, digits)| (digits, used))
+            .or_else(|| english_prefix(words).map(|(value, used)| (value.to_string(), used)))
             .or_else(|| Some((german_version_part(first)?, 1)))
+            .or_else(|| Some((german_hundreds(first)?.to_string(), 1)))
     };
     let (mut number, mut used) = whole(words)?;
     while let ["point" | "punkt", rest @ ..] = &words[used..]

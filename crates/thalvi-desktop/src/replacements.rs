@@ -320,19 +320,29 @@ fn said_beside(written: &str, said: &str, at_end: bool) -> Option<(usize, usize)
     }
     let name: Vec<_> = written.split_word_bound_indices().collect();
     [false, true].into_iter().find_map(|homophones| {
-        let name = spoken_words(&name, homophones);
-        let said = spoken_words(&segments, homophones);
-        let from = if at_end {
-            said.len().checked_sub(name.len())?
-        } else {
-            0
-        };
-        let said = said.get(from..from + name.len())?;
-        let (first, last) = (said.first()?, said.last()?);
-        name.iter()
-            .zip(said)
-            .all(|(written, said)| written.0 == said.0)
-            .then_some((name.len(), if at_end { first.1.start } else { last.1.end }))
+        let mut name = spoken_words(&name, homophones);
+        let mut said = spoken_words(&segments, homophones);
+        if at_end {
+            name.reverse();
+            said.reverse();
+        }
+        let mut said = said.into_iter();
+        let mut edge = None;
+        for (written, _) in &name {
+            let (mut word, mut span) = said.next()?;
+            // A year or a code is said as several numbers: "twenty twenty two", "three six five".
+            while word != *written {
+                if word.len() >= written.len() || !written.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return None;
+                }
+                let next;
+                (next, span) = said.next()?;
+                word = if at_end { next + &word } else { word + &next };
+            }
+            edge = Some(if at_end { span.start } else { span.end });
+        }
+        Some((name.len(), edge?))
     })
 }
 

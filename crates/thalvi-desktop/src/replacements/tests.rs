@@ -451,6 +451,42 @@ const FULL_NAME_CASES: &[(&str, &str)] = &[
     ),
     ("use Radon one hundred and go", "use Radon 100 and go"),
     ("hear 21 pilots", "hear Twenty One Pilots"),
+    // Years and codes said as several numbers; a number after the name is not part of it.
+    (
+        "open unity studio twenty twenty two now",
+        "open Unity Studio 2022 now",
+    ),
+    (
+        "open unity studio twenty twenty two one more time",
+        "open Unity Studio 2022 one more time",
+    ),
+    (
+        "open office twenty twenty four word",
+        "open Office 2024 Word",
+    ),
+    (
+        "öffne Unity Studio zwanzig zweiundzwanzig",
+        "öffne Unity Studio 2022",
+    ),
+    (
+        "open Microsoft three six five Groups",
+        "open Microsoft 365 Groups",
+    ),
+    (
+        "open Microsoft three sixty five Groups",
+        "open Microsoft 365 Groups",
+    ),
+    ("open Microsoft 365 Groups", "open Microsoft 365 Groups"),
+    ("call flight nine oh five Delta", "call flight 905 Delta"),
+    ("play Anno eighteen hundred", "play Anno 1800"),
+    ("spiel Anno achtzehnhundert", "spiel Anno 1800"),
+    // Two numbers in a name stay two numbers.
+    ("use Kit eleven three six five", "use Kit 11 365"),
+    // Another number is not the one in the name.
+    (
+        "open Microsoft three six six Groups",
+        "open Microsoft 366 Microsoft 365 Groups",
+    ),
     // A longer number is another number.
     (
         "Gemini twenty four Neon",
@@ -481,6 +517,12 @@ fn a_name_said_in_full_is_written_once() {
         {"heard": "Krypton", "written": "Gemini 2.15 Krypton"},
         {"heard": "Radon", "written": "Radon 100"},
         {"heard": "Pilots", "written": "Twenty One Pilots"},
+        {"heard": "Unity Studio", "written": "Unity Studio 2022"},
+        {"heard": "word", "written": "Office 2024 Word"},
+        {"heard": "Groups", "written": "Microsoft 365 Groups"},
+        {"heard": "Delta", "written": "flight 905 Delta"},
+        {"heard": "Anno", "written": "Anno 1800"},
+        {"heard": "Kit", "written": "Kit 11 365"},
         {"heard": "Lab", "written": "Lab in Workshop"},
         {"heard": "Workshop", "written": "Old Workshop"},
         {"heard": "Team", "written": "Workshop Team"},
