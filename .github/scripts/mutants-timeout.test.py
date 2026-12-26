@@ -34,6 +34,10 @@ if [[ ${1:-} == -vV ]]; then
   echo 'host: x86_64-unknown-linux-gnu'
 fi
 """
+# mutants-local refuses other systems; its arguments are the same in Git Bash on Windows.
+FAKE_UNAME = """#!/usr/bin/env bash
+echo Linux
+"""
 
 
 def job_block(workflow: Path, job_id: str) -> str:
@@ -131,7 +135,8 @@ def run_mutants_local() -> str:
         (tmp / "bin").mkdir()
         (tmp / "bin" / "cargo").write_text(FAKE_CARGO)
         (tmp / "bin" / "rustc").write_text(FAKE_RUSTC)
-        for tool in ("cargo", "rustc"):
+        (tmp / "bin" / "uname").write_text(FAKE_UNAME, newline="\n")
+        for tool in ("cargo", "rustc", "uname"):
             (tmp / "bin" / tool).chmod(0o755)
         env = dict(os.environ)
         env.update(
@@ -139,7 +144,7 @@ def run_mutants_local() -> str:
             CARGO_LOG=str(tmp / "cargo.log"),
         )
         subprocess.run(
-            [str(SCRIPTS / "mutants-local")],
+            ["bash", str(SCRIPTS / "mutants-local")],
             cwd=repo, env=env, capture_output=True, text=True, check=True,
         )
         return (tmp / "cargo.log").read_text()

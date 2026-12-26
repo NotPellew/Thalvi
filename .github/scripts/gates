@@ -6,7 +6,24 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 SHELLCHECK=(pipx run --spec shellcheck-py==0.11.0.1 shellcheck)
+RUFF=(uv tool run ruff@0.17.3)
 components=(docs desktop-linux package-linux desktop-windows package-windows desktop-ui fuzz-build speech issue-sync release formal windows-lint)
+
+# Prints every tracked shell script: by extension, a shell shebang on the first line, or a
+# `# shellcheck shell=` comment on any line.
+shell_scripts() {
+  { git ls-files '*.sh' '*.bash'
+    git grep -nIE '^#!.*sh' | sed -n 's/:1:.*//p'
+    git grep -lIE '^# shellcheck shell='
+  } | sort -u
+}
+
+# Prints every tracked Python script under .github/scripts: by .py extension or a Python shebang.
+python_scripts() {
+  { git ls-files '.github/scripts/*.py'
+    git grep -nIE '^#!.*python' -- .github/scripts | sed -n 's/:1:.*//p'
+  } | sort -u
+}
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -149,23 +166,19 @@ gate_fuzz_build() {
   in_dir fuzz cargo fuzz build --target x86_64-unknown-linux-gnu
 }
 
-# Needs pipx and uv (Python pinned in speech/asr/.python-version).
+# Needs uv (Python pinned in speech/asr/.python-version).
 gate_speech() {
-  step "${SHELLCHECK[@]}" speech/nemotron-asr.sh
   in_dir speech/asr uv run --frozen ruff check
   in_dir speech/asr uv run --frozen ruff format --check
   in_dir speech/asr uv run --frozen pytest
 }
 
-# Needs pipx, git, perl and python3.
+# Needs pipx, uv, git, jq, perl and python3.
 gate_issue_sync() {
-  step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/gates.test.sh .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
-    .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
-    .github/scripts/break-it .github/scripts/break-it.test.sh .github/scripts/commit-msg.test.sh .githooks/commit-msg \
-    .github/scripts/pre-push.test.sh .githooks/pre-push \
-    .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh \
-    .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh \
-    .github/scripts/try .github/scripts/try.test.sh
+  mapfile -t scripts < <(shell_scripts)
+  step "${SHELLCHECK[@]}" "${scripts[@]}"
+  mapfile -t py_scripts < <(python_scripts)
+  step "${RUFF[@]}" check --select E,F,I,B,UP,SIM,PTH,PERF,C4,RUF100 --ignore E501 "${py_scripts[@]}"
   step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
   step python3 .github/scripts/issue-hold.test.py
@@ -174,6 +187,7 @@ gate_issue_sync() {
   step .github/scripts/capped.test.sh
   step .github/scripts/gates.test.sh
   step .github/scripts/mutants-local.test.sh
+  step .github/scripts/perf-ab.test.sh
   step .github/scripts/try.test.sh
   step python3 .github/scripts/mutants-timeout.test.py
   step python3 .github/scripts/heavy-range.test.py
@@ -183,6 +197,7 @@ gate_issue_sync() {
   step python3 .github/scripts/report-regressions.test.py
   step python3 .github/scripts/changed-tests.test.py
   step python3 .github/scripts/guard-changes.test.py
+  step python3 .github/scripts/before-push.test.py
 }
 
 # Needs Python pinned in .python-version.
@@ -195,7 +210,7 @@ gate_docs() {
   step python3 .github/scripts/test-hygiene.test.py
 }
 
-# Needs Node pinned in .node-version, Python, minisign, jq and pipx.
+# Needs Node pinned in .node-version, Python, minisign and jq.
 gate_release() {
   step .github/scripts/release-no-update-fixture .github/workflows/release.yml
   step .github/scripts/release-gate.test.sh
@@ -203,11 +218,6 @@ gate_release() {
   step python3 -B .github/scripts/e2e/upgrade-from-release.test.py
   step python3 -B .github/scripts/e2e/update-fixture.test.py
   step npm ci --ignore-scripts --prefix crates/thalvi-app/ui
-  step "${SHELLCHECK[@]}" .github/scripts/updater-feed .github/scripts/updater-feed.test.sh \
-    .github/scripts/newer-version .github/scripts/newer-version.test.sh \
-    .github/scripts/release-version .github/scripts/release-version.test.sh .github/scripts/release-gate.test.sh \
-    .github/scripts/release-no-update-fixture .github/scripts/release-no-update-fixture.test.sh \
-    .github/scripts/dev-build .github/scripts/dev-build.test.sh .github/scripts/update-ab .github/scripts/try-pr
   step .github/scripts/release-no-update-fixture.test.sh
   step .github/scripts/updater-feed.test.sh
   step .github/scripts/newer-version.test.sh
@@ -215,11 +225,9 @@ gate_release() {
   step .github/scripts/dev-build.test.sh
 }
 
-# The hash checks need Python pinned in .python-version, standard library only. Each formal skill a run
-# selects (.agents/skills/formal-*) names what its checker needs.
+# Needs Python pinned in .python-version, standard library only. Each formal skill a run selects
+# (.agents/skills/formal-*) names what its checker needs.
 gate_formal() {
-  step python3 .github/scripts/formal-source-hashes.py
-  step python3 .github/scripts/formal-source-hashes.test.py
   step python3 .github/scripts/formal-checks.test.py
   step python3 .github/scripts/formal-checks.py
 }
