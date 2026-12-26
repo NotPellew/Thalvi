@@ -35,9 +35,11 @@ impl Tongue {
         }
     }
 
-    fn fillers(self) -> &'static [&'static str] {
+    fn fillers(self, reported: bool) -> &'static [&'static str] {
         match self {
-            Self::English => &["um", "umm", "uh", "uhh", "uhm", "erm", "hmm"],
+            Self::English if reported => &["um", "umm", "uh", "uhh", "uhm", "erm", "hmm"],
+            // Unreported ASCII text may be German, where "um" is an ordinary word.
+            Self::English => &["umm", "uh", "uhh", "uhm", "erm", "hmm"],
             Self::German => &["äh", "ähm", "öh", "hm"],
             Self::Other => &[],
         }
@@ -50,6 +52,12 @@ const ENGLISH_EXPANSIONS: [(&str, &str); 5] = [
     ("gotta", "got to"),
     ("kinda", "kind of"),
     ("lemme", "let me"),
+];
+
+/// Lowercase, one entry per spelling; a spaced one spans two chunks.
+const ABBREVIATIONS: &[&str] = &[
+    "e.g.", "i.e.", "etc.", "dr.", "mr.", "mrs.", "z. b.", "z.b.", "d. h.", "d.h.", "usw.", "bzw.",
+    "ca.", "nr.",
 ];
 
 const NOTE_BREAKS: &[(&[&str], &str)] = &[
@@ -82,6 +90,9 @@ pub(crate) fn apply(text: &str, style: Style, language: Option<Language>) -> Str
         return text.to_owned();
     }
     let tongue = Tongue::of(language, text);
+    let fillers = tongue.fillers(language.is_some());
+    // German writes ordinals and dates as "3.", and an unreported language may be German.
+    let ordinals = matches!(language.map(Language::code), None | Some("de"));
     let short = !text.contains('\n');
     let mut quotes = Quotes::default();
     let mut result = String::new();
@@ -90,20 +101,20 @@ pub(crate) fn apply(text: &str, style: Style, language: Option<Language>) -> Str
             result.push('\n');
         }
         let line = normalize(line);
-        let line = drop_fillers(&line, tongue);
+        let line = drop_fillers(&line, fillers);
         if style == Style::Notes && tongue != Tongue::Other {
             let broken = note_breaks(&line, &mut quotes);
             for (index, line) in broken.split('\n').enumerate() {
                 if index > 0 {
                     result.push('\n');
                 }
-                result.push_str(&note_items(line, tongue));
+                result.push_str(&note_items(line, tongue, ordinals));
             }
         } else {
             let cased = if tongue == Tongue::Other || style == Style::Notes {
                 line.into_owned()
             } else {
-                sentence_case(&line, style, tongue, &mut quotes)
+                sentence_case(&line, style, tongue, ordinals, &mut quotes)
             };
             match style {
                 Style::Polished if !cased.is_empty() && !ends_in_mark(&cased) => {
@@ -111,7 +122,9 @@ pub(crate) fn apply(text: &str, style: Style, language: Option<Language>) -> Str
                     result.push('.');
                 }
                 Style::Notes => result.push_str(without_period(&cased)),
-                Style::Casual if short && sentence_ends(&cased, true).nth(1).is_none() => {
+                Style::Casual
+                    if short && sentence_ends(&cased, true, ordinals).nth(1).is_none() =>
+                {
                     result.push_str(without_period(&cased));
                 }
                 _ => result.push_str(&cased),
@@ -180,8 +193,7 @@ fn words(line: &str) -> impl Iterator<Item = Word<'_>> {
     })
 }
 
-fn drop_fillers(line: &str, tongue: Tongue) -> Cow<'_, str> {
-    let fillers = tongue.fillers();
+fn drop_fillers<'a>(line: &'a str, fillers: &[&str]) -> Cow<'a, str> {
     if fillers.is_empty() {
         return Cow::Borrowed(line);
     }
@@ -246,13 +258,52 @@ fn ends_in_mark(line: &str) -> bool {
         .ends_with(['.', '!', '?', '…', ':', ';'])
 }
 
-fn sentence_ends(line: &str, ellipsis: bool) -> impl Iterator<Item = usize> {
-    chunks(line).filter_map(move |(start, chunk)| {
+fn sentence_ends(line: &str, ellipsis: bool, ordinals: bool) -> impl Iterator<Item = usize> {
+    let chunks: Vec<_> = chunks(line).collect();
+    (0..chunks.len()).filter_map(move |index| {
+        let (start, chunk) = chunks[index];
         let ending = chunk.trim_end_matches(CLOSING_QUOTES);
-        (!is_link(chunk)
+        let previous = index.checked_sub(1).map(|index| chunks[index].1);
+        let goes_on = ending.ends_with('.')
+            && chunks.get(index + 1).is_some_and(|&(_, next)| {
+                ordinals && is_number_with_period(ending) || is_abbreviation(previous, chunk, next)
+            });
+        (!goes_on
+            && !is_link(chunk)
             && (ending.ends_with(['.', '!', '?']) || ellipsis && ending.ends_with('…')))
         .then_some(start + chunk.len())
     })
+}
+
+/// "3." or "3.10.", after any opening punctuation.
+fn is_number_with_period(chunk: &str) -> bool {
+    chunk
+        .trim_start_matches(|character: char| !character.is_alphanumeric())
+        .strip_suffix('.')
+        .is_some_and(|number| {
+            number.ends_with(|last: char| last.is_ascii_digit())
+                && number
+                    .chars()
+                    .all(|character| character.is_ascii_digit() || character == '.')
+        })
+}
+
+fn is_abbreviation(previous: Option<&str>, chunk: &str, next: &str) -> bool {
+    let is = |chunk: &str, short: &str| {
+        chunk
+            .trim_start_matches(|character: char| !character.is_alphanumeric())
+            .trim_end_matches(|character: char| !character.is_alphanumeric() && character != '.')
+            .eq_ignore_ascii_case(short)
+    };
+    ABBREVIATIONS
+        .iter()
+        .any(|short| match short.split_once(' ') {
+            Some((first, second)) => {
+                is(chunk, first) && is(next, second)
+                    || previous.is_some_and(|previous| is(previous, first)) && is(chunk, second)
+            }
+            None => is(chunk, short),
+        })
 }
 
 fn without_period(line: &str) -> &str {
@@ -286,9 +337,15 @@ fn has_inner_capital(word: &str) -> bool {
         .any(char::is_uppercase)
 }
 
-fn sentence_case(line: &str, style: Style, tongue: Tongue, quotes: &mut Quotes) -> String {
+fn sentence_case(
+    line: &str,
+    style: Style,
+    tongue: Tongue,
+    ordinals: bool,
+    quotes: &mut Quotes,
+) -> String {
     let upper = style == Style::Polished;
-    let mut ends = sentence_ends(line, false).peekable();
+    let mut ends = sentence_ends(line, false, ordinals).peekable();
     let mut out = String::with_capacity(line.len());
     let mut cursor = 0;
     let mut starts = true;
@@ -392,9 +449,9 @@ fn note_breaks(line: &str, quotes: &mut Quotes) -> String {
     out.trim_end().to_owned()
 }
 
-fn note_items(line: &str, tongue: Tongue) -> String {
+fn note_items(line: &str, tongue: Tongue, ordinals: bool) -> String {
     let last_word = line.rfind(char::is_alphanumeric).unwrap_or_default();
-    let mut ends = sentence_ends(line, true)
+    let mut ends = sentence_ends(line, true, ordinals)
         .take_while(|&end| end <= last_word)
         .peekable();
     let list = ends.peek().is_some() || line.starts_with("- ");
@@ -626,6 +683,87 @@ mod tests {
             "First new.\nLine second.",
             "first new\nline second",
             "First new\nLine second",
+        ),
+        (
+            "german um without a language",
+            "Wir treffen uns um 8 im Park.",
+            "",
+            "Wir treffen uns um 8 im Park.",
+            "Wir treffen uns um 8 im Park.",
+            "wir treffen uns um 8 im Park",
+            "Wir treffen uns um 8 im Park",
+        ),
+        (
+            "an english filler without a language",
+            "i will uh send it",
+            "",
+            "i will uh send it",
+            "I will send it.",
+            "i will send it",
+            "I will send it",
+        ),
+        (
+            "a german date",
+            "wir treffen uns am 3. Oktober",
+            "de",
+            "wir treffen uns am 3. Oktober",
+            "Wir treffen uns am 3. Oktober.",
+            "wir treffen uns am 3. Oktober",
+            "Wir treffen uns am 3. Oktober",
+        ),
+        (
+            "a numeric german date without a language",
+            "Am 3.10. geht es los.",
+            "",
+            "Am 3.10. geht es los.",
+            "Am 3.10. geht es los.",
+            "am 3.10. geht es los",
+            "Am 3.10. geht es los",
+        ),
+        (
+            "german abbreviations",
+            "nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“",
+            "de",
+            "nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“",
+            "Nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“.",
+            "nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“",
+            "Nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“",
+        ),
+        (
+            "english abbreviations",
+            "we need e.g. apples from Dr. Smith",
+            "en",
+            "we need e.g. apples from Dr. Smith",
+            "We need e.g. apples from Dr. Smith.",
+            "we need e.g. apples from Dr. Smith",
+            "We need e.g. apples from Dr. Smith",
+        ),
+        (
+            "a question mark after an abbreviation",
+            "do you need milk, eggs, etc.? let me know.",
+            "en",
+            "do you need milk, eggs, etc.? let me know.",
+            "Do you need milk, eggs, etc.? Let me know.",
+            "do you need milk, eggs, etc.? let me know.",
+            "- Do you need milk, eggs, etc.?\n- Let me know",
+        ),
+        (
+            "an english number ends its sentence",
+            "I have 3. That is enough.",
+            "en",
+            "I have 3. That is enough.",
+            "I have 3. That is enough.",
+            "i have 3. that is enough.",
+            "- I have 3\n- That is enough",
+        ),
+        (
+            "a number or abbreviation before a line break",
+            "nimm Nr. 3.\ndann Obst usw.\ndanke",
+            "de",
+            "nimm Nr. 3.\ndann Obst usw.\ndanke",
+            "Nimm Nr. 3.\nDann Obst usw.\nDanke.",
+            "nimm Nr. 3.\ndann Obst usw.\ndanke",
+            "Nimm Nr. 3\nDann Obst usw\nDanke",
         ),
     ];
 

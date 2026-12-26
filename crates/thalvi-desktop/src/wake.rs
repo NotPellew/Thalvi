@@ -499,7 +499,11 @@ fn run(session: &mut Session, shape: &[usize], data: Vec<f32>) -> Result<Vec<f32
     let fail = |error: ort::Error| WakeError::Inference(error.to_string());
     let input = Tensor::from_array((shape.to_vec(), data)).map_err(fail)?;
     let outputs = session.run(ort::inputs![input]).map_err(fail)?;
-    let (_, values) = outputs[0].try_extract_tensor::<f32>().map_err(fail)?;
+    let (_, output) = outputs
+        .iter()
+        .next()
+        .ok_or_else(|| WakeError::Inference("a wake model returned nothing".to_owned()))?;
+    let (_, values) = output.try_extract_tensor::<f32>().map_err(fail)?;
     Ok(values.to_vec())
 }
 
@@ -549,12 +553,14 @@ fn score(session: &mut Session, context: &[f32]) -> Result<f32, WakeError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ort::value::{Shape, SymbolicDimensions, ValueType};
 
     use super::*;
 
     const FLOAT: TensorElementType = TensorElementType::Float32;
+    /// ONNX's number for the same type in a model file.
+    pub(crate) const FLOATS: i64 = 1;
 
     fn outlet(ty: TensorElementType, dims: &[i64]) -> Outlet {
         let rank = dims.len();
@@ -689,13 +695,13 @@ mod tests {
         }
     }
 
-    fn bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+    pub(crate) fn bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
         varint(u64::from(field) << 3 | 2, out);
         varint(bytes.len() as u64, out);
         out.extend_from_slice(bytes);
     }
 
-    fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
+    pub(crate) fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
         bytes_field(field, value.as_bytes(), out);
     }
 
@@ -704,7 +710,7 @@ mod tests {
         varint(value.cast_unsigned(), out);
     }
 
-    fn value_info(name: &str, dims: &[i64]) -> Vec<u8> {
+    pub(crate) fn value_info(name: &str, elements: i64, dims: &[i64]) -> Vec<u8> {
         let mut shape = Vec::new();
         for dim in dims {
             let mut dimension = Vec::new();
@@ -712,7 +718,7 @@ mod tests {
             bytes_field(1, &dimension, &mut shape);
         }
         let mut tensor = Vec::new();
-        int_field(1, 1, &mut tensor);
+        int_field(1, elements, &mut tensor);
         bytes_field(2, &shape, &mut tensor);
         let mut ty = Vec::new();
         bytes_field(1, &tensor, &mut ty);
@@ -722,7 +728,7 @@ mod tests {
         info
     }
 
-    fn attribute_ints(name: &str, values: &[i64]) -> Vec<u8> {
+    pub(crate) fn attribute_ints(name: &str, values: &[i64]) -> Vec<u8> {
         let mut packed = Vec::new();
         for value in values {
             varint(value.cast_unsigned(), &mut packed);
@@ -742,7 +748,7 @@ mod tests {
         attribute
     }
 
-    fn node(op: &str, input: &str, output: &str, attributes: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn node(op: &str, input: &str, output: &str, attributes: &[Vec<u8>]) -> Vec<u8> {
         let mut node = Vec::new();
         str_field(1, input, &mut node);
         str_field(2, output, &mut node);
@@ -781,13 +787,17 @@ mod tests {
             bytes_field(1, node, &mut graph);
         }
         str_field(2, "head", &mut graph);
-        bytes_field(11, &value_info("x", input), &mut graph);
-        bytes_field(12, &value_info("y", output), &mut graph);
+        bytes_field(11, &value_info("x", FLOATS, input), &mut graph);
+        bytes_field(12, &value_info("y", FLOATS, output), &mut graph);
+        graph_onnx(&graph)
+    }
+
+    pub(crate) fn graph_onnx(graph: &[u8]) -> Vec<u8> {
         let mut opset = Vec::new();
         int_field(2, 7, &mut opset);
         let mut model = Vec::new();
         int_field(1, 7, &mut model);
-        bytes_field(7, &graph, &mut model);
+        bytes_field(7, graph, &mut model);
         bytes_field(8, &opset, &mut model);
         model
     }

@@ -26,7 +26,6 @@ use super::{EngineHandle, WakeTrigger};
 use crate::capture::{CaptureRoute, CaptureSession};
 use crate::cues::{Cue, Mic};
 use crate::frame::Queued;
-use crate::hold::Refusal;
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
 use crate::vad::VadDetector;
@@ -185,6 +184,7 @@ where
                 }),
             );
         }
+        let route = held.as_ref().map(|held| held.route);
         let outcome = match self.start(frames, &woke, held.as_ref()).await {
             Ok(Ready {
                 mut live,
@@ -201,15 +201,15 @@ where
                     self.drive(frames, &mut live, backlog, held.as_ref(), released)
                         .await
                 };
-                self.conclude(done, decided, Some(live), &woke.dictation)
+                self.conclude(done, decided, Some(live), &woke.dictation, route)
                     .await
             }
-            Err((done, decided)) => self.conclude(done, decided, None, &woke.dictation).await,
+            Err((done, decided)) => {
+                self.conclude(done, decided, None, &woke.dictation, route)
+                    .await
+            }
         };
-        let pressed = self.key_presses();
-        if pressed > 0 {
-            self.ignore(Refusal::Capturing, pressed, None);
-        }
+        self.settle_presses(route, &outcome);
         while self.ending_cues.try_join_next().is_some() {}
         if self.ending_cues.is_empty() {
             self.gate.set_enabled(true);

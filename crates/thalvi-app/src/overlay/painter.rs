@@ -50,7 +50,15 @@ pub(super) struct Painter {
 impl Painter {
     /// Reads the system's fonts and draws the look's still parts at `scale` pixels per point.
     pub(super) fn new(scale: f32, style: Arc<Style>, dark: bool) -> Option<Self> {
-        let mut text = Text::new();
+        Self::with_text(Text::new(), scale, style, dark)
+    }
+
+    pub(super) fn with_text(
+        mut text: Text,
+        scale: f32,
+        style: Arc<Style>,
+        dark: bool,
+    ) -> Option<Self> {
         let scheme = style.scheme(dark);
         text.set_families(&scheme.font_family, &scheme.mono_family);
         Some(Self {
@@ -1047,6 +1055,45 @@ mod tests {
             for (straight, packed) in [(*r, *rr), (*g, *gg), (*b, *bb)] {
                 let restored = (u16::from(straight) * u16::from(*a) + 127) / 255;
                 assert_eq!(restored, u16::from(packed));
+            }
+        }
+    }
+
+    #[test]
+    fn the_download_percent_shows_in_every_look() {
+        use crate::status::load_notice;
+        use thalvi_desktop::device::{Download, Export, Step};
+        use thalvi_desktop::models::CatalogSpeech;
+
+        let Some(gpu) = CatalogSpeech::Unified160ms.gpu_assets() else {
+            panic!("Nemotron Unified has GPU files");
+        };
+        let downloads = [
+            Download {
+                export: Export::Cpu,
+                size: CatalogSpeech::ParakeetTdtV3.assets().size(),
+            },
+            Download {
+                export: Export::Gpu,
+                size: gpu.size(),
+            },
+        ];
+        for download in downloads {
+            for (look, dark) in looks() {
+                let mut painter = painter(1.0, look, dark);
+                let mut frame_at = |percent: u8| {
+                    let status = Status::Loading {
+                        notice: load_notice(Step::Downloading(download, percent)),
+                        downloading: true,
+                    };
+                    painter.draw(&view(&status, false), 0.0).bgra.clone()
+                };
+                let (one, hundred) = (frame_at(1), frame_at(100));
+                assert_ne!(
+                    one, hundred,
+                    "{look:?} dark {dark}: {download:?} at 1% and 100% drew the same frame; \
+                     the percentage is cut off"
+                );
             }
         }
     }
