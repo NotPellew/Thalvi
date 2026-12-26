@@ -1,6 +1,6 @@
 ---
 name: formal-hold-keys
-description: Check press accounting, Hold release and AltGr chord handling on the real HoldInput and Presses for bounded two-row event sequences. Use when changing crates/thalvi-desktop/src/hold.rs or the event assumptions in the harness.
+description: Check press accounting, Hold release, AltGr chord and screen lock handling on the real HoldInput and Presses for bounded two-row event sequences. Use when changing crates/thalvi-desktop/src/hold.rs, hold/away.rs or the event assumptions in the harness.
 ---
 
 # Formal hold keys
@@ -21,7 +21,7 @@ this leaves the microphone open after the key is up, cuts a dictation short, ans
 user is holding with "pressed and released too quickly", or loses a click of a Toggle, Start or
 Stop key.
 
-Four properties, each checked on the real code:
+Five properties, each checked on the real code:
 
 - `EachPressCountedOnce`: whenever the engine looks, the presses `Presses::take` returned plus
   those `Presses::take_lost` refused equal `KeyState::presses`, however late it looks.
@@ -35,15 +35,18 @@ Four properties, each checked on the real code:
 - `ChordNeverHolds`: a press of AltGr that another key joined, that was released, or whose wait
   belonged to an earlier press, never opens a hold. Breaking this opens the microphone, with a
   cue and the overlay, while the user types `@`.
+- `LockStopsKeys`: no press made while the screen is locked is taken or counted, and the unlock
+  ends a hold that is still open, whether or not its release was heard (#1215). Breaking this
+  records behind the lock screen, or leaves the first press after the unlock without effect.
 
-**Current result: PASS.** All four properties hold on the real code.
+**Current result: PASS.** All five properties hold on the real code.
 
 ## Covers
 
-[source.json](source.json) records a hash of each mapped item in `hold.rs`. Matching hashes
+[source.json](source.json) records a hash of each mapped item in `hold.rs` and `hold/away.rs`. Matching hashes
 establish synchronization only, not that the event model fits.
 
-Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
+Covers: crates/thalvi-desktop/src/hold.rs crates/thalvi-desktop/src/hold/away.rs '.agents/skills/formal-hold-keys/**'
 
 | Code | In the harness |
 | --- | --- |
@@ -51,11 +54,12 @@ Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 | `hold.rs`: `Presses::take`, `Presses::take_lost`, `Presses::is_over`, `Cutoff` | A "look" calls `is_over` on the open Hold, then `take` until it returns none and `take_lost`, as `Engine::scan` and `Engine::on_key` do after each change of the watch: a press still waiting makes the cursor ready at once, so the engine's next look takes it without waiting for another event. |
 | `hold.rs`: `HoldInput::apply`, `press_alone`, `confirm_alone`, `chord`, `release`, `AltGrWait` | A second family of sequences, `Step` in `harness.rs`: the dictate row is AltGr alone and the second row is a plain Hold for Write or Record audio. AltGr goes down alone (`press_alone`, as `apply(Maybe)` does before it starts its timer), another key joins it (`apply(Chord)`), the wait of the latest or of an earlier press runs out (`confirm_alone`, which the timer calls), it comes up (`apply(Up)`); the other row goes down and up (`key`). Every legal order of up to 8 steps, looked at after every step, and of up to 7 steps, looked at after any subset of them; only `EachPressCountedOnce` is judged there. The 200 ms of `ALONE_AFTER` is not modelled: a wait runs out at any point after its press. |
 | The four modes | Every family runs once per mode of the dictate row: Hold, Toggle, Start and Stop. The second row runs once each with Write and Record audio, always in Hold mode, so its own promise and "one Hold at a time" are checked beside each mode. |
+| `hold/away.rs`: `HoldInput::set_locked`; `hold.rs`: `KeyState::end_hold` | A third family, `play_locked`: every in-order history of up to 7 key changes, the screen locked before and unlocked before any of them, with the keys between either all heard or all lost, and the dictate row a plain key or AltGr whose wait runs out at once. Looked at after every arrival; every property but `ChordNeverHolds` is judged. |
 | Hyprland binds (one process per press, and per release for a Hold row) | Every `key <row> down` and `key <row> up` request reaches `HoldInput::key` through `Running::key` (`agent.rs`), refused or not, as the Windows hook delivers every key event, so one arrival sequence covers both. An arrival order may swap a quick tap's press and release (`arrivals` in `harness.rs`). A Toggle, Start or Stop row gets only its press from Hyprland. |
 | `Engine::scan`'s biased `self.key.changed()` branch | Eager mode: a look after every arrival, up to 8 events. |
 | A watch whose changes are seen late (coalesced, or a cursor not polled) | Late mode: a look after any subset of arrivals, up to 7 events; only `EachPressCountedOnce` is judged there. |
 
-Not covered: `HoldHook` and `HoldHooks` (the Windows hook, which the
+Not covered: `HoldHook` and `HoldHooks` (the Windows hook, whose `let_go` the tests in `hold/away.rs`, and whose events the
 `any_key_order_leaves_one_hold_at_a_time…` property test and the AltGr tests in `hold.rs` cover), the 200 ms timer thread in `apply`, the engine's pre-roll of the frames heard since the press (`engine/listen.rs` `begin_capture`; `tests/engine/hold.rs` covers it),
 `Presses::skip` and the hand-offs between the engine's and the runner's cursors
 in `crates/thalvi-app/src/runner.rs` (`pressed`) and its `runner/run.rs`, `runner/apply.rs`,
@@ -87,7 +91,7 @@ Build output uses an existing `CARGO_TARGET_DIR`, otherwise
 never into the checkout. It needs the Cargo dependencies already fetched and the
 Linux build prerequisites listed in `.github/scripts/gates`. Nothing is installed.
 
-It runs 4,220,208 bounded scenarios, every family once per mode and second action. Each run has a 600 s limit and
+It runs 3,050,976 bounded scenarios, every family once per mode and second action. Each run has a 600 s limit and
 prints `EVIDENCE=...`; `harness.txt` there holds the full output. Exit 0 prints
 `PASS`; exit 1 prints each broken property's shortest counterexample as numbered
 steps, then `FAIL`; exit 2 prints `BLOCKED` for source drift, a build failure or
@@ -115,6 +119,7 @@ break its property:
 | `ForgetIgnoredKey` | the other key's press and release leave no phase behind while a hold ignores them: the #326 bug | `FreeKeyStartsCapture` |
 | `ChordIgnored` | a key joining AltGr does not cancel its wait | `ChordNeverHolds` |
 | `StaleWaitConfirms` | the wait of an earlier press starts the hold of a later one | `ChordNeverHolds` |
+| `PressBehindLock` | a press counts while the screen is locked | `LockStopsKeys` |
 | `ReleaseCreditsWaiting` | the release of a press that never became a hold leaves an early-release credit, as a release of a key that is up does | `FreeKeyStartsCapture` |
 
 `ForgetIgnoredKey` reverses the fixed bug, so the self-test keeps showing
@@ -181,7 +186,9 @@ covers it.
 The 32-entry press log cannot overflow within eight events. The bounded
 check does not verify eviction.
 
-Not verified: histories longer than the bounds, events more than a second apart
+Not verified: a lock while AltGr still waits to be told from a chord, a key pressed behind the
+lock screen unheard and released after the unlock (a press
+within 1 s of that release reads as overtaken, as after a late start), histories longer than the bounds, events more than a second apart
 (an expired early release), a key already down when the app starts or when
 Hyprland binds the keys late (`hold_binds.rs`: after a refused start, or when it
 replaces binds whose program is gone), which can deliver a release without its

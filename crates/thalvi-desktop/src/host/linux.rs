@@ -3,11 +3,13 @@
 mod announce;
 mod hyprland;
 mod layer;
+mod lock;
 mod place;
 mod xwayland;
 
 use std::fmt;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -266,6 +268,17 @@ impl Desktop {
         }
     }
 
+    /// Calls `on_change` with whether the screen is locked at each lock and unlock, and at once
+    /// when it is locked already. Blocks until the desktop stops reporting it, or returns at once
+    /// where it never does.
+    pub fn watch_screen_lock(on_change: &Rc<dyn Fn(bool)>) -> HostError {
+        match Session::detect() {
+            Ok(Session::Hyprland) => lock::hyprland(&**on_change),
+            Ok(Session::Gnome) => lock::gnome(&**on_change),
+            Err(error) => error,
+        }
+    }
+
     /// The running app's reply to `request`, waiting up to `timeout` for each step; `None` when no
     /// app answers.
     ///
@@ -393,12 +406,19 @@ impl Host for Desktop {
         }
     }
 
-    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
+    fn link_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
         match (self, target) {
             (Self::Hyprland(host), Target::Window(window)) => {
-                host.link_reference(window, reference)
+                host.link_reference(window, reference, locked)
             }
-            (Self::Gnome(host), Target::Gnome(gnome)) => host.link_reference(gnome, reference),
+            (Self::Gnome(host), Target::Gnome(gnome)) => {
+                host.link_reference(gnome, reference, locked)
+            }
             _ => Err(foreign()),
         }
     }

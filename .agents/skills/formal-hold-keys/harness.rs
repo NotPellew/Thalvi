@@ -1,6 +1,7 @@
 //! Every bounded sequence of two key rows' events, in order and with overtaken taps, against the
 //! real `HoldInput` and `Presses`, for each of the four modes; and every bounded sequence of events
-//! of an AltGr key that waits to be told from a chord, beside a plain Hold key.
+//! of an AltGr key that waits to be told from a chord, beside a plain Hold key; and every such row
+//! sequence with the screen locked for any part of it.
 
 use thalvi_desktop::hold::{Action, HoldChange, HoldInput, KeyBind, KeyMode, KeyName, Presses};
 
@@ -427,6 +428,112 @@ fn play_alone(
     None
 }
 
+/// Plays `history` in order with the screen locked just before its event `locked.start` and unlocked
+/// just before `locked.end`. `heard` says whether the keys between still reach Thalvi, and `alone`
+/// makes the dictate key AltGr, whose wait runs out at once. Looked at after every arrival.
+fn play_locked(
+    mode: KeyMode,
+    second: Action,
+    history: &[Event],
+    locked: &std::ops::Range<usize>,
+    heard: bool,
+    alone: bool,
+) -> Option<(&'static str, usize, String)> {
+    let rows = binds(mode, second);
+    let (input, state) = HoldInput::new();
+    let counted = state.clone();
+    let mut presses = Presses::new(state);
+    let (mut taken, mut lost) = (0u64, 0u64);
+    let mut hold: Option<(Key, u64)> = None;
+    // Whether Thalvi takes each key as down.
+    let mut known = [false, false];
+    // A release whose press was never heard reads as one that overtook the next press.
+    let mut credited = [false, false];
+    for step in 0..=history.len() {
+        if step == locked.start {
+            input.set_locked(true);
+        }
+        if step == locked.end {
+            input.set_locked(false);
+            if let Some((_, number)) = hold.take()
+                && !presses.is_over(number)
+            {
+                return Some(("LockStopsKeys", step, "the unlock left a hold open".to_owned()));
+            }
+        }
+        let Some(event) = history.get(step) else { break };
+        let behind = locked.contains(&step);
+        if behind && !heard {
+            continue;
+        }
+        let row = event.key as usize;
+        let judged = !credited[row];
+        credited[row] = !event.down && !known[row];
+        known[row] = event.down && judged;
+        match (row, event.down) {
+            (0, true) if alone => {
+                let wait = input.press_alone(0);
+                input.confirm_alone(0, &rows[0], wait);
+            }
+            (0, false) if alone => input.apply(0, &rows[0], HoldChange::Up),
+            _ => input.key(row, &rows[row], event.down),
+        }
+        if let Some((key, number)) = hold {
+            let over = presses.is_over(number);
+            if over == known[key as usize] {
+                return Some(("HoldFollowsItsKey", step, format!("over is {over} after the key moved")));
+            }
+            if over {
+                hold = None;
+            }
+        }
+        let free = hold.is_none();
+        let mut started = None;
+        while let Some(press) = presses.take() {
+            taken += 1;
+            started = started.or(Some(key_of(press.action)));
+            if press.mode == KeyMode::Hold {
+                if !free || !known[press.row] {
+                    return Some(("HoldFollowsItsKey", step, "a hold started that its key does not hold".to_owned()));
+                }
+                hold = Some((key_of(press.action), press.number));
+            }
+        }
+        if behind && started.is_some() {
+            return Some(("LockStopsKeys", step, format!("{started:?} was pressed behind the lock screen")));
+        }
+        lost += presses.take_lost();
+        let total = counted.borrow().presses;
+        if taken + lost != total {
+            return Some(("EachPressCountedOnce", step, format!("{total} presses, but {taken} taken and {lost} refused")));
+        }
+        let acts = free || (event.key == Key::Hold && mode != KeyMode::Hold);
+        if event.down && !behind && judged && acts && started != Some(event.key) {
+            return Some(("FreeKeyStartsCapture", step, format!("the key went down and the engine got {started:?}")));
+        }
+    }
+    None
+}
+
+fn describe_locked(history: &[Event], locked: &std::ops::Range<usize>, heard: bool, alone: bool, upto: usize, mode: KeyMode) -> String {
+    let key = if alone { "AltGr" } else { "a plain key" };
+    let lost = if heard { "reach Thalvi" } else { "are lost" };
+    let mut text = format!("the dictate row is {mode:?} on {key}; keys behind the lock screen {lost}");
+    for step in 0..=upto {
+        if step == locked.start {
+            text.push_str("\n- the screen locks");
+        }
+        if step == locked.end {
+            text.push_str("\n- the screen unlocks");
+        }
+        if let Some(event) = history.get(step) {
+            let moved = if event.down { "down" } else { "up" };
+            text.push_str(&format!("\n{}. {:?} key {moved}", step + 1, event.key));
+        }
+    }
+    text
+}
+
 #[test]
 fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
     let mut found: Vec<(&'static str, String)> = Vec::new();
@@ -472,8 +579,25 @@ fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
             }
         }
     }
+    for (mode, second) in MODES.into_iter().flat_map(|mode| [Action::Write, Action::Audio].map(|action| (mode, action))) {
+        for history in histories(LATE_EVENTS) {
+            for start in 0..=history.len() {
+                for end in start..=history.len() {
+                    for (heard, alone) in [(true, true), (true, false), (false, true), (false, false)] {
+                        scenarios += 1;
+                        let locked = start..end;
+                        if let Some((property, step, what)) = play_locked(mode, second, &history, &locked, heard, alone)
+                            && !found.iter().any(|(known, _)| *known == property)
+                        {
+                            found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_locked(&history, &locked, heard, alone, step, mode))));
+                        }
+                    }
+                }
+            }
+        }
+    }
     println!("SCENARIOS {scenarios}");
-    for property in ["EachPressCountedOnce", "HoldFollowsItsKey", "FreeKeyStartsCapture", "ChordNeverHolds"] {
+    for property in ["EachPressCountedOnce", "HoldFollowsItsKey", "FreeKeyStartsCapture", "ChordNeverHolds", "LockStopsKeys"] {
         match found.iter().find(|(known, _)| *known == property) {
             Some((_, trace)) => println!("COUNTEREXAMPLE {property}\n{trace}"),
             None => println!("HOLDS {property}"),

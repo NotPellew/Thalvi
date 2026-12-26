@@ -696,8 +696,13 @@ impl<A: Win32> Host for Windows<A> {
         Ok(delivered)
     }
 
-    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
-        self.pick_reference(target, reference)
+    fn link_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference, locked)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
@@ -1318,12 +1323,14 @@ mod tests {
     #[test]
     fn tab_picks_a_pull_request_only_once_its_window_selects_it_in_front() {
         let tab = || vec![tap(VK_TAB).to_vec()];
-        for (menu, front, linked, sent) in [
-            (NOTEPAD, NOTEPAD, Ok(Linking::Linked), tab()),
-            (EDITOR, NOTEPAD, Ok(Linking::NotOffered), Vec::new()),
+        for (menu, front, locked, linked, sent) in [
+            (NOTEPAD, NOTEPAD, false, Ok(Linking::Linked), tab()),
+            (EDITOR, NOTEPAD, false, Ok(Linking::NotOffered), Vec::new()),
+            (NOTEPAD, NOTEPAD, true, Ok(Linking::NotOffered), Vec::new()),
             (
                 NOTEPAD,
                 OTHER,
+                false,
                 Err(HostError::NothingTyped(
                     "The window changed before Thalvi could link the pull request.".to_owned(),
                 )),
@@ -1341,7 +1348,10 @@ mod tests {
                 kind: References::T3PullRequest,
                 number: 1114,
             };
-            assert_eq!(desktop.link_reference(&target, reference), linked);
+            assert_eq!(
+                desktop.link_reference(&target, reference, &|| locked),
+                linked
+            );
             desktop.api.read(|state| assert_eq!(state.sent, sent));
         }
     }

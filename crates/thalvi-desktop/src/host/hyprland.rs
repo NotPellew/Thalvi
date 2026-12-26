@@ -637,8 +637,13 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         ))
     }
 
-    fn link_reference(&self, target: &Window, reference: Reference) -> Result<Linking, HostError> {
-        self.pick_reference(target, reference)
+    fn link_reference(
+        &self,
+        target: &Window,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference, locked)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {

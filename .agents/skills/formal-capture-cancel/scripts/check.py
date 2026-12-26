@@ -155,6 +155,7 @@ def main():
             controls = [
                 ('removed-completion-guard', 'NoDeliveryAfterStop', ('DropCompletionGuard',), None),
                 ('forgot-earlier-stop', 'NoDeliveryAfterStop', ('ForgetEarlierStop',), None),
+                ('removed-lock-guard', 'NoDeliveryAfterLock', ('DropLockGuard',), None),
                 ('accept-before-load', 'AcceptedOnlyAfterLoad', (),
                  ('phase = "active" /\\ ~starting /\\ ~cancelPending /\\ ~cleaning /\\ ~submit /\\ phase\' = "ending"',
                   'phase = "active" /\\ ~cancelPending /\\ ~cleaning /\\ ~submit /\\ phase\' = "ending"')),
@@ -164,12 +165,12 @@ def main():
                              invariant=invariant, mutation=mutation)
                 if caught != invariant:
                     raise RuntimeError(f'{label} should break {invariant}, got {caught or "a pass"}')
-            print('SELF-TEST PASS: faithful model passed; all three controls broke their named invariant.')
+            print('SELF-TEST PASS: faithful model passed; all four controls broke their named invariant.')
             return 0
         violation = run(java, jar, evidence, 'faithful')
         keep = violation
         print(f'FAIL: {violation} is broken; replay the trace using SKILL.md.' if violation
-              else 'PASS: both invariants hold in this bounded model; see SKILL.md for scope.')
+              else 'PASS: all three invariants hold in this bounded model; see SKILL.md for scope.')
         return 1 if violation else 0
     finally:
         if keep:

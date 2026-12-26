@@ -84,7 +84,12 @@ impl Host for RecordingHost {
         self.called("copy_audio");
         Ok(AudioDelivery::Copied)
     }
-    fn link_reference(&self, _: &String, _: Reference) -> Result<Linking, HostError> {
+    fn link_reference(
+        &self,
+        _: &String,
+        _: Reference,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
         self.called("link_reference");
         Ok(Linking::NotOffered)
     }

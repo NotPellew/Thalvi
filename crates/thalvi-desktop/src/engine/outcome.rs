@@ -137,6 +137,7 @@ impl CaptureError {
             Self::Recognizer(_) => "recognizer",
             Self::NotReady { .. } => "not_ready",
             Self::ModelDownloading { .. } => "model_downloading",
+            Self::Audio(AudioError::ScreenLocked) => "screen_locked",
             Self::Audio(_) => "audio",
             Self::MicStopped => "mic_stopped",
             Self::Writing(_) => "writing",
