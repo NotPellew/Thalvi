@@ -269,7 +269,11 @@ fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
     for i in 1..=before {
         for j in 1..=after {
             let diagonal = if key(heard[i - 1]) == key(wrote[j - 1]) {
-                (table[i - 1][j - 1].0 + 1, table[i - 1][j - 1].1, Step::Match)
+                (
+                    table[i - 1][j - 1].0 + 1,
+                    table[i - 1][j - 1].1,
+                    Step::Match,
+                )
             } else {
                 (
                     table[i - 1][j - 1].0,
