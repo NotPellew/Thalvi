@@ -40,7 +40,8 @@ impl<S: Rig> Runner<S> {
             let Some(session) = self.session.as_ref() else {
                 return Flow::Continue;
             };
-            self.delivery.bind(session.engine.recorder()).await
+            let bound = self.delivery.bind(session.engine.recorder()).await;
+            bound.until_locked(&self.screen)
         };
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
@@ -294,6 +295,7 @@ impl<S: Rig> Runner<S> {
         let recorder = session.engine.recorder();
         self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
         let bound = self.delivery.bind(recorder).await;
+        let bound = bound.until_locked(&self.screen);
         if self.screen.borrow().is_locked() {
             self.publisher.mode(Mode::Idle);
             return Flow::Continue;
@@ -315,7 +317,7 @@ impl<S: Rig> Runner<S> {
             Some(CaptureRoute::Paste),
             FailureKind::Delivery,
         );
-        self.publisher.mode(told(mode, &refused.into_inner()));
+        self.show_result(told(mode, &refused.into_inner()), None);
         Flow::Continue
     }
 
@@ -335,8 +337,7 @@ impl<S: Rig> Runner<S> {
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
-        self.publisher
-            .mode_with(told(mode, requests.refused.as_slice()), offer);
+        self.show_result(told(mode, requests.refused.as_slice()), offer);
         if requests.listening_off {
             self.pause();
         }

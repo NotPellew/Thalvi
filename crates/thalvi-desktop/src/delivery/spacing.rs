@@ -78,6 +78,7 @@ mod tests {
     use crate::capture::{CaptureRequest, CaptureRoute};
     use crate::config::DesktopConfig;
     use crate::delivery::fakes::{FakeHost, FakeWindow};
+    use crate::delivery::lock::Lock;
     use crate::engine::CaptureOutcome;
     use crate::metrics::Recorder;
 
@@ -102,6 +103,7 @@ mod tests {
                     tokio::time::advance(Duration::from_secs(seconds)).await;
                     let bound = Bound {
                         result: Ok(FakeWindow(window)),
+                        lock: Lock::default(),
                     };
                     delivery
                         .finish(&accepted(route, text), &bound, config, recorder)

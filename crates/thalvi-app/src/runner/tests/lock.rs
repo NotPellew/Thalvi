@@ -175,6 +175,102 @@ async fn a_lock_stops_a_dictation_and_tells_it_after_the_unlock_where_the_next_p
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lock_between_two_pieces_stops_the_paste_and_tells_how_it_ended_after_the_unlock() {
+    const STOPPED: Option<&str> = Some(
+        "Thalvi stopped pasting because you locked your screen. Part of the text may already be in the window. The whole text is in Last dictation.",
+    );
+    let config = r#"{"ending_pause": {"paste": 0, "submit": 0}, "history": {"enabled": false},
+        "apps": {"editor": {"classes": ["Editor"], "references": "t3-pull-request"}}}"#;
+    // (what is said, its ending, whether the screen is unlocked before the next piece, what the lock's notice
+    // is; without one everything was pasted)
+    for (whole, ending, unlocked, stopped) in [
+        (
+            "Look at PR #12 before lunch please",
+            "paste that",
+            false,
+            STOPPED,
+        ),
+        (
+            "Look at PR #12 before lunch please",
+            "paste that",
+            true,
+            STOPPED,
+        ),
+        // Only Enter is left.
+        ("Look at PR #12", "submit", false, STOPPED),
+        ("Look at PR #12", "paste that", false, None),
+    ] {
+        LocalSet::new()
+            .run_until(async {
+                let label = format!("{whole:?}, {ending:?}, unlocked {unlocked}");
+                let options = FedOptions {
+                    config: DesktopConfig::from_json_str(config).unwrap(),
+                    ..FedOptions::default()
+                };
+                let mut script = FedRun::configured(false, false, options);
+                yield_until("listening never started", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                let lock = script.link.screen_lock();
+                *script.while_linking.lock().unwrap() = Some(Box::new(move || {
+                    lock(true);
+                    if unlocked {
+                        lock(false);
+                    }
+                }));
+                script.server.ready();
+                script.wake.fire(WakeEvent::Capture);
+                script.send_frame(&[1_500; FRAME_SAMPLES]);
+                capturing(&mut script, "the capture never started").await;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Final(format!("{whole} {ending}"))));
+                if ending == "submit" {
+                    status_until(&mut script.status, "nothing to confirm", |status| {
+                        status.final_preview().is_some()
+                    })
+                    .await;
+                    script.link.status().final_preview().unwrap().shown();
+                }
+                pump_until("the reference was never linked", || {
+                    script.while_linking.lock().unwrap().is_none()
+                })
+                .await;
+                if !unlocked {
+                    status_until(&mut script.status, "the delivery went on", |status| {
+                        matches!(status, Status::Listening)
+                    })
+                    .await;
+                    stay_locked(&script, &label).await;
+                    script.link.screen_lock()(false);
+                }
+                if let Some(notice) = stopped {
+                    told(&mut script, notice, &label).await;
+                } else {
+                    status_until(&mut script.status, &label, |status| {
+                        matches!(status, Status::Done { notice, .. } if notice == "Delivered.")
+                    })
+                    .await;
+                }
+                assert_eq!(script.pasted(), ["Look at PR #12"], "{label}");
+
+                let key = script.link.hold_input();
+                key.set_action(Action::PasteLast, true);
+                pump_until("the whole text was not kept", || {
+                    // After a paste that arrived whole, the next one is set off with a space.
+                    let pasted = script.pasted();
+                    pasted.len() == 2 && pasted[1].trim_start() == whole
+                })
+                .await;
+                key.set_action(Action::PasteLast, false);
+                script.stop().await;
+            })
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_first_press_right_after_the_unlock_records_and_a_lock_without_a_recording_is_silent() {
     for mode in [KeyMode::Hold, KeyMode::Toggle] {
         LocalSet::new()

@@ -33,6 +33,12 @@ impl Screen {
     pub fn is_locked(self) -> bool {
         self.locked > self.unlocked
     }
+
+    /// Whether the screen was locked `earlier` or at any time after, also once it is unlocked.
+    #[must_use]
+    pub fn locked_since(self, earlier: Self) -> bool {
+        self.locked > earlier.unlocked
+    }
 }
 
 /// `S`'s frames until the screen is locked: then those queued before the lock, and after them

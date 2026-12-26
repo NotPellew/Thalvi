@@ -18,9 +18,11 @@ use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
 mod clipboard;
+mod lock;
 mod references;
 mod spacing;
 pub use clipboard::{AudioConfig, AudioFile};
+use lock::Lock;
 use references::Links;
 use spacing::Continuable;
 
@@ -30,6 +32,7 @@ pub(crate) mod fakes;
 /// The window a capture started in, or why none could be bound.
 pub struct Bound<T> {
     result: Result<T, HostError>,
+    lock: Lock,
 }
 
 impl<T: Display> Bound<T> {
@@ -192,7 +195,10 @@ where
         let result = self
             .call(recorder, "capture_target", H::capture_target)
             .await;
-        Bound { result }
+        Bound {
+            result,
+            lock: Lock::default(),
+        }
     }
 
     /// The bound app and its title, when this desktop can name them.
@@ -295,7 +301,7 @@ where
                 let cut = references::cut(pasted.as_str());
                 match links {
                     Links::Linking(kind) if !cut.leads.is_empty() => self
-                        .paste_linking(recorder, target, kind, &cut, enter)
+                        .paste_linking(recorder, bound, target, kind, &cut, enter)
                         .await
                         .map(|(delivered, note)| {
                             unlinked = note;
@@ -307,11 +313,11 @@ where
                         {
                             unlinked = Some(why.to_owned());
                         }
-                        let target = target.clone();
                         if learn {
-                            armed = Some(self.host.watch_field(&target));
+                            armed = Some(self.host.watch_field(target));
                         }
-                        self.deliver_piece(recorder, &target, pasted, enter).await
+                        self.deliver_piece(recorder, bound, target, pasted, enter)
+                            .await
                     }
                 }
             }
@@ -366,21 +372,43 @@ where
                     ..Finished::delivered(notice.to_owned())
                 }
             }
-            Err(error) => Finished {
-                maybe_partial: matches!(error, HostError::MaybePartial(_)),
-                ..self.keep(recorder, text, &error).await
-            },
+            Err(error) => self.unpasted(recorder, bound, text, &error).await,
         }
     }
 
-    /// Pastes one piece into `target` and records the host's input calls.
+    /// What a paste that failed with `error` comes to: its text is on the clipboard, or only kept
+    /// when the screen was locked.
+    async fn unpasted(
+        &self,
+        recorder: &Recorder,
+        bound: &Bound<H::Target>,
+        text: &str,
+        error: &HostError,
+    ) -> Finished {
+        let maybe_partial = matches!(error, HostError::MaybePartial(_));
+        if bound.lock.stopped() {
+            if maybe_partial {
+                self.restore_later(recorder.metrics());
+            }
+            return Finished::stopped_by_lock(maybe_partial);
+        }
+        Finished {
+            maybe_partial,
+            ..self.keep(recorder, text, error).await
+        }
+    }
+
+    /// Pastes one piece into `target`, unless the screen was locked, and records the host's input
+    /// calls.
     async fn deliver_piece(
         &self,
         recorder: &Recorder,
+        bound: &Bound<H::Target>,
         target: &H::Target,
         pasted: PasteText,
         enter: bool,
     ) -> Result<Delivered, HostError> {
+        bound.lock.check()?;
         let target = target.clone();
         let result = self
             .call(recorder, "deliver", move |host| {
@@ -1501,10 +1529,12 @@ mod tests {
     fn a_bound_window_names_its_app_only_when_bound_and_supported() {
         let bound = Bound {
             result: Ok(FakeWindow("firefox")),
+            lock: Lock::default(),
         };
         assert_eq!(bound.window().as_deref(), Some("firefox"));
         let failed = Bound::<FakeWindow> {
             result: Err(HostError::Unsupported(String::new())),
+            lock: Lock::default(),
         };
         assert_eq!(failed.window(), None);
         for (host, copies_only, expected) in [

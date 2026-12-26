@@ -445,17 +445,22 @@ const LINK_POLL: Duration = Duration::from_millis(50);
 const LINK_POLLS: u32 = 60;
 
 /// Reads the menu `reference` is listed in with `selected` until its selected entry is that
-/// reference, pausing with `pause` between reads; whether it was before the wait ran out.
+/// reference, pausing with `pause` between reads; whether it was before the wait ran out or the
+/// screen was `locked`.
 fn offered<E>(
     reference: Reference,
+    locked: &dyn Fn() -> bool,
     mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
     mut pause: impl FnMut(Duration),
 ) -> Result<bool, E> {
     let started = Instant::now();
     for _ in 0..LINK_POLLS {
-        if selected(reference.kind.menu())?
-            .is_some_and(|entry| reference.kind.names(&entry, reference.number))
-        {
+        let found = selected(reference.kind.menu())?
+            .is_some_and(|entry| reference.kind.names(&entry, reference.number));
+        if locked() {
+            break;
+        }
+        if found {
             return Ok(true);
         }
         if started.elapsed() >= LINK_WAIT {
@@ -554,7 +559,7 @@ pub trait Host: Send + Sync {
 
     /// Waits a bounded time for `target`'s open menu to highlight `reference`, which a paste
     /// ending in it opens, then presses Tab to pick it. Never presses Enter, and
-    /// presses nothing unless that entry is highlighted.
+    /// presses nothing unless that entry is highlighted and the screen is not `locked`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot read the menu;
@@ -564,6 +569,7 @@ pub trait Host: Send + Sync {
         &self,
         target: &Self::Target,
         reference: Reference,
+        locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError>;
 
     /// Puts `text` on the clipboard.
@@ -649,40 +655,52 @@ pub trait Host: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_reference_is_offered_once_its_menu_selects_exactly_that_entry() {
-        for (shown, offered_now, reads) in [
+        let bench = "Merged #1114 test(desktop): a bench";
+        for (shown, locked_at, offered_now, reads) in [
+            (Some((3, "Pull requests", bench)), None, true, 3),
+            // The screen is locked during the read that finds it, or before.
+            (Some((3, "Pull requests", bench)), Some(3), false, 3),
+            (Some((3, "Pull requests", bench)), Some(2), false, 2),
             (
-                Some((3, "Pull requests", "Merged #1114 test(desktop): a bench")),
-                true,
-                3,
-            ),
-            (Some((1, "Pull requests", "Open #11140 other")), false, 60),
-            (
-                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                Some((1, "Pull requests", "Open #11140 other")),
+                None,
                 false,
                 60,
             ),
-            (Some((1, "Pull requests", "#1114")), false, 60),
-            (Some((1, "Issues", "Open #1114 title")), false, 60),
-            (None, false, 60),
+            (
+                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                None,
+                false,
+                60,
+            ),
+            (Some((1, "Pull requests", "#1114")), None, false, 60),
+            (Some((1, "Issues", "Open #1114 title")), None, false, 60),
+            (None, None, false, 60),
         ] {
-            let mut count = 0;
+            let count = Cell::new(0);
             let found = offered(
                 Reference {
                     kind: References::T3PullRequest,
                     number: 1114,
                 },
+                &|| locked_at.is_some_and(|read| count.get() >= read),
                 |menu| {
-                    count += 1;
+                    count.set(count.get() + 1);
                     Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
-                        (count >= after && list == menu).then(|| entry.to_owned())
+                        (count.get() >= after && list == menu).then(|| entry.to_owned())
                     }))
                 },
                 |_| {},
             );
-            assert_eq!((found, count), (Ok(offered_now), reads), "{shown:?}");
+            assert_eq!(
+                (found, count.get()),
+                (Ok(offered_now), reads),
+                "{shown:?}, locked at {locked_at:?}"
+            );
         }
     }
 

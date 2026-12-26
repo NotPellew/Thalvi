@@ -106,6 +106,7 @@ where
     pub(super) async fn paste_linking(
         &self,
         recorder: &Recorder,
+        bound: &Bound<H::Target>,
         target: &H::Target,
         kind: References,
         cut: &Cut<'_>,
@@ -128,7 +129,7 @@ where
             }
             let piece = PasteText::new(&unpasted)?;
             let delivered = self
-                .deliver_piece(recorder, target, piece, false)
+                .deliver_piece(recorder, bound, target, piece, false)
                 .await
                 .map_err(|error| after_part(error, pasted))?;
             if !delivered.in_window() {
@@ -140,11 +141,12 @@ where
             }
             pasted = true;
             unpasted.clear();
-            let bound = target.clone();
+            let window = target.clone();
+            let lock = bound.lock.clone();
             let started = Instant::now();
             match self
                 .call(recorder, "link_reference", move |host| {
-                    host.link_reference(&bound, Reference { kind, number })
+                    host.link_reference(&window, Reference { kind, number }, &|| lock.stopped())
                 })
                 .await
             {
@@ -191,7 +193,7 @@ where
         let delivered = if unpasted.is_empty() && !enter {
             Delivered::InWindow
         } else {
-            self.deliver_piece(recorder, target, PasteText::new(&unpasted)?, enter)
+            self.deliver_piece(recorder, bound, target, PasteText::new(&unpasted)?, enter)
                 .await
                 .map_err(|error| after_part(error, true))?
         };

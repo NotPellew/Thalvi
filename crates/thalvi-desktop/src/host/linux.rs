@@ -406,12 +406,19 @@ impl Host for Desktop {
         }
     }
 
-    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
+    fn link_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
         match (self, target) {
             (Self::Hyprland(host), Target::Window(window)) => {
-                host.link_reference(window, reference)
+                host.link_reference(window, reference, locked)
             }
-            (Self::Gnome(host), Target::Gnome(gnome)) => host.link_reference(gnome, reference),
+            (Self::Gnome(host), Target::Gnome(gnome)) => {
+                host.link_reference(gnome, reference, locked)
+            }
             _ => Err(foreign()),
         }
     }

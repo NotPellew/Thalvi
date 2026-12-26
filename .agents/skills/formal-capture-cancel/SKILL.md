@@ -65,7 +65,7 @@ Matching hashes establish synchronization only, not correctness of the model.
 | `engine/write.rs`: `Engine::write`, `Engine::clean`, `bounded`; `engine/conclude.rs`: `Engine::prepare_submit` | `writing`, `cleaning`, `Prepare`, `WritingReturns`, `CleanupReturns`. Awaited stages poll cancellation first. Cleanup is opt-in for Paste and Submit. Submit cleanup finishes before the preview. Paste cleanup follows acceptance. |
 | `engine/drive.rs`: `Engine::arm_pending`, `Engine::on_preview`, `Engine::on_quiet` and `engine/submit_preview.rs`: `SubmitPreview::shown`, `SubmitPreview::failed` | `ShowSubmit` publishes the confirmation. `PreviewReturns` waits for the full text to be shown and `ConfirmReturns` waits for the quiet pause before acceptance. A failed preview ends the capture. Local speech, and speech the recognizer has not decoded yet, extend the modeled wait without admitting delivery. |
 | `crates/thalvi-desktop/src/recognizer.rs`: `RecognizerSession`; `crates/thalvi-desktop/src/realtime.rs`: `RealtimeSession::close`; `crates/thalvi-desktop/src/openai_live.rs`: `OpenAiSession::cancel`, `OpenAiSession::close` | `CloseReturns` may occur before or after the independent accepted cue. Network close is awaited under a timeout, so it can remain Pending; `OpenAiSession::close` aborts its upload task and returns at once. |
-| `crates/thalvi-desktop/src/delivery.rs`: `Delivery::finish`, `paste_in`, `call` | `delivered` abstracts admission to a valid configured host action. Actual host execution is outside the proof; once admitted it can run via `spawn_blocking`. Other changes to this file are not covered by the model. |
+| `crates/thalvi-desktop/src/delivery.rs`: `Delivery::finish`, `paste_in`, `call` | `delivered` abstracts admission to a valid configured host action. Actual host execution is outside the proof; once admitted it can run via `spawn_blocking`. A screen lock after admission is outside the model too: `deliver_piece` stops before the next piece or Enter. Other changes to this file are not covered by the model. |
 
 ## Run
 
@@ -315,6 +315,9 @@ completion is a separate transition; repeated cleanup awaits are abstracted as s
 combined where no other actor reads them. The final empty receive is the
 admission fence. Sends after that fence belong to the next flow and are not
 covered; native delivery need not already have occurred at the fence.
+The same holds for a screen lock after the fence. Delivery reads the lock again before
+each piece it pastes and before Enter, which the runner test
+`a_lock_between_two_pieces_stops_the_paste_and_tells_how_it_ended_after_the_unlock` covers.
 
 The ordinary pre-accept capture pipeline is abstracted as an accepted result or
 an observed cancellation. Microphone fault recovery has separate connection,

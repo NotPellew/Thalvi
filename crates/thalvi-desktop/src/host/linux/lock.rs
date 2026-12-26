@@ -1,5 +1,7 @@
 //! The screen lock as Hyprland and GNOME report it.
 
+use std::convert::Infallible;
+
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -35,7 +37,7 @@ fn unreported(cause: impl std::fmt::Display) -> HostError {
 /// Calls `on_change` at each lock and unlock, and at once when the screen is locked already.
 /// Returns why Hyprland does not report them, or no longer does.
 pub(super) fn hyprland(on_change: &dyn Fn(bool)) -> HostError {
-    let follow = || -> Result<(), Box<dyn std::error::Error>> {
+    let follow = || -> Result<Infallible, Box<dyn std::error::Error>> {
         let conn = Connection::connect_to_env()?;
         let (globals, mut events) = registry_queue_init::<Changes>(&conn)?;
         let queue = events.handle();
@@ -47,10 +49,8 @@ pub(super) fn hyprland(on_change: &dyn Fn(bool)) -> HostError {
             changes.0.drain(..).for_each(on_change);
         }
     };
-    match follow() {
-        Ok(()) => unreported("the session ended"),
-        Err(cause) => unreported(cause),
-    }
+    let Err(cause) = follow();
+    unreported(cause)
 }
 
 /// As [`hyprland`], from the lock state GNOME Shell gives its logind session.

@@ -509,6 +509,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         &self,
         _target: &Target,
         _reference: Reference,
+        _locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError> {
         Err(HostError::Unsupported(NO_APP_KNOWN.to_owned()))
     }
