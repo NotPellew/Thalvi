@@ -284,11 +284,17 @@ mod tests {
     fn a_detached_program_is_never_ended_and_one_that_fails_at_once_is_an_error() {
         // A program that stays open is still running after the old 8-second limit.
         let mut child = spawn_detached("sleep", &["60"]).expect("sleep starts");
-        std::thread::sleep(Duration::from_secs(9));
-        assert!(
-            child.try_wait().expect("try_wait").is_none(),
-            "the detached program is still running after the old time limit"
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(9);
+        loop {
+            assert!(
+                child.try_wait().expect("try_wait").is_none(),
+                "the detached program was ended before the old time limit"
+            );
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let _ = child.kill();
         let _ = child.wait();
 
