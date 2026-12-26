@@ -444,18 +444,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
 
     // No I/O: an open session closes at the release the last paste scheduled.
     fn paste_keys(&self, on: bool) -> Result<(), HostError> {
-        {
-            let mut switch = self.switch();
-            switch.on = on;
-            if on {
-                // Off→on asks GNOME again.
-                switch.sticky = false;
-                switch.problem = None;
-            }
-        }
+        let mut switch = self.switch();
+        switch.on = on;
         if on {
-            // Drop any cached connection, so the next paste connects again.
-            self.portal.reset();
+            // Off→on asks GNOME again.
+            switch.sticky = false;
+            switch.problem = None;
         }
         Ok(())
     }
@@ -1319,45 +1313,38 @@ mod tests {
     }
 
     #[test]
-    fn a_portal_that_answers_later_is_connected_after_the_switch_is_toggled() {
+    fn a_portal_that_was_not_ready_is_connected_at_the_next_paste() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        fn flaky() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
-            let n = CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            if n == 0 {
-                // The portal is not ready at the first paste.
-                Err(PortalFailure::Missing)
+        fn late() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+            if CONNECTS.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
+                Err(PortalFailure::NotReady)
             } else {
                 Ok(std::sync::Arc::new(FakePortal::default()))
             }
         }
-        let host = lazy_host(flaky);
+        let host = lazy_host(late);
         host.paste_keys(true).unwrap();
+        let not_ready = PortalFailure::NotReady.sentence();
         let target = host.capture_target().unwrap();
-        let missing = PortalFailure::Missing.sentence();
         assert_eq!(
             host.deliver(&target, &typed("hi"), false),
-            Err(HostError::NothingTyped(missing))
+            Err(HostError::NothingTyped(not_ready.clone()))
         );
-        assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(
-            host.capture_target(),
-            Ok(Target::Clipboard),
-            "missing is sticky"
+            host.paste_keys_switch(),
+            PasteKeys::Offered {
+                problem: Some(not_ready)
+            }
         );
-        // Turning the switch off and on connects again; the portal answers now.
-        host.paste_keys(false).unwrap();
-        host.paste_keys(true).unwrap();
-        assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
+        // The switch stays on and untouched; the portal answers now.
+        let target = host.capture_target().unwrap();
+        assert_eq!(target, Target::FocusedWindow);
         assert_eq!(
             host.deliver(&target, &typed("hi"), false),
             Ok(Delivered::InWindow)
         );
-        assert_eq!(
-            CONNECTS.load(AtomicOrdering::SeqCst),
-            2,
-            "the toggle reconnects and the portal answers"
-        );
+        assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 2);
         assert_eq!(
             host.paste_keys_switch(),
             PasteKeys::Offered { problem: None }

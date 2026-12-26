@@ -7,8 +7,7 @@ use super::portal::{Portal, PortalFailure, RemoteDesktop};
 
 /// Connects to the portal on the first call only, so with the paste-keys switch off the app
 /// never touches the portal. A failed connect is not remembered: the next call tries again,
-/// so a portal that was not ready yet can answer later. [`reset`](Portal::reset) drops the
-/// cached connection, so turning the switch off and on connects again.
+/// so a portal that was not ready yet can answer later.
 pub struct LazyPortal {
     connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
     connection: Mutex<Option<std::sync::Arc<dyn Portal>>>,
@@ -61,13 +60,5 @@ impl Portal for LazyPortal {
 
     fn close(&self, session: &super::portal::Session) -> Result<(), PortalFailure> {
         self.get()?.close(session)
-    }
-
-    fn reset(&self) {
-        let mut slot = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = None;
     }
 }
