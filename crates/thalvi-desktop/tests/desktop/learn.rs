@@ -223,7 +223,7 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
     let log = "send the log";
-    let cases: [Case; 15] = [
+    let cases: [Case; 16] = [
         (
             "a corrected name",
             "send the Cyber X2 build log",
@@ -356,6 +356,16 @@ fn only_name_like_single_edits_become_suggestions() {
             "a name corrected before the same name when the next word also changes",
             "I met Ben. Ben say no",
             "I met Bernd. Ben says no",
+            &[],
+            &[Suggestion {
+                word: "Bernd".to_owned(),
+                heard: "Ben.".to_owned(),
+            }],
+        ),
+        (
+            "a name corrected before the same name when a word is added after it",
+            "I met Ben. Ben says no",
+            "I met Bernd. Ben Smith says no",
             &[],
             &[Suggestion {
                 word: "Bernd".to_owned(),
