@@ -232,6 +232,32 @@ const GERMAN_CASES: &[(&str, &str)] = &[
         "zwei Millionen dreihunderttausend vierhunderttausend",
         "2.300.000 400.000",
     ),
+    // A percentage, decimal, clock time or version said after the amount is a number of its own.
+    (
+        "bei einer Million fünf Prozent Provision",
+        "bei 1.000.000 5 % Provision",
+    ),
+    (
+        "für zwei Millionen vier Komma zwei Prozent Zinsen",
+        "für 2.000.000 4,2 Prozent Zinsen",
+    ),
+    (
+        "zwei Millionen dreihunderttausend fünf Prozent Zinsen",
+        "2.300.000 5 % Zinsen",
+    ),
+    (
+        "bei zwei Millionen zehn Uhr morgens",
+        "bei 2.000.000 10 Uhr morgens",
+    ),
+    ("für zwei Millionen drei Punkt vier", "für 2.000.000 3.4"),
+    // Thousands before such a word, or a "Komma" that starts no decimal, stay in the amount.
+    (
+        "zwei Millionen dreihunderttausend Komma fünf",
+        "2.300.000 Komma 5",
+    ),
+    ("zwei Millionen fünf Komma dann", "2.000.005 Komma dann"),
+    // An amount after a full hour is not its minute.
+    ("um neun Uhr zwei Millionen Euro", "um 9 Uhr 2.000.000 Euro"),
     ("zwei Millionen fünf sechs", "2.000.005 6"),
     ("zwei Millionen dreihundert tausend", "2.300.000"),
     ("eine Million zweihundert tausend Euro", "1.200.000 Euro"),
