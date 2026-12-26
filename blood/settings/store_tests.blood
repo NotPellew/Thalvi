@@ -106,3 +106,9 @@ test "a file changed elsewhere is read again before anything is written" {
         assert std.json.Value.parse(std.sys.Fs.read_text("/c/desktop.json")?)?.encode() == r#"{"look":"holo","cues":{"wake":false}}"#
     }
 }
+
+test "the sync folder is accepted and a blank one refused" {
+    let on = saved("{}", [set_to(at("stt.words_folder"), text_value("/x"))])?
+    assert on == r#"{"stt":{"words_folder":"/x"}}"#
+    assert saved("{}", [set_to(at("stt.words_folder"), text_value("  "))])? == "refused: words_folder must be nonempty text."
+}

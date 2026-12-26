@@ -48,8 +48,29 @@ priv fn endings(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     note(s, mut v, f, "endings", false)
 }
 
+priv fn sync_folder_control(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let saved = text_at(s.store.used, at("stt.words_folder"), "")
+    let field = field_at("stt.words_folder", .Optional)
+    v.row("folder", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        mini(mut v, f, "path", "Folder", std.num.max(w - 150.0, 180.0)) { mut v =>
+            saved_field(s, mut v, f, "Path of the sync folder", field, saved, "/path/to/synced/folder", std.num.max(w - 150.0, 180.0))
+        }
+        button(mut v, f, "browse", "Choose folder…", .Soft, !s.picking_folder, .Act { act: .PickWordsFolder })
+    }
+    note(s, mut v, f, "stt.words_folder", false)
+    if s.words.syncing { paragraph(mut v, "checking", "Checking the sync folder…", f.p.muted, font(f.small, ui.FACE_REGULAR)) }
+    if !s.words.folder_problem.is_empty() { banner(mut v, f, "folder problem", s.words.folder_problem, .Warning) }
+    if !s.words.skipped.is_empty() {
+        for i in 0..s.words.skipped.len() {
+            let one = s.words.skipped[i]
+            banner(mut v, f, "skipped $i", "${one.file} was skipped: ${one.reason}", .Warning)
+        }
+    }
+}
+
 priv fn words(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
-    let list = texts_at(s.store.used, at("stt.phrases"))
+    let list: Vec<str> = []
+    for r in words_of(s.words.book) { list.push(r.word.trim().clone()) }
     let face = mono(13.0)
     // Chips in rows as wide as the card.
     let rows: Vec<Vec<u64>> = []

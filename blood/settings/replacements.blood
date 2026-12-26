@@ -1,7 +1,7 @@
 namespace thalvi_settings
 
 /// One entry of the file: a heard phrase, and its place in the list.
-pub struct HeardAs { heard: str, at: u64 }
+pub struct HeardAs { heard: str, at: u64, id: str }
 
 /// What is written in one app or everywhere, with every phrase it is written for, the newest first.
 pub struct Written {
@@ -14,21 +14,20 @@ pub struct Written {
     second: Option<u64>
 }
 
-/// The replacements in `root` by what they write and where, those with the newest entries first.
-pub fn grouped_replacements(root: std.json.Value) -> Vec<Written> {
-    let entries = items_at(root, at("stt.replacements"))
+/// The live replacements by what they write and where, those with the newest entries first.
+pub fn grouped_replacements(records: [Record]) -> Vec<Written> {
     let out: Vec<Written> = []
     let places: Map<str, u64> = Map.new()
-    for k in 0..entries.len() {
-        let i = entries.len() - 1 - k
-        let (written, app) = (text_at(entries[i], ["written"], ""), text_at(entries[i], ["app"], ""))
+    for k in 0..records.len() {
+        let i = records.len() - 1 - k
+        let (written, app) = (records[i].written.clone(), records[i].app.clone())
         let name = "$written\u{0}$app"
         let place = places.get(name) ?? out.len()
         if place == out.len() {
             places.insert(name, place)
             out.push(Written { written, app, heard: [], newest: i, second: .None })
         } else if out[place].second is .None { out[place].second = .Some(i) }
-        out[place].heard.push(HeardAs { heard: text_at(entries[i], ["heard"], ""), at: i })
+        out[place].heard.push(HeardAs { heard: records[i].heard.clone(), at: i, id: records[i].id.clone() })
     }
     out
 }
@@ -65,7 +64,7 @@ priv const EDGE: f32 = 8.0
 /// The app chosen for a new entry; empty for everywhere, also once the app is gone.
 pub fn App.replacement_app(s: App) -> str {
     let app = s.draft(NEW_APP, "")
-    if keys_at(s.store.used, ["apps"]).contains(app) { app } else { "" }
+    if app_choices(s.words.book, s.store.used).contains(app) { app } else { "" }
 }
 
 pub fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32, names_apps: bool) {
@@ -78,14 +77,14 @@ pub fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32, names_apps: b
     }
     if !one_line { v.row("add more", ui.Box { h: .Hug, gap: 8.0 }) { mut v => place_and_add(s, mut v, f, names_apps) } }
     note(s, mut v, f, "stt.replacements", false)
-    if s.store.replacements.is_empty() { return }
+    if s.replacements.is_empty() { return }
     let query = s.draft(FIND, "")
     let st = v.style(field_style(f, false, false, query))
     v.stack("box $FIND", ui.Box { h: .Fixed { pt: LINE } }) { mut v =>
         v.field(FIND, "Search replacements", query, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move text => .Typed { id: FIND, text } }
         v.on_key(.Escape, ui.Mods {}, .Typed { id: FIND, text: "" })
     }
-    let shown = matching(s.store.replacements, query)
+    let shown = matching(s.replacements, query)
     if shown.is_empty() { paragraph(mut v, "none", "No matches", f.p.muted, font(f.small, ui.FACE_REGULAR)); return }
     written_box(s, mut v, f, shown, w)
 }
@@ -93,7 +92,7 @@ pub fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32, names_apps: b
 /// Where a new entry applies, and the button that adds it.
 priv fn place_and_add(s: App, mut v: ui.View<Msg>, f: Frame, names_apps: bool) {
     let places: Vec<(str, str)> = [("", EVERYWHERE)]
-    for name in keys_at(s.store.used, ["apps"]) { places.push((name.clone(), name.clone())) }
+    for name in app_choices(s.words.book, s.store.used) { places.push((name.clone(), name.clone())) }
     choice(s, mut v, f, NEW_APP, "App for the new replacement", places, if names_apps { s.replacement_app() } else { "" }, names_apps, 150.0) { value => .Keep { id: NEW_APP, value: value.clone() } }
     button(mut v, f, "add", "Add", .Soft, true, .Act { act: .AddReplacement })
 }
@@ -246,7 +245,7 @@ priv fn written(mut v: ui.View<Msg>, f: Frame, g: Written, l: Laid, lined: bool,
                     let heard = g.heard[i].heard
                     v.row("chip $heard", ui.Box { w: .Hug, h: .Fixed { pt: CHIP }, gap: 4.0, align: .Center, style: st, pad: ui.Insets { left: 9.0, top: 1.0, right: 2.0, bottom: 1.0 } }) { mut v =>
                         label(mut v, "heard", heard, f.p.text, face)
-                        v.button_box("remove", "×", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, hit, .Act { act: .RemoveReplacement { at: g.heard[i].at, then: around.after[i] } })
+                        v.button_box("remove", "×", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, hit, .Act { act: .RemoveReplacement { id: g.heard[i].id.clone(), then: around.after[i] } })
                         v.describe(0u8, "Remove replacement for $heard$place")
                         // The toolkit's own Tab skips what is out of sight.
                         let back: Option<Place> = if i > 0 { .Some(around.own[i - 1]) } else { around.before }

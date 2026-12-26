@@ -1,0 +1,106 @@
+{
+  "name": "edits to different entries both survive",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 1000,
+          "changed": 1000,
+          "deleted": false,
+          "kind": "word",
+          "word": "Cybrex2"
+        },
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 1000,
+          "changed": 1000,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "Neon",
+          "written": "Neon Lights"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "00000000000000000000000000000003",
+          "created": 2000,
+          "changed": 2000,
+          "deleted": false,
+          "kind": "word",
+          "word": "Thalvi"
+        },
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 1000,
+          "changed": 1500,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "Neon",
+          "written": "Gemini 4 Neon"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "cccccccccccccccccccccccccccccccc",
+      "records": [
+        {
+          "id": "00000000000000000000000000000004",
+          "created": 3000,
+          "changed": 3000,
+          "deleted": false,
+          "kind": "app-name",
+          "app": "T3 Code",
+          "class": "t3code"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 1000,
+        "changed": 1000,
+        "deleted": false,
+        "kind": "word",
+        "word": "Cybrex2"
+      },
+      {
+        "id": "00000000000000000000000000000002",
+        "created": 1000,
+        "changed": 1500,
+        "deleted": false,
+        "kind": "replacement",
+        "heard": "Neon",
+        "written": "Gemini 4 Neon"
+      },
+      {
+        "id": "00000000000000000000000000000003",
+        "created": 2000,
+        "changed": 2000,
+        "deleted": false,
+        "kind": "word",
+        "word": "Thalvi"
+      },
+      {
+        "id": "00000000000000000000000000000004",
+        "created": 3000,
+        "changed": 3000,
+        "deleted": false,
+        "kind": "app-name",
+        "app": "T3 Code",
+        "class": "t3code"
+      }
+    ]
+  }
+}

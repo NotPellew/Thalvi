@@ -1,0 +1,61 @@
+{
+  "name": "per id the newest change wins, and at equal times the greater sorted-key JSON",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 200,
+          "deleted": false,
+          "kind": "word",
+          "word": "One"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 300,
+          "deleted": false,
+          "kind": "word",
+          "word": "Two"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "cccccccccccccccccccccccccccccccc",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 300,
+          "deleted": false,
+          "kind": "word",
+          "word": "Three"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 100,
+        "changed": 300,
+        "deleted": false,
+        "kind": "word",
+        "word": "Two"
+      }
+    ]
+  }
+}

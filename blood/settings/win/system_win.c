@@ -118,6 +118,7 @@ static struct {
     wchar_t title[128], pattern[32], path[1024];
     HWND window;
     HANDLE thread;
+    bool folder;
 } pick;
 
 static DWORD WINAPI show_dialog(void *unused) {
@@ -129,9 +130,13 @@ static DWORD WINAPI show_dialog(void *unused) {
     HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, &IID_IFileOpenDialog, (void **)&dialog);
     if (SUCCEEDED(hr)) {
         IFileOpenDialog_SetTitle(dialog, pick.title);
-        IFileOpenDialog_SetOptions(dialog, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
-        const COMDLG_FILTERSPEC type = {pick.pattern, pick.pattern};
-        IFileOpenDialog_SetFileTypes(dialog, 1, &type);
+        if (pick.folder) {
+            IFileOpenDialog_SetOptions(dialog, FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS | FOS_NOCHANGEDIR);
+        } else {
+            IFileOpenDialog_SetOptions(dialog, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+            const COMDLG_FILTERSPEC type = {pick.pattern, pick.pattern};
+            IFileOpenDialog_SetFileTypes(dialog, 1, &type);
+        }
         hr = IFileOpenDialog_Show(dialog, pick.window);
     }
     if (SUCCEEDED(hr)) hr = IFileOpenDialog_GetResult(dialog, &item);
@@ -152,9 +157,20 @@ static bool widen(const uint8_t *text, uint64_t len, wchar_t *out, int room) {
 
 int32_t thalvi_settings_pick_start(const uint8_t *title, uint64_t title_len, const uint8_t *ending, uint64_t ending_len) {
     if (pick.thread) return 1;
+    pick.folder = false;
     pick.pattern[0] = L'*';
     pick.path[0] = 0;
     if (!widen(title, title_len, pick.title, ARRAYSIZE(pick.title)) || !widen(ending, ending_len, pick.pattern + 1, ARRAYSIZE(pick.pattern) - 1)) return 1;
+    pick.window = GetActiveWindow();
+    pick.thread = CreateThread(nullptr, 0, show_dialog, nullptr, 0, nullptr);
+    return pick.thread ? 0 : 1;
+}
+
+int32_t thalvi_settings_pick_folder_start(const uint8_t *title, uint64_t title_len) {
+    if (pick.thread) return 1;
+    pick.folder = true;
+    pick.path[0] = 0;
+    if (!widen(title, title_len, pick.title, ARRAYSIZE(pick.title))) return 1;
     pick.window = GetActiveWindow();
     pick.thread = CreateThread(nullptr, 0, show_dialog, nullptr, 0, nullptr);
     return pick.thread ? 0 : 1;

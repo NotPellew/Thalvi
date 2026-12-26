@@ -107,6 +107,7 @@ priv fn pages(s: App, mut v: ui.View<Msg>, p: Palette, w: f32, window: f32, gnom
 /// What is wrong with the settings file, above everything else.
 priv fn file_notes(s: App, mut v: ui.View<Msg>, f: Frame) {
     if !s.store.problem.is_empty() { banner(mut v, f, "file problem", s.store.problem, .Wrong); gap(mut v, "after problem", 16.0) }
+    if !s.words.problem.is_empty() { banner(mut v, f, "words problem", s.words.problem, .Wrong); gap(mut v, "after words problem", 16.0) }
     for i in 0..s.store.ignored.len() {
         let one = s.store.ignored[i].clone()
         banner(mut v, f, "ignored $i", "Thalvi ignores “${one.key}” in the settings file and uses its default. ${one.reason}", .Wrong)
@@ -285,6 +286,7 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .Scripts => scripts(s, mut v, f, w)
         .Words => words(s, mut v, f, w)
         .Replacements { names_apps } => replacements(s, mut v, f, w, names_apps)
+        .SyncFolder => sync_folder_control(s, mut v, f, w)
         .Recognizer => recognizers(s, mut v, f, w)
         .Servers => servers(s, mut v, f, w)
         .WritingKey => {

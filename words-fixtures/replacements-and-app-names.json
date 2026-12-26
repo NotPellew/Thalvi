@@ -1,0 +1,145 @@
+{
+  "name": "replacements keep their app, duplicate heard phrases collapse, and app names stay",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 100,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "Neon",
+          "written": "A",
+          "app": "T3 Code"
+        },
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 100,
+          "changed": 100,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "Terra",
+          "written": "B"
+        },
+        {
+          "id": "00000000000000000000000000000003",
+          "created": 100,
+          "changed": 100,
+          "deleted": false,
+          "kind": "app-name",
+          "app": "T3 Code",
+          "class": "t3code"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 200,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "Neon",
+          "written": "C",
+          "app": "T3 Code"
+        },
+        {
+          "id": "00000000000000000000000000000004",
+          "created": 150,
+          "changed": 150,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "Neon",
+          "written": "D",
+          "app": "Zed"
+        },
+        {
+          "id": "00000000000000000000000000000005",
+          "created": 300,
+          "changed": 300,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "terra",
+          "written": "E"
+        },
+        {
+          "id": "00000000000000000000000000000006",
+          "created": 100,
+          "changed": 100,
+          "deleted": false,
+          "kind": "app-name",
+          "app": "T3 Code",
+          "executable": "T3 Code (Nightly).exe"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 100,
+        "changed": 200,
+        "deleted": false,
+        "kind": "replacement",
+        "heard": "Neon",
+        "written": "C",
+        "app": "T3 Code"
+      },
+      {
+        "id": "00000000000000000000000000000002",
+        "created": 100,
+        "changed": 101,
+        "deleted": true,
+        "kind": "replacement",
+        "heard": "Terra",
+        "written": "B"
+      },
+      {
+        "id": "00000000000000000000000000000003",
+        "created": 100,
+        "changed": 100,
+        "deleted": false,
+        "kind": "app-name",
+        "app": "T3 Code",
+        "class": "t3code"
+      },
+      {
+        "id": "00000000000000000000000000000004",
+        "created": 150,
+        "changed": 150,
+        "deleted": false,
+        "kind": "replacement",
+        "heard": "Neon",
+        "written": "D",
+        "app": "Zed"
+      },
+      {
+        "id": "00000000000000000000000000000005",
+        "created": 300,
+        "changed": 300,
+        "deleted": false,
+        "kind": "replacement",
+        "heard": "terra",
+        "written": "E"
+      },
+      {
+        "id": "00000000000000000000000000000006",
+        "created": 100,
+        "changed": 100,
+        "deleted": false,
+        "kind": "app-name",
+        "app": "T3 Code",
+        "executable": "T3 Code (Nightly).exe"
+      }
+    ]
+  }
+}

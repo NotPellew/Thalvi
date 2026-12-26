@@ -1,0 +1,898 @@
+namespace thalvi
+
+/// The word list and phrase replacements as records, shared by both Thalvi apps through `words.json` and a sync folder.
+pub const WORDS_VERSION: u64 = 1
+pub const MAX_WORDS: u64 = 100
+pub const MAX_REPL: u64 = 1_000
+pub const MAX_WORD_CHARS: u64 = 40
+pub const MAX_REPLACEMENT_CHARS: u64 = 60
+
+/// Why a words file was not accepted.
+pub struct BadWords { pub reason: str }
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Word
+    Replacement
+    AppName
+}
+
+/// One entry of `words.json`.
+pub struct Record {
+    pub id: str
+    pub created: u64
+    pub changed: u64
+    pub deleted: bool
+    pub kind: Kind
+    pub word: str = ""
+    pub heard: str = ""
+    pub written: str = ""
+    pub app: str = ""
+    pub name: str = ""
+    pub class: bool = true
+}
+
+/// One `words.json` file: this computer's copy or another computer's file in the sync folder.
+pub struct Book {
+    pub device: str
+    pub records: Vec<Record>
+}
+
+/// A file in the sync folder that was skipped whole.
+pub struct Skip { pub file: str, pub reason: str }
+
+/// What one read of the sync folder changed and what it could not use.
+pub struct FolderReport {
+    pub changed: bool
+    pub problem: str
+    pub skipped: Vec<Skip>
+}
+
+pub fn words_path_for(desktop_path: str) -> str {
+    let folder = std.path.parent(desktop_path) ?? ""
+    std.path.join(folder, "words.json")
+}
+
+priv fn w_reject(reason: str) -> str fails { BadWords } { fail BadWords { reason: reason.clone() } }
+
+fn has_alnum(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphanumeric(std.text.Char(c)) { return true } }
+    false
+}
+
+fn hex_digit(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70) }
+
+pub fn is_hex32(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..32u64 { if !hex_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// A new 32 hex digit id.
+pub fn w_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+pub fn words_new_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(16)?
+    std.enc.hex_str(bytes)
+}
+
+pub fn words_now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { (ns / 1_000_000).to_u64() }
+}
+
+/// Whole milliseconds, as the format writes them.
+pub fn stamp_edit(now: u64, old: u64) -> u64 { std.num.max(now, old + 1) }
+
+priv fn w_whole(v: std.json.Value) -> Option<u64> {
+    let .Number { value } = v else { return .None }
+    let text = value.text.clone()
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+priv fn w_no_duplicates(keys: buf<str>, where_: str) fails { BadWords } {
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        if !seen.insert(k.clone()) { w_reject("$where_: field `$k` appears twice")? }
+    }
+}
+
+priv fn w_only(keys: buf<str>, allowed: str, where_: str) fails { BadWords } {
+    let known = allowed.split(" ")
+    for i in 0..keys.len() { if !known.contains(keys[i]) { w_reject("$where_: unknown field `${keys[i]}`")? } }
+}
+
+priv fn w_member(keys: buf<str>, values: buf<std.json.Value>, name: str) -> Option<std.json.Value> {
+    for i in 0..keys.len() { if keys[i] == name { return .Some(values[i].clone()) } }
+    .None
+}
+
+priv fn w_need_text(v: Option<std.json.Value>, where_: str, name: str) -> str fails { BadWords } {
+    let .Some(x) = v else { fail BadWords { reason: "$where_: missing field `$name`" } }
+    if x is .Str { value } { return value.clone() }
+    w_reject("$where_: `$name` must be text")?
+}
+
+priv fn w_text_member(keys: buf<str>, values: buf<std.json.Value>, where_: str, name: str) -> str fails { BadWords } {
+    w_need_text(w_member(keys, values, name), where_, name)?
+}
+
+pub fn parse(text: str) -> Book fails { BadWords } {
+    let root = try { std.json.Value.parse(text)? } catch { e => fail BadWords { reason: "not valid JSON (${e.format()})" } }
+    let .Object { keys, values } = root else { fail BadWords { reason: "the top level is not an object" } }
+    w_no_duplicates(keys, "words.json")?
+    w_only(keys, "version device records", "words.json")?
+    let version = w_whole(match w_member(keys, values, "version") { .Some(v) => v.clone(), .None => .Null })
+    let .Some(version) = version else { fail BadWords { reason: "words.json: `version` must be whole number" } }
+    if version != WORDS_VERSION {
+        if version > WORDS_VERSION { w_reject("words.json: version $version is newer than $WORDS_VERSION")? }
+        w_reject("words.json: unknown version $version")?
+    }
+    let device = w_text_member(keys, values, "words.json", "device")?
+    if !is_hex32(device) { w_reject("words.json: `device` must be 32 hex digits")? }
+    let records_value: std.json.Value = match w_member(keys, values, "records") { .Some(v) => v.clone(), .None => .Null }
+    let .List { items } = records_value else { fail BadWords { reason: "words.json: `records` must be a list" } }
+    let records: Vec<Record> = []
+    let ids: Set<str> = Set.new()
+    for i in 0..items.len() {
+        let record = parse_record(items[i], i)?
+        if !ids.insert(record.id.clone()) { w_reject("words.json: record ${record.id} appears twice")? }
+        records.push(record)
+    }
+    Book { device, records }
+}
+
+priv fn parse_record(v: std.json.Value, i: u64) -> Record fails { BadWords } {
+    let .Object { keys, values } = v else { fail BadWords { reason: "record $i is not an object" } }
+    let where_ = "record $i"
+    w_no_duplicates(keys, where_)?
+    let id = w_text_member(keys, values, where_, "id")?
+    if !is_hex32(id) { w_reject("$where_: `id` must be 32 hex digits")? }
+    let created = w_whole(match w_member(keys, values, "created") { .Some(x) => x.clone(), .None => .Null })
+    let .Some(created) = created else { fail BadWords { reason: "$where_: `created` must be whole milliseconds" } }
+    let changed = w_whole(match w_member(keys, values, "changed") { .Some(x) => x.clone(), .None => .Null })
+    let .Some(changed) = changed else { fail BadWords { reason: "$where_: `changed` must be whole milliseconds" } }
+    let deleted_value: std.json.Value = match w_member(keys, values, "deleted") { .Some(x) => x.clone(), .None => .Null }
+    let .Bool { value: deleted } = deleted_value else { fail BadWords { reason: "$where_: `deleted` must be true or false" } }
+    let kind_name = w_text_member(keys, values, where_, "kind")?
+    let record = Record { id: id.clone(), created, changed, deleted, kind: .Word }
+    match kind_name {
+        "word" => {
+            w_only(keys, "id created changed deleted kind word", where_)?
+            let word = w_text_member(keys, values, where_, "word")?
+            if word.trim().is_empty() || w_chars(word.trim()) > MAX_WORD_CHARS { w_reject("$where_: `word` must be 1 to $MAX_WORD_CHARS characters")? }
+            record.kind = .Word
+            record.word = word
+        }
+        "replacement" => {
+            w_only(keys, "id created changed deleted kind heard written app", where_)?
+            let heard = w_text_member(keys, values, where_, "heard")?
+            let written = w_text_member(keys, values, where_, "written")?
+            if w_chars(heard) < 1 || w_chars(heard) > MAX_REPLACEMENT_CHARS || !has_alnum(heard) { w_reject("$where_: `heard` must be 1 to $MAX_REPLACEMENT_CHARS characters with a letter or digit")? }
+            if w_chars(written) < 1 || w_chars(written) > MAX_REPLACEMENT_CHARS { w_reject("$where_: `written` must be 1 to $MAX_REPLACEMENT_CHARS characters")? }
+            let app = match w_member(keys, values, "app") {
+                .Some(a) => if a is .Str { value } { if value.trim().is_empty() { w_reject("$where_: `app` must be nonempty text")? }; value.clone() } else { w_reject("$where_: `app` must be text")? }
+                .None => ""
+            }
+            record.kind = .Replacement
+            record.heard = heard
+            record.written = written
+            record.app = app
+        }
+        "app-name" => {
+            w_only(keys, "id created changed deleted kind app class executable", where_)?
+            let app = w_text_member(keys, values, where_, "app")?
+            if app.trim().is_empty() { w_reject("$where_: `app` must be nonempty text")? }
+            let has_class = w_member(keys, values, "class")
+            let has_exec = w_member(keys, values, "executable")
+            if has_class.is_some() && has_exec.is_some() { w_reject("$where_: an app-name has either `class` or `executable`")? }
+            if has_class.is_none() && has_exec.is_none() { w_reject("$where_: an app-name needs `class` or `executable`")? }
+            let name_value = if has_class.is_some() { has_class } else { has_exec }
+            let name = w_need_text(name_value, where_, if has_class.is_some() { "class" } else { "executable" })?
+            if name.trim().is_empty() { w_reject("$where_: an app name must be nonempty text")? }
+            record.kind = .AppName
+            record.app = app
+            record.name = name
+            record.class = has_class.is_some()
+        }
+        _ => w_reject("$where_: unknown kind `$kind_name`")?
+    }
+    record
+}
+
+/// The record as compact JSON with sorted keys: the tie-breaker for equal change times.
+pub fn canonical(r: Record) -> str {
+    let o = std.json.object()
+    match r.kind {
+        .Word => {
+            o.push("changed", std.json.Value.from_u64(r.changed))
+            o.push("created", std.json.Value.from_u64(r.created))
+            o.push("deleted", .Bool { value: r.deleted })
+            o.push("id", w_text_value(r.id))
+            o.push("kind", w_text_value("word"))
+            o.push("word", w_text_value(r.word))
+        }
+        .Replacement => {
+            if !r.app.is_empty() { o.push("app", w_text_value(r.app)) }
+            o.push("changed", std.json.Value.from_u64(r.changed))
+            o.push("created", std.json.Value.from_u64(r.created))
+            o.push("deleted", .Bool { value: r.deleted })
+            o.push("heard", w_text_value(r.heard))
+            o.push("id", w_text_value(r.id))
+            o.push("kind", w_text_value("replacement"))
+            o.push("written", w_text_value(r.written))
+        }
+        .AppName => {
+            o.push("app", w_text_value(r.app))
+            o.push("changed", std.json.Value.from_u64(r.changed))
+            if r.class { o.push("class", w_text_value(r.name)) }
+            o.push("created", std.json.Value.from_u64(r.created))
+            o.push("deleted", .Bool { value: r.deleted })
+            if !r.class { o.push("executable", w_text_value(r.name)) }
+            o.push("id", w_text_value(r.id))
+            o.push("kind", w_text_value("app-name"))
+        }
+    }
+    o.finish().encode()
+}
+
+/// The record as `words.json` keeps it.
+priv fn record_value(r: Record) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", w_text_value(r.id))
+    o.push("created", std.json.Value.from_u64(r.created))
+    o.push("changed", std.json.Value.from_u64(r.changed))
+    o.push("deleted", .Bool { value: r.deleted })
+    match r.kind {
+        .Word => {
+            o.push("kind", w_text_value("word"))
+            o.push("word", w_text_value(r.word))
+        }
+        .Replacement => {
+            o.push("kind", w_text_value("replacement"))
+            o.push("heard", w_text_value(r.heard))
+            o.push("written", w_text_value(r.written))
+            if !r.app.is_empty() { o.push("app", w_text_value(r.app)) }
+        }
+        .AppName => {
+            o.push("kind", w_text_value("app-name"))
+            o.push("app", w_text_value(r.app))
+            if r.class { o.push("class", w_text_value(r.name)) } else { o.push("executable", w_text_value(r.name)) }
+        }
+    }
+    o.finish()
+}
+
+/// The whole file as pretty JSON, without the trailing newline.
+pub fn encode(b: Book) -> str {
+    let records = sorted_records(b.records)
+    let items = std.buf.new<std.json.Value>()
+    for r in records { items.push(record_value(r)) }
+    let o = std.json.object()
+    o.push("version", std.json.Value.from_u64(WORDS_VERSION))
+    o.push("device", w_text_value(b.device))
+    o.push("records", .List { items: move items })
+    let compact = o.finish().encode()
+    try { std.json.format_pretty(compact)? } catch { std.json.Bad { .. } => compact }
+}
+
+pub fn sorted_records(records: [Record]) -> Vec<Record> {
+    let out: Vec<Record> = []
+    for r in records { out.push(r.clone()) }
+    out.sort_by { (a: Record, b: Record) -> std.Ordering => if a.created != b.created { a.created.cmp(b.created) } else { a.id.cmp(b.id) } }
+    out
+}
+
+pub fn live_records(book: Book) -> Vec<Record> {
+    let out: Vec<Record> = []
+    for r in sorted_records(book.records) { if !r.deleted { out.push(r.clone()) } }
+    out
+}
+
+/// The live entries of one kind in the order they are used.
+pub fn live_kind(book: Book, kind: Kind) -> Vec<Record> {
+    let out: Vec<Record> = []
+    for r in live_records(book) { if r.kind == kind { out.push(r.clone()) } }
+    out
+}
+
+pub fn word_entries(book: Book) -> Vec<Record> { live_kind(book, .Word) }
+pub fn replacements_of(book: Book) -> Vec<Record> { live_kind(book, .Replacement) }
+pub fn app_names_of(book: Book) -> Vec<Record> { live_kind(book, .AppName) }
+
+/// The words dictation uses: the oldest entries, up to the limit.
+pub fn used_words(book: Book) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in word_entries(book) {
+        if out.len() >= MAX_WORDS { break }
+        out.push(r.word.trim().clone())
+    }
+    out
+}
+
+/// The replacements dictation uses: the oldest entries, up to the limit.
+pub fn used_replacements(book: Book) -> Vec<Record> {
+    let out: Vec<Record> = []
+    for r in replacements_of(book) {
+        if out.len() >= MAX_REPL { break }
+        out.push(r.clone())
+    }
+    out
+}
+
+pub fn unused_words(book: Book) -> u64 {
+    let n = word_entries(book).len()
+    if n > MAX_WORDS { n - MAX_WORDS } else { 0 }
+}
+
+pub fn unused_replacements(book: Book) -> u64 {
+    let n = replacements_of(book).len()
+    if n > MAX_REPL { n - MAX_REPL } else { 0 }
+}
+
+/// The key under which two live records are the same thing; empty when nothing collapses.
+priv fn same_thing(r: Record) -> str {
+    match r.kind {
+        .Word => "word\u{0}${fold_case(r.word.trim())}"
+        .Replacement => "replacement\u{0}${fold_case(r.heard)}\u{0}${r.app}"
+        .AppName => ""
+    }
+}
+
+/// One record wins per ID; two live records for the same thing keep the newest and delete the other.
+pub fn merge(books: [Book]) -> Book {
+    let device = if books.is_empty() { "" } else { books[0].device.clone() }
+    return merge_keeping(device, books)
+}
+
+pub fn merge_keeping(device: str, books: [Book]) -> Book {
+    let ids = Map.new<str, u64>()
+    let recs: Vec<Record> = []
+    for b in books {
+        for r in b.records {
+            match ids.lookup(r.id) {
+                .None => { ids.insert(r.id.clone(), recs.len()); recs.push(r.clone()) }
+                .Some(i) => if wins(r, recs[i]) { recs[i] = r.clone() }
+            }
+        }
+    }
+    // Two live records for the same thing: newest first, then the greater ID.
+    let groups = Map.new<str, u64>()
+    let loser: Set<u64> = Set.new()
+    for i in 0..recs.len() {
+        if recs[i].deleted { continue }
+        let key = same_thing(recs[i])
+        if key.is_empty() { continue }
+        match groups.lookup(key) {
+            .None => groups.insert(same_thing(recs[i]), i)
+            .Some(win) => if beats(recs[i], recs[win]) {
+                let _ = loser.insert(win)
+                groups.insert(same_thing(recs[i]), i)
+            } else {
+                let _ = loser.insert(i)
+            }
+        }
+    }
+    for at in loser.items_view() {
+        recs[at.clone()].deleted = true
+        recs[at.clone()].changed = recs[at.clone()].changed + 1
+    }
+    Book { device: device.clone(), records: sorted_records(recs) }
+}
+
+/// A newer change wins; at equal times the greater compact sorted-key JSON wins.
+priv fn wins(candidate: Record, held: Record) -> bool {
+    if candidate.changed != held.changed { return candidate.changed > held.changed }
+    match std.text.cmp(canonical(candidate), canonical(held)) {
+        .Greater => true
+        _ => false
+    }
+}
+
+/// For duplicate live things: newer, then the greater ID.
+priv fn beats(candidate: Record, held: Record) -> bool {
+    if candidate.changed != held.changed { return candidate.changed > held.changed }
+    match std.text.cmp(candidate.id, held.id) {
+        .Greater => true
+        _ => false
+    }
+}
+
+/// A new word record; `word` is trimmed and validated like Thalvi's word list.
+pub fn with_word(book: Book, word: str, now: u64, id: str) -> Book fails { BadWords } {
+    let word = word.trim()
+    if word.is_empty() || w_chars(word) > MAX_WORD_CHARS { fail BadWords { reason: "Each word list entry must be 1 to $MAX_WORD_CHARS characters." } }
+    let live = word_entries(book)
+    for r in live { if fold_case(r.word.trim()) == fold_case(word) { fail BadWords { reason: "$word is already in the list." } } }
+    if live.len() >= MAX_WORDS { fail BadWords { reason: "The word list can hold at most 100 entries." } }
+    let out = Book { device: book.device.clone(), records: book.records.clone() }
+    out.records.push(Record { id: id.clone(), created: now, changed: now, deleted: false, kind: .Word, word: word.clone() })
+    out
+}
+
+pub fn add_word(book: Book, word: str, now: u64) -> Book needs { std.sys.Random } fails { BadWords, std.os.Errno } {
+    with_word(book, word, now, words_new_id()?)?
+}
+
+/// A new replacement record; `app` empty means everywhere.
+pub fn with_replacement(book: Book, heard: str, written: str, app: str, now: u64, id: str) -> Book fails { BadWords } {
+    if w_chars(heard) < 1 || w_chars(heard) > MAX_REPLACEMENT_CHARS { fail BadWords { reason: "Heard phrases must be 1 to $MAX_REPLACEMENT_CHARS characters." } }
+    if !has_alnum(heard) { fail BadWords { reason: "A heard phrase must contain a letter or digit." } }
+    if w_chars(written) < 1 || w_chars(written) > MAX_REPLACEMENT_CHARS { fail BadWords { reason: "Written replacements must be 1 to $MAX_REPLACEMENT_CHARS characters." } }
+    let live = replacements_of(book)
+    for r in live { if fold_case(r.heard) == fold_case(heard) && r.app == app { fail BadWords { reason: "Each heard phrase must be unique, ignoring case, within one app." } } }
+    if live.len() >= MAX_REPL { fail BadWords { reason: "Replacements can hold at most 1,000 entries." } }
+    let out = Book { device: book.device.clone(), records: book.records.clone() }
+    out.records.push(Record { id: id.clone(), created: now, changed: now, deleted: false, kind: .Replacement, heard: heard.clone(), written: written.clone(), app: app.clone() })
+    out
+}
+
+pub fn add_replacement(book: Book, heard: str, written: str, app: str, now: u64) -> Book needs { std.sys.Random } fails { BadWords, std.os.Errno } {
+    with_replacement(book, heard, written, app, now, words_new_id()?)?
+}
+
+/// Deletes `id`; a deleted record keeps its fields, and the change is always later than the record it replaces.
+pub fn delete_record(book: Book, id: str, now: u64) -> Book {
+    let out = Book { device: book.device.clone(), records: book.records.clone() }
+    for i in 0..out.records.len() {
+        if out.records[i].id == id && !out.records[i].deleted {
+            out.records[i].deleted = true
+            out.records[i].changed = stamp_edit(now, out.records[i].changed)
+        }
+    }
+    out
+}
+
+/// Adds synced app-name records for local names that have none yet; never removes another computer's names.
+pub fn sync_app_names(book: Book, app: str, classes: [str], executables: [str], now: u64) -> Book needs { std.sys.Random } fails { std.os.Errno } {
+    let out = Book { device: book.device.clone(), records: book.records.clone() }
+    let wanted: Vec<(str, bool)> = []
+    for name in classes { if !name.trim().is_empty() && !wanted.any({ w => w.0 == name.trim() && w.1 }) { wanted.push((name.trim().clone(), true)) } }
+    for name in executables { if !name.trim().is_empty() && !wanted.any({ w => w.0 == name.trim() && !w.1 }) { wanted.push((name.trim().clone(), false)) } }
+    let live: Vec<Record> = []
+    for r in app_names_of(out) { if std.text.eq_ignore_ascii_case(r.app, app) { live.push(r.clone()) } }
+    for (name, class) in wanted {
+        let have = live.any({ r => r.class == class && r.name == name })
+        if !have {
+            out.records.push(Record { id: words_new_id()?, created: now, changed: now, deleted: false, kind: .AppName, app: app.clone(), name: name.clone(), class: class })
+        }
+    }
+    out
+}
+
+/// Removes only the local names this computer is dropping, leaving names other computers synced alone.
+pub fn drop_app_names(book: Book, app: str, classes: [str], executables: [str], now: u64) -> Book {
+    let out = Book { device: book.device.clone(), records: book.records.clone() }
+    let gone: Vec<(str, bool)> = []
+    for name in classes { if !name.trim().is_empty() && !gone.any({ w => w.0 == name.trim() && w.1 }) { gone.push((name.trim().clone(), true)) } }
+    for name in executables { if !name.trim().is_empty() && !gone.any({ w => w.0 == name.trim() && !w.1 }) { gone.push((name.trim().clone(), false)) } }
+    for i in 0..out.records.len() {
+        let r = out.records[i].clone()
+        if r.deleted || r.kind != .AppName || !std.text.eq_ignore_ascii_case(r.app, app) { continue }
+        if gone.any({ w => w.0 == r.name && w.1 == r.class }) {
+            out.records[i].deleted = true
+            out.records[i].changed = stamp_edit(now, r.changed)
+        }
+    }
+    out
+}
+
+/// The book for a first start from the old lists in `desktop.json`.
+pub fn legacy_book(phrases: [str], replacements: Vec<std.json.Value>, now: u64) -> Book needs { std.sys.Random } fails { std.os.Errno } {
+    let out = Book { device: words_new_id()?, records: [] }
+    let words_n: u64 = 0
+    for phrase in phrases { if !phrase.trim().is_empty() { words_n += 1 } }
+    let words_at = if now > words_n { now - words_n } else { 0 }
+    let i: u64 = 0
+    for phrase in phrases {
+        let word = phrase.trim().clone()
+        if word.is_empty() { continue }
+        out.records.push(Record { id: words_new_id()?, created: words_at + i, changed: words_at + i, deleted: false, kind: .Word, word })
+        i += 1
+    }
+    let repl_n: u64 = 0
+    for r in replacements { if !w_str_at(r, "heard", "").is_empty() && !w_str_at(r, "written", "").is_empty() { repl_n += 1 } }
+    let repl_at = if now > repl_n { now - repl_n } else { 0 }
+    let j: u64 = 0
+    for r in replacements {
+        let heard = w_str_at(r, "heard", "")
+        let written = w_str_at(r, "written", "")
+        let app = w_str_at(r, "app", "")
+        if heard.is_empty() || written.is_empty() { continue }
+        out.records.push(Record { id: words_new_id()?, created: repl_at + j, changed: repl_at + j, deleted: false, kind: .Replacement, heard: heard.clone(), written: written.clone(), app: app.clone() })
+        j += 1
+    }
+    out
+}
+
+/// Whether `name` is one computer's file in the sync folder, and if so its device.
+pub fn folder_device(name: str) -> Option<str> {
+    if !name.starts_with("thalvi-words-") || !name.ends_with(".json") { return .None }
+    let middle = name["thalvi-words-".len()..name.len() - ".json".len()].clone()
+    if !is_hex32(middle) { return .None }
+    .Some(middle)
+}
+
+pub fn lock_path_for(local_path: str) -> str { "${local_path}.lock" }
+
+priv struct SyncLocal { changed: bool, problem: str, text: str, device: str }
+
+priv fn sync_local_locked(local_path: str, others: Vec<Book>) -> SyncLocal needs { std.sys.Fs } {
+    let local_text = try { std.sys.Fs.read_text(local_path)? } catch {
+        std.sys.IoError { kind, .. } => return SyncLocal { changed: false, problem: "The word list file $local_path could not be read ($kind).", text: "", device: "" }
+        std.Malformed { .. } => return SyncLocal { changed: false, problem: "The word list file $local_path is not text.", text: "", device: "" }
+    }
+    let local = try { parse(local_text)? } catch { BadWords { reason } => return SyncLocal { changed: false, problem: "The word list file $local_path was not used: $reason.", text: "", device: "" } }
+    let books: Vec<Book> = [local.clone()]
+    for b in others { books.push(b.clone()) }
+    let merged = merge(books)
+    let changed = encode(merged) != encode(local)
+    let text = "${encode(merged)}\n"
+    if changed {
+        try { std.sys.Fs.write_atomic(local_path, std.bytes.of_str(text))? } catch {
+            std.sys.IoError { kind, .. } => return SyncLocal { changed: false, problem: "The word list file $local_path could not be saved ($kind).", text: "", device: "" }
+        }
+    }
+    SyncLocal { changed, problem: "", text, device: merged.device }
+}
+
+pub fn write_words_file(path: str, text: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; "" } catch { std.sys.IoError { kind, .. } => "The word list file $path could not be saved ($kind)." }
+}
+
+pub fn sync_folder(local_path: str, folder: str) -> FolderReport needs { std.sys.Fs } {
+    return sync_folder_guarded(local_path, folder, "")
+}
+
+pub fn sync_folder_guarded(local_path: str, folder: str, desktop_path: str) -> FolderReport needs { std.sys.Fs } {
+    let skipped: Vec<Skip> = []
+    let entries = try { std.sys.Fs.list(folder)? } catch {
+        std.sys.IoError { kind, .. } => return FolderReport { changed: false, problem: "The sync folder $folder could not be read ($kind).", skipped }
+    }
+    let others: Vec<Book> = []
+    for entry in entries {
+        let .Some(device) = folder_device(entry.name) else { continue }
+        if entry.kind is .Dir { continue }
+        let path = std.path.join(folder, entry.name)
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind, .. } => { skipped.push(Skip { file: entry.name.clone(), reason: "could not be read ($kind)" }); continue }
+            std.Malformed { .. } => { skipped.push(Skip { file: entry.name.clone(), reason: "is not text" }); continue }
+        }
+        let other = try { parse(text)? } catch { BadWords { reason } => { skipped.push(Skip { file: entry.name.clone(), reason: reason.clone() }); continue } }
+        if !std.text.eq_ignore_ascii_case(other.device, device) {
+            skipped.push(Skip { file: entry.name.clone(), reason: "holds another device id (${other.device})" })
+            continue
+        }
+        others.push(other)
+    }
+    if !desktop_path.is_empty() {
+        let current = try { std.sys.Fs.read_text(desktop_path)? } catch { _ => "" }
+        if current.is_empty() || words_folder(current) != folder.trim() { return FolderReport { changed: false, problem: "", skipped: [] } }
+    }
+    let outcome = try { std.sys.Fs.with_lock(lock_path_for(local_path), .Exclusive) { sync_local_locked(local_path, others.clone()) }? } catch {
+        std.sys.IoError { kind, .. } => return FolderReport { changed: false, problem: "The word list file $local_path could not be locked ($kind).", skipped }
+    }
+    if !outcome.problem.is_empty() { return FolderReport { changed: false, problem: outcome.problem, skipped } }
+    let own = std.path.join(folder, "thalvi-words-${outcome.device}.json")
+    try { std.sys.Fs.write_atomic(own, std.bytes.of_str(outcome.text))? } catch {
+        std.sys.IoError { kind, .. } => return FolderReport { changed: outcome.changed, problem: "The sync folder $folder could not be written ($kind).", skipped }
+    }
+    FolderReport { changed: outcome.changed, problem: "", skipped }
+}
+
+/// The status file a folder worker leaves for the window.
+pub fn report_json(r: FolderReport) -> str {
+    let o = std.json.object()
+    o.push("changed", .Bool { value: r.changed })
+    o.push("problem", w_text_value(r.problem))
+    let items = std.buf.new<std.json.Value>()
+    for s in r.skipped {
+        let each = std.json.object()
+        each.push("file", w_text_value(s.file))
+        each.push("reason", w_text_value(s.reason))
+        items.push(each.finish())
+    }
+    o.push("skipped", .List { items: move items })
+    o.finish().encode()
+}
+
+pub fn report_from_text(text: str) -> FolderReport {
+    let root = std.json.Value.parse(text) ?? .Null
+    let skipped: Vec<Skip> = []
+    for item in w_items_at(root, "skipped") { skipped.push(Skip { file: w_str_at(item, "file", ""), reason: w_str_at(item, "reason", "") }) }
+    FolderReport { changed: w_flag_at(root, "changed", false), problem: w_str_at(root, "problem", ""), skipped }
+}
+
+/// Runs in the detached worker process and leaves the report for the window.
+pub fn sync_worker(local_path: str, folder: str, status_path: str) -> u8 needs { std.sys.Fs } {
+    let report = sync_folder(local_path, folder)
+    let text = report_json(report)
+    try { std.sys.Fs.write_atomic(status_path, std.bytes.of_str(text))? } catch { _ => return 1 }
+    0
+}
+
+pub fn w_text_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+pub fn w_lookup(root: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { keys, values } = root else { return .None }
+    for i in 0..keys.len() { if keys[i] == key { return .Some(values[i].clone()) } }
+    .None
+}
+
+pub fn w_str_at(root: std.json.Value, key: str, otherwise: str) -> str {
+    match w_lookup(root, key) {
+        .Some(.Str { value }) => value.clone()
+        _ => otherwise.clone()
+    }
+}
+
+pub fn w_flag_at(root: std.json.Value, key: str, otherwise: bool) -> bool {
+    match w_lookup(root, key) {
+        .Some(.Bool { value }) => value
+        _ => otherwise
+    }
+}
+
+pub fn w_items_at(root: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match w_lookup(root, key) {
+        .Some(.List { items }) => { for i in 0..items.len() { out.push(items[i].clone()) } }
+        _ => ()
+    }
+    out
+}
+
+pub fn w_keys_at(root: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match w_lookup(root, key) {
+        .Some(.Object { keys, .. }) => { for i in 0..keys.len() { out.push(keys[i].clone()) } }
+        _ => ()
+    }
+    out
+}
+
+pub fn w_set_member(root: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    let replaced = false
+    if root is .Object { keys: old_keys, values: old } {
+        for i in 0..old_keys.len() {
+            if old_keys[i] == key {
+                keys.push(key.clone())
+                values.push(value.clone())
+                replaced = true
+            } else {
+                keys.push(old_keys[i].clone())
+                values.push(old[i].clone())
+            }
+        }
+    }
+    if !replaced {
+        keys.push(key.clone())
+        values.push(value)
+    }
+    .Object { keys: move keys, values: move values }
+}
+
+/// The sync folder saved in `desktop.json`; empty when sync is off.
+pub fn words_folder(desktop_text: str) -> str {
+    let root = std.json.Value.parse(desktop_text) ?? .Null
+    let stt = w_lookup(root, "stt") ?? .Null
+    w_str_at(stt, "words_folder", "").trim().clone()
+}
+
+/// The words file for `desktop_path`, migrated from the old lists when it does not exist yet.
+pub struct LoadedWords { pub text: str, pub problem: str }
+
+pub fn ensure_words(desktop_path: str, desktop_text: str) -> LoadedWords needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let path = words_path_for(desktop_path)
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    if exists {
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind, .. } => return LoadedWords { text: "", problem: "The word list file $path could not be read ($kind)." }
+            std.Malformed { .. } => return LoadedWords { text: "", problem: "The word list file $path is not text." }
+        }
+        try { let _ = parse(text)? } catch { BadWords { reason } =>
+            return LoadedWords { text: "", problem: "The word list file $path was not used: $reason" }
+        }
+        return LoadedWords { text, problem: "" }
+    }
+    let now = words_now_ms()
+    let root = std.json.Value.parse(desktop_text) ?? .Null
+    let stt = w_lookup(root, "stt") ?? .Null
+    let phrases: Vec<str> = []
+    for item in w_items_at(stt, "phrases") { if item is .Str { value } { phrases.push(value.clone()) } }
+    let replacements = w_items_at(stt, "replacements")
+    let book = try { legacy_book(phrases, replacements, now)? } catch { std.os.Errno { .. } => return LoadedWords { text: "", problem: "The new word list could not be given an id." } }
+    let text = "${encode(book)}\n"
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
+        std.sys.IoError { kind, .. } => return LoadedWords { text: "", problem: "The word list file $path could not be saved ($kind)." }
+    }
+    let back = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return LoadedWords { text: "", problem: "The word list file $path could not be read back." }
+    }
+    if back != text { return LoadedWords { text: "", problem: "The word list file $path was not read back equal to what was written." } }
+    try { let _ = parse(text)? } catch { BadWords { reason } => {
+        std.sys.Fs.remove(path) ?? ()
+        return LoadedWords { text: "", problem: "The word list file $path was not usable: $reason. The lists in desktop.json stay." }
+    } }
+    let removed = without_old_lists(desktop_text)
+    if removed is .Some(cleaned) {
+        try { std.sys.Fs.write_atomic(desktop_path, std.bytes.of_str(cleaned))? } catch {
+            std.sys.IoError { kind, .. } => return LoadedWords { text, problem: "The old lists could not be removed from $desktop_path ($kind)." }
+        }
+    }
+    LoadedWords { text, problem: "" }
+}
+
+/// `desktop_text` without `stt.phrases` and `stt.replacements`, when either was there.
+pub fn without_old_lists(desktop_text: str) -> Option<str> {
+    let root = try { std.json.Value.parse(desktop_text)? } catch { _ => return .None }
+    if !(root is .Object { .. }) { return .None }
+    let .Some(stt) = w_lookup(root, "stt") else { return .None }
+    if !(stt is .Object { .. }) { return .None }
+    let present = false
+    let .Object { keys, values } = stt else { return .None }
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        if k == "phrases" || k == "replacements" { present = true }
+    }
+    if !present { return .None }
+    let kept = std.buf.new<str>()
+    let kept_values = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        if k == "phrases" || k == "replacements" { continue }
+        kept.push(k)
+        kept_values.push(values[i].clone())
+    }
+    let next = w_set_member(root, "stt", .Object { keys: move kept, values: move kept_values })
+    let compact = next.encode()
+    let pretty = try { std.json.format_pretty(compact)? } catch { std.json.Bad { .. } => compact }
+    .Some("${pretty}\n")
+}
+
+priv fn app_index(keys: [str], name: str) -> Option<u64> {
+    for i in 0..keys.len() { if std.text.eq_ignore_ascii_case(keys[i], name) { return .Some(i) } }
+    .None
+}
+
+priv fn add_to(list: std.json.Value, item: str) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    let names: Vec<str> = []
+    let .List { items: old } = list else {
+        items.push(w_text_value(item))
+        return .List { items }
+    }
+    for i in 0..old.len() {
+        items.push(old[i].clone())
+        if old[i] is .Str { value } { names.push(value.clone()) }
+    }
+    if !names.contains(item) { items.push(w_text_value(item)) }
+    .List { items }
+}
+
+priv fn with_app_names(app: std.json.Value, names: [Record]) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    if app is .Object { keys: old_keys, values: old } {
+        for i in 0..old_keys.len() { keys.push(old_keys[i].clone()); values.push(old[i].clone()) }
+    }
+    for r in names {
+        let field = if r.class { "classes" } else { "executables" }
+        let current: std.json.Value = match w_lookup(.Object { keys: keys.clone(), values: values.clone() }, field) { .Some(v) => v, .None => std.json.Value.List { items: std.buf.new<std.json.Value>() } }
+        let updated = add_to(current, r.name.clone())
+        let new_keys = std.buf.new<str>()
+        let new_values = std.buf.new<std.json.Value>()
+        let seen = false
+        for i in 0..keys.len() {
+            if keys[i] == field { new_keys.push(field.clone()); new_values.push(updated.clone()); seen = true }
+            else { new_keys.push(keys[i].clone()); new_values.push(values[i].clone()) }
+        }
+        if !seen { new_keys.push(field.clone()); new_values.push(updated.clone()) }
+        keys = new_keys
+        values = new_values
+    }
+    .Object { keys: move keys, values: move values }
+}
+
+/// `desktop_text` with the synced words, replacements and app names in the shape Thalvi's loaders read.
+pub fn effective(desktop_text: str, words_text: str) -> str {
+    let root = try { std.json.Value.parse(desktop_text)? } catch { _ => return desktop_text.clone() }
+    if !(root is .Object { .. }) { return desktop_text.clone() }
+    let book = try { parse(words_text)? } catch { BadWords { .. } => return desktop_text.clone() }
+    let app_names = app_names_of(book)
+    let used = used_replacements(book)
+    let apps_value: std.json.Value = w_lookup(root, "apps") ?? .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    if apps_value is .Object { keys: old_keys, values: old } {
+        for i in 0..old_keys.len() { keys.push(old_keys[i].clone()); values.push(old[i].clone()) }
+    }
+    // Synced names join the local app of the same name, ignoring case.
+    let done_apps: Set<str> = Set.new()
+    for r in app_names {
+        if done_apps.contains(fold_case(r.app.clone())) { continue }
+        let names: Vec<Record> = []
+        for other in app_names_of(book) { if std.text.eq_ignore_ascii_case(other.app, r.app) { names.push(other.clone()) } }
+        let _ = done_apps.insert(fold_case(r.app.clone()))
+        match app_index(keys.view_of(), r.app) {
+            .Some(i) => values[i.clone()] = with_app_names(values[i.clone()], names),
+            .None => {
+                keys.push(r.app.clone())
+                values.push(with_app_names(.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }, names))
+            }
+        }
+    }
+    // Every app a replacement names exists under that exact key, even with a different case or no names yet.
+    for r in used {
+        if r.app.is_empty() { continue }
+        let exact = false
+        for k in 0..keys.len() { if keys[k] == r.app { exact = true } }
+        if exact { continue }
+        let mut_names: Vec<Record> = []
+        for other in app_names_of(book) { if std.text.eq_ignore_ascii_case(other.app, r.app) { mut_names.push(other.clone()) } }
+        let base = match app_index(keys.view_of(), r.app) {
+            .Some(i) => with_app_names(values[i.clone()], mut_names)
+            .None => with_app_names(.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }, mut_names)
+        }
+        keys.push(r.app.clone())
+        values.push(base)
+    }
+    let apps: std.json.Value = .Object { keys: move keys, values: move values }
+    // The word list and replacements come only from this computer's copy.
+    let stt_old = w_lookup(root, "stt") ?? .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+    let stt_keys = std.buf.new<str>()
+    let stt_values = std.buf.new<std.json.Value>()
+    if stt_old is .Object { keys: old_keys, values: old } {
+        for i in 0..old_keys.len() {
+            let k = old_keys[i].clone()
+            if k == "phrases" || k == "replacements" { continue }
+            stt_keys.push(k)
+            stt_values.push(old[i].clone())
+        }
+    }
+    let word_items = std.buf.new<std.json.Value>()
+    for word in used_words(book) { word_items.push(w_text_value(word)) }
+    let repl_items = std.buf.new<std.json.Value>()
+    for r in used_replacements(book) {
+        let o = std.json.object()
+        o.push("heard", w_text_value(r.heard))
+        o.push("written", w_text_value(r.written))
+        if !r.app.is_empty() { o.push("app", w_text_value(r.app)) }
+        repl_items.push(o.finish())
+    }
+    stt_keys.push("phrases")
+    stt_values.push(.List { items: move word_items })
+    stt_keys.push("replacements")
+    stt_values.push(.List { items: move repl_items })
+    let stt: std.json.Value = .Object { keys: move stt_keys, values: move stt_values }
+    let out = w_set_member(w_set_member(root, "apps", apps), "stt", stt)
+    out.encode()
+}
+
+/// Reads the sync folder saved in `desktop.json` once, merging it into the local copy.
+pub fn sync_once(desktop_path: str) -> FolderReport needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(desktop_path)? } catch { _ => return FolderReport { changed: false, problem: "", skipped: [] } }
+    let folder = words_folder(text)
+    if folder.is_empty() { return FolderReport { changed: false, problem: "", skipped: [] } }
+    sync_folder_guarded(words_path_for(desktop_path), folder, desktop_path)
+}
+
+/// Effective settings for a process that only reads them: no migration, just the copy beside `desktop_path`.
+pub fn effective_at(desktop_path: str) -> str needs { std.sys.Fs } {
+    let desktop = try { std.sys.Fs.read_text(desktop_path)? } catch { _ => return "{}" }
+    let words = try { std.sys.Fs.read_text(words_path_for(desktop_path))? } catch { _ => return desktop }
+    if words.is_empty() { return desktop }
+    effective(desktop, words)
+}
