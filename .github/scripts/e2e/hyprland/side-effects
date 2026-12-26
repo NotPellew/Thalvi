@@ -50,11 +50,36 @@ focus_without_warp() {
     "keyword cursor:no_warps 1; dispatch focuswindow address:$1; keyword cursor:no_warps 0" > /dev/null
 }
 
+# The overlay layer is closed: no "Thalvi overlay" layer wider than 1 point.
+# The app reports idle before the overlay closes (DONE_FOR in overlay.rs keeps
+# the done message up for a second), and a reverted #889 moves focus only when
+# the overlay closes, so the window comparison must wait for this. The fixed
+# app keeps a hidden 1x1 surface mapped; a reverted one destroys it. The
+# .overlay.state field of ctl state lags and must not be used here.
+overlay_closed() {
+  [[ $("$rig" hypr "$run" layers -j 2>/dev/null | jq '[.. | objects | select(.namespace? == "Thalvi overlay" and .w > 1)] | length') == 0 ]]
+}
+
 # Records the pointer position, the active window's address and the clipboard
 # text into side_pointer, side_window, side_clipboard and side_clipboard_set
 # (whether a selection exists at all: a clipboard emptied by its owner exiting
 # must stay without one after a paste, not gain empty offers, #908).
+#
+# When the classless window exists (the endings group), the pointer is parked
+# over it first: a plain focuswindow warps to its center even when it already
+# has focus, then the victim is focused without a warp. Every checked case thus
+# starts from the same pointer position, so a refocus that warps (#884
+# reverted) moves it away and an overlay-close focus jump (#889 reverted) lands
+# on the floating classless window. The interrupts group has no classless
+# window and skips the parking.
 record_side_effects() {
+  local classless victim
+  if classless=$(classless_address 2>/dev/null); then
+    victim=$(victim_address)
+    "$rig" hypr "$run" dispatch focuswindow "address:$classless" > /dev/null
+    focus_without_warp "$victim"
+    await 20 "the victim terminal to take focus" victim_focused
+  fi
   side_pointer=$("$rig" hypr "$run" cursorpos -j 2>/dev/null | jq -c '{x, y}')
   side_window=$("$rig" hypr "$run" activewindow -j 2>/dev/null | jq -r '.address // empty')
   side_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) && side_clipboard_set=yes || side_clipboard_set=no
@@ -67,6 +92,7 @@ check_side_effects() {
   local tag=$1 now_pointer now_window now_clipboard now_set deadline
   await 30 "the app to be idle ($tag)" state_has \
     '.state == "listening" or .state == "failed" or .state == "paused"'
+  await 10 "the overlay to close ($tag)" overlay_closed
   deadline=$((SECONDS + 10))
   while (( SECONDS < deadline )); do
     now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) || true

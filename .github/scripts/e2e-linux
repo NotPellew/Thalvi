@@ -26,8 +26,8 @@
 #             check that the pointer, the active window and the clipboard are left as they were
 #             (e2e/hyprland/side-effects; #884, #889, #908, #927). Before the loop a classless
 #             window (e2e/hyprland/classless.c, built at run time with wayland-scanner, cc and the
-#             wayland-client dev files, as held-modifier builds its tools) is mapped floating with
-#             the pointer parked over it and the victim focused.
+#             wayland-client dev files, as held-modifier builds its tools) is mapped floating;
+#             record_side_effects parks the pointer over it before each recording.
 #
 # Speech for the last two groups is generated with Piper (e2e/speech: PIPER, THALVI_VOICE_CACHE).
 # The fakes run in the compositor's offline network namespace: realtime recognizers (e2e/fake-asr)
@@ -621,20 +621,18 @@ submit_pause=2.5
 await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
 await 20 "the victim terminal to take focus" victim_focused
 # The classless window (classless.c, built above): no app ID, so Hyprland lists
-# an empty class (#927). Map it floating with the pointer parked over it and the
-# victim focused, so the side-effects cases see a focus jump when the overlay
-# closes (#889) and a refocus warp (#884) if either regresses. A newly mapped
-# window takes focus, so the victim is focused again last.
+# an empty class (#927). Mapped floating before the case loop; record_side_effects
+# parks the pointer over it before each recording, so a refocus warp (#884) or an
+# overlay-close focus jump (#889) moves what the checks compare. A newly mapped
+# window takes focus, so the victim is focused last for the cases that do not
+# record (write-key, write-that-out).
 cp "$probe/classless-build/classless" "$run/home/e2e/classless"
 "$rig" hypr "$run" dispatch exec "/home/rig/e2e/classless classless-field" > /dev/null
 await 20 "the classless window to map" classless_address > /dev/null
 classless=$(classless_address)
-victim=$(victim_address)
 "$rig" hypr "$run" dispatch setfloating "address:$classless" > /dev/null
-"$rig" hypr "$run" dispatch focuswindow "address:$victim" > /dev/null
-"$rig" hypr "$run" dispatch focuswindow "address:$classless" > /dev/null
-focus_without_warp "$victim"
-await 20 "the victim terminal to take focus back" victim_focused
+"$rig" hypr "$run" dispatch focuswindow "address:$(victim_address)" > /dev/null
+await 20 "the victim terminal to take focus" victim_focused
 for name in write-key write-that-out paste-that paste-that-classless submit submit-more quit; do
   run_case "$name"
 done
