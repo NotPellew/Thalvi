@@ -338,17 +338,12 @@ pub struct AppState {
 
 /// Gates the microphone level events sent to the Settings window on its visibility.
 /// The overlay receives every level through `Overlay::level`, independent of this gate.
+#[derive(Default)]
 pub(crate) struct SettingsLevels {
     visible: AtomicBool,
 }
 
 impl SettingsLevels {
-    fn new() -> Self {
-        Self {
-            visible: AtomicBool::new(false),
-        }
-    }
-
     /// Records that the Settings window was shown or hidden.
     fn set_visible(&self, visible: bool) {
         self.visible.store(visible, Ordering::SeqCst);
@@ -467,7 +462,7 @@ impl AppState {
             restarting: AtomicBool::new(false),
             settings_ready: AtomicBool::new(false),
             settings_wanted: AtomicBool::new(false),
-            settings_levels: SettingsLevels::new(),
+            settings_levels: SettingsLevels::default(),
         };
         Ok(Started {
             state,
@@ -1276,9 +1271,7 @@ fn follow_engine(app: &AppHandle) -> tauri::Result<()> {
             let state = handle.state::<AppState>();
             state.overlay.level(level);
             state.settings_levels.send(level, |level| {
-                if let Some(window) = handle.get_webview_window(SETTINGS) {
-                    let _ = window.emit("thalvi://level", Level { level });
-                }
+                let _ = handle.emit("thalvi://level", Level { level });
             });
         }
     });

@@ -8,24 +8,24 @@ use super::*;
 
 #[test]
 fn levels_reach_settings_only_while_the_window_is_visible() {
-    let levels = SettingsLevels::new();
-    let sent = Mutex::new(Vec::new());
+    let levels = SettingsLevels::default();
+    let mut sent = Vec::new();
 
     // Hidden: no level reaches the window.
-    levels.send(0.1, |l| sent.lock().unwrap().push(l));
-    levels.send(0.2, |l| sent.lock().unwrap().push(l));
-    assert!(sent.lock().unwrap().is_empty(), "none while hidden");
+    levels.send(0.1, |l| sent.push(l));
+    levels.send(0.2, |l| sent.push(l));
+    assert!(sent.is_empty(), "none while hidden");
 
     // Visible: every level reaches the window.
     levels.set_visible(true);
-    levels.send(0.3, |l| sent.lock().unwrap().push(l));
-    levels.send(0.4, |l| sent.lock().unwrap().push(l));
-    assert_eq!(*sent.lock().unwrap(), [0.3, 0.4]);
+    levels.send(0.3, |l| sent.push(l));
+    levels.send(0.4, |l| sent.push(l));
+    assert_eq!(sent, [0.3, 0.4]);
 
     // Hidden again: no more levels reach the window.
     levels.set_visible(false);
-    levels.send(0.5, |l| sent.lock().unwrap().push(l));
-    assert_eq!(*sent.lock().unwrap(), [0.3, 0.4], "none while hidden again");
+    levels.send(0.5, |l| sent.push(l));
+    assert_eq!(sent, [0.3, 0.4], "none while hidden again");
 }
 
 struct FormApplication {
