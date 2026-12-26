@@ -116,19 +116,18 @@ still_mounted 1 still-mounted no target is busy
 CASES
 
 # The shared models-ready check: every pinned file at its pinned size, and nothing less.
+# Sizes come from models_pinned, which reads models.rs — the same source models_ready uses.
 source "$dir/models-ready"
 
+root=$(cd "$dir/../../../.." && pwd)
+models_rs=$root/crates/thalvi-desktop/src/models.rs
+
 write_pinned_models() {
-  local dir=$1
+  local dir=$1 name size
   mkdir -p "$dir"
-  # Sizes pinned in crates/thalvi-desktop/src/models.rs; truncate makes sparse files.
-  truncate -s 8952 "$dir/nemotron_160ms.tokens.txt"
-  truncate -s 652916849 "$dir/nemotron_160ms.encoder.int8.onnx"
-  truncate -s 7257753 "$dir/nemotron_160ms.decoder.int8.onnx"
-  truncate -s 1735862 "$dir/nemotron_160ms.joiner.int8.onnx"
-  truncate -s 1087958 "$dir/melspectrogram.onnx"
-  truncate -s 1326578 "$dir/embedding_model.onnx"
-  truncate -s 395406 "$dir/hey_thalvi_v0.0.14.onnx"
+  while read -r name size; do
+    truncate -s "$size" "$dir/$name"
+  done < <(models_pinned "$models_rs")
 }
 
 # Every pinned file at its pinned size counts as ready.
@@ -140,7 +139,8 @@ fi
 
 # An old wake model file (a version that is not pinned) does not count as ready.
 write_pinned_models "$models_dir/old-wake"
-rm "$models_dir/old-wake/hey_thalvi_v0.0.14.onnx"
+hey_current=$(models_pinned "$models_rs" | grep '^hey_thalvi' | cut -d' ' -f1)
+rm "$models_dir/old-wake/$hey_current"
 truncate -s 395406 "$models_dir/old-wake/hey_thalvi_v0.0.13.onnx"
 if models_ready "$models_dir/old-wake"; then
   echo "models_ready accepted an old wake model file" >&2
@@ -160,6 +160,20 @@ write_pinned_models "$models_dir/missing"
 rm "$models_dir/missing/melspectrogram.onnx"
 if models_ready "$models_dir/missing"; then
   echo "models_ready accepted a directory with a missing file" >&2
+  exit 1
+fi
+
+# A changed pin in models.rs makes the old directory not ready, so a cache
+# restored by restore-keys after a models.rs change does not start the run offline.
+modified_rs=$models_dir/modified-models.rs
+sed 's/hey_thalvi_v0\.0\.14/hey_thalvi_v0.0.15/g; s/395_406/395_500/g' \
+  "$models_rs" > "$modified_rs"
+grep -q 'hey_thalvi_v0.0.15' "$modified_rs" || {
+  echo "test setup: sed did not change the hey_thalvi pin in models.rs" >&2
+  exit 1
+}
+if models_ready "$models_dir/ready" "$modified_rs"; then
+  echo "models_ready accepted the old cache after a models.rs pin change" >&2
   exit 1
 fi
 
