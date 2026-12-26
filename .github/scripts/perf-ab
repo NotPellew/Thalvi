@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# Compares two builds of the desktop app in CPU, memory and latency, and prints a Markdown table.
+#
+#   .github/scripts/perf-ab [--base <rev>] [--head <rev>] [--rounds N] [--update-pr <number>]
+#
+# The base defaults to origin/main, the head to the working tree with its edits. Each is built in release with
+# `try --local`, then every round starts each build in a fresh sandbox of the verify-thalvi Hyprland rig
+# (.agents/skills/verify-thalvi/desktop.md), whose model store must hold the default on-device model.
+# --update-pr also writes the table into the PR's description, in a block of its own.
+#
+# Samples go to stderr as they are measured. Other work on the machine widens the spread, and with few rounds two
+# identical builds can differ by slightly more than it: repeat a small change with more rounds before believing it.
+set -euo pipefail
+export LC_ALL=C.UTF-8
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
+fixture=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
+models=nemotron_160ms,melspectrogram.onnx,embedding_model.onnx,hey_thalvi_v0.0.14.onnx
+idle_seconds=10
+holds=3
+
+die() {
+  echo "perf-ab: $*" >&2
+  exit 1
+}
+
+await() {
+  local deadline=$((SECONDS + $1)) label=$2
+  shift 2
+  until "$@"; do
+    ((SECONDS < deadline)) || die "timed out waiting for $label"
+    sleep 0.1
+  done
+}
+
+# Builds the app in SOURCE into OUT, with the library it loads from its own folder.
+build() {
+  local source=$1 out=$2
+  mkdir "$out"
+  # shellcheck disable=SC2016 # expands inside the job
+  (cd "$source" && "$root/.github/scripts/try" --local -- bash -euc '
+    npm ci --prefix crates/thalvi-app/ui
+    npm run build --prefix crates/thalvi-app/ui
+    cargo build --release --locked -p thalvi-app
+    cp -L "$CARGO_TARGET_DIR"/release/{thalvi-desktop,libwebgpu_dawn.so} "$1"' _ "$out") >&2
+}
+
+# Waits until the app in RUN listens, and prints when, in seconds since boot. It asks the app's socket itself:
+# `ctl` starts a sandbox per question and `ctl watch` looks four times a second, both too coarse for this.
+listening_at() {
+  python3 - "$1/rt/thalvi.sock" <<'PY'
+import json, socket, sys, time
+
+deadline = time.monotonic() + 120
+state = {}
+while time.monotonic() < deadline:
+    try:
+        with socket.socket(socket.AF_UNIX) as app:
+            app.connect(sys.argv[1])
+            app.sendall(b'{"command": "state"}\n')
+            state = json.loads(app.makefile().readline())
+    except (FileNotFoundError, ConnectionRefusedError):
+        pass
+    if state.get("state") == "listening":
+        print(time.clock_gettime(time.CLOCK_BOOTTIME))
+        sys.exit()
+    if state.get("state") == "failed":
+        break
+    time.sleep(0.01)
+sys.exit(f"perf-ab: the app is not listening: {state}")
+PY
+}
+
+# The host's PID of the app in RUN, which Hyprland started in its own PID namespace.
+app_pid() {
+  local pid
+  for pid in $(pgrep -x app-bin); do
+    if [[ /proc/$pid/exe -ef $1/home/app-bin ]]; then
+      echo "$pid"
+      return
+    fi
+  done
+  die "the app in $1 is not running"
+}
+
+# Field N of /proc/PID/stat, for the fields after the parenthesized name, which is the second.
+stat_field() {
+  local fields
+  fields=$(< "/proc/$1/stat")
+  read -ra fields <<< "${fields##*) }"
+  echo "${fields[$2 - 3]}"
+}
+
+cpu_ticks() { echo $(($(stat_field "$1" 14) + $(stat_field "$1" 15))); }
+
+victim_focused() { "$rig" hypr "$1" activewindow -j | jq -e '.title == "victim"' > /dev/null; }
+
+# Whether the metrics log holds COUNT lines that match a jq condition; false while it is missing or half written.
+metrics_reach() { jq -se "map(select($2)) | length >= $3" "$1" > /dev/null 2>&1; }
+
+# One hold of the fixture into the focused terminal, which must receive its text.
+hold() {
+  local metrics=$1 number=$2 typed played
+  typed=$(stat -c %s "$run/out/typed.txt")
+  "$rig" ctl "$run" hold-start >&2
+  await 20 "hold $number to record" metrics_reach "$metrics" '.event == "desktop_transcription_ready"' "$number"
+  played=$("$rig" say "$run" "$fixture")
+  await 30 "the recording of hold $number to play" grep -q "played ${played#QUEUED=}" "$run/out/mic.log"
+  "$rig" ctl "$run" hold-end >&2
+  await 30 "hold $number to paste" metrics_reach "$metrics" '.event == "desktop_host_call" and .call == "deliver"' "$number"
+  await 10 "the recognizer's metrics of hold $number" metrics_reach "$metrics" '.event == "desktop_local_stt"' "$number"
+  (($(stat -c %s "$run/out/typed.txt") > typed)) || die "hold $number pasted nothing"
+}
+
+# Reads a metrics log and prints `paste MS` for each hold, the user's wait from release to pasted text, and
+# `model MS`, the recognizer's own compute for it. The release is the press, when the app starts to look for the
+# window to paste into, plus how long the key was down.
+hold_samples() {
+  jq -nr 'foreach inputs as $line ({};
+    .out = null
+    | if $line.event == "desktop_host_call" and $line.call == "capture_target" then .press = $line.ts_ms - $line.duration_ms
+      elif $line.event == "desktop_hold_end" then .release = .press + $line.duration_ms
+      elif $line.event == "desktop_host_call" and $line.call == "deliver" then .out = "paste \($line.ts_ms - .release)"
+      elif $line.event == "desktop_local_stt" then .out = "model \($line.duration_ms)"
+      else . end;
+    .out // empty)' "$1"
+}
+
+# Starts a sandbox and prints its folder. On a busy machine about one start in ten leaves the nested Hyprland without
+# a monitor for good, sometimes twice in a row, while a good start takes a few seconds: hence short waits, several tries.
+start_sandbox() {
+  local started
+  for _ in {1..5}; do
+    if started=$(THALVI_RIG_STARTUP_TIMEOUT=20 "$rig" up --mic --offline --models "$models"); then
+      sed -n 's/^RUN_DIR=//p' <<< "$started"
+      return
+    fi
+  done
+  return 1
+}
+
+run=
+# Starts BUILD in a fresh sandbox and appends its samples, lines of `case build value`, to SAMPLES and stderr.
+measure() {
+  local build=$1 bin=$2 samples=$3 metrics listening pid ticks hz number
+  # The rig's null sound device hands out silence far faster than real time, which would keep the wake word busy.
+  run=$(start_sandbox)
+  metrics=$run/home/.local/share/thalvi/recordings/metrics.jsonl
+  echo '{"recordings": {"metrics": true}}' > "$scratch/desktop.json"
+  "$rig" app-start "$run" "$bin" --hosted --config "$scratch/desktop.json" --tag "$build" >&2
+  listening=$(listening_at "$run")
+  pid=$(app_pid "$run")
+  hz=$(getconf CLK_TCK)
+  ticks=$(cpu_ticks "$pid")
+  sleep "$idle_seconds"
+  ticks=$(($(cpu_ticks "$pid") - ticks))
+  # Memory counts what the kernel swapped out too: under other jobs' load RSS alone fell by up to 80 % in one build.
+  awk -v build="$build" -v ticks="$ticks" -v hz="$hz" -v seconds="$idle_seconds" \
+    -v listening="$listening" -v started="$(stat_field "$pid" 22)" '
+    BEGIN { print "start", build, listening - started / hz; print "cpu", build, 100 * ticks / hz / seconds }
+    $1 == "VmRSS:" || $1 == "VmSwap:" { kib += $2 }
+    END { print "memory", build, kib / 1024 }' "/proc/$pid/status" | tee -a "$samples" >&2
+  "$rig" victim "$run" >&2
+  await 20 "the terminal to take focus" victim_focused "$run"
+  for ((number = 1; number <= holds; number++)); do
+    hold "$metrics" "$number"
+  done
+  hold_samples "$metrics" | sed "s/ / $build /" | tee -a "$samples" >&2
+  "$rig" down "$run" >&2
+  rm -rf "$run"
+  run=
+}
+
+# One value of the table: MEDIAN ±IQR, without the spread when there was a single sample (`-`).
+cell() {
+  local digits=$1 unit=$2 median=$3 iqr=$4
+  printf "%.${digits}f %s" "$median" "$unit"
+  [[ $iqr == - ]] || printf " ±%.${digits}f" "$iqr"
+}
+
+# Prints the table of SAMPLES: medians ± interquartile range, and the head's median minus the base's.
+report() {
+  local samples=$1 base=$2 head=$3 rounds=$4 name label unit digits stats change
+  printf 'Release builds in the Hyprland rig, median ± interquartile range over %s round(s) with %s holds each.\n\n' "$rounds" "$holds"
+  printf '| case | base (%s) | head (%s) | change |\n| --- | ---: | ---: | ---: |\n' "$base" "$head"
+  while IFS=, read -r name label unit digits; do
+    # shellcheck disable=SC2016 # jq's variables
+    read -ra stats < <(jq -Rnr --arg name "$name" '
+      def at($p): (length - 1) * $p as $i | .[$i | floor] + (.[$i | ceil] - .[$i | floor]) * ($i - ($i | floor));
+      [inputs | split(" ") | select(.[0] == $name)]
+      | [("base", "head") as $build | map(select(.[1] == $build) | .[2] | tonumber) | sort
+          | at(0.5), if length > 1 then at(0.75) - at(0.25) else "-" end]
+      | [.[], .[2] - .[0]] | join(" ")' "$samples")
+    printf -v change "%+.${digits}f" "${stats[4]}"
+    [[ $change == *[1-9]* ]] || change=${change:1}
+    printf '| %s | %s | %s | %s |\n' "$label" "$(cell "$digits" "$unit" "${stats[@]:0:2}")" \
+      "$(cell "$digits" "$unit" "${stats[@]:2:2}")" "${change/-/−}"
+  done << CASES
+cpu,idle CPU over $idle_seconds s listening,%,1
+memory,RSS + swap while listening,MiB,0
+start,start → listening,s,2
+paste,release → pasted (the user's wait),ms,0
+model,recognizer compute per hold (the model),ms,0
+CASES
+}
+
+block_start='<!-- perf-ab:start -->'
+block_end='<!-- perf-ab:end -->'
+
+block_of() {
+  printf '%s\n<!-- perf-ab:sha256 %s -->\n%s\n%s' "$block_start" "$(sha256sum <<< "$1" | cut -d' ' -f1)" "$1" "$block_end"
+}
+
+# Prints a PR description with TABLE in its perf-ab block, added at the end when it has none. Refuses a block
+# whose text no longer matches the checksum written with it, because someone edited it by hand.
+with_block() {
+  local body=${1//$'\r'/} table=$2 before after='' block
+  before=$body$'\n\n'
+  if [[ $body == *"$block_start"* || $body == *"$block_end"* ]]; then
+    before=${body%%"$block_start"*}
+    after=${body#*"$block_end"}
+    block=${body#"$before"}
+    block=${block%"$after"}
+    [[ $block == "$(block_of "$(sed '1,2d;$d' <<< "$block")")" ]] ||
+      die "the perf-ab block in the PR description was edited by hand; delete it, then run --update-pr again"
+  fi
+  printf '%s%s%s\n' "$before" "$(block_of "$table")" "$after"
+}
+
+# Puts TABLE into the description of PR.
+update_pr() {
+  local pr=$1 table=$2 body
+  body=$(gh pr view "$pr" --json body --jq .body)
+  body=$(with_block "$body" "$table")
+  gh pr edit "$pr" --body-file - <<< "$body" >&2
+}
+
+usage() {
+  echo "usage: perf-ab [--base <rev>] [--head <rev>] [--rounds N] [--update-pr <number>]" >&2
+  exit 2
+}
+
+# The short name of a commit; fails for a revision that is none.
+commit() { git -C "$root" rev-parse --verify --short "$1^{commit}"; }
+
+# The files of COMMIT in a new folder.
+checkout() {
+  mkdir "$2"
+  git -C "$root" archive "$1" | tar -x -C "$2"
+}
+
+cleanup() {
+  [[ -z $run ]] || "$rig" down "$run" >&2
+  rm -rf "$scratch"
+}
+
+main() {
+  local base=origin/main head='' rounds=5 pr='' head_source=$root round side sides table
+  while (($# > 0)); do
+    (($# > 1)) || usage
+    case $1 in
+      --base) base=$2 ;;
+      --head) head=$2 ;;
+      --rounds) rounds=$2 ;;
+      --update-pr) pr=$2 ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  [[ $rounds =~ ^[1-9][0-9]*$ ]] || usage
+  base=$(commit "$base")
+
+  scratch=$(mktemp -d /var/tmp/thalvi-perf-ab.XXXXXX)
+  trap cleanup EXIT
+  checkout "$base" "$scratch/base-source"
+  if [[ -n $head ]]; then
+    head=$(commit "$head")
+    head_source=$scratch/head-source
+    checkout "$head" "$head_source"
+  else
+    head=$(commit HEAD)
+    [[ -z $(git -C "$root" status --porcelain) ]] || head+=' + edits'
+  fi
+  build "$scratch/base-source" "$scratch/base"
+  build "$head_source" "$scratch/head"
+
+  # Without this only the first start would wait for the disk.
+  cat "${THALVI_RIG_BASE:-/var/tmp/thalvi-rig}"/models/nemotron_160ms.* > /dev/null
+  for ((round = 1; round <= rounds; round++)); do
+    # Each build goes first in turn, so a machine that gets busier or quieter favours neither.
+    sides=(base head)
+    ((round % 2)) || sides=(head base)
+    for side in "${sides[@]}"; do
+      echo "perf-ab: round $round of $rounds, $side" >&2
+      measure "$side" "$scratch/$side/thalvi-desktop" "$scratch/samples"
+    done
+  done
+
+  table=$(report "$scratch/samples" "$base" "$head" "$rounds")
+  printf '%s\n' "$table"
+  [[ -z $pr ]] || update_pr "$pr" "$table"
+}
+
+# perf-ab.test.sh sources this file for its functions.
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

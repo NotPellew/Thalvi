@@ -157,7 +157,7 @@ gate_speech() {
   in_dir speech/asr uv run --frozen pytest
 }
 
-# Needs pipx, git, perl and python3.
+# Needs pipx, git, jq, perl and python3.
 gate_issue_sync() {
   step "${SHELLCHECK[@]}" .github/scripts/gates .github/scripts/gates.test.sh .github/scripts/whisper-helper .github/scripts/issue-refs.sh .github/scripts/issue-refs.test.sh \
     .github/scripts/changed .github/scripts/changed.test.sh .github/scripts/rust-layout.test.sh \
@@ -165,6 +165,7 @@ gate_issue_sync() {
     .github/scripts/pre-push.test.sh .githooks/pre-push \
     .github/scripts/capped .github/scripts/capped.test.sh .github/scripts/apt-install .github/scripts/apt-install.test.sh \
     .github/scripts/mutants-isolated .github/scripts/mutants-timeout .github/scripts/mutants-local .github/scripts/mutants-local.test.sh \
+    .github/scripts/perf-ab .github/scripts/perf-ab.test.sh \
     .github/scripts/try .github/scripts/try.test.sh
   step .github/scripts/apt-install.test.sh
   step .github/scripts/issue-refs.test.sh
@@ -174,6 +175,7 @@ gate_issue_sync() {
   step .github/scripts/capped.test.sh
   step .github/scripts/gates.test.sh
   step .github/scripts/mutants-local.test.sh
+  step .github/scripts/perf-ab.test.sh
   step .github/scripts/try.test.sh
   step python3 .github/scripts/mutants-timeout.test.py
   step python3 .github/scripts/heavy-range.test.py
