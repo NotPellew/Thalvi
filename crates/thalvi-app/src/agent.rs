@@ -658,7 +658,7 @@ async fn toggle(running: &impl Running, wait: Duration) -> String {
 }
 
 async fn cancel(running: &impl Running, wait: Duration) -> String {
-    let stoppable = |status: &Status| capturing(status) || status.cancellable();
+    let stoppable = |status: &Status| status.cancellable();
     let mut status = running.status();
     let mut feeding = running.feeding();
     let (busy, working) = {

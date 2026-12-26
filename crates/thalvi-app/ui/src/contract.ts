@@ -35,7 +35,7 @@ export type Status =
   | { state: "thinking"; target: string | null } // the writing model is reasoning and has written no text yet; cancellable
   | { state: "startingChat"; target: string | null; again: boolean } // the chat model on this computer is starting before it writes; again: after it stopped
   | { state: "working"; target: string | null; route: Route } // Control remains cancellable during execution
-  | { state: "transcribing"; target: string | null; route: Route }
+  | { state: "transcribing"; target: string | null; route: Route } // a buffered live recognizer is catching up; cancellable
   | { state: "finishing"; target: string | null; route: Route } // a released hold whose recognizer is catching up; cancellable
   | { state: "cleaningUp"; target: string | null } // a dictation is being cleaned before it is pasted; cancellable
   | { state: "done"; target: string | null; route: Route; notice: string }
