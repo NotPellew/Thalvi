@@ -249,53 +249,73 @@ struct Edit<'a> {
     wrote_start: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Match,
+    Substitute,
+    Drop,
+    Add,
+}
+
 fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
-    let mut prefix = 0;
-    while prefix < heard.len() && prefix < wrote.len() && key(heard[prefix]) == key(wrote[prefix]) {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < heard.len() - prefix
-        && suffix < wrote.len() - prefix
-        && key(heard[heard.len() - 1 - suffix]) == key(wrote[wrote.len() - 1 - suffix])
-    {
-        suffix += 1;
-    }
-    let heard = &heard[prefix..heard.len() - suffix];
-    let wrote = &wrote[prefix..wrote.len() - suffix];
     let (before, after) = (heard.len(), wrote.len());
-    let mut table = vec![vec![0usize; after + 1]; before + 1];
+    let mut table = vec![vec![(0usize, 0usize, Step::Add); after + 1]; before + 1];
+    for (i, row) in table.iter_mut().enumerate().skip(1) {
+        row[0] = (0, i, Step::Drop);
+    }
+    for (j, cell) in table[0].iter_mut().enumerate().skip(1) {
+        *cell = (0, j, Step::Add);
+    }
     for i in 1..=before {
         for j in 1..=after {
-            table[i][j] = if key(heard[i - 1]) == key(wrote[j - 1]) {
-                table[i - 1][j - 1] + 1
+            let diagonal = if key(heard[i - 1]) == key(wrote[j - 1]) {
+                (table[i - 1][j - 1].0 + 1, table[i - 1][j - 1].1, Step::Match)
             } else {
-                table[i - 1][j].max(table[i][j - 1])
+                (
+                    table[i - 1][j - 1].0,
+                    table[i - 1][j - 1].1 + 1,
+                    Step::Substitute,
+                )
             };
+            let up = (table[i - 1][j].0, table[i - 1][j].1 + 1, Step::Drop);
+            let left = (table[i][j - 1].0, table[i][j - 1].1 + 1, Step::Add);
+            let mut best = diagonal;
+            for candidate in [up, left] {
+                if candidate.0 > best.0
+                    || (candidate.0 == best.0
+                        && (candidate.1 < best.1
+                            || (candidate.1 == best.1 && candidate.2 < best.2)))
+                {
+                    best = candidate;
+                }
+            }
+            table[i][j] = best;
         }
     }
     let mut ops: Vec<(usize, bool, bool)> = Vec::new();
     let (mut i, mut j) = (before, after);
-    while i > 0 && j > 0 {
-        if key(heard[i - 1]) == key(wrote[j - 1]) {
-            ops.push((i - 1, false, false));
-            i -= 1;
-            j -= 1;
-        } else if table[i - 1][j] >= table[i][j - 1] {
-            ops.push((i - 1, true, false));
-            i -= 1;
-        } else {
-            ops.push((j - 1, false, true));
-            j -= 1;
+    while i > 0 || j > 0 {
+        match table[i][j].2 {
+            Step::Match => {
+                ops.push((i - 1, false, false));
+                i -= 1;
+                j -= 1;
+            }
+            Step::Substitute => {
+                ops.push((i - 1, true, false));
+                ops.push((j - 1, false, true));
+                i -= 1;
+                j -= 1;
+            }
+            Step::Drop => {
+                ops.push((i - 1, true, false));
+                i -= 1;
+            }
+            Step::Add => {
+                ops.push((j - 1, false, true));
+                j -= 1;
+            }
         }
-    }
-    while i > 0 {
-        i -= 1;
-        ops.push((i, true, false));
-    }
-    while j > 0 {
-        j -= 1;
-        ops.push((j, false, true));
     }
     ops.reverse();
 
@@ -329,9 +349,6 @@ fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
             wrote: wrote_run,
             wrote_start,
         });
-    }
-    for edit in &mut edits {
-        edit.wrote_start += prefix;
     }
     edits
 }
