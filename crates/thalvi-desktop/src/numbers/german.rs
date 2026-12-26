@@ -284,34 +284,35 @@ fn german_percentage(words: &[&str]) -> Option<(usize, String)> {
 
 /// A whole number before a scale word as one number, with the smaller parts after the scale word
 /// belonging to it: "zwei Millionen" is 2.000.000, "zwei Millionen dreihunderttausend" is
-/// 2.300.000 and "drei Milliarden zwei Millionen" is 3.002.000.000. A part before a smaller scale
-/// word is at most 999, and no part reaches the last scale, so a repeated scale word starts a new
-/// number instead of making a wrong sum. Digits the recognizer wrote are no number word, so
-/// "2 Millionen" keeps the scale word as a word.
+/// 2.300.000 and "drei Milliarden zwei Millionen" is 3.002.000.000. One part without a scale
+/// word completes the number, and "tausend" after a part below 1000 still reads as thousands
+/// when the recognizer split a compound ("dreihundert tausend"). An article after the scale word
+/// starts a new phrase ("für zwei Millionen ein Haus"), unless a scale word follows and makes
+/// it a number ("drei Milliarden eine Million"). Digits the recognizer wrote are no number
+/// word, so "2 Millionen" keeps the scale word as a word.
 fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
     let number = german_value(words.first()?)?;
     let scale = german_scale(words.get(1)?)?;
     let mut total = number.checked_mul(scale)?;
     let mut last_scale = scale;
     let mut used = 2;
-    while used < words.len() {
-        let Some(value) = german_value(words[used]) else {
+    while let Some(&word) = words.get(used) {
+        let Some(value) = german_value(word) else {
             break;
         };
-        if let Some(next_scale) = words.get(used + 1).and_then(|word| german_scale(word)) {
-            if next_scale >= last_scale || value > 999 {
-                break;
-            }
-            total = total.checked_add(value.checked_mul(next_scale)?)?;
-            last_scale = next_scale;
-            used += 2;
-        } else {
-            if value >= last_scale {
-                break;
-            }
-            total = total.checked_add(value)?;
-            used += 1;
+        let scale = words
+            .get(used + 1)
+            .and_then(|next| german_scale(next).or((*next == "tausend").then_some(1000)));
+        if scale.is_none() && word != "eins" && german_keeps_word(word) {
+            break;
         }
+        let part = value.checked_mul(scale.unwrap_or(1))?;
+        if part >= last_scale || (scale.is_some() && value > 999) {
+            break;
+        }
+        total = total.checked_add(part)?;
+        last_scale = scale.unwrap_or(1);
+        used += if scale.is_some() { 2 } else { 1 };
     }
     Some((used, grouped(total, '.')))
 }

@@ -211,6 +211,30 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     ("Millionen von Menschen", "Millionen von Menschen"),
     // A repeated scale word starts a new number, not a wrong sum.
     ("zwei Millionen drei Millionen", "2.000.000 3.000.000"),
+    // An article after the scale word starts a new phrase, unless a scale word follows it.
+    ("für zwei Millionen ein Haus", "für 2.000.000 ein Haus"),
+    (
+        "Wir haben für eine Million eine Wohnung verkauft.",
+        "Wir haben für 1.000.000 eine Wohnung verkauft.",
+    ),
+    (
+        "Er schuldet drei Millionen einer Bank.",
+        "Er schuldet 3.000.000 einer Bank.",
+    ),
+    (
+        "Für drei Millionen eine neue Halle bauen.",
+        "Für 3.000.000 eine neue Halle bauen.",
+    ),
+    ("drei Milliarden eine Million", "3.001.000.000"),
+    // One part without a scale word completes the number, and a compound the recognizer split
+    // at "tausend" still reads as one number.
+    (
+        "zwei Millionen dreihunderttausend vierhunderttausend",
+        "2.300.000 400.000",
+    ),
+    ("zwei Millionen fünf sechs", "2.000.005 6"),
+    ("zwei Millionen dreihundert tausend", "2.300.000"),
+    ("eine Million zweihundert tausend Euro", "1.200.000 Euro"),
     // Kept as words: pronouns, articles, ordinals and fractions.
     ("ein Laufwerk", "ein Laufwerk"),
     ("einer von ihnen", "einer von ihnen"),
