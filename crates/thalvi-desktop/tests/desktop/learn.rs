@@ -89,14 +89,16 @@ struct SpanCase {
     expected: Option<String>,
 }
 
+fn case(label: &'static str, first: &str, later: &[&str], expected: Option<&str>) -> SpanCase {
+    SpanCase {
+        label,
+        first: first.to_owned(),
+        later: later.iter().map(|text| (*text).to_owned()).collect(),
+        expected: expected.map(str::to_owned),
+    }
+}
+
 fn span_cases() -> Vec<SpanCase> {
-    let case =
-        |label: &'static str, first: &str, later: &[&str], expected: Option<&str>| SpanCase {
-            label,
-            first: first.to_owned(),
-            later: later.iter().map(|text| (*text).to_owned()).collect(),
-            expected: expected.map(str::to_owned),
-        };
     vec![
         case(
             "an edit inside the paste",
@@ -144,30 +146,6 @@ fn span_cases() -> Vec<SpanCase> {
             Some("Cybrex2"),
         ),
         case(
-            "an edit to a paste set off with a space at the field's start",
-            " cyber x2 is up",
-            &[" Cybrex2 is up"],
-            Some("Cybrex2 is up"),
-        ),
-        case(
-            "an edit to a paste set off with a non-breaking space at the field's start",
-            "\u{a0}cyber x2 is up",
-            &["\u{a0}Cybrex2 is up"],
-            Some("Cybrex2 is up"),
-        ),
-        case(
-            "an edit to a paste set off with a non-breaking space on a new line",
-            "We met today.\n\u{a0}cyber x2",
-            &["We met today.\n\u{a0}Cybrex2"],
-            Some("Cybrex2"),
-        ),
-        case(
-            "an unchanged paste set off with a space keeps nothing",
-            " cyber x2",
-            &[" cyber x2"],
-            None,
-        ),
-        case(
             "a whole-field paste edited then sent keeps the edit",
             "cyber x2",
             &["Cybrex2", ""],
@@ -212,6 +190,35 @@ fn span_cases() -> Vec<SpanCase> {
     ]
 }
 
+fn set_off_span_cases() -> Vec<SpanCase> {
+    vec![
+        case(
+            "an edit to a paste set off with a space at the field's start",
+            " cyber x2 is up",
+            &[" Cybrex2 is up"],
+            Some("Cybrex2 is up"),
+        ),
+        case(
+            "an edit to a paste set off with a non-breaking space at the field's start",
+            "\u{a0}cyber x2 is up",
+            &["\u{a0}Cybrex2 is up"],
+            Some("Cybrex2 is up"),
+        ),
+        case(
+            "an edit to a paste set off with a non-breaking space on a new line",
+            "We met today.\n\u{a0}cyber x2",
+            &["We met today.\n\u{a0}Cybrex2"],
+            Some("Cybrex2"),
+        ),
+        case(
+            "an unchanged paste set off with a space keeps nothing",
+            " cyber x2",
+            &[" cyber x2"],
+            None,
+        ),
+    ]
+}
+
 fn wide_span_case() -> SpanCase {
     // Distinct three-byte characters, so 200 bytes before and after the paste cut one in two.
     let han = |from: u32| {
@@ -231,7 +238,11 @@ fn wide_span_case() -> SpanCase {
 
 #[test]
 fn the_span_keeps_only_the_users_edit_between_the_anchors() {
-    for case in span_cases().into_iter().chain([wide_span_case()]) {
+    for case in span_cases()
+        .into_iter()
+        .chain(set_off_span_cases())
+        .chain([wide_span_case()])
+    {
         let mut spans = Spans::new("cyber x2");
         for text in std::iter::once(&case.first).chain(case.later.iter()) {
             if spans.observe(text).is_break() {
