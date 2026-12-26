@@ -8,6 +8,7 @@
 "crates/thalvi-app/src/overlay/module.rs" = 1376
 "crates/thalvi-app/src/overlay/neon.rs" = 1346
 "crates/thalvi-app/src/overlay/paint.rs" = 1435
+"crates/thalvi-app/src/overlay/painter.rs" = 1098
 "crates/thalvi-app/src/settings.rs" = 1743
 "crates/thalvi-app/src/status.rs" = 1231
 "crates/thalvi-desktop/src" = 48

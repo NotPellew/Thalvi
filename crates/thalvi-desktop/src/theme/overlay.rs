@@ -72,7 +72,7 @@ pub const TARGET: TextStyle = text(12.0, 15.0, 400, true, 0.0);
 pub const NEON_CANCEL: TextStyle = text(16.0, 20.0, 400, false, 0.0);
 
 /// One look's typography and border width, used to place the artwork.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Measures {
     pub font_scale: f32,
     pub spacing: f32,
@@ -104,7 +104,7 @@ impl Measures {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateColors {
     pub live: Rgba,
     pub quiet: Rgba,
@@ -215,7 +215,7 @@ impl Module {
 }
 
 /// Colours and measures for Neon and Plain in the requested system scheme.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Neon {
     pub recording: [Rgba; 4],
     pub dictation: [Rgba; 4],
