@@ -1309,15 +1309,14 @@ pub(crate) fn show_settings(app: &AppHandle) {
 
 fn reveal_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(SETTINGS) {
+        let state = app.state::<AppState>();
+        state.settings_levels.set_visible(true);
+        // Sent before the window shows, so the meter does not open on the level it closed with.
+        let current = *state.link.level_updates().borrow();
+        let _ = window.emit("thalvi://level", Level { level: current });
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        let state = app.state::<AppState>();
-        state.settings_levels.set_visible(true);
-        // Send the current level at once, so the meter never shows a stale value from before the
-        // window opened; the next audio frame follows within 80 ms.
-        let current = *state.link.level_updates().borrow();
-        let _ = window.emit("thalvi://level", Level { level: current });
     }
 }
 
