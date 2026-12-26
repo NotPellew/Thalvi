@@ -1,4 +1,4 @@
-//! The Secret Service: GNOME Keyring or KWallet.
+//! The Secret Service: GNOME Keyring or `KWallet`.
 
 use std::sync::Arc;
 
