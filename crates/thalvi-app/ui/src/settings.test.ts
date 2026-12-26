@@ -724,6 +724,137 @@ describe("applying a change", () => {
       expect(control("Start Thalvi when I log in", "input").checked).toBe(true);
       expect(document.activeElement).toBe(appButton);
     });
+
+    const scriptOne = { phrase: "open the docs", action: "open_url", destination: "https://example.com", label: "docs" } as const;
+    const scriptTwo = { phrase: "open the news", action: "open_url", destination: "https://news.example", label: null } as const;
+    const scriptThree = { phrase: "open the mail", action: "open_url", destination: "https://mail.example", label: null } as const;
+    const phraseOf = (n: number): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="Phrase of script ${String(n)}"]`) as HTMLInputElement;
+    const scriptsNotice = (): string => rowOf("Scripts").querySelector(":scope > .ctl > .stack.wide > .note:not([hidden])")?.textContent ?? "";
+
+    it("keeps typed text in the same script when an earlier script is removed elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      // The text is back in the same script, now the first one.
+      expect(phraseOf(1).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(1));
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      phraseOf(1).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([
+        { ...scriptTwo, phrase: "two typed" },
+        scriptThree,
+      ]);
+    });
+
+    it("drops typed text and shows a notice when the script being typed in is removed elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      // Nothing is saved into any script when any field loses focus.
+      const first = phraseOf(1);
+      first.focus();
+      first.blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(phraseOf(1).value).toBe(scriptOne.phrase);
+      expect(phraseOf(2).value).toBe(scriptThree.phrase);
+    });
+
+    it("keeps typed text in the same app style when an earlier app style is removed elsewhere", async () => {
+      const appA = { app: "a", prompt: "Prompt A." };
+      const appB = { app: "b", prompt: "Prompt B." };
+      const appC = { app: "c", prompt: "Prompt C." };
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [appA, appB, appC] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      const promptOf = (app: string): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Prompt for app “${app}”"]`) as HTMLTextAreaElement;
+      const changed = structuredClone({ ...SETTINGS, writing });
+      changed.writing = { ...writing, apps: [appB, appC] };
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(promptOf("b"), "b typed");
+      promptOf("b").focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(promptOf("b").value).toBe("b typed");
+      expect(document.activeElement).toBe(promptOf("b"));
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      promptOf("b").blur();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual([
+        { app: "b", prompt: "b typed" },
+        { app: "c", prompt: "Prompt C." },
+      ]);
+    });
+
+    it("keeps typed text in the same script when a script is added before it elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo] });
+      goTo("commands");
+      const added = { phrase: "open the calendar", action: "open_url", destination: "https://cal.example", label: null } as const;
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [added, scriptOne, scriptTwo];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      // The text follows the script it was typed in, now the third one.
+      expect(phraseOf(3).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(3));
+      phraseOf(3).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([added, scriptOne, { ...scriptTwo, phrase: "two typed" }]);
+    });
+
+    it("keeps typed text when the script being typed in is edited elsewhere in its place", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, { ...scriptTwo, destination: "https://news.example/changed" }, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      // Same length and every other script unchanged: the script at the same position.
+      expect(phraseOf(2).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(2));
+      phraseOf(2).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([
+        scriptOne,
+        { ...scriptTwo, phrase: "two typed", destination: "https://news.example/changed" },
+        scriptThree,
+      ]);
+    });
+
+    it("drops typed text and shows a notice when two identical scripts make the entry ambiguous", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptTwo, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
   });
 });
 
