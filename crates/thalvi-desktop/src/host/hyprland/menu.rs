@@ -1,6 +1,8 @@
 //! Picks a pull request from an app's open menu over AT-SPI, only once the menu shows it selected.
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -73,10 +75,15 @@ impl AtSpi {
     }
 
     fn bus(&self) -> Result<Connection, Unreadable> {
-        let mut bus = self.bus.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(connection) = bus.as_ref() {
-            return Ok(connection.clone());
+        let cached = self
+            .bus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(connection) = cached {
+            return Ok(connection);
         }
+        // Connect without the lock: a service that does not answer must not block `forget_bus`.
         let session = Connection::session().map_err(|_| Unreadable)?;
         let address: String = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
             .and_then(|a11y| a11y.call("GetAddress", &()))
@@ -84,7 +91,7 @@ impl AtSpi {
         let connection = ConnectionBuilder::address(address.as_str())
             .and_then(ConnectionBuilder::build)
             .map_err(|_| Unreadable)?;
-        *bus = Some(connection.clone());
+        *self.bus.lock().unwrap_or_else(PoisonError::into_inner) = Some(connection.clone());
         Ok(connection)
     }
 
@@ -146,6 +153,19 @@ fn bit(index: u32, words: usize) -> Vec<i32> {
     set
 }
 
+/// Runs `read` on its own thread and gives up waiting after `timeout`; a read that never answers
+/// blocks only its own thread, never the caller.
+fn within<T: Send + 'static>(
+    timeout: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read());
+    });
+    rx.recv_timeout(timeout).ok()
+}
+
 impl Menus for AtSpi {
     fn selected(
         &self,
@@ -153,13 +173,9 @@ impl Menus for AtSpi {
         list: &str,
         timeout: Duration,
     ) -> Result<Option<String>, Unreadable> {
-        let (tx, rx) = std::sync::mpsc::channel();
         let this = self.clone();
         let list = list.to_owned();
-        std::thread::spawn(move || {
-            let _ = tx.send(this.read_selected(pid, &list));
-        });
-        rx.recv_timeout(timeout).unwrap_or_else(|_| {
+        within(timeout, move || this.read_selected(pid, &list)).unwrap_or_else(|| {
             self.forget_bus();
             Err(Unreadable)
         })
@@ -271,26 +287,35 @@ impl Menus for FakeMenu {
     fn pause(&self, _pause: Duration) {}
 }
 
-/// A menu whose app never answers: the read blocks past any timeout, as a frozen app's would.
+/// A menu whose app never answers its first read, as a frozen app's would, and answers the next.
 #[cfg(test)]
-pub(super) struct FrozenMenu;
+pub(super) struct FrozenMenu(AtomicUsize);
+
+#[cfg(test)]
+impl FrozenMenu {
+    pub(super) fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+}
 
 #[cfg(test)]
 impl Menus for FrozenMenu {
     fn selected(
         &self,
-        _pid: u32,
-        _list: &str,
+        pid: u32,
+        list: &str,
         timeout: Duration,
     ) -> Result<Option<String>, Unreadable> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _held = tx;
-            loop {
-                std::thread::park();
-            }
-        });
-        rx.recv_timeout(timeout).unwrap_or(Err(Unreadable))
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            within(timeout, || {
+                loop {
+                    std::thread::park();
+                }
+            })
+            .unwrap_or(Err(Unreadable))
+        } else {
+            Ok((pid == 7 && list == "Pull requests").then(|| "Open #1114 title".to_owned()))
+        }
     }
 
     fn pause(&self, _pause: Duration) {}
@@ -343,19 +368,41 @@ mod tests {
         }
     }
 
+    /// Runs one paste on its own thread, failing when it does not end within `limit`; returns the
+    /// host for the next paste.
+    fn paste_within(
+        host: Hyprland<super::super::super::command::fakes::FakeRunner>,
+        target: Window,
+        limit: Duration,
+    ) -> (
+        Hyprland<super::super::super::command::fakes::FakeRunner>,
+        Result<Linking, HostError>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let picked = host.pick_reference(
+                &target,
+                Reference {
+                    kind: References::T3PullRequest,
+                    number: 1114,
+                },
+            );
+            let _ = tx.send((host, picked));
+        });
+        rx.recv_timeout(limit)
+            .expect("paste did not end within the limit")
+    }
+
     #[test]
     fn a_frozen_app_ends_the_paste_within_the_limit_and_the_next_paste_works() {
         let mut host = desktop(vec![row("0x1", 7, "t3", 0)], "0x1", "0x1");
-        host.menus = Box::new(FrozenMenu);
-        let reference = Reference {
-            kind: References::T3PullRequest,
-            number: 1114,
-        };
+        host.menus = Box::new(FrozenMenu::new());
         let target = window("0x1", 7, "t3");
 
         let started = std::time::Instant::now();
-        let picked = host.pick_reference(&target, reference);
+        let (back, picked) = paste_within(host, target.clone(), Duration::from_secs(4));
         let elapsed = started.elapsed();
+        host = back;
 
         assert!(
             elapsed < Duration::from_secs(4),
@@ -368,8 +415,7 @@ mod tests {
             )))
         );
 
-        host.menus = Box::new(FakeMenu(Ok(Some((7, "Open #1114 title")))));
-        let picked = host.pick_reference(&target, reference);
+        let (_back, picked) = paste_within(host, target, Duration::from_secs(4));
         assert_eq!(picked, Ok(Linking::Linked));
     }
 }
