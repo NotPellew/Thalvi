@@ -36,8 +36,10 @@ const MIN_VERSION: u32 = 2;
 pub enum PortalFailure {
     /// GNOME refused the request: the dialog's response was 1.
     Refused,
-    /// No portal on the bus, no `RemoteDesktop` interface, or older than `persist_mode` needs.
+    /// The portal has no `RemoteDesktop` interface, or one older than `persist_mode` needs.
     Missing,
+    /// No session bus, or no portal that answers on it yet; the next paste tries again.
+    NotReady,
     /// The session was closed or revoked; drop it, the next paste reopens.
     Closed,
     /// Anything else, including an unanswered dialog past [`RESPONSE_WAIT`]; `0` is the sentence.
@@ -51,6 +53,7 @@ impl PortalFailure {
         match self {
             Self::Refused => "GNOME refused Thalvi's request to press keys.".to_owned(),
             Self::Missing => "The desktop's remote-control portal is missing or too old, so Thalvi cannot press keys through it.".to_owned(),
+            Self::NotReady => "The desktop's remote-control portal was not ready, so Thalvi could not press keys through it. The next paste tries again.".to_owned(),
             Self::Closed => "GNOME ended Thalvi's remote-control session.".to_owned(),
             Self::Other(sentence) => sentence.clone(),
         }
@@ -62,6 +65,7 @@ impl PortalFailure {
         match self {
             Self::Refused => "refused",
             Self::Missing => "missing",
+            Self::NotReady => "not_ready",
             Self::Closed => "closed",
             Self::Other(_) => "error",
         }
@@ -138,18 +142,34 @@ const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const UNKNOWN_INTERFACE: &str = "org.freedesktop.DBus.Error.UnknownInterface";
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
+const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
-/// Classifies a method-call error by its D-Bus error name: no portal on the bus or no
-/// `RemoteDesktop` interface is the portal missing, a denied key on a session is the session
-/// closed or revoked, anything else is a plain failure.
+/// Classifies a failed read of the `version` property. A running portal without `RemoteDesktop`
+/// answers `InvalidArgs` ("No such interface"); `UnknownMethod` means it has not put its object
+/// on the bus yet, so that and every other error is a portal that is not ready.
+fn classify_version(error: &zbus::Error) -> PortalFailure {
+    match error {
+        zbus::Error::MethodError(name, _, _)
+            if matches!(name.as_str(), INVALID_ARGS | UNKNOWN_INTERFACE) =>
+        {
+            PortalFailure::Missing
+        }
+        _ => PortalFailure::NotReady,
+    }
+}
+
+/// Classifies a method-call error by its D-Bus error name: no portal on the bus is the portal
+/// not ready, no `RemoteDesktop` interface is the portal missing, a denied key on a session is
+/// the session closed or revoked, anything else is a plain failure.
 fn classify(error: &zbus::Error) -> PortalFailure {
     if let zbus::Error::MethodError(name, detail, _) = error {
         match name.as_str() {
             // A key on a closed or revoked session is denied (rig-verified).
             ACCESS_DENIED => return PortalFailure::Closed,
-            // No portal owns the name, or the interface/method is not there: the portal is
-            // missing or too old for `persist_mode`.
-            SERVICE_UNKNOWN | UNKNOWN_INTERFACE | UNKNOWN_METHOD => return PortalFailure::Missing,
+            // No portal owns the name: it stopped and may come back.
+            SERVICE_UNKNOWN => return PortalFailure::NotReady,
+            // The interface or method is not there: the portal is too old for `persist_mode`.
+            UNKNOWN_INTERFACE | UNKNOWN_METHOD => return PortalFailure::Missing,
             other => {
                 let detail = detail.as_deref().unwrap_or("no detail");
                 return PortalFailure::Other(format!(
@@ -174,14 +194,15 @@ impl RemoteDesktop {
     /// enough for a persistent grant.
     ///
     /// # Errors
-    /// [`PortalFailure::Missing`] when there is no portal to talk to.
+    /// [`PortalFailure::NotReady`] when no portal answers, [`PortalFailure::Missing`] when it
+    /// has no `RemoteDesktop` interface or one that is too old.
     pub fn connect() -> Result<Self, PortalFailure> {
-        let connection = Connection::session().map_err(|_| PortalFailure::Missing)?;
+        let connection = Connection::session().map_err(|_| PortalFailure::NotReady)?;
         let portal = Proxy::new(&connection, PORTAL_DEST, PORTAL_PATH, REMOTE_DESKTOP)
-            .map_err(|_| PortalFailure::Missing)?;
+            .map_err(|_| PortalFailure::NotReady)?;
         let version: u32 = portal
             .get_property("version")
-            .map_err(|_| PortalFailure::Missing)?;
+            .map_err(|error| classify_version(&error))?;
         if version < MIN_VERSION {
             return Err(PortalFailure::Missing);
         }
@@ -407,7 +428,7 @@ mod tests {
         for (name, expected) in [
             // A key on a closed or revoked session is denied.
             (ACCESS_DENIED, PortalFailure::Closed),
-            (SERVICE_UNKNOWN, PortalFailure::Missing),
+            (SERVICE_UNKNOWN, PortalFailure::NotReady),
             (UNKNOWN_INTERFACE, PortalFailure::Missing),
             (UNKNOWN_METHOD, PortalFailure::Missing),
         ] {
@@ -417,5 +438,21 @@ mod tests {
             classify(&method_error("org.freedesktop.DBus.Error.Failed")),
             PortalFailure::Other(_)
         ));
+        for (name, expected) in [
+            (INVALID_ARGS, PortalFailure::Missing),
+            (UNKNOWN_INTERFACE, PortalFailure::Missing),
+            (UNKNOWN_METHOD, PortalFailure::NotReady),
+            (SERVICE_UNKNOWN, PortalFailure::NotReady),
+            (
+                "org.freedesktop.DBus.Error.NoReply",
+                PortalFailure::NotReady,
+            ),
+            (
+                "org.freedesktop.DBus.Error.TimedOut",
+                PortalFailure::NotReady,
+            ),
+        ] {
+            assert_eq!(classify_version(&method_error(name)), expected, "{name}");
+        }
     }
 }
