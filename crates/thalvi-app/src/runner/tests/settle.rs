@@ -730,6 +730,7 @@ fn only_a_capture_that_was_not_delivered_fails_as_a_delivery() {
     let finished = |delivered| Finished {
         delivered,
         maybe_partial: false,
+        in_window: false,
         notice: "Done.".to_owned(),
         headline: "Done".to_owned(),
         causes: Vec::new(),
@@ -758,6 +759,7 @@ fn only_a_capture_that_was_not_delivered_fails_as_a_delivery() {
         Mode::Done {
             route: CaptureRoute::Paste,
             notice: "Done.".to_owned(),
+            in_window: false,
         },
     );
 }
@@ -808,6 +810,7 @@ fn what_the_capture_told_is_kept_beside_the_result_and_not_lost_to_it() {
     let done = Mode::Done {
         route: CaptureRoute::Paste,
         notice: "Delivered.".to_owned(),
+        in_window: true,
     };
     let failure = Failure {
         kind: FailureKind::Delivery,
@@ -825,6 +828,7 @@ fn what_the_capture_told_is_kept_beside_the_result_and_not_lost_to_it() {
             notice:
                 "Cleanup failed: the chat model took too long. Used the words as heard. Delivered."
                     .to_owned(),
+            in_window: true,
         }
     );
     assert_eq!(
@@ -859,6 +863,7 @@ fn presses_that_started_nothing_are_told_without_replacing_the_result() {
     let done = Mode::Done {
         route: CaptureRoute::Paste,
         notice: "Delivered.".to_owned(),
+        in_window: true,
     };
     assert_eq!(
         told(done.clone(), &[]),
@@ -877,6 +882,7 @@ fn presses_that_started_nothing_are_told_without_replacing_the_result() {
                 Refusal::Delivering.notice(),
                 Refusal::Capturing.notice()
             ),
+            in_window: true,
         },
         "each reason once, the delivery still reported"
     );

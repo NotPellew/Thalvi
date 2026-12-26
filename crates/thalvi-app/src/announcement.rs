@@ -56,6 +56,21 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
             route: CaptureRoute::Task,
             ..
         } => Some("Task completed".to_owned()),
+        Status::Done {
+            target: Some(target),
+            notice,
+            ..
+        } => {
+            // The text reached the window; name it and keep any extra note (PR not linked,
+            // ignored key press) with pull-request numbers masked.
+            let extra = notice.strip_prefix("Delivered.").unwrap_or(notice).trim();
+            let extra = spoken(extra);
+            if extra.is_empty() {
+                Some(format!("Sent to {target}"))
+            } else {
+                Some(format!("Sent to {target}. {extra}"))
+            }
+        }
         Status::Done { notice, .. } => Some(spoken(notice)),
         Status::Failed {
             notice,
@@ -76,18 +91,11 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
 /// parsed from the dictated text; mask any digits after a `#` so a screen reader never says
 /// dictated words.
 fn spoken(notice: &str) -> String {
-    let mut result = String::with_capacity(notice.len());
-    let mut chars = notice.chars().peekable();
-    while let Some(c) = chars.next() {
-        result.push(c);
-        if c == '#' {
-            while chars.peek().is_some_and(char::is_ascii_digit) {
-                chars.next();
-            }
-            result.push('\u{2026}');
-        }
-    }
-    result
+    let mut parts = notice.split('#');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |said, part| {
+        said + "#\u{2026}" + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// The settings page a recognizer failure's notice names, taken only from known page titles
@@ -321,10 +329,10 @@ pub(crate) mod tests {
             working(),
             done(None, "Copied \u{2014} press Ctrl+V to paste"),
             done(
-                Some("Editor"),
+                None,
                 "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
             ),
-            done(Some("Editor"), "Paste requested \u{00b7} Check the app"),
+            done(None, "Paste requested \u{00b7} Check the app"),
             done(None, "Check the app before pasting again"),
             done(
                 Some("Editor"),
@@ -377,7 +385,7 @@ pub(crate) mod tests {
             [
                 "Finishing",
                 "Writing",
-                "Delivered.",
+                "Sent to kitty",
                 "Paused",
                 "Resumed",
                 "Finishing",
@@ -386,7 +394,7 @@ pub(crate) mod tests {
                 "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
                 "Paste requested \u{00b7} Check the app",
                 "Check the app before pasting again",
-                "Delivered. PR #\u{2026} wasn\u{2019}t linked: the app offered no matching pull request.",
+                "Sent to Editor. PR #\u{2026} wasn\u{2019}t linked: the app offered no matching pull request.",
                 "Finishing",
                 "Clipboard failed \u{2014} text in Settings. Clipboard recovery failed: locked.",
                 "Finishing",

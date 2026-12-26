@@ -271,6 +271,7 @@ impl<S: Rig> Runner<S> {
             Mode::Done {
                 route: CaptureRoute::Control,
                 notice,
+                in_window: false,
             },
             None,
         )

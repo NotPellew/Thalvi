@@ -222,7 +222,7 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
                     spoken.said(),
                     [
                         "Finishing",
-                        "Delivered. A dictation is already running, so pressing the key started nothing.",
+                        "Sent to Editor. A dictation is already running, so pressing the key started nothing.",
                     ],
                     "buffered: {buffered}"
                 );

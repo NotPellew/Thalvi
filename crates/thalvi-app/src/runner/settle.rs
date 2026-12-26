@@ -502,9 +502,14 @@ pub(super) fn told(mode: Mode, ignored: &[Refusal]) -> Mode {
         .collect::<Vec<_>>()
         .join(" ");
     match mode {
-        Mode::Done { route, notice } => Mode::Done {
+        Mode::Done {
+            route,
+            notice,
+            in_window,
+        } => Mode::Done {
             route,
             notice: format!("{notice} {extra}"),
+            in_window,
         },
         Mode::Failed(failure) => Mode::Failed(Failure {
             notice: format!("{} {extra}", failure.notice),
@@ -522,9 +527,17 @@ pub(super) fn told(mode: Mode, ignored: &[Refusal]) -> Mode {
 /// Adds what the capture told the user to its final `mode`, which would otherwise hide it.
 pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
     match (mode, note) {
-        (Mode::Done { route, notice }, Some(note)) => Mode::Done {
+        (
+            Mode::Done {
+                route,
+                notice,
+                in_window,
+            },
+            Some(note),
+        ) => Mode::Done {
             route,
             notice: format!("{note} {notice}"),
+            in_window,
         },
         (Mode::Failed(failure), Some(note)) => Mode::Failed(Failure {
             notice: format!("{note} {}", failure.notice),
@@ -555,6 +568,7 @@ fn copied_recording(delivery: AudioDelivery, pasting: bool, stopped: Option<Capt
             AudioDelivery::CheckDraft => "Check the app before pasting again",
         }
         .to_owned(),
+        in_window: false,
     }
 }
 
@@ -595,6 +609,7 @@ pub(super) fn delivered(
             Mode::Done {
                 route,
                 notice: finished.notice,
+                in_window: finished.in_window,
             }
         }
         (Some(finished), _) => {
