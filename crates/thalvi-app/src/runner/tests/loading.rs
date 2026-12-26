@@ -62,13 +62,13 @@ async fn the_overlay_stays_hidden_while_a_model_on_disk_loads_and_shows_each_dow
             "the CPU files",
             Step::Fetching(cpu),
             true,
-            "Loading the speech model. Downloading about 662 MB.",
+            "Downloading speech model, about 662 MB.",
         ),
         (
             "the GPU files",
             Step::Fetching(gpu),
             true,
-            "Loading the speech model. Downloading the model for the GPU, about 1.3 GB.",
+            "Downloading GPU model, about 1.3 GB.",
         ),
     ];
     let (out, status) = watch::channel(Status::Paused);
@@ -202,8 +202,7 @@ async fn a_model_load_shows_each_step_it_takes_and_then_nothing_or_its_failure()
         .await
         .unwrap_or_else(|_| panic!("{case}: the GPU download is never shown"));
         if mode == Mode::Idle {
-            let notice =
-                "Loading the speech model. Downloading the model for the GPU, about 1.3 GB.";
+            let notice = "Downloading GPU model, about 1.3 GB.";
             assert_eq!(
                 *status.borrow(),
                 Status::Loading {
@@ -430,15 +429,13 @@ async fn the_loading_notice_follows_a_download_once_per_percent_and_ends_with_th
             assert_eq!(
                 shown,
                 [
-                    download("Loading the speech model. Downloading about 662 MB."),
-                    download("Downloading the speech model, about 662 MB \u{2014} 0%"),
-                    download("Downloading the speech model, about 662 MB \u{2014} 1%"),
-                    download("Downloading the speech model, about 662 MB \u{2014} 100%"),
+                    download("Downloading speech model, about 662 MB."),
+                    download("Speech model, 662 MB \u{2014} 0%"),
+                    download("Speech model, 662 MB \u{2014} 1%"),
+                    download("Speech model, 662 MB \u{2014} 100%"),
                     reading.clone(),
-                    download(
-                        "Loading the speech model. Downloading the model for the GPU, about 1.3 GB."
-                    ),
-                    download("Downloading the model for the GPU, about 1.3 GB \u{2014} 50%"),
+                    download("Downloading GPU model, about 1.3 GB."),
+                    download("GPU model, 1.3 GB \u{2014} 50%"),
                     reading,
                 ]
             );

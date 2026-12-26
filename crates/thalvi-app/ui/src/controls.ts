@@ -96,17 +96,18 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     if (options.placeholder) input.placeholder = options.placeholder;
     if (options.list) input.setAttribute("list", options.list);
     if (options.label) input.setAttribute("aria-label", options.label);
+    // The applied value is the field's default, so a reload can tell typed text from it. It is read back as the field holds it.
     input.value = value;
-    let kept = value;
+    input.defaultValue = input.value;
     const shown = verdict();
     function acknowledge(saved: string): void {
-      kept = saved;
+      input.defaultValue = saved;
       if (input.value === saved) {
         input.setAttribute("aria-invalid", "false");
         shown.problem.hidden = true;
       }
     }
-    typed(input, shown, () => kept, (wanted) => commit(wanted).then(() => { acknowledge(wanted); }));
+    typed(input, shown, () => input.defaultValue, (wanted) => commit(wanted).then(() => { acknowledge(wanted); }));
     return { node: around(input, shown), field: input, acknowledge };
   }
 
@@ -120,16 +121,16 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
       step: String(range.step),
     });
     input.value = String(value);
-    let kept = String(value);
+    input.defaultValue = input.value;
     const shown = verdict();
-    typed(input, shown, () => kept, (typedValue) => {
+    typed(input, shown, () => input.defaultValue, (typedValue) => {
       const wanted = input.valueAsNumber;
       const unit = range.unit ? ` ${range.unit}` : "";
       const result =
         Number.isFinite(wanted) && wanted >= range.min && wanted <= range.max
           ? commit(wanted)
           : Promise.reject(new Error(`Enter a number from ${String(range.min)} to ${String(range.max)}${unit}.`));
-      return result.then(() => { kept = typedValue; input.setAttribute("aria-invalid", "false"); });
+      return result.then(() => { input.defaultValue = typedValue; input.setAttribute("aria-invalid", "false"); });
     });
     const unit = range.unit ? el("span", { class: "unit" }, range.unit) : "";
     return { node: around(el("span", { class: "num" }, input, unit), shown), field: input };

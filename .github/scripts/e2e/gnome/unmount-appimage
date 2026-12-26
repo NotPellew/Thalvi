@@ -3,6 +3,7 @@
 unmount_image() {
   local how=not-mounted gone=yes
   if [[ -n $mount_dir ]] && mountpoint -q "$mount_dir"; then
+    # shellcheck disable=SC2154 # out is provided by the sourcing script
     if fusermount3 -u "$mount_dir" 2>"$out/unmount.err"; then
       how=detached
     else

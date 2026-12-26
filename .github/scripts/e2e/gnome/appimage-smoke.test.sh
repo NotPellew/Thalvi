@@ -7,13 +7,16 @@ dir=$(dirname "$0")
 if [[ $# -gt 0 ]]; then
   out=$1
   scenario=$2 expected_status=$3 expected_method=$4 expected_gone=$5 expected_evidence=$6
+  # shellcheck disable=SC1091 # sourced at runtime from the same directory
   source "$dir/unmount-appimage"
 
   mount_dir=$out/mount
   mount_pid=
   attempts=0
 
+  # shellcheck disable=SC2329 # invoked indirectly by the sourced unmount-appimage
   mountpoint() { [[ $1 == -q && -d $2 ]]; }
+  # shellcheck disable=SC2329 # invoked indirectly by the sourced unmount-appimage
   fusermount3() {
     attempts=$((attempts + 1))
     case $scenario in
@@ -66,6 +69,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 for entry in appimage-smoke spoken-endings; do
+  # shellcheck disable=SC2016 # literal string being matched, not an expansion
   if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/$entry" ||
      ! grep -Fxq '  unmount_image || rc=1' "$dir/$entry"; then
     echo "$entry does not use shared unmount teardown" >&2
