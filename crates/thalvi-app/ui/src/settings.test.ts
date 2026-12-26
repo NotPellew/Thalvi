@@ -1319,7 +1319,7 @@ describe("recognition replacements", () => {
       ...SETTINGS, stt: { ...stt([device()]), replacements: [{ heard: "get hub", written: "GitHub" }] },
     });
     goTo("recognition");
-    const refusal = "Each heard phrase must be unique, ignoring case.";
+    const refusal = "Each heard phrase must be unique, ignoring case, within one app.";
     stub.backend.saveSettings.mockRejectedValueOnce(refusal);
     type(field("Heard phrase"), "GET HUB");
     type(field("Written replacement"), "github again");
@@ -1332,6 +1332,48 @@ describe("recognition replacements", () => {
     expect(field("Written replacement").value).toBe("github again");
     expect(rowOf("Replacements").querySelectorAll('button[aria-label^="Remove replacement"]')).toHaveLength(1);
     expect(stub.applied()).toHaveLength(0);
+  });
+
+  it("adds a replacement limited to one app and shows the app on its row", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]) },
+    });
+    goTo("recognition");
+    type(field("Heard phrase"), "neon");
+    type(field("Written replacement"), "Gemini 4 Neon");
+    const appSelect = rowOf("Replacements").querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    if (!appSelect) throw new Error("no app select");
+    appSelect.value = "t3code";
+    within(rowOf("Replacements"), "Add").click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "Gemini 4 Neon", app: "t3code" }] },
+    });
+    expect(rowOf("Replacements").textContent).toContain("t3code");
+  });
+
+  it("removes one of two entries with the same heard in different apps", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: {
+        one: { classes: ["one"], executables: [], input_keys: [] },
+        two: { classes: ["two"], executables: [], input_keys: [] },
+      },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "A", app: "one" },
+        { heard: "neon", written: "B", app: "two" },
+      ] },
+    });
+    goTo("recognition");
+    const removes = rowOf("Replacements").querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove replacement"]');
+    expect(removes).toHaveLength(2);
+    removes[0].click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },
+    });
   });
 });
 

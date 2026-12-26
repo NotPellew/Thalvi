@@ -13,6 +13,8 @@ The chat model: writing, cleanup and prompts.
   Why: tidier dictation must never cost the user their words.
   Rejected: cleaning by default, a user-editable cleanup prompt, pasting a partial reply.
 - **Phrase replacements correct the final dictation.** After the ending is stripped, `stt.replacements` matches whole words ignoring case, taking the longest match and then the earliest.
+  A replacement may name an `app` key from `apps`; it then applies only when that app owns the window bound at wake, and beats a global entry with the same heard phrase. With no bound window, only global entries apply.
+  When the heard phrase occurs inside its own written name, the words of that name said directly beside the match are replaced together with it, so a name said in full is written once; number words equal digits, with "for"=4, "to"/"too"=2 and "point"/"Punkt" for a decimal.
   Paste, submit and write use the result before number formatting, cleanup, writing or confirmation. Inserted spans are kept as written.
   Why: repeated recognition mistakes have a deterministic local fix. Rejected: feeding replacements back through the same list.
 - **Spoken formatting and symbols are opt-in.** Both lists match whole English and German phrases without regard to case or the selected language. The longer command wins.

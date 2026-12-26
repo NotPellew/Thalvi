@@ -286,6 +286,8 @@ where
             rules.spoken,
             self.language,
             &rules.words,
+            self.writing_window.as_ref(),
+            &rules.apps,
         );
         if formatted.rewritten > 0 {
             self.recorder.metric(
