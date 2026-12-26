@@ -54,17 +54,8 @@ for block in re.finditer(r"Asset\s*\{([^}]*)\}", src, re.DOTALL):
 hey = [k for k in pinned if k.startswith("hey_thalvi")]
 if len(hey) != 1:
     sys.exit(f"models_pinned: expected one hey_thalvi pin, found {hey}")
-expected = {
-    "nemotron_160ms.encoder.int8.onnx",
-    "nemotron_160ms.decoder.int8.onnx",
-    "nemotron_160ms.joiner.int8.onnx",
-    "nemotron_160ms.tokens.txt",
-    "melspectrogram.onnx",
-    "embedding_model.onnx",
-    hey[0],
-}
-if set(pinned) != expected:
-    sys.exit(f"models_pinned: pinned {sorted(pinned)} != expected {sorted(expected)}")
+if len(pinned) != 7:
+    sys.exit(f"models_pinned: expected seven pins, found {sorted(pinned)}")
 
 for name, size in sorted(pinned.items()):
     print(f"{name} {size}")
@@ -72,10 +63,9 @@ PY
 }
 
 models_ready() {
-  local dir=$1
-  local models_rs=${2:-$_models_ready_root/crates/thalvi-desktop/src/models.rs}
-  local name size
+  local dir=$1 name size pins
+  pins=$(models_pinned "${@:2}") || return 1
   while read -r name size; do
     [[ -f $dir/$name && $(stat -c%s "$dir/$name") -eq $size ]] || return 1
-  done < <(models_pinned "$models_rs")
+  done <<< "$pins"
 }

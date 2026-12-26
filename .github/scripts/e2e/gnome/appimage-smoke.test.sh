@@ -170,9 +170,8 @@ fi
 # A changed pin in models.rs makes the old directory not ready, so a cache
 # restored by restore-keys after a models.rs change does not start the run offline.
 modified_rs=$models_dir/modified-models.rs
-sed 's/hey_thalvi_v0\.0\.14/hey_thalvi_v0.0.15/g; s/395_406/395_500/g' \
-  "$models_rs" > "$modified_rs"
-grep -q 'hey_thalvi_v0.0.15' "$modified_rs" || {
+sed "s/$hey_current/hey_thalvi_changed.onnx/g" "$models_rs" > "$modified_rs"
+grep -q 'hey_thalvi_changed.onnx' "$modified_rs" || {
   echo "test setup: sed did not change the hey_thalvi pin in models.rs" >&2
   exit 1
 }
@@ -180,5 +179,14 @@ if models_ready "$models_dir/ready" "$modified_rs"; then
   echo "models_ready accepted the old cache after a models.rs pin change" >&2
   exit 1
 fi
+
+# Pins that cannot be read do not count as ready.
+unreadable_rs=$models_dir/unreadable-models.rs
+sed "s/$hey_current/thalvi_changed.onnx/g" "$models_rs" > "$unreadable_rs"
+if models_ready "$models_dir/ready" "$unreadable_rs" 2> "$models_dir/unreadable.err"; then
+  echo "models_ready accepted a directory without reading the pins" >&2
+  exit 1
+fi
+grep -Fq 'models_pinned: expected one hey_thalvi pin' "$models_dir/unreadable.err"
 
 echo "models-ready tests passed"
