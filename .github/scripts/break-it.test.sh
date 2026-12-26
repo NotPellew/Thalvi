@@ -70,6 +70,8 @@ git config user.name test
 echo 'channel = "stable"' > rust-toolchain.toml
 echo '20.11' > .node-version
 echo '# mutants config' > .cargo/mutants.toml
+mkdir -p crates/demo/src
+printf 'proptest! {\n  #[test]\n  fn fails(x in 0..1) {}\n  #[test]\n  fn runs_on(x in 0..1) {}\n}\n' > crates/demo/src/lib.rs
 git add -A
 git commit -q -m base
 
@@ -77,6 +79,11 @@ ibin=$idir/bin
 mkdir "$ibin"
 cat > "$ibin/cargo" << 'EOF'
 #!/usr/bin/env bash
+# The property test run: one test has failed when the time limit ends the other (status 124).
+if [[ ${1:-} == test && $* != *--no-run* ]]; then
+  echo 'test fails ... FAILED'
+  exit 124
+fi
 if [[ ${1:-} == mutants ]]; then
   for name in WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR \
     XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME CARGO_HOME RUSTUP_HOME \
@@ -159,5 +166,10 @@ grep -q -- '--timeout 600' "$idir/mutants.args" || {
   printf 'FAIL inside --mutants: no report summary\n' >&2
   status=1
 }
+if ! grep -q '^| property tests | FAILED (1 finding) .*stopped at its time limit' "$idir/report/summary.md" ||
+  ! grep -Fxq 'test fails ... FAILED' "$idir/report/summary.md"; then
+  printf 'FAIL inside: a test that failed before the time limit is not reported\n' >&2
+  status=1
+fi
 
 exit "$status"

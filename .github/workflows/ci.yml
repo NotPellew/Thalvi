@@ -107,42 +107,9 @@ jobs:
       - if: needs.changes.outputs.linux != 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: needs.changes.outputs.linux != 'false'
-        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+        uses: ./.github/actions/desktop-setup
         with:
-          components: rustfmt, clippy
-      - if: needs.changes.outputs.linux != 'false'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          shared-key: linux
-          save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
-      - if: needs.changes.outputs.linux != 'false'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ort-binaries-${{ runner.os }}-
-      - if: needs.changes.outputs.linux != 'false'
-        # The pinned files the wake tests download; a cached copy keeps the host's outages out of the gate.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/tmp/models
-          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
-      - if: needs.changes.outputs.linux != 'false'
-        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
-      - if: needs.changes.outputs.linux != 'false'
-        # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
-        run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: needs.changes.outputs.linux != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - if: needs.changes.outputs.linux != 'false'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: .python-version
+          save-rust-cache: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
       - if: needs.changes.outputs.linux != 'false'
         run: .github/scripts/gates desktop-linux
         env:
@@ -192,7 +159,7 @@ jobs:
           fi
           sudo .github/scripts/apt-install "${pkgs[@]}"
       - if: needs.changes.outputs.bundle != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -339,41 +306,9 @@ jobs:
       - if: needs.changes.outputs.windows != 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: needs.changes.outputs.windows != 'false'
-        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+        uses: ./.github/actions/desktop-setup
         with:
-          components: rustfmt, clippy
-      - if: needs.changes.outputs.windows != 'false'
-        name: Exclude build directories from Windows Defender
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\ort.pyke.io"
-          } catch {
-            Write-Host "Defender exclusion skipped: $_"
-          }
-      - if: needs.changes.outputs.windows != 'false'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
-      - if: needs.changes.outputs.windows != 'false'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/AppData/Local/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ort-binaries-${{ runner.os }}-
-      - if: needs.changes.outputs.windows != 'false'
-        # The pinned files the wake tests download; a cached copy keeps the host's outages out of the gate.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/tmp/models
-          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
-      - if: needs.changes.outputs.windows != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
+          save-rust-cache: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all' }}
       - if: needs.changes.outputs.windows != 'false'
         run: .github/scripts/gates desktop-windows
         shell: bash
@@ -417,7 +352,7 @@ jobs:
           path: ~/AppData/Local/ort.pyke.io
           key: ort-binaries-pkg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - if: needs.changes.outputs.bundle != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -506,7 +441,7 @@ jobs:
       options: --user 1001
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -526,7 +461,7 @@ jobs:
       - if: needs.changes.outputs.speech != 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: needs.changes.outputs.speech != 'false'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - if: needs.changes.outputs.speech != 'false'
         run: .github/scripts/gates speech
 
@@ -575,7 +510,7 @@ jobs:
           key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: ort-binaries-${{ runner.os }}-
       - if: needs.changes.outputs.fuzz_build != 'false'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-fuzz@0.13.2
       - if: needs.changes.outputs.fuzz_build != 'false'
@@ -604,7 +539,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -727,7 +662,7 @@ jobs:
       - if: steps.diff.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
       - if: steps.diff.outputs.rust == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-mutants@27.1.0
       - id: plan
@@ -803,7 +738,7 @@ jobs:
         with:
           path: target/tmp/models
           key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-mutants@27.1.0
       - if: matrix.entry.package == 'thalvi-desktop'
@@ -813,7 +748,7 @@ jobs:
       # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
       - run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: matrix.entry.package == 'thalvi-app'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm

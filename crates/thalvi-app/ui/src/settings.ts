@@ -20,12 +20,13 @@ import {
 
 export { APPLIED_LATER_TEXT, APPLIED_TEXT };
 
-/** Where the user was typing, so a refresh from outside leaves the text and the caret alone. */
+/** The focused field, so a refresh from outside keeps the focus, the caret and any typed, unsaved text. */
 interface Typing {
   page: string;
   row: string;
   index: number;
-  value: string;
+  /** The typed, unsaved text; null when the field shows what is applied. */
+  typed: string | null;
   start: number | null;
   end: number | null;
 }
@@ -356,7 +357,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       page: page.dataset["page"] ?? "",
       row: row.dataset["label"] ?? "",
       index: inputs.indexOf(active),
-      value: active.value,
+      // A slider is not typed in, and writing a value back would leave its thumb and its number apart.
+      typed: active.type === "range" || active.value === active.defaultValue ? null : active.value,
       start: active.selectionStart,
       end: active.selectionEnd,
     };
@@ -367,7 +369,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     const row = Array.from(page?.node.querySelectorAll<HTMLElement>(".row") ?? []).find((known) => known.dataset["label"] === typing.row);
     const field = row?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
     if (!field) return;
-    field.value = typing.value;
+    if (typing.typed !== null) field.value = typing.typed;
     field.focus();
     // A number field has no caret.
     if (typing.start !== null && typing.end !== null) field.setSelectionRange(typing.start, typing.end);
@@ -410,9 +412,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     });
   }
 
-  function load(typing: Typing | null = null): void {
+  function load(): void {
     const request = ++loadRequest;
-    void loadSettings(request, typing).catch((error: unknown) => {
+    void loadSettings(request).catch((error: unknown) => {
       if (request !== loadRequest) return;
       loadFailure = errorText(error);
       feedback();
@@ -426,7 +428,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     });
   }
 
-  async function loadSettings(request: number, typing: Typing | null): Promise<void> {
+  async function loadSettings(request: number): Promise<void> {
     loadFailure = "";
     feedback();
     await queue;
@@ -452,13 +454,13 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       }));
       if (request !== loadRequest) return;
       audio = loadedAudio;
-      showSettings(loaded, nextInputs, typing);
+      showSettings(loaded, nextInputs);
     });
     queue = shown.catch(() => undefined);
     await shown;
   }
 
-  function showSettings(loaded: Settings, nextInputs: PageInputs, typing: Typing | null): void {
+  function showSettings(loaded: Settings, nextInputs: PageInputs): void {
     if (settings !== null && pageInputs !== null && modelSwitchedOnly(settings, loaded) && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
       // Pages keep their controls and any open draft through a model-only reload.
       settings.stt.entries = loaded.stt.entries;
@@ -468,6 +470,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }
     settings = loaded;
     pageInputs = nextInputs;
+    // Read as the pages are replaced: a save may have finished, or more been typed, while the settings were read.
+    const typing = typingNow();
     root.dataset["colorScheme"] = loaded.color_scheme;
     showLook(loaded.look);
     live.opened = () => undefined;
@@ -596,7 +600,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   });
   backend.onThemeChanged((dark) => { void backend.setDark(dark); });
   backend.onSettingsChangedElsewhere(() => {
-    load(typingNow());
+    load();
   });
   backend.onStatus(showStatus);
   backend.getStatus().then(showStatus).catch((error: unknown) => {

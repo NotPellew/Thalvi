@@ -23,6 +23,7 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 - Never rewrite `main`; tests/CI never call paid services; get sign-off to break rules.
 - Conventional Commits (commits/PRs): `type(scope): summary` (lowercase); types `feat fix docs refactor test chore ci build perf`, scopes `desktop ci deps docs`. Run `git config core.hooksPath .githooks` once.
 - Never commit secrets (rotate if leaked), weights, datasets, captures, logs, plans, scratch, or screenshots.
+- Test reference images (`crates/thalvi-app/tests/goldens/`) are allowed, unlike PR screenshots; change them in the same PR as the drawing (`THALVI_UPDATE_GOLDENS=1 cargo test -p thalvi-app overlay_goldens`).
 
 ## Good UX
 
@@ -36,7 +37,7 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 - Tests: one per observable behavior, table-driven, real failures; extend existing first; no fixed sleeps (fake clock/bounded wait).
 - Narrow `#[expect(..., reason = "...")]` only (no `#[allow]`). Comments: none by default; only constraints, quirks, `// SAFETY:`, `///`, `//!`.
 - `#[cfg(target_os)]` behind desktop host (unsupported = typed reason, not no-op). Flat `crates/`, root lints/deps, `lib.rs` re-exports only, no `mod.rs`. Prefer lints/CI over rules.
-- Run gates before done; report unverified. Visible changes: [verify-thalvi](.agents/skills/verify-thalvi/SKILL.md); else note skipped rig under Platforms.
+- Gates green in PR CI before done; report unverified. Visible changes: [verify-thalvi](.agents/skills/verify-thalvi/SKILL.md); else note skipped rig under Platforms.
 
 ## YAGNI
 
@@ -50,9 +51,10 @@ Use [gates](.github/scripts/gates) (`GATES_DRY_RUN=1` for plan); `gates docs` ch
 Outside `gates`: `cargo deny --workspace --locked check advisories licenses sources`; `gitleaks git --redact --no-banner --verbose --log-opts=HEAD .` (hook scans staged).
 
 Local stages (none replaces CI):
-- **Editing:** closest check (`cargo test -p <crate> <filter>`, UI test, `npm run typecheck`); `cargo lint` needs UI built (`npm ci && npm run build` in `crates/thalvi-app/ui`).
-- **Before push:** `.github/scripts/gates changed origin/main HEAD` on committed changes; report skipped gates. Linux desktop/app: `windows-lint` needs `cargo-xwin` (`cargo install cargo-xwin`; MS CRT/SDK, MS terms) + LLVM `clang-cl` & `llvm-rc` on `PATH`; else `SKIPPED windows-lint`.
-- **After pushing:** check [PR CI](.github/workflows/ci.yml) and [Heavy CI](.github/workflows/heavy.yml) on `main`.
+- **Builds and tests:** everyone (coders, reviewers, chats) starts them through [try](.github/scripts/try), never through `dev-job` directly. It keeps short checks on a free local build slot and sends the rest to a GitHub machine; it drops files written there, so run `npm ci`, `npm run build` and `cargo fmt` directly, and a Rust build you need here with `--local` (see its help).
+- **Editing:** closest check of the changed code: `.github/scripts/try [--os linux|windows] -- cargo test -p <crate> <filter>` (UI: `npm test`, `npm run typecheck`). Local `cargo lint` needs UI built (`npm ci && npm run build` in `crates/thalvi-app/ui`). GitHub gets tracked files with edits; upload and log are public.
+- **Before push:** the pre-push hook, not the full `gates changed`.
+- **After pushing:** [PR CI](.github/workflows/ci.yml) is the full check and the one that counts; then [Heavy CI](.github/workflows/heavy.yml) on `main`. To run gates without a PR: `try -- .github/scripts/gates changed origin/main HEAD`; report skipped gates.
 
 Fuzz (`fuzz/`, nightly): `cargo fuzz run <target> -- -max_total_time=300`. Soak: `.github/scripts/break-it` (`break-it cloud` paid—ask only). Mutants: `.github/scripts/mutants-local` (if asked).
 
