@@ -23,6 +23,7 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 - Never rewrite `main`; tests/CI never call paid services; get sign-off to break rules.
 - Conventional Commits (commits/PRs): `type(scope): summary` (lowercase); types `feat fix docs refactor test chore ci build perf`, scopes `desktop ci deps docs`. Run `git config core.hooksPath .githooks` once.
 - Never commit secrets (rotate if leaked), weights, datasets, captures, logs, plans, scratch, or screenshots.
+- Test reference images (`crates/thalvi-app/tests/goldens/`) are allowed, unlike PR screenshots; change them in the same PR as the drawing (`THALVI_UPDATE_GOLDENS=1 cargo test -p thalvi-app overlay_goldens`).
 
 ## Good UX
 
@@ -50,7 +51,8 @@ Use [gates](.github/scripts/gates) (`GATES_DRY_RUN=1` for plan); `gates docs` ch
 Outside `gates`: `cargo deny --workspace --locked check advisories licenses sources`; `gitleaks git --redact --no-banner --verbose --log-opts=HEAD .` (hook scans staged).
 
 Local stages (none replaces CI):
-- **Editing:** closest check of the changed code through [try](.github/scripts/try), which picks a free local build slot or a GitHub machine: `.github/scripts/try [--os linux|windows] -- cargo test -p <crate> <filter>` (UI: `npm test`, `npm run typecheck`). Local `cargo lint` needs UI built (`npm ci && npm run build` in `crates/thalvi-app/ui`). GitHub gets tracked files with edits; upload and log are public.
+- **Builds and tests:** everyone (coders, reviewers, chats) starts them through [try](.github/scripts/try), never through `dev-job` directly. It keeps short checks on a free local build slot and sends the rest to a GitHub machine; it drops files written there, so run `npm ci`, `npm run build` and `cargo fmt` directly, and a Rust build you need here with `--local` (see its help).
+- **Editing:** closest check of the changed code: `.github/scripts/try [--os linux|windows] -- cargo test -p <crate> <filter>` (UI: `npm test`, `npm run typecheck`). Local `cargo lint` needs UI built (`npm ci && npm run build` in `crates/thalvi-app/ui`). GitHub gets tracked files with edits; upload and log are public.
 - **Before push:** the pre-push hook, not the full `gates changed`.
 - **After pushing:** [PR CI](.github/workflows/ci.yml) is the full check and the one that counts; then [Heavy CI](.github/workflows/heavy.yml) on `main`. To run gates without a PR: `try -- .github/scripts/gates changed origin/main HEAD`; report skipped gates.
 
