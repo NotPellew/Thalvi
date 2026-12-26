@@ -84,7 +84,7 @@ jobs:
           sudo .github/scripts/apt-install libgtk-3-dev libxkbcommon-dev
       - if: steps.needs.outputs.fuzz == 'true' && runner.os == 'Linux'
         name: Install cargo-fuzz
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-fuzz@0.13.2
       - if: steps.needs.outputs.tools == 'true' && runner.os == 'Linux'
