@@ -86,6 +86,10 @@ class Listing(unittest.TestCase):
             ),
             ("a hook", {".githooks/pre-push": "#!/bin/sh\nexit 0\n"}, None, [".githooks/pre-push"]),
             ("a checker script", {".github/scripts/gates": "#!/bin/bash\nset -e\n"}, None, [".github/scripts/gates"]),
+            ("the before-push script", {".github/scripts/before-push": "#!/usr/bin/env python3\n"}, None, [".github/scripts/before-push"]),
+            ("the before-push test", {".github/scripts/before-push.test.py": "import unittest\n"}, None, [".github/scripts/before-push.test.py"]),
+            ("the CI checks list", {".github/scripts/ci-checks.txt": "semantic-title|before push||@title\n"}, None, [".github/scripts/ci-checks.txt"]),
+            ("the quick-checks script", {".github/scripts/quick-checks": "#!/bin/sh\n"}, None, [".github/scripts/quick-checks"]),
             (
                 "a formal model, its configuration and its checker",
                 {
