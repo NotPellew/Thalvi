@@ -14,6 +14,12 @@ pub const FRAME_SAMPLES: usize = 1_280;
 pub const FRAME_TIME: Duration = Duration::from_millis(80);
 const _: () = assert!(FRAME_SAMPLES * 1_000 == 80 * SAMPLE_RATE as usize);
 
+/// How long `frames` frames of audio last.
+pub fn audio_time(frames: usize) -> Duration {
+    let samples = u64::try_from(frames * FRAME_SAMPLES).unwrap_or(u64::MAX);
+    Duration::from_micros(samples.saturating_mul(1_000_000) / u64::from(SAMPLE_RATE))
+}
+
 /// One 80 ms block of 16 kHz mono signed 16-bit PCM.
 pub type Frame = [i16; FRAME_SAMPLES];
 

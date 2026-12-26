@@ -111,15 +111,20 @@ struct Heard {
     language: Option<Language>,
 }
 
-/// Dictates one frame to `entry`, recording its metrics under `dir`, and returns the metric lines.
-async fn dictate(entry: OpenAiLive, words: &[&str], dir: &Path) -> (Heard, Vec<Value>) {
+/// Dictates `frames` frames to `entry`, recording its metrics under `dir`, and returns the metric lines.
+async fn dictate(
+    entry: OpenAiLive,
+    words: &[&str],
+    frames: usize,
+    dir: std::path::PathBuf,
+) -> (Heard, Vec<Value>) {
     let recorder = Recorder::in_dir(
         RecordKinds {
             metrics: true,
             text: false,
             audio: false,
         },
-        dir,
+        &dir,
     )
     .expect("recorder");
     let words = WordList::new(words.iter().map(|word| (*word).to_owned()).collect()).expect("list");
@@ -131,10 +136,12 @@ async fn dictate(entry: OpenAiLive, words: &[&str], dir: &Path) -> (Heard, Vec<V
         &words,
     );
     let mut session = recognizer.connect().await.expect("connects");
-    session
-        .send_frame(&[100; FRAME_SAMPLES])
-        .await
-        .expect("send");
+    for _ in 0..frames {
+        session
+            .send_frame(&[100; FRAME_SAMPLES])
+            .await
+            .expect("send");
+    }
     session.finish_audio().await.expect("finish");
     let mut partials = Vec::new();
     let outcome = loop {
@@ -280,7 +287,7 @@ async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_r
     for (how, content_type, body, partials, text, language) in upload_rows() {
         let (address, mut asked) = serve(Reply::Answer(200, content_type, body)).await;
         let entry = live(&address, LiveRequest::Transcriptions, "sk-secret", "de");
-        let (heard, _) = dictate(entry, &["Qwen", "Cybrex2"], &scratch("upload")).await;
+        let (heard, _) = dictate(entry, &["Qwen", "Cybrex2"], 1, scratch("upload")).await;
         assert_eq!(heard.partials, partials, "{how}");
         assert_eq!(heard.outcome.expect("heard"), text, "{how}");
         assert_eq!(
@@ -316,7 +323,7 @@ async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_r
     let (address, mut asked) =
         serve(Reply::Answer(200, JSON, r#"{"text": "Hi."}"#.to_owned())).await;
     let entry = live(&address, LiveRequest::Transcriptions, "", "");
-    let (heard, _) = dictate(entry, &[], &scratch("upload")).await;
+    let (heard, _) = dictate(entry, &[], 1, scratch("upload")).await;
     assert_eq!(heard.outcome.expect("heard"), "Hi.");
     let asked = asked.recv().await.expect("asked");
     assert_eq!(
@@ -350,7 +357,7 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
     for (how, body, text) in rows {
         let (address, mut asked) = serve(Reply::Answer(200, JSON, body)).await;
         let entry = live(&address, LiveRequest::Chat, "sk-secret", "fr");
-        let (heard, _) = dictate(entry, &["Qwen", "Cybrex2"], &scratch("chat")).await;
+        let (heard, _) = dictate(entry, &["Qwen", "Cybrex2"], 1, scratch("chat")).await;
         match (text, heard.outcome) {
             (Some(text), outcome) => {
                 assert_eq!(outcome.expect("heard"), text, "{how}");
@@ -392,7 +399,7 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
     let (address, mut asked) =
         serve(Reply::Answer(200, JSON, reply(json!({"content": "Hi."})))).await;
     let entry = live(&address, LiveRequest::Chat, "", "");
-    dictate(entry, &[], &scratch("chat"))
+    dictate(entry, &[], 1, scratch("chat"))
         .await
         .0
         .outcome
@@ -478,7 +485,7 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
             _ => serve(reply).await.0,
         };
         let entry = live(&address, LiveRequest::Transcriptions, "", "");
-        let (heard, lines) = dictate(entry, &[], &scratch("failed")).await;
+        let (heard, lines) = dictate(entry, &[], 1, scratch("failed")).await;
         if how == "no answer" {
             tokio::time::resume();
         }
@@ -509,7 +516,8 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
     let (heard, lines) = dictate(
         live(&address, LiveRequest::Transcriptions, "", ""),
         &[],
-        &scratch("recorded"),
+        1,
+        scratch("recorded"),
     )
     .await;
     heard.outcome.expect("heard");
@@ -528,4 +536,78 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
     assert_eq!(call[0]["request"], "transcriptions");
     assert_eq!(call[0]["deltas"], 2);
     assert!(call[0]["duration_ms"].is_number());
+}
+
+/// A server that records the request, then answers after `delay` on the fake clock.
+async fn serve_metered(
+    body: String,
+    delay: std::time::Duration,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().fallback(move |request: Request| {
+        let seen_tx = seen_tx.clone();
+        let body = body.clone();
+        async move {
+            let _ = to_bytes(request.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let _ = seen_tx.send(());
+            tokio::time::sleep(delay).await;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, JSON)
+                .body(Body::from(body))
+                .expect("response")
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = format!("http://{}/v1", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (address, seen)
+}
+
+/// Each frame is 80 ms; the request timeout is 10 s plus the capture's length.
+#[tokio::test(start_paused = true)]
+async fn the_request_timeout_grows_with_the_capture() {
+    let body = r#"{"text": "Hello."}"#.to_owned();
+
+    // 100 frames = 8 s of audio; timeout = 18 s; a 15 s answer arrives in time.
+    {
+        let dir = scratch("timeout-grows");
+        let (address, mut seen) =
+            serve_metered(body.clone(), std::time::Duration::from_secs(15)).await;
+        let entry = live(&address, LiveRequest::Transcriptions, "", "");
+        let task = tokio::spawn(dictate(entry, &[], 100, dir));
+        seen.recv().await.expect("the request reached the server");
+        tokio::time::advance(std::time::Duration::from_secs(15)).await;
+        let (heard, _) = task.await.expect("dictate task");
+        assert_eq!(
+            heard.outcome.as_deref().ok(),
+            Some("Hello."),
+            "100 frames (8 s), answered after 15 s, within the 18 s timeout"
+        );
+    }
+
+    // 1 frame = 0.08 s; timeout = 10.08 s; a silent server fails close to 10 s.
+    {
+        let dir = scratch("timeout-grows");
+        let (address, mut asked) = serve(Reply::Silence).await;
+        let entry = live(&address, LiveRequest::Transcriptions, "", "");
+        let task = tokio::spawn(dictate(entry, &[], 1, dir));
+        asked.recv().await.expect("the request reached the server");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(11), task)
+            .await
+            .expect("the request times out within 11 s");
+        let (heard, _) = result.expect("dictate task");
+        let Err(RecognizerError::Transcription { failure, .. }) = heard.outcome else {
+            panic!("1 frame to a silent server: expected a timeout");
+        };
+        assert_eq!(
+            failure,
+            TranscriptionFailure::Timeout,
+            "1 frame (0.08 s) to a silent server fails close to 10 s"
+        );
+    }
 }

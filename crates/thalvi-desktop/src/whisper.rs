@@ -23,7 +23,8 @@ use crate::metrics::{Event, Metrics};
 use crate::models::{ModelStore, WHISPER_TURBO, WhisperAssets};
 use crate::phrases::WordList;
 use crate::recognizer::{
-    Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
+    FINAL_MARGIN, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
+    TranscriptionFailure,
 };
 use crate::whole_clip;
 
@@ -48,8 +49,6 @@ const PREVIEW_MIN_AUDIO: Duration = Duration::from_secs(1);
 const PREVIEW_STEP: Duration = Duration::from_millis(800);
 /// What a preview is given: it only shows text, so one that is slow is dropped for the next.
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the engine waits past a request's own timeout, so that timeout's error is the one shown.
-const FINAL_MARGIN: Duration = Duration::from_secs(1);
 const SAMPLE_RATE: u32 = 16_000;
 const BOUNDARY: &str = "thalvi-whisper-boundary-4c1e9a7d2b";
 /// Lines of the helper's output that are kept: enough for the load's own report, which names the device.
@@ -480,12 +479,6 @@ fn multipart(fields: &[(&str, &str)], wav: &[u8]) -> Vec<u8> {
 /// What a request for a capture of `frames` frames is given: twenty seconds and a second per second of audio.
 fn request_timeout(frames: usize) -> Duration {
     BASE_TIMEOUT + Duration::from_secs_f64(audio_seconds(frames))
-}
-
-/// How long `frames` frames of audio last.
-fn audio_time(frames: usize) -> Duration {
-    let samples = u64::try_from(frames * crate::frame::FRAME_SAMPLES).unwrap_or(u64::MAX);
-    Duration::from_micros(samples.saturating_mul(1_000_000) / u64::from(SAMPLE_RATE))
 }
 
 #[expect(
@@ -1034,8 +1027,8 @@ impl<L: Launcher> WhisperSession<L> {
         if !self.shared.backend.previews()
             || self.finished_frames.is_some()
             || self.preview.is_some()
-            || audio_time(self.frames.len()) < PREVIEW_MIN_AUDIO
-            || audio_time(self.frames.len() - self.previewed_frames) < PREVIEW_STEP
+            || crate::frame::audio_time(self.frames.len()) < PREVIEW_MIN_AUDIO
+            || crate::frame::audio_time(self.frames.len() - self.previewed_frames) < PREVIEW_STEP
         {
             return;
         }
