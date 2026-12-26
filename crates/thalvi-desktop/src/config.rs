@@ -1038,8 +1038,23 @@ fn load_with(
                     reason: source.to_string(),
                 },
             ));
-            ignored.sort_by_key(|(position, _)| *position);
             kept.remove("keys");
+            // The default rows can conflict with the Control key; the dictation keys win, so
+            // the Control key setting is set aside with the usual notice. Only a stored
+            // control_key can conflict: the default Control key never equals a default row.
+            if let Err(ConfigError::InvalidFile { source, .. }) = built(&kept) {
+                ignored.push((
+                    top.keys()
+                        .position(|name| name == "control_key")
+                        .unwrap_or_default(),
+                    IgnoredSetting {
+                        key: "control_key".to_owned(),
+                        reason: source.to_string(),
+                    },
+                ));
+                kept.remove("control_key");
+            }
+            ignored.sort_by_key(|(position, _)| *position);
             config = built(&kept)?;
             check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
                 path: path.to_owned(),
@@ -2462,6 +2477,29 @@ mod tests {
         assert_eq!(ignored[0].key, "keys");
         assert!(
             ignored[0].reason.contains("F1 to F12"),
+            "{}",
+            ignored[0].reason
+        );
+
+        // The default rows restored after the fallback can conflict with the Control key; the
+        // dictation keys win, so the Control key setting is set aside and the app starts.
+        let json = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "Alt+KeyA"}], "control_key": "F9", "desktop_control": true}"#;
+        let LoadedConfig {
+            config,
+            unreadable: ignored,
+            ..
+        } = load_with(path, json, &HYPRLAND(), refuses_other).unwrap_or_else(|error| {
+            panic!("unbindable keys with a Control key conflict should start: {error}")
+        });
+        assert_eq!(config.keys, default_keys(&HYPRLAND()));
+        assert!(config.desktop_control);
+        assert_eq!(config.control_key, KeyName::f11());
+        assert_eq!(ignored.len(), 2, "{ignored:?}");
+        // serde_json::Map sorts keys alphabetically, so control_key (position 0) precedes keys.
+        assert_eq!(ignored[0].key, "control_key");
+        assert_eq!(ignored[1].key, "keys");
+        assert!(
+            ignored[0].reason.contains("F9 is already assigned"),
             "{}",
             ignored[0].reason
         );

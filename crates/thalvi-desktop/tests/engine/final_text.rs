@@ -555,6 +555,15 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some("Cleanup failed: The writing model failed with status 500. — pasted as said"),
                     "raw: The writing model failed with status 500.",
                 ),
+                (
+                    "a reply cut off at the length limit pastes the raw words",
+                    CaptureRoute::Paste,
+                    None,
+                    Chat::Stream("data: {\"choices\":[{\"delta\":{\"content\":\"Tell Anna I am\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n"),
+                    Some(WORDS),
+                    Some("Cleanup failed: The writing model cut the reply off at its length limit. — pasted as said"),
+                    "raw: The writing model cut the reply off at its length limit.",
+                ),
             ];
             for (name, route, style, reply, delivered, notice, cleanup) in cases {
                 let (url, mut asked, _feed) = chat(reply).await;
