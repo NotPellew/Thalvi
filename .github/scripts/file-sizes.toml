@@ -1,7 +1,7 @@
 # Limits that .github/scripts/rust-layout checks: lines for a Rust file over the size cap, direct
 # `.rs` files for a folder over the folder cap. A listed file or folder may shrink but not grow.
 # A raised limit is named under Guard changes in the PR.
-"crates/thalvi-app/src/agent.rs" = 3387
+"crates/thalvi-app/src/agent.rs" = 3400
 "crates/thalvi-app/src/app.rs" = 2190
 "crates/thalvi-app/src/commands.rs" = 1291
 "crates/thalvi-app/src/overlay.rs" = 1469
@@ -14,7 +14,7 @@
 "crates/thalvi-desktop/src" = 48
 "crates/thalvi-desktop/src/capture.rs" = 2059
 "crates/thalvi-desktop/src/chat.rs" = 1030
-"crates/thalvi-desktop/src/config.rs" = 2476
+"crates/thalvi-desktop/src/config.rs" = 2520
 "crates/thalvi-desktop/src/cues.rs" = 1101
 "crates/thalvi-desktop/src/delivery.rs" = 1822
 "crates/thalvi-desktop/src/device.rs" = 1007

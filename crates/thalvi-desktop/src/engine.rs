@@ -378,6 +378,7 @@ struct FinalTextRules {
     style: Style,
     words: Vec<String>,
     language_hint: Option<Language>,
+    apps: std::collections::BTreeMap<String, crate::host::App>,
 }
 
 /// Wake listening and capture, owning everything they share.
@@ -518,6 +519,7 @@ where
                     .map_or_else(Style::default, Writing::style),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
+                apps: config.apps.clone(),
             },
             language: config.stt.entries.active_live().language(),
             chat: parts.chat,

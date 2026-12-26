@@ -228,6 +228,71 @@ async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_or
         .await;
 }
 
+/// An app-scoped replacement applies on paste, submit and write only in its own app.
+#[tokio::test(start_paused = true)]
+async fn an_app_replacement_applies_on_paste_submit_and_write_only_in_its_app() {
+    LocalSet::new()
+        .run_until(async {
+            let config = r#"{
+                "apps": {"t3code": {"classes": ["t3code"]}, "other": {"classes": ["other"]}},
+                "stt": {"replacements": [
+                    {"heard": "neon", "written": "Global Neon"},
+                    {"heard": "neon", "written": "T3 Neon", "app": "t3code"}
+                ]}
+            }"#;
+            // (window, said, expected paste)
+            let cases = [
+                (
+                    Some(WindowApp::new("t3code", "title")),
+                    "say neon",
+                    "say T3 Neon",
+                ),
+                (
+                    Some(WindowApp::new("other", "title")),
+                    "say neon",
+                    "say Global Neon",
+                ),
+                (None, "say neon", "say Global Neon"),
+            ];
+            for (window, said, expected) in cases {
+                let label = format!("window={window:?} said={said:?}");
+                let (mut rig, engine, frames) = Rig::new(config);
+                let task = capture_in(engine, frames, WakeTrigger::Capture, window);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Quiet).await;
+                rig.finals(&format!("{said} paste that")).await;
+                rig.feed_until(3499, Kind::Quiet).await;
+                rig.at(3600).await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, expected),
+                    "{label}"
+                );
+            }
+
+            // A submit shows the app-scoped replacement in its confirmation.
+            let (mut rig, engine, frames) = Rig::new(config);
+            let task = capture_in(
+                engine,
+                frames,
+                WakeTrigger::Capture,
+                Some(WindowApp::new("t3code", "title")),
+            );
+            rig.open().await;
+            rig.feed_until(1000, Kind::Quiet).await;
+            rig.finals("say neon submit").await;
+            rig.live_submit_preview("say T3 Neon", false).await.shown();
+            settle().await;
+            rig.feed_until(3499, Kind::Quiet).await;
+            rig.at(3600).await;
+            assert_eq!(
+                finished(task).await,
+                accepted(CaptureRoute::Submit, "say T3 Neon")
+            );
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_write_sends_the_formatted_text_to_the_writing_model() {
     LocalSet::new()

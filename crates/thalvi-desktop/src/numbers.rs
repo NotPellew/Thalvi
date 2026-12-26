@@ -9,7 +9,8 @@ mod german;
 
 use german::{
     german_clock_word, german_continues, german_digits, german_estimate, german_follows_minute,
-    german_hundreds, german_hyphen_digits, german_replacement, german_value,
+    german_hundreds, german_hyphen_digits, german_replacement, german_unit, german_value,
+    german_version_part,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -591,17 +592,14 @@ fn english_under_1000(words: &[&str]) -> Option<(u64, usize)> {
     if let Some(multiplier) = multiplier
         && words.get(1) == Some(&"hundred")
     {
-        let mut value = multiplier * 100;
-        let mut at = 2;
-        if words.get(at) == Some(&"and") {
-            at += 1;
+        let hundreds = multiplier * 100;
+        if words.len() == 2 {
+            return Some((hundreds, 2));
         }
-        if at < words.len() {
-            let (rest, used) = english_under_100(&words[at..])?;
-            value += rest;
-            at += used;
-        }
-        return Some((value, at));
+        // An "and" without a number after it is not part of this one.
+        let rest = 2 + usize::from(words[2] == "and");
+        let (value, used) = english_under_100(&words[rest..])?;
+        return Some((hundreds + value, rest + used));
     }
     english_under_100(words)
 }
@@ -730,6 +728,39 @@ fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
         return Some((used, digits));
     }
     Some((used, written))
+}
+
+/// The number at the start of `words` in digits, said in English or German or already written, and
+/// how many words it used. "point" and "Punkt" are a decimal point, and "oh five" is 05.
+pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
+    let whole = |words: &[&str]| {
+        let first = *words.first()?;
+        if first.starts_with(|character: char| character.is_ascii_digit())
+            && first.split('.').all(|part| part.parse::<u64>().is_ok())
+        {
+            return Some((first.to_owned(), 1));
+        }
+        if first == "oh" {
+            return Some((format!("0{}", english_unit(words.get(1)?)?), 2));
+        }
+        english_hundreds(words)
+            .map(|(used, digits)| (digits, used))
+            .or_else(|| english_prefix(words).map(|(value, used)| (value.to_string(), used)))
+            .or_else(|| Some((german_version_part(first)?, 1)))
+            .or_else(|| Some((german_hundreds(first)?.to_string(), 1)))
+    };
+    let (mut number, mut used) = whole(words)?;
+    while let ["point" | "punkt", rest @ ..] = &words[used..]
+        && let Some((fraction, digits)) = digit_run(rest, |word| {
+            english_unit(word).or_else(|| german_unit(word))
+        })
+        .or_else(|| whole(rest))
+    {
+        number.push('.');
+        number.push_str(&fraction);
+        used += 1 + digits;
+    }
+    Some((number, used))
 }
 
 /// A number said in hundreds from ten up: "twelve hundred and five" is 1205.

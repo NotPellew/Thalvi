@@ -8,6 +8,7 @@ use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::host::{App, WindowApp};
 use crate::{numbers, secondary::Language, spoken};
 
 const MAX_REPLACEMENTS: usize = 100;
@@ -22,6 +23,9 @@ pub struct Replacements(Vec<Replacement>);
 struct Replacement {
     heard: String,
     written: String,
+    /// The key of an `apps` entry this replacement is limited to; `None` means every app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
     #[serde(skip)]
     folded: String,
     #[serde(skip)]
@@ -29,8 +33,7 @@ struct Replacement {
 }
 
 struct Match<'a> {
-    start: usize,
-    end: usize,
+    span: Range<usize>,
     rule: &'a Replacement,
 }
 
@@ -39,6 +42,8 @@ struct Match<'a> {
 struct FileReplacement {
     heard: String,
     written: String,
+    #[serde(default)]
+    app: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -51,8 +56,14 @@ enum ReplacementError {
     HeardWord,
     #[error("Written replacements must be 1 to {MAX_REPLACEMENT_CHARS} characters.")]
     WrittenLength,
-    #[error("Each heard phrase must be unique, ignoring case.")]
+    #[error("Each heard phrase must be unique, ignoring case, within one app.")]
     Duplicate,
+}
+
+/// The window bound at wake and the configured apps, for choosing which replacements apply.
+pub(crate) struct AppContext<'a> {
+    pub window: Option<&'a WindowApp>,
+    pub apps: &'a BTreeMap<String, App>,
 }
 
 impl Replacements {
@@ -60,63 +71,81 @@ impl Replacements {
         self.0.is_empty()
     }
 
+    /// Every app a replacement names must be configured; the error names the first unknown one.
+    pub fn validate_apps(&self, apps: &BTreeMap<String, App>) -> Result<(), String> {
+        for name in self.0.iter().filter_map(|rule| rule.app.as_deref()) {
+            if !apps.contains_key(name) {
+                return Err(format!(
+                    "stt.replacements names the app {name:?}, which is not in apps."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Applies matches selected from the source and marks their byte ranges in the output.
-    fn apply(&self, source: String) -> (String, Vec<Range<usize>>) {
+    ///
+    /// A rule applies when it has no `app`, or when its app owns the bound window. With no bound
+    /// window, only rules without an app apply. For the same `heard`, an app's rule beats the
+    /// global one.
+    fn apply(&self, source: String, context: &AppContext) -> (String, Vec<Range<usize>>) {
         if self.is_empty() {
             return (source, Vec::new());
         }
 
-        let mut folded = String::with_capacity(source.len());
-        let mut boundaries: Vec<_> = source
-            .split_word_bound_indices()
-            .map(|(start, segment)| {
-                let offset = folded.len();
-                folded.extend(segment.chars().map(fold_case));
-                (offset, start)
+        let applicable = self.0.iter().filter(|rule| match &rule.app {
+            None => true,
+            Some(name) => context
+                .window
+                .is_some_and(|window| context.apps.get(name).is_some_and(|app| app.owns(window))),
+        });
+        let mut by_heard: BTreeMap<&str, &Replacement> = BTreeMap::new();
+        for rule in applicable {
+            by_heard
+                .entry(&rule.folded)
+                .and_modify(|known| {
+                    if rule.app.is_some() {
+                        *known = rule;
+                    }
+                })
+                .or_insert(rule);
+        }
+
+        let folded = Folded::new(&source);
+        let mut matches: Vec<Match<'_>> = by_heard
+            .into_values()
+            .flat_map(|rule| {
+                folded
+                    .find(&rule.folded)
+                    .map(move |span| Match { span, rule })
             })
             .collect();
-        boundaries.push((folded.len(), source.len()));
-
-        let mut matches = Vec::new();
-        for &(offset, start) in &boundaries {
-            for rule in &self.0 {
-                if folded[offset..].starts_with(&rule.folded)
-                    && let Ok(boundary) = boundaries
-                        .binary_search_by_key(&(offset + rule.folded.len()), |&(offset, _)| offset)
-                {
-                    matches.push(Match {
-                        start,
-                        end: boundaries[boundary].1,
-                        rule,
-                    });
-                }
-            }
-        }
         if matches.is_empty() {
             return (source, Vec::new());
         }
-        matches.sort_unstable_by_key(|found| (Reverse(found.rule.length), found.start));
 
+        matches.sort_unstable_by_key(Match::priority);
         let mut selected: BTreeMap<usize, Match<'_>> = BTreeMap::new();
         for found in matches {
             if selected
-                .range(..found.end)
+                .range(..found.span.end)
                 .next_back()
-                .is_none_or(|(_, previous)| previous.end <= found.start)
+                .is_none_or(|(_, previous)| previous.span.end <= found.span.start)
             {
-                selected.insert(found.start, found);
+                selected.insert(found.span.start, found);
             }
         }
+        let selected = take_in_full_names(selected.into_values().collect(), &source);
 
         let mut text = String::with_capacity(source.len());
         let mut protected = Vec::with_capacity(selected.len());
         let mut copied = 0;
-        for found in selected.into_values() {
-            text.push_str(&source[copied..found.start]);
+        for found in selected {
+            text.push_str(&source[copied..found.span.start]);
             let start = text.len();
             text.push_str(&found.rule.written);
             protected.push(start..text.len());
-            copied = found.end;
+            copied = found.span.end;
         }
         text.push_str(&source[copied..]);
         (text, protected)
@@ -131,7 +160,12 @@ impl TryFrom<Vec<FileReplacement>> for Replacements {
             return Err(ReplacementError::TooMany);
         }
         let mut rules = Vec::with_capacity(entries.len());
-        for FileReplacement { heard, written } in entries {
+        for FileReplacement {
+            heard,
+            written,
+            app,
+        } in entries
+        {
             let length = heard.chars().count();
             if !(1..=MAX_REPLACEMENT_CHARS).contains(&length) {
                 return Err(ReplacementError::HeardLength);
@@ -146,12 +180,17 @@ impl TryFrom<Vec<FileReplacement>> for Replacements {
             rules.push(Replacement {
                 heard,
                 written,
+                app,
                 folded,
                 length,
             });
         }
+        // Unique ignoring case within one app, and within the global entries.
         let mut known = BTreeSet::new();
-        if rules.iter().any(|rule| !known.insert(&rule.folded)) {
+        if rules
+            .iter()
+            .any(|rule| !known.insert((&rule.app, &rule.folded)))
+        {
             return Err(ReplacementError::Duplicate);
         }
         Ok(Self(rules))
@@ -171,6 +210,174 @@ fn fold_case(character: char) -> char {
         .map_or(character, ClassUnicodeRange::start)
 }
 
+/// Text folded for matching whole words ignoring case.
+struct Folded {
+    text: String,
+    /// Where each word boundary is in the folded text and in the source.
+    boundaries: Vec<(usize, usize)>,
+}
+
+impl Folded {
+    fn new(source: &str) -> Self {
+        let mut text = String::with_capacity(source.len());
+        let mut boundaries: Vec<_> = source
+            .split_word_bound_indices()
+            .map(|(start, segment)| {
+                let offset = text.len();
+                text.extend(segment.chars().map(fold_case));
+                (offset, start)
+            })
+            .collect();
+        boundaries.push((text.len(), source.len()));
+        Self { text, boundaries }
+    }
+
+    /// The source spans that are `heard`, which is already folded, as whole words.
+    fn find(&self, heard: &str) -> impl Iterator<Item = Range<usize>> {
+        self.boundaries.iter().filter_map(move |&(offset, start)| {
+            if !self.text[offset..].starts_with(heard) {
+                return None;
+            }
+            let end = self
+                .boundaries
+                .binary_search_by_key(&(offset + heard.len()), |&(offset, _)| offset)
+                .ok()?;
+            Some(start..self.boundaries[end].1)
+        })
+    }
+}
+
+impl Match<'_> {
+    /// The longest heard phrase wins, then the earliest.
+    fn priority(&self) -> (Reverse<usize>, usize) {
+        (Reverse(self.rule.length), self.span.start)
+    }
+}
+
+/// Widens each match over the words of its written name said beside it. A name said in full also
+/// takes in the matches inside it; one that would cut another match in two stays narrow.
+fn take_in_full_names<'a>(selected: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
+    let mut order: Vec<usize> = (0..selected.len()).collect();
+    order.sort_unstable_by_key(|&at| selected[at].priority());
+    let mut kept: Vec<Option<Match<'a>>> = selected.into_iter().map(Some).collect();
+    for at in order {
+        let Some(mut found) = kept[at].take() else {
+            continue;
+        };
+        for side in name_beside(found.rule, source, &found.span) {
+            let within =
+                |other: &Match| side.start <= other.span.start && other.span.end <= side.end;
+            let apart =
+                |other: &Match| other.span.end <= side.start || side.end <= other.span.start;
+            if kept
+                .iter()
+                .flatten()
+                .all(|other| within(other) || apart(other))
+            {
+                for other in &mut kept {
+                    other.take_if(|other| within(other));
+                }
+                found.span = found.span.start.min(side.start)..found.span.end.max(side.end);
+            }
+        }
+        kept[at] = Some(found);
+    }
+    kept.into_iter().flatten().collect()
+}
+
+/// The source spans before and after a match that say the rest of its written name, from the
+/// place of the heard phrase in that name which takes in the most words.
+fn name_beside(rule: &Replacement, source: &str, span: &Range<usize>) -> Vec<Range<usize>> {
+    // A name may be written with hyphens where it was heard with spaces.
+    Folded::new(&rule.written.replace('-', " "))
+        .find(&rule.folded.replace('-', " "))
+        .map(|heard| {
+            let before = said_beside(&rule.written[..heard.start], &source[..span.start], true)
+                .map(|(words, start)| (words, start..span.start));
+            let after = said_beside(&rule.written[heard.end..], &source[span.end..], false)
+                .map(|(words, end)| (words, span.end..span.end + end));
+            before.into_iter().chain(after).collect::<Vec<_>>()
+        })
+        .max_by_key(|sides| sides.iter().map(|(words, _)| words).sum::<usize>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, side)| side)
+        .collect()
+}
+
+/// How many words `written` has, and where they reach in `said`, when `said` ends (`at_end`) or
+/// starts with all of them.
+fn said_beside(written: &str, said: &str, at_end: bool) -> Option<(usize, usize)> {
+    // Every character of a name takes at most two words to say, each with a space.
+    let reach = 4 * written.len();
+    let mut segments: Vec<_> = if at_end {
+        said.split_word_bound_indices().rev().take(reach).collect()
+    } else {
+        said.split_word_bound_indices().take(reach).collect()
+    };
+    if at_end {
+        segments.reverse();
+    }
+    let name: Vec<_> = written.split_word_bound_indices().collect();
+    [false, true].into_iter().find_map(|homophones| {
+        let mut name = spoken_words(&name, homophones);
+        let mut said = spoken_words(&segments, homophones);
+        if at_end {
+            name.reverse();
+            said.reverse();
+        }
+        let mut said = said.into_iter();
+        let mut edge = None;
+        for (written, _) in &name {
+            let (mut word, mut span) = said.next()?;
+            // A year or a code is said as several numbers: "twenty twenty two", "three six five".
+            while word != *written {
+                if word.len() >= written.len() || !written.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return None;
+                }
+                let next;
+                (next, span) = said.next()?;
+                word = if at_end { next + &word } else { word + &next };
+            }
+            edge = Some(if at_end { span.start } else { span.end });
+        }
+        Some((name.len(), edge?))
+    })
+}
+
+/// The words and symbols of `segments` folded, with every number as digits, and their spans. With
+/// `homophones`, "for" is the number four and "to" and "too" are two.
+fn spoken_words(segments: &[(usize, &str)], homophones: bool) -> Vec<(String, Range<usize>)> {
+    let segments: Vec<_> = segments
+        .iter()
+        .filter(|(_, segment)| {
+            !segment
+                .chars()
+                .all(|character| matches!(character, ' ' | '-'))
+        })
+        .collect();
+    let lower: Vec<String> = segments
+        .iter()
+        .map(|(_, segment)| match segment.to_lowercase().as_str() {
+            "for" if homophones => "four".to_owned(),
+            "to" | "too" if homophones => "two".to_owned(),
+            word => word.to_owned(),
+        })
+        .collect();
+    let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
+    let mut words = Vec::new();
+    let mut at = 0;
+    while let Some((start, segment)) = segments.get(at) {
+        let (word, used) = numbers::spoken_number(&lower[at..])
+            .unwrap_or_else(|| (segment.chars().map(fold_case).collect(), 1));
+        let (last, end) = segments[at + used - 1];
+        words.push((word, *start..last + end.len()));
+        at += used;
+    }
+    words
+}
+
 /// Corrects settled text, then interprets spoken commands and numbers in the remaining words.
 pub(crate) fn format_final(
     text: String,
@@ -179,9 +386,10 @@ pub(crate) fn format_final(
     spoken: spoken::Options,
     language: Option<Language>,
     words: &[String],
+    context: &AppContext,
 ) -> numbers::Formatted {
     let numbers = numbers::Grammar::new(language, words, text.is_ascii());
-    let (text, protected) = rules.apply(text);
+    let (text, protected) = rules.apply(text, context);
     let (text, protected) = spoken::format(text, protected, spoken, &numbers);
     if digits {
         numbers.format(&text, &protected)
@@ -191,364 +399,4 @@ pub(crate) fn format_final(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    const NAMES: [(&str, &str); 6] = [
-        ("get hub", "GitHub"),
-        ("GitHub", "Never"),
-        ("Neon", "Gemini 4 Neon in Antigravity"),
-        ("Terra", "GPT-6.1 Terra in Codex"),
-        ("alias", "two"),
-        ("gap", " "),
-    ];
-    type Case = (
-        &'static str,
-        &'static [(&'static str, &'static str)],
-        bool,
-        Option<&'static str>,
-        &'static str,
-    );
-    const CASES: &[Case] = &[
-        (
-            "push to (GET HUB), then githubish.",
-            &NAMES,
-            true,
-            None,
-            "push to (GitHub), then githubish.",
-        ),
-        (
-            "ask Neon to review it",
-            &NAMES,
-            true,
-            None,
-            "ask Gemini 4 Neon in Antigravity to review it",
-        ),
-        (
-            "hand it to terra.",
-            &NAMES,
-            true,
-            None,
-            "hand it to GPT-6.1 Terra in Codex.",
-        ),
-        (
-            "two, then alias, then two.",
-            &NAMES,
-            true,
-            None,
-            "2, then two, then 2.",
-        ),
-        ("two gap three", &NAMES, true, None, "2   3"),
-        ("two, then alias.", &NAMES, false, None, "two, then two."),
-        (
-            "two and get hub",
-            &NAMES,
-            true,
-            Some("es"),
-            "two and GitHub",
-        ),
-        ("zwei und get hub", &NAMES, true, Some("de"), "2 und GitHub"),
-        (
-            "two and alias",
-            &[("alias", "München")],
-            true,
-            None,
-            "2 and München",
-        ),
-        (
-            "two and München",
-            &[("münchen", "Munich")],
-            true,
-            None,
-            "two and Munich",
-        ),
-        (
-            "ÄPFEL, Äpfelbaum und Äpfel\u{301}.",
-            &[("äpfel", "Apples")],
-            true,
-            None,
-            "Apples, Äpfelbaum und Äpfel\u{301}.",
-        ),
-        (
-            "team’s team",
-            &[("team", "group")],
-            true,
-            None,
-            "team’s group",
-        ),
-        (
-            "Σ, ς, σ, \u{212a}.",
-            &[("σ", "Sigma"), ("k", "Kelvin")],
-            true,
-            None,
-            "Sigma, Sigma, Sigma, Kelvin.",
-        ),
-        (
-            "red blue green",
-            &[("red blue", "Short"), ("blue green", "Long")],
-            true,
-            None,
-            "red Long",
-        ),
-        (
-            "aa bb cc dd ee",
-            &[
-                ("cc dd ee", "Right"),
-                ("aa bb", "Short"),
-                ("bb cc dd", "Left"),
-            ],
-            true,
-            None,
-            "aa Left ee",
-        ),
-        (
-            "a b c d",
-            &[("a b", "Short"), ("a b c", "Long")],
-            true,
-            None,
-            "Long d",
-        ),
-        (
-            "go go go, go go",
-            &[("go go", "Go")],
-            true,
-            None,
-            "Go go, Go",
-        ),
-        (
-            "alias tail",
-            &[("alias", "new"), ("new tail", "Never")],
-            true,
-            None,
-            "new tail",
-        ),
-        ("get hub and GitHub", &NAMES, true, None, "GitHub and Never"),
-    ];
-
-    /// (said, language, both switches off, only numbers as digits on, both switches on).
-    type HashCase = (
-        &'static str,
-        Option<&'static str>,
-        &'static str,
-        &'static str,
-        &'static str,
-    );
-    const HASH_CASES: &[HashCase] = &[
-        (
-            "see hashtag 1195 please",
-            None,
-            "see #1195 please",
-            "see #1195 please",
-            "see #1195 please",
-        ),
-        ("Hashtag, 1195.", None, "#1195.", "#1195.", "#1195."),
-        (
-            "hashtag eleven ninety five",
-            None,
-            "#1195",
-            "#1195",
-            "#1195",
-        ),
-        ("hashtag one", None, "#1", "#1", "#1"),
-        (
-            "hashtag twelve thousand five hundred",
-            None,
-            "#12500",
-            "#12500",
-            "#12500",
-        ),
-        (
-            "look at PR hash sign 7",
-            None,
-            "look at PR #7",
-            "look at PR #7",
-            "look at PR #7",
-        ),
-        (
-            "Hashtag elfhundertfünfundneunzig",
-            Some("de"),
-            "#1195",
-            "#1195",
-            "#1195",
-        ),
-        (
-            "see hashtag topic",
-            None,
-            "see hashtag topic",
-            "see hashtag topic",
-            "see #topic",
-        ),
-        (
-            "two hashtags",
-            None,
-            "two hashtags",
-            "2 hashtags",
-            "2 hashtags",
-        ),
-        // Never a time, a year range or a grouped number, spoken or already written.
-        ("hashtag three thirty", None, "#330", "#330", "#330"),
-        ("hashtag twelve oh five", None, "#1205", "#1205", "#1205"),
-        ("hashtag thirty five fifty", None, "#3550", "#3550", "#3550"),
-        ("hashtag twelve hundred", None, "#1200", "#1200", "#1200"),
-        ("hashtag 12,500", None, "#12500", "#12500", "#12500"),
-        ("Hashtag 12.500", Some("de"), "#12500", "#12500", "#12500"),
-        ("hashtag 3:30", None, "#330", "#330", "#330"),
-        (
-            "Hashtag zwölftausendfünfhundert",
-            Some("de"),
-            "#12500",
-            "#12500",
-            "#12500",
-        ),
-        (
-            "Hashtag elf fünfundneunzig",
-            Some("de"),
-            "#1195",
-            "#1195",
-            "#1195",
-        ),
-        ("Hashtag eins", Some("de"), "#1", "#1", "#1"),
-        ("Hashtag drei Uhr", Some("de"), "#3 Uhr", "#3 Uhr", "#3 Uhr"),
-        ("hashtag 1195", Some("es"), "#1195", "#1195", "#1195"),
-        // The words around the number keep their own rules and punctuation.
-        (
-            "hashtag five, hashtag six and seven",
-            None,
-            "#5, #6 and seven",
-            "#5, #6 and 7",
-            "#5, #6 and 7",
-        ),
-        (
-            "hashtag five point out two bugs",
-            None,
-            "#5 point out two bugs",
-            "#5 point out 2 bugs",
-            "#5 point out 2 bugs",
-        ),
-        (
-            "hashtag five first",
-            None,
-            "#5 first",
-            "#5 first",
-            "#5 first",
-        ),
-        ("hashtag two point five", None, "#2.5", "#2.5", "#2.5"),
-        (
-            "Hashtag fünf Komma zwei",
-            Some("de"),
-            "#5 Komma zwei",
-            "#5 Komma 2",
-            "#5, 2",
-        ),
-        // Not directly followed by a number.
-        ("hashtag 5G", None, "hashtag 5G", "hashtag 5G", "#5G"),
-        (
-            "hashtag a topic",
-            None,
-            "hashtag a topic",
-            "hashtag a topic",
-            "#a topic",
-        ),
-        (
-            "hashtag twenty second",
-            None,
-            "hashtag twenty second",
-            "hashtag twenty second",
-            "#twenty second",
-        ),
-        (
-            "Hashtag ein Thema",
-            Some("de"),
-            "Hashtag ein Thema",
-            "Hashtag ein Thema",
-            "#ein Thema",
-        ),
-        (
-            "Is it a hashtag? 5 people asked",
-            None,
-            "Is it a hashtag? 5 people asked",
-            "Is it a hashtag? 5 people asked",
-            "Is it a #5 people asked",
-        ),
-        // A replacement's own text is never read as the command or its number.
-        (
-            "hashtag alias, my tag 5",
-            None,
-            "hashtag two, hashtag 5",
-            "hashtag two, hashtag 5",
-            "#two, hashtag 5",
-        ),
-        // The other symbols stay opt-in.
-        (
-            "hashtag five comma slash",
-            None,
-            "#5 comma slash",
-            "#5 comma slash",
-            "#5,/",
-        ),
-    ];
-
-    #[test]
-    fn a_hashtag_before_a_number_is_written_as_plain_digits_whatever_the_switches() {
-        let rules: Replacements = serde_json::from_value(json!([
-            {"heard": "alias", "written": "two"},
-            {"heard": "my tag", "written": "hashtag"},
-        ]))
-        .unwrap();
-        let mut mismatches = Vec::new();
-        for &(said, language, off, digits_only, on) in HASH_CASES {
-            let language = language.and_then(|code| Language::parse(code).unwrap());
-            for (digits, symbols, expected) in [
-                (false, false, off),
-                (true, false, digits_only),
-                (true, true, on),
-            ] {
-                let spoken = spoken::Options {
-                    formatting: false,
-                    symbols,
-                };
-                let actual =
-                    format_final(said.to_owned(), &rules, digits, spoken, language, &[]).text;
-                if actual != expected {
-                    mismatches.push((said, digits, symbols, expected, actual));
-                }
-            }
-        }
-        assert!(
-            mismatches.is_empty(),
-            "(said, digits, symbols, expected, actual): {mismatches:#?}"
-        );
-    }
-
-    #[test]
-    fn final_text_replaces_whole_words_once_and_formats_only_unprotected_numbers() {
-        let mut mismatches = Vec::new();
-        for &(said, rules, digits, language, expected) in CASES {
-            let rules: Replacements = serde_json::from_value(json!(
-                rules
-                    .iter()
-                    .map(|(heard, written)| json!({"heard": heard, "written": written}))
-                    .collect::<Vec<_>>()
-            ))
-            .unwrap();
-            let language = language.and_then(|code| Language::parse(code).unwrap());
-            let actual = format_final(
-                said.to_owned(),
-                &rules,
-                digits,
-                spoken::Options::default(),
-                language,
-                &[],
-            )
-            .text;
-            if actual != expected {
-                mismatches.push((said, expected, actual));
-            }
-        }
-        assert!(
-            mismatches.is_empty(),
-            "(said, expected, actual): {mismatches:#?}"
-        );
-    }
-}
+mod tests;

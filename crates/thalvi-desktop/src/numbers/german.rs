@@ -324,7 +324,7 @@ fn german_version(words: &[&str]) -> Option<(usize, String)> {
 
 /// One number of a version, with digits kept as written so "24 Punkt 04" is "24.04", or a spoken
 /// digit code such as "neun-null".
-fn german_version_part(word: &str) -> Option<String> {
+pub(super) fn german_version_part(word: &str) -> Option<String> {
     if let Some(digits) = german_hyphen_digits(word) {
         return Some(digits);
     }
@@ -368,6 +368,6 @@ fn german_keeps_word(word: &str) -> bool {
     matches!(word, "ein" | "eine" | "einer" | "eines" | "einem" | "eins")
 }
 
-fn german_unit(word: &str) -> Option<u64> {
+pub(super) fn german_unit(word: &str) -> Option<u64> {
     german_word(word).filter(|value| *value < 10)
 }

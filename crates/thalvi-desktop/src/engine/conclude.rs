@@ -279,6 +279,10 @@ where
     /// Applies local rules before cleanup, writing or a submit's confirmation.
     pub(super) fn format_final_text(&self, text: String) -> String {
         let rules = &self.final_text_rules;
+        let context = replacements::AppContext {
+            window: self.writing_window.as_ref(),
+            apps: &rules.apps,
+        };
         let formatted = replacements::format_final(
             text,
             &rules.replacements,
@@ -286,6 +290,7 @@ where
             rules.spoken,
             self.language,
             &rules.words,
+            &context,
         );
         if formatted.rewritten > 0 {
             self.recorder.metric(
