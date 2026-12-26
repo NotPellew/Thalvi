@@ -12,19 +12,19 @@ fn levels_reach_settings_only_while_the_window_is_visible() {
     let sent = Mutex::new(Vec::new());
 
     // Hidden: no level reaches the window.
-    assert!(!levels.send(0.1, |l| sent.lock().unwrap().push(l)));
-    assert!(!levels.send(0.2, |l| sent.lock().unwrap().push(l)));
+    levels.send(0.1, |l| sent.lock().unwrap().push(l));
+    levels.send(0.2, |l| sent.lock().unwrap().push(l));
     assert!(sent.lock().unwrap().is_empty(), "none while hidden");
 
     // Visible: every level reaches the window.
     levels.set_visible(true);
-    assert!(levels.send(0.3, |l| sent.lock().unwrap().push(l)));
-    assert!(levels.send(0.4, |l| sent.lock().unwrap().push(l)));
+    levels.send(0.3, |l| sent.lock().unwrap().push(l));
+    levels.send(0.4, |l| sent.lock().unwrap().push(l));
     assert_eq!(*sent.lock().unwrap(), [0.3, 0.4]);
 
     // Hidden again: no more levels reach the window.
     levels.set_visible(false);
-    assert!(!levels.send(0.5, |l| sent.lock().unwrap().push(l)));
+    levels.send(0.5, |l| sent.lock().unwrap().push(l));
     assert_eq!(*sent.lock().unwrap(), [0.3, 0.4], "none while hidden again");
 }
 

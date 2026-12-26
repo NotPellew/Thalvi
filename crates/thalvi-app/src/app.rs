@@ -354,13 +354,10 @@ impl SettingsLevels {
         self.visible.store(visible, Ordering::SeqCst);
     }
 
-    /// Sends `level` to the Settings window when it is visible, by `emit`; whether it was sent.
-    fn send(&self, level: f32, emit: impl FnOnce(f32)) -> bool {
+    /// Sends `level` to the Settings window when it is visible, by `emit`.
+    fn send(&self, level: f32, emit: impl FnOnce(f32)) {
         if self.visible.load(Ordering::SeqCst) {
             emit(level);
-            true
-        } else {
-            false
         }
     }
 }
