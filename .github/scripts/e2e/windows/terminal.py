@@ -18,7 +18,6 @@ import time
 
 CTRL_C = "\x03"
 CREATE_NO_WINDOW = 0x08000000
-DETACHED_PROCESS = 0x8
 ERROR_INVALID_HANDLE = 6
 EXTENDED_STARTUPINFO_PRESENT = 0x80000
 PSEUDOCONSOLE_ATTRIBUTE = 0x20016
@@ -187,7 +186,7 @@ def check_shell(exe, name, out):
 
 
 def check_no_terminal(exe):
-    watch = subprocess.Popen([exe, "watch"], creationflags=DETACHED_PROCESS)
+    watch = subprocess.Popen([exe, "watch"])
     try:
         code = watch.wait(10)
     except subprocess.TimeoutExpired:
@@ -199,7 +198,6 @@ def check_no_terminal(exe):
 
 def check_no_console(pid):
     """The app has no console, so no console window either."""
-    kernel32.FreeConsole()
     attached = kernel32.AttachConsole(pid)
     error = ctypes.get_last_error()
     assert not attached, "the app opened a console"
@@ -213,6 +211,8 @@ def main():
     check(kernel32.SetConsoleCtrlHandler(None, False))
     for name in SHELLS:
         check_shell(exe, name, out)
+    # Children would attach to this script's own console, and a process can only attach to one.
+    kernel32.FreeConsole()
     check_no_terminal(exe)
     check_no_console(pid)
 

@@ -23,7 +23,6 @@ use ::windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
-use ::windows::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
 use ::windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, CONSOLE_MODE, ENABLE_PROCESSED_INPUT,
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, SetConsoleMode,
@@ -68,11 +67,8 @@ impl Windows<Real> {
     /// Connects a command to the terminal that started it, which Windows does not do for a GUI program
     /// such as a release build. `false` when its output goes nowhere.
     pub fn attach_terminal() -> bool {
-        let output = HANDLE(io::stdout().as_raw_handle());
-        // Attaching would replace a file or pipe that cmd gave as the output. The handle can also be one
-        // of the parent's that this process never got.
-        // SAFETY: `GetFileType` reports an invalid handle as unknown and takes no pointer.
-        if unsafe { GetFileType(output) } != FILE_TYPE_UNKNOWN {
+        // Attaching would replace a file or pipe that cmd gave as the output.
+        if !io::stdout().as_raw_handle().is_null() {
             return true;
         }
         // SAFETY: takes a process ID and no pointer.
