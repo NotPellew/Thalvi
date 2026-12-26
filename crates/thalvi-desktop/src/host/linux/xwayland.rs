@@ -42,7 +42,8 @@ impl Window {
     ) -> Result<Self, HostError> {
         let (conn, screen) = x11rb::connect(None).map_err(failed)?;
         let conn = Arc::new(conn);
-        let root = conn.setup().roots[screen].clone();
+        let root = conn.setup().roots.get(screen).cloned();
+        let root = root.ok_or_else(|| failed("XWayland has no such screen"))?;
         let scale = desktop_scale(&conn, root.root);
         let visual = root
             .allowed_depths
