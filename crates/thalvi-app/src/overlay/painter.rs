@@ -770,21 +770,44 @@ mod tests {
 
     #[test]
     fn the_cancel_button_shows_only_on_a_capture_the_desktop_lets_be_clicked() {
-        let route = CaptureRoute::Control;
         for status in [
             capturing(),
             Status::CleaningUp { target: None },
             Status::Finishing {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Paste,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Submit,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Write,
             },
             Status::Transcribing {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Paste,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Submit,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Write,
             },
             Status::Working {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
             },
         ] {
             for (look, dark) in looks() {
