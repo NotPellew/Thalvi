@@ -1,8 +1,9 @@
 #!/bin/sh
-# Refuses a push of the checked-out commit whose Rust code is unformatted or that fails the formal
-# source map, Rust layout, lint exception or test hygiene check. Each takes seconds; lint and tests
-# compile, so they stay with `gates changed` and CI. Snapshots that .github/scripts/try pushes to try/* may be
-# unfinished, so they pass.
+# Refuses a push of the checked-out commit whose Rust code is unformatted or that fails the Rust
+# layout, lint exception or test hygiene check. Each takes seconds; lint and tests compile, so they
+# stay with `gates changed` and CI. Snapshots that .github/scripts/try pushes to try/* may be
+# unfinished, so they pass. The checks themselves live in
+# .github/scripts/quick-checks, which .github/scripts/before-push also runs.
 zero=0000000000000000000000000000000000000000
 head=$(git rev-parse HEAD)
 pushes_head=false
@@ -20,20 +21,4 @@ if [ "$pushes_head" = false ]; then
 fi
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
-status=0
-if command -v cargo >/dev/null 2>&1; then
-  if ! cargo fmt --all -- --check; then
-    echo "pre-push: Rust code is not formatted; run cargo fmt --all and commit the result" >&2
-    status=1
-  fi
-else
-  echo "pre-push: cargo is not installed, so formatting was not checked" >&2
-fi
-if command -v python3 >/dev/null 2>&1; then
-  for check in formal-source-hashes.py rust-layout lint-exceptions test-hygiene; do
-    python3 ".github/scripts/$check" || status=1
-  done
-else
-  echo "pre-push: python3 is not installed, so formal source maps, Rust layout, lint exceptions and test hygiene were not checked" >&2
-fi
-exit "$status"
+exec .github/scripts/quick-checks

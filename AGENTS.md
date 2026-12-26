@@ -46,6 +46,8 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 
 ## Gates
 
+Before push: .github/scripts/before-push
+
 Use [gates](.github/scripts/gates) (`GATES_DRY_RUN=1` for plan); `gates docs` checks caps/routing. Add checks there & components to [CI](.github/workflows/ci.yml) (pinned toolchains, `windows-2025-vs2026`, npm lockfiles), wired into `ci-ok`/`commits-ok` ([required-checks.test.py](.github/scripts/required-checks.test.py)). `desktop-windows` uses/restores clipboard.
 
 Outside `gates`: `cargo deny --workspace --locked check advisories licenses sources`; `gitleaks git --redact --no-banner --verbose --log-opts=HEAD .` (hook scans staged).
@@ -53,10 +55,12 @@ Outside `gates`: `cargo deny --workspace --locked check advisories licenses sour
 Local stages (none replaces CI):
 - **Builds and tests:** everyone (coders, reviewers, chats) starts them through [try](.github/scripts/try), never through `dev-job` directly. It keeps short checks on a free local build slot and sends the rest to a GitHub machine; it drops files written there, so run `npm ci`, `npm run build` and `cargo fmt` directly, and a Rust build you need here with `--local` (see its help).
 - **Editing:** closest check of the changed code: `.github/scripts/try [--os linux|windows] -- cargo test -p <crate> <filter>` (UI: `npm test`, `npm run typecheck`). Local `cargo lint` needs UI built (`npm ci && npm run build` in `crates/thalvi-app/ui`). GitHub gets tracked files with edits; upload and log are public.
-- **Before push:** the pre-push hook, not the full `gates changed`.
+- **Before push:** `.github/scripts/before-push` and the pre-push hook, not the full `gates changed`.
 - **After pushing:** [PR CI](.github/workflows/ci.yml) is the full check and the one that counts; then [Heavy CI](.github/workflows/heavy.yml) on `main`. To run gates without a PR: `try -- .github/scripts/gates changed origin/main HEAD`; report skipped gates.
 
 Fuzz (`fuzz/`, nightly): `cargo fuzz run <target> -- -max_total_time=300`. Soak: `.github/scripts/break-it` (`break-it cloud` paid—ask only). Mutants: `.github/scripts/mutants-local` (if asked).
+
+Performance, base against head in the Hyprland rig: `.github/scripts/perf-ab` (`--update-pr N` writes the table into the PR; not in CI).
 
 ## Git and PRs
 

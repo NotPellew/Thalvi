@@ -275,6 +275,14 @@ impl Desktop {
         channel::ask(request, timeout)
     }
 
+    /// Whether a command's output goes anywhere. A Linux process always has its terminal.
+    pub fn attach_terminal() -> bool {
+        true
+    }
+
+    /// Keeps a terminal ending this process on Ctrl+C. A Linux shell waits for it and leaves that alone.
+    pub fn keep_terminal() {}
+
     /// Shows `message` in an error box titled `title` and waits until it is closed. Needs no
     /// detected desktop, so a failure to detect one can be shown. Does nothing without a display.
     pub fn show_error(title: &str, message: &str) {

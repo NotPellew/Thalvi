@@ -33,7 +33,8 @@ GUARD = re.compile(
     r"\.cargo/mutants\.toml|\.github/scripts/(?:lint-exceptions|file-sizes)\.toml|\.gitleaks\.toml|deny\.toml|clippy\.toml"
     r"|\.github/CODEOWNERS|\.github/(?:workflows|actions)/.*|\.githooks/.*"
     r"|\.github/scripts/(?:gates|test-hygiene|lint-exceptions|changed-tests|rust-layout|agent-docs"
-    r"|required-checks\.test\.py|formal-source-hashes\.py|formal-checks\.py|guard-changes|mutants-timeout)"
+    r"|required-checks\.test\.py|formal-checks\.py|guard-changes|mutants-timeout"
+    r"|before-push|before-push\.test\.py|ci-checks\.txt|quick-checks)"
     r"|\.agents/skills/formal-[^/]+/(?:scripts/.*|(?:.*/)?[^/]*\.(?:tla|cfg))"
 )
 
@@ -79,7 +80,7 @@ def main(args: list[str]) -> int:
         print(path)
     if body_file is None:
         return 0
-    with open(body_file, encoding="utf-8") as file:
+    with Path(body_file).open(encoding="utf-8") as file:
         missing = unexplained(listed, file.read())
     if missing:
         print("guard-changes: say under Guard changes in the PR description why each of these changed:", file=sys.stderr)
