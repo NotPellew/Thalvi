@@ -19,7 +19,7 @@ impl<A: Win32> Windows<A> {
         self.check_input_reaches(&process)?;
         let offered = super::super::offered(
             reference,
-            |list| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
+            |list, _remaining| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
             |pause| self.api.sleep(pause),
         )
         .unwrap_or_else(|never| match never {});
