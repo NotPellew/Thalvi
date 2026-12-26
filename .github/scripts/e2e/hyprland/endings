@@ -2,9 +2,11 @@
 # The write key, the spoken endings Hyprland delivers differently from GNOME, and a clean quit:
 # case functions that .github/scripts/e2e-linux runs through run_case once its on-device app listens
 # for its wake word, the loopback writing model listens and the speech clips exist. Wake captures
-# are fed with `ctl feed`. Quit goes last. paste_that (twice: text and empty clipboard, plus a
-# classless window in the list) and submit also check that the pointer, the active window and the
-# clipboard are left as they were (side-effects; #884, #889, #908, #927).
+# are fed with `ctl feed`. Quit goes last. paste_that (twice: text and empty
+# clipboard) and submit also check that the pointer, the active window and the
+# clipboard are left as they were (side-effects; #884, #889, #908), and
+# paste-that-classless focuses the classless window mid-capture so delivery
+# refocuses the victim through the whole client list (#927, #884, #889).
 
 writing_requests() {
   [[ -s $run/out/openai.jsonl ]] || { echo 0; return; }
@@ -118,7 +120,10 @@ case_write_that_out() {
 
 # paste that: the words themselves, and no writing request. Runs once with text
 # on the clipboard and once with an empty clipboard; both must leave the pointer,
-# the active window and the clipboard as they were (#884, #889, #908).
+# the active window and the clipboard as they were (#884, #889, #908). The
+# pointer is parked over the floating classless window (e2e-linux, before the
+# case loop), so a focus jump when the overlay closes (#889) lands somewhere the
+# window check sees.
 case_paste_that() {
   local before
   before=$(writing_requests)
@@ -143,20 +148,45 @@ case_paste_that() {
   expect_writing_requests "$before" 0 paste-that-empty
 }
 
-# paste that with a classless window in the client list (#927): the empty class
-# must not break the list, and the paste lands in the victim.
+# paste that with the classless window focused mid-capture (#927): the capture
+# binds the victim, the classless window takes focus while the words are read,
+# and delivery must refocus the victim through the whole client list — which
+# the empty class must not break — and paste there. The refocus must not warp
+# the parked pointer (#884), and the overlay closing must not jump focus back
+# to the floating classless window under it (#889).
 case_paste_that_classless() {
-  local before
+  local before feed classless seen deadline
   before=$(writing_requests)
+  classless=$(classless_address)
   set_clipboard "classless marker"
   : > "$run/out/typed.txt"
   record_side_effects
-  feed_clip paste-that paste-that-classless
+  cp "$probe/clips/paste-that.wav" "$run/home/e2e/paste-that.wav"
+  timeout 90 "$rig" ctl "$run" feed "/home/rig/e2e/paste-that.wav" > "$out/feed-paste-that-classless.json" &
+  feed=$!
+  await 15 "the capture to start (classless)" capturing
+  # Take the focus mid-capture without moving the pointer, so delivery takes
+  # the refocus path through the whole client list.
+  focus_without_warp "$classless"
+  seen=
+  deadline=$((SECONDS + 60))
+  while (( SECONDS < deadline )); do
+    [[ -s $run/out/typed.txt ]] && break
+    classless_focused && seen=1
+    sleep 0.1
+  done
+  wait "$feed" || true
+  jq -e '.ok == true' "$out/feed-paste-that-classless.json" > /dev/null
+  [[ $seen ]] || {
+    echo "paste-that-classless: the paste landed before the classless window took focus, so the refocus path was not exercised" >&2
+    return 1
+  }
   await 30 "the words to be pasted (classless)" typed_any
   await 10 "the whole sentence (classless)" typed_is "Please call me back"
   cp "$run/out/typed.txt" "$out/typed-paste-that-classless.txt"
   check_side_effects paste-that-classless
   expect_writing_requests "$before" 0 paste-that-classless
+  "$rig" hypr "$run" dispatch exec "pkill -x classless" > /dev/null 2>&1 || true
 }
 
 # submit: the countdown shows the words with nothing typed; the words, then one Enter, arrive only

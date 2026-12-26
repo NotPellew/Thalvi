@@ -20,11 +20,14 @@
 #             and recognizers that drop the connection, refuse the key or never answer, each
 #             followed by a normal dictation.
 #   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that` (with text on the
-#             clipboard, with an empty clipboard, and with a classless window in the client list),
-#             `submit` with its pause, `submit` withdrawn by more speech, and a clean `ctl quit`.
-#             paste_that, submit, cancel_capture and pause also check that the pointer, the active
-#             window and the clipboard are left as they were (e2e/hyprland/side-effects; #884, #889,
-#             #908, #927).
+#             clipboard and with an empty clipboard), `paste that` with the classless window focused
+#             mid-capture, `submit` with its pause, `submit` withdrawn by more speech, and a clean
+#             `ctl quit`. paste_that, paste-that-classless, submit, cancel_capture and pause also
+#             check that the pointer, the active window and the clipboard are left as they were
+#             (e2e/hyprland/side-effects; #884, #889, #908, #927). Before the loop a classless
+#             window (e2e/hyprland/classless.c, built at run time with wayland-scanner, cc and the
+#             wayland-client dev files, as held-modifier builds its tools) is mapped floating with
+#             the pointer parked over it and the victim focused.
 #
 # Speech for the last two groups is generated with Piper (e2e/speech: PIPER, THALVI_VOICE_CACHE).
 # The fakes run in the compositor's offline network namespace: realtime recognizers (e2e/fake-asr)
@@ -71,6 +74,26 @@ mount_pid=
 mount_dir=
 mount_at=
 cur_tag=
+
+# The classless window tool for the #927 case: a raw Wayland client that maps a
+# window without an app ID, so Hyprland lists an empty class. Built at run time
+# like e2e/hyprland/held-modifier builds its tools; the Heavy job installs the
+# toolchain (gcc, libwayland-dev, pkg-config). Built before the rig comes up so a
+# missing toolchain fails fast.
+build_classless() {
+  local xml=$root/.github/scripts/e2e/hyprland/xdg-shell.xml out=$probe/classless-build
+  command -v wayland-scanner > /dev/null && command -v cc > /dev/null \
+    && pkg-config --exists wayland-client \
+    || { echo "the classless tool needs wayland-scanner, cc and the wayland-client dev files" >&2; exit 1; }
+  mkdir -p "$out"
+  wayland-scanner client-header "$xml" "$out/xdg-shell-protocol.h"
+  wayland-scanner private-code "$xml" "$out/xdg-shell-protocol.c"
+  local -a pkg_flags
+  read -ra pkg_flags <<< "$(pkg-config --cflags --libs wayland-client)"
+  cc -O2 -Wall -I"$out" -o "$out/classless" \
+    "$root/.github/scripts/e2e/hyprland/classless.c" "$out/xdg-shell-protocol.c" "${pkg_flags[@]}"
+}
+build_classless
 
 mkdir -p "$out" "$appimages"
 source "$root/.github/scripts/e2e/speech"
@@ -597,18 +620,21 @@ start_app sixth "$endings_config"
 submit_pause=2.5
 await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
 await 20 "the victim terminal to take focus" victim_focused
-# A window with no application ID, so Hyprland lists an empty class (#927): its
-# presence in the client list must not break a paste into the victim.
-cp "$root/.github/scripts/e2e/hyprland/classless-field.py" "$run/home/e2e/"
-hypr_exec start-classless "exec python3 /home/rig/e2e/classless-field.py /tmp/out/classless-field.jsonl"
-classless_mapped() {
-  "$rig" hypr "$run" clients -j 2>/dev/null | jq -e \
-    'first(.[] | select(.mapped and .title == "classless-field") | .address)' > /dev/null
-}
-await 20 "the classless field to map" classless_mapped
-"$rig" hypr "$run" clients -j | jq -e \
-  'first(.[] | select(.title == "classless-field") | .class == "")' > /dev/null \
-  || { echo "the classless field has a non-empty class" >&2; exit 1; }
+# The classless window (classless.c, built above): no app ID, so Hyprland lists
+# an empty class (#927). Map it floating with the pointer parked over it and the
+# victim focused, so the side-effects cases see a focus jump when the overlay
+# closes (#889) and a refocus warp (#884) if either regresses. A newly mapped
+# window takes focus, so the victim is focused again last.
+cp "$probe/classless-build/classless" "$run/home/e2e/classless"
+"$rig" hypr "$run" dispatch exec "/home/rig/e2e/classless classless-field" > /dev/null
+await 20 "the classless window to map" classless_address > /dev/null
+classless=$(classless_address)
+victim=$(victim_address)
+"$rig" hypr "$run" dispatch setfloating "address:$classless" > /dev/null
+"$rig" hypr "$run" dispatch focuswindow "address:$victim" > /dev/null
+"$rig" hypr "$run" dispatch focuswindow "address:$classless" > /dev/null
+focus_without_warp "$victim"
+await 20 "the victim terminal to take focus back" victim_focused
 for name in write-key write-that-out paste-that paste-that-classless submit submit-more quit; do
   run_case "$name"
 done

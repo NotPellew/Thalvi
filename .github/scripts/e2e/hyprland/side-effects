@@ -10,43 +10,73 @@ clipboard_is() {
 
 # Sets the clipboard to TEXT, or clears it when TEXT is empty. The copy runs in
 # the compositor's namespace so the owner stays alive after the command exits.
+# Clearing takes the selection with an empty offer and kills the owner in the
+# same shell, so it works whoever owned the selection before — wl-copy, or
+# Thalvi itself, which keeps serving a restored snapshot from an in-process
+# data source (#908) — and the kill cannot race the take.
 set_clipboard() {
   local text=$1 quoted
-  "$rig" hypr "$run" dispatch exec "pkill -x wl-copy" > /dev/null 2>&1 || true
   if [[ -n $text ]]; then
     printf -v quoted '%q' "$text"
     "$rig" hypr "$run" dispatch exec "printf '%s' $quoted | wl-copy" > /dev/null
     await 5 "the clipboard to hold the seeded text" clipboard_is "$text"
   else
+    "$rig" hypr "$run" dispatch exec "printf '' | wl-copy; pkill -x wl-copy" > /dev/null 2>&1 || true
     await 5 "the clipboard to be empty" clipboard_is ""
   fi
 }
 
+# The address of the window with an empty class and title "classless-field"
+# (the classless tool, classless.c), or of the victim terminal.
+classless_address() {
+  "$rig" hypr "$run" clients -j | jq -er \
+    'first(.[] | select(.class == "" and .title == "classless-field") | .address)'
+}
+
+victim_address() {
+  "$rig" hypr "$run" clients -j | jq -er \
+    'first(.[] | select(.class == "foot" and .title == "victim") | .address)'
+}
+
+classless_focused() {
+  "$rig" hypr "$run" activewindow -j 2>/dev/null | jq -e \
+    '.class == "" and .title == "classless-field"' > /dev/null
+}
+
+# Focuses the window at ADDRESS without moving the pointer: the cursor:no_warps
+# batch, the same suppression the app itself uses for its refocus (#884).
+focus_without_warp() {
+  "$rig" hypr "$run" --batch \
+    "keyword cursor:no_warps 1; dispatch focuswindow address:$1; keyword cursor:no_warps 0" > /dev/null
+}
+
 # Records the pointer position, the active window's address and the clipboard
-# text into side_pointer, side_window and side_clipboard.
+# text into side_pointer, side_window, side_clipboard and side_clipboard_set
+# (whether a selection exists at all: a clipboard emptied by its owner exiting
+# must stay without one after a paste, not gain empty offers, #908).
 record_side_effects() {
   side_pointer=$("$rig" hypr "$run" cursorpos -j 2>/dev/null | jq -c '{x, y}')
   side_window=$("$rig" hypr "$run" activewindow -j 2>/dev/null | jq -r '.address // empty')
-  side_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null)
+  side_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) && side_clipboard_set=yes || side_clipboard_set=no
 }
 
 # Waits for the app to be idle and the clipboard to hold the recorded text
 # again (the restore after a paste), then compares all three. A failure names
 # what changed, with both values.
 check_side_effects() {
-  local tag=$1 now_pointer now_window now_clipboard deadline
+  local tag=$1 now_pointer now_window now_clipboard now_set deadline
   await 30 "the app to be idle ($tag)" state_has \
     '.state == "listening" or .state == "failed" or .state == "paused"'
   deadline=$((SECONDS + 10))
   while (( SECONDS < deadline )); do
-    now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null)
+    now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) || true
     [[ $now_clipboard == "$side_clipboard" ]] && break
     sleep 0.2
   done
   # Read pointer and window before the clipboard: wl-paste takes focus briefly.
   now_pointer=$("$rig" hypr "$run" cursorpos -j 2>/dev/null | jq -c '{x, y}')
   now_window=$("$rig" hypr "$run" activewindow -j 2>/dev/null | jq -r '.address // empty')
-  now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null)
+  now_clipboard=$("$rig" sh "$run" wl-paste -n 2>/dev/null) && now_set=yes || now_set=no
   [[ $now_pointer == "$side_pointer" ]] || {
     echo "$tag: pointer moved from $side_pointer to $now_pointer" >&2
     return 1
@@ -55,8 +85,8 @@ check_side_effects() {
     echo "$tag: active window changed from $side_window to $now_window" >&2
     return 1
   }
-  [[ $now_clipboard == "$side_clipboard" ]] || {
-    echo "$tag: clipboard changed from $(printf '%q' "$side_clipboard") to $(printf '%q' "$now_clipboard")" >&2
+  [[ $now_clipboard == "$side_clipboard" && $now_set == "$side_clipboard_set" ]] || {
+    echo "$tag: clipboard changed from $(printf '%q' "$side_clipboard") (selection: $side_clipboard_set) to $(printf '%q' "$now_clipboard") (selection: $now_set)" >&2
     return 1
   }
 }
