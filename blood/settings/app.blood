@@ -202,6 +202,7 @@ priv fn App.open_words(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Ra
             return
         }
         try { let _ = parse(text)? } catch { BadWords { reason } => {
+            { std.sys.Fs.remove(path) ?? () }
             s.words.problem = "The word list file $path was not usable: $reason. The lists in desktop.json stay."
             s.words.book_ok = false
             return
@@ -255,10 +256,10 @@ priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.
         return false
     }
     let text = "${encode(next)}\n"
-    try { std.sys.Fs.write_atomic(s.words.path, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => {
-        s.say(id, false, "The word list file ${s.words.path} could not be saved ($kind).")
-        return false
-    } }
+    let problem = try {
+        std.sys.Fs.with_lock(lock_path_for(s.words.path), .Exclusive) { write_words_file(s.words.path, text.clone()) }?
+    } catch { std.sys.IoError { kind, .. } => "The word list file ${s.words.path} could not be locked ($kind)." }
+    if !problem.is_empty() { s.say(id, false, problem); return false }
     s.words.book = next.clone()
     s.words.text = text
     s.refresh_words()
@@ -268,7 +269,9 @@ priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.
 }
 
 priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
-    s.words.folder = text_at(s.store.used, at("stt.words_folder"), "").trim().clone()
+    let folder = text_at(s.store.used, at("stt.words_folder"), "").trim().clone()
+    let moved = folder != s.words.folder
+    s.words.folder = folder
     if s.words.folder.is_empty() || !s.words.book_ok {
         s.words.generation += 1
         s.words.folder_problem = ""
@@ -277,10 +280,11 @@ priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
         s.words.again = false
         return
     }
-    if s.words.syncing {
+    if !moved && s.words.syncing {
         s.words.again = true
         return
     }
+    s.words.again = false
     s.words.generation += 1
     s.words.folder_problem = ""
     s.words.skipped = []
@@ -311,17 +315,28 @@ priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
     }
 }
 
-/// Makes the synced app-name records agree with the local names of one app.
-priv fn App.update_app_names(mut s: App, app: str, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+/// Adds the local names of one app to the records and removes only the local names it dropped.
+priv fn App.update_app_names(mut s: App, app: str, id: str, old_classes: [str], old_executables: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
     if !s.words.book_ok { return }
     let local = lookup(s.store.used, at_in("apps", app.clone())) ?? .Null
     let classes = texts_at(local, ["classes"])
     let executables = texts_at(local, ["executables"])
-    let next = try { sync_app_names(s.words.book, app, classes, executables, now_ms())? } catch {
+    let removed_classes: Vec<str> = []
+    for old in old_classes { if !classes.contains(old.trim()) && !old.trim().is_empty() { removed_classes.push(old.trim().clone()) } }
+    let removed_executables: Vec<str> = []
+    for old in old_executables { if !executables.contains(old.trim()) && !old.trim().is_empty() { removed_executables.push(old.trim().clone()) } }
+    let now = now_ms()
+    let next = try { sync_app_names(s.words.book, app.clone(), classes, executables, now)? } catch {
         std.os.Errno { .. } => { s.say(id, false, "The app names could not be given an id."); return }
     }
-    if encode(next) == encode(s.words.book) { return }
-    let _ = s.save_words(next, id)
+    let final_book = drop_app_names(next, app, removed_classes, removed_executables, now)
+    if encode(final_book) == encode(s.words.book) { return }
+    let _ = s.save_words(final_book, id)
+}
+
+priv fn old_app_names(s: App, name: str) -> (Vec<str>, Vec<str>) {
+    let entry = lookup(s.store.used, at_in("apps", name.clone())) ?? .Null
+    (texts_at(entry, ["classes"]), texts_at(entry, ["executables"]))
 }
 
 priv fn App.see_scheme(mut s: App) {
@@ -364,6 +379,8 @@ pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random,
     let .Some(field) = s.typing.take() else { return }
     let .Some(text) = s.drafts.lookup(field.id) else { return }
     if field.taking is .Draft { return }
+    let app_field = field.path.len() == 3 && field.path[0] == "apps" && (field.path[2] == "classes" || field.path[2] == "executables")
+    let (old_classes, old_executables): (Vec<str>, Vec<str>) = if app_field { old_app_names(s, field.path[1]) } else { (Vec.new(), Vec.new()) }
     try {
         let edits = match field.taking {
             .Writing => writing_edits(s.store.used, s.writing_form())?
@@ -386,7 +403,7 @@ pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random,
     if field.id == "stt.words_folder" { s.request_folder_sync() }
     if field.path.len() == 3 && field.path[0] == "apps" {
         s.drop_new_app(field.path[1])
-        if field.path[2] == "classes" || field.path[2] == "executables" { s.update_app_names(field.path[1].clone(), field.id.clone()) }
+        if app_field { s.update_app_names(field.path[1].clone(), field.id.clone(), old_classes, old_executables) }
     }
 }
 
@@ -716,7 +733,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         }
         .RemoveApp { name } => {
             let heard: Vec<str> = []
-            for r in replacements_of(s.words.book) { if r.app == name { heard.push(r.heard.clone()) } }
+            for r in replacements_of(s.words.book) { if std.text.eq_ignore_ascii_case(r.app, name) { heard.push(r.heard.clone()) } }
             if !heard.is_empty() {
                 let first = heard[0].clone()
                 let reason = if heard.len() == 1 { "The replacement \"$first\" still uses $name. Remove that replacement or point it at another app first." } else { "The replacement \"$first\" and ${heard.len() - 1} more still use $name. Remove those replacements or point them at another app first." }
@@ -724,9 +741,12 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
                 return
             }
             if s.new_apps.contains(name) { s.drop_new_app(name); s.unsay("apps") }
-            else if s.save("apps", [removal(at_in("apps", name))]) {
-                s.unsay("apps")
-                s.update_app_names(name.clone(), "apps")
+            else {
+                let (old_classes, old_executables) = old_app_names(s, name)
+                if s.save("apps", [removal(at_in("apps", name))]) {
+                    s.unsay("apps")
+                    s.update_app_names(name.clone(), "apps", old_classes, old_executables)
+                }
             }
             s.forget_drafts("apps.$name.")
         }

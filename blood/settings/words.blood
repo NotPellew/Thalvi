@@ -481,7 +481,7 @@ pub fn app_choices(book: Book, apps_root: std.json.Value) -> Vec<str> {
     out
 }
 
-/// Makes the synced app-name records agree with the local names of one app, adding new ones and deleting removed ones.
+/// Adds synced app-name records for local names that have none yet; never removes another computer's names.
 pub fn sync_app_names(book: Book, app: str, classes: [str], executables: [str], now: u64) -> Book needs { std.sys.Random } fails { std.os.Errno } {
     let out = Book { device: book.device.clone(), records: book.records.clone() }
     let wanted: Vec<(str, bool)> = []
@@ -495,11 +495,19 @@ pub fn sync_app_names(book: Book, app: str, classes: [str], executables: [str], 
             out.records.push(Record { id: new_id()?, created: now, changed: now, deleted: false, kind: .AppName, app: app.clone(), name: name.clone(), class: class })
         }
     }
+    out
+}
+
+/// Removes only the local names this computer is dropping, leaving names other computers synced alone.
+pub fn drop_app_names(book: Book, app: str, classes: [str], executables: [str], now: u64) -> Book {
+    let out = Book { device: book.device.clone(), records: book.records.clone() }
+    let gone: Vec<(str, bool)> = []
+    for name in classes { if !name.trim().is_empty() && !gone.any({ w => w.0 == name.trim() && w.1 }) { gone.push((name.trim().clone(), true)) } }
+    for name in executables { if !name.trim().is_empty() && !gone.any({ w => w.0 == name.trim() && !w.1 }) { gone.push((name.trim().clone(), false)) } }
     for i in 0..out.records.len() {
         let r = out.records[i].clone()
         if r.deleted || r.kind != .AppName || !std.text.eq_ignore_ascii_case(r.app, app) { continue }
-        let keep = wanted.any({ w => w.0 == r.name && w.1 == r.class })
-        if !keep {
+        if gone.any({ w => w.0 == r.name && w.1 == r.class }) {
             out.records[i].deleted = true
             out.records[i].changed = stamp_edit(now, r.changed)
         }
@@ -543,6 +551,35 @@ pub fn folder_device(name: str) -> Option<str> {
     .Some(middle)
 }
 
+/// The lock file both processes take around reading and replacing `words.json`.
+pub fn lock_path_for(local_path: str) -> str { "${local_path}.lock" }
+
+priv struct SyncLocal { changed: bool, problem: str, text: str, device: str }
+
+priv fn sync_local_locked(local_path: str, others: Vec<Book>) -> SyncLocal needs { std.sys.Fs } {
+    let local_text = try { std.sys.Fs.read_text(local_path)? } catch {
+        std.sys.IoError { kind, .. } => return SyncLocal { changed: false, problem: "The word list file $local_path could not be read ($kind).", text: "", device: "" }
+        std.Malformed { .. } => return SyncLocal { changed: false, problem: "The word list file $local_path is not text.", text: "", device: "" }
+    }
+    let local = try { parse(local_text)? } catch { BadWords { reason } => return SyncLocal { changed: false, problem: "The word list file $local_path was not used: $reason.", text: "", device: "" } }
+    let books: Vec<Book> = [local.clone()]
+    for b in others { books.push(b.clone()) }
+    let merged = merge(books)
+    let changed = encode(merged) != encode(local)
+    let text = "${encode(merged)}\n"
+    if changed {
+        try { std.sys.Fs.write_atomic(local_path, std.bytes.of_str(text))? } catch {
+            std.sys.IoError { kind, .. } => return SyncLocal { changed: false, problem: "The word list file $local_path could not be saved ($kind).", text: "", device: "" }
+        }
+    }
+    SyncLocal { changed, problem: "", text, device: merged.device }
+}
+
+/// Writes the local file; returns why it failed, or empty.
+pub fn write_words_file(path: str, text: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; "" } catch { std.sys.IoError { kind, .. } => "The word list file $path could not be saved ($kind)." }
+}
+
 /// Reads `folder`, merges every whole valid file into `local_path`, writes both back atomically.
 pub fn sync_folder(local_path: str, folder: str) -> FolderReport needs { std.sys.Fs } {
     return sync_folder_guarded(local_path, folder, "")
@@ -551,15 +588,10 @@ pub fn sync_folder(local_path: str, folder: str) -> FolderReport needs { std.sys
 /// The same, but it writes nothing when `desktop_path` says another folder is chosen now.
 pub fn sync_folder_guarded(local_path: str, folder: str, desktop_path: str) -> FolderReport needs { std.sys.Fs } {
     let skipped: Vec<Skip> = []
-    let local_text = try { std.sys.Fs.read_text(local_path)? } catch {
-        std.sys.IoError { kind, .. } => return FolderReport { changed: false, problem: "The word list file $local_path could not be read ($kind).", skipped }
-        std.Malformed { .. } => return FolderReport { changed: false, problem: "The word list file $local_path is not text.", skipped }
-    }
-    let book = try { parse(local_text)? } catch { BadWords { reason } => return FolderReport { changed: false, problem: "The word list file $local_path was not used: $reason.", skipped } }
     let entries = try { std.sys.Fs.list(folder)? } catch {
         std.sys.IoError { kind, .. } => return FolderReport { changed: false, problem: "The sync folder $folder could not be read ($kind).", skipped }
     }
-    let books: Vec<Book> = [book]
+    let others: Vec<Book> = []
     for entry in entries {
         let .Some(device) = folder_device(entry.name) else { continue }
         if entry.kind is .Dir { continue }
@@ -573,26 +605,21 @@ pub fn sync_folder_guarded(local_path: str, folder: str, desktop_path: str) -> F
             skipped.push(Skip { file: entry.name.clone(), reason: "holds another device id (${other.device})" })
             continue
         }
-        books.push(other)
+        others.push(other)
     }
     if !desktop_path.is_empty() {
         let current = try { std.sys.Fs.read_text(desktop_path)? } catch { _ => "" }
         if current.is_empty() || text_at(std.json.Value.parse(current) ?? .Null, ["stt", "words_folder"], "").trim() != folder { return FolderReport { changed: false, problem: "", skipped: [] } }
     }
-    let local = books[0]
-    let merged = merge(books)
-    let changed = encode(merged) != encode(local)
-    let text = "${encode(merged)}\n"
-    if changed {
-        try { std.sys.Fs.write_atomic(local_path, std.bytes.of_str(text))? } catch {
-            std.sys.IoError { kind, .. } => return FolderReport { changed: false, problem: "The word list file $local_path could not be saved ($kind).", skipped }
-        }
+    let outcome = try { std.sys.Fs.with_lock(lock_path_for(local_path), .Exclusive) { sync_local_locked(local_path, others.clone()) }? } catch {
+        std.sys.IoError { kind, .. } => return FolderReport { changed: false, problem: "The word list file $local_path could not be locked ($kind).", skipped }
     }
-    let own = std.path.join(folder, "thalvi-words-${merged.device}.json")
-    try { std.sys.Fs.write_atomic(own, std.bytes.of_str(text))? } catch {
-        std.sys.IoError { kind, .. } => return FolderReport { changed, problem: "The sync folder $folder could not be written ($kind).", skipped }
+    if !outcome.problem.is_empty() { return FolderReport { changed: false, problem: outcome.problem, skipped } }
+    let own = std.path.join(folder, "thalvi-words-${outcome.device}.json")
+    try { std.sys.Fs.write_atomic(own, std.bytes.of_str(outcome.text))? } catch {
+        std.sys.IoError { kind, .. } => return FolderReport { changed: outcome.changed, problem: "The sync folder $folder could not be written ($kind).", skipped }
     }
-    FolderReport { changed, problem: "", skipped }
+    FolderReport { changed: outcome.changed, problem: "", skipped }
 }
 
 /// The status file a folder worker leaves for the window.

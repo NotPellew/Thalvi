@@ -185,3 +185,45 @@ test "a failed first write leaves desktop.json unchanged and says why" {
     assert !problem.is_empty() && problem.contains("could not be saved")
     assert after == desktop && !words_there
 }
+
+test "random edits from three PCs merge the same in every order" {
+    let seed: u64 = 17
+    for round in 0..12u64 {
+        let books: Vec<Book> = []
+        for pc in 0..3u64 {
+            let records: Vec<Record> = []
+            for n in 0..4u64 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                let pick = seed % 9
+                let id = 1 + (seed / 9) % 4
+                let changed = 1 + (seed / 81) % 4
+                let deleted = pick == 0
+                let replacement = pick % 3 == 0
+                let word = if pick % 2 == 0 { "Tag" } else { "Zug" }
+                if replacement {
+                    records.push(Record { id: wrid(id), created: 1, changed, deleted, kind: .Replacement, heard: word, written: "Written" })
+                } else {
+                    records.push(Record { id: wrid(id), created: 1, changed, deleted, kind: .Word, word: word })
+                }
+            }
+            books.push(Book { device: wrid(100 + pc), records })
+        }
+        let wanted = normalized_book(merge(books.clone()))
+        for order in orders(3) {
+            let some: Vec<Book> = []
+            for at in order { some.push(books[at].clone()) }
+            assert normalized_book(merge(some)) == wanted
+        }
+        let _ = round
+    }
+}
+
+test "a replacement for an app in another case still loads and matches" {
+    let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [
+        Record { id: wrid(1), created: 1, changed: 1, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini 4 Neon", app: "t3 code" },
+        Record { id: wrid(2), created: 2, changed: 2, deleted: false, kind: .AppName, app: "t3 code", name: "t3code", class: true },
+    ] }
+    let desktop = r#"{"apps":{"T3 Code":{"classes":["old"],"input_keys":[]}}}"#
+    let rules = Rules.from_settings(effective(desktop, encode(book)))?
+    assert rules.format("use Neon", "t3code") == "use Gemini 4 Neon"
+}

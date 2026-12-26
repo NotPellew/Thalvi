@@ -138,10 +138,14 @@ test "app names follow edits to one app" {
         assert has_class && has_exec
         let changed = sync_app_names(added, "t3 code", ["newclass"], ["T3 Code.exe"], 200)?
         let live = app_names_of(changed)
-        assert live.len() == 2
-        let classes: Vec<str> = []
-        for r in live { if r.class { classes.push(r.name.clone()) } }
-        assert classes == ["newclass"]
+        assert live.len() == 3
+        assert live.any({ r => r.class && r.name == "t3code" })
+        assert live.any({ r => r.class && r.name == "newclass" })
+        let dropped = drop_app_names(changed, "t3 code", ["t3code"], [], 300)
+        let after = app_names_of(dropped)
+        assert after.len() == 2
+        assert !after.any({ r => r.name == "t3code" })
+        assert after.any({ r => r.class && r.name == "newclass" })
     }
 }
 
