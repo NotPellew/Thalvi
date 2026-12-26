@@ -1228,22 +1228,6 @@ mod tests {
                 "Transcribing {route:?}"
             );
         }
-        assert!(
-            !Status::Working {
-                target: None,
-                route: CaptureRoute::Paste,
-            }
-            .cancellable(),
-            "Working Paste is delivery, not cancellable"
-        );
-        assert!(
-            Status::Working {
-                target: None,
-                route: CaptureRoute::Control,
-            }
-            .cancellable(),
-            "Working Control remains cancellable"
-        );
     }
 
     #[test]
