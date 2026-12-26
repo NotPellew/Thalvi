@@ -197,6 +197,7 @@ gate_issue_sync() {
   step python3 .github/scripts/report-regressions.test.py
   step python3 .github/scripts/changed-tests.test.py
   step python3 .github/scripts/guard-changes.test.py
+  step python3 .github/scripts/before-push.test.py
 }
 
 # Needs Python pinned in .python-version.
