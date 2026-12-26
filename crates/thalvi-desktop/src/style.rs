@@ -264,9 +264,10 @@ fn sentence_ends(line: &str, ellipsis: bool, ordinals: bool) -> impl Iterator<It
         let (start, chunk) = chunks[index];
         let ending = chunk.trim_end_matches(CLOSING_QUOTES);
         let previous = index.checked_sub(1).map(|index| chunks[index].1);
-        let goes_on = chunks.get(index + 1).is_some_and(|&(_, next)| {
-            ordinals && is_number_with_period(ending) || is_abbreviation(previous, chunk, next)
-        });
+        let goes_on = ending.ends_with('.')
+            && chunks.get(index + 1).is_some_and(|&(_, next)| {
+                ordinals && is_number_with_period(ending) || is_abbreviation(previous, chunk, next)
+            });
         (!goes_on
             && !is_link(chunk)
             && (ending.ends_with(['.', '!', '?']) || ellipsis && ending.ends_with('…')))
@@ -736,6 +737,15 @@ mod tests {
             "We need e.g. apples from Dr. Smith.",
             "we need e.g. apples from Dr. Smith",
             "We need e.g. apples from Dr. Smith",
+        ),
+        (
+            "a question mark after an abbreviation",
+            "do you need milk, eggs, etc.? let me know.",
+            "en",
+            "do you need milk, eggs, etc.? let me know.",
+            "Do you need milk, eggs, etc.? Let me know.",
+            "do you need milk, eggs, etc.? let me know.",
+            "- Do you need milk, eggs, etc.?\n- Let me know",
         ),
         (
             "an english number ends its sentence",
