@@ -3,12 +3,13 @@
 
 use auto_launch::{AutoLaunch, WindowsEnableMode};
 use tauri::{Builder, Runtime};
-use windows_registry::{CURRENT_USER, HRESULT, Key, LOCAL_MACHINE};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
 use super::{APP_NAME, LOGIN_ARG};
 use crate::switch::Unavailable;
 
-const ERROR_FILE_NOT_FOUND: u32 = 2;
+/// The registry's `HRESULT` for a missing key or value.
+const NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -47,7 +48,7 @@ pub fn starts_for_every_user() -> bool {
 fn starts(hive: &Key) -> windows_registry::Result<bool> {
     match hive.open(RUN_KEY).and_then(|key| key.get_type(APP_NAME)) {
         Ok(_) => Ok(!toggled_off(hive)),
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND) => Ok(false),
+        Err(error) if error.code().0 == NOT_FOUND => Ok(false),
         Err(error) => Err(error),
     }
 }
