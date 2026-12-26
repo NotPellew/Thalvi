@@ -3,10 +3,12 @@
 
 use auto_launch::{AutoLaunch, WindowsEnableMode};
 use tauri::{Builder, Runtime};
-use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
+use windows_registry::{CURRENT_USER, HRESULT, Key, LOCAL_MACHINE};
 
 use super::{APP_NAME, LOGIN_ARG};
 use crate::switch::Unavailable;
+
+const ERROR_FILE_NOT_FOUND: u32 = 2;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -31,23 +33,23 @@ fn entry() -> Result<AutoLaunch, String> {
 
 /// Either hive's entry starts Thalvi. `auto-launch` would also let the machine's off toggle hide the
 /// user's own entry.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the Linux module's answer can fail"
-)]
 pub fn is_enabled<A>(_: &A) -> Result<bool, String> {
-    Ok(starts(CURRENT_USER) || starts_for_every_user())
+    starts(CURRENT_USER)
+        .and_then(|user| Ok(user || starts(LOCAL_MACHINE)?))
+        .map_err(|error| error.to_string())
 }
 
+/// An unreadable entry counts as none here; [`is_enabled`] then says why it cannot be read.
 pub fn starts_for_every_user() -> bool {
-    starts(LOCAL_MACHINE)
+    matches!(starts(LOCAL_MACHINE), Ok(true))
 }
 
-fn starts(hive: &Key) -> bool {
-    hive.open(RUN_KEY)
-        .and_then(|key| key.get_type(APP_NAME))
-        .is_ok()
-        && !toggled_off(hive)
+fn starts(hive: &Key) -> windows_registry::Result<bool> {
+    match hive.open(RUN_KEY).and_then(|key| key.get_type(APP_NAME)) {
+        Ok(_) => Ok(!toggled_off(hive)),
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn toggled_off(hive: &Key) -> bool {

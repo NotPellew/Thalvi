@@ -254,18 +254,19 @@ mod tests {
 
     use super::*;
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        /// Reports the entry as off however it is set.
+        IgnoresChanges,
+        Unreadable,
+    }
+
     /// An OS whose startup entry the test controls.
     #[derive(Default)]
-    #[expect(
-        clippy::struct_excessive_bools,
-        reason = "each one sets up a separate answer of the fake OS"
-    )]
     struct Fake {
         entry: Cell<bool>,
         refuse: Option<&'static str>,
-        /// Reports the entry as off however it is set.
-        ignores_changes: bool,
-        unreadable: bool,
+        fault: Option<Fault>,
         turned_off_in_system: bool,
         every_user: bool,
         unavailable: Option<Unavailable>,
@@ -276,7 +277,7 @@ mod tests {
 
     impl Registration for Fake {
         fn is_enabled(&self) -> Result<bool, String> {
-            if self.unreadable {
+            if self.fault == Some(Fault::Unreadable) {
                 return Err("the registry is locked".to_owned());
             }
             Ok(self.entry.get())
@@ -287,7 +288,7 @@ mod tests {
             if let Some(reason) = self.refuse {
                 return Err(reason.to_owned());
             }
-            self.entry.set(!self.ignores_changes);
+            self.entry.set(self.fault != Some(Fault::IgnoresChanges));
             Ok(())
         }
 
@@ -296,7 +297,7 @@ mod tests {
             if let Some(reason) = self.refuse {
                 return Err(reason.to_owned());
             }
-            self.entry.set(self.ignores_changes);
+            self.entry.set(self.fault == Some(Fault::IgnoresChanges));
             Ok(())
         }
 
@@ -369,7 +370,7 @@ mod tests {
             (
                 "not kept",
                 Fake {
-                    ignores_changes: true,
+                    fault: Some(Fault::IgnoresChanges),
                     ..Fake::default()
                 },
                 vec![
@@ -390,7 +391,7 @@ mod tests {
             (
                 "unreadable",
                 Fake {
-                    unreadable: true,
+                    fault: Some(Fault::Unreadable),
                     ..Fake::default()
                 },
                 vec![(
@@ -447,11 +448,11 @@ mod tests {
                 ..Fake::default()
             },
             Fake {
-                ignores_changes: true,
+                fault: Some(Fault::IgnoresChanges),
                 ..Fake::default()
             },
             Fake {
-                unreadable: true,
+                fault: Some(Fault::Unreadable),
                 ..Fake::default()
             },
         ] {
@@ -536,7 +537,7 @@ mod tests {
         );
 
         let ignored = Fake {
-            ignores_changes: true,
+            fault: Some(Fault::IgnoresChanges),
             ..Fake::default()
         };
         assert_eq!(
@@ -613,7 +614,7 @@ mod tests {
         assert_eq!(moved.machine_removals.get(), 0);
 
         let unreadable = Fake {
-            unreadable: true,
+            fault: Some(Fault::Unreadable),
             ..Fake::default()
         };
         assert_eq!(
