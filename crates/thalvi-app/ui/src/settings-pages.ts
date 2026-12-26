@@ -2336,11 +2336,8 @@ function speech(context: PageContext): SpeechRows {
 
   const writing = settings.writing;
   const chatProblem = note();
-  /** The source as shown: the draft choice until a server is saved, then what the config holds. */
-  const shownSource = (): "manual" | "local" =>
-    serverDraft ? "manual" : settings.writing?.local === true ? "local" : "manual";
   const sourceNote = el("p", { class: "note ok", role: "status", hidden: true }, "The model on this computer is still in use. Save a server address and model to switch to it.");
-  const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], shownSource(), (value) => {
+  const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], !serverDraft && writing?.local === true ? "local" : "manual", (value) => {
     serverDraft = value === "manual" && !(settings.writing?.url && settings.writing.model);
     const applied = serverDraft
       ? Promise.resolve()
@@ -2461,21 +2458,13 @@ function speech(context: PageContext): SpeechRows {
     const hasOpenings = (settings.writing?.openings ?? []).length > 0;
     const hasAppStyles = (settings.writing?.apps ?? []).length > 0;
     const local = settings.writing?.local === true;
-    const removeEndpoint = !local && url.trim() === "" && model.trim() === "";
-    if (removeEndpoint && (custom || hasOpenings || hasAppStyles || key !== "")) {
+    const noEndpoint = url.trim() === "" && model.trim() === "";
+    const removeEndpoint = !local && noEndpoint;
+    if ((removeEndpoint && (custom || hasOpenings || hasAppStyles || key !== "")) || (serverDraft && replaceKey && noEndpoint)) {
       return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
     }
-    if (!removeEndpoint && !local && (url.trim() === "" || model.trim() === "")) {
+    if ((serverDraft || !local) && (url.trim() === "") !== (model.trim() === "")) {
       return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
-    }
-    // While the server choice is unsaved, the page acts as manual for validation.
-    if (serverDraft) {
-      if (replaceKey && url.trim() === "" && model.trim() === "") {
-        return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
-      }
-      if ((url.trim() === "") !== (model.trim() === "")) {
-        return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
-      }
     }
     return apply((next) => {
       if (removeEndpoint) {
