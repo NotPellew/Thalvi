@@ -15,16 +15,20 @@ image=$1
 out=$2
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
+# shellcheck disable=SC2034 # read by the sourced spoken-endings-cases
 check=$root/.github/scripts/e2e/gnome/check
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 model_src=${THALVI_MODEL_CACHE:-${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models}
 probe=$(mktemp -d /var/tmp/t832.XXXXXX)
 run=
 victim_pid=
+# shellcheck disable=SC2034 # read by the sourced unmount-appimage
 mount_pid=
 mount_dir=
 
 mkdir -p "$out"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/spoken-endings-cases"
 export THALVI_RIG_BASE=${THALVI_RIG_BASE:-$probe/rig}
 

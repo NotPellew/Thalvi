@@ -15,9 +15,6 @@ repo=$scratch/repo
 mkdir -p "$repo/.github/scripts" "$repo/crates/thalvi-app/ui"
 cp "$script" "$repo/.github/scripts/gates"
 cd "$repo"
-git init -q .
-git config user.email test@test.test
-git config user.name test
 
 # Fake npm and node that record their arguments; node fails when FAKE_NODE_FAIL is set.
 bin=$scratch/bin
@@ -150,21 +147,7 @@ for arg in "$@"; do
   esac
 done
 EOF
-# Stub every other command gate_issue_sync runs so the gate reaches the linters.
-for cmd in apt-install.test.sh issue-refs.test.sh commit-msg.test.sh break-it.test.sh \
-    capped.test.sh gates.test.sh mutants-local.test.sh try.test.sh changed.test.sh \
-    appimage-smoke.test.sh; do
-  cat > "$lint_bin/$cmd" << 'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-  chmod +x "$lint_bin/$cmd"
-done
-cat > "$lint_bin/python3" << 'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-chmod +x "$lint_bin/pipx" "$lint_bin/uv" "$lint_bin/python3"
+chmod +x "$lint_bin/pipx" "$lint_bin/uv"
 
 export PATH="$lint_bin:$PATH" CALL_LOG=$scratch/lint-calls.log
 : > "$CALL_LOG"

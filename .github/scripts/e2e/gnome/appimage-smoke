@@ -20,6 +20,7 @@ out=$2
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
@@ -28,6 +29,7 @@ sentinel=THALVI-GNOME-SENTINEL-603
 probe=$(mktemp -d /var/tmp/t603.XXXXXX)
 run=
 victim_pid=
+# shellcheck disable=SC2034 # read by the sourced unmount-appimage
 mount_pid=
 mount_dir=
 mount_at=
@@ -64,7 +66,9 @@ copy_models() {
     local files=("$src"/nemotron_160ms.* "$src"/melspectrogram.onnx "$src"/embedding_model.onnx \
       "$src"/hey_thalvi*.onnx "$src"/hey_mycroft*.onnx)
     cp -a "${files[@]}" "$dst/"
-    [[ -d $src/openwakeword ]] && cp -a "$src/openwakeword" "$dst/"
+    if [[ -d $src/openwakeword ]]; then
+      cp -a "$src/openwakeword" "$dst/"
+    fi
   )
 }
 
@@ -151,6 +155,7 @@ image=$probe/Thalvi.AppImage
 sha256sum "$image" > "$out/package.sha256"
 cp "$wav_src" "$probe/dictation-feed.wav"
 if [[ -n ${THALVI_SPOKEN_ENDINGS_OUT:-} ]]; then
+  # shellcheck disable=SC1091 # sourced at runtime from the repository root
   source "$root/.github/scripts/e2e/gnome/spoken-endings-cases"
   prepare_spoken_endings_clips "$THALVI_SPOKEN_ENDINGS_OUT"
   printf '%s\n' '{"stt":{"entries":[{"kind":"on_device","id":"ci","name":"On this computer","active":true,"model":"nemotron_160ms"}]},"recordings":{"metrics":true,"text":true,"audio":false}}' > "$probe/desktop.json"
@@ -194,6 +199,7 @@ if [[ $models_copied == yes ]]; then
 fi
 
 "$image" --appimage-mount > "$probe/mount.out" 2>"$probe/mount.err" &
+# shellcheck disable=SC2034 # read by the sourced unmount-appimage
 mount_pid=$!
 mounted() {
   mount_dir=$(awk '/^\//{ print; exit }' "$probe/mount.out")

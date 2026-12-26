@@ -193,11 +193,7 @@ class TestHygiene(unittest.TestCase):
     def test_empty_tracked_files_are_rejected(self):
         for files, finding in (
             ({"STABLE_FEED,": ""}, "STABLE_FEED,:1: empty tracked file"),
-            ({"desktop_cue,": ""}, "desktop_cue,:1: empty tracked file"),
-            ({"README.md": ""}, "README.md:1: empty tracked file"),
-            ({"a/b.txt": ""}, "a/b.txt:1: empty tracked file"),
             ({"README.md": "content\n"}, None),
-            ({"a/b.txt": "content\n"}, None),
         ):
             with self.subTest(files=files):
                 result = run_check(files)

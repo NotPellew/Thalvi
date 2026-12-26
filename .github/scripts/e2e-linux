@@ -42,8 +42,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 fake_asr=$root/.github/scripts/e2e/fake-asr
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/interrupts"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/endings"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
@@ -62,12 +65,14 @@ fake_python=${THALVI_E2E_PYTHON:-python3}
 probe=$(mktemp -d /tmp/t568.XXXXXX)
 appimages=$probe/appimages
 run=
+# shellcheck disable=SC2034 # read by the sourced unmount-appimage
 mount_pid=
 mount_dir=
 mount_at=
 cur_tag=
 
 mkdir -p "$out" "$appimages"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/speech"
 export THALVI_RIG_BASE=$probe/rig
 export THALVI_RIG_APPIMAGES=$appimages
@@ -106,7 +111,9 @@ copy_models() {
     local files=("$src"/nemotron_160ms.* "$src"/melspectrogram.onnx "$src"/embedding_model.onnx \
       "$src"/hey_thalvi*.onnx "$src"/hey_mycroft*.onnx)
     cp -a "${files[@]}" "$dst/"
-    [[ -d $src/openwakeword ]] && cp -a "$src/openwakeword" "$dst/"
+    if [[ -d $src/openwakeword ]]; then
+      cp -a "$src/openwakeword" "$dst/"
+    fi
   )
 }
 
@@ -280,6 +287,7 @@ findmnt -rn -M /tmp/appimages -o TARGET,SOURCE,FSTYPE,OPTIONS > /tmp/out/unmount
   cp "$run/out/unmounted-$tag.txt" "$out/appimages-bind-$tag.txt"
   grep -Fq "$appimages" "$out/appimages-bind-$tag.txt"
   mount_dir=
+  # shellcheck disable=SC2034 # read by the sourced unmount-appimage
   mount_pid=
 }
 
@@ -584,6 +592,7 @@ endings_config=$probe/desktop-endings.json
 printf '%s\n' "{\"wake\":{\"enabled\":true},\"recordings\":{\"metrics\":true},\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"ci\",\"name\":\"On this computer\",\"active\":true,\"model\":\"nemotron_160ms\"}]},\"keys\":[{\"action\":\"dictate\",\"mode\":\"hold\",\"key\":\"F9\"},{\"action\":\"write\",\"mode\":\"hold\",\"key\":\"F10\"}],\"writing\":{\"url\":\"http://127.0.0.1:$openai_port/v1\",\"model\":\"fake\"}}" > "$endings_config"
 mount_image sixth
 start_app sixth "$endings_config"
+# shellcheck disable=SC2034 # read by the sourced hyprland/endings
 submit_pause=2.5
 await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
 await 20 "the victim terminal to take focus" victim_focused
