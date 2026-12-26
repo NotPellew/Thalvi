@@ -86,9 +86,10 @@ cur_tag=
 # missing toolchain fails fast.
 build_classless() {
   local xml=$root/.github/scripts/e2e/hyprland/xdg-shell.xml out=$probe/classless-build
-  command -v wayland-scanner > /dev/null && command -v cc > /dev/null \
-    && pkg-config --exists wayland-client \
-    || { echo "the classless tool needs wayland-scanner, cc and the wayland-client dev files" >&2; exit 1; }
+  if ! { command -v wayland-scanner && command -v cc && pkg-config --exists wayland-client; } > /dev/null; then
+    echo "the classless tool needs wayland-scanner, cc and the wayland-client dev files" >&2
+    exit 1
+  fi
   mkdir -p "$out"
   wayland-scanner client-header "$xml" "$out/xdg-shell-protocol.h"
   wayland-scanner private-code "$xml" "$out/xdg-shell-protocol.c"
