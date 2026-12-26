@@ -1,5 +1,6 @@
 //! Learns from the user's cleanup of a pasted dictation through one text field.
 
+use std::cmp::Reverse;
 use std::ops::ControlFlow;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -246,6 +247,10 @@ fn key(word: &str) -> &str {
     word.trim_matches(not_word)
 }
 
+fn first_letter(word: &str) -> Option<char> {
+    word.chars().flat_map(char::to_lowercase).next()
+}
+
 /// One run of changed words, with the span it replaced.
 struct Edit<'a> {
     heard: Vec<&'a str>,
@@ -253,44 +258,66 @@ struct Edit<'a> {
     wrote_start: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Match,
+    Substitute,
+    Drop,
+    Add,
+}
+
 fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
     let (before, after) = (heard.len(), wrote.len());
-    let mut table = vec![vec![0usize; after + 1]; before + 1];
-    for i in (0..before).rev() {
-        for j in (0..after).rev() {
-            table[i][j] = if key(heard[i]) == key(wrote[j]) {
-                table[i + 1][j + 1] + 1
+    // The smallest cell wins: most shared words, fewest steps, fewest replacements that change the
+    // first letter, since a corrected name is usually a respelling, then the `Step` order.
+    let mut table = vec![vec![(Reverse(0usize), 0usize, 0usize, Step::Add); after + 1]; before + 1];
+    for (i, row) in table.iter_mut().enumerate().skip(1) {
+        row[0] = (Reverse(0), i, 0, Step::Drop);
+    }
+    for (j, cell) in table[0].iter_mut().enumerate().skip(1) {
+        *cell = (Reverse(0), j, 0, Step::Add);
+    }
+    for i in 1..=before {
+        for j in 1..=after {
+            let (old, new) = (key(heard[i - 1]), key(wrote[j - 1]));
+            let (Reverse(shared), steps, unlike, _) = table[i - 1][j - 1];
+            let diagonal = if old == new {
+                (Reverse(shared + 1), steps, unlike, Step::Match)
             } else {
-                table[i + 1][j].max(table[i][j + 1])
+                let unlike = unlike + usize::from(first_letter(old) != first_letter(new));
+                (Reverse(shared), steps + 1, unlike, Step::Substitute)
             };
+            let (shared, steps, unlike, _) = table[i - 1][j];
+            let up = (shared, steps + 1, unlike, Step::Drop);
+            let (shared, steps, unlike, _) = table[i][j - 1];
+            let left = (shared, steps + 1, unlike, Step::Add);
+            table[i][j] = diagonal.min(up).min(left);
         }
     }
     let mut ops: Vec<(usize, bool, bool)> = Vec::new();
     let (mut i, mut j) = (before, after);
-    while i > 0 && j > 0 {
-        if key(heard[i - 1]) == key(wrote[j - 1]) {
-            ops.push((i - 1, false, false));
-            i -= 1;
-            j -= 1;
-        } else {
-            let tie = table[i - 1][j] == table[i][j - 1];
-            let heard_matches_later = wrote[..j].iter().any(|word| key(word) == key(heard[i - 1]));
-            if table[i - 1][j] > table[i][j - 1] || (tie && !heard_matches_later) {
+    while i > 0 || j > 0 {
+        match table[i][j].3 {
+            Step::Match => {
+                ops.push((i - 1, false, false));
+                i -= 1;
+                j -= 1;
+            }
+            Step::Substitute => {
+                ops.push((i - 1, true, false));
+                ops.push((j - 1, false, true));
+                i -= 1;
+                j -= 1;
+            }
+            Step::Drop => {
                 ops.push((i - 1, true, false));
                 i -= 1;
-            } else {
+            }
+            Step::Add => {
                 ops.push((j - 1, false, true));
                 j -= 1;
             }
         }
-    }
-    while i > 0 {
-        i -= 1;
-        ops.push((i, true, false));
-    }
-    while j > 0 {
-        j -= 1;
-        ops.push((j, false, true));
     }
     ops.reverse();
 
