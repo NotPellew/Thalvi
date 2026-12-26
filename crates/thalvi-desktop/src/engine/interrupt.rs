@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::live::{Done, Interruption, Live, Release, Stop};
 use super::{CaptureOutcome, CuePlayer, Engine, FrameSource, WakeDetector, until};
 use crate::audio::AudioError;
-use crate::capture::has_words;
+use crate::capture::{CaptureRoute, has_words};
 use crate::frame::Queued;
 use crate::metrics::{Dictation, Event};
 use crate::recognizer::{Recognizer, RecognizerError, RecognizerEvent, RecognizerSession};
@@ -95,10 +95,11 @@ where
         (done, decided): (Done, Instant),
         live: Option<Live<R::Session>>,
         dictation: &Dictation,
+        route: Option<CaptureRoute>,
     ) -> CaptureOutcome {
         let accepted = matches!(done, Done::Accepted(_));
         let cancel = Arc::clone(&self.cancel_tx);
-        let mut concluded = pin!(self.conclude(done, decided, live, dictation));
+        let mut concluded = pin!(self.conclude(done, decided, live, dictation, route));
         tokio::select! {
             biased;
             outcome = &mut concluded => return outcome,

@@ -229,6 +229,63 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_press_right_after_a_tap_dictates_and_is_not_refused() {
+    use thalvi_desktop::recognizer::RecognizerEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            // How long after the tap's release the key goes down again.
+            for gap in [0, 20, 80] {
+                let mut script = FedRun::start(false, false);
+                yield_until("listening did not start", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                let key = script.link.hold_input();
+                key.set(true);
+                status_until(&mut script.status, "the tap did not start", |status| {
+                    matches!(status, Status::Starting { .. })
+                })
+                .await;
+                key.set(false);
+                if gap > 0 {
+                    status_until(&mut script.status, "the tap was not told", |status| {
+                        matches!(status, Status::Failed { headline, .. }
+                            if headline == "Key released too soon")
+                    })
+                    .await;
+                    tokio::time::sleep(Duration::from_millis(gap)).await;
+                }
+                script.server.connect_again();
+                script.server.ready();
+                key.set(true);
+                status_until(
+                    &mut script.status,
+                    "the press after the tap started nothing",
+                    |status| matches!(status, Status::Capturing { .. }),
+                )
+                .await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Final("Hello".to_owned())));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                key.set(false);
+                pump_until("the dictation was not pasted", || {
+                    script.pasted() == ["Hello"]
+                })
+                .await;
+                status_until(&mut script.status, "the paste was not told", |status| {
+                    matches!(status, Status::Done { notice, .. } if notice == "Delivered.")
+                })
+                .await;
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
     let overlay_failure = || Failure {
         kind: FailureKind::Other,

@@ -163,6 +163,27 @@ launch_held() {
   echo $! > "$pidfile"
 }
 
+# Whether PID is still the holder of run R: once a holder has ended, another process can get its number.
+# Every holder's command line binds the run's runtime directory.
+holds() {
+  local name; name=$(realpath -- "$1")
+  grep -qF -- "/${name##*/}/rt" "/proc/$2/cmdline" 2>/dev/null
+}
+
+# Stops the holder of run R recorded in PIDFILE. The record stays while the holder does, so it can be retried.
+# Liveness is `holds`, not `kill -0`, which also fails for a holder this shell may not signal.
+stop_holder() {
+  local r=$1 pidfile=$2 pid
+  [ -s "$pidfile" ] || return 0
+  IFS= read -r pid < "$pidfile"
+  if holds "$r" "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 50); do holds "$r" "$pid" || break; sleep 0.1; done
+    ! holds "$r" "$pid" || die "could not stop process $pid of $r"
+  fi
+  : > "$pidfile"
+}
+
 # The sockets in the run's private runtime dir: the outer (kwin) and inner (Hyprland) displays.
 outer_display() { cat "$1/outer.display"; }
 inner_display() { cat "$1/inner.display"; }
@@ -426,6 +447,10 @@ link_models() {
 }
 
 cmd_up() {
+  # A developer whose desktop an agent must not be able to end writes this file, saying where runs go instead.
+  local home=${HOME:-$(getent passwd "$UID_NUM" | cut -d: -f6)}
+  local refusal=$home/.config/thalvi-rig/refuse
+  [ ! -e "$refusal" ] || die "up: this account refuses rig runs ($refusal): $(cat "$refusal")"
   local size=1920x1080 gnome=0 mic=0 offline=0 software=0 models=
   while [ $# -gt 0 ]; do
     case $1 in
@@ -652,11 +677,7 @@ cmd_app_stop() {
   local r=$1
   # Only a process of the compositor's PID namespace can signal the hosted app, so Hyprland runs the pkill.
   [ ! -e "$r/app.hosted" ] || { run_hypr "$r" dispatch exec "pkill -x app-bin" > /dev/null; rm -f "$r/app.hosted"; sleep 2; }
-  [ -s "$r/app.pid" ] || return 0
-  local pid; pid=$(cat "$r/app.pid")
-  kill "$pid" 2>/dev/null || true
-  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-  : > "$r/app.pid"
+  stop_holder "$r" "$r/app.pid"
 }
 
 # A terminal that stores every byte typed into it, so what dictation typed can be read back. Hyprland starts it,
@@ -672,12 +693,7 @@ cmd_down() {
   local r=$1
   # A hosted app shares the compositor's PID namespace and stops with it.
   [ -e "$r/app.hosted" ] || cmd_app_stop "$r"
-  if [ -s "$r/compositor.pid" ]; then
-    local pid; pid=$(cat "$r/compositor.pid")
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    : > "$r/compositor.pid"
-  fi
+  stop_holder "$r" "$r/compositor.pid"
   echo "down: $r (evidence stays in $r/out)"
 }
 

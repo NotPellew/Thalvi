@@ -113,6 +113,21 @@ fn ending_notice(idle: Duration, listener: EndingListener) -> String {
     }
 }
 
+impl CaptureOutcome {
+    /// Whether the capture ended with nothing said, as after a slip on the key: nothing is
+    /// delivered, so a key pressed since starts the next capture.
+    #[must_use]
+    pub fn heard_nothing(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                error: CaptureError::HoldTooShort | CaptureError::NothingHeard,
+                recoverable_text: None,
+            }
+        )
+    }
+}
+
 impl CaptureError {
     /// A short name for the metrics, without any text.
     #[must_use]
