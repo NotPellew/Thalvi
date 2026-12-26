@@ -412,14 +412,14 @@ impl<S: Rig> Runner<S> {
             Control::HoldKeyFailed(notice) => self.hold_problem = Some(notice),
             Control::HoldKeyWorks => {
                 self.hold_problem = None;
-                if self.publisher.hold_failed() {
+                if self.publisher.failed_with("Hold key unavailable") {
                     self.publisher.mode(self.resting_mode());
                 }
             }
             Control::CommandKeyFailed(notice) => self.command_problem = Some(notice),
             Control::CommandKeyWorks => {
                 self.command_problem = None;
-                if self.publisher.command_failed() {
+                if self.publisher.failed_with("Control key unavailable") {
                     self.publisher.mode(self.resting_mode());
                 }
             }
@@ -476,7 +476,9 @@ impl<S: Rig> Runner<S> {
     fn overlay(&mut self, failure: Option<Failure>) {
         match failure {
             Some(failure) if !self.publisher.failed() => self.fail(failure),
-            None if self.publisher.overlay_failed() => self.publisher.mode(self.resting_mode()),
+            None if self.publisher.failed_with("Status overlay unavailable") => {
+                self.publisher.mode(self.resting_mode());
+            }
             _ => {}
         }
     }

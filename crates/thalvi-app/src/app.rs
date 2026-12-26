@@ -34,7 +34,7 @@ use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
 use crate::exit;
-use crate::key_watch::{save_keys, watch_command, watch_hold_keys};
+use crate::key_watch::{replace_command, save_keys, watch_command, watch_hold_keys};
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
@@ -516,12 +516,15 @@ impl AppState {
         )?;
         drop(watch);
         if let Some(next) = command {
-            self.link.command.enable(false);
-            *self
-                .command_watch
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = next;
-            self.link.command.enable(config.desktop_control);
+            replace_command(
+                &mut self
+                    .command_watch
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+                next,
+                &self.link,
+                config.desktop_control,
+            );
         }
         self.apply(config, crate::runner::needs_rebuild(current, config));
         Ok(())

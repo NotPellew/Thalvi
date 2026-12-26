@@ -179,8 +179,8 @@ impl Publisher {
         )
     }
 
-    /// Whether the status shows an overlay failure, which recovery may clear.
-    pub(super) fn overlay_failed(&self) -> bool {
+    /// Whether the status shows the failure with this `headline`, which recovery may clear.
+    pub(super) fn failed_with(&self, headline: &str) -> bool {
         matches!(
             &self
                 .state
@@ -188,31 +188,7 @@ impl Publisher {
                 .unwrap_or_else(PoisonError::into_inner)
                 .view
                 .mode,
-            Mode::Failed(failure) if failure.headline == "Status overlay unavailable"
-        )
-    }
-
-    pub(super) fn hold_failed(&self) -> bool {
-        matches!(
-            &self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view
-                .mode,
-            Mode::Failed(failure) if failure.headline == "Hold key unavailable"
-        )
-    }
-
-    pub(super) fn command_failed(&self) -> bool {
-        matches!(
-            &self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view
-                .mode,
-            Mode::Failed(failure) if failure.headline == "Control key unavailable"
+            Mode::Failed(failure) if failure.headline == headline
         )
     }
 

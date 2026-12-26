@@ -330,11 +330,8 @@ struct Shared<R> {
     binds: Arc<[Bind]>,
     state: Mutex<State>,
     tell: Box<dyn Fn(HoldReport) + Send + Sync>,
-    /// What the binds report, for messages: "the hold keys" or "the Control key".
+    /// What the binds report, for messages: "hold keys" or "Control key".
     what: &'static str,
-    /// The subject and verb for "does not work" messages: "The hold keys do not work" or
-    /// "The Control key does not work".
-    what_not_working: &'static str,
 }
 
 impl<R: CommandRunner> Shared<R> {
@@ -410,7 +407,7 @@ impl<R: CommandRunner> Shared<R> {
             )));
         }
         Err(HostError::NothingTyped(format!(
-            "Hyprland would not bind {}: {}.",
+            "Hyprland would not bind the {}: {}.",
             self.what,
             refusal.trim_end_matches('.')
         )))
@@ -516,8 +513,8 @@ impl<R: CommandRunner> Shared<R> {
                 (self.tell)(HoldReport::Working);
             }
             Err(error) => (self.tell)(HoldReport::Problem(format!(
-                "{error} {} until that is fixed and Hyprland reloads its config again.",
-                self.what_not_working
+                "{error} The {} will not work until that is fixed and Hyprland reloads its config again.",
+                self.what
             ))),
         }
     }
@@ -634,8 +631,7 @@ pub(super) fn bind<R: CommandRunner + 'static>(
         wanted(exe, keys)?.into(),
         events,
         tell,
-        "the hold keys",
-        "The hold keys do not work",
+        "hold keys",
     ))
 }
 
@@ -666,8 +662,7 @@ pub(super) fn bind_control<R: CommandRunner + 'static>(
         vec![bind].into(),
         events,
         tell,
-        "the Control key",
-        "The Control key does not work",
+        "Control key",
     ))
 }
 
@@ -681,7 +676,6 @@ fn watch<R: CommandRunner + 'static>(
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
     what: &'static str,
-    what_not_working: &'static str,
 ) -> HoldSource {
     let shared = Arc::new(Shared {
         run,
@@ -690,7 +684,6 @@ fn watch<R: CommandRunner + 'static>(
         state: Mutex::new(State::Waiting),
         tell: Box::new(tell),
         what,
-        what_not_working,
     });
     let refusal = match shared.install() {
         Ok(()) => {
@@ -1639,7 +1632,7 @@ mod tests {
         *hypr.binds.lock().unwrap() = vec![conflict];
         events.write_all(b"configreloaded>>\n").unwrap();
         assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Problem(
-            "Hyprland already binds F9 to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them. The hold keys do not work until that is fixed and Hyprland reloads its config again.".to_owned()
+            "Hyprland already binds F9 to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them. The hold keys will not work until that is fixed and Hyprland reloads its config again.".to_owned()
         ));
         assert_eq!(&hypr.commands()[before..], ["hyprctl -j binds"]);
         assert_eq!(hypr.bound().len(), 1);

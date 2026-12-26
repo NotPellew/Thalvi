@@ -3,7 +3,7 @@
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::host::{Desktop, HoldSource, HoldWatch, HostError};
 
-use crate::runner::EngineLink;
+use crate::runner::{Control, EngineLink};
 
 /// What watching the hold keys came to.
 #[derive(Default)]
@@ -55,6 +55,20 @@ pub(crate) fn watch_command(config: &DesktopConfig, link: &EngineLink, keeping: 
         ),
         keeping,
     )
+}
+
+/// Puts the `next` Control key watch, or none, in place of `previous` after an accepted change.
+/// The old key's problem goes first, so one that dropping `previous` reports is still told.
+pub(crate) fn replace_command(
+    previous: &mut Option<HoldWatch>,
+    next: Option<HoldWatch>,
+    link: &EngineLink,
+    enabled: bool,
+) {
+    link.command.enable(false);
+    link.send(Control::CommandKeyWorks);
+    *previous = next;
+    link.command.enable(enabled);
 }
 
 fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
