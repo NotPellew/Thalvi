@@ -188,7 +188,7 @@ impl Publisher {
                 .unwrap_or_else(PoisonError::into_inner)
                 .view
                 .mode,
-            Mode::Failed(failure) if failure.headline == "Status overlay unavailable"
+            Mode::Failed(failure) if failure.is_overlay()
         )
     }
 

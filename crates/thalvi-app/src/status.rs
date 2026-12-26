@@ -212,6 +212,11 @@ impl Failure {
             kind: FailureKind::Other,
         }
     }
+
+    /// Whether the status overlay failed, which its recovery clears.
+    pub(crate) fn is_overlay(&self) -> bool {
+        self.headline == "Status overlay unavailable"
+    }
 }
 
 /// The latest failure the status showed. Only a newer failure replaces it, so it outlives the
@@ -263,10 +268,7 @@ impl LastError {
     /// Drops the overlay failure once the surface is showing again.
     pub fn clear_overlay(&self) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if held
-            .as_ref()
-            .is_some_and(|failure| failure.headline == "Status overlay unavailable")
-        {
+        if held.as_ref().is_some_and(Failure::is_overlay) {
             *held = None;
         }
     }

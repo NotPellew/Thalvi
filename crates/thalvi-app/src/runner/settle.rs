@@ -61,6 +61,7 @@ impl<S: Rig> Runner<S> {
                 key,
                 publisher,
                 hold_problem,
+                unshown,
                 learning,
                 watch_enabled,
                 watch_cancel,
@@ -78,6 +79,7 @@ impl<S: Rig> Runner<S> {
                 return Flow::Continue;
             };
             requests.hold_problem = hold_problem.take();
+            requests.unshown = unshown.take();
             let outcome = Box::pin(drive(
                 engine.capture(frames, window),
                 control,
@@ -202,6 +204,7 @@ impl<S: Rig> Runner<S> {
         self.publisher.mode(Mode::Idle);
         let mut requests = Requests {
             hold_problem: self.hold_problem.take(),
+            unshown: self.unshown.take(),
             ..Requests::default()
         };
         let audio = self.config.audio.clone();
@@ -319,6 +322,7 @@ impl<S: Rig> Runner<S> {
             self.pending = Some(config);
         }
         self.hold_problem = requests.hold_problem;
+        self.unshown = requests.unshown;
         if requests.quit {
             return Flow::Quit;
         }
