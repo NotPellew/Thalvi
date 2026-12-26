@@ -173,7 +173,7 @@ gate_speech() {
   in_dir speech/asr uv run --frozen pytest
 }
 
-# Needs pipx, uv, git, perl and python3.
+# Needs pipx, uv, git, jq, perl and python3.
 gate_issue_sync() {
   mapfile -t scripts < <(shell_scripts)
   step "${SHELLCHECK[@]}" "${scripts[@]}"
@@ -187,6 +187,7 @@ gate_issue_sync() {
   step .github/scripts/capped.test.sh
   step .github/scripts/gates.test.sh
   step .github/scripts/mutants-local.test.sh
+  step .github/scripts/perf-ab.test.sh
   step .github/scripts/try.test.sh
   step python3 .github/scripts/mutants-timeout.test.py
   step python3 .github/scripts/heavy-range.test.py
@@ -223,11 +224,9 @@ gate_release() {
   step .github/scripts/dev-build.test.sh
 }
 
-# The hash checks need Python pinned in .python-version, standard library only. Each formal skill a run
-# selects (.agents/skills/formal-*) names what its checker needs.
+# Needs Python pinned in .python-version, standard library only. Each formal skill a run selects
+# (.agents/skills/formal-*) names what its checker needs.
 gate_formal() {
-  step python3 .github/scripts/formal-source-hashes.py
-  step python3 .github/scripts/formal-source-hashes.test.py
   step python3 .github/scripts/formal-checks.test.py
   step python3 .github/scripts/formal-checks.py
 }

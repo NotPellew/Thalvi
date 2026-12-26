@@ -40,8 +40,8 @@ Four properties, each checked on the real code:
 
 ## Covers
 
-[source.json](source.json) records a hash of each mapped item in `hold.rs`. Matching hashes
-establish synchronization only, not that the event model fits.
+[source.json](source.json) lists the mapped items in `hold.rs`. A PR that changes one runs this
+check; whether the event model still fits is for its author to judge.
 
 Covers: crates/thalvi-desktop/src/hold.rs '.agents/skills/formal-hold-keys/**'
 
@@ -90,7 +90,7 @@ Linux build prerequisites listed in `.github/scripts/gates`. Nothing is installe
 It runs 4,220,208 bounded scenarios, every family once per mode and second action. Each run has a 600 s limit and
 prints `EVIDENCE=...`; `harness.txt` there holds the full output. Exit 0 prints
 `PASS`; exit 1 prints each broken property's shortest counterexample as numbered
-steps, then `FAIL`; exit 2 prints `BLOCKED` for source drift, a build failure or
+steps, then `FAIL`; exit 2 prints `BLOCKED` for a build failure or
 a timeout. A PASS also requires Cargo exit 0 and a positive scenario count;
 contradictory output or a failed process is BLOCKED. The current result is exit 0
 with `PASS`. Never turn a failure into a pass.
@@ -134,11 +134,11 @@ to make a run pass.
 
 ## When the covered code changes
 
-1. Run `python3 .github/scripts/formal-source-hashes.py`; it names each mapped item
-   that changed. Read those items and their diff since the last commit that changed
-   `source.json` (`git log -1 --format=%H -- .agents/skills/formal-hold-keys/source.json`).
-   A new function that reads or writes the key state is mapped by adding its name with an
-   empty hash. Check whether the change alters what the harness assumes: the two rows and their
+1. Commit, then run `EVENT=pull_request BASE=origin/main HEAD=HEAD python3 .github/scripts/formal-checks.py --plan`;
+   it names each listed item that changed, as the job summary of the PR's `formal` job does.
+   Read those items and their diff. A new function that reads or writes the key state is mapped
+   by adding its name to `source.json`. The command fails on a renamed or deleted item until
+   `source.json` follows. Check whether the change alters what the harness assumes: the two rows and their
    `key`/`set`/`set_write` entry points, a look being `is_over` then `take` then
    `take_lost`, the 1 s overtake window (real wall time, not a fake clock), which
    arrivals Hyprland or the hook can produce per mode, and which presses the
@@ -152,17 +152,14 @@ to make a run pass.
 3. Change a property only for a promise that changed on purpose, with evidence
    (a doc comment, test, `decisions/` entry or commit message), and record the
    old wording, the new wording and that evidence here.
-4. Only after confirming the harness describes the changed items, run
-   `python3 .github/scripts/formal-source-hashes.py --update formal-hold-keys` and commit
-   `source.json` with the code change.
-5. Run the check and `--self-test`. After a fix, every property must report
+4. Run the check and `--self-test`. After a fix, every property must report
    `HOLDS`. Add a `MUTATIONS` entry that reproduces the original failure.
 
 To prove this recipe, in a throwaway worktree make a release while the key is
 up leave the phase `Up` instead of `Overtaken(Instant::now())` in
-`HoldInput::step` (the `NoOvertakeCredit` mutation). The unchanged recipe must
-first report `SOURCE DRIFT`. The diff changes no assumption of the harness, so
-refresh the hash and rerun: the check must report
+`HoldInput::step` (the `NoOvertakeCredit` mutation) and commit. The command in step 1 must
+name `HoldInput::step`. The diff changes no assumption of the harness, so
+the check must report
 `COUNTEREXAMPLE HoldFollowsItsKey` with a tap whose release overtook its press.
 Remove the worktree and confirm the checkout is unchanged.
 
