@@ -219,6 +219,7 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one row per case")]
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
     let log = "send the log";
