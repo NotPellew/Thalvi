@@ -34,16 +34,9 @@ MUTATIONS = {
 }
 
 
-def source_check():
+def cache_check():
     if CACHE.is_relative_to(ROOT):
         raise RuntimeError('XDG_CACHE_HOME must point outside the repository')
-    drift = subprocess.run(
-        [sys.executable, str(ROOT / '.github/scripts/formal-source-hashes.py'), '--skill', SKILL.name],
-        capture_output=True, text=True,
-    )
-    if drift.returncode != 0:
-        raise RuntimeError('SOURCE DRIFT: read the skill, update the harness from the changed items, '
-                           'then update source.json:\n' + drift.stderr.strip())
 
 
 def apply_mutation(root, original, mutation):
@@ -119,7 +112,7 @@ def main():
     parser.add_argument('--self-test', action='store_true',
                         help='check that each mutation of hold.rs breaks its property')
     args = parser.parse_args()
-    source_check()
+    cache_check()
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-formal-hold-', dir='/var/tmp'))
     print(f'EVIDENCE={evidence}', flush=True)
     if args.self_test:

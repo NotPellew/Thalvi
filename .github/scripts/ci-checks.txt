@@ -16,7 +16,6 @@ guards-explained|before push||@guard-changes
 # Each names its own check so a failure is reported under the right name;
 # the pre-push hook runs all of them with no argument.
 cargo-fmt|before push||.github/scripts/quick-checks cargo-fmt
-formal-source-hashes.py|before push||.github/scripts/quick-checks formal-source-hashes.py
 rust-layout|before push||.github/scripts/quick-checks rust-layout
 lint-exceptions|before push||.github/scripts/quick-checks lint-exceptions
 test-hygiene|before push||.github/scripts/quick-checks test-hygiene
@@ -54,9 +53,9 @@ changed-tests.test.py|CI only|takes up to 6 s on Linux and 43 s in Git Bash on W
 changed.test.sh|CI only|takes 26 to 42 s on Linux|.github/scripts/changed.test.sh
 dev-build.test.sh|CI only|needs jq|.github/scripts/dev-build.test.sh
 formal-checks.test.py|CI only|takes 23 s on Linux and fails on Windows|python3 .github/scripts/formal-checks.test.py
-formal-source-hashes.test.py|CI only|takes 5 to 13 s on Linux|python3 .github/scripts/formal-source-hashes.test.py
 guard-changes.test.py|CI only|takes up to 8 s on Linux and 49 s in Git Bash on Windows|python3 .github/scripts/guard-changes.test.py
 mutants-local.test.sh|CI only|runs only on Linux, like mutants-local|.github/scripts/mutants-local.test.sh
+perf-ab.test.sh|CI only|needs jq|.github/scripts/perf-ab.test.sh
 pre-push.test.sh|CI only|takes 3 s on Linux and 25 s in Git Bash on Windows|.github/scripts/pre-push.test.sh
 release-gate.test.sh|CI only|needs jq|.github/scripts/release-gate.test.sh
 report-regressions.test.py|CI only|takes 4 s on Linux and fails on Windows|python3 .github/scripts/report-regressions.test.py

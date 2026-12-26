@@ -51,7 +51,7 @@ SHARED_NAMES = {
 
 # The code checks quick-checks runs, each marked "before push" in ci-checks.txt.
 QUICK_CHECK_NAMES = frozenset({
-    "cargo-fmt", "formal-source-hashes.py", "rust-layout", "lint-exceptions", "test-hygiene",
+    "cargo-fmt", "rust-layout", "lint-exceptions", "test-hygiene",
 })
 
 

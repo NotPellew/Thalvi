@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the quick code checks shared by .githooks/pre-push and .github/scripts/before-push:
-# format, formal source map, Rust layout, lint exceptions, test hygiene.
+# format, Rust layout, lint exceptions, test hygiene.
 # With no argument, runs all of them (the pre-push hook). With one argument, runs
 # only that check (before-push gives each entry its own command so a failure is
 # reported under the right name). Prints each failure and any skip notice, and
@@ -21,7 +21,7 @@ run_check() {
         return 77
       fi
       ;;
-    formal-source-hashes.py|rust-layout|lint-exceptions|test-hygiene)
+    rust-layout|lint-exceptions|test-hygiene)
       if command -v python3 >/dev/null 2>&1; then
         python3 ".github/scripts/$1"
       else
@@ -40,11 +40,11 @@ if [ $# -eq 0 ]; then
   status=0
   run_check cargo-fmt || [ $? -eq 77 ] || status=1
   if command -v python3 >/dev/null 2>&1; then
-    for check in formal-source-hashes.py rust-layout lint-exceptions test-hygiene; do
+    for check in rust-layout lint-exceptions test-hygiene; do
       run_check "$check" || status=1
     done
   else
-    echo "quick-checks: python3 is not installed, so formal source maps, Rust layout, lint exceptions and test hygiene were not checked" >&2
+    echo "quick-checks: python3 is not installed, so Rust layout, lint exceptions and test hygiene were not checked" >&2
   fi
   exit "$status"
 fi

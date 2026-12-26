@@ -50,9 +50,9 @@ sends two settings requests at once reaches it without the user, because
 
 ## Covers
 
-[source.json](source.json) records a hash of each mapped item,
-so a changed item cannot silently reuse this model.
-Matching hashes establish synchronization only, not correctness of the model.
+[source.json](source.json) lists the mapped items. A PR that changes one runs
+this check; whether the model still describes the changed item is for its
+author to judge.
 
 Covers: crates/thalvi-app/src/settings.rs crates/thalvi-desktop/src/private.rs crates/thalvi-app/src/commands.rs crates/thalvi-app/src/app.rs crates/thalvi-app/src/agent.rs crates/thalvi-desktop/src/host/channel.rs crates/thalvi-desktop/src/host/windows/pipe.rs '.agents/skills/formal-config-save/**'
 | Code | Model action and boundary |
@@ -96,7 +96,7 @@ and keeps TLC's output there, outside the checkout. Each counterexample prints
 as numbered steps naming the writer (Settings save, agent settings change, login
 switch) and the action from the table. Exit 0 prints `PASS`; exit 1 prints
 `COUNTEREXAMPLE <invariant>` for each broken one, then `FAIL`; exit 2 prints
-`BLOCKED` for source drift, a tool error or a timeout. The current result is
+`BLOCKED` for a tool error or a timeout. The current result is
 exit 0. Never turn a failure into a pass.
 
 After changing the verification, check that the invariants can pass and fail:
@@ -182,11 +182,11 @@ steps in the code's words, with the harm.
 
 ## When the covered code changes
 
-1. Run `python3 .github/scripts/formal-source-hashes.py`; it names each mapped item
-   that changed. Read those items and their diff since the last commit that changed
-   `source.json` (`git log -1 --format=%H -- .agents/skills/formal-config-save/source.json`).
-   Follow new writers of the config file or of `AppState::config`, and any
-   lock or queue added around them; map a new one by adding its name with an empty hash. A shared atomic-write helper does not make a
+1. Commit, then run `EVENT=pull_request BASE=origin/main HEAD=HEAD python3 .github/scripts/formal-checks.py --plan`;
+   it names each listed item that changed, as the job summary of the PR's `formal` job does.
+   Read those items and their diff. The command fails on a renamed or deleted item until
+   `source.json` follows. Follow new writers of the config file or of `AppState::config`, and any
+   lock or queue added around them; map a new one by adding its name to `source.json`. A shared atomic-write helper does not make a
    writer of another file a config writer; check the target path.
 2. Update the model from the code **before** running TLC. A fix that serializes
    the writers changes the faithful configuration, for example by setting
@@ -196,18 +196,15 @@ steps in the code's words, with the harm.
 3. Change an invariant only if the promise changed on purpose, with evidence (a
    doc comment, test, `decisions/` entry or commit message), and record the old
    wording, the new wording and that evidence here.
-4. Only after confirming the model describes the changed items, run
-   `python3 .github/scripts/formal-source-hashes.py --update formal-config-save` and
-   commit `source.json` with the code change.
-5. Run the check and `--self-test`. After a fix, the faithful run must pass and
+4. Run the check and `--self-test`. After a fix, the faithful run must pass and
    a regression mutation must reproduce the broken invariant.
 
 To prove the recipe in a throwaway worktree, in `SyncedConfig::remember`
 (`crates/thalvi-app/src/app.rs`) move `let mut config = self.config();` before
-acquiring `self.lock`. The unchanged check must first report `SOURCE DRIFT`.
+acquiring `self.lock` and commit. The command in step 1 must name `SyncedConfig::remember`.
 Read the diff: only writer `L` now snapshots before locking, so add
-`\/ (o = "L")` to `ReadsBeforeLock(o)` in the scratch `ConfigSave.tla` and
-refresh the hashes. The check must fail `EachFieldKeepsItsLastSave`.
+`\/ (o = "L")` to `ReadsBeforeLock(o)` in the scratch `ConfigSave.tla`.
+The check must fail `EachFieldKeepsItsLastSave`.
 Restore the scratch files and confirm the faithful check passes. Removing the
 temporary-file cleanup alone is not a failing recipe with serialized writers.
 

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Refuses a push of the checked-out commit whose Rust code is unformatted or that fails the formal
-# source map, Rust layout, lint exception or test hygiene check. Each takes seconds; lint and tests
-# compile, so they stay with `gates changed` and CI. Snapshots that .github/scripts/try pushes to try/* may be
+# Refuses a push of the checked-out commit whose Rust code is unformatted or that fails the Rust
+# layout, lint exception or test hygiene check. Each takes seconds; lint and tests compile, so they
+# stay with `gates changed` and CI. Snapshots that .github/scripts/try pushes to try/* may be
 # unfinished, so they pass. The checks themselves live in
 # .github/scripts/quick-checks, which .github/scripts/before-push also runs.
 zero=0000000000000000000000000000000000000000

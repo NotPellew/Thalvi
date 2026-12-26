@@ -60,6 +60,8 @@ Local stages (none replaces CI):
 
 Fuzz (`fuzz/`, nightly): `cargo fuzz run <target> -- -max_total_time=300`. Soak: `.github/scripts/break-it` (`break-it cloud` paid—ask only). Mutants: `.github/scripts/mutants-local` (if asked).
 
+Performance, base against head in the Hyprland rig: `.github/scripts/perf-ab` (`--update-pr N` writes the table into the PR; not in CI).
+
 ## Git and PRs
 
 - Small commits; tidy before merge. Branch `<type>/<slug>` (≤3 words) from `main`. Release: `chore(desktop): release X.Y.Z` PR, then tag `desktop-vX.Y.Z`.

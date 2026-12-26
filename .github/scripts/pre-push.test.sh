@@ -16,7 +16,7 @@ cp "$root/rust-toolchain.toml" .
 mkdir -p src .github/scripts
 cp "$root/.github/scripts/quick-checks" .github/scripts/
 printf '[package]\nname = "demo"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n' > Cargo.toml
-for script in formal-source-hashes.py rust-layout lint-exceptions test-hygiene; do
+for script in rust-layout lint-exceptions test-hygiene; do
   cat > ".github/scripts/$script" <<'PY'
 import pathlib
 import sys
@@ -69,12 +69,11 @@ check() {
 
 check 'formatted code passes' 0 "$formatted" '' head
 check 'unformatted code is refused' 1 "$unformatted" '' head 'cargo fmt --all'
-check 'stale formal source map is refused' 1 "$formatted" formal-source-hashes.py head 'formal-source-hashes.py demo'
 check 'broken Rust layout is refused' 1 "$formatted" rust-layout head 'src/lib.rs:1: rust-layout demo'
 check 'an unbudgeted lint exception is refused' 1 "$formatted" lint-exceptions head 'src/lib.rs:1: lint-exceptions demo'
 check 'a test hygiene violation is refused' 1 "$formatted" test-hygiene head 'src/lib.rs:1: test-hygiene demo'
 check 'two failing checks are reported together' 1 "$formatted" 'rust-layout test-hygiene' head 'rust-layout demo' 'test-hygiene demo'
-check 'formatting and a check are reported together' 1 "$unformatted" formal-source-hashes.py head 'cargo fmt --all' 'formal-source-hashes.py demo'
+check 'formatting and a check are reported together' 1 "$unformatted" rust-layout head 'cargo fmt --all' 'rust-layout demo'
 check 'a commit that is not checked out is not checked' 0 "$unformatted" rust-layout other 'not checked out'
 check 'deleting a ref checks nothing' 0 "$unformatted" rust-layout delete
 branch=try/1
@@ -87,6 +86,6 @@ printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v git)" > bin/git
 chmod +x bin/git
 hook_path=$repo/bin
 check 'missing Python is reported' 0 "$formatted" rust-layout head \
-  'python3 is not installed, so formal source maps, Rust layout, lint exceptions and test hygiene were not checked'
+  'python3 is not installed, so Rust layout, lint exceptions and test hygiene were not checked'
 
 exit "$status"
