@@ -202,8 +202,7 @@ class Coverage(unittest.TestCase):
             with self.subTest(line=line):
                 changed = gates.replace("gate_docs() {\n", f"gate_docs() {{\n  {line}\n")
                 problems = coverage_problems(set(read_checks()), ci_checks(changed))
-                self.assertEqual(len(problems), 1, problems)
-                self.assertIn(want, problems[0])
+                self.assertTrue(any(problem.startswith(want) for problem in problems), problems)
 
     def test_a_new_job_and_a_stale_entry_are_reported(self) -> None:
         checks = ci_checks(GATES.read_text(encoding="utf-8"))

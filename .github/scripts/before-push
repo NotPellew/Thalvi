@@ -5,7 +5,7 @@ Reads PR_TITLE_FILE, PR_BODY_FILE, BASE_SHA and HEAD_SHA from the environment.
 Without the two files, skips the title and description checks and says so.
 Without the two SHAs, uses the merge base with origin/main and HEAD.
 
-Runs each "before push" check from ci-checks.txt, doesn't stop at the first
+Runs the "before push" checks from ci-checks.txt in parallel, doesn't stop at the first
 failure, prints each failed check's own output, and exits 1 if any failed.
 A check that exits 77 did not run, because a tool is missing for example: its
 notice is shown and the run does not end with "all checks passed".
@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,16 +125,19 @@ def main() -> int:
         return 0
 
     base_sha, head_sha = resolve_shas()
+
+    def run(command: str) -> tuple[int, str]:
+        if command in SPECIAL_COMMANDS:
+            return run_special(command, base_sha, head_sha)
+        return run_command(command)
+
+    checks = [(name, command) for name, when, _reason, command in read_checks() if when == "before push"]
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(run, [command for _name, command in checks]))
+
     failures: list[tuple[str, str]] = []
     skipped = False
-
-    for name, when, _reason, command in read_checks():
-        if when != "before push":
-            continue
-        if command in SPECIAL_COMMANDS:
-            code, output = run_special(command, base_sha, head_sha)
-        else:
-            code, output = run_command(command)
+    for (name, _command), (code, output) in zip(checks, results, strict=True):
         if code == SKIPPED:
             skipped = True
             print(output, file=sys.stderr, end="")
