@@ -669,12 +669,36 @@ mod tests {
     }
 
     #[test]
-    fn the_effective_config_shows_the_defaults_and_what_is_recorded() {
+    fn the_effective_config_has_every_field_and_says_what_is_recorded() {
         let config =
             DesktopConfig::from_json_str(r#"{"recordings": {"metrics": true, "audio": true}}"#)
                 .unwrap();
         let settings = settings_json(&config).unwrap();
 
+        let mut keys: Vec<&str> = settings
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        let contract = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/src/contract.ts"),
+        )
+        .unwrap();
+        let mut declared: Vec<&str> = contract
+            .split("export interface Settings {\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name)
+            .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(keys, declared, "the fields contract.ts's Settings declares");
         assert_eq!(
             settings["recordings"],
             json!({"metrics": true, "text": false, "audio": true})

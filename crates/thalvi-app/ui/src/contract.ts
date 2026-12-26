@@ -346,9 +346,6 @@ export class DownloadFailure extends Error {
   }
 }
 
-/** What the app rejects a speech model download with, which `DownloadFailure` is built from. */
-export type DownloadRejection = Pick<DownloadFailure, "message" | "causes">;
-
 /** What the update is doing; mirrors `Phase` in crates/thalvi-app/src/update.rs. */
 export type UpdatePhase =
   | { state: "idle" } // no check has run yet
