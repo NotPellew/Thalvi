@@ -223,7 +223,7 @@ fn the_span_keeps_only_the_users_edit_between_the_anchors() {
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
     let log = "send the log";
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
         (
             "a corrected name",
             "send the Cyber X2 build log",
@@ -330,6 +330,16 @@ fn only_name_like_single_edits_become_suggestions() {
             &[Suggestion {
                 word: "Bern".to_owned(),
                 heard: "Berlin".to_owned(),
+            }],
+        ),
+        (
+            "a repeated name corrected to match the earlier one",
+            "fly to Bora Borer",
+            "fly to Bora Bora",
+            &[],
+            &[Suggestion {
+                word: "Bora".to_owned(),
+                heard: "Borer".to_owned(),
             }],
         ),
     ];

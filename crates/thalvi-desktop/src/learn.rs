@@ -250,6 +250,19 @@ struct Edit<'a> {
 }
 
 fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
+    let mut prefix = 0;
+    while prefix < heard.len() && prefix < wrote.len() && key(heard[prefix]) == key(wrote[prefix]) {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < heard.len() - prefix
+        && suffix < wrote.len() - prefix
+        && key(heard[heard.len() - 1 - suffix]) == key(wrote[wrote.len() - 1 - suffix])
+    {
+        suffix += 1;
+    }
+    let heard = &heard[prefix..heard.len() - suffix];
+    let wrote = &wrote[prefix..wrote.len() - suffix];
     let (before, after) = (heard.len(), wrote.len());
     let mut table = vec![vec![0usize; after + 1]; before + 1];
     for i in 1..=before {
@@ -316,6 +329,9 @@ fn diff<'a>(heard: &[&'a str], wrote: &[&'a str]) -> Vec<Edit<'a>> {
             wrote: wrote_run,
             wrote_start,
         });
+    }
+    for edit in &mut edits {
+        edit.wrote_start += prefix;
     }
     edits
 }
