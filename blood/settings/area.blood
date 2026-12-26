@@ -119,7 +119,7 @@ pub fn Area.take(mut a: Area, input: AreaInput) {
 }
 
 /// Edits the text of `field`, which holds `start` before the first change.
-pub fn App.type_in_area(mut s: App, field: Field, start: str, input: AreaInput) needs { std.sys.Fs } {
+pub fn App.type_in_area(mut s: App, field: Field, start: str, input: AreaInput) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
     let a = match s.area.take() { .Some(a) => if a.id == field.id && a.text == start { a } else { Area.new(field.id, start) }, .None => Area.new(field.id, start) }
     if input is .Copy | .Cut {
         let (from, to) = a.selected()

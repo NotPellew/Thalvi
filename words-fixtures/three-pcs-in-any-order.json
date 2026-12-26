@@ -1,0 +1,129 @@
+{
+  "name": "random edits from three PCs merge to one result in any order",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 10,
+          "changed": 10,
+          "deleted": false,
+          "kind": "word",
+          "word": "Cybrex"
+        },
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 10,
+          "changed": 10,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "neon",
+          "written": "Neon Lights"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 10,
+          "changed": 20,
+          "deleted": true,
+          "kind": "word",
+          "word": "Cybrex"
+        },
+        {
+          "id": "00000000000000000000000000000003",
+          "created": 15,
+          "changed": 15,
+          "deleted": false,
+          "kind": "word",
+          "word": "Thalvi"
+        },
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 10,
+          "changed": 30,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "neon",
+          "written": "Gemini 4 Neon"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "cccccccccccccccccccccccccccccccc",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 10,
+          "changed": 15,
+          "deleted": false,
+          "kind": "word",
+          "word": "Cybrex"
+        },
+        {
+          "id": "00000000000000000000000000000004",
+          "created": 25,
+          "changed": 25,
+          "deleted": false,
+          "kind": "word",
+          "word": "Cybrex"
+        },
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 10,
+          "changed": 30,
+          "deleted": false,
+          "kind": "replacement",
+          "heard": "neon",
+          "written": "Other"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 10,
+        "changed": 20,
+        "deleted": true,
+        "kind": "word",
+        "word": "Cybrex"
+      },
+      {
+        "id": "00000000000000000000000000000002",
+        "created": 10,
+        "changed": 30,
+        "deleted": false,
+        "kind": "replacement",
+        "heard": "neon",
+        "written": "Other"
+      },
+      {
+        "id": "00000000000000000000000000000003",
+        "created": 15,
+        "changed": 15,
+        "deleted": false,
+        "kind": "word",
+        "word": "Thalvi"
+      },
+      {
+        "id": "00000000000000000000000000000004",
+        "created": 25,
+        "changed": 25,
+        "deleted": false,
+        "kind": "word",
+        "word": "Cybrex"
+      }
+    ]
+  }
+}

@@ -98,7 +98,7 @@ priv fn Live.take_last(mut l: Live, last: Option<Draft>, edited: bool) {
 pub fn App.suggested(s: App) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     let known: Set<str> = Set.new()
-    for word in texts_at(s.store.used, at("stt.phrases")) { known.insert(std.text.lower(word)) }
+    for r in words_of(s.words.book) { known.insert(std.text.lower(r.word.trim())) }
     for word in s.live.dismissed { known.insert(std.text.lower(word)) }
     for list in ["names", "status.names"] {
         for name in items_at(s.live.news, at(list)) {

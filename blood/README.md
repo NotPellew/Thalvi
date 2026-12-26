@@ -37,7 +37,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
-  (`rules.blood`). A replacement with an `app`, the name of an entry in `apps`, applies only in that app, by its window class on
+  (`rules.blood`), with the word list and replacements read from `words.json` beside `desktop.json` (`words.blood`). A replacement with an `app`, the name of an entry in `apps`, applies only in that app, by its window class on
   Linux and its program on Windows, and beats one for everywhere. The rest of a name that was said around it goes with it, so
   "Gemini four Neon" is written once (`names.blood`). There can be 1,000 replacements. Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
@@ -66,8 +66,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - `voice.blood` tells speech from noise: WebRTC's voice detector in pure Blood, matching the C code that Thalvi uses in every
   internal value. It hears the quiet after an ending phrase.
 
+- **Word list and replacements sync:** the word list and replacements live as records in `words.json` beside `desktop.json` (version 1: 32 hex id, created and changed milliseconds, deleted, kind word / replacement / app-name). On the first start the old `stt.phrases` and `stt.replacements` move out of `desktop.json` only after `words.json` was written and read back equal. A **Sync folder** (`stt.words_folder`) reads every PC's `thalvi-words-<device>.json` when Blood starts, when Settings opens and when the folder is chosen, off the waiting path; each PC writes only its own file, atomically, including local edits at once. Merging resolves each id by newest change (at equal times the greater compact sorted-key JSON wins), collapses two live records for the same thing to the newest (the other becomes deleted with its change plus 1), and never revives a deletion. Lists use the oldest entries up to the limit (100 words, 1,000 replacements), and Settings says how many are over it; a broken, half-written or newer-version folder file is skipped whole with its name and reason. An app's names are those in `apps` plus synced app-name records for the same app name, ignoring case. Dictation uses only the local `words.json`. `words-fixtures/` at the repository root holds shared merge examples that Thalvi's Rust tests use too.
 - **Settings window:** `settings/` is a program of its own, so that `thalvi` does not link Blood's GPU toolkit. It has the pages,
-  words and order of Thalvi's settings in the Plain look, dark and light, and edits the same `desktop.json`. It changes only
+  words and order of Thalvi's settings in the Plain look, dark and light, and edits the same `desktop.json` and `words.json`. It changes only
   the settings that were edited, keeps what it does not know, refuses what Thalvi would refuse (`check.blood` repeats the rules of
   `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
   copies and deletes saved dictations. Replacements are grouped by what they write, in a box of their own with a search. It draws only

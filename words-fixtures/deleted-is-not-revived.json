@@ -1,0 +1,61 @@
+{
+  "name": "an offline PC's older live record does not revive a deletion",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 100,
+          "deleted": false,
+          "kind": "word",
+          "word": "Zug"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 100,
+          "changed": 150,
+          "deleted": true,
+          "kind": "word",
+          "word": "Zug"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "cccccccccccccccccccccccccccccccc",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 90,
+          "changed": 120,
+          "deleted": false,
+          "kind": "word",
+          "word": "Zug"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 100,
+        "changed": 150,
+        "deleted": true,
+        "kind": "word",
+        "word": "Zug"
+      }
+    ]
+  }
+}

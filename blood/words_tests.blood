@@ -1,0 +1,229 @@
+namespace thalvi
+
+priv fn wrid(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for _ in 0..16u64 { out.push("0") }
+    for k in 0..16u64 {
+        let shift = (15 - k) * 4
+        let v = (n >> shift) & 15
+        out.push(digits[v..v + 1])
+    }
+    out
+}
+
+priv fn canon_value(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by { (a: u64, b: u64) -> std.Ordering => keys[a].cmp(keys[b]) }
+            let out = "{"
+            for k in 0..order.len() {
+                if k > 0 { out.push(",") }
+                let i = order[k]
+                out.push(std.json.Value.Str { value: keys[i].clone() }.encode())
+                out.push(":")
+                out.push(canon_value(values[i].clone()))
+            }
+            out.push("}")
+            out
+        }
+        .List { items } => {
+            let out = "["
+            for i in 0..items.len() { if i > 0 { out.push(",") }; out.push(canon_value(items[i].clone())) }
+            out.push("]")
+            out
+        }
+        _ => v.encode()
+    }
+}
+
+priv fn normalized_book(b: Book) -> str {
+    let recs: Vec<str> = []
+    for r in b.records { recs.push(canonical(r)) }
+    recs.sort()
+    "v$WORDS_VERSION ${std.text.join(recs, "\n")}"
+}
+
+priv fn normalized_value(v: std.json.Value) -> str {
+    let recs: Vec<str> = []
+    for r in w_items_at(v, "records") { recs.push(canon_value(r)) }
+    recs.sort()
+    let version = match w_lookup(v, "version") { .Some(.Number { value }) => value.text.clone(), _ => "" }
+    "v$version ${std.text.join(recs, "\n")}"
+}
+
+priv const FIXTURES: str = "different-entries.json same-word-two-pcs.json same-word-equal-time.json deleted-is-not-revived.json same-id-newest-and-tie.json replacements-and-app-names.json three-pcs-in-any-order.json"
+
+priv fn orders(n: u64) -> Vec<Vec<u64>> {
+    match n {
+        1 => [[0u64].to_vec()]
+        2 => [[0u64, 1].to_vec(), [1u64, 0].to_vec()]
+        _ => [
+            [0u64, 1, 2].to_vec(), [0u64, 2, 1].to_vec(), [1u64, 0, 2].to_vec(),
+            [1u64, 2, 0].to_vec(), [2u64, 0, 1].to_vec(), [2u64, 1, 0].to_vec(),
+        ]
+    }
+}
+
+test "shared merge examples give the expected result in every order" {
+    provide { std.sys.Host } {
+        for name in FIXTURES.split(" ") {
+            let text = std.sys.Fs.read_text("../words-fixtures/$name")?
+            let case = std.json.Value.parse(text)?
+            let inputs: Vec<Book> = []
+            for item in w_items_at(case, "inputs") { inputs.push(parse(item.encode())?) }
+            let wanted = normalized_value(w_lookup(case, "merged") ?? .Null)
+            for order in orders(inputs.len()) {
+                let books: Vec<Book> = []
+                for at in order { books.push(inputs[at.clone()].clone()) }
+                let got = merge(books)
+                assert got.device == inputs[order[0].clone()].device
+                assert normalized_book(got) == wanted
+            }
+        }
+    }
+}
+
+test "dictation reads words, replacements and app names from the local copy" {
+    let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [
+        Record { id: wrid(1), created: 1, changed: 1, deleted: false, kind: .Word, word: "Cybrex2" },
+        Record { id: wrid(2), created: 2, changed: 2, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini 4 Neon", app: "T3 Code" },
+        Record { id: wrid(3), created: 3, changed: 3, deleted: false, kind: .AppName, app: "T3 Code", name: "t3code", class: true },
+        Record { id: wrid(4), created: 4, changed: 4, deleted: false, kind: .AppName, app: "T3 Code", name: "T3 Code.exe", class: false },
+    ] }
+    let desktop = r#"{"apps":{"T3 Code":{"classes":["old"]}},"stt":{"entries":[{"kind":"on_device","id":"d","name":"Here","active":true,"model":"nemotron_160ms"}]},"writing":{"numbers_as_digits":false}}"#
+    let json = effective(desktop, encode(book))
+    let rules = Rules.from_settings(json)?
+    assert rules.format("use Neon", "t3code") == "use Gemini 4 Neon"
+    assert rules.format("use Neon", "T3 Code.exe") == "use Gemini 4 Neon"
+    assert rules.format("use Neon", "other") == "use Neon"
+    let root = std.json.Value.parse(json)?
+    assert w_items_at(w_lookup(root, "stt") ?? .Null, "phrases").len() == 1
+    assert w_items_at(w_lookup(root, "stt") ?? .Null, "replacements").len() == 1
+}
+
+test "over the limit dictation uses the oldest entries and nothing is deleted" {
+    let records: Vec<Record> = []
+    for i in 0..105u64 {
+        records.push(Record { id: wrid(i + 1), created: 1000 - i, changed: 1000 - i, deleted: false, kind: .Word, word: "W$i" })
+    }
+    for i in 0..1005u64 {
+        records.push(Record { id: wrid(1000 + i + 1), created: 3000 - i, changed: 3000 - i, deleted: false, kind: .Replacement, heard: "h$i", written: "w$i" })
+    }
+    let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records }
+    let stt = w_lookup(std.json.Value.parse(effective("{}", encode(book)))?, "stt") ?? .Null
+    let words = w_items_at(stt, "phrases")
+    let repl = w_items_at(stt, "replacements")
+    assert words.len() == 100 && repl.len() == 1_000
+    assert word_entries(book).len() == 105 && replacements_of(book).len() == 1005
+    assert unused_words(book) == 5 && unused_replacements(book) == 5
+}
+
+test "the first start moves the old lists out of desktop.json without losing one" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("words-migrate")?
+        defer std.test.TempDir.close_quiet(move root)
+        let desktop_path = std.path.join(root.path(), "desktop.json")
+        let desktop = r#"{"look":"neon","stt":{"learn_from_corrections":true,"phrases":["Zug","Büro"],"replacements":[{"heard":"Neon","written":"Gemini 4 Neon","app":"T"}]},"apps":{"T":{"classes":["t"]}}}"#
+        std.sys.Fs.write(desktop_path, std.bytes.of_str(desktop))?
+        let loaded = ensure_words(desktop_path, desktop)
+        assert loaded.problem.is_empty()
+        let book = parse(loaded.text)?
+        let words: Vec<str> = []
+        for r in word_entries(book) { words.push(r.word.clone()) }
+        assert words == ["Zug", "Büro"]
+        let repl = replacements_of(book)
+        assert repl.len() == 1 && repl[0].app == "T"
+        let after = std.json.Value.parse(std.sys.Fs.read_text(desktop_path)?)?
+        let stt = w_lookup(after, "stt") ?? .Null
+        assert !(w_lookup(stt, "phrases") is .Some(_)) && !(w_lookup(stt, "replacements") is .Some(_))
+        assert w_str_at(stt, "learn_from_corrections", "") == "" && w_lookup(stt, "learn_from_corrections") is .Some(_)
+        assert w_items_at(w_lookup(after, "apps") ?? .Null, "T").len() == 0
+        // A second start reads the same file and changes nothing.
+        let again = ensure_words(desktop_path, std.sys.Fs.read_text(desktop_path)?)
+        assert again.text == loaded.text && again.problem.is_empty()
+    }
+}
+
+test "a folder sync merges and skips bad files, and ignores a folder that is no longer chosen" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("words-dir")?
+        defer std.test.TempDir.close_quiet(move root)
+        let w = std.path.join(root.path(), "w")
+        let f = std.path.join(root.path(), "f")
+        std.sys.Fs.make_dir_all(w)?
+        std.sys.Fs.make_dir_all(f)?
+        let desktop_path = std.path.join(w, "desktop.json")
+        let local_path = std.path.join(w, "words.json")
+        std.sys.Fs.write(desktop_path, std.bytes.of_str(r#"{"stt":{"words_folder":"/wrong"}}"#))?
+        let mine = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [Record { id: wrid(1), created: 1, changed: 1, deleted: false, kind: .Word, word: "Mine" }] }
+        std.sys.Fs.write(local_path, std.bytes.of_str("${encode(mine)}\n"))?
+        let other = Book { device: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", records: [Record { id: wrid(2), created: 2, changed: 2, deleted: false, kind: .Word, word: "Other" }] }
+        std.sys.Fs.write(std.path.join(f, "thalvi-words-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json"), std.bytes.of_str("${encode(other)}\n"))?
+        std.sys.Fs.write(std.path.join(f, "thalvi-words-cccccccccccccccccccccccccccccccc.json"), std.bytes.of_str("{\"version\":2}"))?
+        let ignored = sync_folder_guarded(local_path, f, desktop_path)
+        assert !ignored.changed && ignored.problem.is_empty() && !std.sys.Fs.read_text(local_path)?.contains("Other")
+        std.sys.Fs.write(desktop_path, std.bytes.of_str("{\"stt\":{\"words_folder\":\"$f\"}}"))?
+        let report = sync_once(desktop_path)
+        assert report.changed && report.problem.is_empty() && report.skipped.len() == 1
+        assert std.sys.Fs.read_text(local_path)?.contains("Other")
+    }
+}
+
+test "a failed first write leaves desktop.json unchanged and says why" {
+    let desktop = r#"{"look":"neon","stt":{"phrases":["Zug"],"replacements":[{"heard":"Neon","written":"Gemini 4 Neon"}]}}"#
+    let (problem, after, words_there) = provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Clock.Test, std.sys.Random.Live } {
+            std.sys.Fs.write("/desktop.json", std.bytes.of_str(desktop))?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 8 })
+            let loaded = ensure_words("/desktop.json", desktop)
+            (loaded.problem, std.sys.Fs.read_text("/desktop.json")?, std.sys.Fs.exists("/words.json")?)
+        }
+    }
+    assert !problem.is_empty() && problem.contains("could not be saved")
+    assert after == desktop && !words_there
+}
+
+test "random edits from three PCs merge the same in every order" {
+    let seed: u64 = 17
+    for round in 0..12u64 {
+        let books: Vec<Book> = []
+        for pc in 0..3u64 {
+            let records: Vec<Record> = []
+            for n in 0..4u64 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                let pick = seed % 9
+                let id = 1 + (seed / 9) % 4
+                let changed = 1 + (seed / 81) % 4
+                let deleted = pick == 0
+                let replacement = pick % 3 == 0
+                let word = if pick % 2 == 0 { "Tag" } else { "Zug" }
+                if replacement {
+                    records.push(Record { id: wrid(id), created: 1, changed, deleted, kind: .Replacement, heard: word, written: "Written" })
+                } else {
+                    records.push(Record { id: wrid(id), created: 1, changed, deleted, kind: .Word, word: word })
+                }
+            }
+            books.push(Book { device: wrid(100 + pc), records })
+        }
+        let wanted = normalized_book(merge(books.clone()))
+        for order in orders(3) {
+            let some: Vec<Book> = []
+            for at in order { some.push(books[at].clone()) }
+            assert normalized_book(merge(some)) == wanted
+        }
+        let _ = round
+    }
+}
+
+test "a replacement for an app in another case still loads and matches" {
+    let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [
+        Record { id: wrid(1), created: 1, changed: 1, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini 4 Neon", app: "t3 code" },
+        Record { id: wrid(2), created: 2, changed: 2, deleted: false, kind: .AppName, app: "t3 code", name: "t3code", class: true },
+    ] }
+    let desktop = r#"{"apps":{"T3 Code":{"classes":["old"],"input_keys":[]}}}"#
+    let rules = Rules.from_settings(effective(desktop, encode(book)))?
+    assert rules.format("use Neon", "t3code") == "use Gemini 4 Neon"
+}

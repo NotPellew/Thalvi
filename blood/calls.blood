@@ -54,7 +54,7 @@ priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\
 priv fn CallPlaces.store(p: CallPlaces) -> CallStore needs { std.sys.Fs } fails { TranscriptFailed } { CallStore.open(p.data, p.documents)? }
 
 priv fn CallPlaces.uploads(p: CallPlaces) -> Uploads needs { std.sys.Fs } fails { TranscriptFailed } {
-    try { Uploads.from_settings(std.sys.Fs.read_text(p.settings) ?? "{}")? } catch {
+    try { Uploads.from_settings(effective_at(p.settings))? } catch {
         std.json.Bad { .. } => fail TranscriptFailed { reason: "Thalvi's settings could not be read." }
         TranscriptFailed { reason } => fail TranscriptFailed { reason }
     }

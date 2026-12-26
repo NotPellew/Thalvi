@@ -9,6 +9,7 @@ layer PlainDesktop: Desktop {
     fn keys_next() -> Option<str> { .None }
     fn keys_stop() {}
     fn pick_start(title: str, ending: str) -> bool { true }
+    fn pick_folder_start(title: str) -> bool { true }
     fn picked() -> Picking { .File { path: "/c/mine.onnx" } }
 }
 
@@ -39,15 +40,16 @@ priv struct Rig { s: App, w: ui.Scene<Msg>, shell: ui.FakeShell }
 
 priv fn paint(s: App, mut v: ui.View<Msg>) { draw(s, mut v, false) }
 
-priv fn on(mut s: App, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
+priv fn on(mut s: App, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
     s.update(move msg, mut c)
     c
 }
 
-priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } fails { std.sys.IoError } { Rig.open_in(2000.0, file, page)? }
+priv fn Rig.open(file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } fails { std.sys.IoError } { Rig.open_in(2000.0, file, page)? }
 
 /// The same in a window that is `height` tall.
-priv fn Rig.open_in(height: f32, file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } fails { std.sys.IoError } {
+priv fn Rig.open_in(height: f32, file: str, page: str) -> Rig needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } fails { std.sys.IoError } {
+    std.sys.Clock.Test.advance(std.time.seconds(1))
     std.sys.Fs.make_dir_all("/c")?
     std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(file))?
     let r = Rig { s: App.open("/c/desktop.json", "/c"), w: ui.Scene.open<Msg>(1024, 780.0, height), shell: ui.FakeShell {} }
@@ -58,15 +60,16 @@ priv fn Rig.open_in(height: f32, file: str, page: str) -> Rig needs { std.sys.Cl
 
 priv fn Rig.step(mut r: Rig) { let _ = r.w.step_with(r.s, mut r.shell, ui.OutlineText {}, paint) }
 
-priv fn Rig.input(mut r: Rig, input: ui.Input) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
+priv fn Rig.input(mut r: Rig, input: ui.Input) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+    std.sys.Clock.Test.advance(std.time.seconds(2))
     r.w.input_with(mut r.s, input, paint, on)
     r.step()
 }
 
-priv fn Rig.write(mut r: Rig, text: str) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } { r.input(.Commit { text: text.clone() }) }
-priv fn Rig.press(mut r: Rig, key: ui.KeyIn) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } { r.input(.Key { key }) }
+priv fn Rig.write(mut r: Rig, text: str) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } { r.input(.Commit { text: text.clone() }) }
+priv fn Rig.press(mut r: Rig, key: ui.KeyIn) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } { r.input(.Key { key }) }
 /// Presses the middle of a node, as a mouse would.
-priv fn Rig.click(mut r: Rig, id: ui.Id) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
+priv fn Rig.click(mut r: Rig, id: ui.Id) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
     let at = r.w.rect_of(id) ?? ui.Rect { x: -9.0, y: -9.0, w: 0.0, h: 0.0 }
     let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
     r.input(.Move { x, y })
@@ -85,8 +88,29 @@ priv fn file() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malforme
     std.json.Value.parse(std.sys.Fs.read_text("/c/desktop.json")?)?.encode()
 }
 
+/// The live words and replacements in `words.json`, as Thalvi's old lists looked.
+priv fn words_file() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadWords } {
+    let book = parse(std.sys.Fs.read_text("/c/words.json")?)?
+    let stt = std.json.object()
+    let words = std.buf.new<std.json.Value>()
+    for r in words_of(book) { words.push(text_value(r.word.trim().clone())) }
+    if words.len() > 0 { stt.push("phrases", .List { items: move words }) }
+    let repl = std.buf.new<std.json.Value>()
+    for r in replacements_of(book) {
+        let o = std.json.object()
+        o.push("heard", text_value(r.heard))
+        o.push("written", text_value(r.written))
+        if !r.app.is_empty() { o.push("app", text_value(r.app)) }
+        repl.push(o.finish())
+    }
+    if repl.len() > 0 { stt.push("replacements", .List { items: move repl }) }
+    let whole = std.json.object()
+    whole.push("stt", stt.finish())
+    whole.finish().encode()
+}
+
 test "a switch saves its setting and shows it" {
-    let (before, after, spoken) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (before, after, spoken) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open(r#"{"mine": 1}"#, "overlay")?
         let id = r.at(0, "overlay.show/sides/control/switch/button")
         let before = r.w.a11y.speak(id)
@@ -102,16 +126,16 @@ priv const SERVERS: str = r#"{"stt": {"entries": [
     {"kind": "realtime", "id": "a", "name": "Den", "active": false, "address": "ws://10.0.0.2:8012", "model": "m", "api_key": "k-1"}]}}"#
 
 test "words are added with Enter, one after another, and removed" {
-    let (added, twice, removed) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (added, twice, removed) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open("{}", "recognition")?
         r.click(r.at(1, "stt.phrases/lines/add/box new.word/new.word"))
         for word in ["Zug", "Büro"] { r.write(word); r.press(.Enter) }
-        let added = file()?
+        let added = words_file()?
         r.write("Zug")
         r.press(.Enter)
         let twice = r.w.a11y.speak(r.at(1, "stt.phrases/lines/note/words/text"))
         r.click(r.at(1, "stt.phrases/lines/chips/#0/#0/Remove Zug"))
-        (added, twice, file()?)
+        (added, twice, words_file()?)
     }
     assert added == r#"{"stt":{"phrases":["Zug","Büro"]}}"#
     assert twice.contains("Zug is already in the list.")
@@ -137,7 +161,14 @@ priv const NAMES: str = r#"{"mine":1,"apps":{"T3 Code":{"classes":["t3code"]},"Z
     {"heard":"Neon","written":"Gemini 4 Neon","app":"T3 Code"},{"heard":"Nean","written":"Gemini 4 Neon"}]}}"#
 
 test "replacements are grouped by what they write and where, and searched by both texts" {
-    let groups = grouped_replacements(std.json.Value.parse(NAMES)?)
+    let records: Vec<Record> = [
+        Record { id: rid(1), created: 1, changed: 1, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini 4 Neon" },
+        Record { id: rid(2), created: 2, changed: 2, deleted: false, kind: .Replacement, heard: "Terra", written: "GPT-6.1 Terra", app: "Zed" },
+        Record { id: rid(3), created: 3, changed: 3, deleted: false, kind: .Replacement, heard: "Gemini Neon", written: "Gemini 4 Neon" },
+        Record { id: rid(4), created: 4, changed: 4, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini 4 Neon", app: "T3 Code" },
+        Record { id: rid(5), created: 5, changed: 5, deleted: false, kind: .Replacement, heard: "Nean", written: "Gemini 4 Neon" },
+    ]
+    let groups = grouped_replacements(replacements_of(book_of(records)))
     let all = "Gemini 4 Neon [] Nean 4, Gemini Neon 2, Neon 0; Gemini 4 Neon [T3 Code] Neon 3; GPT-6.1 Terra [Zed] Terra 1"
     let cases: [(str, str); 6] = [
         ("", all.clone()), (" ", all), ("gemini neon", "Gemini 4 Neon [] Gemini Neon 2"), ("TERRA", "GPT-6.1 Terra [Zed] Terra 1"),
@@ -147,8 +178,8 @@ test "replacements are grouped by what they write and where, and searched by bot
 }
 
 test "a replacement is added for one app and shown there, and only the phrase whose button is pressed goes" {
-    let start = std.json.Value.parse(NAMES)?.encode()
-    let (added, twice, everywhere, first, last, focused) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let start = r#"{"stt":{"replacements":[{"heard":"Neon","written":"Gemini 4 Neon"},{"heard":"Terra","written":"GPT-6.1 Terra","app":"Zed"},{"heard":"Gemini Neon","written":"Gemini 4 Neon"},{"heard":"Neon","written":"Gemini 4 Neon","app":"T3 Code"},{"heard":"Nean","written":"Gemini 4 Neon"}]}}"#
+    let (added, twice, everywhere, first, last, focused) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open(NAMES, "recognition")?
         let lines = "stt.replacements/lines"
         for _ in 0..2u64 {
@@ -160,20 +191,20 @@ test "a replacement is added for one app and shown there, and only the phrase wh
             r.click(r.at(1, "$lines/add more/choice new.replacement.app/place/menu/#1/item"))
             r.click(r.at(1, "$lines/add more/add"))
         }
-        let added = file()?
+        let added = words_file()?
         let twice = r.w.a11y.speak(r.at(1, "$lines/note/words/text"))
         r.click(r.at(1, "$lines/add more/choice new.replacement.app/button"))
         r.click(r.at(1, "$lines/add more/choice new.replacement.app/place/menu/#0/item"))
         r.press(.Enter)
         r.click(r.at(1, "$lines/add more/add"))
-        let everywhere = file()?
+        let everywhere = words_file()?
         r.click(r.phrase("T3 Code: GPT-6.3 Astra", 0, "astra"))
         r.click(r.phrase(": GPT-6.3 Astra", 0, "astra"))
-        let first = file()?
+        let first = words_file()?
         r.click(r.phrase(": Gemini 4 Neon", 0, "Gemini Neon"))
         let focused = r.w.focused() == r.phrase(": Gemini 4 Neon", 0, "Neon")
         r.press(.Enter)
-        (added, twice, everywhere, first, file()?, focused)
+        (added, twice, everywhere, first, words_file()?, focused)
     }
     let astra = r#",{"heard":"astra","written":"GPT-6.3 Astra","app":"T3 Code"}]"#
     std.test.assert_eq("added", added, start.replace(r#""}]}}"#, "\"}$astra}}"))
@@ -192,7 +223,7 @@ priv fn many(n: u64) -> str {
 }
 
 test "the box scrolls by itself to its end and then the page, starts at the top after a search and shows what was added" {
-    let (inside, end, passed, tabbed, found, none, added, shown) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (inside, end, passed, tabbed, found, none, added, shown) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         // The page is taller than this window, and the box is in sight.
         let r = Rig.open_in(1100.0, many(100), "recognition")?
         let lines = "stt.replacements/lines"
@@ -237,7 +268,7 @@ test "the box scrolls by itself to its end and then the page, starts at the top 
 }
 
 test "the focus goes to the next group when removing a phrase moves its own away, and from below the box to its end" {
-    let (stayed, removed, moved, last) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (stayed, removed, moved, last) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let alias = "{\"heard\":\"first\",\"written\":\"Term 0\"}"
         let r = Rig.open(many(40).replace("]}}", ",$alias,${alias.replace("first", "one")}]}}"), "recognition")?
         r.click(r.phrase(": Term 0", 0, "one"))
@@ -259,7 +290,7 @@ test "the focus goes to the next group when removing a phrase moves its own away
 }
 
 test "the bar of the box is dragged and moves with the keys" {
-    let (dragged, let_go, keyed, home) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (dragged, let_go, keyed, home) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open(many(100), "recognition")?
         let bar = r.w.rect_of(r.at(1, "stt.replacements/lines/replaced/bar")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         let x = bar.x + 6.0
@@ -280,7 +311,7 @@ test "the bar of the box is dragged and moves with the keys" {
 }
 
 test "only a desktop that hides the app in front says that replacements for one app are not used" {
-    let warned = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let warned = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open("{}", "recognition")?
         let out: Vec<bool> = []
         for gnome in [false, true] {
@@ -292,7 +323,7 @@ test "only a desktop that hides the app in front says that replacements for one 
 }
 
 test "a number is saved when its field is left, and a refused one stays to be put right" {
-    let (refused, reason, saved) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (refused, reason, saved) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open(r#"{"history":{"limit":20}}"#, "history")?
         let id = r.at(1, "history.limit/sides/control/number/box history.limit/history.limit")
         r.click(id)
@@ -309,7 +340,7 @@ test "a number is saved when its field is left, and a refused one stays to be pu
 }
 
 test "a server's key is saved but never shown, and stays when the field is left blank" {
-    let (typed, first, second) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (typed, first, second) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open(SERVERS, "providers")?
         r.click(r.at(0, "servers/lines/#1/edit"))
         // The form opens with its name field ready to type in.
@@ -337,7 +368,7 @@ test "a key is recorded from the window where the system gives none" {
         (.F { n: 9 }, ui.Mods {}, "F9"), (.Char { ch: 107 }, ui.Mods { cmd: true, shift: true }, "Ctrl+Shift+KeyK"), (.Escape, ui.Mods {}, "F8"),
     ]
     for (key, mods, name) in cases {
-        let saved = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let saved = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
             let r = Rig.open(r#"{"control_key":"F8"}"#, "listening")?
             r.click(r.at(3, "control_key/sides/control/record"))
             r.input(.Key { key, mods })
@@ -348,7 +379,7 @@ test "a key is recorded from the window where the system gives none" {
 }
 
 test "the history lists the newest first and loses only the entry that is deleted" {
-    let (texts, kept, damaged, cleared) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (texts, kept, damaged, cleared) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         std.sys.Fs.make_dir_all("/c")?
         std.sys.Fs.write("/c/history.json", std.bytes.of_str(r#"[{"id": 1, "timestamp_ms": 0, "outcome": "accepted", "text": "old", "mine": true}, {"id": 2, "timestamp_ms": 1, "outcome": "failed", "text": "neu", "corrected": "new"}]"#))?
         let r = Rig.open("{}", "history")?
@@ -371,7 +402,7 @@ test "the history lists the newest first and loses only the entry that is delete
 }
 
 test "a damaged settings file is named in the window and never written" {
-    let (told, after) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (told, after) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open("{\"look\": ", "overlay")?
         r.click(r.at(0, "overlay.show/sides/control/switch/button"))
         (r.w.a11y.speak(ui.key("window").child("body").child("main 1").child("column").child("file problem").child("words").child("text")), std.sys.Fs.read_text("/c/desktop.json")?)
@@ -388,16 +419,16 @@ priv fn Rig.told(mut r: Rig, job: str, line: str) needs { std.sys.Clock, std.sys
 }
 
 test "a suggested name is added to the word list or dismissed for good" {
-    let (names, saved, later) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+    let (names, saved, later) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
         let r = Rig.open(r#"{"stt": {"phrases": ["Zug"]}}"#, "recognition")?
         let line = r#"{"running": true, "names": [{"word": "Yana", "heard": "jana"}, {"word": "zug", "heard": "zuck"}, {"word": "Qwen", "heard": "quinn"}], "status": {"names": [{"word": "yana", "heard": "jana"}]}}"#
         r.told("watch", line)
         let names = std.text.join(r.s.suggested().map { n => n.0.clone() }, " ")
         r.click(r.at(1, "stt.phrases/lines/suggested/Yana/name/add"))
         r.click(r.at(1, "stt.phrases/lines/suggested/Qwen/name/dismiss"))
-        let saved = file()?
+        let saved = words_file()?
         // Another window, which hears the same names.
-        let next = Rig.open(saved, "recognition")?
+        let next = Rig.open(file()?, "recognition")?
         next.told("watch", line)
         (names, saved, next.s.suggested().len())
     }
@@ -416,7 +447,7 @@ test "a download shows its percent and then how it ended" {
         ("", true, "Not downloaded", ""),
     ]
     for (line, cancels, stands, says) in cases {
-        let (stand, note) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let (stand, note) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
             let r = Rig.open("{}", "listening")?
             r.told("watch", r#"{"running": true, "ready": []}"#)
             r.s.fetch("wake hey_jarvis")
@@ -434,7 +465,7 @@ test "another speech model is saved only once it is downloaded" {
     // What the download comes to, and the model in the settings then.
     let cases: Vec<(str, str)> = [("percent 99", "nemotron_160ms"), ("failed disk full", "nemotron_160ms"), ("done", "unified_160ms")]
     for (line, model) in cases {
-        let (before, after) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let (before, after) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
             let r = Rig.open(SERVERS, "recognition")?
             r.told("watch", r#"{"running": true, "ready": ["speech nemotron_160ms", "speech parakeet_tdt_v3"]}"#)
             r.s.switch_model(path, "unified_160ms")
@@ -458,7 +489,7 @@ test "the last dictation follows the running program, but not over the user's ed
         (two.clone(), false, "second", ""), (two, true, "first", "second"), (fixed, false, "First", ""), (one.clone(), true, "first", ""),
     ]
     for (line, edits, shown, left) in cases {
-        let (now, then, forgets) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let (now, then, forgets) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
             let r = Rig.open("{}", "history")?
             r.told("watch", one)
             if edits { r.click(r.at(0, "last/lines/last.text")); r.write("!") }
@@ -483,7 +514,7 @@ test "the listening switch asks the running program and does nothing without one
         (r#"{"running": false}"#, "", false),
     ]
     for (state, asked, on) in cases {
-        let (said, says) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let (said, says) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
             let r = Rig.open("{}", "listening")?
             r.told("watch", state)
             let _ = FakeHelper.said()
@@ -495,4 +526,119 @@ test "the listening switch asks the running program and does nothing without one
         std.test.assert_eq("$state: $says", std.text.join(said, "; "), asked)
         assert says.contains("checked") == on
     }
+}
+
+test "the old lists move into words.json on the first start and leave desktop.json" {
+    let (desktop_after, words_after) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let starting = r#"{"apps":{"T3":{"classes":["t3"]}},"stt":{"learn_from_corrections":true,"phrases":["Zug","Büro"],"replacements":[{"heard":"Neon","written":"Gemini 4 Neon","app":"T3"}]}}"#
+        let _r = Rig.open(starting, "recognition")?
+        (file()?, words_file()?)
+    }
+    assert desktop_after == r#"{"apps":{"T3":{"classes":["t3"]}},"stt":{"learn_from_corrections":true}}"#
+    assert words_after == r#"{"stt":{"phrases":["Zug","Büro"],"replacements":[{"heard":"Neon","written":"Gemini 4 Neon","app":"T3"}]}}"#
+}
+
+test "the sync folder merges when the window opens and names a skipped file" {
+    let (words_after, skipped, told) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        std.sys.Fs.make_dir_all("/sync")?
+        let other = encode(Book { device: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", records: [Record { id: rid(2), created: 200, changed: 200, deleted: false, kind: .Word, word: "Other" }] })
+        std.sys.Fs.write("/sync/thalvi-words-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json", std.bytes.of_str("$other\n"))?
+        std.sys.Fs.write("/sync/thalvi-words-cccccccccccccccccccccccccccccccc.json", std.bytes.of_str("{\"version\":2,\"device\":\"cccccccccccccccccccccccccccccccc\",\"records\":[]}"))?
+        let r = Rig.open(r#"{"stt":{"words_folder":"/sync"}}"#, "recognition")?
+        let skipped = r.s.words.skipped.len()
+        let told = r.w.a11y.speak(r.at(1, "stt.words_folder/lines/skipped 0/words/text"))
+        (words_file()?, skipped, told)
+    }
+    assert words_after == r#"{"stt":{"phrases":["Other"]}}"#
+    assert skipped == 1
+    assert told.contains("thalvi-words-cccccccccccccccccccccccccccccccc.json") && told.contains("version 2")
+}
+
+test "a missing sync folder is named without stopping the window, and choosing one saves it" {
+    let (problem, saved, chosen) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let r = Rig.open(r#"{"stt":{"words_folder":"/missing"}}"#, "recognition")?
+        let problem = r.w.a11y.speak(r.at(1, "stt.words_folder/lines/folder problem/words/text"))
+        let field = r.at(1, "stt.words_folder/lines/folder/path/box stt.words_folder/stt.words_folder")
+        r.click(field)
+        r.press(.End)
+        for _ in 0..8u64 { r.press(.Backspace) }
+        r.write("/sync")
+        r.press(.Enter)
+        let saved = text_at(r.s.store.used, at("stt.words_folder"), "")
+        let id = r.at(1, "stt.words_folder/lines/folder/browse")
+        r.click(id)
+        r.s.hear_folder_picked()
+        let chosen = text_at(r.s.store.used, at("stt.words_folder"), "")
+        (problem, saved, chosen)
+    }
+    assert problem.contains("could not be read")
+    assert saved == "/sync"
+    assert chosen == "/c/mine.onnx"
+}
+
+test "over the limit the window says how many entries are not used" {
+    let warnings = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let records: Vec<Record> = []
+        for i in 0..101u64 { records.push(Record { id: rid(i + 1), created: i + 1, changed: i + 1, deleted: false, kind: .Word, word: "W$i" }) }
+        for i in 0..1001u64 { records.push(Record { id: rid(1000 + i + 1), created: 2000 + i, changed: 2000 + i, deleted: false, kind: .Replacement, heard: "h$i", written: "w$i" }) }
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/words.json", std.bytes.of_str("${encode(Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records })}\n"))?
+        let r = Rig.open("{}", "recognition")?
+        let words_warning = ""
+        let repl_warning = ""
+        for item in build_page(r.s, "recognition", false).groups[1].items {
+            if item is .Row { row } {
+                if row.id == "stt.phrases" { words_warning = row.warning.clone() }
+                if row.id == "stt.replacements" { repl_warning = row.warning.clone() }
+            }
+        }
+        (words_warning, repl_warning)
+    }
+    assert warnings.0.contains("1 entry is not used") && warnings.0.contains("100")
+    assert warnings.1.contains("1 entry is not used") && warnings.1.contains("1,000")
+}
+
+test "an app still used by a replacement cannot be removed" {
+    let (told, still_there) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [Record { id: rid(1), created: 1, changed: 1, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini", app: "T3" }] }
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/words.json", std.bytes.of_str("${encode(book)}\n"))?
+        let r = Rig.open(r#"{"apps":{"T3":{"classes":["t3"]}}}"#, "commands")?
+        r.click(r.at(2, "apps/lines/app.T3/body/card/end/remove"))
+        let told = r.w.a11y.speak(r.at(2, "apps/lines/note/words/text"))
+        (told, keys_at(r.s.store.used, ["apps"]).contains("T3"))
+    }
+    assert told.contains("still uses T3")
+    assert still_there
+}
+
+test "adding a replacement for an app carries its window names into words.json" {
+    let carried = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let r = Rig.open(r#"{"apps":{"T3":{"classes":["t3"],"executables":["T3.exe"]}}}"#, "recognition")?
+        let lines = "stt.replacements/lines"
+        r.click(r.at(1, "$lines/add/box new.heard/new.heard"))
+        r.write("neon")
+        r.click(r.at(1, "$lines/add/box new.written/new.written"))
+        r.write("Gemini 4 Neon")
+        r.click(r.at(1, "$lines/add more/choice new.replacement.app/button"))
+        r.click(r.at(1, "$lines/add more/choice new.replacement.app/place/menu/#1/item"))
+        r.click(r.at(1, "$lines/add more/add"))
+        std.sys.Fs.read_text("/c/words.json")?
+    }
+    assert carried.contains("\"kind\": \"app-name\"") && carried.contains("\"class\": \"t3\"") && carried.contains("\"executable\": \"T3.exe\"")
+    assert carried.contains("\"app\": \"T3\"")
+}
+
+test "a failed first words write leaves desktop.json unchanged" {
+    let desktop = r#"{"look":"neon","stt":{"phrases":["Zug"],"replacements":[{"heard":"Neon","written":"Gemini 4 Neon"}]}}"#
+    let (problem, after, words_there) = provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+            std.sys.Fs.write("/desktop.json", std.bytes.of_str(desktop))?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 8 })
+            let s = App.open("/desktop.json", "/data")
+            (s.words.problem, std.sys.Fs.read_text("/desktop.json")?, std.sys.Fs.exists("/words.json")?)
+        }
+    }
+    assert !problem.is_empty() && problem.contains("could not be saved")
+    assert after == desktop && !words_there
 }

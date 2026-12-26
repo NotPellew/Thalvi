@@ -103,6 +103,20 @@ int32_t thalvi_settings_pick_start(const uint8_t *title, uint64_t title_len, con
     return 0;
 }
 
+int32_t thalvi_settings_pick_folder_start(const uint8_t *title, uint64_t title_len) {
+    if (dialog || title_len > 200) return 1;
+    if (!on_path("zenity") && !on_path("kdialog")) return 1;
+    char name[256];
+    snprintf(name, sizeof name, "%.*s", (int)title_len, (const char *)title);
+    setenv("THALVI_PICK_TITLE", name, 1);
+    dialog = popen("if command -v zenity >/dev/null; then exec zenity --file-selection --directory --title=\"$THALVI_PICK_TITLE\"; "
+                   "else exec kdialog --title \"$THALVI_PICK_TITLE\" --getexistingdirectory \"$HOME\"; fi 2>/dev/null", "re");
+    if (!dialog) return 1;
+    picked_length = 0;
+    fcntl(fileno(dialog), F_SETFL, O_NONBLOCK);
+    return 0;
+}
+
 int64_t thalvi_settings_picked(uint8_t *out, uint64_t room) {
     if (!dialog) return 0;
     ssize_t got = read(fileno(dialog), picked + picked_length, sizeof picked - picked_length);

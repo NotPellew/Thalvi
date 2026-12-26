@@ -233,8 +233,9 @@ priv fn check_endings(v: std.json.Value) fails { Refused } {
 
 priv fn check_speech(v: std.json.Value, kept: std.json.Value) fails { Refused } {
     if v is .Null { return }
-    object(v, "entries phrases replacements learn_from_corrections")?
+    object(v, "entries phrases replacements learn_from_corrections words_folder")?
     if !(member(v, "learn_from_corrections") is .Some(m) && m is .Null) { switches(v, "learn_from_corrections")? }
+    if text(v, "words_folder", true)? is .Some(folder) { need(!blank(folder), "words_folder must be nonempty text.")? }
     if member(v, "entries") is .Some(entries) && !(entries is .Null) {
         let names: Set<str> = Set.new()
         let ids: Set<str> = Set.new()

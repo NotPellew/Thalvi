@@ -1,0 +1,69 @@
+namespace thalvi_settings
+
+/// Reads the sync folder and merges it into the local copy, off the window's thread.
+pub service WordFolder {
+    /// Asks for one sync; results arrive through `news()`. False when the work could not start.
+    fn start(generation: u64, desktop: str, local: str, folder: str) -> bool
+    /// The finished reports since the last call, with the generation that asked for them.
+    fn news() -> Vec<(u64, FolderReport)>
+}
+
+/// Runs every sync at once, for tests.
+pub layer WordFolder.Now: WordFolder needs { std.sys.Fs } {
+    let done: std.sync.Shared<std.sync.Mutex<Vec<(u64, FolderReport)>>> = std.sync.Shared.new_mutex(Vec.new())
+    fn start(generation: u64, desktop: str, local: str, folder: str) -> bool {
+        let report = sync_folder(local, folder)
+        done.with_mutex { mut queue => queue.push((generation, report)) }
+        true
+    }
+    fn news() -> Vec<(u64, FolderReport)> {
+        done.with_mutex { mut queue =>
+            let out: Vec<(u64, FolderReport)> = []
+            for item in queue { out.push(item.clone()) }
+            queue.clear()
+            out
+        }
+    }
+}
+
+priv fn status_path(local: str, generation: u64) -> str needs { std.sys.Process } {
+    let folder = std.path.parent(local) ?? ""
+    std.path.join(folder, "words-sync-${std.sys.Process.pid()}-$generation.json")
+}
+
+/// Spawns a copy of this program to do the folder I/O, so a folder that hangs delays nothing here.
+pub layer WordFolder.Background: WordFolder needs { std.sys.Fs, std.sys.Process } {
+    let pending: std.sync.Shared<std.sync.Mutex<Vec<(u64, str)>>> = std.sync.Shared.new_mutex(Vec.new())
+    fn start(generation: u64, desktop: str, local: str, folder: str) -> bool {
+        let own = std.sys.Process.self_path() ?? return false
+        let status = status_path(local, generation)
+        let command = std.sys.command(own)
+        command.args = ["--words-sync", desktop.clone(), local.clone(), folder.clone(), status.clone()]
+        let child = try {
+            std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true })?
+        } catch { _ => return false }
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => ()
+            .Err(refused) => { let std.sys.IoDetachError { child: left, .. } = move refused; std.sys.IoChild.abort(move left); return false }
+        }
+        pending.with_mutex { mut queue => queue.push((generation, status)) }
+        true
+    }
+    fn news() -> Vec<(u64, FolderReport)> {
+        pending.with_mutex { mut queue =>
+            let out: Vec<(u64, FolderReport)> = []
+            let kept: Vec<(u64, str)> = []
+            for (generation, status) in queue {
+                if try { std.sys.Fs.exists(status)? } catch { _ => false } {
+                    let report = try { std.sys.Fs.read_text(status)? } catch { _ => "" }
+                    let _ = try { std.sys.Fs.remove(status)? } catch { _ => () }
+                    if !report.is_empty() { out.push((generation.clone(), report_from_text(report))) }
+                } else {
+                    kept.push((generation.clone(), status.clone()))
+                }
+            }
+            queue = kept
+            out
+        }
+    }
+}
