@@ -1,0 +1,51 @@
+name: Desktop setup
+description: The toolchains, caches and packages of the desktop-linux and desktop-windows gates, after a checkout.
+inputs:
+  save-rust-cache:
+    description: Whether the job saves the Rust cache it built
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+      with:
+        components: rustfmt, clippy
+    - if: runner.os == 'Windows'
+      name: Exclude build directories from Windows Defender
+      shell: pwsh
+      run: |
+        try {
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\ort.pyke.io"
+        } catch {
+          Write-Host "Defender exclusion skipped: $_"
+        }
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        prefix-key: v1-rust
+        shared-key: ${{ runner.os == 'Windows' && 'desktop-windows' || 'linux' }}
+        save-if: ${{ inputs.save-rust-cache }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.os == 'Windows' && '~/AppData/Local/ort.pyke.io' || '~/.cache/ort.pyke.io' }}
+        key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ort-binaries-${{ runner.os }}-
+    # The pinned files the wake tests download; a cached copy keeps the host's outages out of the gate.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/tmp/models
+        key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+    - if: runner.os == 'Linux'
+      shell: bash
+      # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
+      run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .node-version
+        cache: npm
+        cache-dependency-path: crates/thalvi-app/ui/package-lock.json
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version

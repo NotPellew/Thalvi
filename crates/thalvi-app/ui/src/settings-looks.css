@@ -77,6 +77,8 @@
 #settings[data-look="holo"] .card legend { color: var(--neon); }
 
 /* ---- gunmetal ---- */
+/* The banners' raised fill is too light for red text here (2.59:1). */
+#settings[data-look="gunmetal"] .banner[data-tone="error"] { background: var(--surf); }
 #settings[data-look="gunmetal"] nav button[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: var(--metal-marker-inset); bottom: var(--metal-marker-inset); width: var(--metal-marker-width); background: var(--neon); box-shadow: var(--nav-marker-glow); }
 #settings[data-look="gunmetal"] h1::before { border-radius: var(--round); background: var(--neon); box-shadow: var(--heading-marker-glow); }
 #settings[data-look="gunmetal"] input[type="checkbox"] { border-left-color: var(--check-edge-left); border-bottom-color: var(--check-edge-bottom); box-shadow: var(--check-shadow); transition: border-color var(--control-motion), box-shadow var(--control-motion); }
