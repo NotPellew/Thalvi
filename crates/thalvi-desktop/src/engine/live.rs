@@ -252,6 +252,12 @@ impl<S: RecognizerSession> Live<S> {
         }
     }
 
+    /// When the capture has lasted `max`. A released upload is bounded by its own final wait instead.
+    pub(super) fn limit(&self, max: Duration) -> Option<Instant> {
+        let uploading = self.tail().is_some() && self.session.buffers_audio();
+        (!uploading).then(|| self.started + max)
+    }
+
     /// When the hold's key came up, while its last words may still be coming.
     pub(super) fn released(&self) -> Option<Instant> {
         match self.release {
