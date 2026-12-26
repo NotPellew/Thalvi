@@ -5,17 +5,16 @@ Regression tests: python3 .github/scripts/e2e/upgrade-from-release.test.py
 """
 
 import argparse
-from copy import deepcopy
 import hashlib
 import importlib.util
 import json
 import math
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import time
+from copy import deepcopy
+from pathlib import Path
 
 E2E = Path(__file__).resolve().parent
 ROOT = E2E.parents[2]
@@ -133,7 +132,7 @@ def differences(actual, expected, at=""):
     if isinstance(expected, list):
         require(isinstance(actual, list) and len(actual) == len(expected),
                 f"{at} became {actual!r}")
-        return [item for index, (got, want) in enumerate(zip(actual, expected))
+        return [item for index, (got, want) in enumerate(zip(actual, expected, strict=False))
                 for item in differences(got, want, f"{at}[{index}]")]
     if isinstance(expected, float) and isinstance(actual, (int, float)):
         return [] if math.isclose(actual, expected, abs_tol=1e-5) else [f"{at}={actual!r}, wanted {expected!r}"]
@@ -163,7 +162,7 @@ def subset(actual, expected):
         )
     if isinstance(expected, list):
         return (isinstance(actual, list) and len(actual) == len(expected)
-                and all(subset(got, value) for got, value in zip(actual, expected)))
+                and all(subset(got, value) for got, value in zip(actual, expected, strict=False)))
     if isinstance(expected, float):
         return isinstance(actual, (int, float)) and math.isclose(actual, expected, abs_tol=1e-5)
     return actual == expected
