@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Pinned model files and the offline-readiness check, read from models.rs at
+# run time so a changed pin makes an old cache not ready even when
+# restore-keys brought it back. The app keeps a stored file when its size
+# matches.
+#
+#   models_pinned [MODELS_RS]   prints "name size" pairs, one per line
+#   models_ready DIR [MODELS_RS]   exits 0 when DIR holds every pinned file
+#
+# MODELS_RS defaults to crates/thalvi-desktop/src/models.rs under the repo
+# root (the parent of .github). Pass it explicitly in tests.
+_models_ready_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
+
+models_pinned() {
+  local models_rs=${1:-$_models_ready_root/crates/thalvi-desktop/src/models.rs}
+  python3 - "$models_rs" <<'PY'
+import re
+import sys
+
+src = open(sys.argv[1]).read()
+pinned = {}
+
+# speech_assets!( "nemotron_160ms", "base", (enc, sha), (dec, sha), (join, sha), (tok, sha) )
+# generates nemotron_160ms.{encoder,decoder,joiner}.int8.onnx and .tokens.txt.
+m = re.search(
+    r'speech_assets!\(\s*"nemotron_160ms"\s*,\s*"[^"]*"\s*,'
+    r'\s*\(\s*([\d_]+)\s*,\s*"[0-9a-f]+"\s*\)\s*,'
+    r'\s*\(\s*([\d_]+)\s*,\s*"[0-9a-f]+"\s*\)\s*,'
+    r'\s*\(\s*([\d_]+)\s*,\s*"[0-9a-f]+"\s*\)\s*,'
+    r'\s*\(\s*([\d_]+)\s*,\s*"[0-9a-f]+"\s*\)\s*\)',
+    src,
+    re.DOTALL,
+)
+if not m:
+    sys.exit(f"models_pinned: no nemotron_160ms speech_assets! found in {sys.argv[1]}")
+for suffix, raw in zip(
+    ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
+    m.groups(),
+):
+    pinned[f"nemotron_160ms.{suffix}"] = int(raw.replace("_", ""))
+
+# Asset { ... file_name: "name", ... size: N, ... } struct literals.
+# The struct definition and macro bodies use types/concat! and do not match.
+for block in re.finditer(r"Asset\s*\{([^}]*)\}", src, re.DOTALL):
+    body = block.group(1)
+    name_m = re.search(r'file_name:\s*"([^"]+)"', body)
+    size_m = re.search(r"size:\s*([\d_]+)", body)
+    if not name_m or not size_m:
+        continue
+    name = name_m.group(1)
+    if name in ("melspectrogram.onnx", "embedding_model.onnx") or name.startswith("hey_thalvi"):
+        pinned[name] = int(size_m.group(1).replace("_", ""))
+
+hey = [k for k in pinned if k.startswith("hey_thalvi")]
+if len(hey) != 1:
+    sys.exit(f"models_pinned: expected one hey_thalvi pin, found {hey}")
+expected = {
+    "nemotron_160ms.encoder.int8.onnx",
+    "nemotron_160ms.decoder.int8.onnx",
+    "nemotron_160ms.joiner.int8.onnx",
+    "nemotron_160ms.tokens.txt",
+    "melspectrogram.onnx",
+    "embedding_model.onnx",
+    hey[0],
+}
+if set(pinned) != expected:
+    sys.exit(f"models_pinned: pinned {sorted(pinned)} != expected {sorted(expected)}")
+
+for name, size in sorted(pinned.items()):
+    print(f"{name} {size}")
+PY
+}
+
+models_ready() {
+  local dir=$1
+  local models_rs=${2:-$_models_ready_root/crates/thalvi-desktop/src/models.rs}
+  local name size
+  while read -r name size; do
+    [[ -f $dir/$name && $(stat -c%s "$dir/$name") -eq $size ]] || return 1
+  done < <(models_pinned "$models_rs")
+}

@@ -262,7 +262,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: model-cache
-          key: nemotron_160ms
+          key: nemotron_160ms-${{ hashFiles('crates/thalvi-desktop/src/models.rs') }}
+          restore-keys: nemotron_160ms
       # Piper's en_US-kristin-medium is public domain (LibriVox, trained from scratch); its MODEL_CARD
       # is at rhasspy/piper-voices v1.0.0. The voice is downloaded at run time, never committed.
       - if: needs.changes.outputs.bundle != 'false' && steps.spoken-clips.outputs.cache-hit != 'true'
@@ -394,7 +395,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            crates/thalvi-desktop/src/models.rs
+          sparse-checkout-cone-mode: false
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -411,7 +415,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.speech-model.outputs.dir }}
-          key: nemotron_160ms-${{ runner.os }}
+          key: nemotron_160ms-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs') }}
+          restore-keys: nemotron_160ms-${{ runner.os }}
       - if: needs.changes.outputs.bundle != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

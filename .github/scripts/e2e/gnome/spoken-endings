@@ -17,6 +17,7 @@ root=$(cd "$(dirname "$0")/../../../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
+source "$root/.github/scripts/e2e/gnome/models-ready"
 model_src=${THALVI_MODEL_CACHE:-${XDG_DATA_HOME:-$HOME/.local/share}/thalvi/models}
 probe=$(mktemp -d /var/tmp/t832.XXXXXX)
 run=
@@ -38,15 +39,6 @@ await() {
     fi
     sleep 0.2
   done
-}
-
-models_ready() {
-  local dir=$1 file
-  for file in nemotron_160ms.{tokens.txt,encoder.int8.onnx,decoder.int8.onnx,joiner.int8.onnx} \
-    melspectrogram.onnx embedding_model.onnx; do
-    [[ -s $dir/$file ]] || return 1
-  done
-  compgen -G "$dir/hey_thalvi*.onnx" > /dev/null
 }
 
 copy_models() {
