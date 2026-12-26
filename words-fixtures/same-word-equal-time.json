@@ -1,0 +1,55 @@
+{
+  "name": "at equal times the greater id wins a duplicate live word",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 3000,
+          "changed": 3000,
+          "deleted": false,
+          "kind": "word",
+          "word": "Tag"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "ffffffffffffffffffffffffffffffff",
+          "created": 3000,
+          "changed": 3000,
+          "deleted": false,
+          "kind": "word",
+          "word": "Tag"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 3000,
+        "changed": 3001,
+        "deleted": true,
+        "kind": "word",
+        "word": "Tag"
+      },
+      {
+        "id": "ffffffffffffffffffffffffffffffff",
+        "created": 3000,
+        "changed": 3000,
+        "deleted": false,
+        "kind": "word",
+        "word": "Tag"
+      }
+    ]
+  }
+}

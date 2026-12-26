@@ -24,6 +24,7 @@ pub enum Control {
     Words
     /// Whether the desktop names the app in front, which replacements for one app need.
     Replacements { names_apps: bool }
+    SyncFolder
     Recognizer
     Servers
     WritingKey
@@ -282,12 +283,20 @@ priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
     let asks = false
     let learns = flag_at(s.store.used, at("stt.learn_from_corrections"), false)
     for e in entries { if flag_at(e, ["active"], false) && text_at(e, ["kind"], "") == "open_ai" { asks = true } }
-    let entries_n = items_at(s.store.used, at("stt.replacements")).len()
+    let entries_n = replacements_of(s.words.book).len()
+    let over_repl = unused_replacements(s.words.book)
+    let repl_warning = if gnome { NO_APPS_ON_GNOME } else { "" }
+    if over_repl > 0 {
+        let limit = if over_repl == 1 { "1 entry is not used because the list holds at most 1,000." } else { "$over_repl entries are not used because the list holds at most 1,000." }
+        repl_warning = if repl_warning.is_empty() { limit } else { "${repl_warning} $limit" }
+    }
     let replacements = Row {
         count: match entries_n { 0 => "", 1 => "1 entry", _ => "$entries_n entries" }
         id: "stt.replacements", title: "Replacements", hints: ["Fix words after recognition, everywhere or in one app."], control: .Replacements { names_apps: !gnome }
-        wide: true, warning: if gnome { NO_APPS_ON_GNOME } else { "" }, words: "heard phrase written replacement app everywhere"
+        wide: true, warning: repl_warning, words: "heard phrase written replacement app everywhere"
     }
+    let over_words = unused_words(s.words.book)
+    let word_warning = if over_words == 1 { "1 entry is not used because the list holds at most 100." } else if over_words > 1 { "$over_words entries are not used because the list holds at most 100." } else { "" }
     let first: Vec<Item> = [
         wide("server", "Recognizer", "The one that turns your speech into text.", "speech model on this computer your own model folder", .Recognizer),
         .Jump { title: "Add a recognizer", page: "providers", fold: "", why: "" },
@@ -295,8 +304,9 @@ priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
     [
         Group { title: "", items: first },
         Group { title: "Words & corrections", items: [
-            wide("stt.phrases", "Word list", if asks { "This recognizer uses this word list." } else { "Names and terms, added one at a time." }, "new word", .Words),
+            .Row { row: Row { id: "stt.phrases", title: "Word list", hints: [if asks { "This recognizer uses this word list." } else { "Names and terms, added one at a time." }], control: .Words, wide: true, warning: word_warning, words: "new word" } },
             .Row { row: move replacements },
+            .Row { row: Row { id: "stt.words_folder", title: "Sync folder", hints: ["Keep words and replacements the same across your computers.", "Pick a folder your sync tool shares. Off: nothing leaves this PC."], control: .SyncFolder, wide: true, words: "sync folder words replacements cloud other computers" } },
             .Row { row: Row {
                 id: "stt.learn_from_corrections", title: "Learn from my corrections", hints: ["Keeps your fixes to a paste and suggests names.", "Reads the field you pasted into, for 5 minutes."]
                 control: .Switch { on: learns }

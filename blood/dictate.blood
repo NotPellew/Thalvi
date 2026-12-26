@@ -191,8 +191,11 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 /// Writes the recordings that wait in `notes`.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.Channel<Note>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
+    let initial = std.sys.Fs.read_text(file.path)?
+    let loaded = ensure_words(file.path, initial)
+    if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
     let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
@@ -215,6 +218,9 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
             std.tasks.Task.join_ok(move writer)
             if Recording.dropped() > 0 { std.sys.Stdio.eprintln("${Recording.dropped()} recordings were dropped.") }
         }
+        // A sync folder that does not answer must not hold up dictating.
+        let syncing = fork { let _ = sync_once(file.path.clone()) }
+        defer std.tasks.Task.cancel(move syncing)
         let orders = speech.orders
         let heard = speech.heard
         let recognizing = fork { recognize(orders, heard, file.data, speech_runtime(file.data)) }
@@ -244,7 +250,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -254,19 +260,24 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         let _ = DesktopSys.clipboard_restore(mut untold)
     }
     let stamp = file.stamp()
-    let json = std.sys.Fs.read_text(file.path)?
+    let words_path = words_path_for(file.path)
+    let words_stamp = modified(words_path)
+    let desktop = std.sys.Fs.read_text(file.path)?
+    let loaded = ensure_words(file.path, desktop)
+    if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
+    let json = effective(desktop, loaded.text)
     let settings = Settings.parse(json, file.data)?
     Recording.choose(settings.recordings)
     chat.follow(settings.writer)
     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     if settings.recognizer.local() is .Some(l) { speech.warm(l) }
-    let channel = UpdateChannel.from_settings(json)
+    let channel = UpdateChannel.from_settings(desktop)
     updates.follow(channel)
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
     overlay.follow_system()
-    overlay.apply(json)?
+    overlay.apply(desktop)?
     let detector = load_wake(settings.wake, file.data, wanted)
     let stats = WakeStats {}
     listen_afresh(mut detector, mut stats)
@@ -370,12 +381,16 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             overlay.calls = calls.menu.clone()
             overlay.follow_system()
             let now = file.stamp()
-            if now != stamp {
+            let words_now = modified(words_path)
+            if now != stamp || words_now != words_stamp {
                 stamp = now
+                words_stamp = words_now
                 try {
-                    let text = std.sys.Fs.read_text(file.path)?
+                    let desktop = std.sys.Fs.read_text(file.path)?
+                    let loaded = ensure_words(file.path, desktop)
+                    let text = effective(desktop, loaded.text)
                     let next = Settings.parse(text, file.data)?
-                    overlay.apply(text)?
+                    overlay.apply(desktop)?
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     if next.keys != settings.keys {
                         Keys.close(move keys)
@@ -395,7 +410,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     Recording.choose(settings.recordings)
                     chat.follow(settings.writer)
                     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
-                    channel = UpdateChannel.from_settings(text)
+                    channel = UpdateChannel.from_settings(desktop)
                     updates.follow(channel)
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }

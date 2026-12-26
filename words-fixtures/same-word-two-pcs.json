@@ -1,0 +1,55 @@
+{
+  "name": "the same word added on two PCs stays once and leaves a deletion",
+  "inputs": [
+    {
+      "version": 1,
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "records": [
+        {
+          "id": "00000000000000000000000000000001",
+          "created": 1000,
+          "changed": 1000,
+          "deleted": false,
+          "kind": "word",
+          "word": "Zug"
+        }
+      ]
+    },
+    {
+      "version": 1,
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "id": "00000000000000000000000000000002",
+          "created": 2000,
+          "changed": 2000,
+          "deleted": false,
+          "kind": "word",
+          "word": "Zug"
+        }
+      ]
+    }
+  ],
+  "merged": {
+    "version": 1,
+    "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "records": [
+      {
+        "id": "00000000000000000000000000000001",
+        "created": 1000,
+        "changed": 1001,
+        "deleted": true,
+        "kind": "word",
+        "word": "Zug"
+      },
+      {
+        "id": "00000000000000000000000000000002",
+        "created": 2000,
+        "changed": 2000,
+        "deleted": false,
+        "kind": "word",
+        "word": "Zug"
+      }
+    ]
+  }
+}

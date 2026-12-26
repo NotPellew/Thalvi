@@ -14,6 +14,8 @@ pub service Desktop {
     fn keys_stop()
     /// Lets the user pick a file whose name ends with `ending`; false when the system offers no dialog.
     fn pick_start(title: str, ending: str) -> bool
+    /// Lets the user pick a folder; false when the system offers no dialog.
+    fn pick_folder_start(title: str) -> bool
     fn picked() -> Picking
 }
 
@@ -35,6 +37,7 @@ pub layer Desktop.System: Desktop needs { SystemSys } {
     }
     fn keys_stop() { SystemSys.keys_stop() }
     fn pick_start(title: str, ending: str) -> bool { SystemSys.pick_start(title, ending) == 0 }
+    fn pick_folder_start(title: str) -> bool { SystemSys.pick_folder_start(title) == 0 }
     fn picked() -> Picking {
         let path: Vec<u8> = Vec.filled(4_096, 0u8)
         let n = SystemSys.picked(mut path)
@@ -60,6 +63,8 @@ pub extern service SystemSys {
     fn keys_stop() = "thalvi_settings_keys_stop"
     /// Opens a dialog to pick a file whose name ends with `ending`, without waiting for it. Nonzero when there is none.
     fn pick_start(title: [u8], ending: [u8]) -> i32 = "thalvi_settings_pick_start"
+    /// Opens a dialog to pick a folder, without waiting for it. Nonzero when there is none.
+    fn pick_folder_start(title: [u8]) -> i32 = "thalvi_settings_pick_folder_start"
     /// Writes the path of the picked file and returns its length; 0 when none was picked, -1 while the dialog is open.
     fn picked(mut out: [u8]) -> i64 = "thalvi_settings_picked"
 }

@@ -59,6 +59,10 @@ pub struct App {
     replacements_held: Option<f32> = .None
     /// Scrolls the page to its top: a new page starts there.
     visit: u64 = 0
+    /// The word list records and what the last sync folder read said.
+    words: WordsState = WordsState {}
+    replacements: Vec<Written> = []
+    picking_folder: bool = false
 }
 
 pub const HISTORY_STEP: u64 = 50
@@ -69,7 +73,7 @@ pub enum Act {
     RemoveWord { at: u64 }
     AddWord
     /// `then` gets the focus.
-    RemoveReplacement { at: u64, then: ui.Id }
+    RemoveReplacement { id: str, then: ui.Id }
     AddReplacement
     RemoveSkipped { at: u64 }
     AddSkipped
@@ -101,6 +105,7 @@ pub enum Act {
     /// Stops the switch to another model that the recognizer at `path` waits for.
     KeepModel { path: str }
     PickWakeFile
+    PickWordsFolder
     AddName { word: str }
     DismissName { word: str }
     SkipCurrentApp
@@ -148,15 +153,175 @@ pub enum Msg {
     Answer { agreed: bool }
 }
 
-pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
+pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
     let s = App { store: Store.open(path), data: data.clone() }
     s.system_dark = Desktop.dark()
     s.see_scheme()
     s.list_microphones()
     s.load_history()
     s.live.dismissed = read_dismissed(s.data)
+    s.open_words()
     s.watch()
     s
+}
+
+priv fn App.refresh_words(mut s: App) {
+    s.replacements = grouped_replacements(replacements_of(s.words.book))
+}
+
+/// Reads the local word list, moving the old lists out of `desktop.json` on the first start.
+priv fn App.open_words(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+    let path = words_path_for(s.store.path)
+    s.words = WordsState { path: path.clone(), folder: text_at(s.store.used, at("stt.words_folder"), "").trim().clone() }
+    if !s.store.problem.is_empty() { s.words.book_ok = false; return }
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    if !exists {
+        let old_phrases = lookup(s.store.root, at("stt.phrases"))
+        let old_replacements = lookup(s.store.root, at("stt.replacements"))
+        let phrases = texts_at(s.store.root, at("stt.phrases"))
+        let replacements = items_at(s.store.root, at("stt.replacements"))
+        let book = try { legacy_book(phrases, replacements, now_ms())? } catch { std.os.Errno { .. } => {
+            s.words.problem = "The word list could not be given an id."
+            s.words.book_ok = false
+            return
+        } }
+        let text = "${encode(book)}\n"
+        try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => {
+            s.words.problem = "The word list file $path could not be saved ($kind)."
+            s.words.book_ok = false
+            return
+        } }
+        let back = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => {
+            s.words.problem = "The word list file $path could not be read back."
+            s.words.book_ok = false
+            return
+        } }
+        if back != text {
+            s.words.problem = "The word list file $path was not read back equal to what was written."
+            s.words.book_ok = false
+            return
+        }
+        try { let _ = parse(text)? } catch { BadWords { reason } => {
+            s.words.problem = "The word list file $path was not usable: $reason. The lists in desktop.json stay."
+            s.words.book_ok = false
+            return
+        } }
+        let had_phrases = old_phrases is .Some(_)
+        let had_replacements = old_replacements is .Some(_)
+        if had_phrases || had_replacements {
+            let edits: Vec<Edit> = []
+            if had_phrases { edits.push(removal(at("stt.phrases"))) }
+            if had_replacements { edits.push(removal(at("stt.replacements"))) }
+            try { s.store.apply(edits)? } catch { Refused { reason } => s.words.problem = reason }
+        }
+    }
+    s.load_words_file()
+    s.request_folder_sync()
+}
+
+priv fn App.load_words_file(mut s: App) needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(s.words.path)? } catch {
+        std.sys.IoError { kind, .. } => { s.words.problem = "The word list file ${s.words.path} could not be read ($kind)."; s.words.book_ok = false; return }
+        std.Malformed { .. } => { s.words.problem = "The word list file ${s.words.path} is not text."; s.words.book_ok = false; return }
+    }
+    let book = try { parse(text)? } catch { BadWords { reason } => {
+        s.words.problem = "The word list file ${s.words.path} was not used: $reason. Nothing is changed here until it is corrected."
+        s.words.book_ok = false
+        return
+    } }
+    s.words.text = text
+    s.words.book = book
+    s.words.book_ok = true
+    if s.words.problem.starts_with("The word list file") { s.words.problem = "" }
+    s.refresh_words()
+}
+
+/// Reads `words.json` again when another program changed it.
+priv fn App.words_changed_elsewhere(mut s: App) needs { std.sys.Fs } {
+    if !s.words.book_ok || s.words.path.is_empty() { return }
+    let text = try { std.sys.Fs.read_text(s.words.path)? } catch { _ => return }
+    if text == s.words.text { return }
+    let book = try { parse(text)? } catch { _ => return }
+    s.words.text = text
+    s.words.book = book
+    s.refresh_words()
+}
+
+/// Writes the local `words.json` and asks the sync folder worker to follow it.
+priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.Fs, WordFolder } {
+    if !s.words.book_ok {
+        let reason = if s.words.problem.is_empty() { "The word list cannot be read." } else { s.words.problem.clone() }
+        s.say(id, false, reason)
+        return false
+    }
+    let text = "${encode(next)}\n"
+    try { std.sys.Fs.write_atomic(s.words.path, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => {
+        s.say(id, false, "The word list file ${s.words.path} could not be saved ($kind).")
+        return false
+    } }
+    s.words.book = next.clone()
+    s.words.text = text
+    s.refresh_words()
+    s.say(id, true, "Applied.")
+    s.request_folder_sync()
+    true
+}
+
+priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
+    s.words.folder = text_at(s.store.used, at("stt.words_folder"), "").trim().clone()
+    if s.words.folder.is_empty() || !s.words.book_ok {
+        s.words.generation += 1
+        s.words.folder_problem = ""
+        s.words.skipped = []
+        s.words.syncing = false
+        s.words.again = false
+        return
+    }
+    if s.words.syncing {
+        s.words.again = true
+        return
+    }
+    s.words.generation += 1
+    s.words.folder_problem = ""
+    s.words.skipped = []
+    let started = WordFolder.start(s.words.generation, s.store.path.clone(), s.words.path.clone(), s.words.folder.clone())
+    if !started {
+        s.words.folder_problem = "The sync folder ${s.words.folder} could not be checked."
+        s.words.syncing = false
+        return
+    }
+    s.words.syncing = true
+    s.poll_folder()
+}
+
+priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
+    let done = WordFolder.news()
+    let reload = false
+    for (generation, report) in done {
+        if generation != s.words.generation { continue }
+        s.words.syncing = false
+        s.words.folder_problem = report.problem
+        s.words.skipped = report.skipped
+        if report.changed { reload = true }
+    }
+    if reload { s.load_words_file() }
+    if !s.words.syncing && s.words.again && s.words.book_ok && !s.words.folder.is_empty() {
+        s.words.again = false
+        s.request_folder_sync()
+    }
+}
+
+/// Makes the synced app-name records agree with the local names of one app.
+priv fn App.update_app_names(mut s: App, app: str, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+    if !s.words.book_ok { return }
+    let local = lookup(s.store.used, at_in("apps", app.clone())) ?? .Null
+    let classes = texts_at(local, ["classes"])
+    let executables = texts_at(local, ["executables"])
+    let next = try { sync_app_names(s.words.book, app, classes, executables, now_ms())? } catch {
+        std.os.Errno { .. } => { s.say(id, false, "The app names could not be given an id."); return }
+    }
+    if encode(next) == encode(s.words.book) { return }
+    let _ = s.save_words(next, id)
 }
 
 priv fn App.see_scheme(mut s: App) {
@@ -195,7 +360,7 @@ pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.F
 }
 
 /// Saves the field that was typed in, if any.
-pub fn App.settle(mut s: App) needs { std.sys.Fs } {
+pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
     let .Some(field) = s.typing.take() else { return }
     let .Some(text) = s.drafts.lookup(field.id) else { return }
     if field.taking is .Draft { return }
@@ -218,7 +383,11 @@ pub fn App.settle(mut s: App) needs { std.sys.Fs } {
     }
     if field.taking is .ModelFolder { s.fold("${field.id}.own") }
     if field.taking is .WakeFile { s.fold("wake.capture.model.own") }
-    if field.path.len() == 3 && field.path[0] == "apps" { s.drop_new_app(field.path[1]) }
+    if field.id == "stt.words_folder" { s.request_folder_sync() }
+    if field.path.len() == 3 && field.path[0] == "apps" {
+        s.drop_new_app(field.path[1])
+        if field.path[2] == "classes" || field.path[2] == "executables" { s.update_app_names(field.path[1].clone(), field.id.clone()) }
+    }
 }
 
 priv fn App.drop_new_app(mut s: App, name: str) {
@@ -250,7 +419,7 @@ priv fn need_model(folder: str) needs { std.sys.Fs } fails { Refused } {
     }
 }
 
-pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
+pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
     let stays = match msg {
         .TypedIn { field, .. } | .Area { field, .. } => match s.typing { .Some(typing) => typing.id == field.id, .None => true }
         .Secret { .. } | .Tick | .NewsTick | .Pasted { .. } | .Login { .. } | .Revert { .. } => true
@@ -339,12 +508,16 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         .NewsTick => {
             s.hear()
             if s.picking { s.hear_picked() }
+            if s.picking_folder { s.hear_folder_picked() }
+            s.poll_folder()
         }
         .Tick => {
             s.watch()
             s.system_dark = Desktop.dark()
             let _ = s.store.reload()
             s.see_scheme()
+            s.poll_folder()
+            s.words_changed_elsewhere()
         }
         .Close => c.quit()
         .Answer { .. } => ()
@@ -365,7 +538,7 @@ priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop
 }
 
 /// Uses the wake word file the user picked.
-priv fn App.hear_picked(mut s: App) needs { std.sys.Fs, Desktop } {
+priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, WordFolder } {
     let picked = Desktop.picked()
     if picked is .Open { return }
     s.picking = false
@@ -374,6 +547,17 @@ priv fn App.hear_picked(mut s: App) needs { std.sys.Fs, Desktop } {
     s.drafts.insert(field.id.clone(), path.clone())
     s.typing = .Some(field)
     s.settle()
+}
+
+/// Uses the folder the user picked as the sync folder.
+pub fn App.hear_folder_picked(mut s: App) needs { std.sys.Fs, Desktop, WordFolder } {
+    let picked = Desktop.picked()
+    if picked is .Open { return }
+    s.picking_folder = false
+    let .File { path } = picked else { return }
+    s.forget("stt.words_folder")
+    s.unsay("stt.words_folder")
+    if s.save("stt.words_folder", [set_to(at("stt.words_folder"), text_value(path))]) { s.request_folder_sync() }
 }
 
 /// The field for a wake word file of the user's own.
@@ -448,7 +632,7 @@ priv fn pair(a: str, x: str, b: str, y: str) -> std.json.ObjectBuilder {
     o
 }
 
-priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, Desktop, Helper } {
+priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
     let used = s.store.used.clone()
     match act {
         .RemoveEnding { phrase } => if s.save("endings", [removal(at_in("endings", phrase))]) { s.unsay("endings") }
@@ -462,24 +646,58 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
                 c.focus(s.field_place(0, "endings", "add", "new.ending"))
             }
         }
-        .RemoveWord { at: i } => s.remove_item("stt.phrases", i, true)
+        .RemoveWord { at: i } => {
+            let live = words_of(s.words.book)
+            if i >= live.len() { return }
+            let next = delete_record(s.words.book, live[i].id.clone(), now_ms())
+            if s.save_words(next, "stt.phrases") { s.unsay("stt.phrases") }
+            s.forget_drafts("stt.phrases.")
+        }
         .AddWord => {
             let word = s.draft("new.word", "").trim().clone()
             if word.is_empty() { s.say("stt.phrases", false, "Type the word to add first."); return }
-            if texts_at(used, at("stt.phrases")).contains(word) { s.say("stt.phrases", false, "$word is already in the list."); return }
-            if s.add("stt.phrases", text_value(word), "new.word") { c.focus(s.field_place(1, "stt.phrases", "add", "new.word")) }
+            let id = try { new_id()? } catch { std.os.Errno { .. } => { s.say("stt.phrases", false, "The word could not be given an id."); return } }
+            let next = try { with_word(s.words.book, word, now_ms(), id)? } catch { BadWords { reason } => { s.say("stt.phrases", false, reason); return } }
+            if s.save_words(next, "stt.phrases") {
+                s.forget("new.word")
+                s.unsay("stt.phrases")
+                c.focus(s.field_place(1, "stt.phrases", "add", "new.word"))
+            }
         }
-        .RemoveReplacement { at: i, then } => {
-            let before = s.store.text.clone()
-            s.remove_item("stt.replacements", i, true)
-            if s.store.problem.is_empty() && s.store.text != before { c.focus(then) }
+        .RemoveReplacement { id, then } => {
+            let before = encode(s.words.book)
+            let next = delete_record(s.words.book, id, now_ms())
+            if s.save_words(next, "stt.replacements") {
+                s.unsay("stt.replacements")
+                if encode(s.words.book) != before { c.focus(then) }
+            }
         }
         .AddReplacement => {
-            let rule = pair("heard", s.draft("new.heard", ""), "written", s.draft("new.written", ""))
+            let heard = s.draft("new.heard", "")
+            let written = s.draft("new.written", "")
             let app = s.replacement_app()
-            if !app.is_empty() { rule.push("app", text_value(app)) }
-            if s.add("stt.replacements", (move rule).finish(), "new.heard new.written $FIND") {
+            if !app.is_empty() && !app_known(s.words.book, s.store.used, app) { s.say("stt.replacements", false, "Unknown app \"$app\"."); return }
+            let now = now_ms()
+            let id = try { new_id()? } catch { std.os.Errno { .. } => { s.say("stt.replacements", false, "The replacement could not be given an id."); return } }
+            let next = try { with_replacement(s.words.book, heard, written, app.clone(), now, id)? } catch { BadWords { reason } => { s.say("stt.replacements", false, reason); return } }
+            let final_book = next
+            if !app.is_empty() {
+                // Carry this app's local names with the replacement so another computer can recognise it.
+                for name in keys_at(s.store.used, ["apps"]) {
+                    if std.text.eq_ignore_ascii_case(name, app) {
+                        let entry = lookup(s.store.used, at_in("apps", name)) ?? .Null
+                        let classes = texts_at(entry, ["classes"])
+                        let executables = texts_at(entry, ["executables"])
+                        final_book = try { sync_app_names(final_book, name, classes, executables, now)? } catch { std.os.Errno { .. } => { s.say("stt.replacements", false, "The app names could not be given an id."); return } }
+                    }
+                }
+            }
+            if s.save_words(final_book, "stt.replacements") {
                 s.replacements_at = 0.0
+                s.forget("new.heard")
+                s.forget("new.written")
+                s.forget(FIND)
+                s.unsay("stt.replacements")
                 c.focus(s.field_place(1, "stt.replacements", "add", "new.heard"))
             }
         }
@@ -497,8 +715,19 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if s.add("audio.skip", text_value(name), "new.skipped") { s.fold("audio.skip.new") }
         }
         .RemoveApp { name } => {
+            let heard: Vec<str> = []
+            for r in replacements_of(s.words.book) { if r.app == name { heard.push(r.heard.clone()) } }
+            if !heard.is_empty() {
+                let first = heard[0].clone()
+                let reason = if heard.len() == 1 { "The replacement \"$first\" still uses $name. Remove that replacement or point it at another app first." } else { "The replacement \"$first\" and ${heard.len() - 1} more still use $name. Remove those replacements or point them at another app first." }
+                s.say("apps", false, reason)
+                return
+            }
             if s.new_apps.contains(name) { s.drop_new_app(name); s.unsay("apps") }
-            else if s.save("apps", [removal(at_in("apps", name))]) { s.unsay("apps") }
+            else if s.save("apps", [removal(at_in("apps", name))]) {
+                s.unsay("apps")
+                s.update_app_names(name.clone(), "apps")
+            }
             s.forget_drafts("apps.$name.")
         }
         .AddApp => {
@@ -591,9 +820,19 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             s.picking = Desktop.pick_start("Choose a wake model", ".onnx")
             if !s.picking { s.say(wake_file().id, false, "This desktop has no dialog to pick a file. Type its path instead.") }
         }
+        .PickWordsFolder => {
+            s.unsay("stt.words_folder")
+            s.picking_folder = Desktop.pick_folder_start("Choose a sync folder")
+            if !s.picking_folder { s.say("stt.words_folder", false, "This desktop has no dialog to pick a folder. Type its path instead.") }
+        }
         .AddName { word } => {
             s.unsay("suggested")
-            if s.add("stt.phrases", text_value(word), "") { c.focus(s.field_place(1, "stt.phrases", "add", "new.word")) }
+            let id = try { new_id()? } catch { std.os.Errno { .. } => { s.say("stt.phrases", false, "The word could not be given an id."); return } }
+            let next = try { with_word(s.words.book, word, now_ms(), id)? } catch { BadWords { reason } => { s.say("stt.phrases", false, reason); return } }
+            if s.save_words(next, "stt.phrases") {
+                s.unsay("stt.phrases")
+                c.focus(s.field_place(1, "stt.phrases", "add", "new.word"))
+            }
         }
         .DismissName { word } => { s.unsay("suggested"); s.dismiss(word) }
         .ResetDraft => { s.area = .None; s.forget(DRAFT_TEXT) }
