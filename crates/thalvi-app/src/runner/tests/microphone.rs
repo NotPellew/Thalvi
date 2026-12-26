@@ -709,7 +709,10 @@ fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
 }
 
 /// Presses the audio key and waits until the recording shows whether it will be pasted.
-async fn press_audio(script: &mut FedRun, pastes: bool) -> thalvi_desktop::hold::KeyBind {
+pub(super) async fn press_audio(
+    script: &mut FedRun,
+    pastes: bool,
+) -> thalvi_desktop::hold::KeyBind {
     use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
 
     let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());

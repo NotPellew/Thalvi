@@ -11,6 +11,7 @@ use thalvi_desktop::host::HoldReport;
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
+use super::microphone::press_audio;
 use super::*;
 use crate::runner::requests::Requests;
 use crate::runner::run::hold_failure;
@@ -374,16 +375,26 @@ async fn a_failure_reported_at_startup_or_during_a_capture_is_shown_afterwards()
         .await;
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Wake,
+    Audio,
+    Command,
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_control_key_press_at_startup_is_refused_before_a_waiting_overlay_failure_shows() {
     LocalSet::new()
         .run_until(async {
-            for (paused, settings, refusal) in [
-                (false, false, "Microphone closed — key ignored"),
-                (false, true, "Microphone closed — key ignored"),
-                (true, false, "Paused — key ignored"),
+            let closed = "Microphone closed — key ignored";
+            for (paused, settings, refusal, next) in [
+                (false, false, closed, Some(Route::Wake)),
+                (false, false, closed, Some(Route::Audio)),
+                (false, false, closed, Some(Route::Command)),
+                (false, true, closed, None),
+                (true, false, "Paused — key ignored", None),
             ] {
-                let label = format!("paused={paused} settings={settings}");
+                let label = format!("paused={paused} settings={settings} next={next:?}");
                 let mut script = FedRun::start(false, paused);
                 script.link.command.enable(true);
                 script.link.send(Control::Overlay(Some(overlay_failure())));
@@ -397,8 +408,25 @@ async fn a_control_key_press_at_startup_is_refused_before_a_waiting_overlay_fail
                     Some(refusal),
                     "{label}"
                 );
-                if !paused && !settings {
-                    cancelled_capture(&mut script, Vec::new()).await;
+                if let Some(route) = next {
+                    match route {
+                        Route::Wake => cancelled_capture(&mut script, Vec::new()).await,
+                        // The key stays down: its release would be told as too quick a press.
+                        Route::Audio => {
+                            press_audio(&mut script, true).await;
+                            script.link.send(Control::Cancel);
+                        }
+                        Route::Command => {
+                            script.link.command.press().unwrap();
+                            status_until(
+                                &mut script.status,
+                                "the command did not start",
+                                |status| matches!(status, Status::Starting { .. }),
+                            )
+                            .await;
+                            script.link.send(Control::Cancel);
+                        }
+                    }
                     settled(&script).await;
                     assert_eq!(
                         shown_headline(&script.status.borrow()),
