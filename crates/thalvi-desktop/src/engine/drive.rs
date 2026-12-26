@@ -101,6 +101,8 @@ where
             tokio::task::consume_budget().await;
             let watchdog = live.mic_watchdog();
             let tail = live.tail();
+            // A buffered upload's wait is bounded by its own final wait, not the capture limit.
+            let uploading = tail.is_some() && live.session.buffers_audio();
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
             let quiet_at = live.quiet_at(self.pauses);
             // A settled upload has no further transcript to answer; its ending, if any, waits on
@@ -130,7 +132,7 @@ where
                 () = until(watchdog) => Step::Silent,
                 () = until(tail) => Step::Tail,
                 () = tokio::time::sleep_until(live.last_words + self.limits.idle()), if !live.session.buffers_audio() => Step::Idle,
-                () = tokio::time::sleep_until(live.started + self.limits.max()) => Step::TooLong,
+                () = tokio::time::sleep_until(live.started + self.limits.max()), if !uploading => Step::TooLong,
             };
             if !matches!(step, Step::Cancel | Step::Key(_))
                 && let Some(error) = frames.failure().filter(interrupts_capture)
