@@ -1040,38 +1040,7 @@ fn load_with(
             ));
             ignored.sort_by_key(|(position, _)| *position);
             kept.remove("keys");
-            // The default rows can conflict with the Control key; the dictation keys win, so
-            // the Control key setting is set aside with the usual notice.
-            loop {
-                match built(&kept) {
-                    Ok(built_config) => {
-                        config = built_config;
-                        break;
-                    }
-                    Err(error) => {
-                        let key = ["control_key", "desktop_control"]
-                            .into_iter()
-                            .find(|key| kept.contains_key(*key));
-                        let Some(key) = key else {
-                            return Err(error);
-                        };
-                        let reason = match &error {
-                            ConfigError::InvalidFile { source, .. } => source.to_string(),
-                            _ => error.to_string(),
-                        };
-                        let position = top.keys().position(|name| name == key).unwrap_or_default();
-                        ignored.push((
-                            position,
-                            IgnoredSetting {
-                                key: key.to_owned(),
-                                reason,
-                            },
-                        ));
-                        ignored.sort_by_key(|(position, _)| *position);
-                        kept.remove(key);
-                    }
-                }
-            }
+            config = set_aside_control_key(top, &built, &mut kept, &mut ignored)?;
             check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
                 path: path.to_owned(),
                 source,
@@ -1093,6 +1062,43 @@ fn load_with(
         unreadable: ignored.into_iter().map(|(_, setting)| setting).collect(),
         unknown,
     })
+}
+
+/// After the default rows are restored, set aside a Control key setting that no longer fits;
+/// the dictation keys win over the Control key.
+fn set_aside_control_key(
+    top: &serde_json::Map<String, serde_json::Value>,
+    built: &impl Fn(&serde_json::Map<String, serde_json::Value>) -> Result<DesktopConfig, ConfigError>,
+    kept: &mut serde_json::Map<String, serde_json::Value>,
+    ignored: &mut Vec<(usize, IgnoredSetting)>,
+) -> Result<DesktopConfig, ConfigError> {
+    loop {
+        match built(kept) {
+            Ok(config) => return Ok(config),
+            Err(error) => {
+                let key = ["control_key", "desktop_control"]
+                    .into_iter()
+                    .find(|key| kept.contains_key(*key));
+                let Some(key) = key else {
+                    return Err(error);
+                };
+                let reason = match &error {
+                    ConfigError::InvalidFile { source, .. } => source.to_string(),
+                    _ => error.to_string(),
+                };
+                let position = top.keys().position(|name| name == key).unwrap_or_default();
+                ignored.push((
+                    position,
+                    IgnoredSetting {
+                        key: key.to_owned(),
+                        reason,
+                    },
+                ));
+                ignored.sort_by_key(|(position, _)| *position);
+                kept.remove(key);
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
