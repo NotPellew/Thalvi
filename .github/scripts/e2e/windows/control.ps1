@@ -71,7 +71,8 @@ try {
   Write-StepNote 'Injected Alt+C stopped a held Control final. Only the unstopped request focused the fixture. Notepad and clipboard unchanged.'
 
   # A spoken phrase switches to Notepad while its only window is minimized.
-  $change = '{"wake":{"enabled":true},"apps":{"notepad":{"executables":["notepad.exe"]}},"scripts":[{"phrase":"switch to notepad","action":"focus_app","destination":"notepad"}]}'
+  # The clip is silent for 0.9 s after the wake word, longer than the default paste pause.
+  $change = '{"wake":{"enabled":true},"ending_pause":{"paste":2},"apps":{"notepad":{"executables":["notepad.exe"]}},"scripts":[{"phrase":"switch to notepad","action":"focus_app","destination":"notepad"}]}'
   $saved = Read-Thalvi settings set $change
   if (!$saved.ok) { throw "Script settings refused: $($saved.error)" }
   Wait-Until {
