@@ -1341,7 +1341,6 @@ fn download_dirs() -> Vec<PathBuf> {
     for asset in WHISPER_TURBO.files() {
         add(asset.file_name);
     }
-    add(crate::chat::MODEL.asset.file_name);
     for build in [crate::chat::Build::Vulkan, crate::chat::Build::Cpu] {
         let files = build.files();
         add(files.runtime.file_name);
