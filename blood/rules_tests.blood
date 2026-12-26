@@ -3,7 +3,7 @@ namespace thalvi
 priv const NAMES: str = r#"[{"heard": "get hub", "written": "GitHub"}, {"heard": "GitHub", "written": "Never"}, {"heard": "Neon", "written": "Gemini 4 Neon in Antigravity"}, {"heard": "Terra", "written": "GPT-6.1 Terra in Codex"}, {"heard": "alias", "written": "two"}, {"heard": "gap", "written": " "}]"#
 
 /// What was said, the replacements, whether numbers become digits, the language, and what is written.
-priv const REPLACED: [(str, str, bool, str, str); 45] = [
+priv const REPLACED: [(str, str, bool, str, str); 46] = [
     ("push to (GET HUB), then githubish.", NAMES, true, "", "push to (GitHub), then githubish."),
     ("ask Neon to review it", NAMES, true, "", "ask Gemini 4 Neon in Antigravity to review it"),
     ("hand it to terra.", NAMES, true, "", "hand it to GPT-6.1 Terra in Codex."),
@@ -42,6 +42,7 @@ priv const REPLACED: [(str, str, bool, str, str); 45] = [
     ("Gemini 4 Neon", r#"[{"heard": "Gemini", "written": "Google Gemini"}, {"heard": "Neon", "written": "Gemini 4 Neon"}]"#, true, "", "Google Gemini 4 Neon"),
     ("my x box one", r#"[{"heard": "x box", "written": "My X-Box One"}]"#, true, "", "My X-Box One"),
     ("Gemini dreizehn Xbox", r#"[{"heard": "Xbox", "written": "Gemini 13 Xbox"}]"#, true, "", "Gemini 13 Xbox"),
+    ("Gemini ein Xbox", r#"[{"heard": "Xbox", "written": "Gemini 1 Xbox"}]"#, true, "", "Gemini 1 Xbox"),
     ("Gemini twenty two Xbox", r#"[{"heard": "Xbox", "written": "Gemini 22 Xbox"}]"#, true, "", "Gemini 22 Xbox"),
     ("GPT one point six Terra", NAMES, true, "", "GPT 1.6 GPT-6.1 Terra in Codex"),
     ("We tried Neon. In Antigravity it works", NAMES, true, "", "We tried Gemini 4 Neon in Antigravity. In Antigravity it works"),

@@ -9,6 +9,9 @@ pub struct Written {
     /// Empty for everywhere.
     app: str
     heard: Vec<HeardAs>
+    /// The places of its newest entry, by which the groups are sorted, and of the one before it, also while a search hides them.
+    newest: u64
+    second: Option<u64>
 }
 
 /// The replacements in `root` by what they write and where, those with the newest entries first.
@@ -23,8 +26,8 @@ pub fn grouped_replacements(root: std.json.Value) -> Vec<Written> {
         let place = places.get(name) ?? out.len()
         if place == out.len() {
             places.insert(name, place)
-            out.push(Written { written, app, heard: [] })
-        }
+            out.push(Written { written, app, heard: [], newest: i, second: .None })
+        } else if out[place].second is .None { out[place].second = .Some(i) }
         out[place].heard.push(HeardAs { heard: text_at(entries[i], ["heard"], ""), at: i })
     }
     out
@@ -38,7 +41,7 @@ pub fn matching(groups: [Written], query: str) -> Vec<Written> {
         if wanted.is_empty() || std.text.lower(g.written).contains(wanted) { out.push(g.clone()); continue }
         let heard: Vec<HeardAs> = []
         for h in g.heard { if std.text.lower(h.heard).contains(wanted) { heard.push(h.clone()) } }
-        if !heard.is_empty() { out.push(Written { written: g.written.clone(), app: g.app.clone(), heard }) }
+        if !heard.is_empty() { out.push(Written { written: g.written.clone(), app: g.app.clone(), heard, newest: g.newest, second: g.second }) }
     }
     out
 }
@@ -157,7 +160,9 @@ priv fn written_box(s: App, mut v: ui.View<Msg>, f: Frame, groups: Vec<Written>,
                 let next: Option<Place> = if i + 1 < groups.len() { .Some(place_of(list, groups[i + 1], laid[i + 1], tops[i + 1], 0)) } else { .None }
                 let after: Vec<ui.Id> = []
                 for k in 0..g.heard.len() {
-                    after.push(if g.heard.len() > 1 {
+                    // Without its newest phrase a group may go down the list, out of what is drawn.
+                    let goes = i + 1 < groups.len() && g.heard[k].at == g.newest && groups[i + 1].newest > (g.second ?? 0)
+                    after.push(if g.heard.len() > 1 && !goes {
                         let left = g.clone()
                         let _ = left.heard.try_remove(k)
                         place_of(list, left, lay_out(mut v, left, inner, one), tops[i], std.num.min(k, left.heard.len() - 1)).id
@@ -170,7 +175,9 @@ priv fn written_box(s: App, mut v: ui.View<Msg>, f: Frame, groups: Vec<Written>,
                 before = .Some(last)
             }
         }
-        if most > 0.0 { scroll_bar(s, mut v, f, view, total, top) }
+        let end = groups.len() - 1
+        let last = place_of(v.scope_id().child("groups"), groups[end], laid[end], tops[end], groups[end].heard.len() - 1)
+        if most > 0.0 { scroll_bar(s, mut v, f, view, total, top, last) }
     }
     v.describe(0u8, "Replacements")
     v.on_input { move e =>
@@ -260,8 +267,8 @@ priv fn written(mut v: ui.View<Msg>, f: Frame, g: Written, l: Laid, lined: bool,
     }
 }
 
-/// The bar beside the groups. It is dragged, and moves with the arrow and page keys.
-priv fn scroll_bar(s: App, mut v: ui.View<Msg>, f: Frame, view: f32, total: f32, top: f32) {
+/// The bar beside the groups. It is dragged, and moves with the arrow and page keys. Shift+Tab goes to the `last` button of the list.
+priv fn scroll_bar(s: App, mut v: ui.View<Msg>, f: Frame, view: f32, total: f32, top: f32, last: Place) {
     let most = total - view
     let thumb = std.num.max(28.0f32, view * view / total)
     let y = (view - thumb) * top / most
@@ -280,6 +287,7 @@ priv fn scroll_bar(s: App, mut v: ui.View<Msg>, f: Frame, view: f32, total: f32,
             }
             .Move => { let .Some(grip) = held else { return .Pass }; (e.y - grip) * most / (view - thumb) }
             .Up { .. } | .Cancel => return .Send(.LetGoReplacements)
+            .Key { key: .Tab, .. } => return if e.mods.shift { .Send(.FocusReplacement { id: last.id, to: Sight { top, view }.with(last.y) }) } else { .Pass }
             .Key { key, .. } => scrolled(key, top, view, most)
             _ => top
         }

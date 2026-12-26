@@ -144,7 +144,7 @@ priv fn same_number(written: str, spoken: [str]) -> bool {
 priv fn same_digits(digits: str, spoken: [str]) -> bool {
     if digits.is_empty() || spoken.is_empty() || skip_forward(digits, 0, digits.len(), "0123456789") < digits.len() { return false }
     if spoken.len() == 1 {
-        if spoken[0] == digits || (digits == "4" && spoken[0] == "for") || (digits == "2" && (spoken[0] == "to" || spoken[0] == "too")) { return true }
+        if spoken[0] == digits || (digits == "4" && spoken[0] == "for") || (digits == "1" && spoken[0] == "ein") || (digits == "2" && (spoken[0] == "to" || spoken[0] == "too")) { return true }
     }
     for read in [english_reference(spoken), german_reference(spoken)] {
         if read is .Some((used, value)) && used == spoken.len() && value == digits { return true }

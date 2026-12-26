@@ -236,6 +236,28 @@ test "the box scrolls by itself to its end and then the page, starts at the top 
     assert added && shown
 }
 
+test "the focus goes to the next group when removing a phrase moves its own away, and from below the box to its end" {
+    let (stayed, removed, moved, last) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
+        let alias = "{\"heard\":\"first\",\"written\":\"Term 0\"}"
+        let r = Rig.open(many(40).replace("]}}", ",$alias,${alias.replace("first", "one")}]}}"), "recognition")?
+        r.click(r.phrase(": Term 0", 0, "one"))
+        let stayed = r.w.focused() == r.phrase(": Term 0", 0, "first")
+        r.press(.Enter)
+        let removed = !file()?.contains(alias)
+        let moved = r.w.focused() == r.phrase(": Term 39", 0, "term 39") && r.w.rect_of(r.phrase(": Term 39", 0, "term 39")).is_some()
+        let bar = r.w.rect_of(r.at(1, "stt.replacements/lines/replaced/bar")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        r.input(.Move { x: bar.x + 6.0, y: bar.y + 1.0 })
+        r.input(.Down { x: bar.x + 6.0, y: bar.y + 1.0 })
+        r.input(.Up { x: bar.x + 6.0, y: bar.y + 1.0 })
+        r.input(.Key { key: .Tab, mods: ui.Mods { shift: true } })
+        (stayed, removed, moved, r.w.focused() == r.phrase(": Term 0", 0, "term 0") && r.w.rect_of(r.phrase(": Term 0", 0, "term 0")).is_some())
+    }
+    assert stayed
+    assert removed
+    assert moved
+    assert last
+}
+
 test "the bar of the box is dragged and moves with the keys" {
     let (dragged, let_go, keyed, home) = provide { std.sys.MemFs, std.sys.Clock.Fixed, PlainDesktop, FakeHelper.Script } {
         let r = Rig.open(many(100), "recognition")?
