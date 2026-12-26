@@ -1060,6 +1060,45 @@ mod tests {
     }
 
     #[test]
+    fn the_download_percent_shows_in_every_look() {
+        use crate::status::load_notice;
+        use thalvi_desktop::device::{Download, Export, Step};
+        use thalvi_desktop::models::CatalogSpeech;
+
+        let Some(gpu) = CatalogSpeech::Unified160ms.gpu_assets() else {
+            panic!("Nemotron Unified has GPU files");
+        };
+        let downloads = [
+            Download {
+                export: Export::Cpu,
+                size: CatalogSpeech::ParakeetTdtV3.assets().size(),
+            },
+            Download {
+                export: Export::Gpu,
+                size: gpu.size(),
+            },
+        ];
+        for download in downloads {
+            for (look, dark) in looks() {
+                let mut painter = painter(1.0, look, dark);
+                let mut frame_at = |percent: u8| {
+                    let status = Status::Loading {
+                        notice: load_notice(Step::Downloading(download, percent)),
+                        downloading: true,
+                    };
+                    painter.draw(&view(&status, false), 0.0).bgra.clone()
+                };
+                let (one, hundred) = (frame_at(1), frame_at(100));
+                assert_ne!(
+                    one, hundred,
+                    "{look:?} dark {dark}: {download:?} at 1% and 100% drew the same frame; \
+                     the percentage is cut off"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn renderer_uses_named_theme_colors_and_measures() {
         for (renderer, code) in [
             ("module", include_str!("module.rs")),

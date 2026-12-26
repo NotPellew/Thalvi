@@ -1,0 +1,51 @@
+#!/bin/sh
+# Runs the quick code checks shared by .githooks/pre-push and .github/scripts/before-push:
+# format, Rust layout, lint exceptions, test hygiene.
+# With no argument, runs all of them (the pre-push hook). With one argument, runs
+# only that check (before-push gives each entry its own command so a failure is
+# reported under the right name). Prints each failure and any skip notice, and
+# exits 1 if a check failed. A named check whose tool is missing exits 77, the code
+# before-push counts as skipped; without an argument a missing tool still exits 0.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+run_check() {
+  case $1 in
+    cargo-fmt)
+      if command -v cargo >/dev/null 2>&1; then
+        if ! cargo fmt --all -- --check; then
+          echo "quick-checks: Rust code is not formatted; run cargo fmt --all and commit the result" >&2
+          return 1
+        fi
+      else
+        echo "quick-checks: cargo is not installed, so formatting was not checked" >&2
+        return 77
+      fi
+      ;;
+    rust-layout|lint-exceptions|test-hygiene)
+      if command -v python3 >/dev/null 2>&1; then
+        python3 ".github/scripts/$1"
+      else
+        echo "quick-checks: python3 is not installed, so $1 was not checked" >&2
+        return 77
+      fi
+      ;;
+    *)
+      echo "quick-checks: unknown check $1" >&2
+      return 2
+      ;;
+  esac
+}
+
+if [ $# -eq 0 ]; then
+  status=0
+  run_check cargo-fmt || [ $? -eq 77 ] || status=1
+  if command -v python3 >/dev/null 2>&1; then
+    for check in rust-layout lint-exceptions test-hygiene; do
+      run_check "$check" || status=1
+    done
+  else
+    echo "quick-checks: python3 is not installed, so Rust layout, lint exceptions and test hygiene were not checked" >&2
+  fi
+  exit "$status"
+fi
+run_check "$1"
