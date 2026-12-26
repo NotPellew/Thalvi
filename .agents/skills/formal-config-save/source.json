@@ -61,7 +61,7 @@
     },
     "crates/thalvi-desktop/src/host/windows/pipe.rs": {
       "items": {
-        "accept": "4c54e93c008328bf4342fd583686ade5fb0f25025804a6061a21491f66a59c4a",
+        "accept": "18b82ffe70bf94caf39abf73fbfc7a7e98cd0fe53baf17f6ecd9276f86cbc46c",
         "answer": "db93047689db4a2cd01e0c03146ecc0cbe84e2adfdfd667b51f222db26a0a83b"
       }
     }

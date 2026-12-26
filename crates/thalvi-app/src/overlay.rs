@@ -1467,4 +1467,6 @@ mod tests {
 }
 
 #[cfg(test)]
+mod goldens;
+#[cfg(test)]
 mod motion_tests;

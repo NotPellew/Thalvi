@@ -7,8 +7,8 @@ use tokio::time::Instant;
 use super::interrupt::interrupts_capture;
 use super::live::{Done, Live, Release, Started};
 use super::{
-    CaptureError, CuePlayer, Engine, Feedback, FrameSource, MIN_HOLD, RELEASE_BOUND_NOTE,
-    VOICE_FRAMES, WakeDetector,
+    CaptureError, CaptureOutcome, CuePlayer, Engine, Feedback, FrameSource, ListenState, MIN_HOLD,
+    RELEASE_BOUND_NOTE, VOICE_FRAMES, WakeDetector,
 };
 use crate::audio::AudioError;
 use crate::capture::{CaptureRequest, CaptureRoute, has_words};
@@ -91,6 +91,17 @@ where
         };
         if held.holds() && self.key.is_over(held.press) && matches!(live.release, Release::Down) {
             return self.on_release(live, held, None, frames).await;
+        }
+        // Nothing was said in the released hold, so the key held again starts the next one.
+        if held.route != CaptureRoute::Control
+            && live.released().is_some()
+            && !live.heard.spoke
+            && !live.heard.words_came
+            && !has_words(&live.text.text())
+            && self.key.hold_waits()
+        {
+            self.hold_end = Some("empty");
+            return Some(Done::Failed(CaptureError::NothingHeard));
         }
         while let Some(press) = self.key.take() {
             match press.mode {
@@ -229,6 +240,21 @@ where
         );
         if delivered {
             self.release_note = Some(RELEASE_BOUND_NOTE.to_owned());
+        }
+    }
+
+    /// Refuses the presses made during a capture that ended with `outcome`, except a key held again
+    /// after a capture that heard nothing: the next [`listen`](Self::listen) starts that one.
+    pub(super) fn settle_presses(&mut self, route: Option<CaptureRoute>, outcome: &CaptureOutcome) {
+        let restarts = route != Some(CaptureRoute::Control) && outcome.heard_nothing();
+        if !(restarts && self.key.hold_waits()) {
+            let pressed = self.key_presses();
+            if pressed > 0 {
+                self.ignore(Refusal::Capturing, pressed, None);
+            }
+        }
+        if restarts {
+            self.listening = ListenState::Active;
         }
     }
 

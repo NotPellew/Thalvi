@@ -49,8 +49,10 @@ class MutantsModels(unittest.TestCase):
 
     def test_each_job_that_runs_mutants_first_restores_the_desktop_jobs_models(self) -> None:
         step = r"uses: actions/cache%s@.*\n +with:\n +path: target/tmp/models\n +key: (.+)\n"
-        saved = re.search(step % "", jobs((WORKFLOWS / "ci.yml").read_text())["desktop-linux"])
-        self.assertIsNotNone(saved, "desktop-linux saves no test models")
+        setup = "uses: ./.github/actions/desktop-setup\n"
+        self.assertIn(setup, jobs((WORKFLOWS / "ci.yml").read_text())["desktop-linux"])
+        saved = re.search(step % "", (WORKFLOWS.parent / "actions/desktop-setup/action.yml").read_text())
+        self.assertIsNotNone(saved, "the desktop jobs save no test models")
         tested = 0
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
             for name, job in jobs(workflow.read_text()).items():
@@ -63,6 +65,17 @@ class MutantsModels(unittest.TestCase):
                     self.assertIsNotNone(restored, "no step restores target/tmp/models")
                     self.assertEqual(restored.group(1), saved.group(1))
         self.assertGreater(tested, 0, "no job runs cargo mutants")
+
+
+class TryWorkflow(unittest.TestCase):
+    """try.yml runs commands on code nobody reviewed, so it can only read."""
+
+    def test_it_can_write_nothing_and_gets_no_secret(self) -> None:
+        text = (WORKFLOWS / "try.yml").read_text()
+        self.assertEqual(re.findall(r"permissions:.*\n(?:[ ]+.*\n)*", text), ["permissions:\n  contents: read\n"])
+        self.assertEqual(re.findall(r"cache-mode: .*", text), ["cache-mode: read"])
+        self.assertEqual(text.count("persist-credentials: false"), text.count("uses: actions/checkout@"))
+        self.assertNotIn("secrets", text)
 
 
 class MutantsShards(unittest.TestCase):
