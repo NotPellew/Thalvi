@@ -56,7 +56,7 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
             route: CaptureRoute::Task,
             ..
         } => Some("Task completed".to_owned()),
-        Status::Done { notice, .. } => Some(notice.clone()),
+        Status::Done { notice, .. } => Some(spoken(notice)),
         Status::Failed {
             notice,
             headline,
@@ -70,6 +70,24 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The notice a delivered capture speaks. A pull-request number the app could not link was
+/// parsed from the dictated text; mask any digits after a `#` so a screen reader never says
+/// dictated words.
+fn spoken(notice: &str) -> String {
+    let mut result = String::with_capacity(notice.len());
+    let mut chars = notice.chars().peekable();
+    while let Some(c) = chars.next() {
+        result.push(c);
+        if c == '#' {
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+            result.push('\u{2026}');
+        }
+    }
+    result
 }
 
 /// The settings page a recognizer failure's notice names, taken only from known page titles
@@ -308,6 +326,10 @@ pub(crate) mod tests {
             ),
             done(Some("Editor"), "Paste requested \u{00b7} Check the app"),
             done(None, "Check the app before pasting again"),
+            done(
+                Some("Editor"),
+                "Delivered. PR #1114 wasn\u{2019}t linked: the app offered no matching pull request.",
+            ),
             starting(),
             capturing(),
             finishing(),
@@ -364,6 +386,7 @@ pub(crate) mod tests {
                 "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
                 "Paste requested \u{00b7} Check the app",
                 "Check the app before pasting again",
+                "Delivered. PR #\u{2026} wasn\u{2019}t linked: the app offered no matching pull request.",
                 "Finishing",
                 "Clipboard failed \u{2014} text in Settings. Clipboard recovery failed: locked.",
                 "Finishing",
