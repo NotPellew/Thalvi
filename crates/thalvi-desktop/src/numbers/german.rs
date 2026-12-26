@@ -149,6 +149,12 @@ fn german_word(word: &str) -> Option<u64> {
         .find_map(|(known, value)| (*known == word).then_some(*value))
 }
 
+/// A scale word that stands as its own word after a number, as "Million" and "Milliarde" do,
+/// unlike "hundert" and "tausend", which are parts of compound number words.
+fn german_scale(word: &str) -> Option<u64> {
+    german_word(word).filter(|value| *value >= 1_000_000)
+}
+
 fn german_below_100(word: &str) -> Option<u64> {
     if let Some(value) = german_word(word) {
         return Some(value);
@@ -215,6 +221,11 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
             .or_else(|| german_percentage(words))
             .or_else(|| german_joined(words));
     }
+    // A scale word with no whole number before it stays a word: "Millionen von Menschen", and
+    // after a decimal or digits the recognizer wrote ("1,5 Millionen", "2 Millionen").
+    if german_scale(first).is_some() {
+        return None;
+    }
     if let Some(digits) = german_hyphen_digits(first) {
         return Some((1, digits));
     }
@@ -225,7 +236,8 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
         return Some((used, digits));
     }
     // DIN 5008: "14:30 Uhr". "ein Uhr" is the hour; "eine Uhr" is a clock. Digits alone were
-    // written by the recognizer and stay; a number before "Prozent" is a percentage.
+    // written by the recognizer and stay; a number before "Prozent" is a percentage, and one
+    // before a scale word an amount.
     if let [hour_word, "uhr", minute_word, rest @ ..] = words
         && let Some(hour) = (*hour_word == "ein")
             .then_some(1)
@@ -233,7 +245,9 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
         && hour <= 23
         && let Some(minute) = german_minute(minute_word)
         && !(german_digits(hour_word).is_some() && german_digits(minute_word).is_some())
-        && rest.first() != Some(&"prozent")
+        && rest
+            .first()
+            .is_none_or(|next| *next != "prozent" && german_scale(next).is_none())
     {
         return Some((3, format!("{hour}:{minute:02} Uhr")));
     }
@@ -243,17 +257,22 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
     if let Some(version) = german_version(words) {
         return Some(version);
     }
-    if german_keeps_word(first) {
-        return None;
-    }
-    if let Some(percentage) = german_percentage(words) {
-        return Some(percentage);
-    }
+    // A decimal is one number and keeps a scale word after it as a word: "eins Komma fünf
+    // Millionen" is "1,5 Millionen".
     if let [number, "komma", rest @ ..] = words
         && let Some(value) = german_value(number)
     {
         let (fraction, used) = digit_run(rest, german_unit)?;
         return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
+    }
+    if let Some(scaled) = german_scaled(words) {
+        return Some(scaled);
+    }
+    if german_keeps_word(first) {
+        return None;
+    }
+    if let Some(percentage) = german_percentage(words) {
+        return Some(percentage);
     }
     german_value(first).map(|value| (1, grouped(value, '.')))
 }
@@ -264,6 +283,56 @@ fn german_percentage(words: &[&str]) -> Option<(usize, String)> {
     };
     let value = german_value(number)?;
     Some((2, format!("{} %", grouped(value, '.'))))
+}
+
+/// A whole number before a scale word as one number, with the smaller parts after the scale word
+/// belonging to it: "zwei Millionen" is 2.000.000, "zwei Millionen dreihunderttausend" is
+/// 2.300.000 and "drei Milliarden zwei Millionen" is 3.002.000.000. One part without a scale
+/// word completes the number, and "tausend" after a part below 1000 still reads as thousands
+/// when the recognizer split a compound ("dreihundert tausend"). An article after the scale word
+/// starts a new phrase ("für zwei Millionen ein Haus"), unless a scale word follows and makes
+/// it a number ("drei Milliarden eine Million"). So does a part below 1000 that is a percentage,
+/// clock time, decimal or version; "dreihunderttausend Komma fünf" is still the amount. Digits
+/// the recognizer wrote are no number word, so "2 Millionen" keeps the scale word as a word.
+fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
+    let number = german_value(words.first()?)?;
+    let scale = german_scale(words.get(1)?)?;
+    let mut total = number.checked_mul(scale)?;
+    let mut last_scale = scale;
+    let mut used = 2;
+    while let Some(&word) = words.get(used) {
+        let Some(value) = german_value(word) else {
+            break;
+        };
+        if value < 1000 && german_starts_phrase(&words[used..]) {
+            break;
+        }
+        let scale = words
+            .get(used + 1)
+            .and_then(|next| german_scale(next).or((*next == "tausend").then_some(1000)));
+        if scale.is_none() && word != "eins" && german_keeps_word(word) {
+            break;
+        }
+        let part = value.checked_mul(scale.unwrap_or(1))?;
+        if part >= last_scale || (scale.is_some() && value > 999) {
+            break;
+        }
+        total = total.checked_add(part)?;
+        last_scale = scale.unwrap_or(1);
+        used += if scale.is_some() { 2 } else { 1 };
+    }
+    Some((used, grouped(total, '.')))
+}
+
+/// Whether the number word that starts `words` is a percentage, clock time, decimal or version of
+/// its own, not the end of the amount before it: "eine Million fünf Prozent". A "Komma" or
+/// "Punkt" with no number after it is only punctuation.
+fn german_starts_phrase(words: &[&str]) -> bool {
+    match words {
+        [_, "prozent" | "uhr", ..] => true,
+        [_, "komma", next, ..] => german_unit(next).is_some(),
+        _ => german_version(words).is_some(),
+    }
 }
 
 /// The digits of a reference: one value, or numbers under a hundred said in a row, so

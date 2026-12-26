@@ -196,6 +196,71 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     ("eintausend", "1000"),
     ("zwölftausendfünfhundert", "12.500"),
     ("eins zwei drei", "123"),
+    // A whole number before a scale word is one number, with smaller parts after it.
+    ("zwei Millionen Euro", "2.000.000 Euro"),
+    ("eine Million Euro", "1.000.000 Euro"),
+    ("eine Milliarde Euro", "1.000.000.000 Euro"),
+    ("drei Milliarden", "3.000.000.000"),
+    ("zwei Millionen dreihunderttausend", "2.300.000"),
+    ("drei Milliarden zwei Millionen", "3.002.000.000"),
+    // A decimal keeps the scale word after it, as do digits the recognizer wrote, and a scale
+    // word with no number before it stays a word.
+    ("eins Komma fünf", "1,5"),
+    ("eins Komma fünf Millionen", "1,5 Millionen"),
+    ("2 Millionen", "2 Millionen"),
+    ("Millionen von Menschen", "Millionen von Menschen"),
+    // A repeated scale word starts a new number, not a wrong sum.
+    ("zwei Millionen drei Millionen", "2.000.000 3.000.000"),
+    // An article after the scale word starts a new phrase, unless a scale word follows it.
+    ("für zwei Millionen ein Haus", "für 2.000.000 ein Haus"),
+    (
+        "Wir haben für eine Million eine Wohnung verkauft.",
+        "Wir haben für 1.000.000 eine Wohnung verkauft.",
+    ),
+    (
+        "Er schuldet drei Millionen einer Bank.",
+        "Er schuldet 3.000.000 einer Bank.",
+    ),
+    (
+        "Für drei Millionen eine neue Halle bauen.",
+        "Für 3.000.000 eine neue Halle bauen.",
+    ),
+    ("drei Milliarden eine Million", "3.001.000.000"),
+    // One part without a scale word completes the number, and a compound the recognizer split
+    // at "tausend" still reads as one number.
+    (
+        "zwei Millionen dreihunderttausend vierhunderttausend",
+        "2.300.000 400.000",
+    ),
+    // A percentage, decimal, clock time or version said after the amount is a number of its own.
+    (
+        "bei einer Million fünf Prozent Provision",
+        "bei 1.000.000 5 % Provision",
+    ),
+    (
+        "für zwei Millionen vier Komma zwei Prozent Zinsen",
+        "für 2.000.000 4,2 Prozent Zinsen",
+    ),
+    (
+        "zwei Millionen dreihunderttausend fünf Prozent Zinsen",
+        "2.300.000 5 % Zinsen",
+    ),
+    (
+        "bei zwei Millionen zehn Uhr morgens",
+        "bei 2.000.000 10 Uhr morgens",
+    ),
+    ("für zwei Millionen drei Punkt vier", "für 2.000.000 3.4"),
+    // Thousands before such a word, or a "Komma" that starts no decimal, stay in the amount.
+    (
+        "zwei Millionen dreihunderttausend Komma fünf",
+        "2.300.000 Komma 5",
+    ),
+    ("zwei Millionen fünf Komma dann", "2.000.005 Komma dann"),
+    // An amount after a full hour is not its minute.
+    ("um neun Uhr zwei Millionen Euro", "um 9 Uhr 2.000.000 Euro"),
+    ("zwei Millionen fünf sechs", "2.000.005 6"),
+    ("zwei Millionen dreihundert tausend", "2.300.000"),
+    ("eine Million zweihundert tausend Euro", "1.200.000 Euro"),
     // Kept as words: pronouns, articles, ordinals and fractions.
     ("ein Laufwerk", "ein Laufwerk"),
     ("einer von ihnen", "einer von ihnen"),
