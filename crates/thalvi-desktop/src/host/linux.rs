@@ -2,17 +2,15 @@
 
 mod announce;
 mod hyprland;
+mod keyring;
 mod layer;
 mod place;
 mod xwayland;
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-use keyring_core::{CredentialStore, Entry};
 
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
@@ -267,30 +265,6 @@ impl Desktop {
             Session::Hyprland => Hyprland::watch_control_key(key, on_press, on_problem),
             Session::Gnome => Ok(Gnome::control_key()),
         }
-    }
-
-    /// What messages call the credential store.
-    pub const KEYRING: &str = "keyring";
-
-    /// Why a key is not in the credential store when there is none.
-    pub const NO_KEYRING: &str = "no keyring (GNOME Keyring or KWallet) is running";
-
-    /// The Secret Service of this session.
-    ///
-    /// # Errors
-    /// Why none answers.
-    pub fn open_keyring() -> keyring_core::Result<Arc<CredentialStore>> {
-        let store = zbus_secret_service_keyring_store::Store::new()?;
-        Ok(store)
-    }
-
-    /// Adds the `account` attribute to `item`: the store crate calls it `username`, and tools such
-    /// as `secret-tool` look for `account`.
-    ///
-    /// # Errors
-    /// Why the store refused the attribute.
-    pub fn name_account(item: &Entry, account: &str) -> keyring_core::Result<()> {
-        item.update_attributes(&HashMap::from([("account", account)]))
     }
 
     /// The running app's reply to `request`, waiting up to `timeout` for each step; `None` when no

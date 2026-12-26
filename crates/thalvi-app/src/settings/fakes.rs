@@ -1,9 +1,13 @@
 //! A credential store in memory for tests.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use thalvi_desktop::keyring::{Items, Keyring, KeyringError};
+use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::keyring::{ApiKey, Items, Keyring, KeyringError};
+
+use super::Store;
 
 /// What the store does wrong.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,4 +82,28 @@ impl Items for FakeKeyring {
         state.items.remove(account);
         Ok(())
     }
+}
+
+/// The store of the config at `path`, with a keyring of its own.
+pub(crate) fn store_at(path: PathBuf) -> Store {
+    Store::new(Some(path), FakeKeyring::default().keyring()).unwrap()
+}
+
+/// A store with `keyring` in a new folder for the test `name`, and the folder.
+pub(super) fn store_with(name: &str, keyring: &FakeKeyring) -> (Store, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("thalvi-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("nested").join("desktop.json");
+    (Store::new(Some(path), keyring.keyring()).unwrap(), dir)
+}
+
+/// The key of the speech server `id`; empty when it has none.
+pub(crate) fn speech_key<'a>(config: &'a DesktopConfig, id: &str) -> &'a str {
+    config.stt.entries.key_of(id).map_or("", ApiKey::value)
+}
+
+/// The key of the writing endpoint; empty when it has none.
+pub(crate) fn writing_key(config: &DesktopConfig) -> &str {
+    let writing = config.writing.as_ref().unwrap();
+    writing.api_key().map_or("", ApiKey::value)
 }

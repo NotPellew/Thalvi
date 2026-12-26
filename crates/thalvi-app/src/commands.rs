@@ -1122,11 +1122,7 @@ mod tests {
     fn accepting_a_suggestion_saves_the_word_through_the_settings_form() {
         let dir = std::env::temp_dir().join(format!("thalvi-accept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = crate::settings::Store::new(
-            Some(dir.join("desktop.json")),
-            crate::settings::fakes::FakeKeyring::default().keyring(),
-        )
-        .unwrap();
+        let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
         let config = DesktopConfig::from_json_str("{}").unwrap();
         let form = add_to_word_list(&config, "Cybrex2").unwrap();
         let saved = store.save(form, &config).unwrap();

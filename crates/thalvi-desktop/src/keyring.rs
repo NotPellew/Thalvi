@@ -1,5 +1,6 @@
 //! Owns API keys: where each one is kept, and the credential store of the operating system.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::config::DesktopConfig;
 use crate::host::Desktop;
+use crate::writing::Writing;
 
 /// The service every item of Thalvi's is stored under.
 pub const SERVICE: &str = "thalvi";
@@ -124,6 +126,26 @@ pub fn same_account(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
 
+impl DesktopConfig {
+    /// The API key of every endpoint that can have one, by its account in the credential store.
+    pub fn api_keys(&self) -> impl Iterator<Item = (&str, &ApiKey)> {
+        let speech = self.stt.entries.live().iter();
+        let writing = self.writing.as_ref().and_then(Writing::api_key);
+        speech
+            .filter_map(|entry| Some((entry.id.as_str(), entry.kind.api_key()?)))
+            .chain(writing.map(|key| (WRITING, key)))
+    }
+
+    /// As [`Self::api_keys`], to change what is known of each key.
+    pub fn api_keys_mut(&mut self) -> impl Iterator<Item = (&str, &mut ApiKey)> {
+        let speech = self.stt.entries.live_mut().iter_mut();
+        let writing = self.writing.as_mut().and_then(Writing::api_key_mut);
+        speech
+            .filter_map(|entry| Some((entry.id.as_str(), entry.kind.api_key_mut()?)))
+            .chain(writing.map(|key| (WRITING, key)))
+    }
+}
+
 /// Why the credential store could not be used. Neither the message nor the debug output holds a key.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyringError {
@@ -174,7 +196,10 @@ impl Items for OsItems {
     fn set(&self, account: &str, key: &str) -> Result<(), KeyringError> {
         let item = self.item(account)?;
         item.set_password(key)?;
-        Ok(Desktop::name_account(&item, account)?)
+        if let Some(name) = Desktop::KEYRING_ACCOUNT {
+            item.update_attributes(&HashMap::from([(name, account)]))?;
+        }
+        Ok(())
     }
 
     fn delete(&self, account: &str) -> Result<(), KeyringError> {

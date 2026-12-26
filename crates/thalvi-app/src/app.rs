@@ -1605,11 +1605,7 @@ mod tests {
     fn check_overlapping_saves(switch_last: bool) {
         let dir = std::env::temp_dir().join(format!("thalvi-app-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::new(
-            Some(dir.join("desktop.json")),
-            crate::settings::fakes::FakeKeyring::default().keyring(),
-        )
-        .unwrap();
+        let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
         let start = DesktopConfig::from_json_str(r#"{"start_at_login":false}"#).unwrap();
         store.save_switches(&start).unwrap();
         let saves = Arc::new(SyncedConfig::new(store, start));
@@ -1739,11 +1735,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let saved = DesktopConfig::from_json_str(json).unwrap();
             let synced = SyncedConfig::new(
-                Store::new(
-                    Some(dir.join("desktop.json")),
-                    crate::settings::fakes::FakeKeyring::default().keyring(),
-                )
-                .unwrap(),
+                crate::settings::fakes::store_at(dir.join("desktop.json")),
                 saved.clone(),
             );
             let applied = Mutex::new(Vec::new());
@@ -1820,14 +1812,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("desktop.json");
             let start = DesktopConfig::from_json_str(r#"{"microphone": "Old Mic"}"#).unwrap();
-            let saves = SyncedConfig::new(
-                Store::new(
-                    Some(path.clone()),
-                    crate::settings::fakes::FakeKeyring::default().keyring(),
-                )
-                .unwrap(),
-                start,
-            );
+            let saves = SyncedConfig::new(crate::settings::fakes::store_at(path.clone()), start);
 
             save_over(&saves, |current| {
                 Ok(((), Some(crate::settings::merged(current, &agent)?)))
@@ -1862,11 +1847,7 @@ mod tests {
             let path = dir.join("desktop.json");
             let start = DesktopConfig::from_json_str("{}").unwrap();
             let saves = SyncedConfig::new(
-                Store::new(
-                    Some(path.clone()),
-                    crate::settings::fakes::FakeKeyring::default().keyring(),
-                )
-                .unwrap(),
+                crate::settings::fakes::store_at(path.clone()),
                 start.clone(),
             );
 
@@ -1886,11 +1867,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("block"), b"not a directory").unwrap();
-        let store = Store::new(
-            Some(dir.join("block").join("desktop.json")),
-            crate::settings::fakes::FakeKeyring::default().keyring(),
-        )
-        .unwrap();
+        let store = crate::settings::fakes::store_at(dir.join("block").join("desktop.json"));
         let start = DesktopConfig::from_json_str("{}").unwrap();
         let saves = SyncedConfig::new(store, start.clone());
         let mut settings = crate::settings::settings_json(&start).unwrap();
@@ -1935,11 +1912,7 @@ mod tests {
         let path = dir.join("desktop.json");
         let start = DesktopConfig::from_json_str("{}").unwrap();
         let saves = SyncedConfig::new(
-            Store::new(
-                Some(path.clone()),
-                crate::settings::fakes::FakeKeyring::default().keyring(),
-            )
-            .unwrap(),
+            crate::settings::fakes::store_at(path.clone()),
             start.clone(),
         );
         let mut settings = crate::settings::settings_json(&start).unwrap();

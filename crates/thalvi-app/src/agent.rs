@@ -1072,6 +1072,7 @@ mod tests {
     use super::*;
     use crate::app::SyncedConfig;
     use crate::settings::Store;
+    use crate::settings::fakes::{speech_key, store_at, writing_key};
     use crate::status::FailureKind;
 
     const SECRET: &str = "SECRET-KEY-1";
@@ -1143,8 +1144,7 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
-            let keyring = crate::settings::fakes::FakeKeyring::default().keyring();
-            let store = Store::new(Some(folder.join("desktop.json")), keyring).unwrap();
+            let store = store_at(folder.join("desktop.json"));
             // Started from the file as the app does, so its API keys come from the keyring.
             std::fs::write(folder.join("desktop.json"), config).unwrap();
             let config = store.start().unwrap().config;
@@ -1581,11 +1581,7 @@ mod tests {
         assert_eq!(after["settings"]["stt"]["replacements"], replacements);
         let config = rig.fake.config();
         assert_eq!(config.stt.entries.active_live().id, "cybrex2");
-        assert_eq!(
-            config.stt.entries.key_of("cybrex2").unwrap().value(),
-            SECRET,
-            "the key is kept"
-        );
+        assert_eq!(speech_key(&config, "cybrex2"), SECRET, "the key is kept");
         assert_eq!(
             rig.fake.saves.store.load().unwrap(),
             config,
@@ -1595,16 +1591,7 @@ mod tests {
         // A later change that leaves the entries alone keeps the key.
         let again = rig.set(json!({"look": "holo"}));
         assert_eq!(again["ok"], true);
-        assert_eq!(
-            rig.fake
-                .config()
-                .stt
-                .entries
-                .key_of("cybrex2")
-                .unwrap()
-                .value(),
-            SECRET
-        );
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
 
@@ -1642,11 +1629,8 @@ mod tests {
         let set = rig.set(json!({"writing": {"prompt": "Be brief."}}));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
         let config = rig.fake.config();
-        let writing = config.writing.as_ref().unwrap();
-        assert_eq!(
-            (writing.prompt(), writing.api_key().unwrap().value()),
-            ("Be brief.", SECRET)
-        );
+        let prompt = config.writing.as_ref().unwrap().prompt();
+        assert_eq!((prompt, writing_key(&config)), ("Be brief.", SECRET));
         assert_eq!(config.look, Look::Neon, "unrelated settings are kept");
         let shown = get();
         assert_eq!(shown["settings"]["writing"]["prompt"], "Be brief.");
@@ -2810,16 +2794,7 @@ mod tests {
             settings: json!({"stt": {"entries": [{"kind": SECRET, "id": "x", "name": "x"}]}}),
         });
         assert!(!checked.to_string().contains(SECRET), "{checked}");
-        assert_eq!(
-            rig.fake
-                .config()
-                .stt
-                .entries
-                .key_of("cybrex2")
-                .unwrap()
-                .value(),
-            SECRET
-        );
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         assert_eq!(rig.fake.quit.load(Ordering::SeqCst), 0);
     }
 

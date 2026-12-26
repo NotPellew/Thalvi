@@ -3,6 +3,7 @@
 mod announce;
 mod clipboard;
 mod field;
+mod keyring;
 mod menu;
 mod overlay;
 mod pipe;
@@ -14,8 +15,6 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-
-use keyring_core::{CredentialStore, Entry};
 
 use super::{
     App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError, Linking,
@@ -399,33 +398,6 @@ impl Windows {
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         win32::watch_control_key(key, Box::new(on_press)).map(HoldSource::Watching)
-    }
-
-    /// What messages call the credential store.
-    pub const KEYRING: &str = "Windows Credential Manager";
-
-    /// Why a key is not in the credential store when there is none.
-    pub const NO_KEYRING: &str = "the Windows Credential Manager is not available";
-
-    /// The Credential Manager of this user.
-    ///
-    /// # Errors
-    /// Why it cannot be used.
-    pub fn open_keyring() -> keyring_core::Result<Arc<CredentialStore>> {
-        let store = windows_native_keyring_store::Store::new()?;
-        Ok(store)
-    }
-
-    /// Windows shows the account as the credential's user name without help.
-    ///
-    /// # Errors
-    /// Never on Windows; the signature matches the Linux desktops'.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "one signature for every desktop's host"
-    )]
-    pub fn name_account(_item: &Entry, _account: &str) -> keyring_core::Result<()> {
-        Ok(())
     }
 
     /// The running app's reply to `request`, waiting up to `timeout`; `None` when no app answers.

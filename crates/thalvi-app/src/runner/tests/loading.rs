@@ -606,11 +606,7 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
             let (link, ends, _) = EngineLink::wire(&running, false);
             let mut status = link.status_updates();
             let saves = crate::app::SyncedConfig::new(
-                crate::settings::Store::new(
-                    Some(dir.join("desktop.json")),
-                    crate::settings::fakes::FakeKeyring::default().keyring(),
-                )
-                .unwrap(),
+                crate::settings::fakes::store_at(dir.join("desktop.json")),
                 selected.clone(),
             );
             let engine = tokio::task::spawn_local(ends.run(
