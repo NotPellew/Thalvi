@@ -455,6 +455,19 @@ const FULL_NAME_CASES: &[(&str, &str)] = &[
         "use Gemini to point one five Krypton",
         "use Gemini 2.15 Krypton",
     ),
+    // "oh" is the zero of a decimal, also when it ends the number, but not elsewhere.
+    ("use GPT four point oh mini today", "use GPT 4.0 Mini today"),
+    ("use GPT four point O mini today", "use GPT 4.0 Mini today"),
+    (
+        "install python two point five oh now",
+        "install Python 2.50 now",
+    ),
+    ("install ruby four point oh today", "install Ruby 4.0 today"),
+    ("use swift three point oh five", "use Swift 3.05"),
+    (
+        "start turbo two thousand oh well",
+        "start Turbo 2000 oh well",
+    ),
     ("use Radon one hundred and go", "use Radon 100 and go"),
     ("hear 21 pilots", "hear Twenty One Pilots"),
     // Years and codes said as several numbers; a number after the name is not part of it.
@@ -531,6 +544,10 @@ fn a_name_said_in_full_is_written_once() {
         {"heard": "Mail", "written": "Yahoo! Mail"},
         {"heard": "Argon", "written": "Gemini 21 Argon"},
         {"heard": "Krypton", "written": "Gemini 2.15 Krypton"},
+        {"heard": "Mini", "written": "GPT 4.0 Mini"},
+        {"heard": "Python", "written": "Python 2.50"},
+        {"heard": "Ruby", "written": "Ruby 4.0"},
+        {"heard": "Swift", "written": "Swift 3.05"},
         {"heard": "Radon", "written": "Radon 100"},
         {"heard": "Pilots", "written": "Twenty One Pilots"},
         {"heard": "Unity Studio", "written": "Unity Studio 2022"},
